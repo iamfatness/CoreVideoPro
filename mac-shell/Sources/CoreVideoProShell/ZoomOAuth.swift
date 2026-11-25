@@ -56,7 +56,7 @@ actor ZoomOAuth {
 
     /// `onLoopbackResult` gets the final status of a loopback sign-in ("" =
     /// signed in), or `signInTimedOut`. A scheme callback still arrives through
-    /// `.onOpenURL` -> handleCallback, exactly as before.
+    /// the app delegate and reaches the same handleCallback method.
     func beginSignIn(onLoopbackResult: @escaping @Sendable (String) -> Void) async {
         loopback?.stop()
         loopback = nil

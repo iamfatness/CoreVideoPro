@@ -26,7 +26,29 @@ struct StudioPanel: ViewModifier {
 // registers itself on start(); until then (and in the test/selfcheck harnesses)
 // a quit is immediate.
 final class ShellAppDelegate: NSObject, NSApplicationDelegate {
-    @MainActor static weak var quitHost: AppModel?
+    @MainActor private static weak var quitHost: AppModel?
+    @MainActor private static var pendingOAuthCallbacks: [URL] = []
+
+    @MainActor static func registerHost(_ model: AppModel) {
+        quitHost = model
+        let callbacks = pendingOAuthCallbacks
+        pendingOAuthCallbacks.removeAll()
+        for url in callbacks { model.handleOAuthCallback(url) }
+    }
+
+    // AppKit receives the URL even before SwiftUI has mounted the console.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            for url in urls where url.scheme == "corevideo" && url.host == "oauth" && url.path == "/callback" {
+                guard let host = Self.quitHost else {
+                    Self.pendingOAuthCallbacks.append(url)
+                    continue
+                }
+                _ = MainWindowTracker.reopenAction()
+                host.handleOAuthCallback(url)
+            }
+        }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
@@ -35,12 +57,17 @@ final class ShellAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // A show can keep running after the operator closes the console.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     // Dock click / `reopen` AppleEvent. The main window is single-instance: bring
     // the existing one forward; only when it has been CLOSED does one get made,
     // and that one shares the same AppModel (start() is once-per-process).
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         MainActor.assumeIsolated {
-            switch MainWindowTracker.reopenAction(otherWindowsVisible: flag) {
+            switch MainWindowTracker.reopenAction() {
             case .broughtForward: return false
             case .openedMain: return false
             case .letSwiftUIOpenMain: return true
@@ -91,22 +118,17 @@ struct ShellApp: App {
     }
 
     var body: some Scene {
-        // The console is SINGLE-INSTANCE. A WindowGroup (kept so closing the
-        // console does not quit a recording app, and the quit prompt can fall back
-        // to its panel) would otherwise mint a second console on File > New Window
-        // or on an external URL; New Window is removed below, external events are
-        // routed to the existing window, and Dock reopen is handled in the delegate.
-        WindowGroup("CoreVideo Pro", id: MainWindowTracker.sceneId) {
+        // Startup and window restoration share a single console. The
+        // app delegate routes OAuth callbacks independently of this scene.
+        Window("CoreVideo Pro", id: MainWindowTracker.sceneId) {
             RootView()
                 .environmentObject(model)
-                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .modifier(MainWindowOpenerRegistration())
                 .onAppear {
-                    ShellAppDelegate.quitHost = model
                     model.start()
+                    ShellAppDelegate.registerHost(model)
                 }
                 .modifier(PopoutAutoOpen())
-                .onOpenURL { url in model.handleOAuthCallback(url) }
                 .frame(minWidth: 1360, minHeight: 860)
                 .studioChrome()
         }
@@ -300,8 +322,8 @@ struct RootView: View {
 
 // ── Quit prompt placement (final review IMPORTANT 7) ─────────────────────────
 // The confirmation is mounted in RootView, so it can only be answered while the
-// main window is on screen. The WindowGroup app keeps running with that window
-// closed; then the same design-system view is hosted in its own panel.
+// main window is on screen. The app keeps running with that window closed;
+// then the same confirmation is hosted in its own panel.
 
 @MainActor
 enum MainWindowTracker {
@@ -336,12 +358,11 @@ enum MainWindowTracker {
     enum ReopenAction: Equatable { case broughtForward, openedMain, letSwiftUIOpenMain }
 
     /// The console exists (visible or minimized) -> bring it forward, never a new
-    /// one. It was closed while a pop-out is still up -> open the ONE console
-    /// (SwiftUI does nothing when any window is visible). Nothing on screen ->
-    /// SwiftUI's default reopen makes the one console.
-    static func reopenAction(otherWindowsVisible: Bool) -> ReopenAction {
+    /// one. If it was closed, reopen the console explicitly. On the initial
+    /// launch SwiftUI presents the scene before the opener is registered.
+    static func reopenAction() -> ReopenAction {
         if isAvailable { bringForward(); return .broughtForward }
-        if otherWindowsVisible, let openMain { openMain(); return .openedMain }
+        if let openMain { openMain(); return .openedMain }
         return .letSwiftUIOpenMain
     }
 }
