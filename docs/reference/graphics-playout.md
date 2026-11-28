@@ -800,6 +800,12 @@ the `commit` field. Probe, same box, before (main e1af690f) / after:
 | Typing 15 Hz, plain | 15 -> 15 | 31.2 / 39.4 -> 13.3-15.4 / 19.0-25.1 ms | 9.4 -> 2.9-3.0 ms |
 | Typing 15 Hz, glass | 15 -> 15 | 12.8 / 17.3 -> 11.8-14.8 / 17.6-20.1 ms | 2.5 -> 2.5 ms |
 
+Fixed-text typing (the perf/designer-handles phase, 21 keystrokes at 8 per
+second through `PreviewWithTemplateEdit`, so every keystroke is a manifest edit:
+compile plus raster): every keystroke still gets its own frame; keystroke to
+frame p50 / p95 was 16-31 / 26-38 ms on main and is 13.0-14.5 / 17.5-20.3 ms
+with this change (two runs, plain and glass).
+
 62 frames/s is the shell's 16 ms send pacing. The compile path (whole-manifest
 parse and layout, 0.5-2 ms) was not split for geometry-only revisions.
 **Sample text** buttons under the canvas change only the preview: **Typical**
