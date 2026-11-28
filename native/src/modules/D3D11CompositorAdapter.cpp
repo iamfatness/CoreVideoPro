@@ -965,7 +965,10 @@ class D3D11Compositor final : public ICompositor {
       GradePreviewSurface observation; observation.demand = demand;
       if (demand.lowerThirdPreview) {
         auto privateOverlay=*demand.lowerThirdPreview;
+        double compileMs = 0;
         if(privateOverlay.graphicsTemplate && privateOverlay.graphicsTemplate->draft) {
+          if (const auto publication = privateOverlay.graphicsTemplate->draft->poll(); publication && publication->key == privateOverlay.graphicsTemplate->draftKey)
+            compileMs = publication->compileMs;
           std::string reason; auto resolved=graphics::resolveGraphicsTemplateInput(privateOverlay.graphicsTemplate,reason);
           if(!resolved) {
             observation.status=reason=="validating-private-template" ? "preparing" : "unavailable";
@@ -1030,6 +1033,7 @@ class D3D11Compositor final : public ICompositor {
         observation.sourceFrameId = demand.playMode.empty() ? demand.revision : request.sequence;
         observation.status = "ready";
         const auto image=renderPreview(preview,{});
+        observation.compileMs = compileMs; observation.rasterMs = overlayRaster_.activePrepareMs();
         if (overlayRaster_.failedThisFrame()) { observation.status="unavailable"; observation.reason=overlayRaster_.lastWarning(); }
         else if (overlayRaster_.pendingThisFrame()) { observation.status="preparing"; observation.reason="awaiting-native-appearance"; }
         appearanceHistory_[request.sequence]=observation;

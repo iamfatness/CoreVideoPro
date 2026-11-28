@@ -1271,8 +1271,10 @@ size_t MediaCore::promoteGradePreviews() {
   const auto now = GradePreviewController::Clock::now();
   gradePreviews_.observe(*modules_.compositor, now);
   if (!gradePreviews_.waiting()) return 0;
-  return gradePreviews_.promote(now,
+  const auto admitted = gradePreviews_.promote(now,
       [this](const rpc::Json& draft, bool& busy) { return graphicsInstances_.authoringPreview(draft, &busy); });
+  if (admitted) gradePreviews_.submitAuthored(*modules_.compositor, now);
+  return admitted;
 }
 
 bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded) {
@@ -1284,11 +1286,15 @@ bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded
     if (!modules::readAdvancedGrade(*advanced, validated)) return false;
   }
   const auto refusedBefore = gradePreviews_.eventsRefused();
+  const auto admittedBefore = gradePreviews_.admittedCount();
   bool draftBusy = false;
   const bool accepted = gradePreviews_.configure(command, grade ? readColorGrade(*grade) : modules::CompositorColorGrade{},
       modules_.compositor->supportsGradePreview(), GradePreviewController::Clock::now(),
       [this, &draftBusy](const rpc::Json& draft) { return graphicsInstances_.authoringPreview(draft, &draftBusy); });
   if (overloaded) *overloaded = !accepted && (draftBusy || gradePreviews_.eventsRefused() != refusedBefore);
+  // A newly admitted authored revision goes to the worker now, not at the next tick.
+  if (accepted && gradePreviews_.admittedCount() != admittedBefore)
+    gradePreviews_.submitAuthored(*modules_.compositor, GradePreviewController::Clock::now());
   return accepted;
 }
 rpc::Json MediaCore::applySourceGrade(const rpc::Json& command) {

@@ -2,6 +2,13 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **Cache one D2D draw call, never a group (perf/designer-layer-cache, 2026-11-28).** On the D2D
+  software target, a single draw call rasterised alone and composited back as a 1:1
+  nearest-neighbour bitmap at an integer offset is byte-identical to the draw itself; two
+  overlapping draws merged into one bitmap first differ by up to 1 LSB (measured on a rect plus
+  text). `PrimitiveRasterCache` keys on the exact absolute inputs for the same reason: a raster
+  reused at another sub-pixel phase is not guaranteed identical. See `graphics-playout.md`.
+
 - **A new `NativeGraphicsState` / `NativeGraphicsTemplate` property is a cross-shell vector change
   unless it is omitted when empty (styles slice 11, 2026-11-28).** `GraphicsShellVectorTests`
   serializes observed state into `contracts/graphics-shell/*-transcripts.vectors.json`, which the Mac

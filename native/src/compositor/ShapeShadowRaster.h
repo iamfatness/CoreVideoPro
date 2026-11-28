@@ -25,6 +25,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include <vector>
 
 #include "compositor/D2DCurveFlattening.h"
@@ -201,14 +205,62 @@ inline void boxPass(uint32_t* values, int count, size_t stride, int k, std::vect
   for (int i = 0; i < count; ++i) values[size_t(i) * stride] = scratch[size_t(i)];
 }
 
+// (sum + width / 2) / width exactly, without a hardware divide per sample.
+// For an odd divisor d > 1 and m = floor(2^64 / d) + 1, the high 64 bits of
+// n * m equal n / d for every n < 2^32 (the error n * (m * d - 2^64) stays
+// below 2^64). Blur sums are at most 65535 * d + d / 2 < 2^32 for d < 65536.
+struct ExactDivision {
+  uint64_t divisor, magic;
+  explicit ExactDivision(uint32_t d) : divisor(d), magic(d > 1 ? ~uint64_t(0) / d + 1 : 0) {}
+  uint32_t operator()(uint64_t n) const {
+    if (divisor <= 1 || (divisor & 1) == 0 || n >= (uint64_t(1) << 32)) return uint32_t(divisor ? n / divisor : 0);
+#if defined(_MSC_VER) && !defined(__clang__)
+    return uint32_t(__umulh(n, magic));
+#else
+    return uint32_t((static_cast<unsigned __int128>(n) * magic) >> 64);
+#endif
+  }
+};
+
 // Step 3: blurs `values` (w x h, 0..65535) in place with half-width k.
+// Bit-identical to three boxPass rows then three boxPass columns (the
+// reference, kept above and checked by ShapeShadowRaster.FastBlurMatches*),
+// but the column passes walk rows in memory order with one running sum per
+// column, and the rounding division is exact multiply-and-correct
+// (perf/designer-layer-cache: the shadow was 6.5 of a 9 ms raster).
 inline void blurValues(std::vector<uint32_t>& values, int w, int h, int k) {
   if (w <= 0 || h <= 0 || k <= 0 || values.size() != size_t(w) * size_t(h)) return;
-  std::vector<uint32_t> scratch;
+  const uint32_t width = uint32_t(2 * k + 1), half = width / 2;
+  const ExactDivision divide(width);
+  std::vector<uint32_t> line(static_cast<size_t>(w));
   for (int pass = 0; pass < 3; ++pass)
-    for (int row = 0; row < h; ++row) boxPass(values.data() + size_t(row) * size_t(w), w, 1, k, scratch);
-  for (int pass = 0; pass < 3; ++pass)
-    for (int column = 0; column < w; ++column) boxPass(values.data() + column, h, size_t(w), k, scratch);
+    for (int row = 0; row < h; ++row) {
+      uint32_t* cells = values.data() + size_t(row) * size_t(w);
+      uint64_t sum = 0;
+      for (int i = 0; i < std::min(k, w); ++i) sum += cells[i];
+      for (int i = 0; i < w; ++i) {
+        if (i + k < w) sum += cells[i + k];
+        if (i - k - 1 >= 0) sum -= cells[i - k - 1];
+        line[size_t(i)] = divide(sum + half);
+      }
+      std::memcpy(cells, line.data(), size_t(w) * sizeof(uint32_t));
+    }
+  std::vector<uint32_t> other(values.size());
+  std::vector<uint64_t> sums(static_cast<size_t>(w));
+  for (int pass = 0; pass < 3; ++pass) {
+    const uint32_t* in = values.data();
+    uint32_t* out = other.data();
+    std::fill(sums.begin(), sums.end(), 0);
+    for (int r = 0; r < std::min(k, h); ++r)
+      for (int c = 0; c < w; ++c) sums[size_t(c)] += in[size_t(r) * size_t(w) + size_t(c)];
+    for (int i = 0; i < h; ++i) {
+      if (i + k < h) { const uint32_t* add = in + size_t(i + k) * size_t(w); for (int c = 0; c < w; ++c) sums[size_t(c)] += add[c]; }
+      if (i - k - 1 >= 0) { const uint32_t* drop = in + size_t(i - k - 1) * size_t(w); for (int c = 0; c < w; ++c) sums[size_t(c)] -= drop[c]; }
+      uint32_t* row = out + size_t(i) * size_t(w);
+      for (int c = 0; c < w; ++c) row[c] = divide(sums[size_t(c)] + half);
+    }
+    values.swap(other);
+  }
 }
 
 // Step 4: premultiplied BGRA of `argb` at `opacity` for one blurred value.

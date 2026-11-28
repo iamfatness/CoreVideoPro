@@ -449,3 +449,27 @@ TEST(GradePreviewControl, BusyCompilerKeepsTheNewestDraftWaiting) {
   ASSERT_EQ(compositor.request.gradePreviews.size(), 1u);
   EXPECT_EQ(compositor.request.gradePreviews[0].revision, 2);
 }
+
+// perf/designer-layer-cache: an admitted authored revision goes to the worker
+// at once (no live media to attach), with strictly increasing sequences shared
+// with the render ticks; a live-source grade preview still waits for its tick.
+TEST(GradePreviewControl, AuthoredRevisionsAreSubmittedAtOnceWithIncreasingSequences) {
+  using namespace std::chrono_literals;
+  core::GradePreviewController control; PreviewCompositor compositor;
+  const auto t0 = core::GradePreviewController::Clock::time_point{} + 1s;
+  const auto prepare = [](const J&) { return std::optional<modules::CompositorOverlayContent>{modules::CompositorOverlayContent{}}; };
+  EXPECT_FALSE(control.submitAuthored(compositor, t0));          // nothing active
+  ASSERT_TRUE(control.configure(authored(1), {}, true, t0, prepare));
+  ASSERT_TRUE(control.submitAuthored(compositor, t0));
+  EXPECT_EQ(compositor.submissions, 1);
+  ASSERT_EQ(compositor.request.gradePreviews.size(), 1u);
+  const auto direct = compositor.request.sequence;
+  control.tick({}, compositor, direct, t0 + 1ms);                // a tick with an older program frame number
+  EXPECT_GT(compositor.request.sequence, direct);
+  control.tick({}, compositor, direct + 50, t0 + 2ms);
+  EXPECT_EQ(compositor.request.sequence, direct + 50);           // a newer frame number is kept
+  ASSERT_TRUE(control.configure(demand("source-grade", 1), {}, true, t0 + 3ms));
+  const int before = compositor.submissions;
+  EXPECT_FALSE(control.submitAuthored(compositor, t0 + 3ms));    // a live source needs the tick's frames
+  EXPECT_EQ(compositor.submissions, before);
+}

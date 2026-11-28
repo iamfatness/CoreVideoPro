@@ -492,3 +492,96 @@ TEST(ShapeShadowRaster, SpreadGrowsEveryOutlineKind) {
 }
 
 }  // namespace
+
+
+// ── perf/designer-layer-cache: faster shadow blur, primitive raster cache ───
+
+#include "compositor/PrimitiveRasterCache.h"
+#include <random>
+
+namespace {
+namespace shadowsFast = corevideo::compositor::shapeshadow;
+
+// The reference blur: three boxPass rows, three boxPass columns (the code the
+// fast blurValues replaced).
+void referenceBlur(std::vector<uint32_t>& values, int w, int h, int k) {
+  std::vector<uint32_t> scratch;
+  for (int pass = 0; pass < 3; ++pass)
+    for (int row = 0; row < h; ++row) shadowsFast::boxPass(values.data() + size_t(row) * size_t(w), w, 1, k, scratch);
+  for (int pass = 0; pass < 3; ++pass)
+    for (int column = 0; column < w; ++column) shadowsFast::boxPass(values.data() + column, h, size_t(w), k, scratch);
+}
+
+TEST(ShapeShadowRaster, FastBlurMatchesTheReferenceBitForBit) {
+  std::mt19937 random(1234);
+  for (const auto& [w, h, k] : std::vector<std::array<int, 3>>{{1, 1, 1}, {7, 5, 3}, {64, 40, 1}, {97, 61, 12},
+                                                               {33, 200, 30}, {300, 9, 5}, {5, 5, 40}}) {
+    std::vector<uint32_t> values(size_t(w) * size_t(h));
+    for (auto& v : values) v = random() % 4 == 0 ? 0u : (random() % 2 ? 65535u : uint32_t(random() % 65536));
+    auto expected = values;
+    referenceBlur(expected, w, h, k);
+    shadowsFast::blurValues(values, w, h, k);
+    EXPECT_EQ(expected, values) << w << "x" << h << " k=" << k;
+  }
+}
+
+TEST(ShapeShadowRaster, ExactDivisionMatchesIntegerDivision) {
+  std::mt19937_64 random(99);
+  for (uint32_t d : {3u, 5u, 7u, 25u, 81u, 129u, 255u, 1023u, 65535u}) {
+    const shadowsFast::ExactDivision divide(d);
+    for (uint64_t n : {uint64_t(0), uint64_t(1), uint64_t(d - 1), uint64_t(d), uint64_t(d + 1), uint64_t(65535) * d + d / 2,
+                       (uint64_t(1) << 32) - 1})
+      EXPECT_EQ(uint32_t(n / d), divide(n)) << n << "/" << d;
+    for (int i = 0; i < 20000; ++i) { const uint64_t n = random() % (uint64_t(65536) * d); EXPECT_EQ(uint32_t(n / d), divide(n)); }
+  }
+}
+
+using corevideo::compositor::PrimitiveRasterCache;
+PrimitiveRasterCache::Entry pixels(size_t bytes) {
+  PrimitiveRasterCache::Entry entry; entry.width = 1; entry.height = int(bytes / 4); entry.bgra.assign(bytes, 7); return entry;
+}
+
+TEST(PrimitiveRasterCache, KeysAreExactAndLeastRecentlyUsedIsEvicted) {
+  std::string a, b, same;
+  PrimitiveRasterCache::put(a, 0.1); PrimitiveRasterCache::put(same, 0.1);
+  EXPECT_EQ(a, same);
+  PrimitiveRasterCache::put(b, std::nextafter(0.1, 1.0));
+  EXPECT_NE(a, b);  // one ulp apart is another key
+  std::string s1, s2;
+  PrimitiveRasterCache::put(s1, std::string("ab")); PrimitiveRasterCache::put(s1, std::string("c"));
+  PrimitiveRasterCache::put(s2, std::string("a")); PrimitiveRasterCache::put(s2, std::string("bc"));
+  EXPECT_NE(s1, s2);  // lengths keep string boundaries
+
+  corevideo::graphics::GraphicsResourceBudget budget(1024ull * 1024 * 1024);
+  PrimitiveRasterCache cache(&budget);
+  for (size_t i = 0; i < PrimitiveRasterCache::Capacity; ++i) ASSERT_NE(nullptr, cache.store("k" + std::to_string(i), pixels(64)));
+  ASSERT_NE(nullptr, cache.find("k0"));  // k0 becomes the most recent; k1 the oldest
+  ASSERT_NE(nullptr, cache.store("new", pixels(64)));
+  EXPECT_EQ(nullptr, cache.find("k1"));
+  EXPECT_NE(nullptr, cache.find("k0"));
+  const auto counters = cache.counters();
+  EXPECT_EQ(PrimitiveRasterCache::Capacity, counters.entries);
+  EXPECT_EQ(1u, counters.evicted);
+  EXPECT_GE(counters.hits, 2u);
+}
+
+TEST(PrimitiveRasterCache, BytesAreBoundedAndChargedToTheGraphicsBudget) {
+  corevideo::graphics::GraphicsResourceBudget budget(1024ull * 1024 * 1024);
+  {
+    PrimitiveRasterCache cache(&budget);
+    const size_t big = size_t(PrimitiveRasterCache::ByteBudget / 3);
+    for (int i = 0; i < 6; ++i) ASSERT_NE(nullptr, cache.store("big" + std::to_string(i), pixels(big)));
+    EXPECT_LE(cache.counters().bytes, PrimitiveRasterCache::ByteBudget);
+    EXPECT_EQ(cache.counters().bytes, budget.counters().cpuBytes);  // every kept byte is charged
+    EXPECT_EQ(nullptr, cache.store("huge", pixels(size_t(PrimitiveRasterCache::ByteBudget) + 4)));
+  }
+  EXPECT_EQ(0u, budget.counters().cpuBytes);  // the charge leaves with the cache
+  // A budget without room keeps nothing; drawing still uses the caller's copy.
+  corevideo::graphics::GraphicsResourceBudget tight(1024);
+  PrimitiveRasterCache refused(&tight);
+  EXPECT_EQ(nullptr, refused.store("x", pixels(4096)));
+  EXPECT_EQ(0u, refused.counters().entries);
+  EXPECT_EQ(1u, refused.counters().refused);
+}
+
+}  // namespace

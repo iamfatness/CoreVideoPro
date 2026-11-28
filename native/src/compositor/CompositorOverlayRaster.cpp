@@ -9,6 +9,7 @@
 #include <dxgi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iterator>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include "compositor/CompositorFaultInjection.h"
 #include "compositor/OverlayRasterFrontHalf.h"
 #include "compositor/ShapeShadowRaster.h"
+#include "compositor/PrimitiveRasterCache.h"
 #include "graphics/GraphicsFontsDirectWrite.h"
 #include "modules/OverlayTileRaster.h"
 #include "core/ComApartmentLifetime.h"
@@ -526,13 +528,39 @@ compositor::shapeshadow::Outline shadowOutline(const graphics::GraphicsPrimitive
 // Composites a shape's shadow (styles P4) under the shape. The pixels come
 // finished from ShapeShadowRaster.h (the Mac raster composites the same
 // bytes); here they are drawn 1:1 in device pixels, inside the shadow clip.
+// The shadow raster is a pure function of these arguments, so a cached result
+// for the exact same arguments is the same bytes (perf/designer-layer-cache).
+std::string shadowCacheKey(const compositor::shapeshadow::Outline& o, const graphics::GraphicsShapeShadow& s,
+                           const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY, D2D1_SIZE_U size) {
+  using C = compositor::PrimitiveRasterCache;
+  std::string key = "shadow|";
+  C::put(key, uint64_t(o.kind));
+  for (double v : {o.x, o.y, o.width, o.height, o.cornerRadius}) C::put(key, v);
+  C::put(key, uint64_t(o.points.size()));
+  for (const auto& point : o.points) { C::put(key, point.x); C::put(key, point.y); }
+  C::put(key, uint64_t(s.color));
+  for (double v : {s.dx, s.dy, s.blur, s.spread, p.opacity, p.shadowClip.x, p.shadowClip.y, p.shadowClip.width,
+                   p.shadowClip.height, double(scale), double(offsetX), double(offsetY)}) C::put(key, v);
+  C::put(key, uint64_t(size.width)); C::put(key, uint64_t(size.height));
+  return key;
+}
+
 bool drawShapeShadow(ID2D1RenderTarget& target, const graphics::GraphicsPrimitive& p, float scale, float offsetX,
-                     float offsetY) {
+                     float offsetY, compositor::PrimitiveRasterCache* cache) {
   const auto& s = *p.shapeShadow;
   const auto size = target.GetPixelSize();
   const auto& c = p.shadowClip;
-  const auto shadow = compositor::shapeshadow::rasterize(shadowOutline(p), s.color, s.dx, s.dy, s.blur, s.spread,
-      p.opacity, c.x, c.y, c.width, c.height, scale, offsetX, offsetY, int(size.width), int(size.height));
+  const auto outline = shadowOutline(p);
+  compositor::shapeshadow::ShadowRaster shadow;
+  const auto key = cache ? shadowCacheKey(outline, s, p, scale, offsetX, offsetY, size) : std::string{};
+  if (const auto* hit = cache ? cache->find(key) : nullptr) {
+    shadow.x = hit->x; shadow.y = hit->y; shadow.width = hit->width; shadow.height = hit->height; shadow.bgra = hit->bgra;
+  } else {
+    shadow = compositor::shapeshadow::rasterize(outline, s.color, s.dx, s.dy, s.blur, s.spread,
+        p.opacity, c.x, c.y, c.width, c.height, scale, offsetX, offsetY, int(size.width), int(size.height));
+    if (cache && !shadow.refused)
+      cache->store(key, compositor::PrimitiveRasterCache::Entry{shadow.x, shadow.y, shadow.width, shadow.height, shadow.bgra, {}});
+  }
   if (shadow.refused) return false;
   if (shadow.width <= 0 || shadow.height <= 0) return true;
   ComPtrLite<ID2D1Bitmap> bitmap;
@@ -552,9 +580,228 @@ bool drawShapeShadow(ID2D1RenderTarget& target, const graphics::GraphicsPrimitiv
 }
 }  // namespace
 
+// One vector primitive (shape or text) under the caller's transform and clip.
+// False: a resource failed (the caller marks the raster incomplete).
+bool CompositorOverlayRaster::drawVector(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p) {
+  bool complete = true;
+  const auto& b = p.box;
+  ComPtrLite<ID2D1SolidColorBrush> stroke;
+  if (p.strokeWidth > 0) {
+    if (SUCCEEDED(target->CreateSolidColorBrush(d2dColorFromArgb(p.strokeColor), stroke.put())))
+      stroke->SetOpacity(float(p.opacity));
+    else complete = false;
+  }
+  const auto inset = p.strokeWidth / 2;
+  if (p.type == "line") {
+    if (stroke) target->DrawLine(
+        D2D1::Point2F(float(b.x + inset), float(p.lineRises ? b.y + b.height - inset : b.y + inset)),
+        D2D1::Point2F(float(b.x + b.width - inset), float(p.lineRises ? b.y + inset : b.y + b.height - inset)),
+        stroke.get(), float(p.strokeWidth));
+    return complete;
+  }
+  ComPtrLite<ID2D1SolidColorBrush> solid;
+  ComPtrLite<ID2D1LinearGradientBrush> gradient;
+  ComPtrLite<ID2D1RadialGradientBrush> radial;
+  ID2D1Brush* brush = nullptr;
+  if (p.gradient) {
+    // Graphics styles P2: N stops (gamma 2.2, clamp: D2D's defaults, which
+    // CoreTextOverlayRaster's CGGradient matches).
+    D2D1_GRADIENT_STOP stops[8];
+    const auto count = std::min<size_t>(p.gradient->stops.size(), 8);
+    for (size_t s = 0; s < count; ++s)
+      stops[s] = {float(p.gradient->stops[s].offset), d2dColorFromArgb(p.gradient->stops[s].color)};
+    ComPtrLite<ID2D1GradientStopCollection> collection;
+    if (SUCCEEDED(target->CreateGradientStopCollection(stops, UINT32(count), collection.put()))) {
+      if (p.gradient->radial) {
+        const auto centre = D2D1::Point2F(float(b.x + b.width * p.gradient->centerX), float(b.y + b.height * p.gradient->centerY));
+        if (SUCCEEDED(target->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(centre, D2D1::Point2F(0, 0),
+                float(b.width / 2), float(b.height / 2)), collection.get(), radial.put()))) brush = radial.get();
+      } else {
+        const auto line = graphics::linearGradientLine(*p.gradient, b);
+        if (SUCCEEDED(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(float(line[0]), float(line[1])), D2D1::Point2F(float(line[2]), float(line[3]))),
+                collection.get(), gradient.put()))) brush = gradient.get();
+      }
+    }
+  } else if (SUCCEEDED(target->CreateSolidColorBrush(d2dColorFromArgb(p.color), solid.put()))) brush = solid.get();
+  if (!brush) complete = false;
+  else {
+    brush->SetOpacity(float(p.opacity));
+    if (p.type == "rect" && !p.polygon.empty()) {
+      // Polygon / skewed plate (styles P3): no corner radius, no stroke.
+      ComPtrLite<ID2D1PathGeometry> path;
+      ComPtrLite<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(d2dFactory_->CreatePathGeometry(path.put())) && SUCCEEDED(path->Open(sink.put()))) {
+        sink->SetFillMode(D2D1_FILL_MODE_WINDING);  // CGContextFillPath's non-zero rule
+        sink->BeginFigure(D2D1::Point2F(float(p.polygon[0].x), float(p.polygon[0].y)), D2D1_FIGURE_BEGIN_FILLED);
+        for (size_t v = 1; v < p.polygon.size(); ++v)
+          sink->AddLine(D2D1::Point2F(float(p.polygon[v].x), float(p.polygon[v].y)));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) target->FillGeometry(path.get(), brush);
+        else complete = false;
+      } else complete = false;
+    } else if (p.type == "rect") {
+      target->FillRoundedRectangle(D2D1::RoundedRect(
+          D2D1::RectF(float(b.x), float(b.y), float(b.x + b.width), float(b.y + b.height)), float(p.cornerRadius), float(p.cornerRadius)), brush);
+      if (stroke) {
+        const auto radius = float(std::max(0., p.cornerRadius - inset));
+        target->DrawRoundedRectangle(D2D1::RoundedRect(
+            D2D1::RectF(float(b.x + inset), float(b.y + inset), float(b.x + b.width - inset), float(b.y + b.height - inset)),
+            radius, radius), stroke.get(), float(p.strokeWidth));
+      }
+    } else if (p.type == "ellipse") {
+      const auto centre = D2D1::Point2F(float(b.x + b.width / 2), float(b.y + b.height / 2));
+      target->FillEllipse(D2D1::Ellipse(centre, float(b.width / 2), float(b.height / 2)), brush);
+      if (stroke) target->DrawEllipse(D2D1::Ellipse(centre, float(b.width / 2 - inset), float(b.height / 2 - inset)),
+          stroke.get(), float(p.strokeWidth));
+    }
+    else if (p.type == "text" && !p.text.empty()) {
+      const auto text = widenUtf8(p.text);
+      // System family, else a pack font from the private collection, else a
+      // missing pack font's fallback with a warning (graphics styles P8).
+      const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
+      ComPtrLite<IDWriteTextFormat> format;
+      ComPtrLite<IDWriteTextLayout> layout;
+      const bool ready = font.available() &&
+          SUCCEEDED(dwriteFactory_->CreateTextFormat(font.family.c_str(), font.collection.get(), DWRITE_FONT_WEIGHT(p.fontWeight),
+              p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+              float(p.fontSize), L"", format.put()));
+      if (!ready) { complete = false; workerWarning_ = font.error.empty() ? "Requested graphics font is unavailable: " + p.font : font.error; }
+      else {
+        if (!font.warning.empty() && workerWarning_.empty()) workerWarning_ = font.warning;
+        bool textReady = SUCCEEDED(format->SetTextAlignment(p.align == "center" ? DWRITE_TEXT_ALIGNMENT_CENTER : p.align == "right" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING)) &&
+            SUCCEEDED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)) &&
+            SUCCEEDED(format->SetWordWrapping(p.overflow == "wrap-then-ellipsis" ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP));
+        const float lineHeight = float(p.fontSize * p.lineHeight);
+        textReady = textReady && SUCCEEDED(dwriteFactory_->CreateTextLayout(text.c_str(), UINT32(text.size()), format.get(),
+            float(b.width), float(std::min(b.height, double(lineHeight) * p.maxLines)), layout.put()));
+        if (textReady) {
+          ComPtrLite<IDWriteInlineObject> ellipsis;
+          DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+          textReady = SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeight, float(p.fontSize * .8))) &&
+              SUCCEEDED(dwriteFactory_->CreateEllipsisTrimmingSign(format.get(), ellipsis.put())) &&
+              SUCCEEDED(layout->SetTrimming(&trim, ellipsis.get()));
+        }
+        // letterSpacing (graphics styles P1): trailing spacing after every
+        // character, as GraphicsTemplate measured it. Core Text's twin is
+        // kCTKernAttributeName (GraphicsTextLayout).
+        if (textReady && p.letterSpacing != 0) {
+          ComPtrLite<IDWriteTextLayout1> spaced;
+          textReady = SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1), reinterpret_cast<void**>(spaced.put()))) &&
+              SUCCEEDED(spaced->SetCharacterSpacing(0.f, float(p.letterSpacing), 0.f, DWRITE_TEXT_RANGE{0, UINT32(text.size())}));
+        }
+        if (textReady && (p.outline || p.shadow))
+          textReady = drawTextEffects(*d2dFactory_.get(), *target, *layout.get(), p);
+        if (textReady) target->DrawTextLayout(D2D1::Point2F(float(b.x), float(b.y)), layout.get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        else complete = false;
+      }
+    }
+  }
+  return complete;
+}
+
+// The exact inputs of one plain text draw call (drawVector's text branch) on a
+// target of this pixel size under Scale(scale) * Translation(offsetX, offsetY).
+std::string CompositorOverlayRaster::textCacheKey(const graphics::GraphicsPrimitive& p, float scale, float offsetX,
+                                                  float offsetY, D2D1_SIZE_U size) {
+  using C = compositor::PrimitiveRasterCache;
+  std::string key = "text|";
+  C::put(key, p.text); C::put(key, p.font); C::put(key, p.align); C::put(key, p.overflow);
+  C::put(key, uint64_t(p.fontWeight)); C::put(key, uint64_t(p.maxLines)); C::put(key, uint64_t(p.italic));
+  C::put(key, uint64_t(p.color)); C::put(key, uint64_t(p.strokeColor));
+  for (double v : {p.fontSize, p.lineHeight, p.letterSpacing, p.opacity, p.strokeWidth, p.box.x, p.box.y, p.box.width,
+                   p.box.height, p.clip.x, p.clip.y, p.clip.width, p.clip.height, double(scale), double(offsetX), double(offsetY)})
+    C::put(key, v);
+  C::put(key, uint64_t(p.gradient.has_value()));
+  if (p.gradient) {
+    C::put(key, uint64_t(p.gradient->radial));
+    for (double v : {p.gradient->angle, p.gradient->centerX, p.gradient->centerY}) C::put(key, v);
+    for (const auto& stop : p.gradient->stops) { C::put(key, stop.offset); C::put(key, uint64_t(stop.color)); }
+  }
+  C::put(key, uint64_t(size.width)); C::put(key, uint64_t(size.height));
+  return key;
+}
+
+// Draws a plain text primitive from the primitive cache. A miss draws the
+// same call (same transform, clip and drawVector code) alone on a scratch
+// target, keeps the pixels it touched, and composites them; a hit composites
+// the kept pixels. Either way the target receives one 1:1 nearest-neighbour
+// bitmap draw at an integer offset, which equals the direct draw byte for byte
+// (PrimitiveRasterCache.h). False: nothing was drawn; the caller draws directly
+// (a failed draw keeps the uncached path's warnings and incompleteness).
+bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale,
+                                             float offsetX, float offsetY) {
+  const auto size = target->GetPixelSize();
+  if (size.width == 0 || size.height == 0) return false;
+  const auto key = textCacheKey(p, scale, offsetX, offsetY, size);
+  compositor::PrimitiveRasterCache::Entry miss;
+  const auto* entry = primitiveCache_.find(key);
+  if (!entry) {
+    // Pixels the aliased clip can touch (one pixel of margin either side).
+    const auto& c = p.clip;
+    const double left = c.x * scale + offsetX, top = c.y * scale + offsetY;
+    const double right = (c.x + c.width) * scale + offsetX, bottom = (c.y + c.height) * scale + offsetY;
+    const int x0 = std::clamp(int(std::floor(left)) - 1, 0, int(size.width)), y0 = std::clamp(int(std::floor(top)) - 1, 0, int(size.height));
+    const int x1 = std::clamp(int(std::ceil(right)) + 1, 0, int(size.width)), y1 = std::clamp(int(std::ceil(bottom)) + 1, 0, int(size.height));
+    miss.x = x0; miss.y = y0; miss.width = std::max(0, x1 - x0); miss.height = std::max(0, y1 - y0);
+    if (miss.width <= 0 || miss.height <= 0) return false;  // off target: the direct draw keeps its warnings
+    {
+      if (!scratchTarget_ || scratchWidth_ != size.width || scratchHeight_ != size.height) {
+        scratchTarget_ = {}; scratchBitmap_ = {};
+        const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
+        if (FAILED(wicFactory_->CreateBitmap(size.width, size.height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
+                scratchBitmap_.put())) ||
+            FAILED(d2dFactory_->CreateWicBitmapRenderTarget(scratchBitmap_.get(), &properties, scratchTarget_.put()))) {
+          scratchTarget_ = {}; scratchBitmap_ = {}; return false;
+        }
+        scratchTarget_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        scratchTarget_->SetTextRenderingParams(textRenderingParams_.get());
+        scratchWidth_ = size.width; scratchHeight_ = size.height;
+      }
+      auto* scratch = scratchTarget_.get();
+      const auto before = workerWarning_;
+      workerWarning_.clear();
+      scratch->BeginDraw();
+      scratch->SetTransform(D2D1::Matrix3x2F::Identity());
+      scratch->PushAxisAlignedClip(D2D1::RectF(float(x0), float(y0), float(x1), float(y1)), D2D1_ANTIALIAS_MODE_ALIASED);
+      scratch->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
+      scratch->PopAxisAlignedClip();
+      scratch->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(offsetX, offsetY));
+      scratch->PushAxisAlignedClip(D2D1::RectF(float(c.x), float(c.y), float(c.x + c.width), float(c.y + c.height)), D2D1_ANTIALIAS_MODE_ALIASED);
+      const bool drawn = drawVector(scratch, p);
+      scratch->PopAxisAlignedClip();
+      scratch->SetTransform(D2D1::Matrix3x2F::Identity());
+      const bool ended = SUCCEEDED(scratch->EndDraw());
+      miss.warning = workerWarning_;
+      workerWarning_ = before;
+      if (!drawn || !ended) return false;
+      miss.bgra.resize(size_t(miss.width) * size_t(miss.height) * 4);
+      const WICRect rect{x0, y0, miss.width, miss.height};
+      if (FAILED(scratchBitmap_->CopyPixels(&rect, UINT(miss.width) * 4, UINT(miss.bgra.size()), miss.bgra.data()))) return false;
+    }
+    entry = primitiveCache_.store(key, miss);
+    if (!entry) entry = &miss;
+  }
+  // drawVector's success-path warning rule (a font fallback note only fills an empty warning).
+  if (!entry->warning.empty() && workerWarning_.empty()) workerWarning_ = entry->warning;
+  if (entry->width <= 0 || entry->height <= 0) return true;
+  ComPtrLite<ID2D1Bitmap> bitmap;
+  if (FAILED(target->CreateBitmap(D2D1::SizeU(UINT32(entry->width), UINT32(entry->height)), entry->bgra.data(),
+          UINT32(entry->width) * 4, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+          D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96), bitmap.put()))) return false;
+  D2D1_MATRIX_3X2_F transform{};
+  target->GetTransform(&transform);
+  target->SetTransform(D2D1::Matrix3x2F::Identity());
+  target->DrawBitmap(bitmap.get(), D2D1::RectF(float(entry->x), float(entry->y), float(entry->x + entry->width),
+      float(entry->y + entry->height)), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+  target->SetTransform(transform);
+  return true;
+}
+
 bool CompositorOverlayRaster::drawTemplate(ID2D1RenderTarget* target,
     const graphics::GraphicsDrawing& drawing, float scale, const std::map<std::string, ImageInput>& images,
-    size_t first, size_t count, float offsetX, float offsetY) {
+    size_t first, size_t count, float offsetX, float offsetY, bool cachePrimitives) {
   target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
       D2D1::Matrix3x2F::Translation(offsetX, offsetY));
   bool complete = true;
@@ -562,7 +809,12 @@ bool CompositorOverlayRaster::drawTemplate(ID2D1RenderTarget* target,
   for (size_t i = first; i < first + count; ++i) {
     const auto& p = drawing.primitives[i];
     const auto& b = p.box; const auto& c = p.clip;
-    if (p.shapeShadow && !drawShapeShadow(*target, p, scale, offsetX, offsetY)) complete = false;
+    if (p.shapeShadow && !drawShapeShadow(*target, p, scale, offsetX, offsetY, cachePrimitives ? &primitiveCache_ : nullptr))
+      complete = false;
+    // A plain text primitive is drawn from the primitive cache (one draw call,
+    // exact key): a hit skips layout and glyph rasterisation.
+    if (cachePrimitives && p.type == "text" && !p.text.empty() && !p.outline && !p.shadow &&
+        drawCachedText(target, p, scale, offsetX, offsetY)) continue;
     target->PushAxisAlignedClip(D2D1::RectF(float(c.x), float(c.y), float(c.x + c.width), float(c.y + c.height)), D2D1_ANTIALIAS_MODE_ALIASED);
     if (p.type == "image") {
       if (!p.image) complete = false;
@@ -587,119 +839,7 @@ bool CompositorOverlayRaster::drawTemplate(ID2D1RenderTarget* target,
       }
       target->PopAxisAlignedClip(); continue;
     }
-    ComPtrLite<ID2D1SolidColorBrush> stroke;
-    if (p.strokeWidth > 0) {
-      if (SUCCEEDED(target->CreateSolidColorBrush(d2dColorFromArgb(p.strokeColor), stroke.put())))
-        stroke->SetOpacity(float(p.opacity));
-      else complete = false;
-    }
-    const auto inset = p.strokeWidth / 2;
-    if (p.type == "line") {
-      if (stroke) target->DrawLine(
-          D2D1::Point2F(float(b.x + inset), float(p.lineRises ? b.y + b.height - inset : b.y + inset)),
-          D2D1::Point2F(float(b.x + b.width - inset), float(p.lineRises ? b.y + inset : b.y + b.height - inset)),
-          stroke.get(), float(p.strokeWidth));
-      target->PopAxisAlignedClip();
-      continue;
-    }
-    ComPtrLite<ID2D1SolidColorBrush> solid;
-    ComPtrLite<ID2D1LinearGradientBrush> gradient;
-    ComPtrLite<ID2D1RadialGradientBrush> radial;
-    ID2D1Brush* brush = nullptr;
-    if (p.gradient) {
-      // Graphics styles P2: N stops (gamma 2.2, clamp: D2D's defaults, which
-      // CoreTextOverlayRaster's CGGradient matches).
-      D2D1_GRADIENT_STOP stops[8];
-      const auto count = std::min<size_t>(p.gradient->stops.size(), 8);
-      for (size_t s = 0; s < count; ++s)
-        stops[s] = {float(p.gradient->stops[s].offset), d2dColorFromArgb(p.gradient->stops[s].color)};
-      ComPtrLite<ID2D1GradientStopCollection> collection;
-      if (SUCCEEDED(target->CreateGradientStopCollection(stops, UINT32(count), collection.put()))) {
-        if (p.gradient->radial) {
-          const auto centre = D2D1::Point2F(float(b.x + b.width * p.gradient->centerX), float(b.y + b.height * p.gradient->centerY));
-          if (SUCCEEDED(target->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(centre, D2D1::Point2F(0, 0),
-                  float(b.width / 2), float(b.height / 2)), collection.get(), radial.put()))) brush = radial.get();
-        } else {
-          const auto line = graphics::linearGradientLine(*p.gradient, b);
-          if (SUCCEEDED(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
-                  D2D1::Point2F(float(line[0]), float(line[1])), D2D1::Point2F(float(line[2]), float(line[3]))),
-                  collection.get(), gradient.put()))) brush = gradient.get();
-        }
-      }
-    } else if (SUCCEEDED(target->CreateSolidColorBrush(d2dColorFromArgb(p.color), solid.put()))) brush = solid.get();
-    if (!brush) complete = false;
-    else {
-      brush->SetOpacity(float(p.opacity));
-      if (p.type == "rect" && !p.polygon.empty()) {
-        // Polygon / skewed plate (styles P3): no corner radius, no stroke.
-        ComPtrLite<ID2D1PathGeometry> path;
-        ComPtrLite<ID2D1GeometrySink> sink;
-        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(path.put())) && SUCCEEDED(path->Open(sink.put()))) {
-          sink->SetFillMode(D2D1_FILL_MODE_WINDING);  // CGContextFillPath's non-zero rule
-          sink->BeginFigure(D2D1::Point2F(float(p.polygon[0].x), float(p.polygon[0].y)), D2D1_FIGURE_BEGIN_FILLED);
-          for (size_t v = 1; v < p.polygon.size(); ++v)
-            sink->AddLine(D2D1::Point2F(float(p.polygon[v].x), float(p.polygon[v].y)));
-          sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-          if (SUCCEEDED(sink->Close())) target->FillGeometry(path.get(), brush);
-          else complete = false;
-        } else complete = false;
-      } else if (p.type == "rect") {
-        target->FillRoundedRectangle(D2D1::RoundedRect(
-            D2D1::RectF(float(b.x), float(b.y), float(b.x + b.width), float(b.y + b.height)), float(p.cornerRadius), float(p.cornerRadius)), brush);
-        if (stroke) {
-          const auto radius = float(std::max(0., p.cornerRadius - inset));
-          target->DrawRoundedRectangle(D2D1::RoundedRect(
-              D2D1::RectF(float(b.x + inset), float(b.y + inset), float(b.x + b.width - inset), float(b.y + b.height - inset)),
-              radius, radius), stroke.get(), float(p.strokeWidth));
-        }
-      } else if (p.type == "ellipse") {
-        const auto centre = D2D1::Point2F(float(b.x + b.width / 2), float(b.y + b.height / 2));
-        target->FillEllipse(D2D1::Ellipse(centre, float(b.width / 2), float(b.height / 2)), brush);
-        if (stroke) target->DrawEllipse(D2D1::Ellipse(centre, float(b.width / 2 - inset), float(b.height / 2 - inset)),
-            stroke.get(), float(p.strokeWidth));
-      }
-      else if (p.type == "text" && !p.text.empty()) {
-        const auto text = widenUtf8(p.text);
-        // System family, else a pack font from the private collection, else a
-        // missing pack font's fallback with a warning (graphics styles P8).
-        const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
-        ComPtrLite<IDWriteTextFormat> format;
-        ComPtrLite<IDWriteTextLayout> layout;
-        const bool ready = font.available() &&
-            SUCCEEDED(dwriteFactory_->CreateTextFormat(font.family.c_str(), font.collection.get(), DWRITE_FONT_WEIGHT(p.fontWeight),
-                p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                float(p.fontSize), L"", format.put()));
-        if (!ready) { complete = false; workerWarning_ = font.error.empty() ? "Requested graphics font is unavailable: " + p.font : font.error; }
-        else {
-          if (!font.warning.empty() && workerWarning_.empty()) workerWarning_ = font.warning;
-          bool textReady = SUCCEEDED(format->SetTextAlignment(p.align == "center" ? DWRITE_TEXT_ALIGNMENT_CENTER : p.align == "right" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING)) &&
-              SUCCEEDED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)) &&
-              SUCCEEDED(format->SetWordWrapping(p.overflow == "wrap-then-ellipsis" ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP));
-          const float lineHeight = float(p.fontSize * p.lineHeight);
-          textReady = textReady && SUCCEEDED(dwriteFactory_->CreateTextLayout(text.c_str(), UINT32(text.size()), format.get(),
-              float(b.width), float(std::min(b.height, double(lineHeight) * p.maxLines)), layout.put()));
-          if (textReady) {
-            ComPtrLite<IDWriteInlineObject> ellipsis;
-            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-            textReady = SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeight, float(p.fontSize * .8))) &&
-                SUCCEEDED(dwriteFactory_->CreateEllipsisTrimmingSign(format.get(), ellipsis.put())) &&
-                SUCCEEDED(layout->SetTrimming(&trim, ellipsis.get()));
-          }
-          // letterSpacing (graphics styles P1): trailing spacing after every
-          // character, as GraphicsTemplate measured it. Core Text's twin is
-          // kCTKernAttributeName (GraphicsTextLayout).
-          if (textReady && p.letterSpacing != 0) {
-            ComPtrLite<IDWriteTextLayout1> spaced;
-            textReady = SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1), reinterpret_cast<void**>(spaced.put()))) &&
-                SUCCEEDED(spaced->SetCharacterSpacing(0.f, float(p.letterSpacing), 0.f, DWRITE_TEXT_RANGE{0, UINT32(text.size())}));
-          }
-          if (textReady && (p.outline || p.shadow))
-            textReady = drawTextEffects(*d2dFactory_.get(), *target, *layout.get(), p);
-          if (textReady) target->DrawTextLayout(D2D1::Point2F(float(b.x), float(b.y)), layout.get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-          else complete = false;
-        }
-      }
-    }
+    if (!drawVector(target, p)) complete = false;
     target->PopAxisAlignedClip();
   }
   target->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -786,6 +926,10 @@ ID3D11ShaderResourceView* CompositorOverlayRaster::rasterOverlayTexture(
   return activeLease_ && activeLease_->asset ? activeLease_->asset->view.get() : nullptr;
 }
 
+double CompositorOverlayRaster::activePrepareMs() const {
+  return activeLease_ && activeLease_->asset ? activeLease_->asset->prepareMs : 0;
+}
+
 std::shared_ptr<const graphics::GraphicsRunLayout> CompositorOverlayRaster::activeRuns() const {
   return activeLease_ && activeLease_->asset ? activeLease_->asset->runs : nullptr;
 }
@@ -833,6 +977,7 @@ std::vector<uint8_t> CompositorOverlayRaster::thumbnailPng(const CompositorOverl
 }
 CompositorOverlayRaster::Cache::Result CompositorOverlayRaster::prepareRaster(const Request& request) {
   compositor::invokeOverlayRasterPrepareHook();  // test seam; a no-op unless a test installs a hook
+  const auto prepareStarted = std::chrono::steady_clock::now();
   thread_local core::ComApartmentLifetime apartment;
   const auto& overlay = request.overlay;
   const int widthPx = request.width, heightPx = request.height;
@@ -922,6 +1067,8 @@ CompositorOverlayRaster::Cache::Result CompositorOverlayRaster::prepareRaster(co
   d2dTarget->BeginDraw();
   d2dTarget->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
   bool resourcesComplete = true;
+  // Thumbnails run on the library worker: only the preparation owner touches the primitive cache.
+  const bool cachePrimitives = primitiveCacheEnabled_.load(std::memory_order_relaxed) && !request.thumbnail;
   if (overlay.graphicsTemplate) {
     // P9: glass plates travel with the prepared raster (BackdropBlur.h).
     auto backdrops = request.thumbnail ? nullptr : graphics::collectBackdrops(drawing);
@@ -931,13 +1078,13 @@ CompositorOverlayRaster::Cache::Result CompositorOverlayRaster::prepareRaster(co
         const auto& slice = runs->slices[i];
         if (slice.width <= 0 || slice.height <= 0) continue;
         resourcesComplete = drawTemplate(d2dTarget.get(), drawing, scale, images, run.first, run.count,
-            float(slice.x - run.source.x * scale), float(slice.y - run.source.y * scale)) && resourcesComplete;
+            float(slice.x - run.source.x * scale), float(slice.y - run.source.y * scale), cachePrimitives) && resourcesComplete;
       }
       runs->drawing = std::make_shared<const graphics::GraphicsDrawing>(std::move(drawing));
       if (backdrops) backdrops->motion = runs->drawing;
       entry->runs = std::move(runs);
     } else {
-      resourcesComplete = drawTemplate(d2dTarget.get(), drawing, scale, images, 0, drawing.primitives.size());
+      resourcesComplete = drawTemplate(d2dTarget.get(), drawing, scale, images, 0, drawing.primitives.size(), 0, 0, cachePrimitives);
     }
     entry->backdrops = std::move(backdrops);
   } else {
@@ -1049,6 +1196,7 @@ CompositorOverlayRaster::Cache::Result CompositorOverlayRaster::prepareRaster(co
   // retain their own charge through cache/device retirement.
   pixels = {}; d2dTarget = {}; bitmap = {}; images.clear(); imageInput.frame = {};
   budget->finishPreparation();
+  entry->prepareMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prepareStarted).count();
   return {std::move(entry), textureBytes, workerWarning_};
 }
 

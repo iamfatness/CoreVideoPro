@@ -743,6 +743,71 @@ keystroke to frame p50 16-31 ms and p95 26-38 ms over two runs of two templates
 (the plain lower third first gets a text layer added, as its only text layer
 shows a required variable). Before this change the canvas
 did not show typed text until Enter or focus loss.
+
+**Primitive raster cache (perf/designer-layer-cache, step 3).** Measured first
+(`timing.compileMs` / `timing.rasterMs` on each authored observation, read by
+the probe): the private compile is 0.5-2 ms; the raster was 9 ms for the plain
+corporate-clarity lower third, 6.5 ms of it the plate's 24 px shape shadow,
+and 2.5-3 ms for the glass one. What changed, all byte-identical to the
+uncached raster:
+
+- `compositor/PrimitiveRasterCache.h`: the overlay raster (`CompositorOverlayRaster`,
+  shared by Program and the private preview) keeps the pixels of single draw
+  calls, keyed on the exact inputs of that call: a plain text primitive (no
+  outline or shadow) and every shape shadow. A hit is drawn as one 1:1
+  nearest-neighbour bitmap at an integer offset, which on the D2D software target
+  equals the draw call itself byte for byte. Two overlapping draws merged into
+  one bitmap do not (they differ by up to 1 LSB; measured), so the unit is one
+  draw call, never a layer. Shapes, lines, images and text with outline or
+  shadow keep drawing directly (cheap, or several draw calls).
+- The key is absolute (device transform, box, clip and every style input), not
+  position-relative: D2D maps template coordinates to pixels in float, so reusing
+  a raster at another sub-pixel phase could differ. Policy: a primitive whose own
+  inputs changed (including a fractional or integer move) re-rasterises; every
+  untouched primitive hits. Dragging one layer re-rasterises that layer only;
+  typing re-rasterises the text that changed, and the shadow hits.
+- Bounds: 64 entries and 16 MiB per raster, least recently used first, every kept
+  byte charged to `GraphicsResourceBudget::tryRetain` (a refusal just skips
+  caching). The private preview's raster dies with its grade backend when the
+  Designer's demand ends; Program's raster keeps its bounded cache.
+- `ShapeShadowRaster.h` `blurValues`: column passes in memory order and an exact
+  multiply-high division instead of a divide per sample, bit-identical to the
+  reference box passes (6.5 to 4.2 ms for that shadow; shared with the Mac).
+- An admitted authored revision is submitted to the grade worker at once
+  (`GradePreviewController::submitAuthored`, from the pump and the command path)
+  instead of at the next render tick; request sequences stay strictly increasing.
+
+| change | re-rasterised | from the cache |
+|---|---|---|
+| move or resize a shape layer | that shape and its shadow | every text primitive, other shadows |
+| move a text layer, resize its box (wrap) | that text | other text, all shadows |
+| type in a field | text bound to it | other text, every shadow whose shape did not change |
+| palette / colour | primitives using the changed colour | the rest |
+| whole-graphic placement x/y | nothing (texture reused, rect moves) | everything |
+| placement scale, output size | everything (new device transform) | nothing |
+| glass plate | its fill like any shape; the backdrop blur is a compositor pass every frame over what is behind it, never cached | |
+
+Proof: `PrimitiveRasterCache.EveryParityFixtureIsByteIdenticalColdAndWarm` and
+`DesignerEditsStayByteIdenticalToAFreshRaster` (moves, a fractional move, resize,
+typing, palette, glass) compare bytes exactly against the cache turned off;
+regenerating the Windows parity reference with the cache on changed nothing but
+the `commit` field. Probe, same box, before (main e1af690f) / after:
+
+| | frames/s | edit to frame p50 / p95 | raster p50 |
+|---|---|---|---|
+| Drag, plain | 39.0 -> 55.0-59.0 | 38.9 / 54.0 -> 26.8-29.3 / 38.3-43.2 ms | 9.0 -> 5.4 ms |
+| Drag, glass | 53.5 -> 62.0 | 32.0 / 43.9 -> 17.7-18.1 / 25.8-27.1 ms | 3.2 -> 1.9-2.0 ms |
+| Typing 15 Hz, plain | 15 -> 15 | 31.2 / 39.4 -> 13.3-15.4 / 19.0-25.1 ms | 9.4 -> 2.9-3.0 ms |
+| Typing 15 Hz, glass | 15 -> 15 | 12.8 / 17.3 -> 11.8-14.8 / 17.6-20.1 ms | 2.5 -> 2.5 ms |
+
+Fixed-text typing (the perf/designer-handles phase, 21 keystrokes at 8 per
+second through `PreviewWithTemplateEdit`, so every keystroke is a manifest edit:
+compile plus raster): every keystroke still gets its own frame; keystroke to
+frame p50 / p95 was 16-31 / 26-38 ms on main and is 13.0-14.5 / 17.5-20.3 ms
+with this change (two runs, plain and glass).
+
+62 frames/s is the shell's 16 ms send pacing. The compile path (whole-manifest
+parse and layout, 0.5-2 ms) was not split for geometry-only revisions.
 **Sample text** buttons under the canvas change only the preview: **Typical**
 (your draft's values; drags work on this one), **Longest name** (the first
 text variable filled to its limit, to check the layout; the other variables keep
