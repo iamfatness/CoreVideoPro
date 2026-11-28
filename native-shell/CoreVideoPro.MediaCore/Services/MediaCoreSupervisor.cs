@@ -483,7 +483,10 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         },cancellationToken).ConfigureAwait(false);
         ThrowIfRejected(response,"set-grade-preview");
     }
-    public async Task SetGradePreviewAsync(string instanceId, string sourceId, long revision,
+    public Task SetGradePreviewAsync(string instanceId, string sourceId, long revision,
+        bool enabled, MediaCoreColorGradeWire grade, CancellationToken cancellationToken = default) =>
+        SetGradePreviewAcknowledgedAsync(instanceId, sourceId, revision, enabled, grade, cancellationToken);
+    public async Task<string?> SetGradePreviewAcknowledgedAsync(string instanceId, string sourceId, long revision,
         bool enabled, MediaCoreColorGradeWire grade, CancellationToken cancellationToken = default)
     {
         var advanced = enabled && grade.Advanced is not null ? await RegisterGradeDocumentAsync(grade.Advanced,cancellationToken).ConfigureAwait(false) : null;
@@ -498,7 +501,11 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             ["grade"] = new { lut = grade.Lut, exposure = grade.Exposure, contrast = grade.Contrast,
                 saturation = grade.Saturation, temperature = grade.Temperature, advanced }
         }, cancellationToken).ConfigureAwait(false);
+        if (response.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+            error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String && code.GetString() == "grade-preview-base-mismatch")
+            throw new GradePreviewBaseMismatchException(error.TryGetProperty("message", out var text) ? text.GetString() ?? "base mismatch" : "base mismatch");
         ThrowIfRejected(response, "set-grade-preview");
+        return response.RootElement.TryGetProperty("heldBase", out var held) && held.ValueKind == JsonValueKind.String ? held.GetString() : null;
     }
 
     public async Task<NativeMediaCoreProfile?> HandshakeAsync(CancellationToken cancellationToken = default)

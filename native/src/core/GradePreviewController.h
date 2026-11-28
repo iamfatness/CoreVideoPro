@@ -4,6 +4,9 @@
 #include "rpc/Json.h"
 #include "compositor/ColorGradeParams.h"
 #include "graphics/GraphicsTimeline.h"
+#include "graphics/GraphicsAuthoringDelta.h"
+#include "graphics/GraphicsTemplate.h"
+#include "modules/Sha256.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -38,7 +41,7 @@ class GradePreviewController {
   // percentiles only when a snapshot asks. Nothing allocates per tick.
   static constexpr size_t LatencySamples = 64;
   struct Stats {
-    uint64_t admitted = 0, ready = 0, supersededBeforeReady = 0, coalesced = 0;
+    uint64_t admitted = 0, ready = 0, supersededBeforeReady = 0, coalesced = 0, deltas = 0, heldDocuments = 0;
     double admitToReadyP50Ms = 0, admitToReadyP95Ms = 0, admitToReadyMaxMs = 0, lastPrepareMs = 0;
     size_t samples = 0;
   };
@@ -48,6 +51,7 @@ class GradePreviewController {
     result.admitted = admitted_; result.ready = readyRevisions_;
     result.supersededBeforeReady = supersededBeforeReady_; result.coalesced = coalesced_;
     result.lastPrepareMs = lastPrepareMs_; result.samples = latencyCount_;
+    result.deltas = deltasApplied_; result.heldDocuments = heldDocuments();
     const size_t n = (std::min)(latencyCount_, LatencySamples);
     if (n == 0) return result;
     std::array<double, LatencySamples> sorted{};
@@ -110,7 +114,9 @@ class GradePreviewController {
 
   bool configure(const rpc::Json& command, modules::CompositorColorGrade grade,
                  bool supported, Clock::time_point now = Clock::now(),
-                 std::function<std::optional<modules::CompositorOverlayContent>(const rpc::Json&)> prepareDraft = {}) {
+                 std::function<std::optional<modules::CompositorOverlayContent>(const rpc::Json&)> prepareDraft = {},
+                 bool* baseMismatch = nullptr) {
+    if (baseMismatch) *baseMismatch = false;
     const rpc::Json* draftInput = nullptr;
     const auto id = command.getString("instanceId"), source = command.getString("sourceId");
     const auto number = command.getNumber("revision", -1);
@@ -199,6 +205,16 @@ class GradePreviewController {
           return true;
         }
       }
+    }
+    // A new revision. A Designer delta is resolved against this preview's held
+    // document now, on arrival, so a coalesced waiting draft is always complete.
+    rpc::Json resolved;
+    std::optional<Held> held;
+    if (draftInput) {
+      if (!resolveDraft(*draftInput, found == active_.end() ? nullptr : &found->second, resolved, held, baseMismatch)) return false;
+      if (!resolved.isNull()) draftInput = &resolved;
+    }
+    if (found != active_.end()) {
       // An authored revision is in flight: hold this newer draft in the single
       // waiting slot (replacing an older waiting draft) instead of preparing it
       // now. promote() admits it when the in-flight revision settles.
@@ -206,6 +222,7 @@ class GradePreviewController {
         if (found->second.next) ++coalesced_;
         found->second.next = Waiting{std::move(demand), *draftInput};
         found->second.renewed = now;
+        found->second.held = std::move(held);
         return true;
       }
     }
@@ -229,8 +246,20 @@ class GradePreviewController {
       found->second.renewed = now;
     }
     found->second.authored = draftInput != nullptr;
+    found->second.held = std::move(held);
     admit(found->second, now, prepareMs);
     return true;
+  }
+
+  // The shell's name (hash) of the document this preview holds for deltas, or
+  // empty when it holds none. Echoed in the set-grade-preview acknowledgement:
+  // the shell sends a delta only against a base the core has confirmed.
+  std::string heldBase(const std::string& instanceId) const {
+    const auto found = active_.find(instanceId);
+    return found != active_.end() && found->second.held ? found->second.held->label : std::string{};
+  }
+  size_t heldDocuments() const {
+    return size_t(std::count_if(active_.begin(), active_.end(), [](const auto& entry) { return entry.second.held.has_value(); }));
   }
 
   // Submits the admitted revisions now instead of at the next render tick, when
@@ -351,6 +380,7 @@ class GradePreviewController {
     rpc::Json authoring = rpc::Json::Object{{"inFlightCadence", "render-tick"},
       {"inFlightBoundMs", double(std::chrono::milliseconds(InFlightBound).count())}, {"revisionsAdmitted", double(stats.admitted)}, {"revisionsReady", double(stats.ready)},
       {"revisionsSupersededBeforeReady", double(stats.supersededBeforeReady)}, {"revisionsCoalesced", double(stats.coalesced)},
+      {"deltasApplied", double(stats.deltas)}, {"heldDocuments", double(stats.heldDocuments)},
       {"latencySamples", double((std::min)(stats.samples, LatencySamples))},
       {"admittedToReadyP50Ms", stats.admitToReadyP50Ms}, {"admittedToReadyP95Ms", stats.admitToReadyP95Ms},
       {"admittedToReadyMaxMs", stats.admitToReadyMaxMs}, {"lastPrepareMs", stats.lastPrepareMs}, {"lastCompileMs", lastCompileMs}};
@@ -380,6 +410,70 @@ class GradePreviewController {
     }
     return request;
   }
+  // The edited template document a Designer preview holds for deltas
+  // (perf/designer-delta-edits): the shell's hash of it (`label`), its package
+  // root, and either the manifest text it arrived as (parsed on the first delta)
+  // or the document a delta produced. One per preview, dropped with its entry.
+  struct Entry;
+  struct Held {
+    std::string label, packageRoot, manifest;
+    std::optional<rpc::Json> document;
+  };
+  static bool hexHash(const rpc::Json* value) {
+    return value && value->isString() && value->asString().size() == 64 &&
+        std::all_of(value->asString().begin(), value->asString().end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+  }
+  // Resolves the draft's scratch. A full manifest is held as text; a delta
+  // ({base, hash, ops, packageRoot?}) is applied to the held document of the
+  // same base and replaced by the core-only document form GraphicsInstances
+  // compiles without re-parsing. A missing or different base reports
+  // baseMismatch (the shell then sends the whole document). The core-only form
+  // is refused from the wire.
+  bool resolveDraft(const rpc::Json& draft, Entry* entry, rpc::Json& resolved, std::optional<Held>& held, bool* baseMismatch) {
+    const auto* scratch = draft.isObject() ? draft.get("scratch") : nullptr;
+    if (!scratch || !scratch->isObject()) return true;  // none (no held base), or malformed: the draft reader decides
+    for (const char* internal : {"document", "canonical", "canonicalHash"}) if (scratch->get(internal)) return false;
+    const auto packageRoot = scratch->getString("packageRoot");
+    if (const auto* manifest = scratch->get("manifest")) {
+      if (manifest->isString() && hexHash(scratch->get("hash")))
+        held = Held{scratch->getString("hash"), packageRoot, manifest->asString(), std::nullopt};
+      return true;
+    }
+    const auto* base = scratch->get("base");
+    if (!base) return true;
+    for (const auto& [key, value] : scratch->asObject())
+      if (key != "base" && key != "hash" && key != "ops" && key != "packageRoot") return false;
+    if (!hexHash(base) || !hexHash(scratch->get("hash")) || !scratch->get("ops")) return false;
+    if (!entry || !entry->held || entry->held->label != base->asString() || entry->held->packageRoot != packageRoot) {
+      if (baseMismatch) *baseMismatch = true;
+      return false;
+    }
+    auto& source = *entry->held;
+    if (!source.document) {
+      std::string error;
+      source.document = graphics::GraphicsTemplate::parseDocument(source.manifest, error);
+      if (!source.document) { if (baseMismatch) *baseMismatch = true; return false; }
+      source.manifest.clear();  // the parsed document replaces the text
+    }
+    rpc::Json document;
+    std::string error;
+    if (!graphics::applyAuthoringDelta(*source.document, *scratch->get("ops"), document, error)) return false;
+    auto canonical = document.stringify();
+    if (canonical.size() > 256 * 1024) return false;
+    const auto digest = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(canonical.data()), canonical.size());
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string canonicalHash;
+    for (auto byte : digest) { canonicalHash += digits[byte >> 4]; canonicalHash += digits[byte & 15]; }
+    rpc::Json::Object internal{{"document", document}, {"canonical", std::move(canonical)}, {"canonicalHash", std::move(canonicalHash)},
+        {"hash", scratch->getString("hash")}};
+    if (scratch->get("packageRoot")) internal.emplace("packageRoot", packageRoot);
+    rpc::Json::Object copy = draft.asObject();
+    copy["scratch"] = rpc::Json(std::move(internal));
+    resolved = rpc::Json(std::move(copy));
+    held = Held{scratch->getString("hash"), packageRoot, {}, std::move(document)};
+    ++deltasApplied_;
+    return true;
+  }
   // A validated control envelope whose draft has not been prepared yet.
   struct Waiting { modules::GradePreviewDemand demand; rpc::Json draft; };
   struct Entry {
@@ -400,6 +494,7 @@ class GradePreviewController {
     bool settled = false;
     bool authored = false;           // the current revision came from a graphics draft
     std::optional<Waiting> next;     // newest draft held while `demand` is in flight
+    std::optional<Held> held;        // document of the newest accepted revision, for deltas
   };
   void admit(Entry& entry, Clock::time_point now, double prepareMs) {
     entry.admitted = now; entry.prepareMs = prepareMs; entry.admittedToReadyMs = 0; entry.settled = false;
@@ -480,6 +575,7 @@ class GradePreviewController {
   Clock::time_point lastTick_{};
   bool submitted_ = false;
   int64_t lastSequence_ = 0;
+  uint64_t deltasApplied_ = 0;
   uint64_t admitted_ = 0, readyRevisions_ = 0, supersededBeforeReady_ = 0, coalesced_ = 0;
   double lastPrepareMs_ = 0;
   std::array<double, LatencySamples> latencies_{};

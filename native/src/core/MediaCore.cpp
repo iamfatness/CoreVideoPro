@@ -1277,7 +1277,7 @@ size_t MediaCore::promoteGradePreviews() {
   return admitted;
 }
 
-bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded) {
+bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded, bool* baseMismatch) {
   if (overloaded) *overloaded = false;
   if (command.get("renewOnly") && command.get("renewOnly")->asBool()) return gradePreviews_.renew(command);
   const auto* grade = command.get("grade");
@@ -1290,7 +1290,7 @@ bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded
   bool draftBusy = false;
   const bool accepted = gradePreviews_.configure(command, grade ? readColorGrade(*grade) : modules::CompositorColorGrade{},
       modules_.compositor->supportsGradePreview(), GradePreviewController::Clock::now(),
-      [this, &draftBusy](const rpc::Json& draft) { return graphicsInstances_.authoringPreview(draft, &draftBusy); });
+      [this, &draftBusy](const rpc::Json& draft) { return graphicsInstances_.authoringPreview(draft, &draftBusy); }, baseMismatch);
   if (overloaded) *overloaded = !accepted && (draftBusy || gradePreviews_.eventsRefused() != refusedBefore);
   // A newly admitted authored revision goes to the worker now, not at the next tick.
   if (accepted && gradePreviews_.admittedCount() != admittedBefore)
@@ -1357,9 +1357,9 @@ void MediaCore::applyCommandMutation(const rpc::Json& command) {
     if (enabled && enabled->isBool()) zoomEngineRuntime_->setThumbnailDemand(enabled->asBool());
     else commandProtocolFailures_.push_back("invalid-zoom-thumbnail-demand");
   } else if (type == "set-grade-preview") {
-    bool overloaded = false;
-    if (!configureGradePreview(command, &overloaded))
-      commandProtocolFailures_.push_back(overloaded ? "grade-preview-overloaded" : "invalid-grade-preview");
+    bool overloaded = false, baseMismatch = false;
+    if (!configureGradePreview(command, &overloaded, &baseMismatch))
+      commandProtocolFailures_.push_back(baseMismatch ? "grade-preview-base-mismatch" : overloaded ? "grade-preview-overloaded" : "invalid-grade-preview");
   } else if (type == "set-source-policy") {
     setSourcePolicy(command);
   } else if (type == "set-output-profile") {

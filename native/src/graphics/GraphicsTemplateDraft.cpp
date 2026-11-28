@@ -27,19 +27,42 @@ bool GraphicsTemplateDraft::submit(std::string manifest,const std::string& expec
   wanted_=key; pending_=std::make_shared<const Request>(Request{std::move(manifest),expectedHash,key,std::move(packageRoot),std::move(parent),std::move(fields),std::move(brand)});
   if(!worker_.joinable()) worker_=std::thread([this]{run();}); wake_.notify_one(); return true;
 }
+bool GraphicsTemplateDraft::submitDocument(Json document,std::string canonical,const std::string& canonicalHash,std::shared_ptr<const GraphicsTemplate> parent,std::string& key,Json fields,Json brand,std::string packageRoot, bool* busy) {
+  if (busy) *busy = false;
+  if(!parent || !document.isObject() || canonical.empty() || canonical.size()>256*1024 || canonicalHash.size()!=64 ||
+      !std::all_of(canonicalHash.begin(),canonicalHash.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');})) return false;
+  std::string assets; for(const auto& entry:parent->assets()) assets+=entry.first+":"+entry.second->sha256+";";
+  const auto values=fields.stringify()+brand.stringify()+packageRoot;
+  key=canonicalHash+":"+hex(parent->hash())+":"+hex(modules::hashing::sha256(reinterpret_cast<const uint8_t*>(assets.data()),assets.size()))+":"+hex(modules::hashing::sha256(reinterpret_cast<const uint8_t*>(values.data()),values.size()));
+  std::unique_lock lock(mutex_,std::try_to_lock);
+  if (!lock.owns_lock()) { if (busy) *busy = true; return false; }
+  if (stopping_) return false;
+  if(wanted_==key) return true;
+  Request request{{},canonicalHash,key,std::move(packageRoot),std::move(parent),std::move(fields),std::move(brand)};
+  request.document=std::make_shared<const Json>(std::move(document)); request.canonical=std::move(canonical);
+  wanted_=key; pending_=std::make_shared<const Request>(std::move(request));
+  if(!worker_.joinable()) worker_=std::thread([this]{run();}); wake_.notify_one(); return true;
+}
 void GraphicsTemplateDraft::run() {
   for(;;) {
     std::shared_ptr<const Request> request;
     {std::unique_lock lock(mutex_);wake_.wait(lock,[&]{return stopping_||pending_;});if(stopping_) return;request=std::move(pending_);}
     const auto compileStarted=std::chrono::steady_clock::now();
     auto result=std::make_shared<Publication>(); result->key=request->key;
-    if(hex(modules::hashing::sha256(reinterpret_cast<const uint8_t*>(request->manifest.data()),request->manifest.size()))!=request->expectedHash) result->error="private-template-hash-mismatch";
+    // A document request (a Designer delta applied by the core to its held base)
+    // skips the text hash check and the parse: its hash is the core's own hash of
+    // the document's canonical form. Everything after the parse is identical.
+    const auto load=[&](GraphicsAssets assets) {
+      return request->document ? GraphicsTemplate::loadDocument(*request->document,request->canonical,result->error,std::move(assets))
+                               : GraphicsTemplate::load(request->manifest,result->error,std::move(assets));
+    };
+    if(!request->document && hex(modules::hashing::sha256(reinterpret_cast<const uint8_t*>(request->manifest.data()),request->manifest.size()))!=request->expectedHash) result->error="private-template-hash-mismatch";
     else {
-      auto parsed=hex(request->parent->hash())==request->expectedHash ? request->parent : GraphicsTemplate::load(request->manifest,result->error);
+      auto parsed=hex(request->parent->hash())==request->expectedHash ? request->parent : load({});
       if (parsed && !request->packageRoot.empty()) {
         GraphicsAssets assets;
         if (loadGraphicsAssets(parsed->document(), request->packageRoot, assets, result->error))
-          result->definition = GraphicsTemplate::load(request->manifest, result->error, std::move(assets));
+          result->definition = load(std::move(assets));
       } else if(parsed==request->parent) result->definition=parsed;
       else if(parsed) {
         GraphicsAssets assets;
@@ -47,7 +70,7 @@ void GraphicsTemplateDraft::run() {
           const auto found=request->parent->assets().find(declaration.getString("id"));
           if(found!=request->parent->assets().end()) assets.emplace(found->first,found->second);
         }
-        result->definition=GraphicsTemplate::load(request->manifest,result->error,std::move(assets));
+        result->definition=load(std::move(assets));
       }
     }
     if(result->definition && request->fields.isObject()) {

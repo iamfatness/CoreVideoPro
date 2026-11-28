@@ -131,8 +131,20 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
   if (!readRevision(draft, revision) || !revision.fieldsReady) return {};
   hashRevision(templateId, revision);
   if(revision.definition) {
-    const auto* scratch=draft.get("scratch"); std::string manifest,expected,packageRoot;
-    if(scratch && !scratch->isNull()) {
+    const auto* scratch=draft.get("scratch"); std::string manifest,expected,packageRoot,canonical,canonicalHash;
+    const Json* document=nullptr;
+    if(scratch && scratch->isObject() && scratch->get("document")) {
+      // The core's own resolution of a Designer delta (GradePreviewController):
+      // never a wire form, which the controller refuses before this point.
+      for (const auto& [key, value] : scratch->asObject())
+        if ((key != "document" && key != "canonical" && key != "canonicalHash" && key != "hash" && key != "packageRoot") ||
+            (key != "document" && !value.isString())) return {};
+      document=scratch->get("document");
+      if(!document->isObject() || !scratch->get("hash") || !scratch->get("canonical") || !scratch->get("canonicalHash")) return {};
+      packageRoot = scratch->getString("packageRoot");
+      if (packageRoot.size() > 2048 || packageRoot.find('\0') != std::string::npos) return {};
+      expected=scratch->getString("hash"); canonical=scratch->getString("canonical"); canonicalHash=scratch->getString("canonicalHash");
+    } else if(scratch && !scratch->isNull()) {
       if(!scratch->isObject() || scratch->asObject().size()<2 || scratch->asObject().size()>3 || !scratch->get("manifest") || !scratch->get("manifest")->isString() || !scratch->get("hash") || !scratch->get("hash")->isString()) return {};
       for (const auto& [key, value] : scratch->asObject())
         if ((key != "manifest" && key != "hash" && key != "packageRoot") || !value.isString()) return {};
@@ -145,7 +157,8 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
     }
     if(!authoringCompiler_) authoringCompiler_=std::make_shared<GraphicsTemplateDraft>();
     std::string key;
-    if(!authoringCompiler_->submit(std::move(manifest),expected,revision.definition,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy)) return {};
+    if(document ? !authoringCompiler_->submitDocument(*document,std::move(canonical),canonicalHash,revision.definition,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy)
+                : !authoringCompiler_->submit(std::move(manifest),expected,revision.definition,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy)) return {};
     authoringKey_=key;
     authoringInput_=Json::Object{{"templateId",templateId},{"templateVersion",int(version)},{"manifestHash",expected},{"fields",revision.templateFields},
       {"style",draft.get("style") ? *draft.get("style") : Json{Json::Object{}}}};

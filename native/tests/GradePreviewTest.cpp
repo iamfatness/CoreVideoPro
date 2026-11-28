@@ -473,3 +473,260 @@ TEST(GradePreviewControl, AuthoredRevisionsAreSubmittedAtOnceWithIncreasingSeque
   EXPECT_FALSE(control.submitAuthored(compositor, t0 + 3ms));    // a live source needs the tick's frames
   EXPECT_EQ(compositor.submissions, before);
 }
+
+
+// ── perf/designer-delta-edits: deltas against a held base ───────────────────
+
+#include <filesystem>
+#include <functional>
+#include <fstream>
+#include <random>
+#include "graphics/GraphicsAuthoringDelta.h"
+#include "graphics/GraphicsTemplate.h"
+#include "modules/Sha256.h"
+
+namespace {
+std::string packTemplate(const std::string& name) {
+  std::ifstream file(std::string(COREVIDEO_REPO_ROOT) + "/native/resources/graphics-packs/corporate-clarity/templates/" + name + ".json",
+                     std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(file), {});
+}
+std::string sha256Hex(const std::string& text) {
+  const auto digest = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out;
+  for (auto byte : digest) { out += digits[byte >> 4]; out += digits[byte & 15]; }
+  return out;
+}
+// An independent "full document" builder: the layer's property set by
+// rebuilding the object tree (not the delta applier), the way a shell edit
+// produces the whole next document.
+J setInTree(const J& node, const std::string& id, const std::string& key, const J* value) {
+  if (node.isArray()) { J::Array out; for (const auto& child : node.asArray()) out.push_back(setInTree(child, id, key, value)); return out; }
+  if (!node.isObject()) return node;
+  J::Object out = node.asObject();
+  if (out.count("id") && out["id"].isString() && out["id"].asString() == id) {
+    if (value) out[key] = *value; else out.erase(key);
+    return out;
+  }
+  for (auto& [name, child] : out) if (name == "layers" || name == "children") child = setInTree(child, id, key, value);
+  return out;
+}
+std::vector<std::pair<std::string, std::string>> layerIdsAndTypes(const J& layers) {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const auto& layer : layers.asArray()) {
+    out.emplace_back(layer.getString("id"), layer.getString("type"));
+    if (const auto* children = layer.get("children")) for (auto& child : layerIdsAndTypes(*children)) out.push_back(child);
+  }
+  return out;
+}
+std::string drawingSignature(const graphics::GraphicsTemplate& definition) {
+  graphics::GraphicsDrawing drawing;
+  std::string error;
+  static const J brand = J::Object{{"brand.primary", "#172433E6"}, {"brand.secondary", "#E1E9F2FF"}, {"brand.accent", "#44C1A1FF"},
+      {"brand.onPrimary", "#FFFFFFFF"}, {"brand.onPrimaryMuted", "#E1E9F2FF"}, {"brand.onSecondary", "#111111FF"},
+      {"brand.onAccent", "#111111FF"}, {"brand.surface", "#0C1118B3"}, {"brand.background", "#172433E6"},
+      {"brand.foreground", "#FFFFFFFF"}, {"brand.fontBody", "Montserrat"}, {"brand.fontHeading", "Montserrat"}};
+  if (!definition.resolve(definition.defaultFields(), brand, drawing, error)) return "error:" + error;
+  std::string out = std::to_string(drawing.width) + "x" + std::to_string(drawing.height);
+  for (const auto& p : drawing.primitives)
+    out += "|" + p.id + ":" + p.type + ":" + p.text + ":" + std::to_string(p.box.x) + "," + std::to_string(p.box.y) + "," +
+        std::to_string(p.box.width) + "," + std::to_string(p.box.height) + ":" + std::to_string(p.opacity) + ":" + std::to_string(p.color);
+  return out;
+}
+}  // namespace
+
+TEST(GraphicsAuthoringDelta, AppliesLayerAndRootEditsAndRefusesStructuralOnes) {
+  const auto base = *J::parse(R"({"templateId":"t","layers":[{"id":"a","type":"rect","x":1},{"id":"g","type":"group","children":[{"id":"b","type":"text","x":2,"shadow":{"blur":3}}]}],"animations":{"in":{"type":"fade"}}})");
+  J out; std::string error;
+  ASSERT_TRUE(graphics::applyAuthoringDelta(base, *J::parse(R"([{"layer":"b","set":{"x":7},"unset":["shadow"]},{"root":true,"set":{"name":"n"},"unset":["animations"]}])"), out, error)) << error;
+  EXPECT_EQ(out.stringify(), J::parse(R"({"templateId":"t","name":"n","layers":[{"id":"a","type":"rect","x":1},{"id":"g","type":"group","children":[{"id":"b","type":"text","x":7}]}]})")->stringify());
+  for (const char* bad : {R"([{"layer":"missing","set":{"x":1}}])", R"([{"layer":"a","set":{"id":"z"}}])",
+                          R"([{"layer":"a","set":{"children":[]}}])", R"([{"root":true,"set":{"layers":[]}}])",
+                          R"([{"layer":"a","root":true}])", R"([{"layer":"a","extra":1}])", R"({"layer":"a"})", R"([{"root":false}])"})
+    EXPECT_FALSE(graphics::applyAuthoringDelta(base, *J::parse(bad), out, error)) << bad;
+  J::Array many(graphics::kAuthoringDeltaMaxOps + 1, *J::parse(R"({"layer":"a","set":{"x":2}})"));
+  EXPECT_FALSE(graphics::applyAuthoringDelta(base, J(many), out, error));
+}
+
+TEST(GraphicsAuthoringDelta, RandomDeltaSequencesCompileExactlyLikeTheFullDocument) {
+  std::mt19937 random(20261128);
+  double parseMs = 0, loadTextMs = 0, loadDocumentMs = 0, resolveMs = 0; int compiles = 0;
+  std::map<std::string, int> refusals;
+  for (const std::string name : {"lower-third", "glass-lower-third", "speaker-company", "title"}) {
+    const auto manifest = packTemplate(name);
+    std::string error;
+    auto base = graphics::GraphicsTemplate::parseDocument(manifest, error);
+    ASSERT_TRUE(base) << name << ": " << error;
+    const auto layers = layerIdsAndTypes(*base->get("layers"));
+    std::set<std::string> literalText;
+    std::function<void(const J&)> literals = [&](const J& list) {
+      for (const auto& layer : list.asArray()) {
+        if (const auto* text = layer.get("text"); text && text->isString()) literalText.insert(layer.getString("id"));
+        if (const auto* children = layer.get("children")) literals(*children);
+      }
+    };
+    literals(*base->get("layers"));
+    J current = *base;   // the document the delta path holds
+    J expected = *base;  // the document the full path would send
+    for (int step = 0; step < 60; ++step) {
+      J::Array ops;
+      const int edits = 1 + int(random() % 3);
+      for (int e = 0; e < edits; ++e) {
+        const auto& [id, type] = layers[random() % layers.size()];
+        static const char* numeric[] = {"x", "y", "width", "height", "opacity"};
+        std::string key = numeric[random() % 5];
+        // Moves and resizes near the authored geometry, as a drag makes them (far values mostly refuse).
+        const auto original = [&](const std::string& property) {
+          std::function<double(const J&)> find = [&](const J& list) -> double {
+            for (const auto& layer : list.asArray()) {
+              if (layer.getString("id") == id) return layer.getNumber(property, property == "opacity" ? 1 : 0);
+              if (const auto* children = layer.get("children")) if (const double v = find(*children); v != -1e9) return v;
+            }
+            return -1e9;
+          };
+          return find(*base->get("layers"));
+        };
+        const double was = original(key);
+        J value = key == "opacity" ? J(double(random() % 101) / 100.0)
+            : key == "x" || key == "y" ? J(std::max(0.0, was + double(int(random() % 33) - 16) * 0.5))
+            : J(std::max(1.0, std::round(was * (0.8 + double(random() % 41) / 100.0) * 4) / 4));
+        // Retype literal text only: replacing a variable binding is refused (required-template-field-unused).
+        if (type == "text" && random() % 3 == 0 && literalText.count(id)) { key = "text"; value = J("Edit " + std::to_string(random() % 1000)); }
+        const bool unset = key == "opacity" && random() % 4 == 0;
+        ops.push_back(J::Object{{"layer", id}, {unset ? "unset" : "set", unset ? J(J::Array{key}) : J(J::Object{{key, value}})}});
+        expected = setInTree(expected, id, key, unset ? nullptr : &value);
+      }
+      J next;
+      ASSERT_TRUE(graphics::applyAuthoringDelta(current, J(ops), next, error)) << error;
+      current = next;
+      // The equivalent full document travels as text and is parsed by the template parser.
+      const auto fullText = expected.stringify();
+      auto t0 = std::chrono::steady_clock::now();
+      ASSERT_TRUE(graphics::GraphicsTemplate::parseDocument(fullText, error));
+      auto t1 = std::chrono::steady_clock::now();
+      const auto full = graphics::GraphicsTemplate::load(fullText, error);
+      auto t2 = std::chrono::steady_clock::now();
+      const auto fullError = error;
+      const auto canonical = current.stringify();
+      const auto delta = graphics::GraphicsTemplate::loadDocument(current, canonical, error);
+      auto t3 = std::chrono::steady_clock::now();
+      ASSERT_EQ(bool(full), bool(delta)) << name << " step " << step << ": " << fullError << " / " << error;
+      parseMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+      loadTextMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
+      loadDocumentMs += std::chrono::duration<double, std::milli>(t3 - t2).count();
+      if (!full) { EXPECT_EQ(fullError, error); ++refusals[fullError]; continue; }  // both refuse, for the same reason
+      EXPECT_EQ(full->hash(), delta->hash()) << name << " step " << step;
+      EXPECT_EQ(full->document().stringify(), delta->document().stringify());
+      auto t4 = std::chrono::steady_clock::now();
+      const auto signature = drawingSignature(*delta);
+      resolveMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t4).count();
+      EXPECT_EQ(drawingSignature(*full), signature) << name << " step " << step;
+      ++compiles;
+    }
+  }
+  for (const auto& [reason, count] : refusals) std::printf("[delta-compile] refused %d x %s\n", count, reason.c_str());
+  EXPECT_GT(compiles, 100) << "most random revisions were refused; the comparison would be vacuous";
+  std::printf("[delta-compile] per compile over %d: text parse %.3f ms, text load (parse+validate) %.3f ms, "
+              "document load (validate) %.3f ms, layout %.3f ms\n", compiles, parseMs / compiles, loadTextMs / compiles,
+              loadDocumentMs / compiles, resolveMs / compiles);
+}
+
+TEST(GraphicsAuthoringDelta, ADocumentPastTheTextLimitsIsRefusedLikeText) {
+  std::string error;
+  auto base = graphics::GraphicsTemplate::parseDocument(packTemplate("lower-third"), error);
+  ASSERT_TRUE(base) << error;
+  J out;
+  ASSERT_TRUE(graphics::applyAuthoringDelta(*base, *J::parse(R"([{"layer":"name-text","set":{"text":")" + std::string(5000, 'x') + R"("}}])"), out, error));
+  EXPECT_FALSE(graphics::GraphicsTemplate::loadDocument(out, out.stringify(), error));
+  EXPECT_EQ("template-json-string-limit", error);
+  J deep = J(1.0);
+  for (int i = 0; i < 40; ++i) deep = J(J::Array{deep});
+  ASSERT_TRUE(graphics::applyAuthoringDelta(*base, J(J::Array{J::Object{{"root", true}, {"set", J::Object{{"metadata", deep}}}}}), out, error));
+  EXPECT_FALSE(graphics::GraphicsTemplate::loadDocument(out, out.stringify(), error));
+  EXPECT_EQ("template-json-structure-limit", error);
+}
+
+TEST(GradePreviewControl, DeltasResolveAgainstTheHeldBaseAndFallBackOnAMismatch) {
+  using namespace std::chrono_literals;
+  core::GradePreviewController control;
+  const auto t0 = core::GradePreviewController::Clock::time_point{} + 1s;
+  const auto manifest = packTemplate("lower-third");
+  const auto baseHash = sha256Hex(manifest);
+  std::vector<J> prepared;
+  const auto prepare = [&](const J& draft) -> std::optional<modules::CompositorOverlayContent> {
+    prepared.push_back(draft); return modules::CompositorOverlayContent{};
+  };
+  const auto command = [](int revision, J scratch) {
+    return J::Object{{"instanceId","designer"},{"sourceId","preview:lower-third"},{"revision",revision},
+        {"lowerThirdPreview",J::Object{{"appearance",J{}},{"graphics",J::Object{{"templateId","corporate-clarity-lower-third"},{"scratch",scratch}}}}}};
+  };
+  bool mismatch = false;
+  // A delta before any full document: the core holds no base.
+  EXPECT_FALSE(control.configure(command(1, J::Object{{"base", baseHash}, {"hash", std::string(64, 'a')}, {"ops", J::Array{}}}),
+      {}, true, t0, prepare, &mismatch));
+  EXPECT_TRUE(mismatch);
+  ASSERT_TRUE(control.configure(command(1, J::Object{{"manifest", manifest}, {"hash", baseHash}}), {}, true, t0, prepare, &mismatch));
+  EXPECT_FALSE(mismatch);
+  EXPECT_EQ(baseHash, control.heldBase("designer"));
+  // The next revision as a delta: the prepared draft carries the core-only document form.
+  const auto ops = *J::parse(R"([{"layer":"plate","set":{"x":60}}])");
+  const auto nextHash = std::string(64, 'b');
+  ASSERT_TRUE(control.configure(command(2, J::Object{{"base", baseHash}, {"hash", nextHash}, {"ops", ops}}), {}, true, t0 + 600ms, prepare, &mismatch));
+  ASSERT_EQ(2u, prepared.size());
+  const auto* scratch = prepared.back().get("scratch");
+  ASSERT_TRUE(scratch && scratch->get("document"));
+  std::string error;
+  const auto expected = setInTree(*graphics::GraphicsTemplate::parseDocument(manifest, error), "plate", "x", [] { static J v(60.0); return &v; }());
+  EXPECT_EQ(expected.stringify(), scratch->get("document")->stringify());
+  EXPECT_EQ(expected.stringify(), scratch->getString("canonical"));
+  EXPECT_EQ(sha256Hex(expected.stringify()), scratch->getString("canonicalHash"));
+  EXPECT_EQ(nextHash, scratch->getString("hash"));
+  EXPECT_EQ(nextHash, control.heldBase("designer"));
+  // A stale base (the shell's view lagged) and a forged core-only form are refused.
+  EXPECT_FALSE(control.configure(command(3, J::Object{{"base", baseHash}, {"hash", std::string(64, 'c')}, {"ops", ops}}), {}, true, t0 + 1200ms, prepare, &mismatch));
+  EXPECT_TRUE(mismatch);
+  EXPECT_FALSE(control.configure(command(3, J::Object{{"document", J::Object{}}, {"canonical", "{}"}, {"canonicalHash", baseHash}, {"hash", baseHash}}),
+      {}, true, t0 + 1200ms, prepare, &mismatch));
+  EXPECT_FALSE(mismatch);
+  // A garbage edit list is refused without touching the held base.
+  EXPECT_FALSE(control.configure(command(3, J::Object{{"base", nextHash}, {"hash", std::string(64, 'd')}, {"ops", *J::parse(R"([{"layer":"nope","set":{"x":1}}])")}}),
+      {}, true, t0 + 1200ms, prepare, &mismatch));
+  EXPECT_FALSE(mismatch);
+  EXPECT_EQ(nextHash, control.heldBase("designer"));
+  // Closing the preview drops the held document.
+  J::Object close{{"instanceId","designer"},{"sourceId","preview:lower-third"},{"revision",4},{"enabled",false}};
+  ASSERT_TRUE(control.configure(close, {}, true, t0 + 1300ms, prepare));
+  EXPECT_EQ("", control.heldBase("designer"));
+  EXPECT_EQ(0u, control.stats().heldDocuments);
+}
+
+TEST(GradePreviewControl, ACoalescedDeltaIsCompleteWhenItIsAdmitted) {
+  using namespace std::chrono_literals;
+  core::GradePreviewController control; PreviewCompositor compositor;
+  const auto t0 = core::GradePreviewController::Clock::time_point{} + 1s;
+  const auto manifest = packTemplate("glass-lower-third");
+  const auto h0 = sha256Hex(manifest), h1 = std::string(64, '1'), h2 = std::string(64, '2');
+  std::vector<J> prepared;
+  const auto prepare = [&](const J& draft) -> std::optional<modules::CompositorOverlayContent> { prepared.push_back(draft); return modules::CompositorOverlayContent{}; };
+  const core::GradePreviewController::PrepareDraft admit = [&](const J& draft, bool&) { return prepare(draft); };
+  const auto command = [](int revision, J scratch) {
+    return J::Object{{"instanceId","designer"},{"sourceId","preview:lower-third"},{"revision",revision},
+        {"lowerThirdPreview",J::Object{{"appearance",J{}},{"graphics",J::Object{{"templateId","corporate-clarity-glass-lower-third"},{"scratch",scratch}}}}}};
+  };
+  ASSERT_TRUE(control.configure(command(1, J::Object{{"manifest", manifest}, {"hash", h0}}), {}, true, t0, prepare));
+  // Revision 1 is in flight; revisions 2 and 3 arrive as chained deltas and coalesce.
+  ASSERT_TRUE(control.configure(command(2, J::Object{{"base", h0}, {"hash", h1}, {"ops", *J::parse(R"([{"layer":"glass","set":{"x":4}}])")}}), {}, true, t0 + 5ms, prepare));
+  ASSERT_TRUE(control.configure(command(3, J::Object{{"base", h1}, {"hash", h2}, {"ops", *J::parse(R"([{"layer":"strip","set":{"x":30}}])")}}), {}, true, t0 + 10ms, prepare));
+  EXPECT_EQ(1u, prepared.size());
+  compositor.result = readyResult(1);
+  control.tick({}, compositor, 1, t0 + 20ms);
+  ASSERT_EQ(1u, control.promote(t0 + 21ms, admit));
+  ASSERT_EQ(2u, prepared.size());
+  std::string error;
+  auto expected = *graphics::GraphicsTemplate::parseDocument(manifest, error);
+  const J four(4.0), thirty(30.0);
+  expected = setInTree(expected, "glass", "x", &four);
+  expected = setInTree(expected, "strip", "x", &thirty);
+  EXPECT_EQ(expected.stringify(), prepared.back().get("scratch")->get("document")->stringify());
+}

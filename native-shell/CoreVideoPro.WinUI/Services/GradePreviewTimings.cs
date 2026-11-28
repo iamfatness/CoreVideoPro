@@ -9,7 +9,8 @@ namespace CoreVideoPro.WinUI.Services;
 internal sealed class GradePreviewTimings
 {
     internal const int Capacity = 1024;
-    internal sealed record Revision(long Number, long EditedAt, long SentAt, long AckedAt, long ReadyAt, GradePreviewTiming? Core);
+    internal sealed record Revision(long Number, long EditedAt, long SentAt, long AckedAt, long ReadyAt, GradePreviewTiming? Core,
+        int BytesSent = 0, bool Delta = false);
     internal sealed record Snapshot(long Edits, long Sends, long Renewals, long Failures, IReadOnlyList<Revision> Revisions, long Frequency);
 
     private readonly object _gate = new();
@@ -32,11 +33,12 @@ internal sealed class GradePreviewTimings
     {
         lock (_gate) { ++_edits; var row = Row(revision); if (row.EditedAt == 0) _revisions[revision] = row with { EditedAt = _time.GetTimestamp() }; }
     }
-    internal void Sent(long revision, bool renew)
+    internal void Sent(long revision, bool renew, int bytes = 0, bool delta = false)
     {
         lock (_gate) {
             if (renew) { ++_renewals; return; }
-            ++_sends; var row = Row(revision); if (row.SentAt == 0) _revisions[revision] = row with { SentAt = _time.GetTimestamp() };
+            ++_sends; var row = Row(revision);
+            if (row.SentAt == 0) _revisions[revision] = row with { SentAt = _time.GetTimestamp(), BytesSent = bytes, Delta = delta };
         }
     }
     internal void Acked(long revision)
