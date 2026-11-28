@@ -78,6 +78,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
 
     public GraphicsBuilderControl()
     {
+        _hiddenRefresh = new(this, () => _suspended, CatchUpAfterHidden);
         _root.RowDefinitions.Add(new() { Height = GridLength.Auto }); _root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         _root.ColumnDefinitions.Add(new() { Width = new GridLength(300) }); _root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); _root.ColumnDefinitions.Add(new() { Width = new GridLength(340) });
 
@@ -229,7 +230,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         if (!_suspended && _attached?.IsOverlaysTab == true) {
             // The core renders the private draft onto preview:lower-third; the lease pulls that surface into the canvas.
             // Play in / Play out / loop (slice 11) ride the same private preview lease as the Designer's.
-            _editor.SetLowerThirdPreview(new(null, Graphics: draft.ForPreview(_session.PreviewPlay, _session.Palette)), continuous: _canvas.IsDragging || _session.PreviewPlay is not null);
+            _editor.SetLowerThirdPreview(new(null, Graphics: draft.ForPreview(_session.PreviewPlay, _session.Palette)), continuous: _canvas.InGesture || _session.PreviewPlay is not null);
             _previewOwner ??= _attached.CreateAppearancePreview(_editor);
         } else { _previewOwner?.Dispose(); _previewOwner = null; }
     }
@@ -243,9 +244,14 @@ public sealed partial class GraphicsBuilderControl : UserControl
         else if (e.PropertyName == nameof(StudioViewModel.GraphicsDesignNotice) && _attached is { GraphicsDesignNotice.Length: > 0 } n) { _designStatus.Text = n.GraphicsDesignNotice; n.GraphicsDesignNotice = ""; RefreshDesigns(); }
         else if (e.PropertyName is nameof(StudioViewModel.ActiveTab) or nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
     }
-    private void OnSessionChanged(object? sender, EventArgs e) { SnapToSafeArea(); RefreshAll(); RequestThumbnails(); UpdatePreviewLease(); }
+    private void OnSessionChanged(object? sender, EventArgs e) { SnapToSafeArea(); if (_hiddenRefresh.Defer()) return; RefreshAll(); RequestThumbnails(); UpdatePreviewLease(); }
     // A palette change raises PreviewChanged: the cards re-render in the new palette (slice 11).
-    private void OnPreviewChanged(object? sender, EventArgs e) { RefreshForm(); RefreshLooks(); RequestThumbnails(); UpdatePreviewLease(); RefreshTransport(); }
+    private void OnPreviewChanged(object? sender, EventArgs e) { if (_hiddenRefresh.Defer()) return; RefreshForm(); RefreshLooks(); RequestThumbnails(); UpdatePreviewLease(); RefreshTransport(); }
+    // While the Designer or the Cues & automation workspace is the visible surface this control is collapsed and suspended:
+    // its cards, form and private preview are not on screen, so session edits (a Designer drag sends one per pointer move)
+    // only mark it stale. SnapToSafeArea still runs (it edits the draft). Shown again, it refreshes once.
+    private GraphicsHiddenRefresh _hiddenRefresh = null!;
+    private void CatchUpAfterHidden() { if (_session is null) return; RefreshAll(); RefreshTransport(); RequestThumbnails(); UpdatePreviewLease(); }
     private void OnLibraryChanged(object? sender, EventArgs e) { RefreshYours(); RefreshDesigns(); }
     private void RequestThumbnails()
     {

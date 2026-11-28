@@ -1,3 +1,4 @@
+using CoreVideoPro.MediaCore.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -29,7 +30,7 @@ internal sealed class GraphicsTextFieldBinding : IDisposable
     }
 
     private void OnTextChanged(object sender, TextChangedEventArgs args) => CommitPending();
-    private void OnGotFocus(object sender, RoutedEventArgs args) { if (!_disposed && !_gestureActive) { _gestureActive = true; _beginGesture(); } }
+    private void OnGotFocus(object sender, RoutedEventArgs args) { if (!_disposed && !_gestureActive) { _gestureActive = true; _lastText = _text.Text; _lastWrite = 0; _cutNext = false; _beginGesture(); } }
     private void OnLostFocus(object sender, RoutedEventArgs args)
     {
         if (_disposed) return;
@@ -41,8 +42,15 @@ internal sealed class GraphicsTextFieldBinding : IDisposable
     {
         if (_disposed || !_pending) return;
         _pending = false;
-        if (!_write(_text.Text)) _pending = true;
+        var text = _text.Text;
+        // Each keystroke edits the draft live; the focus-long gesture is cut into one undo step per word or per burst of
+        // typing (GraphicsTypingUndo), so one Undo takes back a word, never a keystroke and never the whole field.
+        var now = Environment.TickCount64;
+        if (_gestureActive && (_cutNext || (_lastWrite != 0 && now - _lastWrite >= (long)GraphicsTypingUndo.Pause.TotalMilliseconds))) { _endGesture(); _beginGesture(); }
+        if (!_write(text)) { _pending = true; return; }
+        _cutNext = GraphicsTypingUndo.EndsWord(_lastText, text); _lastText = text; _lastWrite = now;
     }
+    private bool _cutNext; private string? _lastText; private long _lastWrite;
 
     internal void Refresh()
     {

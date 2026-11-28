@@ -63,6 +63,9 @@ public sealed partial class ColorGradeEditorViewModel : ObservableObject
     }
     private long _firstGraphicsRevision;
     private long _displayedGraphicsRevision = -1;
+    /// <summary>The newest graphics draft revision whose native pixels the surface shows (-1: none yet). Only moves
+    /// forward; the Designer canvas holds its selection outline until this reaches <see cref="Revision"/>.</summary>
+    public long DisplayedGraphicsRevision => _displayedGraphicsRevision;
 
     private void RequestPreview(bool keepGraphicsFrame = false)
     {

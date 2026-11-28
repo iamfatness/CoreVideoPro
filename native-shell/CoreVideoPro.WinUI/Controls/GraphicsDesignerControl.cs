@@ -138,7 +138,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         if (Studio is null || !IsLoaded || ReferenceEquals(_attached, Studio)) return;
         Detach();
         _attached = Studio; _session = Studio.GraphicsWorkspace;
-        _canvas.Session = _session; _canvas.DragEnded += OnCanvasDragEnded; _variables.Library = Studio.GraphicsLibrary; _variables.Session = _session;
+        _canvas.Session = _session; _canvas.GestureEnded += OnCanvasGestureEnded; _variables.Library = Studio.GraphicsLibrary; _variables.Session = _session;
         _session.Changed += OnSessionChanged; _session.PreviewChanged += OnPreviewChanged; _session.EditRefused += OnEditRefused;
         _attached.PropertyChanged += OnStudioProperty; _attached.GraphicsDesignOpened += OnDesignOpened;
         _attached.GraphicsLibrary.Changed += OnLibraryChanged;
@@ -154,7 +154,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _motionSignature = _motionPanelSignature = "";
         if (_attached is not null) { _attached.PropertyChanged -= OnStudioProperty; _attached.GraphicsDesignOpened -= OnDesignOpened; _attached.GraphicsLibrary.Changed -= OnLibraryChanged; }
         if (_editor is not null) _editor.PropertyChanged -= OnEditorProperty;
-        _canvas.DragEnded -= OnCanvasDragEnded;
+        _canvas.GestureEnded -= OnCanvasGestureEnded; _typingPause?.Stop(); _typed = null;
         _previewOwner?.Dispose(); _previewOwner = null; _lastPreview = null; _canvas.Session = null; _variables.Session = null; _variables.Library = null;
         _session = null; _attached = null; _editor = null; _rowsSignature = _inspectorSignature = "";
     }
@@ -167,15 +167,41 @@ public sealed partial class GraphicsDesignerControl : UserControl
         if (_session?.Preview is not { } draft) { _previewOwner?.Dispose(); _previewOwner = null; _lastPreview = null; _editor.SetNativeUnavailable("Open a design to preview it."); return; }
         if (_session.PreviewValidation is { Length: > 0 } invalid) { _previewOwner?.Dispose(); _previewOwner = null; _lastPreview = null; _editor.SetNativeUnavailable(invalid); return; }
         if (!_suspended && _attached?.IsOverlaysTab == true) {
-            var preview = draft.ForPreview(_session.PreviewPlay, _session.Palette);
+            // Text being typed in the inspector previews per keystroke before it is committed (TypedPreview).
+            var typed = TypedPreview();
+            var preview = (typed ?? draft).ForPreview(_session.PreviewPlay, _session.Palette);
             // Authoring observations and the session's paired notifications can repeat the same draft.
             // Reissuing it would reset the native playback clock before a cycle could finish.
             if (_lastPreview is not { } last || !SamePreview(last, preview)) {
                 _lastPreview = preview;
-                _editor.SetLowerThirdPreview(new(null, Graphics: preview), continuous: _canvas.IsDragging);
+                // A drag, a nudge burst or typing keeps the last native frame on screen until the next one is ready
+                // (the coordinator's mailbox sends only the newest edit); other edits show the preparing state.
+                _editor.SetLowerThirdPreview(new(null, Graphics: preview), continuous: _canvas.InGesture || typed is not null);
             }
             _previewOwner ??= _attached.CreateAppearancePreview(_editor);
         } else { _previewOwner?.Dispose(); _previewOwner = null; _lastPreview = null; }
+        _canvas.ObservePreview(_editor.Revision, _editor.DisplayedGraphicsRevision);
+    }
+
+    // ---- typing ------------------------------------------------------------------------------
+    // The inspector's Fixed text box: each keystroke previews live (no draft edit, no undo step, no Changed fan-out); the
+    // typed text is committed through the box's own commit (today's validation) as one undo step when a word ends, after a
+    // pause (GraphicsTypingUndo), and at Enter, focus loss, a layer change or a save as before.
+    private (string Layer, string Text, Func<bool> Commit)? _typed;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _typingPause;
+    private NativeGraphicsDraft? TypedPreview() =>
+        _typed is { } t && _pending.IsTracking(t.Commit) && _session is { } session
+            ? session.PreviewWithTemplateEdit(s => GraphicsDesignerModel.SetShows(s, t.Layer, null, t.Text)) : null;
+    private void Typed(string layer, string before, string text, Func<bool> commit)
+    {
+        _pending.Track(layer, commit); _typed = (layer, text, commit);
+        UpdatePreviewLease();
+        if (GraphicsTypingUndo.EndsWord(before, text)) { _typingPause?.Stop(); _pending.Flush(); return; }
+        if (_typingPause is null && DispatcherQueue is { } queue) {
+            _typingPause = queue.CreateTimer(); _typingPause.Interval = GraphicsTypingUndo.Pause; _typingPause.IsRepeating = false;
+            _typingPause.Tick += (_, _) => { if (_typed is { } t && _pending.IsTracking(t.Commit)) _pending.Flush(); };
+        }
+        _typingPause?.Stop(); _typingPause?.Start();
     }
     private static bool SamePreview(NativeGraphicsPreview left, NativeGraphicsPreview right) =>
         left with { Fields = default, Style = default, Palette = null } == right with { Fields = default, Style = default, Palette = null } &&
@@ -184,7 +210,10 @@ public sealed partial class GraphicsDesignerControl : UserControl
 
     private void OnEditorProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (_editor is not null && e.PropertyName == nameof(ColorGradeEditorViewModel.NativeSurface)) _canvas.SurfaceState = _editor.NativeSurface;
+        if (_editor is not null && e.PropertyName == nameof(ColorGradeEditorViewModel.NativeSurface)) {
+            _canvas.SurfaceState = _editor.NativeSurface;
+            _canvas.ObservePreview(_editor.Revision, _editor.DisplayedGraphicsRevision);
+        }
     }
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -196,7 +225,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
     // so one edit refreshes once.
     private void OnSessionChanged(object? sender, EventArgs e) { RefreshAll(); UpdatePreviewLease(); }
     // The drag deferred the rows and motion rebuilds (RefreshAll); catch them up once.
-    private void OnCanvasDragEnded(object? sender, EventArgs e) => RefreshAll();
+    private void OnCanvasGestureEnded(object? sender, EventArgs e) => RefreshAll();
     // Every refused edit (the Designer's own, or a canvas drag on a locked layer) lands in the status line.
     private void OnEditRefused(object? sender, string message) { if (Visible) Say(message); }
     private void OnPreviewChanged(object? sender, EventArgs e) { if (_session?.Draft is null) RefreshAll(); RefreshMotionPlayback(); UpdatePreviewLease(); }
@@ -229,7 +258,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         // are keyed on the document hash, which every move changes, so a full refresh would rebuild them at
         // pointer rate. Mid-drag, only the selected layer's inspector numbers follow (from the rows of the
         // last full refresh: a drag never adds, removes or renames a layer); the drag's end refreshes all.
-        if (_canvas.IsDragging) {
+        if (_canvas.InGesture) {
             _loading = true;
             try { RefreshInspector(_rows); } finally { _loading = false; }
             return;
