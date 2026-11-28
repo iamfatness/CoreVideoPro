@@ -55,6 +55,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     private string _thumbnailEpoch="";
     public GraphicsWorkspaceControl()
     {
+        _hiddenRefresh = new(this, () => _previewSuspended, () => { if (_session is null) return; Refresh(); UpdatePreview(); _automation?.Refresh(); });
         BuildWorkspace();
         _libraryView.SelectionChanged+=(_,_)=>RefreshLibrary();
         _search.TextChanged += (_, _) => RefreshLibrary(); _family.SelectionChanged += (_, _) => RefreshLibrary();
@@ -96,7 +97,10 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             _canvas.SurfaceState = _editor.NativeSurface; _native.Text = _editor.NativeSurface.StatusLine;
         }
     }
-    private void OnChanged(object? sender, EventArgs e) {Refresh();RequestThumbnails();_automation?.Refresh();}
+    private void OnChanged(object? sender, EventArgs e) {if(_hiddenRefresh.Defer()) {RequestThumbnails();return;} Refresh();RequestThumbnails();_automation?.Refresh();}
+    // Collapsed and suspended (the builder or the Designer is the visible Design surface): session edits only mark this
+    // stale; shown again it refreshes once (GraphicsHiddenRefresh). A Designer drag edits the session per pointer move.
+    private readonly GraphicsHiddenRefresh _hiddenRefresh;
     private void RequestThumbnails() {
         if(_session is not {Busy:false,State:{CoreEpoch:{Length:>0} epoch}} || _thumbnailEpoch==epoch) return;
         _thumbnailEpoch=epoch;_ = _session.RefreshCatalogAsync();
@@ -127,7 +131,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
         _savedCues.SelectedIndex = _savedLibrary.Document.Cues.ToList().FindIndex(c => c.Id == selected);
         _styles.ItemsSource = _savedLibrary.Document.StylePresets.Keys.Concat(_savedLibrary.Document.TemplateStyles.Keys).Distinct(StringComparer.Ordinal).ToArray();
     }
-    private void OnPreviewChanged(object? sender, EventArgs e) { Refresh(); UpdatePreview(); }
+    private void OnPreviewChanged(object? sender, EventArgs e) { if (_hiddenRefresh.Defer()) return; Refresh(); UpdatePreview(); }
     private void UpdatePreview()
     {
         if (_editor is null) return;
@@ -137,7 +141,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
         if (_session.PreviewValidation is { Length: > 0 } invalid) {
             _previewOwner?.Dispose(); _previewOwner = null; _editor.SetNativeUnavailable(invalid); return;
         }
-        _editor.SetLowerThirdPreview(new(null, Graphics: draft.ForPreview(null, _session.Palette)), continuous: _canvas.IsDragging);
+        _editor.SetLowerThirdPreview(new(null, Graphics: draft.ForPreview(null, _session.Palette)), continuous: _canvas.InGesture);
         UpdatePreviewLease();
     }
     private void Refresh()

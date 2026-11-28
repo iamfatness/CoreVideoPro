@@ -434,6 +434,44 @@ internal static class GraphicsWorkspaceLayoutProbe
         }
     }
 
+    /// <summary>Designer smoothness (perf/designer-handles): a 240-move canvas drag of one layer through the real canvas, session and
+    /// every Changed subscriber (Designer, builder, Cues &amp; automation workspace, variables panel). Records the shell time per
+    /// move (no core here, so no native layout or frames) and checks that one Undo restores the pre-drag position.</summary>
+    private static async Task CheckDesignerDragAsync(StudioViewModel studio, GraphicsDesignerControl designer, List<string> checks, string directory)
+    {
+        var session = studio.GraphicsWorkspace; var canvas = Descendants(designer).OfType<GraphicsAuthoringCanvas>().Single();
+        const string layer = "accent";
+        double Local(string property) => GraphicsTemplateEditor.Layer(session.TemplateDocument!, layer).GetProperty(property).GetDouble();
+        var (x0, y0) = (Local("x"), Local("y"));
+        Require(canvas.ProbeBeginLayerDrag(layer), "The probe could not start a canvas drag of the accent layer");
+        canvas.MoveTimings.Reset();
+        const int moves = 240;
+        for (var i = 1; i <= moves; ++i) {
+            var step = i % 120 < 60 ? i % 60 : 60 - i % 60; // a back-and-forth sweep so successive moves differ
+            canvas.ProbeMoveBy(step * 3 + 1, step + 1);
+        }
+        canvas.ProbeMoveBy(157, 63); // end well away from a snap guide
+        var timings = canvas.MoveTimings.Read();
+        canvas.ProbeRelease(); await Task.Delay(50);
+        Require(Math.Abs(Local("x") - x0) > 0.5, "The probe drag did not move the accent layer");
+        session.Undo(); await Task.Delay(50);
+        Require(Math.Abs(Local("x") - x0) < 1e-9 && Math.Abs(Local("y") - y0) < 1e-9, $"One Undo after a {moves}-move drag did not restore the pre-drag position ({Local("x")},{Local("y")} vs {x0},{y0})");
+        var sorted = timings.Order().ToArray();
+        double At(double q) => sorted.Length == 0 ? 0 : sorted[Math.Min(sorted.Length - 1, (int)Math.Round(q * (sorted.Length - 1)))];
+        await File.WriteAllTextAsync(Path.Combine(directory, "designer-drag-shell-ms.json"), System.Text.Json.JsonSerializer.Serialize(new {
+            moves = timings.Length, p50 = Math.Round(At(.5), 3), p95 = Math.Round(At(.95), 3), max = Math.Round(sorted.LastOrDefault(), 3), mean = Math.Round(timings.DefaultIfEmpty().Average(), 3), samples = timings }));
+        checks.Add($"Designer canvas drag, {timings.Length} moves: shell time per move p50 {At(.5):0.00} ms, p95 {At(.95):0.00} ms, max {sorted.LastOrDefault():0.00} ms; one Undo restores the pre-drag position");
+        // A held arrow key (30 repeats) is one gesture: the layer moves 30 px, and one Undo takes the whole burst back.
+        session.SelectLayer(layer); designer.UpdateLayout();
+        for (var i = 0; i < 30; ++i) canvas.ProbeNudge(1, 0);
+        Require(canvas.InGesture, "A held arrow key did not open a nudge gesture");
+        canvas.ProbeReleaseArrows(); await Task.Delay(50);
+        Require(!canvas.InGesture && Math.Abs(Local("x") - (x0 + 30)) < 1e-9, $"30 arrow-key repeats did not move the layer 30 px (x={Local("x")}, from {x0})");
+        session.Undo(); await Task.Delay(50);
+        Require(Math.Abs(Local("x") - x0) < 1e-9, $"One Undo after a held arrow key did not restore the position before the burst (x={Local("x")}, expected {x0})");
+        checks.Add("Designer held arrow-key nudge (30 repeats) is one undo step");
+    }
+
     /// <summary>Graphics Designer slice 2: the builder's "Open in Designer" with "Probe strap" selected (already the
     /// private draft) shows it in the Designer; then, at the 1360x768 and
     /// 1600x900 shell budgets (page 1320x640 and 1560x772): one surface, the seed's layer rows, every fixed action
@@ -506,6 +544,7 @@ internal static class GraphicsWorkspaceLayoutProbe
         studio.GraphicsWorkspace.SelectLayer("plate"); await Task.Delay(50); designer.UpdateLayout();
         Require(Descendants(designer).OfType<Grid>().Where(g => g.Tag is GraphicsDesignerRow).SequenceEqual(rowElements), "Selecting a layer rebuilt the layer rows");
         checks.Add("Selecting a layer restyles the Designer's rows in place");
+        await CheckDesignerDragAsync(studio, designer, checks, directory);
         Invoke(Button(designer, "Add text layer"));
         await Eventually(() => Rows().Count == 5, () => $"Add text layer did not add a row (rows={Rows().Count}, status='{studio.GraphicsWorkspace.Status}')");
         Require(studio.GraphicsWorkspace.SelectedLayerId == "text-1", $"Add text layer did not select the new layer (selected '{studio.GraphicsWorkspace.SelectedLayerId}')");

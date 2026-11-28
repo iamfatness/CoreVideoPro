@@ -682,6 +682,67 @@ revisions, admitted-to-ready p50/p95/max, last prepare and compile ms) and a
 Draft preparation on the command path is ~0.1 ms and the worker's render pass
 ~0.2 ms; what remains is the asynchronous compile and raster of the whole
 graphic per revision (per-layer caching and delta edits are the next steps).
+
+**Handles, undo and typing (perf/designer-handles).** Patterns studied from OBS
+(patterns only, no code): handles drawn at pointer rate and held until the
+compositor shows the edit, and undo taken at press and release, not per move.
+
+- *Selection outline* (`GraphicsHandleHold`, `GraphicsAuthoringCanvas`). During a
+  drag the outline is the pointer's rectangle, snapping included. Otherwise it is
+  the canvas's *reference* native layout, moved and resized by how far the
+  draft's own x / y / width / height differ from the document that layout
+  described. So after a release, a nudge, an inspector number or an Undo, the
+  outline is at the draft's position at once: it never trails the pointer and
+  never snaps back. A newer validated layout becomes the reference only when no
+  gesture runs and the private preview shows the newest revision sent
+  (`ColorGradeEditorViewModel.DisplayedGraphicsRevision` ≥ `Revision`, fed by
+  `ObservePreview`). A layout that arrives before its frame, or a late frame for
+  an older revision (the editor accepts forward progress only), moves nothing.
+  If the pixels stay behind for 120 ms outside a gesture, the outline turns
+  dashed and the corner handle dims until they catch up. Snap guides show only
+  during a drag. Whole-graphic moves and scales draw from the draft's placement,
+  which is always current.
+- *One undo step per gesture.* A pointer drag already was one step (BeginGesture
+  at press, EndGesture at release). A held arrow key is now one step too: the
+  burst opens on the first arrow press and closes when the last arrow is
+  released, focus leaves the canvas, or Escape cancels it (restoring the state
+  before the burst). Mid-gesture, the Designer refreshes only the inspector
+  numbers; rows and motion rebuild once at the end (`GestureEnded`).
+- *Typing.* Each keystroke in a text layer's **Fixed text** box previews at once
+  through `GraphicsWorkspaceSession.PreviewWithTemplateEdit` (no draft edit, no
+  undo step, no Changed fan-out), sent through the coordinator's newest-wins
+  mailbox with the last frame held. The text is committed by the box's own
+  commit (same validation as before) as one undo step when a word ends, after
+  500 ms without typing (`GraphicsTypingUndo`), and at Enter, focus loss, a layer
+  change or a save, as before. A text the commit would refuse (fixed text on the
+  only layer showing a required variable) is not previewed either. The Cues &
+  automation inspector's text fields (`GraphicsTextFieldBinding`) keep editing
+  the draft per keystroke, and their focus-long gesture is now cut into one undo
+  step per word or pause.
+- *Hidden surfaces* (`GraphicsHiddenRefresh`). The builder and the Cues &
+  automation workspace share the session with the Designer. While collapsed and
+  not holding the preview lease, they skip their session refreshes and refresh
+  once when shown. Before this they rebuilt cards, forms and inspectors on every
+  pointer move: about 3.5 of the 4 ms a move cost in the shell. The builder's
+  safe-area clamp still runs, because it edits the draft.
+
+Shell time per pointer move is measured by the graphics layout probe
+(`--verify-graphics-workspace`, a 241-move drag of the seed's accent layer
+through the real canvas and every session subscriber, no core):
+
+| Shell ms per move (3 runs) | p50 | p95 |
+|---|---|---|
+| Before | 3.7-4.1 | 5.1-7.7 |
+| After | 0.38-0.48 | 0.63-0.74 |
+
+What remains per move is the Designer's inspector refresh (~0.2 ms) and
+`SetLayerNumbers` itself (~0.16 ms, which re-parses and re-hashes the document).
+Typing, measured by `--verify-designer-preview` (21 keystrokes at 8 per second,
+same box, Release core): every keystroke produced its own native frame, with
+keystroke to frame p50 16-31 ms and p95 26-38 ms over two runs of two templates
+(the plain lower third first gets a text layer added, as its only text layer
+shows a required variable). Before this change the canvas
+did not show typed text until Enter or focus loss.
 **Sample text** buttons under the canvas change only the preview: **Typical**
 (your draft's values; drags work on this one), **Longest name** (the first
 text variable filled to its limit, to check the layout; the other variables keep

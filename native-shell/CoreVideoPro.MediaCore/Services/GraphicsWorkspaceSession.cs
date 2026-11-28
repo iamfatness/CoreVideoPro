@@ -203,10 +203,12 @@ public sealed partial class GraphicsWorkspaceSession
         Status = item.ProgramRevision > 0 ? "Editing on-air instance — changes not yet applied." : "Private draft — Cue and Program are unchanged.";
         Changed?.Invoke(this, EventArgs.Empty); PreviewChanged?.Invoke(this, EventArgs.Empty);
     }
+    // An edited scratch document keeps the package folder its images resolve against.
+    private NativeGraphicsDraft CarryPackageRoot(NativeGraphicsDraft value) =>
+        value.Scratch is { PackageRoot: null } scratch && Draft?.Scratch?.PackageRoot is { } packageRoot ? value with { Scratch = scratch with { PackageRoot = packageRoot } } : value;
     public void Edit(NativeGraphicsDraft value)
     {
-        if (value.Scratch is { PackageRoot: null } scratch && Draft?.Scratch?.PackageRoot is { } packageRoot)
-            value = value with { Scratch = scratch with { PackageRoot = packageRoot } };
+        value = CarryPackageRoot(value);
         if (Busy || Draft is null || value.TemplateId != Draft.TemplateId || value.TemplateVersion != Draft.TemplateVersion || Same(value, Draft)) return;
         if (_gesture is null) PushUndo(Draft);
         Draft = value; CompareOriginal = false; StopOneShotPreview();
@@ -232,6 +234,18 @@ public sealed partial class GraphicsWorkspaceSession
         } catch(Exception ex) when(ex is InvalidDataException or InvalidOperationException or JsonException or ArgumentException) {
             RefuseEdit(ex.Message);
         }
+    }
+    /// <summary>The private preview as it would look after <see cref="EditTemplate"/>(<paramref name="change"/>), without
+    /// changing the draft, the undo history or raising any event: the Designer shows text being typed per keystroke this way
+    /// and commits it (one undo step) at a word, a pause, Enter or focus loss. Null when there is nothing to preview or the
+    /// change is refused (the commit reports the refusal).</summary>
+    public NativeGraphicsDraft? PreviewWithTemplateEdit(Func<NativeGraphicsScratch,NativeGraphicsScratch> change)
+    {
+        if(Busy || CompareOriginal || Draft is not { Declarative:true } || TemplateDocument is not { } document || Preview is not { } preview) return null;
+        try {
+            var edited=change(document);
+            return CarryPackageRoot(preview with { Scratch=edited.Hash==Template?.ManifestHash ? null : edited });
+        } catch(Exception ex) when(ex is InvalidDataException or InvalidOperationException or JsonException or ArgumentException) { return null; }
     }
     /// <summary>Like <see cref="EditTemplate"/>, and the draft's values follow the edited variables (an added variable gets
     /// its default, a removed one is dropped) in the same undo step. Returns "" when applied (or unchanged), else the

@@ -176,8 +176,14 @@ public sealed partial class GraphicsDesignerControl
             var text = fixedText.Text;
             return own is { ShowsVariable: null, Locked: false } && text != own.FixedText && Apply(s => GraphicsDesignerModel.SetShows(s, id, null, text));
         }
-        fixedText.TextChanged += (_, _) => { if (!_loading && fixedText.FocusState != FocusState.Unfocused) _pending.Track(id, CommitFixed); };
-        _inspectorRefresh.Add(l => { if (fixedText.FocusState == FocusState.Unfocused && fixedText.Text != l.FixedText) fixedText.Text = l.FixedText; });
+        // One delegate, so the typing pause can tell this box's pending commit from another's (GraphicsPendingEdit.IsTracking).
+        Func<bool> commitFixed = CommitFixed;
+        var lastText = fixedText.Text;
+        fixedText.TextChanged += (_, _) => {
+            var before = lastText; lastText = fixedText.Text;
+            if (!_loading && fixedText.FocusState != FocusState.Unfocused) Typed(id, before, fixedText.Text, commitFixed);
+        };
+        _inspectorRefresh.Add(l => { if (fixedText.FocusState == FocusState.Unfocused && fixedText.Text != l.FixedText) { fixedText.Text = l.FixedText; lastText = l.FixedText; } });
         fixedText.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _pending.Clear(); CommitFixed(); } };
         fixedText.LostFocus += (_, _) => { if (_pending.Owner == id) _pending.Flush(); else CommitFixed(); };
         _layerBody.Children.Add(shows); _layerBody.Children.Add(fixedText);
