@@ -26,6 +26,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <d2d1.h>
 #include <d3d11.h>
 #include <wincodec.h>
 
@@ -526,6 +527,213 @@ TEST(GraphicsRasterReference, WindowsMatchesItsOwnReference) {
                                 judgeLayout(*found->second.get("layout"), rendered.layout)})
       for (const auto& f : verdict.failures) EXPECT_TRUE(false) << fixture.name << ": " << f;
   }
+}
+
+// ── perf/designer-layer-cache: the primitive raster cache is byte-identical ──
+//
+// Every check compares bytes exactly (no tolerance): a raster with the
+// primitive cache on (cold, then warm) against the same overlay drawn with the
+// cache off (every primitive drawn directly, the pre-cache raster).
+
+namespace {
+using corevideo::rpc::Json;
+using corevideo::graphics::GraphicsAssets;
+using corevideo::graphics::GraphicsTemplate;
+using corevideo::graphics::GraphicsTemplateInput;
+using corevideo::graphics::loadGraphicsAssets;
+
+ParityImage renderExact(corevideo::modules::CompositorOverlayRaster& raster,
+                        const corevideo::modules::CompositorOverlayContent& overlay, int width, int height) {
+  ParityImage image;
+  ID3D11ShaderResourceView* view = nullptr;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  std::string state;
+  do {
+    raster.beginFrame();
+    view = raster.rasterOverlayTexture(sharedDevice().device.get(), sharedDevice().context.get(), overlay,
+                                       {0.f, 0.f, 1.f, 1.f}, width, height, {}, true);
+    state = raster.preparationState();
+    if (state == "ready" || state == "failed") break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  } while (std::chrono::steady_clock::now() < deadline);
+  EXPECT_EQ("ready", state) << raster.lastWarning();
+  readBack(view, image);
+  return image;
+}
+
+// A distinct content hash per revision, so the whole-graphic cache never
+// serves one revision for another and every revision really re-rasters.
+std::array<uint8_t, 32> revisionHash(const std::string& identity) {
+  return corevideo::modules::hashing::sha256(reinterpret_cast<const uint8_t*>(identity.data()), identity.size());
+}
+
+Json withLayer(const Json& node, const std::string& id, const std::string& key, const Json& value) {
+  if (node.isArray()) {
+    Json::Array out;
+    for (const auto& child : node.asArray()) out.push_back(withLayer(child, id, key, value));
+    return out;
+  }
+  if (!node.isObject()) return node;
+  Json::Object out = node.asObject();
+  if (out.count("id") && out["id"].isString() && out["id"].asString() == id) out[key] = value;
+  for (auto& [name, child] : out) if (name == "layers" || name == "children") child = withLayer(child, id, key, value);
+  return out;
+}
+
+struct Revision {
+  std::string label;
+  Json document;
+  Json fields;
+  Json brand;
+};
+
+Json packBrand(const std::string& primary) {
+  return Json::Object{{"brand.primary", primary}, {"brand.secondary", "#E1E9F2FF"}, {"brand.accent", "#44C1A1FF"},
+      {"brand.onPrimary", "#FFFFFFFF"}, {"brand.onPrimaryMuted", "#E1E9F2FF"}, {"brand.onSecondary", "#111111FF"},
+      {"brand.onAccent", "#111111FF"}, {"brand.surface", "#0C1118B3"}, {"brand.background", primary},
+      {"brand.foreground", "#FFFFFFFF"}, {"brand.fontBody", "Montserrat"}, {"brand.fontHeading", "Montserrat"}};
+}
+
+bool overlayFor(const Revision& revision, const std::string& packRoot, corevideo::modules::CompositorOverlayContent& overlay,
+                int& width, int& height, std::string& error) {
+  const auto manifest = revision.document.stringify();
+  GraphicsAssets assets;
+  if (!loadGraphicsAssets(revision.document, packRoot, assets, error)) return false;
+  auto definition = GraphicsTemplate::load(manifest, error, std::move(assets));
+  if (!definition) return false;
+  auto input = std::make_shared<GraphicsTemplateInput>();
+  input->definition = definition;
+  auto fields = definition->defaultFields().asObject();
+  if (revision.fields.isObject()) for (const auto& [key, value] : revision.fields.asObject()) fields[key] = value;
+  input->fields = Json(std::move(fields));
+  input->brand = revision.brand;
+  overlay = {};
+  overlay.appearance.enabled = true;
+  overlay.graphicsTemplate = std::move(input);
+  overlay.graphicsContentHash = revisionHash(manifest + overlay.graphicsTemplate->fields.stringify() + revision.brand.stringify());
+  overlay.hasGraphicsContentHash = true;
+  width = int(std::lround(definition->width()));
+  height = int(std::lround(definition->height()));
+  return true;
+}
+
+size_t differingBytes(const ParityImage& a, const ParityImage& b) {
+  if (a.width != b.width || a.height != b.height || a.bgraPremultiplied.size() != b.bgraPremultiplied.size()) return SIZE_MAX;
+  size_t count = 0;
+  for (size_t i = 0; i < a.bgraPremultiplied.size(); ++i) count += a.bgraPremultiplied[i] != b.bgraPremultiplied[i];
+  return count;
+}
+
+}  // namespace
+
+TEST(PrimitiveRasterCache, EveryParityFixtureIsByteIdenticalColdAndWarm) {
+  ASSERT_TRUE(sharedDevice().device) << "no D3D11 device";
+  const std::string repo = COREVIDEO_REPO_ROOT;
+  std::string error;
+  const auto fixturesDir = repo + "/native/tests/fixtures/graphics-parity";
+  const auto fixtures = loadParityIndex(fixturesDir + "/index.json", error);
+  ASSERT_FALSE(fixtures.empty()) << error;
+  corevideo::modules::CompositorOverlayRaster warm;
+  uint64_t hits = 0;
+  for (const auto& fixture : fixtures) {
+    ParityInput input;
+    if (!parityInput(fixture, fixturesDir, input, error) || !input.templated) continue;
+    corevideo::modules::CompositorOverlayRaster direct;
+    direct.setPrimitiveCacheEnabled(false);
+    const auto expected = renderExact(direct, input.overlay, input.width, input.height);
+    const auto cold = renderExact(warm, input.overlay, input.width, input.height);
+    auto again = input.overlay;  // the same revision under another identity: re-rasterised from the primitive cache
+    again.graphicsContentHash = revisionHash(fixture.name + ":again");
+    const auto before = warm.primitiveCacheCounters().hits;
+    const auto hot = renderExact(warm, again, input.width, input.height);
+    hits += warm.primitiveCacheCounters().hits - before;
+    EXPECT_EQ(0u, differingBytes(expected, cold)) << fixture.name << ": cold cache differs from the direct raster";
+    EXPECT_EQ(0u, differingBytes(expected, hot)) << fixture.name << ": warm cache differs from the direct raster";
+  }
+  EXPECT_GT(hits, 0u) << "no fixture exercised a cache hit";
+}
+
+TEST(PrimitiveRasterCache, DesignerEditsStayByteIdenticalToAFreshRaster) {
+  ASSERT_TRUE(sharedDevice().device) << "no D3D11 device";
+  const std::string repo = COREVIDEO_REPO_ROOT;
+  const auto packRoot = repo + "/native/resources/graphics-packs/corporate-clarity";
+  for (const std::string name : {"lower-third", "glass-lower-third"}) {
+    std::ifstream file(packRoot + "/templates/" + name + ".json", std::ios::binary);
+    const auto parsed = Json::parse(std::string(std::istreambuf_iterator<char>(file), {}));
+    ASSERT_TRUE(parsed) << name;
+    const auto base = *parsed;
+    const std::string mover = name == "glass-lower-third" ? "glass" : "plate";
+    const auto brand = packBrand("#172433E6");
+    const Json typed = Json::Object{{"name", "Alexandra Whitfield"}};
+    const std::vector<Revision> revisions{
+        {"open", base, {}, brand},
+        {"move the back plate 6 px", withLayer(base, mover, "x", name == "glass-lower-third" ? 6 : 54), {}, brand},
+        {"move it a fractional 0.37 px", withLayer(base, mover, "x", name == "glass-lower-third" ? 6.37 : 54.37), {}, brand},
+        {"move the strip (text over moved content)", withLayer(base, "strip", "x", 30), {}, brand},
+        {"move the name text", withLayer(base, "name-text", "y", 20), {}, brand},
+        {"resize the name box (wrap width)", withLayer(base, "name-text", "width", 420), {}, brand},
+        {"type a name", base, typed, brand},
+        {"type one more letter", base, Json::Object{{"name", "Alexandra Whitfield-O"}}, brand},
+        {"change the palette", base, typed, packBrand("#7A1F2BE6")},
+        {"back to the start", base, {}, brand},
+    };
+    corevideo::modules::CompositorOverlayRaster warm;
+    for (const auto& revision : revisions) {
+      corevideo::modules::CompositorOverlayContent overlay;
+      int width = 0, height = 0;
+      std::string error;
+      ASSERT_TRUE(overlayFor(revision, packRoot, overlay, width, height, error)) << name << " " << revision.label << ": " << error;
+      corevideo::modules::CompositorOverlayRaster direct;
+      direct.setPrimitiveCacheEnabled(false);
+      const auto expected = renderExact(direct, overlay, width, height);
+      const auto cached = renderExact(warm, overlay, width, height);
+      EXPECT_EQ(0u, differingBytes(expected, cached)) << name << ": " << revision.label;
+    }
+    const auto counters = warm.primitiveCacheCounters();
+    EXPECT_GT(counters.hits, 0u) << name << ": unchanged primitives were not reused";
+    EXPECT_LE(counters.bytes, corevideo::compositor::PrimitiveRasterCache::ByteBudget);
+  }
+}
+
+TEST(PrimitiveRasterCache, EveryTextPropertyIsInTheKey) {
+  // Any input of the draw call changes the key; position does too (absolute key).
+  corevideo::graphics::GraphicsPrimitive p;
+  p.type = "text"; p.text = "Name"; p.font = "Montserrat"; p.align = "left"; p.overflow = "ellipsis";
+  p.box = {10, 20, 300, 40}; p.clip = {10, 20, 300, 40};
+  const D2D1_SIZE_U size{640, 120};
+  const auto key = [&](const corevideo::graphics::GraphicsPrimitive& q, float scale = 1, float x = 0, float y = 0, D2D1_SIZE_U s = {640, 120}) {
+    return corevideo::modules::CompositorOverlayRaster::textCacheKey(q, scale, x, y, s);
+  };
+  const auto base = key(p);
+  EXPECT_EQ(base, key(p));
+  std::vector<std::pair<std::string, corevideo::graphics::GraphicsPrimitive>> changed;
+  const auto vary = [&](const std::string& label, auto&& edit) { auto q = p; edit(q); changed.emplace_back(label, q); };
+  vary("text", [](auto& q) { q.text = "Name!"; });
+  vary("font", [](auto& q) { q.font = "Arial"; });
+  vary("weight", [](auto& q) { q.fontWeight = 700; });
+  vary("italic", [](auto& q) { q.italic = true; });
+  vary("size", [](auto& q) { q.fontSize = 29; });
+  vary("line height", [](auto& q) { q.lineHeight = 1.3; });
+  vary("max lines", [](auto& q) { q.maxLines = 2; });
+  vary("align", [](auto& q) { q.align = "center"; });
+  vary("overflow", [](auto& q) { q.overflow = "wrap-then-ellipsis"; });
+  vary("letter spacing", [](auto& q) { q.letterSpacing = 0.5; });
+  vary("colour", [](auto& q) { q.color = 0xff00ff00; });
+  vary("opacity", [](auto& q) { q.opacity = 0.5; });
+  vary("gradient", [](auto& q) { q.gradient = corevideo::graphics::GraphicsGradient{false, 90, .5, .5, {{0, 0xff000000}, {1, 0xffffffff}}}; });
+  vary("x", [](auto& q) { q.box.x = 11; });
+  vary("y", [](auto& q) { q.box.y = 20.5; });
+  vary("wrap width", [](auto& q) { q.box.width = 299; });
+  vary("height", [](auto& q) { q.box.height = 41; });
+  vary("clip", [](auto& q) { q.clip.width = 200; });
+  for (const auto& [label, q] : changed) EXPECT_NE(base, key(q)) << label;
+  EXPECT_NE(base, key(p, 1.5f)) << "scale";
+  EXPECT_NE(base, key(p, 1, 0.25f)) << "offset x (sub-pixel phase)";
+  EXPECT_NE(base, key(p, 1, 0, 3)) << "offset y";
+  EXPECT_NE(base, key(p, 1, 0, 0, {641, 120})) << "target size";
+  auto gradient = p; gradient.gradient = corevideo::graphics::GraphicsGradient{false, 90, .5, .5, {{0, 0xff000000}, {1, 0xffffffff}}};
+  auto stop = gradient; stop.gradient->stops[1].color = 0xfffffffe;
+  EXPECT_NE(key(gradient), key(stop)) << "gradient stop";
 }
 
 #endif  // COREVIDEO_WITH_D3D11 && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS

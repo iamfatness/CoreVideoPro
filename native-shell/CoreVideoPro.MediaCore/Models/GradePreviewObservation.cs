@@ -23,6 +23,8 @@ public sealed record GradePreviewTiming
     public double PrepareMs { get; init; }
     public double AdmittedToReadyMs { get; init; }
     public double WorkerMs { get; init; }
+    public double CompileMs { get; init; }
+    public double RasterMs { get; init; }
 }
 public sealed record GradeScopeObservation
 {

@@ -26,6 +26,7 @@
 #include <wincodec.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <map>
@@ -33,6 +34,7 @@
 #include <compare>
 
 #include "compositor/ComPtrLite.h"
+#include "compositor/PrimitiveRasterCache.h"
 #include "graphics/PreparationCache.h"
 #include "graphics/GraphicsResourceBudget.h"
 #include "graphics/GraphicsTemplate.h"
@@ -55,6 +57,15 @@ class CompositorOverlayRaster {
     return lastState_;
   }
   std::shared_ptr<const graphics::GraphicsRunLayout> activeRuns() const;
+  // Wall time the preparation owner spent on the active raster (diagnostics).
+  double activePrepareMs() const;
+  // Test seam and diagnostics for the primitive raster cache. Disabling it
+  // draws every primitive directly (the reference the cache must equal).
+  void setPrimitiveCacheEnabled(bool enabled) { primitiveCacheEnabled_.store(enabled, std::memory_order_relaxed); }
+  // Read only while no preparation runs (tests).
+  compositor::PrimitiveRasterCache::Counters primitiveCacheCounters() const { return primitiveCache_.counters(); }
+  // The exact cache key of one plain text draw call (public for its tests).
+  static std::string textCacheKey(const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY, D2D1_SIZE_U size);
   // P9 glass plates of the last call's prepared raster; null when it has none.
   std::shared_ptr<const graphics::GraphicsBackdropSet> activeBackdrops() const;
   std::shared_ptr<const void> lease() const { return activeLease_; }
@@ -126,7 +137,9 @@ class CompositorOverlayRaster {
       const D2D1_COLOR_F& color, float explicitFontSize = 0.f);
   bool drawTemplate(ID2D1RenderTarget* target, const graphics::GraphicsDrawing& drawing, float scale,
                     const std::map<std::string, ImageInput>& images, size_t first, size_t count,
-                    float offsetX = 0, float offsetY = 0);
+                    float offsetX = 0, float offsetY = 0, bool cachePrimitives = false);
+  bool drawVector(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p);
+  bool drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY);
 
   // DirectWrite/D2D overlay raster cache: overlayContentSignature (FNV-1a over
   // text/brand/font/size, deliberately excluding animation state) -> rendered
@@ -140,6 +153,7 @@ class CompositorOverlayRaster {
     std::shared_ptr<graphics::GraphicsResourceBudget::Lease> budget;
     ComPtrLite<ID3D11Texture2D> texture;
     ComPtrLite<ID3D11ShaderResourceView> view;
+    double prepareMs = 0;  // layout + raster + upload on the preparation owner
   };
   struct Request {
     std::shared_ptr<ID3D11Device> device;
@@ -185,6 +199,13 @@ class CompositorOverlayRaster {
   };
   std::array<CachedResource, 32> resourceCache_{};
   size_t resourceCacheNext_ = 0;
+  // Primitive raster cache (PrimitiveRasterCache.h) and its scratch target:
+  // preparation owner only. Declared before cache_ so the owner is joined first.
+  compositor::PrimitiveRasterCache primitiveCache_;
+  ComPtrLite<IWICBitmap> scratchBitmap_;
+  ComPtrLite<ID2D1RenderTarget> scratchTarget_;
+  UINT32 scratchWidth_ = 0, scratchHeight_ = 0;
+  std::atomic<bool> primitiveCacheEnabled_{true};
   // Last member: join the owner before destroying its factories or callback state.
   Cache cache_;
 };

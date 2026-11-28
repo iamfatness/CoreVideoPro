@@ -1313,6 +1313,9 @@ struct GradePreviewSurface {
   int64_t sourceFrameId = 0, captureTimestamp100ns = 0;
   ParticipantSharedTexture texture;
   std::string status = "unavailable", reason;
+  // Authored canvas diagnostics: the private compile and the overlay raster
+  // preparation (layout + raster + upload) behind this revision's texture.
+  double compileMs = 0, rasterMs = 0;
   struct Scopes {
     ParticipantSharedTexture texture;
     uint64_t sourceEpoch = 0;

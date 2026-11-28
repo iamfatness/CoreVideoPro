@@ -17,7 +17,8 @@ namespace CoreVideoPro.WinUI.Services;
 /// one vsync later at most) is not measured headlessly and is reported as unverified.</summary>
 internal static class DesignerPreviewProbe
 {
-    private const double EditHz = 120, DragSeconds = 2;
+    private const double EditHz = 120, TypingHz = 15, DragSeconds = 2;
+    private const string TypedName = "Alexandra Whitfield-Okafor";
     private static readonly string[] Templates = ["corporate-clarity-lower-third", "corporate-clarity-glass-lower-third"];
 
     internal static async Task RunAsync(string corePath, string reportPath)
@@ -42,7 +43,8 @@ internal static class DesignerPreviewProbe
             }
             if (graphics is null || !Templates.All(id => graphics.Templates.Any(t => t.TemplateId == id)))
                 throw new InvalidOperationException("Pack templates did not load into the probe core.");
-            foreach (var id in Templates) cases.Add(await MeasureAsync(bridge, graphics, graphics.Templates.First(t => t.TemplateId == id)));
+            foreach (var id in Templates) cases.Add(await MeasureAsync(bridge, graphics, graphics.Templates.First(t => t.TemplateId == id), typing: false));
+            foreach (var id in Templates) cases.Add(await MeasureAsync(bridge, graphics, graphics.Templates.First(t => t.TemplateId == id), typing: true));
         } catch (Exception ex) { error = ex.ToString(); }
         finally {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
@@ -67,7 +69,7 @@ internal static class DesignerPreviewProbe
         return null;
     }
 
-    private static async Task<object> MeasureAsync(MediaCoreBridgeService bridge, NativeGraphicsState graphics, NativeGraphicsTemplate template)
+    private static async Task<object> MeasureAsync(MediaCoreBridgeService bridge, NativeGraphicsState graphics, NativeGraphicsTemplate template, bool typing)
     {
         var editorGate = new object();
         var session = new GraphicsWorkspaceSession((_, _, _) => throw new NotSupportedException("probe sends no graphics commands"), () => bridge.LastSnapshot?.Graphics);
@@ -89,13 +91,19 @@ internal static class DesignerPreviewProbe
         coordinator.Timings.Reset();
         var clock = Stopwatch.StartNew();
         session.BeginGesture();
-        var period = 1.0 / EditHz; var edits = (int)(EditHz * DragSeconds);
+        // Typing: a string field changes at TypingHz (one keystroke each), like an operator typing a name.
+        var field = typing ? template.Fields.FirstOrDefault(f => f.Type == "string")?.Id ?? throw new InvalidOperationException("template has no text field") : "";
+        var hz = typing ? TypingHz : EditHz;
+        var period = 1.0 / hz; var edits = (int)(hz * DragSeconds);
         for (var i = 1; i <= edits; ++i) {
             var due = i * period;
             while (clock.Elapsed.TotalSeconds < due) Thread.Yield();
-            // A back-and-forth sweep so successive drafts always differ.
-            var step = i % 160 < 80 ? i % 80 : 80 - i % 80;
-            session.SetLayerNumbers(layer.Id, new Dictionary<string, double> { ["x"] = x0 + step * 2, ["y"] = y0 });
+            if (typing) session.SetField(field, JsonSerializer.SerializeToElement(TypedName[..(1 + i % TypedName.Length)]));
+            else {
+                // A back-and-forth sweep so successive drafts always differ.
+                var step = i % 160 < 80 ? i % 80 : 80 - i % 80;
+                session.SetLayerNumbers(layer.Id, new Dictionary<string, double> { ["x"] = x0 + step * 2, ["y"] = y0 });
+            }
             Push(true);
         }
         var dragEnd = clock.Elapsed.TotalMilliseconds;
@@ -114,10 +122,11 @@ internal static class DesignerPreviewProbe
         var sendToReady = ready.Where(r => r.SentAt != 0).Select(r => Ms(r.SentAt, r.ReadyAt)).ToArray();
         var ackMs = ready.Where(r => r.SentAt != 0 && r.AckedAt != 0).Select(r => Ms(r.SentAt, r.AckedAt)).ToArray();
         var core = ready.Where(r => r.Core is not null).Select(r => r.Core!).ToArray();
-        var typing = await MeasureTypingAsync(session, editor, editorGate, coordinator);
+        // The fixed-text keystroke phase (perf/designer-handles) runs after the drag cases only.
+        var fixedTextTyping = typing ? null : await MeasureTypingAsync(session, editor, editorGate, coordinator);
         return new {
-            typing,
-            templateId = template.TemplateId, layer = layer.Id, glass = template.TemplateId.Contains("glass", StringComparison.Ordinal),
+            scenario = typing ? "typing" : "drag", fixedTextTyping,
+            templateId = template.TemplateId, layer = typing ? field : layer.Id, glass = template.TemplateId.Contains("glass", StringComparison.Ordinal),
             editsDuringDrag = snapshot.Revisions.Count(r => r.EditedAt != 0), dragMs = Math.Round(dragEnd, 1),
             sends = snapshot.Sends, renewals = snapshot.Renewals, failures = snapshot.Failures,
             framesDuringDrag = duringDrag.Length,
@@ -129,6 +138,8 @@ internal static class DesignerPreviewProbe
             coreAdmittedToReadyMs = Stats(core.Select(c => c.AdmittedToReadyMs).ToArray()),
             corePrepareMs = Stats(core.Select(c => c.PrepareMs).ToArray()),
             coreWorkerMs = Stats(core.Select(c => c.WorkerMs).ToArray()),
+            coreCompileMs = Stats(core.Select(c => c.CompileMs).ToArray()),
+            coreRasterMs = Stats(core.Select(c => c.RasterMs).ToArray()),
         };
     }
 

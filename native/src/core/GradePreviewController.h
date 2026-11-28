@@ -42,6 +42,7 @@ class GradePreviewController {
     double admitToReadyP50Ms = 0, admitToReadyP95Ms = 0, admitToReadyMaxMs = 0, lastPrepareMs = 0;
     size_t samples = 0;
   };
+  uint64_t admittedCount() const { return admitted_; }
   Stats stats() const {
     Stats result;
     result.admitted = admitted_; result.ready = readyRevisions_;
@@ -232,6 +233,19 @@ class GradePreviewController {
     return true;
   }
 
+  // Submits the admitted revisions now instead of at the next render tick, when
+  // every active demand is an authored canvas: those draw no live media, so
+  // the frames a tick would attach are not needed (perf/designer-layer-cache:
+  // waiting for the tick cost ~8 ms on average per revision). Called with the
+  // core lock held, off the render thread, right after promote() admits.
+  bool submitAuthored(modules::ICompositor& compositor, Clock::time_point now) {
+    if (active_.empty() || !std::all_of(active_.begin(), active_.end(), [](const auto& entry) {
+          return entry.second.authored && entry.second.demand.lowerThirdPreview.has_value(); })) return false;
+    compositor.submitGradePreviews(buildRequest(lastSequence_ + 1, now));
+    submitted_ = true;
+    return true;
+  }
+
   void tick(const std::vector<modules::VideoFrame>& frames, modules::ICompositor& compositor,
             int64_t sequence, Clock::time_point now = Clock::now()) {
     const bool playing = std::any_of(active_.begin(), active_.end(), [](const auto& entry) {
@@ -243,13 +257,7 @@ class GradePreviewController {
       if (now - it->second.renewed >= Lease) it = active_.erase(it); else ++it;
     }
     if (active_.empty() && !submitted_) return;
-    modules::MonitorRenderRequest request;
-    request.sequence = sequence;
-    for (const auto& [id, entry] : active_) {
-      auto& demand = request.gradePreviews.emplace_back(entry.demand);
-      if (!demand.playMode.empty())
-        demand.playElapsedMs = std::chrono::duration<double, std::milli>(now - entry.playStarted).count() * demand.playSpeed;
-    }
+    auto request = buildRequest(sequence, now);
     for (const auto& frame : frames) {
       if (std::any_of(request.gradePreviews.begin(), request.gradePreviews.end(),
           [&](const auto& demand) { return demand.sourceId == frame.participantId; })) request.frames.push_back(frame);
@@ -295,7 +303,7 @@ class GradePreviewController {
         }
       }
       settle(entry, surface, now);
-      emit(surface, timingJson(entry, result->workMs));
+      emit(surface, timingJson(entry, result->workMs, &surface));
     }
   }
   // Off the render thread (the RPC resource pump, every ~8 ms): an authored
@@ -319,7 +327,7 @@ class GradePreviewController {
       auto surface = *match;
       if (surface.status == "ready" && surface.demand.playMode.empty()) entry.demand.playMode.clear();
       settle(entry, surface, now);
-      emit(surface, timingJson(entry, result->workMs));
+      emit(surface, timingJson(entry, result->workMs, &surface));
       ++settled;
     }
     return settled;
@@ -359,6 +367,19 @@ class GradePreviewController {
   }
   size_t size() const { return active_.size(); }
  private:
+  // One request for every active demand. Sequences stay strictly increasing
+  // across ticks and direct submissions: the worker stamps its export frame
+  // numbers and appearance attribution with them.
+  modules::MonitorRenderRequest buildRequest(int64_t sequence, Clock::time_point now) {
+    modules::MonitorRenderRequest request;
+    request.sequence = lastSequence_ = (std::max)(sequence, lastSequence_ + 1);
+    for (const auto& [id, entry] : active_) {
+      auto& demand = request.gradePreviews.emplace_back(entry.demand);
+      if (!demand.playMode.empty())
+        demand.playElapsedMs = std::chrono::duration<double, std::milli>(now - entry.playStarted).count() * demand.playSpeed;
+    }
+    return request;
+  }
   // A validated control envelope whose draft has not been prepared yet.
   struct Waiting { modules::GradePreviewDemand demand; rpc::Json draft; };
   struct Entry {
@@ -396,10 +417,10 @@ class GradePreviewController {
   }
   // Per-revision timing rides each authored-canvas observation (three fixed
   // numeric keys, inside emit's byte bound). Source grade events are unchanged.
-  static rpc::Json timingJson(const Entry& entry, double workerMs) {
+  static rpc::Json timingJson(const Entry& entry, double workerMs, const modules::GradePreviewSurface* surface = nullptr) {
     if (!entry.demand.lowerThirdPreview) return {};
     return rpc::Json::Object{{"prepareMs", entry.prepareMs}, {"admittedToReadyMs", entry.admittedToReadyMs},
-        {"workerMs", workerMs}};
+        {"workerMs", workerMs}, {"compileMs", surface ? surface->compileMs : 0}, {"rasterMs", surface ? surface->rasterMs : 0}};
   }
   bool emit(const modules::GradePreviewSurface& surface, rpc::Json timing = {}) {
     // Fixed schema: 16 KiB covers map nodes/keys and fixed diagnostic strings;
@@ -458,6 +479,7 @@ class GradePreviewController {
   uint64_t eventsRefused_ = 0;
   Clock::time_point lastTick_{};
   bool submitted_ = false;
+  int64_t lastSequence_ = 0;
   uint64_t admitted_ = 0, readyRevisions_ = 0, supersededBeforeReady_ = 0, coalesced_ = 0;
   double lastPrepareMs_ = 0;
   std::array<double, LatencySamples> latencies_{};
