@@ -603,7 +603,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if ((row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants) && sourceId.Length == 0)
                 {
                     // "Hide guest" / "Hide names list" with no source: every entry of that row on Program goes out.
-                    var onAir = _vm.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).Select(i => i.InstanceId).ToArray();
+                    var onAir = _vm.GraphicsPlayout.HideOrder(_vm.GraphicsStrip.OnProgram.Concat(_vm.GraphicsStrip.Held).Where(i => i.RowId == rowId).Select(i => i.InstanceId)).ToArray();
                     if (onAir.Length == 0) return ControlInvokeResult.Fail($"{row.Name} is not on Program.");
                     NativeGraphicsOperationResult last = new() { Accepted = true };
                     foreach (var id in onAir) { last = await _vm.GraphicsPlayout.PlayOutAsync(id).ConfigureAwait(true); if (!last.Accepted) break; }
@@ -679,7 +679,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 {
                     var hide = plan.HideSourceId.Length > 0 ? onAir.Where(i => i.SourceId == plan.HideSourceId) : onAir;
                     NativeGraphicsOperationResult hidden = new() { Accepted = true };
-                    foreach (var instance in hide.ToArray()) { hidden = await _vm.GraphicsPlayout.PlayOutAsync(instance.InstanceId).ConfigureAwait(true); if (!hidden.Accepted) break; }
+                    // P2: held graphics before their suspenders, so none replays its entrance on the way out.
+                    foreach (var instanceId in _vm.GraphicsPlayout.HideOrder(hide.Select(i => i.InstanceId))) { hidden = await _vm.GraphicsPlayout.PlayOutAsync(instanceId).ConfigureAwait(true); if (!hidden.Accepted) break; }
                     return GraphicsResult(hidden);
                 }
                 if (ResolvePlaylistEntry(rowId, plan.ShowSourceId.Length > 0 ? plan.ShowSourceId : sourceId, out var entry) is { } refusal) return refusal;

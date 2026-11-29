@@ -26,7 +26,7 @@ public sealed partial class GraphicsPlayoutService
     {
         lock (_showsInFlight)
         {
-            ExpireAwaiting();
+            ExpireAwaiting(_observedGraphics ?? _observe());
             return _showsInFlight.Keys.Concat(_showsAwaitingProgram.Keys).Distinct(StringComparer.Ordinal).Where(id => (RowOf(id)?.Id ?? "") == rowId).ToArray();
         }
     }
@@ -50,8 +50,8 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>Drop the awaiting Shows the core has answered: on Program, held by a slot rule, slot-refused, gone, or from an
-    /// older core epoch. A Show unanswered after <see cref="HideAfterShowWait"/> stops counting too, so a lost snapshot never
-    /// leaves a row stuck as showing.</summary>
+    /// older core epoch. A Show unanswered after <see cref="HideAfterShowWait"/> (and not reported show-pending) stops counting
+    /// too, so a lost snapshot never leaves a row stuck as showing.</summary>
     private void SettleShows(NativeGraphicsState state)
     {
         lock (_showsInFlight)
@@ -63,15 +63,18 @@ public sealed partial class GraphicsPlayoutService
                 if (instance is null || pending.Epoch != state.CoreEpoch || IsOnProgram(instance) || IsHeld(instance) || instance.SlotRefusal.Length > 0)
                     _showsAwaitingProgram.Remove(id);
             }
-            ExpireAwaiting();
+            ExpireAwaiting(state);
         }
     }
 
-    private void ExpireAwaiting()
+    /// <summary>Time expiry covers only a Show the core reports nothing about: while the core still reports the instance
+    /// show-pending (it will present when ready), the Show keeps counting as showing.</summary>
+    private void ExpireAwaiting(NativeGraphicsState? state)
     {
         var now = _utcNow();
         foreach (var (id, pending) in _showsAwaitingProgram.ToArray())
-            if (now - pending.At >= HideAfterShowWait) _showsAwaitingProgram.Remove(id);
+            if (now - pending.At >= HideAfterShowWait && state?.Instances.FirstOrDefault(i => i.InstanceId == id) is not { ShowPending: true })
+                _showsAwaitingProgram.Remove(id);
     }
 
     /// <summary>Queue the Hide of <paramref name="instanceIds"/> (Shows still pending) to run once each Show settles. A Show that

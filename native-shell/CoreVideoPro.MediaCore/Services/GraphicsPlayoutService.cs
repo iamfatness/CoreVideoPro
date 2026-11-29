@@ -127,6 +127,28 @@ public sealed partial class GraphicsPlayoutService
     public static string HeldState(NativeGraphicsInstance instance) =>
         instance.Visibility == "waiting-for-slot" ? "waiting" : instance.SuspendedBy.Count > 0 || instance.Visibility == "suspended" ? "suspended" : "";
     public static bool IsHeld(NativeGraphicsInstance instance) => HeldState(instance).Length > 0;
+    /// <summary>The order a multi-hide must use (P2): held graphics first, and every graphic before the ones that suspend it.
+    /// Hiding a suspender first releases its suspensions as its exit starts, so the held graphic would replay its entrance
+    /// on Program and then exit; hidden first, a held graphic is cleared without an entrance or a second exit.</summary>
+    public static IReadOnlyList<NativeGraphicsInstance> HideOrder(IEnumerable<NativeGraphicsInstance> instances)
+    {
+        var remaining = instances.OrderByDescending(IsHeld).ToList(); // stable: snapshot order within each group
+        var ordered = new List<NativeGraphicsInstance>(remaining.Count);
+        while (remaining.Count > 0) {
+            // The first graphic nothing still to be hidden is suspended by (a cycle, which the core never makes, falls back to the first).
+            var next = remaining.FirstOrDefault(c => !remaining.Any(o => !ReferenceEquals(o, c) && o.SuspendedBy.Contains(c.InstanceId, StringComparer.Ordinal))) ?? remaining[0];
+            ordered.Add(next); remaining.Remove(next);
+        }
+        return ordered;
+    }
+    /// <summary><see cref="HideOrder(IEnumerable{NativeGraphicsInstance})"/> for instance ids, against the newest observed state
+    /// (ids the core no longer reports keep their relative order at the end).</summary>
+    public IReadOnlyList<string> HideOrder(IEnumerable<string> instanceIds)
+    {
+        var ids = instanceIds.ToArray(); var state = _observedGraphics ?? _observe();
+        var known = HideOrder((state?.Instances ?? []).Where(i => ids.Contains(i.InstanceId, StringComparer.Ordinal))).Select(i => i.InstanceId).ToArray();
+        return [.. known, .. ids.Where(id => !known.Contains(id, StringComparer.Ordinal))];
+    }
     public static bool IsOnPreview(NativeGraphicsInstance instance) => instance.CueRevision > 0;
 
     // ---- entries ----------------------------------------------------------------------
@@ -182,7 +204,7 @@ public sealed partial class GraphicsPlayoutService
     public async Task<NativeGraphicsOperationResult> ApplyLowerThirdIntentAsync(bool visible, GraphicsPlaylistEntry? subject, CancellationToken cancellation = default)
     {
         if (!visible) {
-            var targets = (_observe()?.Instances ?? []).Where(i => (IsOnProgram(i) || IsHeld(i)) && RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest).Select(i => i.InstanceId).ToArray();
+            var targets = HideOrder((_observe()?.Instances ?? []).Where(i => (IsOnProgram(i) || IsHeld(i)) && RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest)).Select(i => i.InstanceId).ToArray();
             if (targets.Length == 0) { Observe(_observe()); return new() { Accepted = true, Reason = "No playlist lower third is on Program." }; }
             NativeGraphicsOperationResult result = new() { Accepted = true };
             foreach (var instanceId in targets) {
@@ -280,7 +302,7 @@ public sealed partial class GraphicsPlayoutService
         }
         if (layout.PlayOutOthers) {
             var state = Available();
-            foreach (var instance in state.Instances.Where(i => (IsOnProgram(i) || IsHeld(i) || i.ShowPending) && !carried.Contains(i.InstanceId)).ToArray()) {
+            foreach (var instance in HideOrder(state.Instances.Where(i => (IsOnProgram(i) || IsHeld(i) || i.ShowPending) && !carried.Contains(i.InstanceId)))) {
                 var hidden = await Hide(instance.InstanceId, cancellation);
                 if (!hidden.Accepted) return hidden with { Reason = $"{layout.Name}: {hidden.Reason}" };
             }
@@ -370,7 +392,7 @@ public sealed partial class GraphicsPlayoutService
         var hiddenPlain = 0;
         foreach (var plain in NonInstanceHideableRows(Playlist).ToArray()) { HideNonInstance(plain); hiddenPlain++; }
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = hiddenPlain > 0 ? "All graphics hidden." : "Nothing is on Program." };
-        foreach (var instance in state.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || i.ShowPending).ToArray()) {
+        foreach (var instance in HideOrder(state.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || i.ShowPending))) {
             result = await Hide(instance.InstanceId, cancellation);
             if (!result.Accepted) return result;
         }

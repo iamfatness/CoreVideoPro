@@ -1167,10 +1167,14 @@ makes the Take carry them:
   (its choice or `GraphicsSlotDefaults` family default) and `stack` on create. A changed slot on an existing instance is
   sent alone first (`graphics.instance.update {target:"cue", slot, stack}`), then the ordinary cue refresh. When the core
   reports `slots.configured:false`, playout sends the show's `SlotSettings` once per core epoch
-  (`graphics.slots.configure`; a refusal is not retried within that epoch). A held graphic (`suspendedBy` non-empty,
+  (`graphics.slots.configure`; a refusal is not retried within that epoch). When a configured core's settings differ
+  from the loaded show's (another show, a reload, a save), playout reconfigures once per (epoch, settings); the
+  explicit `graphics.slots.settings.set` reuses an identical send already in flight or accepted. A held graphic (`suspendedBy` non-empty,
   including its `exiting` phase, or visibility `suspended` / `waiting-for-slot`) is in `Strip.Held` with `Held` /
   `HeldBy`, never in `OnProgram` (tally, `LowerThirdOnAir`, ControlState, OSC, Companion). Hide, Clear all, LT out,
-  layout play-out and the row toggle all reach held graphics (Hide cancels a wait). `OutcomeOf` / `HintOf` predict a
+  layout play-out and the row toggle all reach held graphics (Hide cancels a wait), in `HideOrder`: held graphics first
+  and every graphic before its suspenders, because a suspender releases as its exit starts and the held graphic would
+  replay its entrance on Program before its own hide. `OutcomeOf` / `HintOf` predict a
   Show from core occupancy and the strip: "will replace …", "hides … until it ends", "stays hidden under …".
 - `graphics-instance-trigger action=show target=cue` (Show from Preview) also
   clears the cue. `action=uncue` (Remove) clears exactly that instance's cue and
@@ -1252,7 +1256,7 @@ guest entry is `Bindings` of those variables to a source (today `name` and
 | `graphics.playlist.slot.set` | `rowId`, `slot` (blank = automatic, or any slot but `tile-names`), `stack` (optional bool); saves the row, Program unchanged |
 | `graphics.slots.settings.set` | `replaceTiming` (`overlap`/`wait`), `lowerThirdSuspendsTileNames` (bool); saves `SlotSettings` and sends `graphics.slots.configure` |
 | `graphics.playlist.default` | `starterId` (optional; refused when a playlist exists) |
-| `graphics.playIn` | `rowId`, `sourceId` (optional; a Guest row defaults to the Program subject). `graphics.playIn`, `graphics.row.toggle` and `graphics.layout.take` answer `data = {"replaced":[…],"suspended":[…]}` when the Show replaced or suspended graphics |
+| `graphics.playIn` | `rowId`, `sourceId` (optional; a Guest row defaults to the Program subject). `graphics.playIn`, `graphics.row.toggle` and `graphics.layout.take` answer `data = {"replaced":[…],"suspended":[…]}` when the Show replaced or suspended graphics. A layout Take (like the ordinary Take) is not a graphics command, so the core writes no result and `graphics.layout.take` never carries this data; its evictions are on the evicted rows (`replacedBy`, `replacedVia`) |
 | `graphics.toPreview` | `rowId`, `sourceId` (optional) |
 | `graphics.playOut` | `instanceId`, or `rowId` + `sourceId` (a Guest row with no source plays out every entry on Program) |
 | `graphics.preview.remove` | `instanceId` |

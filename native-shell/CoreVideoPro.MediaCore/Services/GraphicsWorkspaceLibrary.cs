@@ -19,6 +19,8 @@ public sealed partial class GraphicsWorkspaceLibrary
     public event EventHandler? Changed;
     public GraphicsWorkspaceLibrary(GraphicsDocumentStore store, GraphicsWorkspaceSession session) => (_store, _session) = (store, session);
     public Task LoadAsync() => _load ??= LoadCore();
+    /// <summary>True once the saved document has been read (its settings are the show's, not defaults).</summary>
+    public bool Loaded => _load is { IsCompletedSuccessfully: true };
     private async Task LoadCore()
     {
         var result = await _store.LoadAsync(); ReadOnly = result.ReadOnly; Status = result.Status;

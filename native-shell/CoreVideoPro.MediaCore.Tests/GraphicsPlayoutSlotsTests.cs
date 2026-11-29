@@ -72,19 +72,29 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
             case "graphics.instance.trigger":
                 _state = input.GetProperty("action").GetString() switch {
                     "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, Visibility = "visible", CueRevision = 0, Cued = false }) },
-                    "hide" => _state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden", SlotWaitFor = "" }) },
+                    "hide" => Release(_state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden", SlotWaitFor = "", SuspendedBy = [] }) }, id),
                     _ => _state };
                 break;
         }
         return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "accepted" });
     }
+    /// <summary>The core's overlap rule: a suspender releases as its exit starts, and a graphic whose suspendedBy empties
+    /// replays its entrance on Program (recorded in <see cref="_replayed"/>).</summary>
+    private readonly List<string> _replayed = [];
+    private NativeGraphicsState Release(NativeGraphicsState state, string hidden) => state with { Instances = state.Instances.Select(i => {
+        if (!i.SuspendedBy.Contains(hidden)) return i;
+        var rest = i.SuspendedBy.Where(s => s != hidden).ToArray();
+        if (rest.Length == 0) { _replayed.Add(i.InstanceId); return i with { SuspendedBy = [], Visibility = "visible" }; }
+        return i with { SuspendedBy = rest };
+    }).ToArray() };
     private (string Action, JsonElement Body)[] Commands { get { lock (_commands) return [.. _commands]; } }
 
+    private DateTime? _now;
     private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> Build(bool slotsEnabled = true, params GraphicsPlaylistRow[] rows)
     {
         var session = new GraphicsWorkspaceSession(Invoke, Observe); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
-        var service = new GraphicsPlayoutService(library, Invoke, Observe, (_, _) => Task.CompletedTask, slotsEnabled: slotsEnabled);
+        var service = new GraphicsPlayoutService(library, Invoke, Observe, (_, _) => Task.CompletedTask, () => _now ?? DateTime.UtcNow, slotsEnabled: slotsEnabled);
         Assert.True(await library.SavePlaylistAsync(rows.Length > 0 ? rows : [GuestRow, TitleRow, SponsorRow, LogoRow]), library.Status);
         lock (_commands) _commands.Clear();
         return (library, service);
@@ -263,13 +273,59 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.Equal(GuestId, hide.GetProperty("instanceId").GetString());
     }
 
-    [Fact] public async Task ClearAllAlsoHidesHeldGraphics()
+    private string[] Hidden => Commands.Where(c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide")
+        .Select(c => c.Body.GetProperty("instanceId").GetString()!).ToArray();
+    // The Full screen comes first in the snapshot: hiding it first would release the Lower third into an entrance replay.
+    private NativeGraphicsState SponsorOverGuest() => _state with { Instances = [OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen),
+        OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "suspended", SuspendedBy = ["playlist-sponsor"] }] };
+
+    [Fact] public async Task ClearAllHidesHeldGraphicsBeforeTheirSuspenders()
     {
-        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "suspended", SuspendedBy = ["playlist-sponsor"] },
-            OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen)] };
+        _state = SponsorOverGuest();
         var (_, service) = await Build();
         Assert.True((await service.PlayOutAllAsync()).Accepted);
-        Assert.Equal([GuestId, "playlist-sponsor"], Commands.Where(c => c.Action == "graphics.instance.trigger").Select(c => c.Body.GetProperty("instanceId").GetString()).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal([GuestId, "playlist-sponsor"], Hidden);
+        Assert.Empty(_replayed);
+        Assert.All(_state.Instances, i => Assert.Equal("hidden", i.Visibility));
+    }
+
+    [Fact] public async Task LayoutPlayOutHidesHeldGraphicsBeforeTheirSuspenders()
+    {
+        _state = SponsorOverGuest();
+        var (library, service) = await Build();
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "clean", Name = "Clean", PlayOutOthers = true }]), library.Status);
+        var result = await service.CueLayoutAsync("clean", (_, _) => Task.FromResult(true), null);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal([GuestId, "playlist-sponsor"], Hidden);
+        Assert.Empty(_replayed);
+    }
+
+    [Fact] public async Task LowerThirdOutHidesAHeldGuestBeforeTheGuestSuspendingIt()
+    {
+        // Two Guest instances, one suspending the other; snapshot order puts the suspender first.
+        const string other = "playlist-guest-ffffffffffff";
+        _state = _state with { Instances = [OnAir(other, "compact-solid", "Bo", GraphicsSlots.LowerThird),
+            OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "suspended", SuspendedBy = [other] }] };
+        var (_, service) = await Build();
+        Assert.True((await service.ApplyLowerThirdIntentAsync(false, null)).Accepted);
+        Assert.Equal([GuestId, other], Hidden);
+        Assert.Empty(_replayed);
+    }
+
+    [Fact] public void HideOrderPutsEveryGraphicBeforeItsSuspenders()
+    {
+        static NativeGraphicsInstance I(string id, params string[] by) => new() { InstanceId = id, ProgramRevision = 1, Visibility = by.Length > 0 ? "suspended" : "visible", SuspendedBy = by };
+        // Full screen suspends the Lower third, which (held) still suspends Tile names; a free bug is unrelated.
+        var order = GraphicsPlayoutService.HideOrder([I("fs"), I("bug"), I("lt", "fs"), I("tn", "lt", "fs")]).Select(i => i.InstanceId).ToArray();
+        Assert.Equal(["tn", "lt", "fs", "bug"], order);
+    }
+
+    [Fact] public async Task TheRowToggleOrdersItsHidesByTheObservedState()
+    {
+        _state = SponsorOverGuest();
+        var (_, service) = await Build();
+        service.Observe(_state);
+        Assert.Equal([GuestId, "playlist-sponsor", "gone"], service.HideOrder(["playlist-sponsor", "gone", GuestId]));
     }
 
     [Fact] public async Task UnconfiguredCoreIsConfiguredOncePerEpoch()
@@ -351,5 +407,60 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.True(hidden.Accepted, hidden.Reason);
         Assert.Equal(1, Commands.Count(c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "show"));
         Assert.Contains(Commands, c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide" && c.Body.GetProperty("instanceId").GetString() == id);
+    }
+
+    [Fact] public async Task APendingShowTheCoreStillReportsShowPendingDoesNotExpire()
+    {
+        _showDoesNotLand = true; _now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        var (_, service) = await Build();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        var id = GraphicsPlayoutService.InstanceIdFor(entry);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ShowPending = true }).ToArray() };
+        service.Observe(_state);
+        _now += GraphicsPlayoutService.HideAfterShowWait + TimeSpan.FromSeconds(1);
+        Assert.Equal([id], service.ShowsPending("title"));
+        // The core stops reporting it pending and never reports it on Program: time expiry applies.
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ShowPending = false }).ToArray() };
+        service.Observe(_state);
+        Assert.Empty(service.ShowsPending("title"));
+    }
+
+    [Fact] public async Task AnUnreportedShowExpiresAndAHideEndsTheWindow()
+    {
+        _showDoesNotLand = true; _now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        var (_, service) = await Build();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _now += GraphicsPlayoutService.HideAfterShowWait;
+        Assert.Empty(service.ShowsPending("title"));
+        _now += TimeSpan.FromSeconds(10);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        Assert.NotEmpty(service.ShowsPending("title"));
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ShowPending = true }).ToArray() };
+        Assert.True((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Empty(service.ShowsPending("title"));
+    }
+
+    [Fact] public async Task AShowWhoseSettingsDifferReconfiguresTheCoreWithinTheEpoch()
+    {
+        // The core is configured (overlap, suspends) for this epoch; the open show changes to wait / no suspension (another
+        // show, a reload or a save): the core is reconfigured once, and the explicit settings call reuses that send.
+        _state = _state with { Slots = new() { Configured = true } };
+        var (library, service) = await Build();
+        service.Observe(_state);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.slots.configure");
+        var settings = new GraphicsSlotSettings { ReplaceTiming = GraphicsSlots.Wait, LowerThirdSuspendsTileNames = false };
+        Assert.True(await library.SaveSlotSettingsAsync(settings), library.Status);
+        var configure = Assert.Single(Commands, c => c.Action == "graphics.slots.configure").Body;
+        Assert.Equal("wait", configure.GetProperty("replaceTiming").GetString());
+        Assert.False(configure.GetProperty("lowerThirdSuspendsTileNames").GetBoolean());
+        Assert.True((await service.ConfigureSlotsAsync(settings)).Accepted);
+        service.Observe(_state); // the core has not reported the new settings yet
+        Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
+        // Once the core reports them, nothing more is sent.
+        _state = _state with { Slots = new() { Configured = true, ReplaceTiming = GraphicsSlots.Wait, LowerThirdSuspendsTileNames = false } };
+        service.Observe(_state);
+        Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
     }
 }

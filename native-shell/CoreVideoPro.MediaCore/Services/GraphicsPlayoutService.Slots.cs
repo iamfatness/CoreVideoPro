@@ -46,6 +46,11 @@ public sealed partial class GraphicsPlayoutService
     public string EffectiveSlot(GraphicsPlaylistRow row) => GraphicsSlotDefaults.Effective(row, RowTemplate(row, _observedGraphics ?? _observe()));
 
     // ---- configure -------------------------------------------------------------------
+    /// <summary>The newest configure sent: its epoch, its settings key and its task. An identical request in the same epoch
+    /// reuses it (in flight or accepted), so a save that already reconfigured the core is not sent twice.</summary>
+    private (string Epoch, string Key, Task<NativeGraphicsOperationResult> Task)? _slotsSend;
+    private static string SlotsKey(GraphicsSlotSettings settings) => settings.ReplaceTiming + ":" + settings.LowerThirdSuspendsTileNames;
+
     /// <summary>Send the show's slot settings to the core. Changes nothing on Program; the settings apply from the next claim.</summary>
     public Task<NativeGraphicsOperationResult> ConfigureSlotsAsync(GraphicsSlotSettings settings, CancellationToken ct = default) =>
         ConfigureSlotsAsync(settings, null, ct);
@@ -55,34 +60,64 @@ public sealed partial class GraphicsPlayoutService
         if (settings is null || !settings.IsValid) return Task.FromResult(Refuse("Replace timing must be overlap or wait."));
         var coreEpoch = epoch ?? (_observe() is { CoreEpoch.Length: > 0 } state ? state.CoreEpoch : "");
         if (coreEpoch.Length == 0) return Task.FromResult(Refuse("Native Graphics is unavailable."));
+        var key = SlotsKey(settings);
+        lock (_slotsGate)
+            if (_slotsSend is { } sent && sent.Epoch == coreEpoch && sent.Key == key && !(sent.Task.IsCompleted && (!sent.Task.IsCompletedSuccessfully || !sent.Task.Result.Accepted)))
+                return sent.Task;
         var body = new Dictionary<string, object?> {
             ["schemaVersion"] = 1, ["clientId"] = ClientId, ["requestId"] = "playout-" + Guid.NewGuid().ToString("N"), ["coreEpoch"] = coreEpoch,
             ["replaceTiming"] = settings.ReplaceTiming, ["lowerThirdSuspendsTileNames"] = settings.LowerThirdSuspendsTileNames };
-        return _invoke("graphics.slots.configure", System.Text.Json.JsonSerializer.Serialize(body, Json), ct);
+        Task<NativeGraphicsOperationResult> task;
+        try { task = _invoke("graphics.slots.configure", System.Text.Json.JsonSerializer.Serialize(body, Json), ct); }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException) { task = Task.FromResult(Refuse(ex.Message)); }
+        lock (_slotsGate) _slotsSend = (coreEpoch, key, task);
+        return task;
     }
 
-    /// <summary>A core that reports unconfigured slots gets the show's settings once per core epoch (a restarted core
-    /// starts unconfigured). The epoch is remembered before the send, so a refusal is not retried within the epoch.</summary>
+    /// <summary>Keeps the core on the open show's slot settings:
+    /// - a core that reports unconfigured slots gets them once per core epoch (a restarted core starts unconfigured; the
+    ///   epoch is remembered before the send, so a refusal is not retried within the epoch);
+    /// - a configured core whose settings differ from the loaded show's (another show opened, the document reloaded or
+    ///   saved mid-epoch) gets the show's settings once per (epoch, settings): never re-sent in a loop on a refusal.</summary>
     private void AutoConfigureSlots(NativeGraphicsState state)
     {
-        if (!_slotsEnabled || state.Slots is not { Configured: false } || state.CoreEpoch.Length == 0) return;
+        if (!_slotsEnabled || state.Slots is not { } slots || state.CoreEpoch.Length == 0) return;
+        if (!slots.Configured)
+        {
+            lock (_slotsGate)
+            {
+                if (_slotsConfiguredEpoch == state.CoreEpoch) return;
+                _slotsConfiguredEpoch = state.CoreEpoch;
+            }
+            _ = AutoConfigureSlotsAsync(state.CoreEpoch);
+            return;
+        }
+        if (!_library.Loaded) return; // an unloaded document is not the show's settings
+        var desired = _library.Document.SlotSettings ?? new();
+        if (slots.ReplaceTiming == desired.ReplaceTiming && slots.LowerThirdSuspendsTileNames == desired.LowerThirdSuspendsTileNames) return;
         lock (_slotsGate)
         {
-            if (_slotsConfiguredEpoch == state.CoreEpoch) return;
-            _slotsConfiguredEpoch = state.CoreEpoch;
+            if (_slotsConfiguredEpoch != state.CoreEpoch) _slotsConfiguredEpoch = state.CoreEpoch; // configured elsewhere: this epoch is spoken for
+            if (_slotsSend is { } sent && sent.Epoch == state.CoreEpoch && sent.Key == SlotsKey(desired)) return;
         }
-        _ = AutoConfigureSlotsAsync(state.CoreEpoch);
+        _ = ReportSlotsAsync(ConfigureSlotsAsync(desired, state.CoreEpoch, CancellationToken.None));
     }
 
     private async Task AutoConfigureSlotsAsync(string epoch)
     {
-        NativeGraphicsOperationResult result;
         try
         {
             // The saved show must be loaded first: configuring with defaults would spend this epoch's one configure.
             await _library.LoadAsync();
-            result = await ConfigureSlotsAsync(_library.Document.SlotSettings ?? new(), epoch, CancellationToken.None);
+            await ReportSlotsAsync(ConfigureSlotsAsync(_library.Document.SlotSettings ?? new(), epoch, CancellationToken.None));
         }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException) { await ReportSlotsAsync(Task.FromResult(Refuse(ex.Message))); }
+    }
+
+    private async Task ReportSlotsAsync(Task<NativeGraphicsOperationResult> send)
+    {
+        NativeGraphicsOperationResult result;
+        try { result = await send; }
         catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException) { result = Refuse(ex.Message); }
         if (result.Accepted) return;
         Status = "Graphics slot settings were not applied: " + result.Reason;
