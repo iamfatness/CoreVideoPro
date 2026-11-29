@@ -412,7 +412,7 @@ The core reports neither, so the shell records what it observes and labels it as
 
 **Files:**
 - Create: `native-shell/CoreVideoPro.WinUI/Views/GraphicsRowMenuBuilder.cs`, following `OverlayLayerMenuBuilder.Populate(MenuFlyout, StudioViewModel?)`: rebuilt on `Opening`.
-- Modify: `GraphicsPlayoutControl.cs` (rows) and `GraphicsOnAirStripControl.cs` (chips). Attach a `ContextFlyout`; the menu opens on right-click, Shift+F10 and the Menu key.
+- Modify: `GraphicsPlayoutControl.cs` (rows) and `GraphicsOnAirStripControl.cs` (chips). Attach a `ContextFlyout`; the menu opens on right-click and the Menu key (Shift+F10 stays shot layout 10; see the spec, 6.6).
 - Test: `native-shell/CoreVideoPro.WinUI.Tests/GraphicsRowMenuBuilderTests.cs` (pure item-model tests through a `BuildItems(...)` seam returning `IReadOnlyList<GraphicsMenuItem>`).
 
 **Interfaces:**
@@ -428,7 +428,7 @@ The core reports neither, so the shell records what it observes and labels it as
   - `NoMenuItemChangesProgramUnlessItsLabelSaysShowHideOrUpdate`: reflects over `ActionId` values against an allow-list.
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement,** and wire the flyouts. Escape closes the menu and returns focus; access keys are set on every item.
-- [ ] **Step 4: Run them and see them pass,** plus the probe check `row-menu-opens-on-shift-f10`.
+- [ ] **Step 4: Run them and see them pass,** plus the probe check `row-menu-opens-on-menu-key`.
 - [ ] **Step 5: Commit:** `"Right-click menus on graphics rows and on-air chips (P1)"`
 
 ### Task 14: Docs, acceptance evidence, release notes
@@ -443,7 +443,7 @@ The core reports neither, so the shell records what it observes and labels it as
 - Modify: `docs/BACKLOG.md`. Close #1166.
 
 - [ ] **Step 1: Run** every .NET test project, the native suite (the binary in `native/build-dev`, unchanged but run as a guard), `npm run contract:check`, the Companion `npm test`, and `scripts/test-studio-layout.ps1` → all PASS.
-- [ ] **Step 2: Fill in the `ui-quality` evidence table in the PR.** Screenshots of the rail populated, selected, empty, error (refusal), core reconnecting, collapsed, and at 1280×720 and 4K. Keyboard path: F-key toggle, Ctrl+F cue, Shift+F10 menu, focus after a strip refresh. List unchecked items as unverified.
+- [ ] **Step 2: Fill in the `ui-quality` evidence table in the PR.** Screenshots of the rail populated, selected, empty, error (refusal), core reconnecting, collapsed, and at 1280×720 and 4K. Keyboard path: F-key toggle, Ctrl+F cue, Menu-key menu, focus after a strip refresh. List unchecked items as unverified.
 - [ ] **Step 3: Commit:** `"Graphics rail docs and acceptance evidence (P1)"`
 - [ ] **Step 4: Owner acceptance on an installed build** (spec section 7, P1):
   - from a cold launch, the rail is visible;

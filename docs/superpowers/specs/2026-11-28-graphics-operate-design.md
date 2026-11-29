@@ -484,7 +484,7 @@ edits it. It is never just the tab.
   - The same deep links are control actions, so Companion, and later the web panel, can jump
     too.
 - **Keyboard and focus.**
-  - Context menus open from right-click, Shift+F10 and the Menu key.
+  - Context menus open from right-click and the Menu key. Shift+F10 is not a menu key here: it stays bound to shot layout 10 (owner key map). Ruling 2026-11-28: a key whose meaning depends on focus is a live hazard.
   - Every item has an access key.
   - Menus never steal F-key hotkeys, and close on Escape with focus returned.
 - **Safety while live.**
@@ -551,7 +551,7 @@ Per project, on an installed build, owner at the keyboard. Every item needs evid
   with that source selected and its inspector visible, in one click after the menu.
 - Back returns to Studio unchanged.
 - The same works for a scene button, a graphic row and an audio strip, by mouse and by
-  keyboard (Shift+F10).
+  keyboard (the Menu key).
 - No menu action changes Program unless labelled.
 
 ## 8. Left to the builder
