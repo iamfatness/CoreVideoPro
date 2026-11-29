@@ -410,7 +410,8 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-template-install", {"manifest", "packageRoot", "packRoot"}}, {"graphics-template-list", {"includeThumbnails", "palette"}},
       {"graphics-template-remove", {"templateId", "templateVersion"}},
       {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"}},
-      {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}}};
+      {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}},
+      {"graphics-cut-ties", {"sceneId", "suppressEntries"}}};
   const auto allowed = actionKeys.find(type);
   if (allowed == actionKeys.end()) return finish(requestId, false, "unsupported-graphics-command");
   for (const auto& [key, value] : body->asObject()) {
@@ -430,6 +431,11 @@ bool GraphicsInstances::apply(const Json& command) {
     // checked by readGraphicsSceneTies.
     else if(key=="sceneIds" || key=="exceptSceneIds") {if(!value.isArray()) return finish(requestId,false,"invalid-scope");}
     else if(key=="followScene") {if(!value.isBool()) return finish(requestId,false,"invalid-scope");}
+    // graphics-cut-ties (P3 Task 3): a bool, and a scene id with no NUL.
+    else if(key=="suppressEntries") {if(!value.isBool()) return finish(requestId,false,"invalid-cut-ties");}
+    else if(key=="sceneId" && type=="graphics-cut-ties") {
+      if(!value.isString() || value.asString().size()>256 || value.asString().find('\0')!=std::string::npos) return finish(requestId,false,"invalid-cut-ties");
+    }
     else if(key=="lowerThirdSuspendsTileNames") {if(!value.isBool()) return finish(requestId,false,"invalid-slot-settings");}
     else if (key == "cueOwner") {
       if (!value.isString() || !validId(value.asString()))
@@ -613,6 +619,18 @@ bool GraphicsInstances::apply(const Json& command) {
     slotSettings_.configured = true;
     ++slotSettings_.revision;
     return finish(requestId, true, "graphics-slots-configured");
+  }
+  if (type == "graphics-cut-ties") {
+    // Scene ties (P3 ruling 4): the shell cues a PlayOutOthers layout, so the
+    // next cut into that scene enters no tied rows. Both keys required; the
+    // pair ""/false clears. Program is unchanged; any cut spends it.
+    const auto* scene = body->get("sceneId");
+    const auto* suppress = body->get("suppressEntries");
+    if (!scene || !suppress || (scene->asString().empty() && suppress->asBool()))
+      return finish(requestId, false, "invalid-cut-ties");
+    nextCutSceneId_ = scene->asString();
+    nextCutSuppress_ = suppress->asBool();
+    return finish(requestId, true, "graphics-cut-ties-set");
   }
   const auto id = body->getString("instanceId");
   if (!validId(id)) return finish(requestId, false, "invalid-instance-id");
@@ -1696,6 +1714,11 @@ bool GraphicsInstances::commitLayoutTake(const std::string& owner,
     auto& instance = instances_.at(cue.instanceId);
     if (show(instance, true)) clearCue(instance);
   }
+  // The layout's cues ride its cut; PlayOutOthers suppresses every tie entry
+  // for that cut (P3 ruling 4).
+  cutRiders_.clear();
+  for (const auto& cue : cues) cutRiders_.insert(cue.instanceId);
+  cutSuppress_ = playOutOthers;
   advanceAnimations();
   publish();
   return true;
@@ -1715,10 +1738,9 @@ void GraphicsInstances::clearCue(Instance& instance) {
 // its whole group. Rehearsal cues (rideTake=false) are never eligible, so they
 // never displace Program. Each shown cue goes through show(), so slot rules
 // apply to Program occupants. Winners are shown oldest first.
-void GraphicsInstances::promoteCuedForTake() {
-  lastReplaced_.clear(); lastSuspended_.clear();
-  std::vector<Instance*> eligible;
-  for (auto& [_, instance] : instances_) {
+std::vector<std::string> GraphicsInstances::takeWinnerIds() const {
+  std::vector<const Instance*> eligible;
+  for (const auto& [_, instance] : instances_) {
     if (!instance.cued || !instance.rideTake || !instance.cue) continue;
     if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) continue;
     if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) continue;
@@ -1726,15 +1748,33 @@ void GraphicsInstances::promoteCuedForTake() {
   }
   // Newest first; each cue rides unless it interacts with one already riding.
   std::sort(eligible.begin(), eligible.end(), [](const Instance* a, const Instance* b) { return a->cueSequence > b->cueSequence; });
-  std::vector<Instance*> shown;
-  for (auto* instance : eligible) {
-    if (std::any_of(shown.begin(), shown.end(), [&](const Instance* rider) { return slotsInteract(*rider, *instance); })) continue;
-    shown.push_back(instance);
+  std::vector<const Instance*> riding;
+  for (const auto* instance : eligible) {
+    if (std::any_of(riding.begin(), riding.end(), [&](const Instance* rider) { return slotsInteract(*rider, *instance); })) continue;
+    riding.push_back(instance);
   }
-  std::reverse(shown.begin(), shown.end());
-  for (auto* instance : shown)
-    if (show(*instance, true)) clearCue(*instance);
-  if (!shown.empty()) publish();
+  std::vector<std::string> ids;
+  for (const auto* instance : riding) ids.push_back(instance->id);
+  return ids;
+}
+
+// The graphics this Take presents are the next cut's riders (P3 Task 3): they
+// beat entering tied rows in interacting slots and skip that cut's exit,
+// hold and release rules.
+void GraphicsInstances::promoteCuedForTake() {
+  lastReplaced_.clear(); lastSuspended_.clear();
+  auto winners = takeWinnerIds();
+  std::reverse(winners.begin(), winners.end());
+  cutRiders_.clear();
+  cutSuppress_ = false;
+  for (const auto& id : winners) {
+    auto& instance = instances_.at(id);
+    if (show(instance, true)) {
+      clearCue(instance);
+      cutRiders_.insert(id);
+    }
+  }
+  if (!winners.empty()) publish();
 }
 
 bool GraphicsInstances::updateAuthoring() {
@@ -1898,7 +1938,8 @@ void GraphicsInstances::publish() {
       {"configured", slotSettings_.configured}, {"revision", double(slotSettings_.revision)},
       {"occupancy", std::move(occupancy)}};
   // Scene ties (P3): the settled on-air scene and the last cut (null until one).
-  Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"lastCut", lastCut_}};
+  Json sceneTies = Json::Object{{"programSceneId", programSceneId_},
+      {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
   snapshot_ = Json::Object{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},

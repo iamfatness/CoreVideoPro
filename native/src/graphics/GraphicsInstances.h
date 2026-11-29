@@ -53,7 +53,11 @@ class GraphicsInstances {
   // cue it interacts with (same slot, Lower third / Tile names, Full screen
   // over either); a Tile names winner brings its whole group. The losers stay
   // cued on Preview, untouched.
+  // The presented winners are the next cut's riders (P3 Task 3).
   void promoteCuedForTake();
+  // The ordinary Take's winners, newest cue first (the P2 walk), without
+  // touching anything. promoteCuedForTake shows them oldest first.
+  std::vector<std::string> takeWinnerIds() const;
   struct LayoutCue { std::string instanceId; uint64_t revision; };
   std::string unavailableLayoutCue(const std::string& owner, const std::vector<LayoutCue>& cues) const;
   // The second instance id of the first pair of cues that interact (share a
@@ -62,6 +66,8 @@ class GraphicsInstances {
   // third or Tile names), else "".
   // A guarded layout Take with a conflict is refused whole.
   std::string layoutSlotConflict(const std::vector<LayoutCue>& cues) const;
+  // On success the cues are the next cut's riders, and playOutOthers
+  // suppresses that cut's tie entries (P3 Task 3).
   bool commitLayoutTake(const std::string& owner, const std::vector<LayoutCue>& cues, bool playOutOthers);
   // Scene ties (P3): the one Program scene funnel. MediaCore calls this on every
   // scene load and when a cold-media hold ends. A cut is a change of the settled
@@ -235,6 +241,14 @@ class GraphicsInstances {
   static bool sceneHeld(const Instance& instance) { return instance.suspendedBy.count(std::string(kSceneHold)) != 0; }
   std::string programSceneId_ = "unloaded";
   uint64_t cutSequence_ = 0;
+  // Take precedence (Task 3). cutRiders_/cutSuppress_: what the last Take
+  // presented and whether its layout plays out others; consumed by the next
+  // cut, dropped by a settled observation of the same scene (a Take that kept
+  // the scene). nextCut*: graphics-cut-ties, for the next cut into that scene.
+  std::set<std::string> cutRiders_;
+  bool cutSuppress_ = false;
+  std::string nextCutSceneId_;
+  bool nextCutSuppress_ = false;
   rpc::Json lastCut_;
   bool sceneEntryApplying_ = false;
   GraphicsAutomation automation_;

@@ -11028,3 +11028,124 @@ TEST(MediaCoreCommand, RepeatedSceneSyncIsNotACut) {
   core.renderDisplayTick();
   EXPECT_EQ(sequence, again.get("graphics")->get("sceneTies")->get("lastCut")->getNumber("sequence"));
 }
+
+// Scene ties (P3 Task 3): the Take's cued graphics ride the cut and beat
+// entering tied rows in interacting slots, on the ordinary and cold paths.
+namespace {
+struct SceneTieRig {
+  explicit SceneTieRig(const corevideo::rpc::Json::Array& previewRoutes = {}) {
+    using Json = corevideo::rpc::Json;
+    auto modules = corevideo::modules::createStubModules();
+    auto compositor = std::make_unique<SceneTieCompositor>();
+    observed = compositor.get();
+    modules.compositor = std::move(compositor);
+    core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+    const auto initial = core->applyCommands(Json::Array{
+        Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}},
+        Json::Object{{"type", "set-preview-scene"}, {"sceneId", "interview"}, {"routes", previewRoutes}}});
+    epoch = initial.get("graphics")->getString("coreEpoch");
+  }
+  corevideo::rpc::Json send(const std::string& type, const std::string& id, corevideo::rpc::Json::Object body) {
+    body["instanceId"] = id; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "scene-tie-test"; body["requestId"] = "take-request-" + std::to_string(++sequence);
+    return core->applyCommand(corevideo::rpc::Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  }
+  double create(const std::string& id, corevideo::rpc::Json::Object body) {
+    using Json = corevideo::rpc::Json;
+    body["templateId"] = "compact-solid"; body["templateVersion"] = 1;
+    body["fields"] = Json::Object{{"name", id}};
+    body["animations"] = Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}};
+    const auto created = send("graphics-instance-create", id, std::move(body));
+    return created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+  }
+  // t: a Lower third tied to "interview"; c: a global Lower third cued for the Take.
+  void tiedAndCued() {
+    using Json = corevideo::rpc::Json;
+    ASSERT_GT(create("t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true}, {"slot", "lower-third"}}), 0.0);
+    const auto cueRevision = create("c", {{"scope", "global"}, {"slot", "lower-third"}});
+    ASSERT_GT(cueRevision, 0.0);
+    for (int tick = 0; tick < 4; ++tick) core->renderDisplayTick();
+    const auto queued = send("graphics-instance-cue", "c", {{"expectedRevision", cueRevision}});
+    ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+    for (int tick = 0; tick < 4; ++tick) core->renderDisplayTick();
+    for (const auto& instance : core->sessionState().get("graphics")->get("instances")->asArray())
+      if (instance.getString("instanceId") == "c") ASSERT_EQ("ready", instance.getString("cuePreparation")) << instance.stringify();
+  }
+  SceneTieCompositor* observed = nullptr;
+  std::unique_ptr<corevideo::core::MediaCore> core;
+  std::string epoch;
+  int sequence = 0;
+};
+}  // namespace
+
+TEST(MediaCoreCommand, TakeBatchShowsTheCuedLowerThirdNotTheTiedOne) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  rig.tiedAndCued();
+  const auto taken = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "take-ties"}, {"mode", "cut"}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto* lastCut = taken.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ(std::vector<std::string>{}, sceneTieIds(lastCut->get("entered")));
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("yielded")));
+  rig.core->renderDisplayTick();
+  EXPECT_EQ(1u, rig.observed->visible.count("c"));
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));
+}
+
+TEST(MediaCoreCommand, ColdMediaTakeAppliesSceneTiesWhenTheHoldEnds) {
+  using Json = corevideo::rpc::Json;
+  const Json::Array incomingRoutes{Json::Object{{"routeId", "clip"}, {"mode", "fixed"},
+      {"mediaAssetId", "cold"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "test-missing.mp4"}}};
+  SceneTieRig rig(incomingRoutes);
+  rig.tiedAndCued();
+  const auto warming = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "take-cold"}, {"mode", "cut"}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", incomingRoutes}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto* held = warming.get("graphics")->get("sceneTies");
+  ASSERT_NE(nullptr, held);
+  EXPECT_EQ("intro", held->getString("programSceneId"));
+  ASSERT_NE(nullptr, held->get("lastCut"));
+  EXPECT_TRUE(held->get("lastCut")->isNull());
+  // The never-cued clip never decodes, so the bounded hold (750 ms) ends it.
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  rig.core->renderDisplayTick();
+  rig.core->renderDisplayTick();
+  const auto after = rig.core->sessionState();
+  const auto* lastCut = after.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ("interview", lastCut->getString("toSceneId"));
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("yielded")));
+  EXPECT_EQ(1u, rig.observed->visible.count("c"));
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));
+}
+
+TEST(MediaCoreCommand, LayoutTakeThatKeepsTheSceneDoesNotLeakItsRidersIntoTheNextCut) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(rig.create("t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true}, {"slot", "corner-tr"}}), 0.0);
+  const auto cueRevision = rig.create("c", {{"scope", "global"}, {"slot", "lower-third"}});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  const auto queued = rig.send("graphics-instance-cue", "c", {{"expectedRevision", cueRevision}, {"cueOwner", "layout-keep"}});
+  ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  // PlayOutOthers on a layout that keeps Program's scene: no cut, so its
+  // suppression and riders must not reach a later cut.
+  const auto previewRevision = rig.core->sessionState().get("previewScene")->getNumber("revision");
+  const auto kept = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-keep"}, {"mode", "cut"},
+          {"graphicsLayout", Json::Object{{"coreEpoch", rig.epoch}, {"sceneId", "intro"}, {"previewRevision", previewRevision},
+              {"keepProgramScene", true}, {"playOutOthers", true},
+              {"cues", Json::Array{Json::Object{{"instanceId", "c"}, {"cueRevision", cueRevision}}}}}}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  ASSERT_EQ("committed", kept.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"))
+      << kept.get("graphics")->get("layoutTakeReceipts")->stringify();
+  const auto later = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  const auto* lastCut = later.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("entered")));
+}

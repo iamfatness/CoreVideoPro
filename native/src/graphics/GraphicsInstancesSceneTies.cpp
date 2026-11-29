@@ -28,19 +28,31 @@ void GraphicsInstances::observeProgramScene(const std::string& onAirSceneId, boo
   if (!settled) return;
   // A scene load without a scene id is not a scene: never a cut, never a reset.
   if (onAirSceneId.empty() || onAirSceneId == "unloaded") return;
-  // A repeated sync of the on-air scene is not a cut (Task 3 drops riders here).
-  if (onAirSceneId == programSceneId_) return;
+  // A repeated sync of the on-air scene is not a cut. A Take that kept the
+  // scene ends here, so its riders and suppression never reach a later cut.
+  if (onAirSceneId == programSceneId_) {
+    cutRiders_.clear();
+    cutSuppress_ = false;
+    return;
+  }
   const auto from = programSceneId_;
   programSceneId_ = onAirSceneId;
-  // Startup or core respawn: the first scene is not a cut, so nothing auto-shows.
-  if (from == "unloaded") { publish(); return; }
+  // Startup or core respawn: the first scene is not a cut, so nothing auto-shows
+  // (and nothing presented before it rides a later cut).
+  if (from == "unloaded") {
+    cutRiders_.clear();
+    cutSuppress_ = false;
+    publish();
+    return;
+  }
   ++cutSequence_;
   applyCut(from, onAirSceneId);
   publish();
 }
 
-// One decision function. Per instance (riders skip every rule here; they meet
-// the entering ties only in the slot arbitration, Task 3):
+// One decision function. Per instance (riders, the graphics the Take presents,
+// skip every rule here; they meet the entering ties only in the slot
+// arbitration):
 // - follow tie, `to` not tied: present -> exit;
 // - follow tie, `to` tied: present -> stays (no replay); held down by a manual
 //   Hide while Program stays inside its set -> stays hidden; else an entry
@@ -49,12 +61,13 @@ void GraphicsInstances::observeProgramScene(const std::string& onAirSceneId, boo
 // - legacy scope ("scene", no follow) on Program: held outside its scenes,
 //   released inside them; it never auto-shows;
 // - global on Program: held in its except scenes, released elsewhere.
-// Candidates enter in rack order; one that interacts with an earlier accepted
-// entry is refused. A held graphic whose return would interact with an entry
+// With `suppress` (a PlayOutOthers layout) every candidate is refused. A
+// candidate that interacts with a rider yields to the Take (ruling 3: no
+// show-then-evict, no exit for a graphic that never entered). Candidates enter
+// in rack order; one that interacts with an earlier accepted entry is refused. A held graphic whose return would interact with an entry
 // is cleared instead of restored (never restored then evicted).
 GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, const std::string& to,
                                                       const std::set<std::string>& riders, bool suppress) const {
-  (void)suppress;  // PlayOutOthers suppression arrives with Task 3.
   CutPlan plan;
   std::vector<const Instance*> candidates, returning;
   const auto entryRefusal = [&](const Instance& instance) -> std::string {
@@ -85,6 +98,10 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
         continue;
       }
       if (present || (instance.tieHiddenUntilEntry && ties.ties(from))) continue;
+      if (suppress) {
+        plan.refused[instance.id] = "graphics-tie-suppressed-by-layout";
+        continue;
+      }
       if (auto refusal = entryRefusal(instance); !refusal.empty()) {
         plan.refused[instance.id] = std::move(refusal);
         continue;
@@ -98,11 +115,18 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
     if (!belongs && !held) plan.hold.push_back(instance.id);
     else if (belongs && held) returning.push_back(item);
   }
+  std::vector<const Instance*> riding;
+  for (const auto& id : riders)
+    if (const auto found = instances_.find(id); found != instances_.end()) riding.push_back(&found->second);
   std::vector<const Instance*> accepted;
   const auto interactsWithEntry = [&](const Instance& instance) {
     return std::any_of(accepted.begin(), accepted.end(), [&](const Instance* entry) { return slotsInteract(*entry, instance); });
   };
   for (const auto* candidate : candidates) {
+    if (std::any_of(riding.begin(), riding.end(), [&](const Instance* rider) { return slotsInteract(*rider, *candidate); })) {
+      plan.refused[candidate->id] = "graphics-tie-yielded-to-take";
+      continue;
+    }
     if (interactsWithEntry(*candidate)) {
       plan.refused[candidate->id] = "graphics-tie-slot-taken";
       continue;
@@ -116,7 +140,13 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
 
 void GraphicsInstances::applyCut(const std::string& from, const std::string& to) {
   lastReplaced_.clear(); lastSuspended_.clear();
-  const auto plan = planCut(from, to, {}, false);
+  // The Take's riders and suppression, plus a graphics-cut-ties request for
+  // this scene, are spent by this cut whatever it decides.
+  const auto plan = planCut(from, to, cutRiders_, cutSuppress_ || (to == nextCutSceneId_ && nextCutSuppress_));
+  cutRiders_.clear();
+  cutSuppress_ = false;
+  nextCutSceneId_.clear();
+  nextCutSuppress_ = false;
   // Leaving a row's scene set ends its manual hold: the next entry shows it.
   for (auto& [_, instance] : instances_)
     if (instance.ties.followScene && !instance.ties.ties(to)) instance.tieHiddenUntilEntry = false;

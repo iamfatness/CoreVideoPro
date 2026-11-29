@@ -833,3 +833,201 @@ TEST(GraphicsSceneTies, GlobalRowExitingFromAHideIsNotHeldByAnExceptCut) {
   now = 500; state.observe({});
   EXPECT_EQ(0., rowFor(state, "bug").getNumber("programRevision"));
 }
+
+// --- Task 3: Take precedence (riders), layout Takes, graphics-cut-ties ---
+namespace {
+bool cueFor(GraphicsInstances& state, const std::string& id, Json::Object extra = {}) {
+  extra["expectedRevision"] = rev(state, id);
+  return state.apply(requestFor(id, "graphics-instance-cue", std::move(extra)));
+}
+bool cutTies(GraphicsInstances& state, Json::Object body) {
+  return state.apply(requestFor("", "graphics-cut-ties", std::move(body)));
+}
+const Json* nextCut(const GraphicsInstances& state) {
+  const auto* ties = sceneTies(state);
+  return ties ? ties->get("nextCut") : nullptr;
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, TakeRiderWinsOverATiedGraphicInAnInteractingSlot) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "lower-third", {"interview"}));
+  ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.promoteCuedForTake();
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ("graphics-tie-yielded-to-take", rowFor(state, "t").getString("tieRefusal"));
+  EXPECT_EQ("", rowFor(state, "t").getString("replacedBy"));  // no exit was drawn
+  EXPECT_EQ("", rowFor(state, "c").getString("replacedBy"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "yielded"));
+  EXPECT_EQ(Ids{"c"}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSceneTies, TakeRiderIsExemptFromTheCutAwayExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "c", "corner-tr", {"intro"}));
+  cut(state, "intro");  // first scene: not a cut
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.promoteCuedForTake();
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ(Ids{}, cutList(state, "exited"));
+  // Riders never leak: the next cut applies the tie again.
+  cut(state, "panel");
+  EXPECT_EQ(Ids{"c"}, cutList(state, "exited"));
+}
+
+TEST(GraphicsSceneTies, TakeRiderIsExemptFromItsExceptHold) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "c", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.promoteCuedForTake();
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "c").get("suspendedBy")));
+  EXPECT_EQ(Ids{}, cutList(state, "held"));
+}
+
+TEST(GraphicsSceneTies, TakeLeavesNonInteractingTiesEntering) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.promoteCuedForTake();
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ("on-air", visibility(state, "t"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{}, cutList(state, "yielded"));
+}
+
+TEST(GraphicsSceneTies, LayoutTakeWithPlayOutOthersSuppressesTieEntries) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c", {{"cueOwner", "op-1"}})) << reason(state);
+  const std::vector<GraphicsInstances::LayoutCue> cues{{"c", uint64_t(rev(state, "c"))}};
+  ASSERT_TRUE(state.commitLayoutTake("op-1", cues, true));
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ("graphics-tie-suppressed-by-layout", rowFor(state, "t").getString("tieRefusal"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "yielded"));
+}
+
+TEST(GraphicsSceneTies, LayoutTakeWithoutPlayOutOthersLetsTiesEnterAndLayoutCuesWin) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+  ASSERT_TRUE(createTied(state, "t1", "lower-third", {"interview"}));
+  ASSERT_TRUE(createTied(state, "t2", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c", {{"cueOwner", "op-1"}})) << reason(state);
+  const std::vector<GraphicsInstances::LayoutCue> cues{{"c", uint64_t(rev(state, "c"))}};
+  ASSERT_TRUE(state.commitLayoutTake("op-1", cues, false));
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ("hidden", visibility(state, "t1"));
+  EXPECT_EQ("graphics-tie-yielded-to-take", rowFor(state, "t1").getString("tieRefusal"));
+  EXPECT_EQ("on-air", visibility(state, "t2"));
+  EXPECT_EQ(Ids{"t2"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t1"}, cutList(state, "yielded"));
+  EXPECT_EQ(Ids{"c"}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSceneTies, CutTiesSuppressOnlyTheNextCutIntoThatScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_NE(nullptr, nextCut(state));
+  EXPECT_EQ("", nextCut(state)->getString("sceneId", "<missing>"));
+  ASSERT_TRUE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", true}})) << reason(state);
+  EXPECT_EQ("graphics-cut-ties-set", reason(state));
+  EXPECT_EQ("interview", nextCut(state)->getString("sceneId"));
+  EXPECT_TRUE(nextCut(state)->get("suppressEntries")->asBool());
+  EXPECT_EQ("hidden", visibility(state, "t"));  // Program is unchanged
+  cut(state, "interview");
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ("graphics-tie-suppressed-by-layout", rowFor(state, "t").getString("tieRefusal"));
+  EXPECT_EQ("", nextCut(state)->getString("sceneId", "<missing>"));
+  EXPECT_FALSE(nextCut(state)->get("suppressEntries")->asBool());
+  cut(state, "intro");
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  // Any cut clears it: a cut elsewhere first spends the suppression.
+  cut(state, "intro");
+  now = 500; state.observe({});
+  ASSERT_TRUE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", true}})) << reason(state);
+  cut(state, "panel");
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+}
+
+TEST(GraphicsSceneTies, CutTiesShapesAreValidated) {
+  GraphicsInstances state{"test-core"};
+  const std::vector<std::pair<std::string, Json::Object>> cases{
+      {"missing suppressEntries", {{"sceneId", "interview"}}},
+      {"missing sceneId", {{"suppressEntries", true}}},
+      {"suppressEntries not bool", {{"sceneId", "interview"}, {"suppressEntries", "yes"}}},
+      {"sceneId not string", {{"sceneId", 5}, {"suppressEntries", true}}},
+      {"sceneId too long", {{"sceneId", std::string(257, 'a')}, {"suppressEntries", true}}},
+      {"blank scene suppressing", {{"sceneId", ""}, {"suppressEntries", true}}}};
+  for (const auto& [name, body] : cases) {
+    EXPECT_FALSE(cutTies(state, body)) << name;
+    EXPECT_EQ("invalid-cut-ties", reason(state)) << name;
+  }
+  EXPECT_FALSE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", true}, {"extra", 1}}));
+  EXPECT_EQ("unsupported-request-field", reason(state));
+  ASSERT_TRUE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", false}})) << reason(state);
+  EXPECT_EQ("interview", nextCut(state)->getString("sceneId"));
+  ASSERT_TRUE(cutTies(state, {{"sceneId", ""}, {"suppressEntries", false}})) << reason(state);
+  EXPECT_EQ("graphics-cut-ties-set", reason(state));
+  EXPECT_EQ("", nextCut(state)->getString("sceneId", "<missing>"));
+}
+
+TEST(GraphicsSceneTies, RidersAreDroppedWhenTheTakeDoesNotChangeTheScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "c", "corner-tr", {"intro"}));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.promoteCuedForTake();
+  state.observeProgramScene("intro", true);  // the Take kept the scene
+  drawProgram(state);
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"c"}, cutList(state, "exited"));
+}
+
+TEST(GraphicsSceneTies, UnsettledObservationKeepsRidersForTheDeferredCut) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "c", "corner-tr", {"intro"}));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.promoteCuedForTake();
+  state.observeProgramScene("intro", false);  // cold-media hold
+  state.observeProgramScene("interview", true);
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "c"));
+  EXPECT_EQ(Ids{}, cutList(state, "exited"));
+}

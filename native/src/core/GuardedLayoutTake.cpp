@@ -182,6 +182,9 @@ void MediaCore::commitGuardedLayout(GuardedLayoutTake take) {
     ++appliedControlRevision_;
   }
   committingLayoutTake_ = false;
+  // A layout that keeps Program's scene sends no scene load: report the
+  // unchanged scene so its riders and suppression end here (scene ties, P3).
+  if (take.keepProgramScene) syncGraphicsProgramScene();
   recordLayoutTake(take.operationId, "committed");
 }
 
