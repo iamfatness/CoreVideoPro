@@ -221,13 +221,13 @@ internal static class SceneNamingIntegrationProbe
         // P6 Task 11: the Scene menu on the compiled Studio rail.
         async Task<MenuFlyoutItem> SceneMenuItem(string sceneId, string textStart)
         {
+            // The rail recycles its buttons, so the button is looked up by scene id on every request, and an item counts only while
+            // the open menu's target still belongs to that scene. A ShowAt that lands while the previous menu is still closing is
+            // dropped (pre-existing flake, reproduced on 1c43009a): ask again, at most once a second, while no menu is open.
+            Button? Find() => Descendants(stage).OfType<Button>().FirstOrDefault(b => b.CommandParameter as string == sceneId && b.ContextFlyout is MenuFlyout);
             Button? button = null;
-            await Eventually(() => (button = Descendants(stage).OfType<Button>().FirstOrDefault(b =>
-                b.CommandParameter as string == sceneId && b.ContextFlyout is MenuFlyout)) is not null);
+            await Eventually(() => (button = Find()) is not null);
             var flyout = (MenuFlyout)button!.ContextFlyout;
-            // A ShowAt while the previous menu's popup is still closing is ignored (pre-existing flake, also seen on 1c43009a): wait for
-            // open popups to close, then re-request at most once a second until the menu is up.
-            await Eventually(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(button.XamlRoot).Count == 0);
             flyout.ShowAt(button);
             var retry = Stopwatch.StartNew();
             MenuFlyoutItem? item = null;
@@ -235,8 +235,12 @@ internal static class SceneNamingIntegrationProbe
             {
                 await Eventually(() =>
                 {
-                    if (!flyout.IsOpen && retry.ElapsedMilliseconds > 1000) { retry.Restart(); flyout.ShowAt(button); }
-                    return (item = flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(textStart, StringComparison.Ordinal))) is { IsLoaded: true };
+                    if (!flyout.IsOpen && retry.ElapsedMilliseconds > 1000 && Find() is { } again)
+                    {
+                        retry.Restart(); button = again; flyout = (MenuFlyout)again.ContextFlyout; flyout.ShowAt(again);
+                    }
+                    return flyout.IsOpen && (flyout.Target as Button)?.CommandParameter as string == sceneId
+                        && (item = flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(textStart, StringComparison.Ordinal))) is { IsLoaded: true };
                 });
             }
             catch (InvalidOperationException) { throw new InvalidOperationException("Scene menu '" + textStart + "' on " + sceneId + " did not open: open " + flyout.IsOpen + ", items " + string.Join(" | ", flyout.Items.OfType<MenuFlyoutItem>().Select(i => i.Text + (i.IsLoaded ? "" : " (not loaded)")))); }
@@ -245,8 +249,11 @@ internal static class SceneNamingIntegrationProbe
         static void Click(MenuFlyoutItem item) => ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)).Invoke();
         var programBefore = studio.ActiveSceneId;
         var cueTarget = studio.Scenes.First(scene => scene.Id != studio.PreviewSceneId && scene.Id != programBefore).Id;
-        Click(await SceneMenuItem(cueTarget, "Cue to Preview"));
-        await Eventually(() => studio.PreviewSceneId == cueTarget);
+        var cueItem = await SceneMenuItem(cueTarget, "Cue to Preview");
+        Require(cueItem.IsEnabled, "Scene menu Cue to Preview is disabled: " + cueItem.Text);
+        Click(cueItem);
+        try { await Eventually(() => studio.PreviewSceneId == cueTarget); }
+        catch (InvalidOperationException) { throw new InvalidOperationException("Scene menu Cue to Preview did not cue " + cueTarget + ": Preview " + studio.PreviewSceneId + ", status '" + studio.CommandStatus + "'"); }
         Require(studio.ActiveSceneId == programBefore, "Scene menu Cue to Preview changed Program");
         checks.Add("scene-menu-cue-and-rename-leave-program");
 
