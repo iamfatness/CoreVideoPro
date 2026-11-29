@@ -18,6 +18,14 @@ public static class GraphicsRowToggle
         return !plan.Hide ? 0 : plan.HideSourceId.Length > 0 ? onProgramSourceIds.Count(s => s == plan.HideSourceId) : onProgramSourceIds.Count;
     }
 
+    public const string DirectionShow = "show", DirectionHide = "hide";
+
+    /// <summary>True when a caller that asked for <paramref name="direction"/> (a menu item labelled Show or Hide) would get the
+    /// opposite of it from <paramref name="plan"/>, because the row changed state since the label was drawn. Such a request must
+    /// do nothing: a Show never hides and a Hide never shows. A null or unknown direction never contradicts (the control API).</summary>
+    public static bool Contradicts(Decision plan, string? direction) =>
+        direction is DirectionShow or DirectionHide && plan.Hide != (direction == DirectionHide);
+
     /// <param name="onProgramSourceIds">Source ids of the row's instances on Program ("" for a plain row).</param>
     /// <param name="sourceId">The caller's optional sourceId.</param>
     /// <param name="lastShownVariant">The names-list line this shell last showed for the row, or null.</param>

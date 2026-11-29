@@ -43,11 +43,12 @@ internal static class GraphicsRowMenuBuilder
             : On(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C");
         var update = dirty ? On(GraphicsOperateWords.UpdateOnAir, GraphicsPlayoutActions.RowUpdate, "U")
             : Off(GraphicsOperateWords.UpdateOnAir, GraphicsPlayoutActions.RowUpdate, "U", onProgram ? "no edits to send" : "not on air");
-        var hotkeys = HotkeyChoices.Select((k, i) => new GraphicsMenuItem(k + (row.Hotkey == k ? "  ✓" : ""), GraphicsPlayoutActions.HotkeySet, true, null, false, i < 9 ? (i + 1).ToString() : null, k)).ToList();
+        var hotkeys = HotkeyChoices.Select((k, i) => new GraphicsMenuItem(k + (row.Hotkey == k ? "  ✓" : ""), GraphicsPlayoutActions.HotkeySet, true, null, false, i < 9 ? (i + 1).ToString() : new[] { "A", "B", "C" }[i - 9], k)).ToList();
         hotkeys.Add(new GraphicsMenuItem("None" + (row.Hotkey.Length == 0 ? "  ✓" : ""), GraphicsPlayoutActions.HotkeySet, true, null, false, "N", ""));
         return
         [
-            On(onProgram ? GraphicsOperateWords.Hide : GraphicsOperateWords.Show, GraphicsPlayoutActions.RowToggle, onProgram ? "H" : "S"),
+            On(onProgram ? GraphicsOperateWords.Hide : GraphicsOperateWords.Show, GraphicsPlayoutActions.RowToggle, onProgram ? "H" : "S") with
+                { Argument = onProgram ? GraphicsRowToggle.DirectionHide : GraphicsRowToggle.DirectionShow },
             cue,
             update,
             On("Edit text…", EditText, "T"),

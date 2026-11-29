@@ -643,6 +643,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if (row.HasVariants && onAir.Select(i => i.SourceId).LastOrDefault(s => s.Length > 0) is { } visible) _lastShownVariant[rowId] = visible;
                 _lastShownVariant.TryGetValue(rowId, out var last);
                 var plan = GraphicsRowToggle.Plan(row, onAir.Select(i => i.SourceId).ToArray(), sourceId, last);
+                if (args.Count > 2 && GraphicsRowToggle.Contradicts(plan, Str(args, 2))) return ControlInvokeResult.Success; // a stale menu item never inverts
                 if (plan.Hide)
                 {
                     var hide = plan.HideSourceId.Length > 0 ? onAir.Where(i => i.SourceId == plan.HideSourceId) : onAir;

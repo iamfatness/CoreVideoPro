@@ -95,4 +95,41 @@ public sealed class GraphicsRowMenuBuilderTests
             else Assert.Contains(item.ActionId!, harmless);
         }
     }
+
+    [Fact]
+    public void EveryItemIncludingTheHotkeySubmenuHasAnAccessKey()
+    {
+        var all = Flatten(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false)).Where(i => !i.Separator).ToArray();
+        Assert.All(all, i => Assert.False(string.IsNullOrEmpty(i.AccessKey), i.Text));
+        var hotkey = all.Single(i => i.Text == "Hotkey").Children!;
+        Assert.Equal(hotkey.Count, hotkey.Select(c => c.AccessKey).Distinct().Count());
+    }
+
+    [Fact]
+    public void MenuItemCarriesItsLabelledDirection()
+    {
+        Assert.Equal("show", GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false)[0].Argument);
+        Assert.Equal("hide", GraphicsRowMenuBuilder.BuildItems(Title(), true, false, false)[0].Argument);
+    }
+
+    [Fact]
+    public void MenuShowNeverHidesWhenStateChangedWhileOpen()
+    {
+        // The menu said Show; by the time it is clicked the row is on Program. The request must do nothing, not hide.
+        var plan = GraphicsRowToggle.Plan(Title(), [""], "", null);
+        Assert.True(plan.Hide);
+        Assert.True(GraphicsRowToggle.Contradicts(plan, GraphicsRowToggle.DirectionShow));
+        Assert.False(GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(Title(), [], "", null), GraphicsRowToggle.DirectionShow));
+    }
+
+    [Fact]
+    public void MenuHideNeverShows()
+    {
+        // The menu said Hide; the row left Program meanwhile. The request must do nothing, not show.
+        var plan = GraphicsRowToggle.Plan(Title(), [], "", null);
+        Assert.False(plan.Hide);
+        Assert.True(GraphicsRowToggle.Contradicts(plan, GraphicsRowToggle.DirectionHide));
+        Assert.False(GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(Title(), [""], "", null), GraphicsRowToggle.DirectionHide));
+        Assert.False(GraphicsRowToggle.Contradicts(plan, null)); // the control API and hotkeys carry no direction
+    }
 }

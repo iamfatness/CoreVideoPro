@@ -642,8 +642,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                 // Through the operator path: hiding several graphics of one row asks first (same as the hotkey).
                 try
                 {
+                    if (item.ActionId == GraphicsPlayoutActions.RowToggle)
+                    {
+                        // The label was drawn when the menu opened; the row may have changed since. Never invert it.
+                        var onAir = studio.GraphicsStrip.OnProgram.Where(i => i.RowId == row.Id).Select(i => i.SourceId).ToArray();
+                        if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), item.Argument))
+                        { _status.Text = item.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; Refresh(); return; }
+                    }
                     await _rowText.BeforeAirAsync();
-                    var result = await GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id);
+                    var result = await (item.ActionId == GraphicsPlayoutActions.RowToggle
+                        ? GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id, "", item.Argument)
+                        : GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id));
                     if (!result.Ok) _status.Text = result.Error ?? "Refused.";
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; }
