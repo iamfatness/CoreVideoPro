@@ -77,7 +77,7 @@ These are judgement calls, by risk and how well each slice is specified:
 | 3.2 | Shell: tie UI in Manage, scene badges, Preview shows tied graphics | sonnet | 3.1 | D |
 | 3.3 | Shot layout reconciliation and migration offer | sonnet | 3.1 | D |
 | **P4 Smart tile names** | **plan** (opus) after 3.1 | | | |
-| 4.1 | Compositor: per-frame instance→tile binding (generalise `followTilesNameLine`), multi-up eligibility, size thresholds | opus | 3.1 | D |
+| 4.1 | Core: raise the 8-instance cap (`instances_.size() >= 8`, found by the P2 planner) to fit 16 tile plates plus other graphics, budget-checked. Compositor: per-frame instance→tile binding (generalise `followTilesNameLine`), multi-up eligibility, size thresholds | opus | 3.1 | D |
 | 4.2 | Tile-name and compact templates in all seven packs, plus parity fixtures (Windows reference; Mac goldens are owner-Mac work after merge) | sonnet | 4.1 | D |
 | 4.3 | Tile names row: name source (Sources → Zoom), junk-name flags, Fix name, Update rule, armed on one-up | sonnet | 4.1 | D |
 | 4.4 | Migrate "Name each tile"; OHG `setNameplates` → tile names | sonnet | 4.3 | D |
