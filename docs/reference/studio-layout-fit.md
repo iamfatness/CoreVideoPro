@@ -85,3 +85,11 @@ inside their bar, also at every footer size), `rail-removed-row-keeps-on-air-chi
 `rail-greys-out-while-core-reconnecting`. Review images land in `rail/`
 (populated, collapsed, empty, core reconnecting, update-dirty, Q&A queue, Clear all confirm, 1280x720, 3840x2160).
 Known gap: at 1280x720 the footer's Health button is clipped at the right edge (not a rail change; unfixed).
+
+## Edit Back button (P6)
+
+The Studio nav shows **Back to <tab>** after an Edit… jump (`EditBackButton`, Alt+Left). Fit rule: below 1400 px of nav width
+the label is hidden and the arrow, tooltip and automation name remain. At 1360x768 the labelled button grew the nav scroll by
+57 px and pushed Media out, which is why the rule exists. `CheckBackButtonFitsAsync` asserts the nav does not scroll at 1904,
+1600, 1424 and 1360; 1280 and 1400-1423 are not probed. Back must also return focus to the origin control. See
+[context-menus-and-edit-links.md](context-menus-and-edit-links.md).
