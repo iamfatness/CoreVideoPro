@@ -32,11 +32,13 @@ namespace CoreVideoPro.WinUI.Services;
 /// <c>Nameplate</c> (<c>lookDirector.ts</c>), <c>QuestionOverlay</c>
 /// (<c>overlayDirector.ts</c>) and <c>HeadlinePayload</c> (<c>hostAdapter.ts</c>).
 ///
-/// **Q&amp;A question and Headline (P1 Task 12).** <c>setQuestion</c>/<c>setHeadline</c> carry DATA plus a visibility
-/// REQUEST; the rail rows own what is on air. The adapter forwards data only when it changed, and a show/hide request
-/// only on an EDGE of the engine's own request. The engine re-sends both whenever any overlay changes (a nameplate,
-/// a vote count), so a level-triggered adapter would re-show a row the operator had hidden; edge-triggered, an
-/// operator Hide stands until the engine's request actually goes down and up again. Nothing here touches captions.
+/// **Q&amp;A question and Headline (P1 Task 12, fix round 1).** <c>setQuestion</c>/<c>setHeadline</c> are DATA ONLY here:
+/// the adapter forwards the text when it changed and NEVER shows or hides a row, and it keeps no visibility state. The
+/// engine's <c>visible</c> flag is the operator's standing request, re-sent with every overlay change; acting on it
+/// would either re-show a row the operator hid (level) or drift from the row's real state (edge). Show / Hide happen
+/// only on an explicit action, which the shell routes straight to the rows against their real state:
+/// <c>ohg.gfx.question.in/out</c> and <c>ohg.gfx.headline.in/out</c> (<c>StudioControlSurface</c> ->
+/// <c>GraphicsPlayoutService.FeedActionAsync</c>), the rail row, and the OHG tab. Nothing here touches captions.
 /// </summary>
 public sealed class OhgHostAdapter
 {
@@ -74,9 +76,9 @@ public sealed class OhgHostAdapter
     /// a route would otherwise repeat its warning on every look change.</summary>
     private readonly HashSet<string> _reportedMissingRoutes = new(StringComparer.Ordinal);
 
-    /// <summary>The last feed data forwarded and the last visibility request seen, per feed (edge detection, see the
-    /// class summary). Start empty and hidden, so a show's first all-empty overlay tick forwards nothing.</summary>
-    private readonly Dictionary<string, (string Name, string Title, bool Visible)> _feedState = new(StringComparer.Ordinal);
+    /// <summary>The last feed DATA forwarded, per feed (so vote-count churn does not re-offer). Starts empty, so a show's
+    /// first all-empty overlay tick forwards nothing. No visibility is tracked (see the class summary).</summary>
+    private readonly Dictionary<string, (string Name, string Title)> _feedData = new(StringComparer.Ordinal);
 
     internal const string QuestionFeed = "ohg.question", HeadlineFeed = "ohg.headline";
 
@@ -155,8 +157,8 @@ public sealed class OhgHostAdapter
                 "cut" => await ApplyTakeAsync("cut", "cut").ConfigureAwait(true),
                 "auto" => await ApplyAutoAsync(command.Args).ConfigureAwait(true),
                 "setNameplates" => ApplySetNameplates(command.Args),
-                "setQuestion" => await ApplySetQuestionAsync(command.Args).ConfigureAwait(true),
-                "setHeadline" => await ApplySetHeadlineAsync(command.Args).ConfigureAwait(true),
+                "setQuestion" => ApplySetQuestion(command.Args),
+                "setHeadline" => ApplySetHeadline(command.Args),
                 _ => Refuse($"unknown host command '{command.Name}'")
             };
         }
@@ -344,22 +346,27 @@ public sealed class OhgHostAdapter
             : $"setNameplates: slots {ids} are not assigned");
     }
 
-    /// <summary><c>setQuestion(question|null, visible)</c>. An engine built before Task 12 sends one argument (the question
-    /// only while it was on screen); without the second argument a question counts as a show request.</summary>
-    private Task<string?> ApplySetQuestionAsync(JsonElement args)
+    /// <summary><c>setQuestion(question|null, visible)</c>: the question as data for the Q&amp;A row. The visibility flag is
+    /// validated when present and otherwise ignored (an engine built before Task 12 sends one argument).</summary>
+    private string? ApplySetQuestion(JsonElement args)
     {
         var question = Arg(args, 0);
         var hasQuestion = question.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
         var text = hasQuestion ? RequiredString(question, "text") : string.Empty;
         var asker = hasQuestion ? RequiredString(question, "askerName") : string.Empty;
         var flag = Arg(args, 1);
-        var visible = flag.ValueKind == JsonValueKind.Undefined ? hasQuestion : ReadBool(flag, "visible") && hasQuestion;
-        return ApplyFeedAsync("setQuestion", QuestionFeed, text.Trim().Length == 0 ? "" : text,
-            text.Trim().Length == 0 || asker.Trim().Length == 0 ? "" : "from " + asker.Trim(), visible);
+        if (flag.ValueKind != JsonValueKind.Undefined)
+        {
+            _ = ReadBool(flag, "visible");
+        }
+
+        var blank = text.Trim().Length == 0;
+        OfferIfChanged(QuestionFeed, blank ? "" : text, blank || asker.Trim().Length == 0 ? "" : "from " + asker.Trim());
+        return null;
     }
 
-    /// <summary><c>setHeadline({text, visible})</c>: the headline line goes to the Headline row's name.</summary>
-    private Task<string?> ApplySetHeadlineAsync(JsonElement args)
+    /// <summary><c>setHeadline({text, visible})</c>: the headline line as data for the Headline row's name.</summary>
+    private string? ApplySetHeadline(JsonElement args)
     {
         var headline = RequiredObject(args, 0, "headline");
         var text = RequiredString(headline, "text");
@@ -368,26 +375,21 @@ public sealed class OhgHostAdapter
             throw new FormatException("missing 'visible'");
         }
 
-        return ApplyFeedAsync("setHeadline", HeadlineFeed, text, "", ReadBool(flag, "visible") && text.Trim().Length > 0);
+        _ = ReadBool(flag, "visible");
+        OfferIfChanged(HeadlineFeed, text, "");
+        return null;
     }
 
-    private async Task<string?> ApplyFeedAsync(string command, string feed, string name, string title, bool visible)
+    private void OfferIfChanged(string feed, string name, string title)
     {
-        var last = _feedState.TryGetValue(feed, out var state) ? state : (Name: "", Title: "", Visible: false);
-        _feedState[feed] = (name, title, visible);
-
-        if (name != last.Name || title != last.Title)
+        var last = _feedData.TryGetValue(feed, out var data) ? data : (Name: "", Title: "");
+        if (name == last.Name && title == last.Title)
         {
-            _facade.OfferFeedData(feed, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = name, ["title"] = title });
+            return;
         }
 
-        if (visible == last.Visible)
-        {
-            return null;
-        }
-
-        var refusal = await _facade.RequestFeedRowAsync(feed, visible).ConfigureAwait(true);
-        return refusal is null ? null : Refuse($"{command}: {refusal}");
+        _feedData[feed] = (name, title);
+        _facade.OfferFeedData(feed, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = name, ["title"] = title });
     }
 
     // ---- route naming (spec D11) ----------------------------------------------------

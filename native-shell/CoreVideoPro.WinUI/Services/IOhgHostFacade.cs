@@ -56,13 +56,9 @@ public interface IOhgHostFacade
 
     /// <summary>P1 Task 12: the show engine's current data for a feed row (<c>ohg.question</c> / <c>ohg.headline</c>), as the
     /// row's template fields (<c>name</c>, <c>title</c>). DATA ONLY: never shows, hides or touches Program. (The question waits
-    /// for the operator's approval; headline text on an on-air row waits for Update.)</summary>
+    /// for the operator's approval; headline text on an on-air row waits for Update.) There is deliberately no show/hide
+    /// member: visibility is changed only by explicit actions the shell routes to the rows (fix round 1).</summary>
     void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields);
-
-    /// <summary>P1 Task 12: the engine asks to show (<paramref name="visible"/>) or hide the feed's rail row. The row's ordinary
-    /// Show / Hide runs with owner "auto". Returns null when done, else the refusal (no row, no text, a core refusal). Async:
-    /// the caller is the UI thread and never blocks on it.</summary>
-    Task<string?> RequestFeedRowAsync(string feed, bool visible);
 
     /// <summary>Publish one operator-visible status line (the shell's <c>CommandStatus</c>).
     /// This is TEXT, not show state — the adapter is allowed to call it in shadow mode.</summary>

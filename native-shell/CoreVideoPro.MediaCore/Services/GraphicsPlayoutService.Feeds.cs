@@ -4,19 +4,21 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-/// <summary>The OHG question the show engine has up that the operator has not approved onto the Q&amp;A row yet.</summary>
-/// <summary><see cref="Title"/> is the row's second line, "from {asker}" (empty when the feed names nobody).</summary>
+/// <summary>The OHG question the show engine has up that the operator has not approved onto the Q&amp;A row yet.
+/// <see cref="Title"/> is the row's second line, "from {asker}" (empty when the feed names nobody).</summary>
 public sealed record GraphicsFeedQuestion(string Text, string Title);
 
-/// <summary>Q&amp;A question and Headline rows (P1 Task 12): Title rows the OHG show engine FEEDS. The engine supplies text
-/// and a visibility request; the row owns what is on air.
+/// <summary>Q&amp;A question and Headline rows (P1 Task 12): Title rows the OHG show engine FEEDS. The engine supplies text only;
+/// the row owns what is on air.
 /// <list type="bullet">
 /// <item>Headline text goes straight into the row's fields. While the row is on air that edit waits for Update, like any row edit.</item>
 /// <item>A new question does NOT reach the row by itself (owner ruling 2026-11-14: the operator approves each question). It waits as
-/// <see cref="NextQuestion"/> until <see cref="ApproveQuestionAsync"/> (or an engine show request, which is an operator act upstream).
-/// Approving fills the row; it never shows it.</item>
-/// <item>An engine show/hide request runs the row's ordinary Show / Hide; a row shown that way is listed in the strip with owner
-/// <see cref="AutoOwner"/> until it leaves Program.</item>
+/// <see cref="NextQuestion"/> until <see cref="ApproveQuestionAsync"/>. Approving fills the row; it never shows it, and a Show never
+/// approves (fix round 1). On air, an approved question turns the row amber and waits for Update.</item>
+/// <item>Show / Hide happen only on an explicit action: the rail row, the OHG tab, or <c>ohg.gfx.*.in/out</c> through
+/// <see cref="FeedActionAsync"/>. Each reads the row's REAL state (no shadow visibility state anywhere): in when on Program and out
+/// when off Program are no-op successes, and a refused Show is recorded on the row so the next press simply retries. A row shown
+/// by <c>ohg.gfx.*</c> is listed in the strip with owner <see cref="AutoOwner"/> until it leaves Program.</item>
 /// </list></summary>
 public sealed partial class GraphicsPlayoutService
 {
@@ -29,7 +31,9 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>Row instances the engine showed, and whether Program has confirmed them yet (a Show is accepted before the
     /// snapshot shows it on Program, so an unconfirmed entry is kept until it lands).</summary>
     private readonly Dictionary<string, bool> _autoShown = new(StringComparer.Ordinal);
-    private string _skippedQuestion = "";
+    /// <summary>The newest skipped questions (bounded): a skipped question stays skipped even after others came and went.</summary>
+    private readonly List<string> _skippedQuestions = [];
+    private const int SkippedMemory = 32;
 
     /// <summary>The engine's question waiting for approval, or null.</summary>
     public GraphicsFeedQuestion? NextQuestion { get; private set; }
@@ -90,7 +94,7 @@ public sealed partial class GraphicsPlayoutService
         }
         if (feed != GraphicsPlaylistRow.QuestionFeed) return;
         var offered = name.Length == 0 ? null : new GraphicsFeedQuestion(name, fields.GetValueOrDefault(GraphicsPlaylistEntry.TitleVariable, ""));
-        if (offered is not null && (Signature(offered) == _skippedQuestion || FeedRow(feed) is { } row && FieldsMatch(row, fields))) offered = null;
+        if (offered is not null && (_skippedQuestions.Contains(Signature(offered)) || FeedRow(feed) is { } row && FieldsMatch(row, fields))) offered = null;
         if (NextQuestion == offered) return;
         NextQuestion = offered;
         Changed?.Invoke(this, EventArgs.Empty);
@@ -112,39 +116,70 @@ public sealed partial class GraphicsPlayoutService
     public void SkipQuestion()
     {
         if (NextQuestion is not { } next) return;
-        _skippedQuestion = Signature(next); NextQuestion = null;
+        _skippedQuestions.Remove(Signature(next)); _skippedQuestions.Add(Signature(next));
+        if (_skippedQuestions.Count > SkippedMemory) _skippedQuestions.RemoveAt(0);
+        NextQuestion = null;
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Show a feed row. <paramref name="auto"/> = the show engine asked (strip owner <see cref="AutoOwner"/>). Showing the Q&amp;A
-    /// row approves a waiting question first (the request is the operator's approval). Already on Program = nothing is replayed.</summary>
+    /// <summary>The four <c>ohg.gfx.*</c> visibility actions, routed to the rows by the shell (fix round 1: the shell, not the
+    /// engine's visibility flag, owns what is on air). Null for every other action id.</summary>
+    public static (string Feed, bool Show)? FeedAction(string? actionId) => actionId switch {
+        "ohg.gfx.question.in" => (GraphicsPlaylistRow.QuestionFeed, true),
+        "ohg.gfx.question.out" => (GraphicsPlaylistRow.QuestionFeed, false),
+        "ohg.gfx.headline.in" => (GraphicsPlaylistRow.HeadlineFeed, true),
+        "ohg.gfx.headline.out" => (GraphicsPlaylistRow.HeadlineFeed, false),
+        _ => null
+    };
+
+    /// <summary>Run one <c>ohg.gfx.*</c> in/out against the row's real state (strip owner <see cref="AutoOwner"/> for a Show).
+    /// An unknown id is refused.</summary>
+    public Task<NativeGraphicsOperationResult> FeedActionAsync(string actionId, CancellationToken cancellation = default) =>
+        FeedAction(actionId) is not { } route ? Task.FromResult(Refuse($"'{actionId}' is not a Q&A or Headline action."))
+            : route.Show ? ShowFeedAsync(route.Feed, auto: true, cancellation) : HideFeedAsync(route.Feed, cancellation);
+
+    /// <summary>True while the feed's row is on Program (or its Show is pending), read from native state.</summary>
+    public bool FeedOnAir(string feed) =>
+        FeedRow(feed) is { } row && _observe()?.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(row.Id, "")) is { } instance &&
+        (IsOnProgram(instance) || instance.ShowPending);
+
+    /// <summary>Show a feed row as it stands: only the text already on the row (a waiting question is NOT approved by a Show).
+    /// <paramref name="auto"/> = an <c>ohg.gfx.*</c> action asked (strip owner <see cref="AutoOwner"/>). On Program (or pending)
+    /// already = a no-op success, nothing replayed. A refusal is recorded on the row (the rail shows it) and the next press retries.</summary>
     public async Task<NativeGraphicsOperationResult> ShowFeedAsync(string feed, bool auto, CancellationToken cancellation = default)
     {
         await _library.LoadAsync();
-        if (feed == GraphicsPlaylistRow.QuestionFeed && NextQuestion is not null)
-        {
-            var approved = await ApproveQuestionAsync(cancellation);
-            if (!approved.Accepted) return approved;
-        }
         if (FeedRow(feed) is not { } row) return Refuse($"There is no {FeedName(feed)} row. Add it in Graphics, Manage.");
-        if (FieldString(row, GraphicsPlaylistEntry.NameVariable).Length == 0) return Refuse($"{row.Name} has no text yet.");
         var id = InstanceIdFor(row.Id, "");
-        if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is { } current && IsOnProgram(current))
+        if (FieldString(row, GraphicsPlaylistEntry.NameVariable).Length == 0)
+            return RefuseOnRow(id, feed == GraphicsPlaylistRow.QuestionFeed
+                ? $"{row.Name} has no approved question. Approve one in its Question approval list first."
+                : $"{row.Name} has no text yet. Change the headline first.");
+        if (FeedOnAir(feed))
             return new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} is already on air." };
+        // Another Show / Hide of this row is still running: refuse rather than queue a second entrance; the next press retries.
+        if (IsPending(id)) return Refuse($"{row.Name} is still changing. Press again in a moment.");
         var shown = await PlayInAsync(EntryFor(row), cancellation);
         if (shown.Accepted && auto) { lock (_autoShown) _autoShown[id] = false; Observe(_observe()); }
         return shown;
     }
 
-    /// <summary>Hide a feed row (nothing to do when it is not on Program).</summary>
+    /// <summary>Hide a feed row, read from native state: not on Program = a no-op success.</summary>
     public async Task<NativeGraphicsOperationResult> HideFeedAsync(string feed, CancellationToken cancellation = default)
     {
         await _library.LoadAsync();
         if (FeedRow(feed) is not { } row) return Refuse($"There is no {FeedName(feed)} row.");
         var id = InstanceIdFor(row.Id, "");
-        if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } current || !IsOnProgram(current))
-            return new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} is not on air." };
+        if (!FeedOnAir(feed)) return new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} is not on air." };
         return await PlayOutAsync(id, cancellation);
+    }
+
+    private NativeGraphicsOperationResult RefuseOnRow(string instanceId, string reason)
+    {
+        var refused = Refuse(reason);
+        RecordOutcome([instanceId], refused);
+        Status = reason; Changed?.Invoke(this, EventArgs.Empty);
+        return refused;
     }
 
     private static string FeedName(string feed) => feed == GraphicsPlaylistRow.QuestionFeed ? "Q&A question" : "Headline";

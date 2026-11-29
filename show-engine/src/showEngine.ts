@@ -178,15 +178,13 @@ export class ShowEngine {
   private unseatedPanelists: Panelist[] = [];
 
   /**
-   * The current audience question, or `null` when there is none to show.
-   * No `ShowEngine` input sets this yet — Mukana question-feed wiring is a
-   * later task — so it is always `null` today; `OverlayDirector.update`
-   * still takes it every tick so that wiring is a one-line change when it
-   * lands, not a new call shape.
+   * The current audience question from the Mukana question poll
+   * (`applyQuestionOutcome`), or `null` when none is up. Data only: it never
+   * moves `questionVisible` (P1 Task 12).
    */
   private question: MukanaQuestion | null = null;
 
-  /** Whether the operator currently wants the audience question on screen. Set by `setQuestionVisible`. */
+  /** The operator's explicit request to have the question on screen. Set ONLY by `setQuestionVisible` (ohg.gfx.question.in/out). */
   private questionVisible = false;
 
   /**
@@ -1101,8 +1099,9 @@ export class ShowEngine {
     }
 
     // Overlays: re-derive every tick and keep the change flag for Task 8.
-    // No `ShowEngine` input sets `question` yet, so it is always `null`
-    // today (see the field's own doc comment). `headline`/`headlineVisible`
+    // `question` comes from the Mukana question poll (applyQuestionOutcome) and
+    // rides as data whether or not `questionVisible` (the operator's explicit
+    // request) is set. `headline`/`headlineVisible`
     // are the operator's own state, written by `setHeadline`/
     // `setHeadlineVisible`.
     this.overlaysChanged = this.overlayDirector.update({

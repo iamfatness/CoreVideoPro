@@ -60,9 +60,10 @@ export interface HostAdapter {
   setNameplates(plates: readonly Nameplate[]): void;
   /**
    * The audience question as DATA (`null` when the feed has none up) and,
-   * separately, the engine's visibility REQUEST (P1 Task 12). The data rides
-   * while hidden so a host can stage it; `visible` is never true without a
-   * question. The host decides what goes on air.
+   * separately, the operator's explicit visibility REQUEST (P1 Task 12): it
+   * moves only on `ohg.gfx.question.in/out`, never because a question arrived,
+   * changed or cleared. The data rides while hidden so a host can stage it.
+   * The host decides what goes on air.
    */
   setQuestion(question: QuestionOverlay | null, visible: boolean): void;
   setHeadline(headline: HeadlinePayload): void;

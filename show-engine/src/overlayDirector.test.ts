@@ -112,16 +112,30 @@ describe("OverlayDirector", () => {
     expect(director.state().questionVisible).toBe(false);
   });
 
-  it("shows no question when there is none", () => {
+  it("shows no question when there is none, but keeps the operator's request verbatim", () => {
     const director = new OverlayDirector();
-    expect(director.update({ ...hidden, question: null, questionVisible: true })).toBe(false);
+    expect(director.update({ ...hidden, question: null, questionVisible: true })).toBe(true);
     expect(director.state().question).toBeNull();
+    expect(director.state().questionVisible).toBe(true);
+  });
+
+  // P1 Task 12 fix round 1: data never moves the request (a feed gap used to read as hide-then-show).
+  it("ANewQuestionArrivingNeverShowsOrHidesTheRow", () => {
+    const director = new OverlayDirector();
+    director.update({ ...hidden, question, questionVisible: true });
+    director.update({ ...hidden, question: null, questionVisible: true });
+    expect(director.state().questionVisible).toBe(true);
+    director.update({ ...hidden, question: { ...question, text: "A new one?" }, questionVisible: true });
+    expect(director.state().questionVisible).toBe(true);
+    director.update({ ...hidden, question: null, questionVisible: false });
+    director.update({ ...hidden, question, questionVisible: false });
+    expect(director.state().questionVisible).toBe(false);
   });
 
   it("shows no question when its text is empty", () => {
     const director = new OverlayDirector();
     expect(
-      director.update({ ...hidden, question: { ...question, text: "" }, questionVisible: true })
+      director.update({ ...hidden, question: { ...question, text: "" }, questionVisible: false })
     ).toBe(false);
     expect(director.state().question).toBeNull();
   });

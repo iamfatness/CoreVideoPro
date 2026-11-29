@@ -193,13 +193,10 @@ export class HostCommandEmitter {
   emitOverlays(overlays: OverlayState, changed: boolean): void {
     if (!changed) return;
     this.host.setNameplates(overlays.nameplates);
-    // P1 Task 12: data plus a visibility REQUEST for both overlays. The host owns what is on
-    // air (the WinUI shell renders them as rail rows the operator controls); nothing to show
-    // is never a show request.
-    this.host.setQuestion(overlays.question, overlays.questionVisible && overlays.question !== null);
-    this.host.setHeadline({
-      text: headlineText(overlays.headline),
-      visible: overlays.headlineVisible && overlays.headline !== null
-    });
+    // P1 Task 12: data plus the operator's explicit visibility request, verbatim. The flags move
+    // only on ohg.gfx.*.in/out — never because data arrived, changed or cleared. The host owns
+    // what is on air (the WinUI shell renders both as rail rows and reads their real state).
+    this.host.setQuestion(overlays.question, overlays.questionVisible);
+    this.host.setHeadline({ text: headlineText(overlays.headline), visible: overlays.headlineVisible });
   }
 }

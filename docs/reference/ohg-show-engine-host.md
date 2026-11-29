@@ -122,12 +122,14 @@ WinUI.Tests, not ShowEngine.Tests, because ShowEngine cannot reference WinUI.) O
 its judgement logic is unit-tested offline by `npm run test:show-engine-drill-judge`.
 
 **Q&A question and Headline are rail rows (P1 Task 12).** `setQuestion(question|null, visible)` and `setHeadline({text, visible})`
-carry DATA plus a visibility REQUEST; the engine's `overlays.question` stays as data while hidden, and `overlays.questionVisible` is the
-request (mirroring `headline`/`headlineVisible`). `OhgHostAdapter` forwards data only when it changed (`IOhgHostFacade.OfferFeedData`)
-and a show/hide only on an EDGE of the engine's request (`RequestFeedRowAsync`, owner `auto`): the engine re-sends both overlays with
-every nameplate change, so a level-triggered adapter would re-show a row the operator hid. An engine built before Task 12 sends
-`setQuestion([question])`; a question without the second argument counts as a show request. Nothing on the host path writes
-`CaptionText` any more. Row behaviour (approval queue, Update rule): [graphics-playout.md](graphics-playout.md).
+carry DATA plus the operator's explicit request. `overlays.question` stays as data while hidden; `overlays.questionVisible` /
+`headlineVisible` are set ONLY by `ohg.gfx.*.in/out` and are never derived from whether data exists (fix round 1: deriving it made a
+Mukana gap read as hide-then-show and air an unapproved question). **At the host both commands are data only**: `OhgHostAdapter`
+forwards changed text (`IOhgHostFacade.OfferFeedData`) and has no show/hide path and no visibility state. The four `ohg.gfx.*.in/out`
+ids are intercepted by `StudioControlSurface` and run against the rows' real state (`GraphicsPlayoutService.FeedActionAsync`), then
+forwarded to the engine so its flag tracks. Any future engine automation that should change visibility must arrive as such an action,
+never as a level flag. Nothing on the host path writes `CaptionText` any more. Row behaviour (approval queue, Update rule):
+[graphics-playout.md](graphics-playout.md).
 
 **Three gotchas learned the hard way:**
 

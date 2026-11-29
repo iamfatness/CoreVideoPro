@@ -148,6 +148,21 @@ public sealed partial class OhgShowViewModelTests
         public string? Refusal { get; set; }
         public Task<string?> ShowAsync(string feed) { Calls.Add("show " + feed); return Task.FromResult(Refusal); }
         public Task<string?> HideAsync(string feed) { Calls.Add("hide " + feed); return Task.FromResult(Refusal); }
+        public HashSet<string> OnAir { get; } = new();
+        public bool IsOnAir(string feed) => OnAir.Contains(feed);
+    }
+
+    [Fact]
+    public void HeadlineOnAirTag_WithRailRows_ReadsTheRowNotTheEngineFlag()
+    {
+        var vm = NewVm(latest: () => Snapshot(GfxSnapshot(headlineVisible: true)));
+        Assert.True(vm.HeadlineVisible); // no rows attached: the engine's flag (tests / no Studio)
+
+        var rows = new FakeFeedRows();
+        vm.FeedRows = rows;
+        Assert.False(vm.HeadlineVisible); // the engine requests it, but the row is not on Program
+        rows.OnAir.Add("ohg.headline");
+        Assert.True(vm.HeadlineVisible);
     }
 
     [Fact]

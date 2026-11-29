@@ -1452,9 +1452,16 @@ compatibility lower third's field limit; Mukana questions run to 279 characters)
 **The engine supplies data; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Headline text is written into the row; on
 air it waits for Update like any edit. A new question is NOT written: it waits as `NextQuestion` (owner ruling 2026-11-14: the
 operator approves each question). The rail's Q&A row has a **Question approval** expander: approved count (this session, counted by
-the shell; Mukana reports no queue), the waiting question, **Approve** (fills the row; never shows it), **Skip** (the same question
-offered again stays skipped) and **Sync** (`ohg.mukana.sync`). An engine show/hide request (`ohg.gfx.question.in`/`.out`,
-`ohg.gfx.headline.in`/`.out` from Companion, OSC or the control API) runs the row's ordinary Show / Hide; a question show request
-approves the waiting question first. A row the engine showed is listed in the strip with owner `auto` until it leaves Program. The
-OHG tab's Question / Headline In and Out buttons call the rows directly (`IOhgFeedRows`, owner `playlist`). The OHG question no
-longer touches the caption track. Host side: [ohg-show-engine-host.md](ohg-show-engine-host.md).
+the shell, reset on restart and not reported to Mukana; Mukana reports no queue), the waiting question, **Approve** (fills the row;
+never shows it), **Skip** (remembered for the newest 32 skipped questions) and **Sync** (`ohg.mukana.sync`). An approved question on
+an on-air row turns it amber; Program changes only on Update.
+
+**Show / Hide only on an explicit action, against the row's real state (fix round 1).** Data arriving, changing or clearing never
+shows or hides anything, and nothing keeps a separate visibility state. `ohg.gfx.question.in`/`.out` and `ohg.gfx.headline.in`/`.out`
+(Companion, OSC, the control API) are routed by `StudioControlSurface` to `GraphicsPlayoutService.FeedActionAsync` on the UI thread
+(strip owner `auto`), then forwarded to the engine best-effort so its own flag tracks. The OHG tab's buttons call the rows directly
+(`IOhgFeedRows`, owner `playlist`), and its headline ON AIR tag reads the row (`FeedOnAir`). "In" while on Program and "out" while
+off Program are no-op successes. A Show never approves: an empty Q&A row refuses with "no approved question". A refusal shows inline
+on the rail row, on the command status line and on the OHG tab's strip, and the next press simply retries. While OHG is on, the rows
+are re-added if missing (on attach, on the first strip with templates, and on engine data), so deleting one in Manage does not stick.
+The OHG question no longer touches the caption track. Host side: [ohg-show-engine-host.md](ohg-show-engine-host.md).

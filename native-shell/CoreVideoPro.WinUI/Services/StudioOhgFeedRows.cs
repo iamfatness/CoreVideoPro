@@ -13,6 +13,8 @@ internal sealed class StudioOhgFeedRows(StudioViewModel studio) : IOhgFeedRows
         return result.Accepted ? null : result.Reason;
     }
 
+    public bool IsOnAir(string feed) => studio.GraphicsPlayout.FeedOnAir(feed);
+
     public async Task<string?> HideAsync(string feed)
     {
         var result = await studio.GraphicsPlayout.HideFeedAsync(feed).ConfigureAwait(true);

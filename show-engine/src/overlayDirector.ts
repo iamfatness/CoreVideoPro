@@ -85,9 +85,10 @@ function deriveState(input: OverlayInput): OverlayState {
   const nameplates = input.look === null ? [] : cloneNameplates(input.look.nameplates);
   const question = deriveQuestion(input);
   const headline = deriveHeadline(input);
-  // Requesting a question that is not there is no request: the flag only goes up with something to show.
-  const questionVisible = input.questionVisible && question !== null;
-  return { nameplates, question, questionVisible, headline, headlineVisible: input.headlineVisible };
+  // The operator's explicit request, verbatim (ohg.gfx.question.in/out). It is NEVER derived from
+  // whether a question exists: a question arriving, changing or clearing is data and must not move
+  // the request (P1 Task 12 fix: a feed gap used to read as hide-then-show and air a new question).
+  return { nameplates, question, questionVisible: input.questionVisible, headline, headlineVisible: input.headlineVisible };
 }
 
 function nameplatesEqual(a: readonly Nameplate[], b: readonly Nameplate[]): boolean {

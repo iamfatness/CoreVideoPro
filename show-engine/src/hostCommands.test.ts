@@ -269,6 +269,10 @@ describe("HostCommandEmitter.emitOverlays", () => {
       { kind: "setHeadline", headline: { text: "Bo", visible: true } },
       { kind: "setHeadline", headline: { text: "", visible: false } }
     ]);
+    host.clear();
+    // A standing request with no headline typed is still sent verbatim; the host reads its row.
+    emitter.emitOverlays({ ...overlays, headlineVisible: true }, true);
+    expect(host.callsOfKind("setHeadline")).toEqual([{ kind: "setHeadline", headline: { text: "", visible: true } }]);
   });
 
   it("sends the question's data with a separate visibility request", () => {
@@ -281,8 +285,8 @@ describe("HostCommandEmitter.emitOverlays", () => {
     expect(host.callsOfKind("setQuestion")).toEqual([
       { kind: "setQuestion", question, visible: false },
       { kind: "setQuestion", question, visible: true },
-      // Nothing to show is never a show request.
-      { kind: "setQuestion", question: null, visible: false }
+      // The request is the operator's, verbatim: a question clearing never lowers it.
+      { kind: "setQuestion", question: null, visible: true }
     ]);
   });
 });

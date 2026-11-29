@@ -136,26 +136,6 @@ public sealed class StudioViewModelOhgFacade : IOhgHostFacade
         }
     }
 
-    public async Task<string?> RequestFeedRowAsync(string feed, bool visible)
-    {
-        try
-        {
-            if (visible && await _vm.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } missing)
-            {
-                return missing;
-            }
-
-            var result = visible
-                ? await _vm.GraphicsPlayout.ShowFeedAsync(feed, auto: true).ConfigureAwait(true)
-                : await _vm.GraphicsPlayout.HideFeedAsync(feed).ConfigureAwait(true);
-            return result.Accepted ? null : result.Reason;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return ex.Message;
-        }
-    }
-
     public void ReportStatus(string line) => _vm.CommandStatus = line;
 
     private bool TryGetEditor(int slot, out ShowInputSlotViewModel editor)

@@ -86,11 +86,11 @@ public sealed partial class GraphicsPlayoutServiceTests
     {
         var service = await BuildWithFeedRows();
         await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Why now?", "Ada"));
-        var shown = await service.ShowFeedAsync(GraphicsPlaylistRow.QuestionFeed, auto: true);
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        var shown = await service.FeedActionAsync("ohg.gfx.question.in");
         Assert.True(shown.Accepted, shown.Reason);
         var chip = Assert.Single(service.Strip.OnProgram);
         Assert.Equal((GraphicsPlayoutService.AutoOwner, "qa-question"), (chip.Owner, chip.RowId));
-        Assert.Equal(1, service.ApprovedQuestions); // the engine's show request approved the waiting question
         // Asking again while it is on air replays nothing.
         ClearCommands();
         Assert.True((await service.ShowFeedAsync(GraphicsPlaylistRow.QuestionFeed, auto: true)).Accepted);
@@ -127,5 +127,119 @@ public sealed partial class GraphicsPlayoutServiceTests
         var clipped = GraphicsPlayoutService.QuestionFields(new string('é', 279), "Ada")["name"];
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(clipped) <= GraphicsPlayoutService.FeedTextLimitBytes);
         Assert.EndsWith("…", clipped);
+    }
+
+    // ---- fix round 1: explicit actions only, real state only ----------------------------------
+
+    [Fact]
+    public async Task AShowNeverApprovesAWaitingQuestion()
+    {
+        var service = await BuildWithFeedRows();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Unmoderated?", "Zed"));
+        ClearCommands();
+        var refused = await service.FeedActionAsync("ohg.gfx.question.in");
+        Assert.False(refused.Accepted);
+        Assert.Contains("no approved question", refused.Reason);
+        Assert.Equal("Unmoderated?", service.NextQuestion?.Text); // still waiting, not approved
+        Assert.Equal(0, service.ApprovedQuestions);
+        Assert.Empty(Commands);
+        Assert.Empty(service.Strip.OnProgram);
+    }
+
+    [Fact]
+    public async Task ANewQuestionWhileOnAirMarksUpdateAndLeavesProgram()
+    {
+        var service = await BuildWithFeedRows();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("First?", "Ada"));
+        await service.ApproveQuestionAsync();
+        Assert.True((await service.FeedActionAsync("ohg.gfx.question.in")).Accepted);
+        var row = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        var instance = GraphicsPlayoutService.InstanceIdFor(row.Id, "");
+        var programBefore = _state.Instances.Single(i => i.InstanceId == instance).ProgramRevision;
+        ClearCommands();
+        // Arriving: data only. Approving: the row's text changes, Program does not; Update carries it.
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Second?", "Bo"));
+        Assert.Equal("First?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        Assert.Equal("Second?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.trigger" ||
+            c.Action == "graphics.instance.update" && c.Body.GetProperty("target").GetString() == "program");
+        Assert.Equal(programBefore, _state.Instances.Single(i => i.InstanceId == instance).ProgramRevision);
+        service.Observe(_state);
+        Assert.Contains("name", service.DirtyFieldsOnAir(row.Id));
+        Assert.Single(service.Strip.OnProgram);
+    }
+
+    [Fact]
+    public async Task QuestionInAfterOperatorHideShowsAgain()
+    {
+        var service = await BuildWithFeedRows();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Why now?", "Ada"));
+        await service.ApproveQuestionAsync();
+        Assert.True((await service.FeedActionAsync("ohg.gfx.question.in")).Accepted);
+        var chip = Assert.Single(service.Strip.OnProgram);
+        Assert.True((await service.PlayOutAsync(chip.InstanceId)).Accepted); // the operator hides it from the rail
+        Assert.Empty(service.Strip.OnProgram);
+        var again = await service.FeedActionAsync("ohg.gfx.question.in");
+        Assert.True(again.Accepted, again.Reason);
+        Assert.Single(service.Strip.OnProgram);
+        // in while on Program, out while off Program: no-op successes that send nothing.
+        ClearCommands();
+        Assert.True((await service.FeedActionAsync("ohg.gfx.question.in")).Accepted);
+        Assert.Empty(Commands);
+        Assert.True((await service.FeedActionAsync("ohg.gfx.question.out")).Accepted);
+        Assert.Empty(service.Strip.OnProgram);
+        ClearCommands();
+        var idle = await service.FeedActionAsync("ohg.gfx.question.out");
+        Assert.True(idle.Accepted);
+        Assert.Contains("not on air", idle.Reason);
+        Assert.Empty(Commands);
+    }
+
+    [Fact]
+    public async Task ARefusedShowIsReportedAndTheNextPressRetries()
+    {
+        var service = await BuildWithFeedRows();
+        var row = service.FeedRow(GraphicsPlaylistRow.HeadlineFeed)!;
+        var refused = await service.FeedActionAsync("ohg.gfx.headline.in");
+        Assert.False(refused.Accepted);
+        Assert.Equal(refused.Reason, service.Refusal(row.Id)); // the rail row shows it inline
+        await service.OfferFeedAsync(GraphicsPlaylistRow.HeadlineFeed, GraphicsPlayoutService.HeadlineFields("Ann Lee · Santa Venetia"));
+        var retried = await service.FeedActionAsync("ohg.gfx.headline.in");
+        Assert.True(retried.Accepted, retried.Reason);
+        Assert.Null(service.Refusal(row.Id));
+        Assert.True(service.FeedOnAir(GraphicsPlaylistRow.HeadlineFeed));
+    }
+
+    [Fact]
+    public async Task EngineRestartDoesNotDesyncVisibility()
+    {
+        // The shell keeps no visibility state of its own, so an engine restart (or a shell playout rebuilt over the same
+        // document and core) still finds the row on air and Out hides it.
+        var service = await BuildWithFeedRows();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.HeadlineFeed, GraphicsPlayoutService.HeadlineFields("Ann Lee"));
+        Assert.True((await service.FeedActionAsync("ohg.gfx.headline.in")).Accepted);
+        var (rebuiltLibrary, rebuilt) = Build();
+        await rebuiltLibrary.LoadAsync();
+        Assert.True(rebuilt.FeedOnAir(GraphicsPlaylistRow.HeadlineFeed));
+        Assert.True((await rebuilt.FeedActionAsync("ohg.gfx.headline.out")).Accepted);
+        Assert.False(rebuilt.FeedOnAir(GraphicsPlaylistRow.HeadlineFeed));
+        Assert.DoesNotContain(_state.Instances, i => GraphicsPlayoutService.IsOnProgram(i));
+    }
+
+    [Fact]
+    public async Task OnlyTheFourGfxIdsRouteToRowsAndASkippedQuestionStaysSkippedAcrossOthers()
+    {
+        Assert.Equal((GraphicsPlaylistRow.QuestionFeed, true), GraphicsPlayoutService.FeedAction("ohg.gfx.question.in"));
+        Assert.Equal((GraphicsPlaylistRow.HeadlineFeed, false), GraphicsPlayoutService.FeedAction("ohg.gfx.headline.out"));
+        Assert.Null(GraphicsPlayoutService.FeedAction("ohg.gfx.headline.change"));
+        Assert.Null(GraphicsPlayoutService.FeedAction("ohg.mukana.sync"));
+        var service = await BuildWithFeedRows();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Skip me?", "A"));
+        service.SkipQuestion();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Other?", "B"));
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.FeedFields("", ""));
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Skip me?", "A"));
+        Assert.Null(service.NextQuestion);
     }
 }

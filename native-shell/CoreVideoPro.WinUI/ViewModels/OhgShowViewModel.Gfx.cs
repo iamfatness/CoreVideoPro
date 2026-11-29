@@ -43,7 +43,12 @@ public sealed partial class OhgShowViewModel
 
     public string? QuestionText => Current?.Overlays.QuestionText;
     public string? QuestionAsker => Current?.Overlays.QuestionAsker;
-    public bool HeadlineVisible => Current?.Overlays.HeadlineVisible ?? false;
+    /// <summary>The headline's ON AIR tag: the Headline row's REAL state when the rail rows are attached (fix round 1: the
+    /// engine's request flag is not what is on Program); the engine's flag only without rows (tests, no Studio).</summary>
+    public bool HeadlineVisible => FeedRows is { } rows ? rows.IsOnAir(HeadlineFeedId) : Current?.Overlays.HeadlineVisible ?? false;
+
+    /// <summary>Re-read the rows' on-air state (raised by the composition root when the graphics strip changes).</summary>
+    public void NotifyFeedRowsChanged() => _marshal(() => OnPropertyChanged(nameof(HeadlineVisible)));
 
     // ── apply hook (Task 3's Apply calls this after every applied snapshot) ────────────
 

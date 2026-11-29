@@ -78,12 +78,6 @@ internal sealed class RecordingOhgHostFacade : IOhgHostFacade
     public void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields) =>
         _records.Add($"OfferFeedData({feed}, {string.Join(", ", fields.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))})");
 
-    public Task<string?> RequestFeedRowAsync(string feed, bool visible)
-    {
-        _records.Add($"RequestFeedRowAsync({feed}, {visible})");
-        return Task.FromResult<string?>(null);
-    }
-
     public void ReportStatus(string line) => _records.Add($"ReportStatus({line})");
 }
 

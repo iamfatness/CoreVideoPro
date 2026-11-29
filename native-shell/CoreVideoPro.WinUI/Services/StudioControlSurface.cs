@@ -171,6 +171,14 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
 
     public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default)
     {
+        // P1 Task 12 fix round 1: the Q&A / Headline in/out ids are explicit operator actions the SHELL owns. They run
+        // against the rows' real state on the UI thread (idempotent; a refusal is reported and the next press retries),
+        // then the engine is told so its snapshot follows. Every other ohg.* id stays marshal-free below.
+        if (GraphicsPlayoutService.FeedAction(actionId) is not null)
+        {
+            return RunFeedActionAsync(actionId, args, cancellationToken);
+        }
+
         // Marshal-free paths, taken BEFORE the dispatcher enqueue below.
         if (IsBridgeAction(actionId))
         {
@@ -1154,6 +1162,51 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             // legitimate refusal, not a crash.
             return ControlInvokeResult.Fail(ex.Message);
         }
+    }
+
+    /// <summary><c>ohg.gfx.question.in/out</c> and <c>ohg.gfx.headline.in/out</c>: Show / Hide the row on the UI thread through
+    /// <see cref="GraphicsPlayoutService.FeedActionAsync"/>, which reads the row's real state. A refusal goes to the command
+    /// status line, the OHG tab's strip and (from playout) the rail row. The engine is then informed best-effort so its own
+    /// request flag tracks; its answer never decides what is on air.</summary>
+    private Task<ControlInvokeResult> RunFeedActionAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken)
+    {
+        var tcs = new TaskCompletionSource<ControlInvokeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async void RunOnUi()
+        {
+            try
+            {
+                if (_disposed) { tcs.TrySetResult(ControlInvokeResult.Fail("Control surface is shutting down.")); return; }
+                if (await _vm.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } missing)
+                {
+                    ReportFeedRefusal(missing);
+                    tcs.TrySetResult(ControlInvokeResult.Fail(missing));
+                    return;
+                }
+
+                var result = await _vm.GraphicsPlayout.FeedActionAsync(actionId, cancellationToken).ConfigureAwait(true);
+                if (!result.Accepted) ReportFeedRefusal(result.Reason);
+                tcs.TrySetResult(result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason));
+                if (result.Accepted && _bridge is not null)
+                {
+                    try { await _bridge.InvokeAsync(actionId, args, CancellationToken.None).ConfigureAwait(true); }
+                    catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write($"ohg: {actionId} not forwarded to the engine :: {ex.Message}"); }
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LaunchLog.Write($"ohg: {actionId} failed :: {ex}");
+                tcs.TrySetResult(ControlInvokeResult.Fail(ex.Message));
+            }
+        }
+
+        UiDispatch.Run(_dispatcher, RunOnUi, "control-surface.ohg-feed-row");
+        return tcs.Task;
+    }
+
+    private void ReportFeedRefusal(string reason)
+    {
+        _vm.CommandStatus = reason;
+        _vm.OhgShow?.NoteAdapterRefusal(reason);
     }
 
     // Reader thread -> the EXISTING 150 ms feedback debounce, so an engine ticking at 4 Hz
