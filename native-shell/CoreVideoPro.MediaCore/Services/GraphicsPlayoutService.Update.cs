@@ -97,17 +97,20 @@ public sealed partial class GraphicsPlayoutService
             foreach (var instance in onAir) {
                 if (!ContentDirty(instance, state) || UpdatePreparing(instance)) continue;
                 if (DesignDiffers(instance)) { designChanged.Add(Label(row, instance)); continue; }
-                var values = WantedFields(row, instance, state);
-                var body = new Dictionary<string, object?> { ["instanceId"] = instance.InstanceId, ["expectedRevision"] = instance.Revision, ["target"] = "program" };
-                if (values is not null) body["fields"] = JsonSerializer.SerializeToElement(values, Json);
+                // Program's own text with only the operator's edited keys swapped in: a Shot Layout override the
+                // operator did not edit stays on air, and the draft's other values (merged by the core) never ride along.
+                if (WantedFields(row, instance, state) is not { } values || ProgramUpdateFields(row, instance, state, values) is not { } fields)
+                    return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + $"{Label(row, instance)} kept its text on air: its Program text or template is unknown. Show it again from Preview.");
+                var body = new Dictionary<string, object?> { ["instanceId"] = instance.InstanceId, ["expectedRevision"] = instance.Revision, ["target"] = "program",
+                    ["fields"] = JsonSerializer.SerializeToElement(fields, Json) };
                 if (DesiredPalette(instance) is { } palette) body["palette"] = palette;
                 var result = await Send("graphics.instance.update", body, cancellation);
                 if (!result.Accepted)
                     return result with { Reason = (updated > 0 ? $"Updated {updated} on air; " : "") + $"{Label(row, instance)} kept its text on air: {Explain(result.Reason)}" };
                 var revision = result.CurrentRevision > 0 ? result.CurrentRevision
                     : _observe()?.Instances.FirstOrDefault(i => i.InstanceId == instance.InstanceId)?.Revision ?? instance.Revision;
-                if (values is not null) RecordAired(state.CoreEpoch, instance.InstanceId, revision, values);
-                lock (_programUpdates) _programUpdates[instance.InstanceId] = revision;
+                // The new airing's baseline is the row as it is now: edited keys are on air; the others were not edited.
+                RecordAired(state.CoreEpoch, instance.InstanceId, revision, values);
                 updated++;
             }
             if (designChanged.Count > 0)
@@ -142,7 +145,16 @@ public sealed partial class GraphicsPlayoutService
         lock (_programUpdates) _programUpdates.Clear();
     }
 
-    /// <summary>An accepted Update whose revision Program has not adopted yet (still preparing).</summary>
+    /// <summary>Marks an accepted operator Program update (row Update, palette Update on air, data publish: every
+    /// <c>target:"program"</c> update goes through <see cref="Send"/>) as pending until Program adopts its revision.</summary>
+    private void MarkProgramUpdate(string instanceId, long revision)
+    {
+        if (revision < 1) return;
+        lock (_programUpdates) _programUpdates[instanceId] = revision;
+    }
+
+    /// <summary>An accepted operator Program update whose revision Program has not adopted yet (still preparing, or a
+    /// crawl waiting for its loop boundary). A cue-target update would cancel it in the core.</summary>
     private bool UpdatePreparing(NativeGraphicsInstance instance)
     {
         lock (_programUpdates) {
@@ -169,11 +181,32 @@ public sealed partial class GraphicsPlayoutService
         return InstanceIdFor(single) == instanceId ? single : null;
     }
 
-    private Dictionary<string, JsonElement>? WantedFields(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state)
+    private static NativeGraphicsTemplate? Installed(GraphicsPlaylistRow row, NativeGraphicsState state)
     {
         var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
-        if (templateId.Length == 0 || state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is not { } installed) return null;
-        return EntryOf(row, instance.InstanceId) is { } entry ? RowFields(row, entry, installed) : null;
+        return templateId.Length == 0 ? null : state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
+    }
+
+    private Dictionary<string, JsonElement>? WantedFields(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state) =>
+        Installed(row, state) is { } installed && EntryOf(row, instance.InstanceId) is { } entry ? RowFields(row, entry, installed) : null;
+
+    /// <summary>The fields an Update sends: Program's value for every template field (name and title for a
+    /// compatibility look), with only the keys the operator edited since this airing (<see cref="DirtyFields"/>)
+    /// replaced by the row's new values. The clock-owned <c>time</c> is left to the core. Null when Program's text
+    /// or the template is unknown.</summary>
+    private Dictionary<string, JsonElement>? ProgramUpdateFields(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state,
+        IReadOnlyDictionary<string, JsonElement> wanted)
+    {
+        if (instance.ProgramFields is not { } programFields || Installed(row, state) is not { } installed) return null;
+        var aired = FieldMap(programFields);
+        var edited = DirtyFields(instance, state).ToHashSet(StringComparer.Ordinal);
+        IEnumerable<string> keys = installed.Runtime == "declarative" ? installed.Fields.Select(f => f.Id) : ["name", "title"];
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var key in keys) {
+            if (edited.Contains(key) && wanted.TryGetValue(key, out var value)) fields[key] = value;
+            else if (key != "time" && aired.TryGetValue(key, out var onAir)) fields[key] = onAir;
+        }
+        return fields;
     }
 
     /// <summary>Field ids whose current row value differs from the baseline of the airing on Program:

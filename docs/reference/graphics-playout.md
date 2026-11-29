@@ -63,8 +63,9 @@ Three verbs, one list, nothing hidden:
   variables, Hides after, Hotkey, live data actions for data rows, and a "More in Manage" link).
 - **Per-row Update on air** (P1 Task 6, `GraphicsPlayoutService.Update.cs`). Saving a row edit re-cues any ordinary cue
   of that row (`RefreshRowCueAsync`; Shot Layout cues are left alone), so Preview shows the edit at once. Program never
-  changes on save: an instance with a Show or an operator Update still pending is skipped (a cue-target update cancels
-  both in the core), and the shared clock of an instance on Program is not reconfigured.
+  changes on save: an instance with a Show or any operator Program update still pending is skipped (row Update, palette
+  Update on air and data publish all mark it through `Send` until Program adopts the revision; a cue-target update
+  cancels them in the core), and the shared clock of an instance on Program is not reconfigured.
   **Dirty means "the row was edited since this airing"**: every draft revision the service sends records the row-resolved
   fields at that moment (`RecordAired`; a Shot Layout's overrides are what is sent, never the baseline), and
   `RowDirtyOnAir` / `InstanceDirtyOnAir` / `DirtyFieldsOnAir` compare the fields `Ensure` would send now (`RowFields`;
@@ -74,7 +75,9 @@ Three verbs, one list, nothing hidden:
   The ON AIR chip of a dirty instance shows an amber **Update**; EDIT shows "edits not on air" and outlines each edited field.
   `UpdateRowOnAirAsync(rowId)` sends `graphics.instance.update {instanceId, expectedRevision: Revision, target:"program",
   fields, palette}` for every dirty on-Program instance (one per Guest source) and nothing else: no trigger, so the
-  entrance never replays, and a waiting cue is not shown, uncued or re-cued.
+  entrance never replays, and a waiting cue is not shown, uncued or re-cued. `fields` is Program's own text for every
+  template field with only the keys edited since the airing swapped in (`ProgramUpdateFields`; the clock-owned `time` is
+  left out), so a Shot Layout override the operator did not edit stays on air and the draft's other values never ride along.
   **The core builds the Program copy from the whole draft**, so when the draft's design differs from Program's
   (`templateVersion`/`programTemplateVersion`, animations, style, placement, image) Update is refused with "Design changed:
   Show again to put it on air" (`GraphicsOperateWords.DesignChangedShowAgain`), no amber Update is offered and EDIT shows that

@@ -574,11 +574,16 @@ public sealed partial class GraphicsPlayoutService
     private NativeGraphicsState Available() => _observe() is { } state && state.CoreEpoch.Length > 0 ? state : throw new InvalidOperationException("Native Graphics is unavailable.");
     private NativeGraphicsState Current(string epoch) => _observe() is { } state && state.CoreEpoch == epoch
         ? state : throw new InvalidOperationException("Native core changed. Graphics playout cancelled; no automatic replay.");
-    private Task<NativeGraphicsOperationResult> Send(string action, Dictionary<string, object?> body, CancellationToken cancellation)
+    private async Task<NativeGraphicsOperationResult> Send(string action, Dictionary<string, object?> body, CancellationToken cancellation)
     {
         var epoch = _epoch.Length > 0 ? _epoch : Available().CoreEpoch; Current(epoch);
         body["schemaVersion"] = 1; body["clientId"] = ClientId; body.TryAdd("requestId", "playout-" + Guid.NewGuid().ToString("N")); body["coreEpoch"] = epoch;
-        return _invoke(action, JsonSerializer.Serialize(body, Json), cancellation);
+        var result = await _invoke(action, JsonSerializer.Serialize(body, Json), cancellation);
+        // Every accepted operator Program update (row Update, palette Update on air, data publish) stays pending until
+        // Program adopts it, so a row save never sends the cue-target update that would cancel it (Update.cs).
+        if (result.Accepted && action == "graphics.instance.update" && body.GetValueOrDefault("target") as string == "program" && body["instanceId"] is string instanceId)
+            MarkProgramUpdate(instanceId, result.CurrentRevision > 0 ? result.CurrentRevision : Convert.ToInt64(body["expectedRevision"]));
+        return result;
     }
     private static bool SameFields(NativeGraphicsFields existing, IReadOnlyDictionary<string, JsonElement> values)
     {

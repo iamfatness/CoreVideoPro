@@ -16,14 +16,16 @@ public sealed class GraphicsRowUpdateTests : IDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private string? _refuseProgramUpdate;
-    private bool _programUpdatePrepares; // the core accepted a program update but has not adopted it yet
+    private bool _programUpdatePrepares;
+    private DateTime _now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc); // advanced by the playout delay, so polling loops end at once // the core accepted a program update but has not adopted it yet
     private IReadOnlyList<GraphicsPlaylistEntry> _guests = [];
 
     private static SourceInstanceIdentity Identity(string sourceId) => new() { SourceId = sourceId, InstanceId = sourceId + "-gen-1", ProcessEpoch = "zoom-a", Generation = 1 };
     private NativeGraphicsState _state = new() { CoreEpoch = "core-a", SchemaVersion = 1, Templates = [
         new() { TemplateId = "centered-title", TemplateVersion = 1, Name = "Centered title", Family = "title", Runtime = "declarative", ManifestHash = new string('a', 64),
             Definition = JsonSerializer.SerializeToElement(new { templateId = "centered-title", templateVersion = 1 }),
-            Fields = [new() { Id = "heading", Type = "string", Default = JsonSerializer.SerializeToElement("") }] },
+            Fields = [new() { Id = "heading", Type = "string", Default = JsonSerializer.SerializeToElement("") },
+                new() { Id = "subtitle", Type = "string", Default = JsonSerializer.SerializeToElement("") }] },
         new() { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact", Family = "lower-third", Runtime = "compatibility", ManifestHash = new string('b', 64) }],
         Sources = [new() { VideoOn = true, DisplayName = "Ada", Identity = Identity("zoom:7") }, new() { VideoOn = true, DisplayName = "HD60", Identity = Identity("capture:camera") }] };
 
@@ -90,7 +92,7 @@ public sealed class GraphicsRowUpdateTests : IDisposable
         var session = new GraphicsWorkspaceSession(Invoke, () => _state); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
         Assert.True(await library.SavePlaylistAsync(rows.Length == 0 ? [TitleRow] : rows), library.Status);
-        var service = new GraphicsPlayoutService(library, Invoke, () => _state, (_, _) => Task.CompletedTask, () => DateTime.UtcNow) { AirEntries = () => _guests };
+        var service = new GraphicsPlayoutService(library, Invoke, () => _state, (span, _) => { _now += span; return Task.CompletedTask; }, () => _now) { AirEntries = () => _guests };
         return (library, service);
     }
     private static Task<bool> Edit(GraphicsWorkspaceLibrary library, string heading) =>
@@ -362,5 +364,81 @@ public sealed class GraphicsRowUpdateTests : IDisposable
         Assert.True(service.RowDirtyOnAir("title"));
         Assert.True((await service.RefreshRowCueAsync("title")).Accepted);
         Assert.Equal("cue", Bodies("graphics.instance.update").Single().GetProperty("target").GetString());
+    }
+
+    // ---- fix round 2 ---------------------------------------------------------------------------
+    private static string Field(NativeGraphicsFields? fields, string key) => fields!.AdditionalFields![key].GetString()!;
+
+    [Fact] public async Task UpdateOnATwoFieldLayoutAiringChangesOnlyTheEditedField()
+    {
+        var row = TitleRow with { Fields = new Dictionary<string, JsonElement> {
+            ["heading"] = JsonSerializer.SerializeToElement("Hello"), ["subtitle"] = JsonSerializer.SerializeToElement("Row subtitle") } };
+        var (library, service) = await Playout(row);
+        var layout = new ShotLayout { Id = "open", Name = "Open", RowIds = ["title"],
+            RowSettings = new Dictionary<string, ShotLayoutRowSettings> { ["title"] = new() { Overrides = new Dictionary<string, JsonElement> {
+                ["heading"] = JsonSerializer.SerializeToElement("Tonight only"), ["subtitle"] = JsonSerializer.SerializeToElement("Layout subtitle") } } } };
+        Assert.True(await library.SaveShotLayoutsAsync([layout]), library.Status);
+        Assert.True((await service.CueLayoutAsync("open", (_, _) => Task.FromResult(true), null)).Accepted);
+        TakeCue("playlist-title");
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir("title"));
+        // The operator edits only the row's heading.
+        Assert.True(await library.SavePlaylistAsync([library.Document.Playlist.Single() with { Fields = new Dictionary<string, JsonElement> {
+            ["heading"] = JsonSerializer.SerializeToElement("Hello again"), ["subtitle"] = JsonSerializer.SerializeToElement("Row subtitle") } }]), library.Status);
+        Assert.Equal(["heading"], service.DirtyFieldsOnAir("title"));
+        _commands.Clear();
+        var result = await service.UpdateRowOnAirAsync("title");
+        Assert.True(result.Accepted, result.Reason);
+        var fields = Assert.Single(Bodies("graphics.instance.update")).GetProperty("fields");
+        Assert.Equal("Hello again", fields.GetProperty("heading").GetString());
+        Assert.Equal("Layout subtitle", fields.GetProperty("subtitle").GetString()); // the unedited override stays on air
+        Assert.Equal("Hello again", Field(Instance().ProgramFields, "heading"));
+        Assert.Equal("Layout subtitle", Field(Instance().ProgramFields, "subtitle"));
+        Assert.False(service.RowDirtyOnAir("title"));          // the subtitle was never edited: not dirty after Update
+        Assert.DoesNotContain(_commands, c => c.Action == "graphics.instance.trigger");
+    }
+
+    [Fact] public async Task RowSaveDoesNotCancelAPreparingPaletteOrDataUpdate()
+    {
+        // Palette Update on air, still preparing.
+        var (library, service) = await Playout();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        Assert.True((await service.ToPreviewAsync(entry)).Accepted);
+        Assert.True(await library.SavePaletteAsync(library.EffectivePalette.With(GraphicsPalette.Accent, "#D4A017FF")), library.Status);
+        _programUpdatePrepares = true;
+        var palette = await service.UpdateOnAirAsync();
+        Assert.True(palette.Accepted, palette.Reason);
+        Assert.Single(Bodies("graphics.instance.update"), b => b.GetProperty("target").GetString() == "program");
+        _commands.Clear();
+        Assert.True(await Edit(library, "Hello again"), library.Status);
+        Assert.True((await service.RefreshRowCueAsync("title")).Accepted);
+        Assert.Empty(_commands);                               // no cue-target update that would cancel the palette update
+
+        // Data publish, still preparing.
+        const string design = "design-scores";
+        var first = GraphicsLocalData.Parse("id,player,score\na,Ada,10\nb,Bob,9", "csv", "id");
+        var binding = new GraphicsDataBinding("scores", "id", ["player", "score"], "score", 2, 1);
+        var cells = GraphicsDataTable.Fields(first, binding);
+        _state = _state with { Templates = [.. _state.Templates, new() { TemplateId = design, TemplateVersion = 1, Name = design, Family = "title", Runtime = "declarative",
+            ManifestHash = new string('c', 64), Definition = JsonSerializer.SerializeToElement(new { templateId = design, templateVersion = 1 }),
+            Fields = cells.Keys.Select(k => new NativeGraphicsTemplateField { Id = k, Type = "string", Default = JsonSerializer.SerializeToElement("") }).ToArray() }] };
+        Assert.NotNull(await library.SaveLocalDataAsync("scores", "Scores", first));
+        var scores = new GraphicsPlaylistRow { Id = "scores", Kind = GraphicsPlaylistRow.Title, Name = "Scores", TemplateId = design, TemplateVersion = 1, DataBinding = binding, Fields = cells };
+        Assert.True(await library.SavePlaylistAsync([library.Document.Playlist.Single(), scores]), library.Status);
+        _programUpdatePrepares = false;
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(scores))).Accepted);
+        Assert.True((await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(scores))).Accepted);
+        Assert.NotNull(await library.SaveLocalDataAsync("scores", "Scores", GraphicsLocalData.Parse("id,player,score\na,Ada,10\nb,Bob,19", "csv", "id")));
+        _programUpdatePrepares = true;
+        var published = await service.PublishDataAsync("scores");
+        Assert.True(published.Accepted, published.Reason);
+        Assert.Contains("still preparing", published.Reason);
+        _commands.Clear();
+        var key = cells.Keys.First();
+        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Select(r => r.Id == "scores"
+            ? r with { Fields = new Dictionary<string, JsonElement>(r.Fields) { [key] = JsonSerializer.SerializeToElement("Typed over") } } : r).ToArray()), library.Status);
+        Assert.True((await service.RefreshRowCueAsync("scores")).Accepted);
+        Assert.Empty(_commands);                               // no cue-target update that would cancel the data publish
     }
 }
