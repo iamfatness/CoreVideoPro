@@ -43,14 +43,14 @@ public sealed partial class StudioWorkspace : UserControl
     }
 
     // ==== #1076 graphics hotkeys ====
-    // F1..F12 play in the playlist row with that hotkey; Shift+F12 plays everything out;
-    // Shift+F1..F11 are reserved for shot layouts. The router is pure; the focus check lives
+    // F1..F12 toggle the playlist row with that hotkey; Ctrl+F cues it; Shift+F1..F11 cue shot layouts
+    // (never focus-dependent); Ctrl+Shift+F12 clears all, confirmed by GraphicsPlayoutActions.InvokeFromOperatorAsync. The router is pure; the focus check lives
     // here in Invoked so typing in any text box never fires a graphic (Handled stays false).
     private void AttachGraphicsHotkeys()
     {
         for (var number = 1; number <= 12; number++)
         {
-            foreach (var modifiers in new[] { Windows.System.VirtualKeyModifiers.None, Windows.System.VirtualKeyModifiers.Shift })
+            foreach (var modifiers in new[] { Windows.System.VirtualKeyModifiers.None, Windows.System.VirtualKeyModifiers.Shift, Windows.System.VirtualKeyModifiers.Control, Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift })
             {
                 var accelerator = new KeyboardAccelerator { Key = (Windows.System.VirtualKey)((int)Windows.System.VirtualKey.F1 + number - 1), Modifiers = modifiers };
                 accelerator.Invoked += OnGraphicsHotkeyInvoked;

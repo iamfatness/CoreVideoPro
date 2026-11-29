@@ -1032,7 +1032,7 @@ four presets:
 | Open | `intro` | Show title, Logo | Shift+F1 | |
 | Two-up | `interview` | Guest name | Shift+F2 | |
 | Panel | `panel` | Guest name, Logo | Shift+F3 | |
-| Clean | none | none | Shift+F11 | `PlayOutOthers`: plays every Program graphic out; Shift+F12 is already Clear all |
+| Clean | none | none | Shift+F11 | `PlayOutOthers`: plays every Program graphic out; Ctrl+Shift+F12 is Clear all |
 
 Cue (`graphics.layout.cue`) selects the scene to Preview through the same
 `SelectScene` path as the Scenes page and `scene.select`, then does Cue for
@@ -1215,9 +1215,11 @@ loopback-only by default unless the OSC exposure policy opens them to the LAN.
 
 ## Hotkeys
 
-F1..F12 unmodified: Show of the row with that hotkey (a Guest row plays in
-the entry for the current Program subject). Shift+F1..F11: cue the shot layout
-with that hotkey (`graphics.layout.cue`). Shift+F12: Clear all. Keys are
+F1..F12 unmodified: toggle the row with that hotkey (`graphics.row.toggle`: Show,
+or Hide when on air; a Guest row uses the current Program subject). Ctrl+F1..F12: cue
+the row (`graphics.toPreview`). Shift+F1..F11: cue the shot layout
+with that hotkey (`graphics.layout.cue`), always. Ctrl+Shift+F12: Clear all, with
+a confirmation when something is on Program. Shift+F12 is unbound. Keys are
 ignored while a text field has focus and are active only on the Studio and
 Graphics tabs (`GraphicsHotkeyRouter`, pure and unit-tested). Assign keys from
 the inspector (rows) or the Edit layouts flyout (layouts); one key belongs to one
