@@ -127,7 +127,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         clockRow.Children.Add(_clockMode); Grid.SetColumn(_clockMinutes, 1); clockRow.Children.Add(_clockMinutes);
         var clockRow2 = new Grid { ColumnSpacing = 8 }; clockRow2.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); clockRow2.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         clockRow2.Children.Add(_clockFormat); Grid.SetColumn(_clockFinish, 1); clockRow2.Children.Add(_clockFinish);
-        _clockBlock.Children.Add(clockRow); _clockBlock.Children.Add(clockRow2); _clockBlock.Children.Add(Note("A countdown starts from Operate (Start / Pause / Reset on the row) once the graphic is cued or shown."));
+        _clockBlock.Children.Add(clockRow); _clockBlock.Children.Add(clockRow2); _clockBlock.Children.Add(Note("A countdown starts from the Studio graphics rail (Start / Pause / Reset on the row) once the graphic is cued or shown."));
         _form.Children.Add(_clockBlock);
         _typeBlock.Children.Add(new TextBlock { Text = "TEXT", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, Margin = new Thickness(0, 6, 0, 0) });
         _typeBlock.Children.Add(_typeface);
@@ -441,7 +441,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
             if (draft is null || template is null) { _fields.Children.Add(Note("Pick a look to fill it in.")); return; }
             var fields = template.Fields.Count > 0 ? template.Fields : [new() { Id = "name", Type = "string", MaxLength = 256 }, new() { Id = "title", Type = "string", MaxLength = 512 }];
             foreach (var field in fields) {
-                if (field.Id == "time" && template.Family is "clock" or "countdown") { _fields.Children.Add(Note("The time is live on air; set the clock mode from Operate once this is in the playlist.")); continue; }
+                if (field.Id == "time" && template.Family is "clock" or "countdown") { _fields.Children.Add(Note("The time is live on air; set the clock mode from Graphics → Manage once this is in the playlist.")); continue; }
                 if (field.Type == "image" && field.Id == "logo" && GraphicsWorkspaceSession.SupportsLogo(template)) continue;
                 var value = draft.Fields.ValueKind == JsonValueKind.Object && draft.Fields.TryGetProperty(field.Id, out var v) ? v : field.Default ?? JsonSerializer.SerializeToElement("");
                 _fields.Children.Add(FieldControl(field, value));

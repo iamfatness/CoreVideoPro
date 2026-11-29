@@ -62,7 +62,41 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 
 ### Added
 
-- 
+- **Studio graphics rail.** Graphics now run from a rail on the right of Studio: ON AIR (what is live and cued, with time on
+  air and "hides in Ns"), SHOW GRAPHICS, SHOT LAYOUTS and a quick EDIT. It opens expanded at 380 px, resizes from its left edge
+  (300 to 560 px) and collapses to a 44 px column that still shows what is on air (red) and cued (green). The Graphics tab is now
+  Design | Manage; Manage edits the playlist and has no Show or Hide.
+- **Keyboard.** F1 to F12 toggle a graphic on air and off; Ctrl+F1 to F12 cue it; Shift+F1 to F11 cue a shot layout;
+  Ctrl+Shift+F12 clears everything (asking first). The Menu key opens a row's menu, and right-click does too.
+- **Update on air.** Fix a typo in a graphic that is already on Program and press Update: only the edited text changes, with no
+  replay of the entrance. Edits stay in Preview until you do.
+- **Web page and Caption rows**, and **Q&A and Headline rows** when the show engine is on, sit in the same list with the same
+  buttons. Nothing is shown automatically; a new question waits for Approve, and on air it asks for Update.
+- **Companion** gets a toggle, Cue and Update preset per graphic with red (on Program), green (cued) and amber (update waiting)
+  feedback, plus `graphics.row.toggle`, `graphics.row.update`, `graphics.palette.updateOnAir`, `graphics.layout.cancel` and
+  `graphics.data.publish` actions.
+
+### Changed
+
+- One vocabulary everywhere: Cue, Show, Hide, Remove cue, Update, Clear all. Red means on Program, green cued, amber an update
+  waiting.
+- Graphics no longer grey out together while one is busy, refusals show on the row that was refused, and Remove asks first.
+- `graphics.graphic.toggle` now toggles a playlist row by its id.
+- Hiding a Caption row takes the caption off Program (the core now accepts an explicit caption clear), and the row reads on air
+  only while the core shows its text. Duplicate is not offered on Web page and Caption rows: one row drives one graphic.
+- A second F-key, Companion or API press while a graphic is still coming up hides it once it lands, instead of replaying the
+  entrance. Keyboard focus stays on the rail button you pressed while the rail updates.
+
+### Removed
+
+- The legacy lower-third keyer, the "Use in Studio" look assignment and the "Existing overlay controls" drawer. Old overlays are
+  converted to playlist rows once. `graphics.studio.assign` and `graphics.authority.set legacy` are refused with a retired
+  message.
+
+### Fixed
+
+- Hiding the lower third could leave the legacy graphic on Program when a Guest row existed (#1166). Fixed in code; pending
+  verification on an installed build.
 
 ## [1.1.0] - 2026-11-27
 

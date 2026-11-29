@@ -32,6 +32,8 @@ internal static class GraphicsRowMenuBuilder
     public const string EditText = "menu.editText", EditDesign = "menu.editDesign", Duplicate = "menu.duplicate", Remove = "menu.remove",
         StopAutoHide = "menu.stopAutoHide", HotkeyParent = "menu.hotkey";
     public const string OnAirReason = "On air: hide it first";
+    /// <summary>Why Duplicate is disabled on a Web page or Caption row: one row drives one key or the caption track (P1 final review I1).</summary>
+    public const string OneRowReason = GraphicsPlaylistRow.OneRowDrivesThisGraphic;
     public static readonly IReadOnlyList<string> HotkeyChoices = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
 
     /// <summary>The row menu, in spec order: Show or Hide, Cue, Update on air, Edit text, Edit design, Hotkey, separator, Duplicate, Remove.</summary>
@@ -55,7 +57,7 @@ internal static class GraphicsRowMenuBuilder
             DesignItem(row),
             new GraphicsMenuItem("Hotkey", HotkeyParent, true, null, false, "K", null, hotkeys),
             new GraphicsMenuItem("", null, true, null, true),
-            On("Duplicate", Duplicate, "P"),
+            row.IsNonInstance ? Off("Duplicate", Duplicate, "P", OneRowReason) : On("Duplicate", Duplicate, "P"),
             onProgram ? Off("Remove…", Remove, "R", OnAirReason)
                 : onPreview ? Off("Remove…", Remove, "R", "Cued: remove the cue first")
                 : On("Remove…", Remove, "R")

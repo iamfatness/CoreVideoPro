@@ -290,6 +290,7 @@ public sealed partial class GraphicsPlayoutService
         PruneAutoShown(state);
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
         var rows = Playlist;
+        ObserveCaptions();
         var nonInstance = NonInstanceOnAirRows(rows).ToArray();
         _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId).Concat(nonInstance.Select(r => InstanceIdFor(r.Id, "")))); var rules = state.Automation?.Configuration.Rules ?? [];
         HashSet<string> armed; lock (_autoOut) armed = [.. _autoOut.Keys];
@@ -327,7 +328,11 @@ public sealed partial class GraphicsPlayoutService
     public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation), InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
         Row(entry.RowId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, true) : Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
+    /// <summary>Show. Tracked per instance while in flight, so a toggle arriving before it settles queues a Hide instead of a
+    /// second Show (<see cref="HideAfterShowAsync"/>).</summary>
     public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
+        TrackShow(InstanceIdFor(entry), () => PlayInUntrackedAsync(entry, cancellation));
+    private Task<NativeGraphicsOperationResult> PlayInUntrackedAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation) =>
         Row(entry.RowId) is { IsNonInstance: true } plain ? ShowNonInstanceAsync(plain) : Run(async () => {
         var cued = await Cue(entry, cancellation);
         if (!cued.Accepted) return cued;
@@ -349,14 +354,14 @@ public sealed partial class GraphicsPlayoutService
     public Task<NativeGraphicsOperationResult> PlayOutAllAsync(CancellationToken cancellation = default) => Run(async () => {
         // Web page and Caption rows first: they are outside the native instances Clear all otherwise walks.
         var hiddenPlain = 0;
-        foreach (var plain in NonInstanceOnAirRows(Playlist).ToArray()) { HideNonInstance(plain); hiddenPlain++; }
+        foreach (var plain in NonInstanceHideableRows(Playlist).ToArray()) { HideNonInstance(plain); hiddenPlain++; }
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = hiddenPlain > 0 ? "All graphics hidden." : "Nothing is on Program." };
         foreach (var instance in state.Instances.Where(i => IsOnProgram(i) || i.ShowPending).ToArray()) {
             result = await Hide(instance.InstanceId, cancellation);
             if (!result.Accepted) return result;
         }
         return result.Accepted ? result with { Reason = "All graphics hidden." } : result;
-    }, [.. OnProgramIds() ?? [], .. NonInstanceOnAirRows(Playlist).Select(r => InstanceIdFor(r.Id, ""))]);
+    }, [.. OnProgramIds() ?? [], .. NonInstanceHideableRows(Playlist).Select(r => InstanceIdFor(r.Id, ""))]);
     public Task<NativeGraphicsOperationResult> ClearPreviewAsync(CancellationToken cancellation = default) => Run(async () => {
         foreach (var staged in NonInstancePreviewRows(Playlist).ToArray()) CueNonInstance(staged, false);
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = "Preview is already clear." };

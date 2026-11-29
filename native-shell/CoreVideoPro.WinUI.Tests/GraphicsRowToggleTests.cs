@@ -15,6 +15,17 @@ public sealed class GraphicsRowToggleTests
     };
 
     [Fact]
+    public void APlainRowIgnoresAStraySourceIdSoAToggleStillHides()
+    {
+        // T8 deferred minor, fixed with I2: a stray sourceId on a one-instance row used to plan a replayed Show.
+        var plain = new GraphicsPlaylistRow { Id = "t", Kind = GraphicsPlaylistRow.Title, Name = "Title" };
+        Assert.True(GraphicsRowToggle.Plan(plain, [""], "zoom:7", null).Hide);
+        Assert.Equal(1, GraphicsRowToggle.HideCount(plain, [""], "zoom:7"));
+        Assert.False(GraphicsRowToggle.UsesSource(plain));
+        Assert.True(GraphicsRowToggle.UsesSource(Names()));
+    }
+
+    [Fact]
     public void RowNotOnProgramShows()
     {
         var plan = GraphicsRowToggle.Plan(Names(), [], "", null);

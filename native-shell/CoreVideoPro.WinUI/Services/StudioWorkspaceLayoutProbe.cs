@@ -458,6 +458,20 @@ internal static class StudioWorkspaceLayoutProbe
                 await CancelAndCheck("the Clear all button", screenshot: true);
             }
             var operatorPath = GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
+            // clear-all-blocked-says-so (P1 final review triage): a second Clear all while a dialog is open is never silent.
+            {
+                var openWatch = Stopwatch.StartNew();
+                while (!GraphicsConfirm.IsOpen && openWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                var blocked = await GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
+                var expected = GraphicsConfirm.BlockedReason("clear all");
+                if (blocked.Ok || blocked.Error != expected) failures.Add($"clear-all-blocked-says-so: Clear all with a dialog open answered ok={blocked.Ok} '{blocked.Error}', expected '{expected}'");
+                await Task.Delay(150); page.UpdateLayout();
+                if (studio.GraphicsPlayoutStatus != expected) failures.Add($"clear-all-blocked-says-so: the playout status reads '{studio.GraphicsPlayoutStatus}', expected '{expected}'");
+                // The footer shows a row refusal first while one is fresh; otherwise it must carry the blocked reason.
+                if (rail.FooterTextForProbe != expected && studio.GraphicsPlayout.NewestRefusal() is null)
+                    failures.Add($"clear-all-blocked-says-so: the rail footer reads '{rail.FooterTextForProbe}', expected '{expected}'");
+                checks.Add("clear-all-blocked-says-so: Clear all while another dialog is open is refused with 'Close the open dialog to clear all.' on the rail footer, never a silent no-op");
+            }
             await CancelAndCheck("the hotkey path", screenshot: false);
             var declined = await operatorPath;
             if (!declined.Ok) failures.Add("clear-all-asks-first: declining the confirmation was reported as an error: " + declined.Error);
@@ -538,6 +552,52 @@ internal static class StudioWorkspaceLayoutProbe
         }
         checks.Add("rail-fits-at-1280x720-and-3840x2160: the expanded rail and every visible rail action stay inside the rail and the Studio page, with no horizontal scrolling; the multiviewer header (with the Graphics rail toggle) stays inside its bar");
         page.Width = 1600; page.Height = 900;
+
+        // rail-focus-survives-state-refresh (P1 final review I3): keyboard focus on a row's button survives a pending flip, a
+        // refusal, another row's tally change and the row's own Show/Hide change, and none of them rebuilds a row card or chip.
+        {
+            const string check = "rail-focus-survives-state-refresh";
+            studio.GraphicsPlayout.Observe(State(1));
+            await Task.Delay(150); page.UpdateLayout();
+            var playoutControl = Descendants(rail).OfType<Controls.GraphicsPlayoutControl>().FirstOrDefault();
+            var onAirStrip = Descendants(rail).OfType<Controls.GraphicsOnAirStripControl>().FirstOrDefault();
+            var primary = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
+                .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "primary:" + titleInstance);
+            if (playoutControl is null || onAirStrip is null || primary is null) failures.Add($"{check}: the rail has no playlist, ON AIR section or Headline Show/Hide button");
+            else
+            {
+                if (primary.Content as string != GraphicsOperateWords.Hide) failures.Add($"{check}: the on-air Headline row offers '{primary.Content}', expected Hide (precondition)");
+                primary.Focus(FocusState.Programmatic);
+                var focusWatch = Stopwatch.StartNew();
+                while (primary.FocusState == FocusState.Unfocused && focusWatch.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(30);
+                if (primary.FocusState == FocusState.Unfocused) failures.Add($"{check}: the Headline button could not take focus (precondition)");
+                var cardBuilds = playoutControl.CardBuildsForProbe; var chipBuilds = onAirStrip.ChipBuildsForProbe;
+                bool StillFocused() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), primary) && Visible(primary);
+                // 1. A refusal on the focused row (a Show the probe core refuses: the row has no graphic): pending flips twice.
+                await studio.GraphicsPlayout.PlayInAsync(GraphicsPlayoutService.EntryFor(studio.GraphicsPlayout.Row("rail-title")!));
+                await Task.Delay(150); page.UpdateLayout();
+                if (studio.GraphicsPlayout.Refusal("rail-title") is null) failures.Add($"{check}: the probe Show was not refused (precondition)");
+                if (!StillFocused()) failures.Add($"{check}: a refusal on the focused row moved focus off its button");
+                if (onAirStrip.ChipBuildsForProbe != chipBuilds || playoutControl.CardBuildsForProbe != cardBuilds)
+                    failures.Add($"{check}: a refusal and pending flip rebuilt {playoutControl.CardBuildsForProbe - cardBuilds} card(s) and {onAirStrip.ChipBuildsForProbe - chipBuilds} chip(s)");
+                // 2. Another row's tally changes (the cued Logo goes to Program).
+                studio.GraphicsPlayout.Observe(State(1) with { Instances = [State(1).Instances[0], State(1).Instances[1] with { ProgramRevision = 1, CueRevision = 0, Visibility = "visible" }] });
+                await Task.Delay(150); page.UpdateLayout();
+                if (!StillFocused()) failures.Add($"{check}: another row's tally change moved focus off the Headline button");
+                // 3. The focused row itself leaves Program: the same button now reads Show and keeps focus.
+                studio.GraphicsPlayout.Observe(State(1) with { Instances = [State(1).Instances[0] with { ProgramRevision = 0, Visibility = "hidden" }, State(1).Instances[1]] });
+                await Task.Delay(150); page.UpdateLayout();
+                if (primary.Content as string != GraphicsOperateWords.Show) failures.Add($"{check}: the Headline button reads '{primary.Content}' off air, expected Show");
+                if (!StillFocused()) failures.Add($"{check}: the row's own Hide-to-Show change moved focus off its button");
+                if (playoutControl.CardBuildsForProbe != cardBuilds) failures.Add($"{check}: state refreshes rebuilt {playoutControl.CardBuildsForProbe - cardBuilds} row card(s)");
+                // Only a chip whose own air state changed is rebuilt: the Logo went cued -> on air (step 2) and back (step 3); the
+                // refusal and pending flips on the Headline rebuilt nothing, and the Headline chip simply left.
+                if (onAirStrip.ChipBuildsForProbe - chipBuilds > 2) failures.Add($"{check}: state refreshes rebuilt {onAirStrip.ChipBuildsForProbe - chipBuilds} chips (only the Logo's two air-state changes should)");
+            }
+            studio.GraphicsPlayout.Observe(State(1));
+            await Task.Delay(150); page.UpdateLayout();
+            checks.Add($"{check}: focus on a row's Show/Hide survives a refusal, another row's tally change and the row's own Hide-to-Show change; no row card is rebuilt and only chips whose air state changed are");
+        }
 
         // rail-removed-row-keeps-on-air-chip-with-hide (Review Focus 3)
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows.Where(r => r.Id != "rail-title").ToArray())) failures.Add("rail: could not remove the on-air row");

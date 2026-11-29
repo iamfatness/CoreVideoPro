@@ -90,7 +90,7 @@ public sealed class GraphicsVariablesPanel : UserControl
             try
             {
                 _status.Text = await library.AddSourceColumnAsync(id)
-                    ? $"Added {id} to Sources. Map the variable on the Operate playlist row." : library.Status;
+                    ? $"Added {id} to Sources. Map the variable on the playlist row in Graphics → Manage." : library.Status;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { _status.Text = ex.Message; }
             finally { _addColumn.IsEnabled = true; }

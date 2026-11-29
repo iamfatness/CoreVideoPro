@@ -80,7 +80,7 @@ The owner-authorized conditional batch is triggered: the initial bounded work fi
 | Order | Issue | Work and acceptance | Budget |
 |---|---|---|---|
 | 1 | [#1168](https://github.com/iamfatness/CoreVideoPro/issues/1168) | Reproduce stale missing-source eligibility after same-kind reassignment; repair the focused assignment path and prove eight actual ISO writers. [Spec](reference/drill-source-warmup-1168.md). Warmup alone failed and is not the fix. | 45 min |
-| 2 | [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166) | Fix Hide/toggle routing for the active lower-third authority with Guest playlist rows present; retain manual suppression and verify actual packaged output. [Spec](reference/lower-third-authority-1166.md). | 45 min |
+| 2 | [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166) | **Fixed in code on `feat/graphics-operate` (P1, legacy keyer retired, instances are the only lower-third authority); pending owner pixel verification on an installed build, not closed.** Fix Hide/toggle routing for the active lower-third authority with Guest playlist rows present; retain manual suppression and verify actual packaged output. [Spec](reference/lower-third-authority-1166.md). | 45 min |
 | Done | [#1165](https://github.com/iamfatness/CoreVideoPro/issues/1165) | Credential-safe harness prerequisite #1167 merged after hosted checks passed. | Within baseline/handoff |
 
 Remaining allocation: baseline/spec reconciliation 15 min; matched package/regression 45 min; real rehearsal plus 30-minute output collection/judgment 60 min; evidence/issue reconciliation and exact configuration restoration 30 min (240 min total). No local build overlaps live output collection. The full gate remains #989/#1056/#517/#823; source geometry, physical webcam and registered-camera identity limits must be explicit. Do not waive missing frames or substitute counters for decoded output evidence.
@@ -110,7 +110,7 @@ The four bounded fixes above are merged (#1161–#1164). Continue the authorized
 
 Additional output-rehearsal prerequisite: [#1168](https://github.com/iamfatness/CoreVideoPro/issues/1168), establish all requested remote source readiness before Record freezes eligible ISO selection; [specification and plan](reference/drill-source-warmup-1168.md). Preserve the initial seven-writer failure and verify every writer after start. This does not relax source geometry or delivery acceptance.
 
-Unranked intake: [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166), live rehearsal reproduces accepted lower-third Hide leaving the legacy graphic on Program when a Guest playlist row exists. Preserve this failed acceptance for the conditional next-batch triage.
+Unranked intake: [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166), live rehearsal reproduces accepted lower-third Hide leaving the legacy graphic on Program when a Guest playlist row exists. Preserve this failed acceptance for the conditional next-batch triage. Update: fixed in code on the graphics-operate integration branch (P1); verify on an installed build before closing.
 
 ### Eight-hour allocation
 

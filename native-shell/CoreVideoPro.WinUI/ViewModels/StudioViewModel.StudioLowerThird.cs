@@ -5,30 +5,8 @@ namespace CoreVideoPro.WinUI.ViewModels;
 
 public sealed partial class StudioViewModel
 {
-    private StudioLowerThirdController? _studioLowerThird;
-    public StudioLowerThirdController StudioLowerThird => _studioLowerThird ??= CreateStudioLowerThird();
-    public string StudioAssignedLowerThirdLabel => StudioLowerThird.Label;
-    public string StudioAssignedLowerThirdDetail => StudioLowerThird.Detail;
-    public bool StudioLowerThirdBusy => StudioLowerThird.Busy || GraphicsLibrary.Busy;
-
-    private StudioLowerThirdController CreateStudioLowerThird()
-    {
-        var controller = new StudioLowerThirdController(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics);
-        controller.Changed += (_, _) => {
-            OnPropertyChanged(nameof(StudioAssignedLowerThirdLabel));
-            OnPropertyChanged(nameof(StudioAssignedLowerThirdDetail));
-            OnPropertyChanged(nameof(StudioLowerThirdBusy));
-        };
-        _ = GraphicsLibrary.LoadAsync();
-        return controller;
-    }
-
-    public async Task<bool> AssignGraphicsLookToStudioAsync(bool followProgramSource)
-    {
-        var result = await GraphicsLibrary.AssignStudioLowerThirdAsync(followProgramSource);
-        CommandStatus = GraphicsLibrary.Status;
-        return result;
-    }
+    // P1 final review: the Studio-look assignment controller (StudioLowerThirdController, AssignGraphicsLookToStudioAsync)
+    // was deleted. It was unreachable after Task 10 and could still issue graphics commands beside the Guest-row path.
 
     // ---- Lower third = the Guest row (P1 Task 10, #1166) ----------------------------------
     /// <summary>True when the Graphics playlist has a Guest row available for Show.</summary>

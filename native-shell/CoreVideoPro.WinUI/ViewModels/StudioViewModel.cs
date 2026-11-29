@@ -11209,15 +11209,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void ApplyCaptionAndLowerThirdPatch(LiveProductionSync.StudioLiveProductionPatch patch)
     {
-        if (patch.CaptionText is { Length: > 0 } captionText)
-        {
-            CaptionText = captionText;
-        }
-
-        if (patch.CaptionSpeaker is { Length: > 0 } captionSpeaker)
-        {
-            CaptionSpeaker = captionSpeaker;
-        }
+        // P1 final review C1: the core's caption cue is NOT copied back into CaptionText. The shell is the caption's only
+        // writer, so the read-back could only resurrect text a Caption row Hide cleared (and the next sync re-pushed it).
 
         if (patch.LowerThirdName is { Length: > 0 } lowerThirdName)
         {

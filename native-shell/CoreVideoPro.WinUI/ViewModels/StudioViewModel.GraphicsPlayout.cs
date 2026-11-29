@@ -120,24 +120,27 @@ public sealed partial class StudioViewModel
         public bool IsPreview(string browserSourceId) => owner.IsBrowserOverlayInPreview(browserSourceId);
     }
 
-    /// <summary>Pushes a Caption row through <see cref="CaptionText"/> (which the production sync sends as push-caption-cue).
-    /// Clear only clears the text this adapter pushed: a caption another writer put there since (Magic Scene automation, a
-    /// core live-production patch) is not the row's. The OHG question no longer writes captions (P1 Task 12), but those
-    /// writers remain, so the ownership check stays.</summary>
+    /// <summary>Pushes a Caption row through <see cref="CaptionText"/>, which the production sync sends as push-caption-cue
+    /// (empty text sends an explicit clear, P1 final review C1), and syncs at once. Clear only clears the text this adapter
+    /// pushed: a caption another writer put there since (Magic Scene automation) is not the row's. ProgramText is the core's
+    /// reported caption cue, the row's on-air truth.</summary>
     private sealed class CaptionAirAdapter(StudioViewModel owner) : ICaptionAir
     {
         private string? _pushed;
         public void Push(string text, string? speaker)
         {
             owner.CaptionText = text; owner.CaptionSpeaker = speaker ?? string.Empty; _pushed = text;
+            owner.SyncBrowserOverlayKeyChange("caption-row-show");
         }
         public void Clear()
         {
             if (_pushed is not null && string.Equals(owner.CaptionText, _pushed, StringComparison.Ordinal))
             {
                 owner.CaptionText = string.Empty; owner.CaptionSpeaker = string.Empty;
+                owner.SyncBrowserOverlayKeyChange("caption-row-hide");
             }
             _pushed = null;
         }
+        public string ProgramText => owner._bridge.LastSnapshot?.CaptionTrack?.CurrentCue?.Text ?? string.Empty;
     }
 }

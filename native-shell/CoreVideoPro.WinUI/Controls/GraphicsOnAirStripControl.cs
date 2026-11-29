@@ -37,6 +37,24 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private readonly TextBlock _verticalCount = Muted("");
     private readonly Button _verticalClearAll;
     private readonly List<(GraphicsStripItem Item, TextBlock OnAir, TextBlock HidesIn)> _timed = [];
+    /// <summary>One chip as built, keyed by its structure (P1 final review I3): pending, refusal and the Update button's enabled
+    /// state are written in place, so a state refresh never rebuilds a chip under keyboard focus.</summary>
+    private sealed class ChipView
+    {
+        public required string Key { get; init; }
+        public required Border Chip { get; init; }
+        public required GraphicsStripItem Item { get; init; }
+        public required TextBlock Refusal { get; init; }
+        public List<Button> Gated { get; } = [];
+        public Button? Update { get; set; }
+        public TextBlock? Since { get; set; }
+        public TextBlock? Hides { get; set; }
+    }
+    private readonly Dictionary<string, ChipView> _chipViews = new(StringComparer.Ordinal);
+
+    private string _armedKey = "";
+    /// <summary>Chips built since the control was created (the probe reads it to prove a state refresh rebuilt nothing).</summary>
+    internal int ChipBuildsForProbe { get; private set; }
     private DispatcherQueueTimer? _tick;
     private GraphicsRefusalWatcher? _refusals;
     private string _signature = "";
@@ -136,20 +154,70 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (studio.GraphicsPlayoutStatus.Length > 0 && studio.GraphicsPlayoutStatus != _status.Text) Report(studio.GraphicsPlayoutStatus);
         var onAir = strip.OnProgram.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
         var cued = strip.OnPreview.Where(i => strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
-        // Times are not in the signature: the tick rewrites them in place. Whether a time exists (and the
-        // armed deadline itself) is, so a newly armed auto-hide adds its line.
-        var signature = $"v|{strip.AutomationArmed}:{strip.AutomationMode}|" + string.Join('|', onAir.Concat(cued).Select(c =>
-            $"{c.OnAir}:{c.Item.InstanceId}:{c.Item.Label}:{c.Text}:{c.Item.Owner}:{c.Item.RowId}:{c.Item.SourceId}:{c.Item.CuePending}:{c.Item.OnAirSinceUtc?.Ticks}:{c.Item.AutoOutDeadlineUtc?.Ticks}:{playout.IsPending(c.Item.InstanceId)}:{RefusalOf(playout, c.Item)}:{c.OnAir && IsDirty(playout, c.Item)}:{playout.IsRowPending(c.Item.RowId)}"));
-        if (signature == _signature) return;
-        _signature = signature;
-        _chips.Children.Clear(); _verticalAuto.Children.Clear(); _timed.Clear();
-        foreach (var (item, air, text) in onAir.Concat(cued)) _chips.Children.Add(RailChip(item, air, text, playout));
+        // A chip's key is its structure. Times are not in it: the tick rewrites them in place. Whether a time exists (and the
+        // armed deadline itself) is, so a newly armed auto-hide adds its line. Pending and refusals are written in place.
+        if (_signature.Length == 0) { _chipViews.Clear(); _armedKey = ""; }
+        _signature = "v";
+        var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as UIElement;
+        var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused));
+        var desired = new List<ChipView>();
+        foreach (var (item, air, text) in onAir.Concat(cued))
+        {
+            var dirty = air && IsDirty(playout, item);
+            var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}";
+            desired.Add(_chipViews.TryGetValue(item.InstanceId, out var view) && view.Key == key ? view : RailChip(item, air, text, playout, key));
+        }
+        _chipViews.Clear(); foreach (var view in desired) _chipViews[view.Item.InstanceId] = view;
+        var wanted = desired.Select(v => (UIElement)v.Chip).ToList();
+        for (var i = _chips.Children.Count - 1; i >= 0; i--) if (!wanted.Contains(_chips.Children[i])) _chips.Children.RemoveAt(i);
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var at = _chips.Children.IndexOf(wanted[i]);
+            if (at == i) continue;
+            if (at < 0) _chips.Children.Insert(i, wanted[i]); else _chips.Children.Move((uint)at, (uint)i);
+        }
+        _timed.Clear();
+        foreach (var view in desired)
+        {
+            if (view.Since is { } since && view.Hides is { } hides) _timed.Add((view.Item, since, hides));
+            var pending = playout.IsPending(view.Item.InstanceId);
+            foreach (var button in view.Gated) Gate(button, pending);
+            if (view.Update is { } update) Gate(update, playout.IsRowPending(view.Item.RowId));
+            var refusal = RefusalOf(playout, view.Item);
+            if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
+            view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        // Focus that sat on a chip that is still here, but lost it while the chip moved, goes back to the same element; focus on a
+        // chip that left (hidden or taken) moves to the first remaining chip rather than to the window root.
+        if (focused is not null && focusedChip is not null && focused.FocusState == FocusState.Unfocused)
+        {
+            if (_chipViews.ContainsValue(focusedChip)) focused.Focus(FocusState.Programmatic);
+            else if (desired.FirstOrDefault()?.Gated.FirstOrDefault(b => b.IsEnabled) is { } next) next.Focus(FocusState.Programmatic);
+        }
         _verticalEmpty.Visibility = onAir.Length + cued.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        _verticalCount.Text = onAir.Length == 0 && cued.Length == 0 ? "" : $"{onAir.Length} on air" + (cued.Length > 0 ? $" · {cued.Length} cued" : "");
-        if (strip.AutomationArmed) _verticalAuto.Children.Add(ArmedChip(strip));
+        var count = onAir.Length == 0 && cued.Length == 0 ? "" : $"{onAir.Length} on air" + (cued.Length > 0 ? $" · {cued.Length} cued" : "");
+        if (_verticalCount.Text != count) _verticalCount.Text = count;
+        var armedKey = strip.AutomationArmed ? strip.AutomationMode + "|" + string.Join(",", strip.Auto.Select(a => a.Label)) : "";
+        if (armedKey != _armedKey)
+        {
+            _armedKey = armedKey; _verticalAuto.Children.Clear();
+            if (strip.AutomationArmed) _verticalAuto.Children.Add(ArmedChip(strip));
+        }
         UpdateTimes();
         UpdateTick();
     }
+
+    /// <summary>A pending chip button is disabled, except the one holding focus, which stays focusable but inert (dimmed, status
+    /// "Still changing"), so a keyboard operator's focus is never thrown away mid-operation.</summary>
+    private static void Gate(Button button, bool pending)
+    {
+        var keepFocus = pending && button.FocusState != FocusState.Unfocused;
+        button.IsEnabled = !pending || keepFocus;
+        button.Opacity = pending ? 0.5 : 1;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(button, pending ? StillChanging : "");
+    }
+    private const string StillChanging = "Still changing";
+    private static bool Inert(Button button) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetItemStatus(button) == StillChanging;
 
     /// <summary>The row's current text: a guest's or names-list line's title, else the row's title field.</summary>
     internal static string CurrentText(StudioViewModel studio, GraphicsStripItem item)
@@ -200,9 +268,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
         }
     }
 
-    private Border RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout)
+    private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key)
     {
-        var pending = playout.IsPending(item.InstanceId); var refusal = RefusalOf(playout, item);
+        ChipBuildsForProbe++;
         var accent = onAir ? StudioBrushes.Air : StudioBrushes.Preview;
         var chip = new Border { Tag = item.InstanceId, Background = StudioBrushes.SurfaceRaised, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 6, 6, 6) };
@@ -217,7 +285,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (item.Owner != "playlist") detail.Add(item.Owner);
         if (item.CuePending) detail.Add("preparing");
         if (detail.Count > 0) lines.Children.Add(new TextBlock { Text = string.Join(" · ", detail), FontSize = 11, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
-        if (refusal.Length > 0) lines.Children.Add(new TextBlock { Text = refusal, FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal" });
+        var refusalLine = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal", Visibility = Visibility.Collapsed };
+        lines.Children.Add(refusalLine);
+        var view = new ChipView { Key = key, Chip = chip, Item = item, Refusal = refusalLine };
         Grid.SetColumn(lines, 1); grid.Children.Add(lines);
         if (onAir)
         {
@@ -226,7 +296,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             var hides = new TextBlock { FontSize = 10, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
             ToolTipService.SetToolTip(since, "Time on air, as this app observed it");
             times.Children.Add(since); times.Children.Add(hides);
-            _timed.Add((item, since, hides));
+            view.Since = since; view.Hides = hides;
             Grid.SetColumn(times, 2); grid.Children.Add(times);
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
@@ -234,40 +304,40 @@ public sealed class GraphicsOnAirStripControl : UserControl
         {
             if (IsDirty(playout, item))
             {
-                var update = StudioBrushes.ChipButton(GraphicsOperateWords.Update); update.IsEnabled = !playout.IsRowPending(item.RowId);
+                var update = StudioBrushes.ChipButton(GraphicsOperateWords.Update); view.Update = update;
                 update.Background = StudioBrushes.Pending; update.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1A, 0x12, 0x02)); update.BorderThickness = new Thickness(0);
                 update.Tag = "update";
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(update, GraphicsOperateWords.Update + " " + item.Label);
                 ToolTipService.SetToolTip(update, "This row has edits not on air. Update puts them on Program without replaying the entrance.");
-                update.Click += async (_, _) => await UpdateRow(item.RowId);
+                update.Click += async (_, _) => { if (!Inert(update)) await UpdateRow(item.RowId); };
                 buttons.Children.Add(update);
             }
-            var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); hide.IsEnabled = !pending;
+            var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); view.Gated.Add(hide);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + item.Label);
-            hide.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId);
+            hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); };
             buttons.Children.Add(hide);
         }
         else
         {
             if (item.Owner == "playlist" && item.RowId.Length > 0)
             {
-                var show = StudioBrushes.ChipButton(GraphicsOperateWords.Show); show.IsEnabled = !pending;
+                var show = StudioBrushes.ChipButton(GraphicsOperateWords.Show); view.Gated.Add(show);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(show, GraphicsOperateWords.Show + " " + item.Label);
                 object?[] target = item.SourceId.Length == 0 ? [item.RowId] : [item.RowId, item.SourceId];
-                show.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlayIn, target);
+                show.Click += async (_, _) => { if (!Inert(show)) await Invoke(GraphicsPlayoutActions.PlayIn, target); };
                 buttons.Children.Add(show);
             }
-            var remove = StudioBrushes.ChipButton("✕"); remove.IsEnabled = !pending;
+            var remove = StudioBrushes.ChipButton("✕"); view.Gated.Add(remove);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
             ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
-            remove.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId);
+            remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
             buttons.Children.Add(remove);
         }
         Grid.SetColumn(buttons, 3); grid.Children.Add(buttons);
         chip.Child = grid;
         if (onAir) GraphicsRowMenuBuilder.Attach(chip, () => ChipMenuItems(item), menuItem => RunChipMenuAsync(item, menuItem));
         ToolTipService.SetToolTip(lines, $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
-        return chip;
+        return view;
     }
 
     /// <summary>Rewrites only the time strings (Text set only when it changed; nothing else is touched).</summary>

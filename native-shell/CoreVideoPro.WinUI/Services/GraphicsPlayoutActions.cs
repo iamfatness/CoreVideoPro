@@ -32,8 +32,9 @@ public static class GraphicsPlayoutActions
         if (actionId == PlayOutAll && studio.GraphicsStrip.OnProgram.Count is var onAir and > 0)
         {
             if (root is null) return ControlInvokeResult.Fail("Clear all needs the window open to ask first.");
-            if (!await GraphicsConfirm.ConfirmAsync(root, GraphicsOperateWords.ClearAllTitle, GraphicsOperateWords.ClearAllBody(onAir), GraphicsOperateWords.ClearAllConfirm))
-                return ControlInvokeResult.Success;
+            var answer = await GraphicsConfirm.AskAsync(root, GraphicsOperateWords.ClearAllTitle, GraphicsOperateWords.ClearAllBody(onAir), GraphicsOperateWords.ClearAllConfirm);
+            if (answer == GraphicsConfirmAnswer.Blocked) return Blocked(studio, GraphicsConfirm.BlockedReason("clear all"));
+            if (answer == GraphicsConfirmAnswer.Declined) return ControlInvokeResult.Success;
         }
         if (actionId == RowToggle && args.Length > 0 && args[0] is string rowId && studio.GraphicsPlayout.Row(rowId) is { } row)
         {
@@ -45,11 +46,21 @@ public static class GraphicsPlayoutActions
             if (hiding > 1)
             {
                 if (root is null) return ControlInvokeResult.Fail("Hiding several graphics needs the window open to ask first.");
-                if (!await GraphicsConfirm.ConfirmAsync(root, $"Hide {hiding} graphics?", $"{row.Name} has {hiding} graphics on Program. Hide all of them?", "Hide"))
-                    return ControlInvokeResult.Success;
+                var answer = await GraphicsConfirm.AskAsync(root, $"Hide {hiding} graphics?", $"{row.Name} has {hiding} graphics on Program. Hide all of them?", "Hide");
+                if (answer == GraphicsConfirmAnswer.Blocked) return Blocked(studio, GraphicsConfirm.BlockedReason($"hide {row.Name}"));
+                if (answer == GraphicsConfirmAnswer.Declined) return ControlInvokeResult.Success;
             }
         }
         return await InvokeAsync(studio, actionId, args);
+    }
+
+    /// <summary>A confirmation that could not open (another dialog owns the window): the operator is told on the rail footer and
+    /// the command status, since a hotkey caller discards the result. Never a silent no-op.</summary>
+    private static ControlInvokeResult Blocked(StudioViewModel studio, string reason)
+    {
+        studio.GraphicsPlayout.ReportStatus(reason);
+        studio.CommandStatus = reason;
+        return ControlInvokeResult.Fail(reason);
     }
 
     public static async Task<ControlInvokeResult> InvokeAsync(StudioViewModel studio, string actionId, params object?[] args)
