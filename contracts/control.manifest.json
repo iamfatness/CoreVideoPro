@@ -710,14 +710,14 @@
     {
       "Id": "graphics.lowerThird.toggle",
       "Title": "Lower-third toggle",
-      "Description": "Toggle the program lower-third.",
+      "Description": "Show or hide the Graphics playlist\u0027s Guest row for the Program subject.",
       "OscAddress": "/cvp/graphics/lowerThird/toggle",
       "Params": []
     },
     {
       "Id": "graphics.lowerThird.set",
       "Title": "Lower-third set",
-      "Description": "Show or hide the program lower-third explicitly.",
+      "Description": "Show or hide the Graphics playlist\u0027s Guest row for the Program subject explicitly.",
       "OscAddress": "/cvp/graphics/lowerThird/set",
       "Params": [
         {
@@ -789,7 +789,7 @@
     {
       "Id": "graphics.authority.set",
       "Title": "Select graphics authority",
-      "Description": "Explicitly select the legacy or instance authority for a migrated family.",
+      "Description": "Select the instance authority for a migrated family. \u0022legacy\u0022 is refused: the legacy lower third was retired in 1.3.",
       "OscAddress": "/cvp/graphics/authority/set",
       "Params": [
         {

@@ -11,7 +11,6 @@ namespace CoreVideoPro.WinUI.Controls;
 
 public sealed partial class GraphicsWorkspaceControl
 {
-    public event EventHandler? ExistingControlsRequested;
     private readonly StackPanel _contentControls = new() { Spacing = 12 }, _styleControls = new() { Spacing = 12 },
         _layoutControls = new() { Spacing = 12 }, _motionControls = new() { Spacing = 12 };
     private StackPanel _inspectorTarget = null!;
@@ -159,12 +158,11 @@ public sealed partial class GraphicsWorkspaceControl
         manage.Children.Add(Action("Use selected saved style in draft", () => { if (_styles.SelectedItem is string name) _savedLibrary?.ApplyStyle(name); return Task.CompletedTask; }));
         manage.Children.Add(Action("Use current brand look in draft", () => { if (Studio is not null) _session?.SetStyle(Studio.Overlays.AppliedAppearance); return Task.CompletedTask; }));
         manage.Children.Add(Action("Cue and package management", () => { OpenIndividualGraphics(); return Task.CompletedTask; }));
-        manage.Children.Add(Action("Existing overlay controls", () => { _tools.IsPaneOpen = false; ExistingControlsRequested?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; }));
         manage.Children.Add(Action("Remove Studio assignment", async () => { if (_savedLibrary is not null) await _savedLibrary.ClearStudioLowerThirdAsync(); }));
         _toolPanels["manage"] = manage; _toolPanels["automation"] = _automationDrawer; _automationDrawer.IsExpanded = true;
         var help = new StackPanel { Spacing = 12 };
         help.Children.Add(Copy("Choose or create a cue. Content, Style, Layout and Motion edit a private draft. Cue prepares Preview; Show reveals a prepared cue; Update changes an on-air graphic. Hide affects the selected graphic; Clear removes managed graphics and inhibits automation."));
-        help.Children.Add(Copy("Use in Studio saves an independent copy for the existing Studio lower-third toggle. Browsing or editing another cue never changes that assignment. Reassigning while on air takes effect at the next Show. Loading an assignment never starts an output or arms automation."));
+        help.Children.Add(Copy("Use in Studio saves an independent copy of the selected look. Browsing or editing another cue never changes that assignment, and loading it never starts an output or arms automation. The Studio Lower third button plays the Graphics playlist's Guest row."));
         help.Children.Add(Copy("Native revision and resource details")); help.Children.Add(_facts); _toolPanels["help"] = help;
         BuildStarters(root); SetGraphicsCustomization(false);
         var pane = new Grid { Padding = new Thickness(16), RowSpacing = 12 }; pane.RowDefinitions.Add(new() { Height = GridLength.Auto }); pane.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });

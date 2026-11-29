@@ -1,5 +1,11 @@
 # Four-hour follow-on specification — lower-third authority (#1166)
 
+**Superseded by graphics operate P1 Task 10 (2026-11-29, branch feat/graphics-operate):** the legacy keyer was retired
+instead of routed. Instances are the only lower-third authority (adopted on core ready), `graphics.authority.set legacy` is
+refused, the shell always syncs `key:lower-third` hidden, and the footer button / `graphics.lowerThird.*` drive only the
+Guest row. See `graphics-playout.md`, "One truth for Preview and Program". Packaged pixel verification of the original
+failed acceptance is still owed; the compiled probe `issue-1166-hide-leaves-nothing-on-program` runs without a core.
+
 Observed on packaged c9ab4c55: graphics.lowerThird.set(false) accepts a playlist no-op while the native legacy lower third remains on-air. Guest playlist rows exist, but lower-third authority has not migrated to instances. This reproduces with Auto on and off.
 
 Specification: Show may adopt playlist authority through the existing accepted-show path. Hide and toggle must target the authority that currently owns Program, including a legacy key when playlist rows exist. A manual Hide suppresses later Auto lower-third enablement until a deliberate Show/rebuild action resets that intent. Private Cue and unrelated graphics remain unchanged. A successful no-op is valid only when the owning authority already has no visible lower third.

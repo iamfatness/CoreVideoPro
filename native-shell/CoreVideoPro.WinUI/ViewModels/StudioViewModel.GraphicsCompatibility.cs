@@ -21,6 +21,38 @@ public sealed partial class StudioViewModel
             _lastManagedGraphicsAutomation=automatic;OnPropertyChanged(nameof(AutomationLowerThirdsEnabled));OnPropertyChanged(nameof(AutomationOverlayPolicySummary));
         }
         if(authority) ProgramLowerThirdEnabled=visible;
+        EnsureInstancesLowerThirdAuthority(state);
+    }
+
+    // ---- P1 Task 10 (#1166): instances are the only lower-third authority ----------------------
+    private string _lowerThirdAuthorityEpoch="",_lowerThirdAuthorityFailureLogged="";
+    private DateTime _lowerThirdAuthorityAttemptUtc;
+    private bool _lowerThirdAuthorityPending;
+    /// <summary>How often a refused adoption is retried while the core still reports the legacy authority.</summary>
+    internal static readonly TimeSpan LowerThirdAuthorityRetry=TimeSpan.FromSeconds(5);
+    /// <summary>On core ready (the first native graphics state of each core epoch) select the instances authority
+    /// for lower thirds, unconditionally. The legacy key was retired in 1.3; a core that comes up on (or a previous
+    /// session left) the legacy authority would otherwise keep rendering the old keyer on Program.</summary>
+    private void EnsureInstancesLowerThirdAuthority(NativeGraphicsState? state)
+    {
+        if(state is not {SchemaVersion:1} || string.IsNullOrEmpty(state.CoreEpoch) || _lowerThirdAuthorityPending) return;
+        if(state.FamilyAuthorities.GetValueOrDefault("lower-third")=="instances") {_lowerThirdAuthorityEpoch=state.CoreEpoch;return;}
+        var now=DateTime.UtcNow;
+        if(_lowerThirdAuthorityEpoch==state.CoreEpoch && now-_lowerThirdAuthorityAttemptUtc<LowerThirdAuthorityRetry) return;
+        _lowerThirdAuthorityEpoch=state.CoreEpoch;_lowerThirdAuthorityAttemptUtc=now;_lowerThirdAuthorityPending=true;
+        _=AdoptInstancesLowerThirdAuthorityAsync(state.CoreEpoch);
+    }
+    private async Task AdoptInstancesLowerThirdAuthorityAsync(string epoch)
+    {
+        try {
+            var body=new Dictionary<string,object?> {["schemaVersion"]=1,["clientId"]="lower-third-authority",["requestId"]="authority-"+Guid.NewGuid().ToString("N"),
+                ["coreEpoch"]=epoch,["family"]="lower-third",["authority"]="instances"};
+            var result=await InvokeGraphicsActionAsync("graphics.authority.set",JsonSerializer.Serialize(body,new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            if(result.Accepted) LaunchLog.Write($"graphics: lower-third authority set to instances (core epoch {epoch}).");
+            else if(_lowerThirdAuthorityFailureLogged!=epoch) {_lowerThirdAuthorityFailureLogged=epoch;LaunchLog.Write($"graphics: lower-third instances authority refused (core epoch {epoch}): {result.Reason}; retrying.");}
+        }
+        catch(Exception ex) when(ex is not OutOfMemoryException) {LaunchLog.Write($"graphics: lower-third instances authority failed: {ex.Message}");}
+        finally {_lowerThirdAuthorityPending=false;}
     }
     public async Task<NativeGraphicsOperationResult> ApplyManagedGraphicsAutomationAsync(bool enabled)
     {
@@ -46,40 +78,4 @@ public sealed partial class StudioViewModel
     public bool ManagedLowerThirdAuthority => _bridge.LastSnapshot?.Graphics?.FamilyAuthorities.GetValueOrDefault("lower-third")=="instances";
     private IEnumerable<NativeGraphicsInstance> ManagedLowerThirds => CoreVideoPro.MediaCore.Services.GraphicsCompatibilityPolicy.LowerThirdsForScene(_bridge.LastSnapshot?.Graphics,ActiveSceneId);
     public bool ManagedLowerThirdVisible => ManagedLowerThirds.Any(i=>i.ProgramRevision>0 && i.Visibility is not ("hidden" or "building-out"));
-    public async Task<NativeGraphicsOperationResult> ApplyManagedLowerThirdIntentAsync(bool visible,bool rebuild=false)
-    {
-        var state=_bridge.LastSnapshot?.Graphics;
-        if(!ManagedLowerThirdAuthority || state is null) return new() {Reason="Managed lower-third authority is not selected."};
-        var targets=ManagedLowerThirds.ToArray();
-        NativeGraphicsOperationResult result=new() {Accepted=!visible,Reason=visible?"Create or restore a lower-third cue first.":"Managed lower thirds are hidden."};
-        async Task<NativeGraphicsOperationResult> Send(string action,Dictionary<string,object?> body) {
-            body["schemaVersion"]=1;body["clientId"]="legacy-lower-third";body["requestId"]="legacy-"+Guid.NewGuid().ToString("N");body["coreEpoch"]=state.CoreEpoch;
-            return await InvokeGraphicsActionAsync(action,JsonSerializer.Serialize(body,new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-        }
-        if(!visible) {
-            foreach(var item in targets.Where(i=>i.ProgramRevision>0 || i.ShowPending)) {
-                result=await Send("graphics.instance.trigger",new() {["instanceId"]=item.InstanceId,["expectedRevision"]=item.Revision,["action"]="hide"});
-                if(!result.Accepted) break;
-            }
-        } else if(!rebuild && ManagedLowerThirdVisible) result=new() {Accepted=true,Reason="Managed lower third is already on air."};
-        else {
-            var item=targets.OrderByDescending(i=>i.ProgramRevision>0).ThenByDescending(i=>i.InstanceId==GraphicsWorkspace.SelectedId).ThenByDescending(i=>i.CueRevision).FirstOrDefault();
-            if(item is not null && rebuild) {
-                var source=ResolveProgramLowerThirdSource(ProgramSceneRoutes);
-                var binding=state.Sources.FirstOrDefault(s=>s.VideoOn && s.Identity?.SourceId==source?.SourceId)?.Identity;
-                if(source is null || binding is null) result=new() {Reason="The rendered subject is not qualified for a managed lower third. Choose a current supported source."};
-                else {
-                    var definition=state.Templates.FirstOrDefault(t=>t.TemplateId==item.TemplateId && t.TemplateVersion==item.TemplateVersion);
-                    var fields=CoreVideoPro.MediaCore.Services.GraphicsCompatibilityPolicy.SubjectFields(item,definition,source.SourceName,Services.SourceLowerThirdText.Preview(source.Title,source.Org));
-                    if(fields is null) {CommandStatus="This template has no standard name field. Use its selected cue controls to edit the copy.";return new() {Reason=CommandStatus};}
-                    result=await Send("graphics.instance.update",new() {["instanceId"]=item.InstanceId,["expectedRevision"]=item.Revision,["target"]=item.ProgramRevision>0?"program":"cue",["fields"]=fields,["binding"]=binding});
-                    if(result.Accepted && item.ProgramRevision==0) result=await Send("graphics.instance.trigger",new() {["instanceId"]=item.InstanceId,["expectedRevision"]=result.CurrentRevision,["action"]="show"});
-                }
-            } else if(item is {CueRevision:>0}) result=await Send("graphics.instance.trigger",new() {["instanceId"]=item.InstanceId,["expectedRevision"]=item.CueRevision,["target"]="cue",["action"]="show"});
-            else result=new() {Reason="Prepare a lower-third Cue before using the existing Show control."};
-        }
-        CommandStatus=result.Reason;
-        if(result.Accepted) {ProgramLowerThirdEnabled=visible;_programLowerThirdAutomationSuppressed=!visible;}
-        return result;
-    }
 }

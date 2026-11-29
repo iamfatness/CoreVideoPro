@@ -250,10 +250,10 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.lowerThird.toggle", title: "Lower-third toggle", description: "Toggle the program lower-third.", params: []),
+            action: ControlAction(id: "graphics.lowerThird.toggle", title: "Lower-third toggle", description: "Show or hide the Graphics playlist's Guest row for the Program subject.", params: []),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.lowerThird.set", title: "Lower-third set", description: "Show or hide the program lower-third explicitly.", params: [
+            action: ControlAction(id: "graphics.lowerThird.set", title: "Lower-third set", description: "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
             availability: .supported),
@@ -279,7 +279,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.authority.set", title: "Select graphics authority", description: "Explicitly select the legacy or instance authority for a migrated family.", params: [
+            action: ControlAction(id: "graphics.authority.set", title: "Select graphics authority", description: "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),

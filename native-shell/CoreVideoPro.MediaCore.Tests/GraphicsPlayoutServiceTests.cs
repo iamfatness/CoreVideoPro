@@ -662,28 +662,28 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.Empty(GraphicsPlayoutService.GuestEntries(library.Document.Playlist[0], [new(1, null, "")], (_, n) => (n, "")));
     }
 
-    // Stage C1 (#1076): the legacy "LT in/out" intent (footer button, graphics.lowerThird.*)
-    // routes into the Guest row for the current Program subject; authority flips to instances
-    // only after the first ACCEPTED Play In.
-    [Fact] public async Task LegacyLowerThirdIntentMapsToGuestRowOfProgramSubject()
+    // P1 Task 10 (#1166): instances are the only lower-third authority. The footer button and
+    // graphics.lowerThird.* always drive the Guest row for the current Program subject; there is
+    // no legacy fallback and no authority hand-over inside the intent.
+    [Fact] public async Task LowerThirdToggleAlwaysDrivesTheGuestRow()
     {
         var (library, service) = await BuildWithDefaultPlaylist();
         Assert.True(service.HasGuestRow);
-        var adopted = 0; Task<bool> Adopt(CancellationToken _) { adopted++; return Task.FromResult(true); }
         var subject = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada"), new(2, "capture:camera", "HD60")], (_, name) => (name + " Lovelace", "Guest"))!;
         var guestId = GraphicsPlayoutService.InstanceIdFor("guest", "zoom:7");
         // The guest row auto-plays-out after 8 s; hold that timer so the strip stays readable.
         _heldDelays[TimeSpan.FromMilliseconds(8000)] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // No Program subject: refused, nothing sent, authority untouched.
-        var refused = await service.ApplyLowerThirdIntentAsync(true, null, authorityIsInstances: false, Adopt);
-        Assert.False(refused.Accepted); Assert.Empty(Commands); Assert.Equal(0, adopted);
+        // No Program subject: refused, nothing sent.
+        var refused = await service.ApplyLowerThirdIntentAsync(true, null);
+        Assert.False(refused.Accepted); Assert.Empty(Commands);
 
         // A title on Program must survive an LT in/out.
         Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(library.Document.Playlist[1]))).Accepted); ClearCommands();
 
-        var played = await service.ApplyLowerThirdIntentAsync(true, subject, authorityIsInstances: false, Adopt);
+        var played = await service.ApplyLowerThirdIntentAsync(true, subject);
         Assert.True(played.Accepted, played.Reason);
+        // Only instance commands: the intent never sends graphics.authority.set (the shell adopts instances on core ready).
         Assert.Equal(new[] { "graphics.instance.create", "graphics.instance.cue", "graphics.instance.trigger" }, Actions);
         var create = Bodies("graphics.instance.create").Single();
         Assert.Equal(guestId, create.GetProperty("instanceId").GetString());
@@ -691,25 +691,32 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.Equal("zoom:7", create.GetProperty("binding").GetProperty("sourceId").GetString());
         var show = Bodies("graphics.instance.trigger").Single();
         Assert.Equal(("show", "cue", guestId), (show.GetProperty("action").GetString(), show.GetProperty("target").GetString(), show.GetProperty("instanceId").GetString()));
-        Assert.Equal(1, adopted);
-        Assert.True(service.LowerThirdOnAir);
+        Assert.True(service.LowerThirdOnAir); Assert.True(service.GuestLowerThirdOnProgram);
         Assert.Equal(new[] { "playlist-title", guestId }.OrderBy(x => x), service.Strip.OnProgram.Select(i => i.InstanceId).OrderBy(x => x));
 
-        // Already on air: idempotent, no replay, no second authority flip.
+        // Already on air: idempotent, no replay.
         ClearCommands();
-        Assert.True((await service.ApplyLowerThirdIntentAsync(true, subject, authorityIsInstances: true, Adopt)).Accepted);
-        Assert.Empty(Commands); Assert.Equal(1, adopted);
+        Assert.True((await service.ApplyLowerThirdIntentAsync(true, subject)).Accepted);
+        Assert.Empty(Commands);
 
         // LT out hides only the guest-row lower third; the title stays.
-        var hidden = await service.ApplyLowerThirdIntentAsync(false, subject, authorityIsInstances: true, Adopt);
+        var hidden = await service.ApplyLowerThirdIntentAsync(false, subject);
         Assert.True(hidden.Accepted, hidden.Reason);
         var hide = Assert.Single(Commands);
         Assert.Equal(("graphics.instance.trigger", "hide", guestId), (hide.Action, hide.Body.GetProperty("action").GetString(), hide.Body.GetProperty("instanceId").GetString()));
         Assert.Equal(new[] { "playlist-title" }, service.Strip.OnProgram.Select(i => i.InstanceId));
-        Assert.False(service.LowerThirdOnAir);
+        Assert.False(service.LowerThirdOnAir); Assert.False(service.GuestLowerThirdOnProgram);
         // LT out with nothing on air is an accepted no-op.
         ClearCommands();
-        Assert.True((await service.ApplyLowerThirdIntentAsync(false, subject, authorityIsInstances: true, Adopt)).Accepted); Assert.Empty(Commands);
+        Assert.True((await service.ApplyLowerThirdIntentAsync(false, subject)).Accepted); Assert.Empty(Commands);
+
+        // Without a Guest row the button says what to add; it never falls back to another path.
+        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Where(r => r.Kind != GraphicsPlaylistRow.Guest).ToArray()), library.Status);
+        ClearCommands();
+        var noRow = await service.ApplyLowerThirdIntentAsync(true, subject);
+        Assert.False(noRow.Accepted);
+        Assert.Equal(GraphicsPlayoutService.NoGuestRowReason, noRow.Reason);
+        Assert.Empty(Commands);
     }
 
     [Fact] public async Task LowerThirdOnAirFollowsTheStripLowerThirdChip()

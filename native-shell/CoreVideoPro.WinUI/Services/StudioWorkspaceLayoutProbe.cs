@@ -391,6 +391,68 @@ internal static class StudioWorkspaceLayoutProbe
             checks.Add("clear-all-asks-first: Clear all (button and hotkey path) opens a confirmation that says what leaves Program; Cancel closes it and leaves the on-air graphic and the core untouched; API calls skip it by construction (GraphicsPlayoutActions.InvokeAsync)");
         }
 
+        // issue-1166-hide-leaves-nothing-on-program (P1 Task 10): the footer Lower third button is the Guest row's toggle and the
+        // retired legacy key can never be left on Program. Offline, the core's answers are the native strip observed here (as for
+        // every rail check); the core round trip itself is MediaCore LowerThirdToggleAlwaysDrivesTheGuestRow.
+        {
+            const string check = "issue-1166-hide-leaves-nothing-on-program";
+            var guestInstance = GraphicsPlayoutService.InstanceIdFor("rail-guest", "zoom:probe-guest");
+            NativeGraphicsState Guest(bool onProgram, long revision) => new()
+            {
+                CoreEpoch = "rail-probe",
+                Instances = [new NativeGraphicsInstance { InstanceId = guestInstance, Label = "Guest", TemplateId = "compact-solid", TemplateVersion = 1, SourceId = "zoom:probe-guest",
+                    Revision = revision, ProgramRevision = revision, Visibility = onProgram ? "visible" : "hidden" }]
+            };
+            using var control = new StudioControlSurface(studio, page.DispatcherQueue);
+            var footer = Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Lower third");
+            if (footer is null) failures.Add($"{check}: the Studio footer has no Lower third button");
+            else
+            {
+                // A previous session (or an older path) left the legacy key enabled: the shell clears it and every sync sends it hidden.
+                studio.ProgramLowerThirdKey = new Models.LowerThirdKeyState { SourceId = "zoom:old", SourceName = "Old guest", Phase = "on-air", Enabled = true };
+                studio.ProgramLowerThirdEnabled = true;
+                studio.RefreshProgramLowerThirdKeyPosition();
+                if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: a legacy key left enabled by an older session stayed visible");
+                studio.ProgramLowerThirdKey = new Models.LowerThirdKeyState { SourceId = "zoom:old", SourceName = "Old guest", Phase = "on-air", Enabled = true };
+                var sync = studio.BuildProductionSyncContextForProbe();
+                var key = MediaCoreCommandBuilder.BuildSyncCommands(sync).Where(c => c.Type == "set-overlay-asset" && c.ExtensionData?["overlayId"].GetString() == "key:lower-third").ToArray();
+                if (sync.LowerThirdKey is not null || key.Length != 1 || key[0].ExtensionData!["enabled"].GetBoolean())
+                    failures.Add($"{check}: the production sync does not send key:lower-third hidden while the shell holds a visible legacy key");
+                studio.RefreshProgramLowerThirdKeyPosition();
+
+                // Show from the footer: the Guest row's path (no Program subject offline, so it refuses saying so), never the legacy key.
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(footer).Invoke();
+                var watch = Stopwatch.StartNew();
+                while (!studio.CommandStatus.Contains("Program subject", StringComparison.Ordinal) && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(30);
+                if (!studio.CommandStatus.Contains("Program subject", StringComparison.Ordinal)) failures.Add($"{check}: the footer Show did not take the Guest-row path (status '{studio.CommandStatus}')");
+                if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: the footer Show lit the retired legacy key");
+
+                // The Guest row is on Program (native truth): the footer reads On air and the control state agrees.
+                studio.GraphicsPlayout.Observe(Guest(true, 4));
+                await Task.Delay(150); page.UpdateLayout();
+                if (!studio.LowerThirdIntentVisible || studio.GraphicsFooterLowerThirdStatus != "On air" || !control.GetState().LowerThirdOnAir)
+                    failures.Add($"{check}: a Guest row on Program does not read as on air (intent={studio.LowerThirdIntentVisible}, footer='{studio.GraphicsFooterLowerThirdStatus}', state={control.GetState().LowerThirdOnAir})");
+
+                // Hide from the footer: the Guest row's Hide path; then the core's hidden instance leaves Program empty.
+                studio.CommandStatus = "";
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(footer).Invoke();
+                watch.Restart();
+                while (studio.CommandStatus.Length == 0 && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(30);
+                if (studio.CommandStatus.Contains("Program subject", StringComparison.Ordinal) || studio.CommandStatus.Length == 0)
+                    failures.Add($"{check}: the footer click with the Guest row on Program did not Hide (status '{studio.CommandStatus}')");
+                studio.GraphicsPlayout.Observe(Guest(false, 5));
+                await Task.Delay(150); page.UpdateLayout();
+                if (studio.GraphicsStrip.OnProgram.Count != 0) failures.Add($"{check}: the Program strip still lists [{string.Join(", ", studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId))}] after Hide");
+                if (control.GetState().LowerThirdOnAir || studio.GraphicsLowerThirdOnAir) failures.Add($"{check}: LowerThirdOnAir is still true after Hide");
+                if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: the legacy key is visible after Hide");
+                if (studio.GraphicsFooterLowerThirdStatus == "On air") failures.Add($"{check}: the footer still reads On air after Hide");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "issue-1166-footer-after-hide.png"));
+            }
+            checks.Add($"{check}: the footer Lower third button Shows and Hides only the Guest row; after Hide the Program strip is empty, LowerThirdOnAir is false, and a legacy key left by an older session is cleared and synced hidden");
+            studio.GraphicsPlayout.Observe(State(1));
+            await Task.Delay(150); page.UpdateLayout();
+        }
+
         // rail-fits-at-1280x720-and-3840x2160
         foreach (var (width, height) in new[] { (1280, 720), (3840, 2160) })
         {

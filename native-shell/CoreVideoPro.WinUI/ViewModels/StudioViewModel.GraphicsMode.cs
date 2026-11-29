@@ -132,10 +132,9 @@ public sealed partial class StudioViewModel
     public bool GraphicsStripLowerThirdOnAir =>
         _graphicsPlayout is { } playout && playout.Strip.OnProgram.Any(i => i.RowId.Length > 0 && playout.Row(i.RowId)?.Kind == GraphicsPlaylistRow.Guest);
 
-    /// <summary>Footer / header LT button text: the strip's lower-third chip wins when a playlist
-    /// lower third is on air; otherwise the legacy key label as before.</summary>
-    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return GraphicsStripLowerThirdOnAir ? FormatStudioLowerThirdActionLabel(true) : StudioLowerThirdCompactLabel; } }
-    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return GraphicsStripLowerThirdOnAir ? "On air" : StudioLowerThirdCompactStatus; } }
+    /// <summary>Footer / header LT button text, from the Guest row's strip truth only (P1 Task 10: the legacy key is gone).</summary>
+    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return FormatStudioLowerThirdActionLabel(GraphicsStripLowerThirdOnAir); } }
+    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return GraphicsStripLowerThirdOnAir ? "On air" : !HasPlaylistGuestRow ? "No Guest row" : StudioLowerThirdCompactStatus; } }
 
     private void EnsureGraphicsFooterBound()
     {
@@ -147,7 +146,7 @@ public sealed partial class StudioViewModel
 
     private void OnGraphicsFooterSourceChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(GraphicsStrip) or nameof(StudioLowerThirdCompactLabel) or nameof(StudioLowerThirdCompactStatus)) {
+        if (e.PropertyName is nameof(GraphicsStrip) or nameof(GraphicsPlayoutStatus) or nameof(StudioLowerThirdCompactLabel) or nameof(StudioLowerThirdCompactStatus)) {
             OnPropertyChanged(nameof(GraphicsStripLowerThirdOnAir));
             OnPropertyChanged(nameof(GraphicsFooterLowerThirdLabel));
             OnPropertyChanged(nameof(GraphicsFooterLowerThirdStatus));

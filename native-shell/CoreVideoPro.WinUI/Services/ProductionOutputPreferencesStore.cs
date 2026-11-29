@@ -171,6 +171,9 @@ public sealed class ProductionOutputPreferences
     // Studio graphics rail (v19): null = expanded (true). Width null = 380, clamped to 300..560.
     public bool? ShowGraphicsRail { get; set; }
     public double? GraphicsRailWidth { get; set; }
+    // P1 Task 10 (#1166): the one-time conversion of enabled legacy overlay graphics into playlist rows ran.
+    // Additive, no version bump (like StreamNdiGraphicsKeyEnabled): absent = false = run it once on next launch.
+    public bool LegacyOverlaysMigrated { get; set; }
     // Comms "Private comms": the meeting mic is the silent virtual mic and the
     // operator speaks only through talkback. OFF by default (existing shows).
     public bool CommsPrivate { get; set; }

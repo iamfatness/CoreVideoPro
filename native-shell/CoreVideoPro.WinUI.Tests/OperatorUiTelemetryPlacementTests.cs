@@ -139,15 +139,21 @@ public sealed class OperatorUiTelemetryPlacementTests
     }
 
     [Fact]
-    public void LowerThirdDesigner_ExposesRealTakeRebuildAndTimingControls()
+    public void LegacyLowerThirdKeyerAndDrawerAreRetired()
     {
-        var xaml = ReadView("OverlaysPage.xaml");
+        // P1 Task 10 (#1166): the Graphics page keeps no legacy keyer, Rebuild, timing, Brand kit or drawer;
+        // the Studio footer keeps one Lower third button that toggles the Guest row, without the legacy flyout.
+        var overlays = ReadView("OverlaysPage.xaml");
+        foreach (var retired in new[] { "ExistingOverlayDrawer", "LegacyDesignerExpander", "LowerThirdDesignerControl", "RebuildProgramLowerThirdCommand",
+                     "LowerThirdTimingPresetOptions", "Brand kit", "Live keyer", "AddGraphicCommand", "ToggleProgramLowerThirdCommand" })
+            Assert.DoesNotContain(retired, overlays, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.AddBrowserOverlayFromUrlCommand", overlays, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.Overlays.CaptionTranscript", overlays, StringComparison.Ordinal);
 
-        Assert.Contains("ViewModel.ToggleProgramLowerThirdCommand", xaml, StringComparison.Ordinal);
-        Assert.Contains("ViewModel.RebuildProgramLowerThirdCommand", xaml, StringComparison.Ordinal);
-        Assert.Contains("ViewModel.LowerThirdTimingPresetOptions", xaml, StringComparison.Ordinal);
-        Assert.Contains("SOURCE BEHAVIOR", xaml, StringComparison.Ordinal);
-        Assert.Contains("stays locked while that source remains on program", xaml, StringComparison.Ordinal);
+        var studio = ReadView("StudioWorkspace.xaml");
+        Assert.Contains("ViewModel.ToggleProgramLowerThirdCommand", studio, StringComparison.Ordinal);
+        foreach (var retired in new[] { "RebuildProgramLowerThirdCommand", "LowerThirdTimingPresetOptions", "Lower third options", "LowerThirdPositionOptions" })
+            Assert.DoesNotContain(retired, studio, StringComparison.Ordinal);
     }
 
     private static string ReadView(string fileName)

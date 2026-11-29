@@ -168,8 +168,8 @@ public static class ControlActionRegistry
                 }),
 
             // ---- Graphics / overlays ----------------------------------------------------
-            new("graphics.lowerThird.toggle", "Lower-third toggle", "Toggle the program lower-third."),
-            new("graphics.lowerThird.set", "Lower-third set", "Show or hide the program lower-third explicitly.",
+            new("graphics.lowerThird.toggle", "Lower-third toggle", "Show or hide the Graphics playlist's Guest row for the Program subject."),
+            new("graphics.lowerThird.set", "Lower-third set", "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.",
                 new[] { new ControlParam("on", b, true) }),
             new("graphics.caption.set", "Set caption", "Set the caption text (and optional speaker).",
                 new[]
@@ -181,7 +181,7 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("graphicId", s, true) }),
             new("graphics.automation.configure", "Configure graphics rules", "Save scoped native graphics rules without arming them.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
             new("graphics.automation.control", "Control graphics automation", "Select mode, arm/disarm, hold, resume or hide automatic graphics.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
-            new("graphics.authority.set", "Select graphics authority", "Explicitly select the legacy or instance authority for a migrated family.",
+            new("graphics.authority.set", "Select graphics authority", "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.",
                 new[] {new ControlParam("request", s, true, "Versioned JSON graphics request")}),
             new("graphics.instance.create", "Create graphic instance", "Create a hidden native graphic; admission is separate from preparation.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),

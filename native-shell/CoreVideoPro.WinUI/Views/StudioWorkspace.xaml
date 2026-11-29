@@ -741,14 +741,18 @@
                 <StackPanel x:Name="FooterAutomation" Spacing="6" VerticalAlignment="Top">
                     <TextBlock Text="GRAPHICS" Style="{StaticResource OutputStatLabel}"/>
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                    <!-- Keep the lower-third transport footprint fixed. Phase labels such
-                         as "Building out" must not reflow the live control row. -->
+                    <!-- Keep the lower-third transport footprint fixed. Status labels must not reflow the live control row.
+                         P1 Task 10 (#1166): the button toggles the Graphics playlist's Guest row (graphics.lowerThird.toggle);
+                         the legacy keyer's position, build, timing and Rebuild flyout was retired in 1.3. -->
                     <StackPanel Orientation="Horizontal" Spacing="0" Width="148">
-                        <Button Style="{StaticResource AutomationToggleButton}"
-                                Width="118"
-                                CornerRadius="8,0,0,8"
+                        <Button x:Name="FooterLowerThirdButton"
+                                Style="{StaticResource AutomationToggleButton}"
+                                Width="148"
+                                CornerRadius="8"
+                                AutomationProperties.Name="Lower third"
+                                AutomationProperties.ItemStatus="{x:Bind ViewModel.GraphicsFooterLowerThirdStatus, Mode=OneWay}"
                                 Command="{x:Bind ViewModel.ToggleProgramLowerThirdCommand}"
-                                ToolTipService.ToolTip="{x:Bind ViewModel.StudioLowerThirdToolTip, Mode=OneWay}">
+                                ToolTipService.ToolTip="Show or hide the Guest row's lower third for whoever is on Program">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <ContentPresenter Width="18" Height="18"
                                                   Content="L3"
@@ -762,70 +766,9 @@
                                                FontSize="10" FontWeight="Bold"
                                                Foreground="{StaticResource StudioMutedBrush}"
                                                TextTrimming="CharacterEllipsis"
-                                               MaxWidth="72" />
+                                               MaxWidth="100" />
                                 </StackPanel>
                             </StackPanel>
-                        </Button>
-
-                        <Button Style="{StaticResource AutomationToggleButton}"
-                                Width="30"
-                                Padding="0"
-                                CornerRadius="0,8,8,0"
-                                BorderThickness="1"
-                                ToolTipService.ToolTip="Lower third options">
-                            <FontIcon Glyph="&#xE70D;" FontSize="8" Opacity="0.72" />
-                            <Button.Flyout>
-                                <Flyout Placement="Top">
-                                    <StackPanel Spacing="10" MinWidth="280">
-                                        <TextBlock Text="Lower third controls"
-                                                   FontSize="14"
-                                                   FontWeight="Bold" />
-                                        <TextBlock Text="{x:Bind ViewModel.LowerThirdKeyStatus, Mode=OneWay}"
-                                                   FontSize="12"
-                                                   Foreground="{StaticResource StudioMutedBrush}" />
-                                        <!-- #764: the "Style" (solid/minimal/gradient) combo is gone; the core stored
-                                             the string and never read it. The look itself is the lower-third
-                                             appearance designer. -->
-                                        <StackPanel Spacing="4">
-                                            <TextBlock Text="Position" FontSize="11" />
-                                            <ComboBox ItemsSource="{x:Bind ViewModel.Overlays.LowerThirdPositionOptions, Mode=OneWay}"
-                                                      SelectedItem="{x:Bind ViewModel.Overlays.LowerThirdPosition, Mode=TwoWay}"
-                                                      HorizontalAlignment="Stretch" />
-                                        </StackPanel>
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <NumberBox Header="Build in ms"
-                                                       Value="{x:Bind ViewModel.LowerThirdBuildInMs, Mode=TwoWay}"
-                                                       Minimum="50"
-                                                       Maximum="2000"
-                                                       SmallChange="50"
-                                                       LargeChange="100"
-                                                       SpinButtonPlacementMode="Inline" />
-                                            <NumberBox Grid.Column="1"
-                                                       Header="Build out ms"
-                                                       Value="{x:Bind ViewModel.LowerThirdBuildOutMs, Mode=TwoWay}"
-                                                       Minimum="50"
-                                                       Maximum="2000"
-                                                       SmallChange="50"
-                                                       LargeChange="100"
-                                                       SpinButtonPlacementMode="Inline" />
-                                        </Grid>
-                                        <TextBlock Text="{x:Bind ViewModel.LowerThirdTimingSummary, Mode=OneWay}"
-                                                   FontSize="11"
-                                                   Foreground="{StaticResource StudioMutedBrush}" />
-                                        <ComboBox Header="Motion timing"
-                                                  ItemsSource="{x:Bind ViewModel.LowerThirdTimingPresetOptions, Mode=OneWay}"
-                                                  SelectedItem="{x:Bind ViewModel.SelectedLowerThirdTimingPreset, Mode=TwoWay}"
-                                                  HorizontalAlignment="Stretch" />
-                                        <Button Content="Rebuild lower third"
-                                                Style="{StaticResource StudioAccentButton}"
-                                                Command="{x:Bind ViewModel.RebuildProgramLowerThirdCommand}" />
-                                    </StackPanel>
-                                </Flyout>
-                            </Button.Flyout>
                         </Button>
                     </StackPanel>
 

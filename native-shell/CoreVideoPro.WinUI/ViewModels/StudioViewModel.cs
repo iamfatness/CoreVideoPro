@@ -1663,6 +1663,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         MagicScene.PropertyChanged += OnMagicScenePropertyChanged;
         LoadProductionOutputPreferences();
         InitializeGraphicsCatalog();
+        _ = MigrateLegacyOverlaysAsync();
         InitializeSceneRoutes();
         RefreshPreviewRoutingState();
         RefreshMediaBin();
@@ -9108,6 +9109,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         return snapshot;
     }
 
+    /// <summary>The compiled Studio probe reads what a production sync would send (P1 Task 10: key:lower-third hidden).</summary>
+    internal MediaCoreProductionSyncContext BuildProductionSyncContextForProbe() => BuildProductionSyncContext();
+
     private MediaCoreProductionSyncContext BuildProductionSyncContext()
     {
         ObserveLowerThirdProgramIntent();
@@ -9353,18 +9357,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     graphic.Enabled,
                     graphic.Kind))
                 .ToList(),
-            LowerThirdKey = ProgramLowerThirdKey.IsVisible
-                ? new MediaCoreLowerThirdKeyWire(
-                    ProgramLowerThirdKey.SourceId,
-                    ProgramLowerThirdKey.SourceName,
-                    ProgramLowerThirdKey.Title,
-                    ProgramLowerThirdKey.Org,
-                    ProgramLowerThirdKey.Position,
-                    ProgramLowerThirdKey.Phase,
-                    ProgramLowerThirdKey.Enabled,
-                    ProgramLowerThirdKey.BuildInMs,
-                    ProgramLowerThirdKey.BuildOutMs)
-                : null,
+            // P1 Task 10 (#1166): the legacy key:lower-third was retired in 1.3. Every production sync sends it
+            // hidden (MediaCoreCommandBuilder emits enabled=false for a null key), whatever ProgramLowerThirdKey
+            // holds, so a key an older session or path left enabled is cleared on the first sync after startup.
+            LowerThirdKey = RetiredLegacyLowerThirdKey,
             ColorGrade = new MediaCoreColorGradeWire(
                 ColorGrade.Lut,
                 ColorGrade.Exposure,
@@ -12116,6 +12112,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             GraphicsMode = GraphicsMode,
             ShowGraphicsRail = ShowGraphicsPanel,
             GraphicsRailWidth = GraphicsRailWidth,
+            LegacyOverlaysMigrated = _legacyOverlaysMigrated,
             CommsPrivate = CommsPrivateForSave(),
             SceneBackgroundAssetIds = CaptureWorkspaceSavedBackgrounds(),
             SourceDisplayNames = _sourceDisplayNames.ToDictionary(
@@ -12425,6 +12422,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         MultiviewShowClock = preferences.MultiviewShowClock;
         RestoreGraphicsMode(preferences.GraphicsMode);
         RestoreGraphicsRail(preferences.ShowGraphicsRail, preferences.GraphicsRailWidth);
+        RestoreLegacyOverlaysMigrated(preferences.LegacyOverlaysMigrated);
         RestoreCommsPrivate(preferences.CommsPrivate);
 
         _sceneBackgroundAssetIds.Clear();
@@ -13605,165 +13603,19 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public void RefreshProgramLowerThirdKeyPosition() =>
         UpdateProgramLowerThirdKey(ResolveProgramLowerThirdSource(ProgramSceneRoutes));
 
+    /// <summary>The legacy keyer was retired in 1.3 (P1 Task 10, #1166): instances are the only lower-third
+    /// authority and the shell never enables key:lower-third. Whatever asked for a refresh, the key is driven hidden
+    /// (a visible key left by an older path is cleared and synced once).</summary>
+    internal static MediaCoreLowerThirdKeyWire? RetiredLegacyLowerThirdKey => null;
+
     private void UpdateProgramLowerThirdKey(LowerThirdSource? source, bool force = false)
     {
-        var lowerThirdEnabled = ShouldEnableProgramLowerThird(
-            ProgramLowerThirdEnabled,
-            ProductionMode,
-            AutomationLowerThirdsEnabled,
-            _programLowerThirdAutomationSuppressed,
-            LegacyLowerThirdVisibilityPolicy.HasEnabledGraphic(Graphics, _programLowerThirdAutomationSuppressed));
-
-        if (source is null)
-        {
-            _lowerThirdKeyTransitionCts?.Cancel();
-            _lowerThirdTargetSourceId = string.Empty;
-            if (ProgramLowerThirdKey.IsVisible)
-            {
-                ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
-                _ = TrySyncMediaCoreAsync();
-            }
-            return;
-        }
-        if (!lowerThirdEnabled)
-        {
-            // Keep the shell preview and compositor on the same out phase.
-            // Jumping directly to hidden made the UI vanish while the native
-            // graphic was still moving and let refreshes assert conflicting states.
-            if (ProgramLowerThirdKey.IsVisible &&
-                !string.Equals(ProgramLowerThirdKey.Phase, "building-out", StringComparison.Ordinal))
-            {
-                _lowerThirdKeyTransitionCts?.Cancel();
-                _lowerThirdTargetSourceId = string.Empty;
-                var outTransitionCts = new CancellationTokenSource();
-                _lowerThirdKeyTransitionCts = outTransitionCts;
-                _ = RunLowerThirdKeyOutAsync(outTransitionCts.Token);
-            }
-            return;
-        }
-
-        // Re-key (slide out/in) ONLY on a genuine source SWITCH, compared against the
-        // TARGET we are already showing / animating toward -- NOT the currently-displayed
-        // key. During a build-OUT the displayed key still holds the OLD source id while the
-        // resolver already returns the NEW one, so comparing against the displayed key
-        // restarted the transition on every sync tick = the "weird looping when you change
-        // sources with LT on". Same target => no-op while a transition is mid-flight, or an
-        // in-place text refresh once settled on-air. Never restarts the slide. (2026-07-11)
-        if (!force && string.Equals(_lowerThirdTargetSourceId, source.SourceId, StringComparison.Ordinal))
-        {
-            if (ProgramLowerThirdKey.Enabled &&
-                string.Equals(ProgramLowerThirdKey.Phase, "on-air", StringComparison.Ordinal))
-            {
-                var next = BuildLowerThirdKey(source, "on-air");
-                if (ProgramLowerThirdKey != next)
-                {
-                    ProgramLowerThirdKey = next;
-                    _ = TrySyncMediaCoreAsync();
-                }
-            }
-            return;
-        }
-
-        // The old source has left actual Program. Never animate its name over
-        // the replacement while waiting for the new source's build-in.
-        if (ProgramLowerThirdKey.IsVisible && _lowerThirdTargetSourceId != source.SourceId)
-            ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
-
-        LaunchLog.Write($"lower-third: key -> '{source.SourceId}' (name '{source.SourceName}')");
-        _lowerThirdTargetSourceId = source.SourceId;
+        _ = source; _ = force;
         _lowerThirdKeyTransitionCts?.Cancel();
-        var transitionCts = new CancellationTokenSource();
-        _lowerThirdKeyTransitionCts = transitionCts;
-        _ = RunLowerThirdKeyTransitionAsync(source, ProgramLowerThirdKey.IsVisible, transitionCts.Token);
-    }
-
-    private async Task RunLowerThirdKeyTransitionAsync(LowerThirdSource source, bool hasCurrentKey, CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (hasCurrentKey)
-            {
-                ProgramLowerThirdKey = ProgramLowerThirdKey with { Phase = "building-out" };
-                if (!await SyncLowerThirdPhaseAsync(cancellationToken).ConfigureAwait(true))
-                {
-                    return;
-                }
-                await WaitForLowerThirdPhaseAsync(
-                    () => NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs),
-                    cancellationToken).ConfigureAwait(true);
-            }
-
-            ProgramLowerThirdKey = BuildLowerThirdKey(source, "building-in");
-            LowerThirdName = source.SourceName;
-            LowerThirdTitle = source.Title;
-            LowerThirdOrg = source.Org;
-            if (!await SyncLowerThirdPhaseAsync(cancellationToken).ConfigureAwait(true))
-            {
-                return;
-            }
-            await WaitForLowerThirdPhaseAsync(
-                () => NormalizeLowerThirdTimingMs(LowerThirdBuildInMs),
-                cancellationToken).ConfigureAwait(true);
-            ProgramLowerThirdKey = BuildLowerThirdKey(source, "on-air");
-            _ = TrySyncMediaCoreAsync();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
-    private async Task RunLowerThirdKeyOutAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            ProgramLowerThirdKey = ProgramLowerThirdKey with
-            {
-                Phase = "building-out",
-                BuildOutMs = NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs)
-            };
-            if (!await SyncLowerThirdPhaseAsync(cancellationToken).ConfigureAwait(true))
-            {
-                return;
-            }
-            await WaitForLowerThirdPhaseAsync(
-                () => NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs),
-                cancellationToken).ConfigureAwait(true);
-            ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
-            _ = TrySyncMediaCoreAsync();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
-    private async Task<bool> SyncLowerThirdPhaseAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (_applyingProductionPatch)
-            {
-                await Task.Delay(25, cancellationToken).ConfigureAwait(true);
-            }
-
-            await RetryLowerThirdPhaseSyncAsync(
-                async () =>
-                {
-                    await EnsureMediaCoreRunningAsync("Starting media core...").ConfigureAwait(false);
-                    await SyncActiveSceneAsync().ConfigureAwait(false);
-                },
-                cancellationToken).ConfigureAwait(true);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            RecoverLowerThirdPhaseSyncFailure(ex);
-            return false;
-        }
+        _lowerThirdTargetSourceId = string.Empty;
+        if (!ProgramLowerThirdKey.IsVisible && !ProgramLowerThirdKey.Enabled) return;
+        ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
+        _ = TrySyncMediaCoreAsync();
     }
 
     public static async Task RetryLowerThirdPhaseSyncAsync(
@@ -13787,36 +13639,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             }
         }
     }
-
-    private static async Task WaitForLowerThirdPhaseAsync(Func<int> currentDurationMs, CancellationToken cancellationToken)
-    {
-        var stopwatch = Stopwatch.StartNew();
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var remainingMs = RemainingLowerThirdPhaseDelayMs(stopwatch.ElapsedMilliseconds, currentDurationMs());
-            if (remainingMs <= 0)
-            {
-                return;
-            }
-
-            await Task.Delay(Math.Min(remainingMs, 50), cancellationToken).ConfigureAwait(true);
-        }
-    }
-
-    private LowerThirdKeyState BuildLowerThirdKey(LowerThirdSource source, string phase) =>
-        new()
-        {
-            SourceId = source.SourceId,
-            SourceName = source.SourceName,
-            Title = source.Title,
-            Org = source.Org,
-            Position = Overlays.LowerThirdPosition,
-            Phase = phase,
-            BuildInMs = NormalizeLowerThirdTimingMs(LowerThirdBuildInMs),
-            BuildOutMs = NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs),
-            Enabled = true
-        };
 
     public static int NormalizeLowerThirdTimingMs(double value) =>
         (int)Math.Round(

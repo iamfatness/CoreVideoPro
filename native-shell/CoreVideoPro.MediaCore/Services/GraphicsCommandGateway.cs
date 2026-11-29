@@ -14,6 +14,8 @@ public sealed class GraphicsCommandGateway
     private readonly Func<IReadOnlyList<NativeMediaCoreCommand>, CancellationToken, Task<NativeMediaCoreStateSnapshot>> _send;
     private readonly IGraphicsPackageReader? _packages;
     private int _sending;
+    /// <summary>graphics.authority.set keeps its id but only selects "instances" (P1 Task 10, #1166).</summary>
+    public const string LegacyAuthorityRetired = "The legacy lower third was retired in 1.3.";
 
     public GraphicsCommandGateway(IMediaCoreBridge bridge)
         : this(() => bridge.Running && bridge.Profile?.HasAvailableCapability("graphics-instances") == true, () => bridge.LastSnapshot,
@@ -36,6 +38,8 @@ public sealed class GraphicsCommandGateway
         bool socialReview, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (action == "graphics.authority.set" && GraphicsCommandRequest.RequestsLegacyAuthority(request))
+            return Refuse("", LegacyAuthorityRetired);
         var observed = _observe()?.Graphics;
         if (!_running() || observed is not { SchemaVersion: 1 } || string.IsNullOrEmpty(observed.CoreEpoch))
             return Refuse("", "graphics-native-state-unavailable");
@@ -101,6 +105,17 @@ public static class GraphicsCommandRequest
 
     public static IReadOnlyCollection<string> Actions => Parameters.Keys.ToArray();
 
+    /// <summary>True when a graphics.authority.set body asks for the retired "legacy" authority. Malformed JSON is
+    /// not this refusal; the ordinary admission reports it.</summary>
+    public static bool RequestsLegacyAuthority(string request)
+    {
+        try {
+            using var document = JsonDocument.Parse(request, new JsonDocumentOptions { MaxDepth = 4 });
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("authority", out var authority) &&
+                authority.ValueKind == JsonValueKind.String && authority.GetString() == "legacy";
+        } catch (JsonException) { return false; }
+    }
+
     public static bool TryBuild(string action, string request, NativeGraphicsState observed,
         out NativeMediaCoreCommand? command, out string requestId, out string error)
     {
@@ -148,7 +163,8 @@ public static class GraphicsCommandRequest
             }
             if(action=="graphics.automation.control" && (Text(body,"action") is not ("set-mode" or "arm" or "enable-automatic" or "disarm" or "hold" or "resume" or "hide-automatic") ||
                 (Text(body,"action")=="set-mode" && Text(body,"mode") is not ("manual" or "suggest" or "rehearsal" or "automatic")))) return false;
-            if(action=="graphics.authority.set" && (Text(body,"family") is not ("lower-third" or "bug") || Text(body,"authority") is not ("legacy" or "instances"))) return false;
+            if(action=="graphics.authority.set" && Text(body,"authority")=="legacy") {error=GraphicsCommandGateway.LegacyAuthorityRetired;return false;}
+            if(action=="graphics.authority.set" && (Text(body,"family") is not ("lower-third" or "bug") || Text(body,"authority")!="instances")) return false;
             if (action == "graphics.template.install") {
                 var manifest = body.TryGetProperty("manifest", out _); var path = body.TryGetProperty("packagePath", out var archive);
                 if (manifest == path || (path && (string.IsNullOrWhiteSpace(archive.GetString()) || body.TryGetProperty("packageRoot", out _)))) return false;

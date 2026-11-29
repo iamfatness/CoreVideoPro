@@ -20,6 +20,31 @@ public sealed class GraphicsCommandGatewayTests
         Assert.Equal("social-graphics-require-operator-review", refused.Reason);
     }
 
+    // P1 Task 10 (#1166): graphics.authority.set keeps its id but only selects instances. "legacy" is refused with
+    // the retired reason before anything reaches the core, whether or not a core is running.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AuthoritySetLegacyIsRefusedWithTheRetiredReason(bool running)
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => running, () => new() { Graphics = Observed }, (commands, _) => {
+            sent.Add(commands[0]); return Task.FromResult(Ack(commands[0]));
+        });
+        foreach (var family in new[] { "lower-third", "bug" }) {
+            var refused = await gateway.InvokeAsync("graphics.authority.set", Request($"\"family\":\"{family}\",\"authority\":\"legacy\"", "retire-" + family));
+            Assert.False(refused.Accepted);
+            Assert.Equal(GraphicsCommandGateway.LegacyAuthorityRetired, refused.Reason);
+            Assert.Equal("The legacy lower third was retired in 1.3.", refused.Reason);
+        }
+        Assert.Empty(sent);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.authority.set", Request("\"family\":\"lower-third\",\"authority\":\"legacy\""), Observed, out _, out _, out var error));
+        Assert.Equal(GraphicsCommandGateway.LegacyAuthorityRetired, error);
+        if (!running) return;
+        Assert.True((await gateway.InvokeAsync("graphics.authority.set", Request("\"family\":\"lower-third\",\"authority\":\"instances\"", "adopt"))).Accepted);
+        Assert.Equal("graphics-authority-set", Assert.Single(sent).Type);
+    }
+
     private sealed class HeldPackageReader : IGraphicsPackageReader
     {
         public TaskCompletionSource<GraphicsPackageInput> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

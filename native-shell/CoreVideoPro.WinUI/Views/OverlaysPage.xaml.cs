@@ -72,7 +72,6 @@ public sealed partial class OverlaysPage : UserControl
     private void ResumeWorkspacePreviewIfDesign()
     {
         if (ViewModel?.IsGraphicsDesignMode != true) return;
-        if (LegacyDesignerExpander.IsExpanded && ExistingOverlayDrawer.IsPaneOpen) return;
         var surface = ViewModel.GraphicsDesignSurface;
         // Release before acquiring: the losing surfaces drop their lease first.
         foreach (var other in GraphicsDesignSurfaces.SuspendFor(surface))
@@ -88,29 +87,8 @@ public sealed partial class OverlaysPage : UserControl
         }
     }
 
-    private void OnExistingControlsRequested(object? sender, EventArgs e) {
-        ExistingOverlayDrawer.IsPaneOpen = true;
-        if (LegacyDesignerExpander.IsExpanded) { SuspendDesignPreviews(); LowerThirdDesigner.ActivatePreview(); }
-    }
-    private void OnCloseExistingControls(object sender, RoutedEventArgs e) {
-        ExistingOverlayDrawer.IsPaneOpen = false;
-        LowerThirdDesigner.DeactivatePreview(); ResumeWorkspacePreviewIfDesign();
-    }
-    private void OnExistingPaneClosed(SplitView sender, object args) {
-        LowerThirdDesigner.DeactivatePreview(); ResumeWorkspacePreviewIfDesign();
-    }
-
-    private void OnDesignerExpanding(Expander sender,ExpanderExpandingEventArgs args) { SuspendDesignPreviews(); LowerThirdDesigner.ActivatePreview(); }
-    private void OnDesignerCollapsed(Expander sender,ExpanderCollapsedEventArgs args) { LowerThirdDesigner.DeactivatePreview(); ResumeWorkspacePreviewIfDesign(); }
-
-    /// <summary>The legacy brand kit's colours link here (graphics styles slice 1).</summary>
-    private void OnOpenPaletteClick(object sender, RoutedEventArgs e)
-    {
-        ExistingOverlayDrawer.IsPaneOpen = false;
-        if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeDesign;
-        // Open after the drawer closes and Design is shown, so the flyout has a visible anchor.
-        DispatcherQueue.TryEnqueue(() => { if (PaletteButton.Visibility == Visibility.Visible) PaletteFlyout.ShowAt(PaletteButton); });
-    }
+    // P1 Task 10 (#1166): the "Existing overlay controls" drawer (Live keyer, legacy lower-third designer, Brand kit)
+    // was retired. Browser overlays and Captions sit in the Manage-mode expander until Task 11 makes them rows.
 
     private void OnAddBrowserOverlayClick(object sender, RoutedEventArgs e)
     {

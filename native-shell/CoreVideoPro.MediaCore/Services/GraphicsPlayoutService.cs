@@ -157,16 +157,18 @@ public sealed partial class GraphicsPlayoutService
     public GraphicsPlaylistEntry? GuestEntryFor(string sourceId, IEnumerable<GraphicsRosterSlot> slots, Func<string, string, (string Name, string Title)> text) =>
         GuestEntries(slots, text).FirstOrDefault(e => e.SourceId == sourceId);
 
-    // ---- legacy lower-third intent (Stage C1) --------------------------------------------
-    /// <summary>The legacy "LT in/out" intent (footer button, graphics.lowerThird.toggle/set)
-    /// mapped onto the Guest row: <paramref name="subject"/> is the guest entry of the current
-    /// Program subject (null when none is bound). In = Show unless already on air; Out = Play
-    /// Out every Guest-row instance on Program (the subject may have changed since). Lower-third
-    /// authority is adopted through <paramref name="adoptInstancesAuthority"/> only after the
-    /// first ACCEPTED Show: flipping earlier would erase the legacy overlay layers with
-    /// nothing to replace them.</summary>
-    public async Task<NativeGraphicsOperationResult> ApplyLowerThirdIntentAsync(bool visible, GraphicsPlaylistEntry? subject, bool authorityIsInstances,
-        Func<CancellationToken, Task<bool>> adoptInstancesAuthority, CancellationToken cancellation = default)
+    // ---- lower-third intent (P1 Task 10, #1166) -------------------------------------------
+    /// <summary>Why the footer Lower third button / graphics.lowerThird.* refuse Show without a Guest row.</summary>
+    public const string NoGuestRowReason = "The lower third plays the Graphics playlist's Guest row. Add a Guest row in Graphics, Manage.";
+    /// <summary>True when an instance of a Guest row is on Program (strip truth). The toggle reads this, so a
+    /// lower-third Design cue on Program never makes the button Hide nothing.</summary>
+    public bool GuestLowerThirdOnProgram => Strip.OnProgram.Any(i => RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest);
+    /// <summary>The "LT in/out" intent (footer button, graphics.lowerThird.toggle/set). Instances are the only
+    /// lower-third authority (the legacy keyer was retired in 1.3, #1166): <paramref name="subject"/> is the
+    /// Guest-row entry of the current Program subject (null when none is bound). In = Show unless already on
+    /// air; Out = Play Out every Guest-row instance on Program (the subject may have changed since). There is
+    /// no other path to fall back to.</summary>
+    public async Task<NativeGraphicsOperationResult> ApplyLowerThirdIntentAsync(bool visible, GraphicsPlaylistEntry? subject, CancellationToken cancellation = default)
     {
         if (!visible) {
             var targets = (_observe()?.Instances ?? []).Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest).Select(i => i.InstanceId).ToArray();
@@ -178,14 +180,12 @@ public sealed partial class GraphicsPlayoutService
             }
             return result with { Reason = "Lower third hidden." };
         }
+        if (!HasGuestRow) return Refuse(NoGuestRowReason);
         if (subject is null) return Refuse("Lower third needs a Program subject bound to a Show Input. Choose a guest in the playlist instead.");
         var id = InstanceIdFor(subject);
         if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is { } current && IsOnProgram(current))
             return new() { Accepted = true, InstanceId = id, CurrentRevision = current.Revision, Reason = "The lower third is already on air." };
-        var played = await PlayInAsync(subject, cancellation);
-        if (!played.Accepted || authorityIsInstances) return played;
-        var adopted = await adoptInstancesAuthority(cancellation);
-        return played with { Reason = adopted ? "Shown; lower thirds now follow the Graphics playlist." : played.Reason + " Lower-third authority is still legacy; retry to adopt it." };
+        return await PlayInAsync(subject, cancellation);
     }
 
     // ---- shot layouts (slice 2) -----------------------------------------------------------

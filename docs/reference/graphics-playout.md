@@ -175,8 +175,8 @@ The builder's header has two more entries (top right):
   unsaved edits). With no design yet it opens New design.
 - **Cues & automation** is the previous workspace without its layer editor and
   design actions: show templates, saved cues and styles, package import and
-  export, the Automation drawer, the existing overlay controls, and Cue / Show /
-  Hide of private cues. Probes, the control API and scripts still rely on it;
+  export, the Automation drawer, and Cue / Show / Hide of private cues (the
+  "Existing overlay controls" drawer was retired in P1 Task 10, see below). Probes, the control API and scripts still rely on it;
   its actions run on `GraphicsWorkspaceSession` / `GraphicsWorkspaceLibrary`.
   **← Build a graphic** (beside the title) returns to the builder.
 
@@ -1142,12 +1142,39 @@ makes the Take carry them:
 - `graphics-instance-trigger action=show target=cue` (Show from Preview) also
   clears the cue. `action=uncue` (Remove) clears exactly that instance's cue and
   touches nothing on Program.
-- The lower-third family authority flips to `instances` only after the first
-  Show is accepted, so the legacy key keeps working until a playlist graphic
-  has actually rendered. The Studio "LT in / LT out" button and
-  `graphics.lowerThird.toggle/set` route into the Guest row for the current
-  Program subject; `automation.lowerThirds.set` keeps driving the native
-  automation rules, whose cues and shows appear in the strip as "auto".
+- **Instances are the only lower-third authority (P1 Task 10, closes #1166).**
+  The legacy keyer was retired in 1.3. On core ready (the first native graphics
+  state of each core epoch) the shell sends `graphics.authority.set
+  lower-third instances` unconditionally, retrying every 5 s while the core
+  still reports legacy (`StudioViewModel.EnsureInstancesLowerThirdAuthority`).
+  `graphics.authority.set` keeps its id but refuses `"legacy"` with "The legacy
+  lower third was retired in 1.3." (`GraphicsCommandGateway.LegacyAuthorityRetired`,
+  before any core check). The shell never enables `key:lower-third`: every
+  production sync sends it hidden (`RetiredLegacyLowerThirdKey` is null) and
+  `UpdateProgramLowerThirdKey` only ever drives `ProgramLowerThirdKey` hidden,
+  so a key an older session left enabled is cleared on the first sync.
+- The Studio footer **Lower third** button and `graphics.lowerThird.toggle/set`
+  always drive the Guest row for the current Program subject
+  (`GraphicsPlayoutService.ApplyLowerThirdIntentAsync`); the toggle state is
+  `GuestLowerThirdOnProgram` (strip truth). Without a Guest row Show is refused
+  with `NoGuestRowReason`; there is no assigned-look, managed-cue or legacy
+  fallback. The footer's legacy flyout (position, build in/out, timing, Rebuild)
+  is gone. `ControlState.LowerThirdOnAir` is `GraphicsLowerThirdOnAir` only.
+  `automation.lowerThirds.set` always drives the native automation rules, whose
+  cues and shows appear in the strip as "auto".
+- The Graphics page's "Existing overlay controls" drawer (Live keyer, legacy
+  lower-third designer, Brand kit) is gone. Until Task 11 turns them into Web
+  page and Caption rows, **Browser overlays** (DSK) and **Captions** keep their
+  existing controls in the "Browser overlays and captions" expander under
+  Graphics, Manage.
+- Once per profile (`ProductionOutputPreferences.LegacyOverlaysMigrated`, an
+  additive field, no version bump) `LegacyOverlayMigration.Migrate` turns each
+  enabled legacy graphic (lower third, bug, image; not `automation-*` or
+  captions) into a Title, LiveBug or Logo row (`legacy-<id>`, curated
+  `compact-solid` / `clock-panel` / `corner-logo` v1, no hotkey, not on air) and
+  writes one `legacy-overlays:` line per conversion to `launch.log`. Legacy
+  graphics are session-only (`ProductionCatalog.DefaultGraphics` is empty), so in
+  practice the startup run converts nothing and only records the flag.
 
 ## Where things live
 
@@ -1231,7 +1258,8 @@ row or layout and moves when reassigned.
   the same place while the graphic is live (owner, 2026-10-31).
 - The strip derives from the core's instance state only. A chip that is not
   there is a bug in the mapping, not a reason to add local state.
-- Do not flip lower-third authority to instances before an accepted Show.
+- Never re-enable the legacy `key:lower-third` from the shell or accept
+  `graphics.authority.set legacy`; lower thirds are Guest-row instances only.
 - Apply a saved row's pinned version and motion to the cue copy before Show.
   Keep the previous Program revision until the new cue is ready.
 - Keep the private Play preview request and its clock out of the Program

@@ -483,8 +483,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.lowerThird.toggle":
             case "graphics.lowerThird.set":
             {
-                // With a playlist Guest row the ViewModel routes this into graphics.playIn/playOut
-                // of the Program subject's entry (#1076 C1); otherwise the legacy/managed path.
+                // Always the Guest row: Play In / Play Out of the Program subject's entry. The legacy
+                // keyer was retired in 1.3 (P1 Task 10, #1166); there is no other path.
                 var visible = _vm.LowerThirdIntentVisible;
                 var result = await _vm.ApplyStudioLowerThirdIntentAsync(actionId.EndsWith("toggle", StringComparison.Ordinal) ? !visible : Bool(args,0)).ConfigureAwait(true);
                 return result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason);
@@ -730,14 +730,12 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 _vm.AutomationAutoAssignInputsEnabled = Bool(args, 0);
                 return ControlInvokeResult.Success;
             case "automation.lowerThirds.set":
-                // A playlist Guest row means lower thirds are native instances: arm the native
-                // rules, never the legacy MagicScene key (#1076 C1).
-                if(_vm.ManagedLowerThirdAuthority || _vm.HasPlaylistGuestRow) {
-                    var result=await _vm.ApplyManagedGraphicsAutomationAsync(Bool(args,0));
-                    return result.Accepted?ControlInvokeResult.Success:ControlInvokeResult.Fail(result.Reason);
-                }
-                _vm.AutomationLowerThirdsEnabled = Bool(args, 0);
-                return ControlInvokeResult.Success;
+            {
+                // Lower thirds are native instances only (P1 Task 10, #1166): arm the native rules, never the
+                // retired legacy MagicScene key.
+                var result=await _vm.ApplyManagedGraphicsAutomationAsync(Bool(args,0));
+                return result.Accepted?ControlInvokeResult.Success:ControlInvokeResult.Fail(result.Reason);
+            }
             case "automation.captions.set":
                 return Bool(args, 0)
                     ? ControlInvokeResult.Fail(CoreVideoPro.WinUI.ViewModels.MagicScene.MagicSceneCoordinator.AutomaticCaptionsUnavailable)
@@ -1030,9 +1028,9 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             EngineOn = _vm.ZoomCaptureSubscribed,
             CanTake = _vm.CanTake,
             ProgramBlackout = _vm.ProgramBlackout,
-            // Under instances authority the strip's lower-third chip is the evidence (#1076 C2);
-            // NativeLowerThirdVisible below stays the legacy key's own observation.
-            LowerThirdOnAir = _vm.ManagedLowerThirdAuthority ? _vm.GraphicsLowerThirdOnAir : _vm.ProgramLowerThirdKey.IsVisible,
+            // The strip's lower-third chip is the only evidence (#1076 C2, P1 Task 10): the legacy key was retired.
+            // NativeLowerThirdVisible below stays the core's own observation of key:lower-third.
+            LowerThirdOnAir = _vm.GraphicsLowerThirdOnAir,
             ZoomStatus = _vm.ZoomStatus,
             EngineStatus = _vm.EngineStatus,
             CommandStatus = _vm.CommandStatus,

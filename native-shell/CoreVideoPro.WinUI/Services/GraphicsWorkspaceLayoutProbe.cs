@@ -33,6 +33,15 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(studio.IsGraphicsManageMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single() is { Visibility: Visibility.Visible, Mode: GraphicsPlayoutMode.Manage }, "Graphics did not open in Manage mode");
             Require(!Descendants(page).OfType<GraphicsOnAirStripControl>().Any(), "The On Air strip is still on the Graphics tab");
             Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "Design workspace is visible in Manage mode");
+            // P1 Task 10: until Task 11, Browser overlays (DSK) and Captions keep their controls in a Manage-mode expander.
+            var interim = Descendants(page).OfType<Expander>().Single(e => e.Name == "InterimOverlaysExpander");
+            Require(interim.Visibility == Visibility.Visible, "Browser overlays and captions are not reachable in Manage mode");
+            interim.IsExpanded = true; await Task.Delay(150); page.UpdateLayout();
+            var interimTexts = Descendants(interim).OfType<TextBlock>().Select(t => t.Text).ToArray();
+            Require(interimTexts.Contains("Browser overlays") && interimTexts.Contains("Captions") && Descendants(interim).OfType<Button>().Any(b => b.Content as string == "Add overlay"),
+                $"The Manage-mode expander lost the Browser overlays or Captions controls ([{string.Join(", ", interimTexts.Take(12))}])");
+            interim.IsExpanded = false; await Task.Delay(80);
+            checks.Add("browser-overlays-and-captions-in-manage: the DSK (Add overlay) and caption cue controls are reachable from Graphics, Manage until Task 11 makes them rows");
             // legacy-playout-mode-restores-as-manage: a profile saved before Task 5 holds "playout".
             studio.GraphicsMode = StudioViewModel.GraphicsModeDesign; studio.RestoreGraphicsMode("playout");
             Require(studio.GraphicsMode == StudioViewModel.GraphicsModeManage && studio.IsGraphicsManageMode && !studio.IsGraphicsDesignMode, $"A saved \"playout\" mode did not restore as Manage (got '{studio.GraphicsMode}')");
@@ -225,16 +234,15 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(Button(workspace,"Import PNG / JPEG graphic…").IsEnabled,"Standalone transparent artwork import is unreachable");
             Invoke(Button(workspace,"Close"));
             checks.Add("Standalone PNG/JPEG graphic import is available in the library without changing the current cue");
+            // P1 Task 10 (#1166): the legacy "Existing overlay controls" drawer (Live keyer, Brand kit) is gone.
             Invoke(Button(workspace,"Manage")); await Task.Delay(80);
-            Invoke(Button(workspace,"Existing overlay controls")); await Task.Delay(80);
-            var legacyDrawer=Descendants(page).OfType<SplitView>().Single(s=>s.Name=="ExistingOverlayDrawer");
-            Require(legacyDrawer.IsPaneOpen,"Existing overlay controls are unreachable");
-            Invoke(Button(page,"Close existing overlay controls"));
-            Require(!legacyDrawer.IsPaneOpen,"Existing controls cannot be closed");
+            Require(!Descendants(workspace).OfType<Button>().Any(b=>b.Content as string=="Existing overlay controls"),"The retired Existing overlay controls action is still offered");
+            Require(!Descendants(page).OfType<SplitView>().Any(s=>s.Name=="ExistingOverlayDrawer"),"The retired legacy overlay drawer is still in the Graphics page");
+            Require(!Descendants(page).OfType<LowerThirdDesignerControl>().Any(),"The retired legacy lower-third designer is still in the Graphics page");
             Invoke(Button(workspace,"Automation")); await Task.Delay(80);
             Require(Descendants(workspace).OfType<GraphicsAutomationControl>().Any(),"Existing automation editor was lost");
             Invoke(Button(workspace,"Close"));
-            checks.Add("Manage to existing overlays and Automation drawers open and close without replacing the workspace");
+            checks.Add("legacy-drawer-retired: no Existing overlay controls action, legacy drawer or legacy lower-third designer; the Automation drawer still opens and closes without replacing the workspace");
             Require(studio.GraphicsWorkspace.SelectedId=="fixture-1" && studio.GraphicsWorkspace.Draft?.Fields.GetProperty("name").GetString()=="Alex Rivera", "Navigation mutated the cue draft");
             Require(studio.GraphicsLibrary.Document.StudioLowerThird is null,"Rendering assigned a look implicitly");
             checks.Add("Tab/drawer navigation preserves selection and draft and never assigns a Studio look");
@@ -253,20 +261,19 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(cueList.Items.Count==8 && studio.GraphicsWorkspace.SelectedId=="fixture-1","Clearing cue filters lost the selected cue ("+CueState()+")");
             checks.Add("Cue search and Program-scene filtering retain the selected private draft and restore all cue rows");
             using var control = new StudioControlSurface(studio, window.DispatcherQueue);
-            // #1166: playlist rows do not own the legacy key until authority migrates.
+            // P1 Task 10 (#1166): instances are the only lower-third authority; graphics.lowerThird.* always drive the Guest row.
             var previousPlaylist = studio.GraphicsLibrary.Document.Playlist;
-            Require(await studio.GraphicsLibrary.SavePlaylistAsync([new GraphicsPlaylistRow { Id = "legacy-hide-probe", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" }]), "Could not seed Guest row for legacy Hide regression");
-            Require(studio.HasPlaylistGuestRow && !studio.ManagedLowerThirdAuthority, "Legacy/playlist regression precondition is missing");
-            studio.ProgramLowerThirdEnabled = true;
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([new GraphicsPlaylistRow { Id = "lower-third-probe", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" }]), "Could not seed the Guest row for the lower-third checks");
+            var retired = await control.InvokeAsync("graphics.authority.set", new object?[] { "{\"schemaVersion\":1,\"requestId\":\"probe-legacy\",\"clientId\":\"probe\",\"coreEpoch\":\"isolated-layout\",\"family\":\"lower-third\",\"authority\":\"legacy\"}" });
+            Require(!retired.Ok && retired.Error == GraphicsCommandGateway.LegacyAuthorityRetired, $"graphics.authority.set legacy was not refused with the retired reason (ok={retired.Ok}, error='{retired.Error}')");
+            studio.ProgramLowerThirdEnabled = true; // a leftover legacy intent must not light the toggle or the key
+            Require(!studio.LowerThirdIntentVisible && !studio.ProgramLowerThirdKey.IsVisible, "A leftover legacy lower-third intent lit the toggle or the key");
             var hidden = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { false });
-            Require(hidden.Ok && !studio.ProgramLowerThirdEnabled, "Accepted Hide left the legacy lower third enabled when a Guest playlist row exists");
-            studio.ProgramLowerThirdEnabled = true;
-            Require(studio.LowerThirdIntentVisible, "Toggle ignored the visible legacy lower third under legacy authority");
+            Require(hidden.Ok && studio.CommandStatus == "No playlist lower third is on Program.", $"Hide did not take the Guest-row path (ok={hidden.Ok}, status='{studio.CommandStatus}')");
             var toggled = await control.InvokeAsync("graphics.lowerThird.toggle", Array.Empty<object?>());
-            Require(toggled.Ok && !studio.ProgramLowerThirdEnabled, "Toggle showed a playlist row instead of hiding the legacy key");
-            hidden = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { false });
-            Require(hidden.Ok,"Idempotent legacy Hide was rejected");
-            checks.Add("Hide and toggle target the legacy lower third even while Guest playlist rows exist");
+            Require(!toggled.Ok && toggled.Error?.Contains("Program subject", StringComparison.Ordinal) == true && !studio.ProgramLowerThirdKey.IsVisible,
+                $"Toggle with nothing on air did not ask the Guest row to Show for the Program subject (ok={toggled.Ok}, error='{toggled.Error}')");
+            checks.Add("graphics.authority.set refuses legacy with the retired reason; graphics.lowerThird.set/toggle drive only the Guest row and never light the legacy key");
             Require(await studio.GraphicsLibrary.SavePlaylistAsync(previousPlaylist), "Could not restore isolated probe playlist");
             Invoke(Button(workspace,"Use in Studio"));
             await Eventually(()=>studio.GraphicsLibrary.Document.StudioLowerThird is not null && !studio.GraphicsLibrary.Busy);
@@ -277,8 +284,8 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(studio.ActiveTab==CoreVideoPro.WinUI.Models.StudioTab.Studio,"Go to Studio did not select the existing Studio workspace");
             checks.Add("Use in Studio saves the selected look and updates the bound Studio label; later cue selection preserves assignment");
             var unavailable = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { true });
-            Require(!unavailable.Ok && unavailable.Error?.Contains("Native Graphics is unavailable",StringComparison.Ordinal)==true,"Assigned API Show fell through to a legacy cue or falsely reported success");
-            checks.Add("API Hide remains idempotent; assigned API Show refuses unavailable native Graphics without legacy fallback or false success");
+            Require(!unavailable.Ok && unavailable.Error == GraphicsPlayoutService.NoGuestRowReason, $"API Show without a Guest row fell through to an assigned look or legacy cue, or falsely reported success (error='{unavailable.Error}')");
+            checks.Add("An assigned Studio look is not a lower-third path: API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
             await CheckBusyTextBindingAsync(window, checks);
             await CheckAutomationEditingAsync(window, studio, checks);
         } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); }
