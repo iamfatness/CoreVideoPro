@@ -64,6 +64,43 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 
 - 
 
+## [1.2.0] - 2026-11-28
+
+Windows. The macOS app has its own version line above.
+
+### Added
+
+- **Show colour palette (graphics styles slice 1, #1271).** Brand colours are set once per
+  show and recolour every graphic that uses `brand.*`. The old brand kit migrates into the
+  palette. Graphics already on air can be recoloured in place with Update on air.
+- **One colour control everywhere (#1274, #1276).** Every colour setting uses the same picker,
+  with recent colours and contrast checks. You can freeze the preview and pick a colour from it
+  with the eyedropper.
+- **Richer graphics looks (#1269, #1272, #1275, #1270).** Text tracking, italic and caps;
+  angled, multi-stop and radial gradients; polygon and skewed plates with shape shadow and
+  glow; and true backdrop blur ("glass") plates, on D3D11 and Metal.
+- **Motion polish (#1273).** Feathered reveals, word and line builds, a shine sweep and pulse
+  loops.
+- **Seven built-in style packs (#1278, #1277, #1279).** Corporate Clarity, Esports Neon,
+  Minimal Line, News Signal, Sports Kinetic, Talk Studio and Worship Grace: 50 templates,
+  21 palettes and bundled OFL fonts. Packs load at startup and do not count toward the library
+  limits. The Graphics Builder is reshaped around packs.
+
+### Changed
+
+- **The Graphics Designer canvas redraws live (#1280, #1281, #1282).** While you drag,
+  resize or type, the preview redraws up to the display rate instead of every 100 ms. In a
+  measured drag this went from 2 to 55-62 frames per second, with about 17-29 ms from edit to
+  frame; typed text appears in about 13-15 ms. The preview is still drawn by the same renderer
+  as Program. The selection outline stays where you drop it. A drag, a burst of arrow-key
+  nudges, or a typed word is one Undo step. Text and shadow rasters are cached, so moving a
+  layer redraws only that layer; output is byte-identical to before.
+
+### Fixed
+
+- **Barlow weights drew as SemiBold on Windows.** Pack fonts now register under the family,
+  weight and style each pack declares.
+
 ## [1.1.0] - 2026-11-27
 
 Windows. The macOS app has its own version line above.

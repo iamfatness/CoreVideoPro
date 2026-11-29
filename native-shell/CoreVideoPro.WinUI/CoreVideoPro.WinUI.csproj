@@ -13,7 +13,7 @@
     <!-- None = unpackaged dev/launch; override with -p:WindowsPackageType=MSIX for demo MSIX packs -->
     <WindowsPackageType>None</WindowsPackageType>
     <ApplicationTitle>CoreVideo Pro</ApplicationTitle>
-    <ApplicationDisplayVersion>1.1.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>1.2.0</ApplicationDisplayVersion>
     <!-- Stamp the assembly with the same display version so the unpackaged
          shell (WindowsPackageType=None) can report its real version to the D4
          update check; packaged runs read the package identity instead. -->
