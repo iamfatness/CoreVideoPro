@@ -52,6 +52,26 @@ public sealed class GraphicsDocumentStoreTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(Example with { SlotSettings = new() { ReplaceTiming = "sometime" } }));
     }
     [Fact]
+    public async Task TileNamesRowIsValidWithoutATemplate()
+    {
+        var store = new GraphicsDocumentStore(DocumentPath);
+        var row = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", Hotkey = "F6" };
+        await store.SaveAsync(Example with { Playlist = [row, row with { Id = "tile-names-2", Hotkey = "", Slot = "tile-names" }], TileNamesMigrated = true });
+        var loaded = (await new GraphicsDocumentStore(DocumentPath).LoadAsync()).Document;
+        Assert.Equal(GraphicsPlaylistRow.TileNames, loaded.Playlist[0].Kind); Assert.True(loaded.TileNamesMigrated);
+        var plain = Path.Combine(_directory, "plain.json");
+        await new GraphicsDocumentStore(plain).SaveAsync(Example);
+        Assert.DoesNotContain("tileNamesMigrated", await File.ReadAllTextAsync(plain));
+    }
+    [Fact]
+    public async Task TileNamesRowRefusesAnotherSlot()
+    {
+        var store = new GraphicsDocumentStore(DocumentPath);
+        var row = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names" };
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(Example with { Playlist = [row with { Slot = "ticker" }] }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(Example with { Playlist = [row with { Stack = true }] }));
+    }
+    [Fact]
     public async Task SchemaOneMigratesInMemoryAndPrivateScratchRoundTripsWithoutAiringState()
     {
         Directory.CreateDirectory(_directory);var old=JsonSerializer.Serialize(Example with {SchemaVersion=1},new JsonSerializerOptions(JsonSerializerDefaults.Web));await File.WriteAllTextAsync(DocumentPath,old);

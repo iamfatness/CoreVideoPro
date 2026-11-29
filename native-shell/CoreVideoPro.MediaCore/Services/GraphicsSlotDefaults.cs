@@ -9,6 +9,7 @@ public static class GraphicsSlotDefaults
     public static string For(GraphicsPlaylistRow row, NativeGraphicsTemplate? template)
     {
         if (row.Kind == GraphicsPlaylistRow.Guest) return GraphicsSlots.LowerThird;
+        if (row.Kind == GraphicsPlaylistRow.TileNames) return GraphicsSlots.TileNames;
         if (row.Kind == GraphicsPlaylistRow.Sponsor) return GraphicsSlots.FullScreen;
         if (row.Kind is GraphicsPlaylistRow.WebPage or GraphicsPlaylistRow.Caption) return GraphicsSlots.Free;
         if (row.Feed is GraphicsPlaylistRow.QuestionFeed or GraphicsPlaylistRow.HeadlineFeed) return GraphicsSlots.LowerThird;

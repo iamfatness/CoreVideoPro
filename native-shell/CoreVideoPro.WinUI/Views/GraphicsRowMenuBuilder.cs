@@ -71,7 +71,7 @@ internal static class GraphicsRowMenuBuilder
             SlotItem(row, effectiveSlot),
             new GraphicsMenuItem("Hotkey", HotkeyParent, true, null, false, "K", null, hotkeys),
             new GraphicsMenuItem("", null, true, null, true),
-            (row.IsNonInstance ? Off("Duplicate", Duplicate, "P", OneRowReason) : On("Duplicate", Duplicate, "P")) with { Args = target },
+            (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames ? Off("Duplicate", Duplicate, "P", OneRowReason) : On("Duplicate", Duplicate, "P")) with { Args = target },
             // Remove keeps P1's own, more specific confirmation (row name, what is deleted, a blocked-dialog notice), so Confirm stays false.
             (onProgram ? Off("Remove…", Remove, "R", OnAirReason)
                 : onPreview ? Off("Remove…", Remove, "R", "Cued: remove the cue first")
@@ -105,6 +105,7 @@ internal static class GraphicsRowMenuBuilder
     /// slot keeps Stack instead and toggling Stack keeps the slot.</summary>
     private static GraphicsMenuItem SlotItem(GraphicsPlaylistRow row, string effectiveSlot)
     {
+        if (row.Kind == GraphicsPlaylistRow.TileNames) return Off("Slot", SlotParent, "L", "Tile names rows always use the Tile names slot");
         if (row.IsNonInstance)
             return Off("Slot", SlotParent, "L", row.Kind == GraphicsPlaylistRow.Caption ? "a caption claims no slot" : "a web page claims no slot");
         var automatic = row.Slot is null && !row.Stack ? GraphicsOperateWords.Automatic(GraphicsSlots.Label(effectiveSlot)) : "Automatic";

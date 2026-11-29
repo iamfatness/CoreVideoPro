@@ -67,7 +67,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private readonly TextBlock _status = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Button _add;
     private readonly Button _socialReview = StudioBrushes.GhostButton("Social review…");
-    private readonly Button _addWeb = StudioBrushes.GhostButton("＋ Web page"), _addCaption = StudioBrushes.GhostButton("＋ Caption");
+    private readonly Button _addWeb = StudioBrushes.GhostButton("＋ Web page"), _addCaption = StudioBrushes.GhostButton("＋ Caption"),
+        _addTileNames = StudioBrushes.GhostButton("＋ Tile names");
     private string _selectedKey = "", _listSignature = "", _inspectorSignature = "";
     private bool _loading;
     /// <summary>Row variable text typed but not yet saved, and saves still running (re-review m1): Show, Cue and Take wait for them.</summary>
@@ -87,11 +88,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _socialReview.Click += async (_, _) => await OpenSocialReviewAsync();
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         _addCaption.Click += async (_, _) => await AddCaptionRowAsync();
+        _addTileNames.Click += async (_, _) => await AddTileNamesRowAsync();
+        ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per tile. It does nothing on air until smart tile names arrive. One per show.");
         ToolTipService.SetToolTip(_addCaption, "Add the Caption row: text pushed to the caption track. One per show.");
         ToolTipService.SetToolTip(_addWeb, "Add a web page (a browser source) as a downstream key you can Show and Hide like any other row.");
         _addWeb.Flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
         ((Flyout)_addWeb.Flyout).Opening += (_, _) => ((Flyout)_addWeb.Flyout).Content = BuildWebPageFlyout();
-        headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
+        headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_addTileNames); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
         Grid.SetColumn(headerActions, 1); _header.Children.Add(headerActions);
         ToolTipService.SetToolTip(_add, "Add a graphic. An empty playlist installs the default five rows; otherwise this opens Design.");
         BuildSlotSettings();
@@ -112,7 +115,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             var stack = new StackPanel { Spacing = 16 };
             stack.Children.Add(_header); stack.Children.Add(_list); stack.Children.Add(_layouts);
             stack.Children.Add(new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 0), Child = _inspector });
-            _socialReview.Visibility = Visibility.Collapsed; _addWeb.Visibility = Visibility.Collapsed; _addCaption.Visibility = Visibility.Collapsed;
+            _socialReview.Visibility = Visibility.Collapsed; _addWeb.Visibility = Visibility.Collapsed; _addCaption.Visibility = Visibility.Collapsed; _addTileNames.Visibility = Visibility.Collapsed;
             var inspectorHost = (Border)stack.Children[3];
             _releaseForm = () => { stack.Children.Clear(); inspectorHost.Child = null; };
             Content = stack;
@@ -128,7 +131,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             // Manage puts the show's slot settings under the header (P2).
             var headerHost = new StackPanel { Spacing = 8 };
             headerHost.Children.Add(_header);
-            if (IsManage) headerHost.Children.Add(_slotSettings);
+            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(MigrationNoticeBar()); }
             left.Children.Add(headerHost);
             // Shot layouts sit under the Preview/Program strip, above the playlist.
             Grid.SetRow(_layouts, 1); left.Children.Add(_layouts);
@@ -140,6 +143,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                 Child = new ScrollViewer { Content = _inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
             Grid.SetColumn(inspectorPanel, 1); root.Children.Add(inspectorPanel);
             _socialReview.Visibility = Visibility.Visible; _addWeb.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed; _addCaption.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
+            _addTileNames.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
             _releaseForm = () => { headerHost.Children.Clear(); left.Children.Clear(); scroll.Content = null; ((ScrollViewer)inspectorPanel.Child).Content = null; };
             Content = root;
         }
@@ -217,7 +221,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GuestEntries) or nameof(StudioViewModel.GraphicsPlayoutStatus)
-            or nameof(StudioViewModel.GraphicsPlayoutBusy) or nameof(StudioViewModel.GraphicsLayoutTakePending) or nameof(StudioViewModel.GraphicsProgramSubjectSourceId) or nameof(StudioViewModel.PreviewSceneId)) Refresh();
+            or nameof(StudioViewModel.GraphicsPlayoutBusy) or nameof(StudioViewModel.GraphicsLayoutTakePending) or nameof(StudioViewModel.GraphicsProgramSubjectSourceId) or nameof(StudioViewModel.PreviewSceneId)
+            or nameof(StudioViewModel.TileNamesMigrationNotice)) Refresh();
     }
 
     // ---- actions -------------------------------------------------------------------------
@@ -283,7 +288,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         GraphicsPlaylistRow.Guest => row.FollowSources ? "Guest · names from Sources" : "Guest",
         GraphicsPlaylistRow.Title => row.HasVariants ? $"Names list · {row.Variants.Count} · hotkey steps through" : "Title", GraphicsPlaylistRow.Logo => "Logo", GraphicsPlaylistRow.LiveBug => "Live bug",
         GraphicsPlaylistRow.Sponsor => row.TemplateId.Length == 0 && row.Image is null ? "Sponsor card · no image yet" : "Sponsor card",
-        GraphicsPlaylistRow.WebPage => "Web page · downstream key", GraphicsPlaylistRow.Caption => "Caption", _ => row.Kind };
+        GraphicsPlaylistRow.WebPage => "Web page · downstream key", GraphicsPlaylistRow.Caption => "Caption",
+        GraphicsPlaylistRow.TileNames => "Tile names · arrives with smart tile names", _ => row.Kind };
 
     /// <summary>True while any instance of the row is on Program or Preview (Manage refuses to remove it then).</summary>
     private bool RowIsAir(string rowId)
@@ -300,6 +306,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (studio.GraphicsPlayoutStatus.Length > 0) _status.Text = studio.GraphicsPlayoutStatus;
         _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
+        _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
+        SyncMigrationNotice(studio);
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
@@ -1034,7 +1042,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             if (row.DataBinding is { } dataBinding && _library is { } library)
                 _inspector.Children.Add(DataActions(row, dataBinding, library));
 
-            if (!row.IsNonInstance) {
+            if (row.Kind == GraphicsPlaylistRow.TileNames) AddTileNamesFields(row, id);
+            if (!row.IsNonInstance && row.Kind != GraphicsPlaylistRow.TileNames) {
             var playOut = new ComboBox { Header = "Hides after", ItemsSource = PlayOutChoices.Select(c => c.Label).ToArray(), SelectedIndex = Math.Max(0, Array.FindIndex(PlayOutChoices, c => c.Ms == row.PlayOutAfterMs)), HorizontalAlignment = HorizontalAlignment.Stretch };
             playOut.SelectionChanged += (_, _) => { if (!_loading && playOut.SelectedIndex >= 0 && PlayOutChoices[playOut.SelectedIndex].Ms != row.PlayOutAfterMs) _ = SaveRowAsync(id, r => r with { PlayOutAfterMs = PlayOutChoices[playOut.SelectedIndex].Ms }); };
             _inspector.Children.Add(playOut);
@@ -1052,7 +1061,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             }
             _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Ctrl+Shift+F12 clears all (it asks first when something is on Program).", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
-            if (row.IsNonInstance) return; // no template: nothing to open in Design
+            if (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames) return; // no design of its own to open
             var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
             ToolTipService.SetToolTip(design, "Switch to Design to change the look. Program and Preview are unchanged.");
             design.Click += (_, _) => _attached?.OpenGraphicInDesign(id);

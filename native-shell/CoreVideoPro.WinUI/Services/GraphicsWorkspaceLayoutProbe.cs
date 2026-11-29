@@ -1117,6 +1117,39 @@ internal static class GraphicsWorkspaceLayoutProbe
                 "The probe could not put the slot choices back");
             checks.Add("manage-slot-change-leaves-program-unchanged: choosing a slot, Stack instead, When replacing and Lower third hides tile names saves them in the show; the picker and row card are not rebuilt and Program and Preview are exactly as before");
         }
+        // ---- P2 Task 8: the one-time Tile names migration lists the layouts it changed ----
+        {
+            // manage-migration-notice-lists-changed-layouts: a show saved before Tile names (a Guest layout on a scene that routes two or more
+            // people, the flag unset) is migrated once when the library and scenes are known; Manage names the changed layouts and the row appears.
+            var original = studio.GraphicsLibrary.Document.Playlist.ToArray();
+            var sceneWithPeople = studio.Scenes.Select(scene => (scene.Id, People: studio.PersonRoutesInScene(scene.Id))).FirstOrDefault(scene => scene.People >= 2);
+            Require(sceneWithPeople.Id is { Length: > 0 }, "No probe scene routes two or more people: " + string.Join(", ", studio.Scenes.Select(scene => scene.Id + "=" + studio.PersonRoutesInScene(scene.Id))));
+            var multi = new ShotLayout { Id = "probe-multi", Name = "Probe multi", SceneId = sceneWithPeople.Id, RowIds = ["probe-strap"] };
+            var solo = new ShotLayout { Id = "probe-solo", Name = "Probe solo", SceneId = "", RowIds = ["probe-strap"] };
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(original, [multi, solo], tileNamesMigrated: false), "The probe could not save the pre-migration show: " + studio.GraphicsLibrary.Status);
+            studio.TileNamesMigrationNotice = "";
+            studio.MaybeMigrateTileNames();
+            await Eventually(() => studio.GraphicsLibrary.Document.TileNamesMigrated && studio.TileNamesMigrationNotice.Length > 0, () => $"The migration did not run (flag={studio.GraphicsLibrary.Document.TileNamesMigrated}, status '{studio.GraphicsLibrary.Status}')");
+            await Task.Delay(150); page.UpdateLayout();
+            var document = studio.GraphicsLibrary.Document;
+            Require(studio.TileNamesMigrationNotice == "Tile names: changed layouts Probe multi.", "The notice reads '" + studio.TileNamesMigrationNotice + "'");
+            Require(document.ShotLayouts.Single(l => l.Id == "probe-multi").RowIds.SequenceEqual(["tile-names"]) && document.ShotLayouts.Single(l => l.Id == "probe-solo").RowIds.SequenceEqual(["probe-strap"]),
+                "The migration changed the wrong layouts");
+            Require(document.Playlist.Count(r => r.Kind == GraphicsPlaylistRow.TileNames) == 1 && document.Playlist.Any(r => r.Id == "probe-strap"), "The Tile names row was not added once beside the Guest row");
+            var noticeText = Descendants(playout).OfType<TextBlock>().FirstOrDefault(t => t.Text == "Tile names: changed layouts Probe multi." && t.ActualHeight > 0);
+            Require(noticeText is not null, "Manage does not show the Tile names notice");
+            Require(Descendants(playout).OfType<Button>().Any(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Dismiss Tile names notice" && b.ActualHeight > 0), "The Tile names notice has no Dismiss button");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-tile-names-notice.png"));
+            Invoke(Descendants(playout).OfType<Button>().Single(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Dismiss Tile names notice"));
+            await Eventually(() => studio.TileNamesMigrationNotice.Length == 0, "Dismiss did not clear the Tile names notice");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(Descendants(playout).OfType<Border>().Single(b => b.Tag as string == "tile-names-migration-notice").Visibility == Visibility.Collapsed, "Dismiss did not hide the Tile names notice");
+            Require(studio.GraphicsLibrary.Document.TileNamesMigrated, "Dismissing the notice cleared the saved migration flag");
+            checks.Add("manage-migration-notice-lists-changed-layouts: a show saved with a Guest layout on a multi-person scene is migrated once; Manage lists \"Tile names: changed layouts Probe multi.\" with Dismiss (session only), the one-guest layout is untouched, and the Tile names row appears beside the Guest row");
+            // Put the probe's own playlist back (the saved flag stays set, so nothing migrates again).
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(original, []), "The probe could not restore its playlist: " + studio.GraphicsLibrary.Status);
+            playout.SelectRow("probe-strap"); await Task.Delay(150); page.UpdateLayout();
+        }
         TextBox? Location() => Descendants(playout).OfType<TextBox>().SingleOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Row variable location");
         await Eventually(() => Location() is { ActualHeight: > 0 }, "Operate's row inspector has no box for the design's location variable");
         var box = Location()!;

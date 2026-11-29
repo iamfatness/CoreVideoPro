@@ -577,4 +577,60 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.Equal(2, Commands.Count(c => c.Action == "graphics.slots.configure"));
         Assert.DoesNotContain("Retrying", service.Status);
     }
+
+    // ---- Task 8: Tile names stub, one-guest layouts --------------------------------------------
+    private static readonly GraphicsPlaylistRow TileNamesRow = new() { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names" };
+
+    [Fact] public async Task TileNamesRowRefusesShowAndCreatesNothing()
+    {
+        var (_, service) = await Build(true, GuestRow, TileNamesRow);
+        var entry = GraphicsPlayoutService.EntryFor(TileNamesRow);
+        foreach (var result in new[] { await service.PlayInAsync(entry), await service.ToPreviewAsync(entry), await service.EnsureInstanceAsync(entry) })
+        { Assert.False(result.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, result.Reason); }
+        Assert.Empty(Commands);
+        Assert.Empty(_state.Instances);
+    }
+
+    [Fact] public async Task LayoutWithTileNamesCuesItsOtherRowsAndSaysNotYet()
+    {
+        var (library, service) = await Build(true, GuestRow, LogoRow, TileNamesRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Both", RowIds = ["tile-names", "logo"] }]), library.Status);
+        var result = await service.CueLayoutAsync("l", (_, _) => Task.FromResult(true), null);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.EndsWith(" Tile names: not available yet.", result.Reason);
+        Assert.Single(Commands, c => c.Action == "graphics.instance.cue");
+        Assert.Equal("playlist-logo", Commands.Single(c => c.Action == "graphics.instance.cue").Body.GetProperty("instanceId").GetString());
+    }
+
+    [Fact] public async Task LayoutGuestRowCuesOnlyTheProgramSubject()
+    {
+        var (library, service) = await Build(true, GuestRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Panel", RowIds = ["guest"] }]), library.Status);
+        var guests = new[] { new GraphicsPlaylistEntry("guest", "zoom:7", "Ada", "") { SlotNumber = 1 }, new GraphicsPlaylistEntry("guest", "zoom:8", "Bo", "") { SlotNumber = 2 },
+            new GraphicsPlaylistEntry("guest", "zoom:9", "Cy", "") { SlotNumber = 3 } };
+        var result = await service.CueLayoutAsync("l", (_, _) => Task.FromResult(true), guests[1], guests);
+        Assert.True(result.Accepted, result.Reason);
+        var cue = Assert.Single(Commands, c => c.Action == "graphics.instance.cue");
+        Assert.Equal(GraphicsPlayoutService.InstanceIdFor(guests[1]), cue.Body.GetProperty("instanceId").GetString());
+    }
+
+    [Fact] public async Task LayoutGuestRowWithoutASubjectCuesTheFirstRoutedGuest()
+    {
+        var (library, service) = await Build(true, GuestRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Panel", RowIds = ["guest"] }]), library.Status);
+        var guests = new[] { new GraphicsPlaylistEntry("guest", "zoom:9", "Cy", "") { SlotNumber = 3 }, new GraphicsPlaylistEntry("guest", "zoom:8", "Bo", "") { SlotNumber = 2 } };
+        var result = await service.CueLayoutAsync("l", (_, _) => Task.FromResult(true), null, guests);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(GraphicsPlayoutService.InstanceIdFor(guests[1]), Assert.Single(Commands, c => c.Action == "graphics.instance.cue").Body.GetProperty("instanceId").GetString());
+    }
+
+    [Fact] public async Task LayoutWithTwoLowerThirdRowsIsRefusedBeforeAnySideEffect()
+    {
+        var (library, service) = await Build(true, GuestRow, TitleRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Clash", SceneId = "intro", RowIds = ["guest", "title"] }]), library.Status);
+        var selected = false;
+        var result = await service.CueLayoutAsync("l", (_, _) => { selected = true; return Task.FromResult(true); }, Guest);
+        Assert.False(result.Accepted); Assert.False(selected); Assert.Empty(Commands);
+        Assert.Equal("Clash: Guest name and Show title share the Lower third slot; only one can be on air. Set one to Stack instead or edit the layout.", result.Reason);
+    }
 }

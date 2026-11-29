@@ -85,7 +85,7 @@ public sealed partial class GraphicsWorkspaceLibrary
     /// <paramref name="layouts"/> is given it is saved in the same write (the default
     /// playlist installs its preset layouts this way).</summary>
     public async Task<bool> SavePlaylistAsync(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout>? layouts = null,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, bool? tileNamesMigrated = null)
     {
         await LoadAsync();
         if (rows is null || rows.Count > 64 || rows.Any(r => r is null || !r.IsValid) || rows.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count)
@@ -97,6 +97,8 @@ public sealed partial class GraphicsWorkspaceLibrary
             return Fail($"Two Web page rows use the same browser source. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}. Previous playlist retained.");
         if (rows.Count(r => r.Kind == GraphicsPlaylistRow.Caption) > 1)
             return Fail($"The playlist has two Caption rows. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}. Previous playlist retained.");
+        if (rows.Count(r => r.Kind == GraphicsPlaylistRow.TileNames) > 1)
+            return Fail($"The playlist has two Tile names rows. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}. Previous playlist retained.");
         if (layouts is not null && !ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous playlist retained.");
         var templates = Document.Templates.ToList();
         foreach (var key in rows.Where(r => r.TemplateId.Length > 0).Select(r => (Id: r.TemplateId, Version: r.TemplateVersion))
@@ -108,7 +110,8 @@ public sealed partial class GraphicsWorkspaceLibrary
             var pin = new GraphicsSavedTemplate(key.Id, key.Version, installed.ManifestHash, definition.Clone(), installed.PackageRoot);
             if (index < 0) templates.Add(pin); else templates[index] = pin;
         }
-        return await Save(Document with { Playlist = rows.ToArray(), Templates = templates, ShotLayouts = layouts?.ToArray() ?? Document.ShotLayouts },
+        return await Save(Document with { Playlist = rows.ToArray(), Templates = templates, ShotLayouts = layouts?.ToArray() ?? Document.ShotLayouts,
+            TileNamesMigrated = tileNamesMigrated ?? Document.TileNamesMigrated },
             "Playlist saved. Program and Preview are unchanged.", cancellation);
     }
 

@@ -273,6 +273,22 @@ public sealed partial class GraphicsPlayoutService
         return error is null ? cued with { Reason = $"{layout.Name} taken." } : Refuse($"{layout.Name}: {error}");
     }
 
+    private const string TileNamesNotYetNote = " Tile names: not available yet.";
+
+    /// <summary>Two layout rows that claim the same capacity-one slot cannot both be on air; refused before any side effect.
+    /// Free, Stack and the Tile names group (one plate per tile) are exempt.</summary>
+    private string? SlotConflict(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        var state = _observedGraphics ?? _observe();
+        var claims = rows.Select(r => (Row: r, Slot: GraphicsSlotDefaults.Effective(r, RowTemplate(r, state))))
+            .Where(c => c.Slot is not (GraphicsSlots.Free or GraphicsSlots.TileNames)).ToArray();
+        for (var i = 0; i < claims.Length; i++)
+            for (var j = i + 1; j < claims.Length; j++)
+                if (claims[i].Slot == claims[j].Slot)
+                    return $"{layout.Name}: {claims[i].Row.Name} and {claims[j].Row.Name} share the {GraphicsSlots.Label(claims[i].Slot)} slot; only one can be on air. Set one to Stack instead or edit the layout.";
+        return null;
+    }
+
     private async Task<NativeGraphicsOperationResult> CueLayout(string layoutId, Func<string, CancellationToken, Task<bool>> sceneSelect,
         GraphicsPlaylistEntry? programSubject, IReadOnlyList<GraphicsPlaylistEntry>? sceneGuests, CancellationToken cancellation, Func<string>? previewStamp)
     {
@@ -283,16 +299,22 @@ public sealed partial class GraphicsPlayoutService
         if (layout.RowSettings.Count > 0)
             ReportLayoutProgress(new(layout.Id, "Checking", "", []));
         // Resolve everything before the first side effect so a broken layout is refused whole.
-        var entries = new List<GraphicsPlaylistEntry>();
+        var entries = new List<GraphicsPlaylistEntry>(); var layoutRows = new List<GraphicsPlaylistRow>(); var tileNamesSkipped = false;
         foreach (var rowId in layout.RowIds) {
             if (Row(rowId) is not { } row) return Refuse($"{layout.Name}: playlist row '{rowId}' no longer exists. Edit the layout.");
             if (row.IsNonInstance) return Refuse($"{layout.Name}: {row.Name} is a {(row.Kind == GraphicsPlaylistRow.WebPage ? "Web page" : "Caption")} row. {NoLayoutStage}");
+            layoutRows.Add(row);
+            if (GraphicsTileNamesStub.Is(row)) { tileNamesSkipped = true; continue; } // P4 stages one plate per tile; until then it contributes nothing
             if (row.Kind != GraphicsPlaylistRow.Guest) { entries.Add(EntryFor(row)); continue; }
-            var guests = (sceneGuests ?? []).Where(e => e.RowId == row.Id).ToArray();
-            if (guests.Length > 0) entries.AddRange(guests);
+            // The Lower third is strictly one at a time: a Guest row cues exactly one plate.
+            var guests = (sceneGuests ?? []).Where(e => e.RowId == row.Id).OrderBy(e => e.SlotNumber ?? int.MaxValue).ToArray();
+            var subject = programSubject is null ? null : guests.FirstOrDefault(e => e.SourceId == programSubject.SourceId);
+            if (subject is not null) entries.Add(subject);
+            else if (guests.Length > 0) entries.Add(guests[0]);
             else if (programSubject is not null) entries.Add(programSubject with { RowId = row.Id });
             else return Refuse($"{layout.Name}: {row.Name} needs a Program subject bound to a Show Input. Route a guest first.");
         }
+        if (_slotsEnabled && SlotConflict(layout, layoutRows) is { } clash) return Refuse(clash);
         GraphicsLayoutResolver.ResolvedRow[]? resolved = null;
         if (layout.RowSettings.Count > 0)
         {
@@ -308,7 +330,10 @@ public sealed partial class GraphicsPlayoutService
             catch (InvalidDataException ex) { return Refuse($"{layout.Name}: {ex.Message}"); }
         }
         if (resolved is not null)
-            return await PrepareLayout(layout, entries, resolved, sceneSelect, cancellation, previewStamp);
+        {
+            var prepared = await PrepareLayout(layout, entries, resolved, sceneSelect, cancellation, previewStamp);
+            return prepared.Accepted && tileNamesSkipped ? prepared with { Reason = prepared.Reason + TileNamesNotYetNote } : prepared;
+        }
         if (layout.SceneId.Length > 0 && !await sceneSelect(layout.SceneId, cancellation))
             return Refuse($"{layout.Name}: scene '{layout.SceneId}' is not in this show, so the layout was not cued. Edit the layout to pick a scene.");
         var carried = new HashSet<string>(StringComparer.Ordinal);
@@ -326,7 +351,7 @@ public sealed partial class GraphicsPlayoutService
         }
         var what = layout.SceneId.Length > 0 && entries.Count > 0 ? $"scene {layout.SceneId} and {Plural(entries.Count)} on Preview; Take carries both."
             : layout.SceneId.Length > 0 ? $"scene {layout.SceneId} on Preview." : entries.Count > 0 ? $"{Plural(entries.Count)} on Preview; they ride the next Take." : "Program graphics hidden.";
-        return new() { Accepted = true, Reason = $"{layout.Name} cued: {what}" };
+        return new() { Accepted = true, Reason = $"{layout.Name} cued: {what}" + (tileNamesSkipped ? TileNamesNotYetNote : "") };
         static string Plural(int count) => count == 1 ? "1 graphic" : count + " graphics";
     }
 
@@ -381,13 +406,17 @@ public sealed partial class GraphicsPlayoutService
     // ---- operations -------------------------------------------------------------------
     public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation), InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
-        Row(entry.RowId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, true) : Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
+        Row(entry.RowId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, true)
+        : Row(entry.RowId) is { } tileNames && GraphicsTileNamesStub.Is(tileNames) ? Task.FromResult(RefuseOnRow(InstanceIdFor(tileNames.Id, ""), GraphicsTileNamesStub.NotYet))
+        : Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
     /// <summary>Show. Tracked per instance while in flight, so a toggle arriving before it settles queues a Hide instead of a
     /// second Show (<see cref="HideAfterShowAsync"/>).</summary>
     public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
         TrackShow(InstanceIdFor(entry), () => PlayInUntrackedAsync(entry, cancellation));
     private Task<NativeGraphicsOperationResult> PlayInUntrackedAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation) =>
-        Row(entry.RowId) is { IsNonInstance: true } plain ? ShowNonInstanceAsync(plain) : Run(async () => {
+        Row(entry.RowId) is { IsNonInstance: true } plain ? ShowNonInstanceAsync(plain)
+        : Row(entry.RowId) is { } tileNames && GraphicsTileNamesStub.Is(tileNames) ? Task.FromResult(RefuseOnRow(InstanceIdFor(tileNames.Id, ""), GraphicsTileNamesStub.NotYet))
+        : Run(async () => {
         var cued = await Cue(entry, cancellation);
         if (!cued.Accepted) return cued;
         // A names list is one lower third with many lines: showing a line replaces the row's
@@ -432,6 +461,7 @@ public sealed partial class GraphicsPlayoutService
     {
         await _library.LoadAsync();
         if ((resolved?.Row ?? Row(entry.RowId)) is not { } row) return Refuse("That playlist row no longer exists.");
+        if (GraphicsTileNamesStub.Is(row)) return Refuse(GraphicsTileNamesStub.NotYet);
         if (row.IsNonInstance) return Refuse($"{row.Name}: {(row.Kind == GraphicsPlaylistRow.WebPage ? "a web page is staged with To Preview, not as a native graphic." : NoPreviewStage)}");
         var state = Available(); var epoch = _epoch = state.CoreEpoch;
         var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;

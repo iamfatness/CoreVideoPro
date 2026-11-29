@@ -15,7 +15,10 @@ public sealed record GraphicsPlaylistRow
     /// <summary>P1 Task 11: the two rows that are not native graphics instances. A Web page row shows a browser source as the
     /// downstream key (a scene route layer); a Caption row pushes a caption cue. Neither has a template or a Preview stage.</summary>
     public const string WebPage = "webPage", Caption = "caption";
-    public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption];
+    /// <summary>P2 Task 8: the Tile names row, one group graphic (one plate per tile, P4). In P2 it is a configurable stub:
+    /// Show is refused with <see cref="GraphicsTileNamesStub.NotYet"/> and no instance is ever created.</summary>
+    public const string TileNames = "tileNames";
+    public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption, TileNames];
     public const string CaptionTextField = "text", CaptionSpeakerField = "speaker";
     /// <summary>Why a second row cannot drive a Web page's browser source or the caption track (P1 final review I1): Duplicate
     /// is disabled with this reason, and a playlist save carrying such a pair is refused.</summary>
@@ -90,7 +93,9 @@ public sealed record GraphicsPlaylistRow
     /// <summary>The kind-specific rules: a Web page needs its browser source; a Web page or Caption row has no template, no
     /// image, no names list, no data binding, no auto Play Out; no other kind carries a browser source.</summary>
     private bool ValidKindShape() => Kind == WebPage ? ValidBrowserSourceId(BrowserSourceId) && NoGraphicParts()
-        : BrowserSourceId is null && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
+        : BrowserSourceId is null && (Kind != TileNames || ValidTileNamesShape()) && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
+    /// <summary>Tile names: the fixed slot (or automatic), never stacked, no names list, no data binding, no image, no feed.</summary>
+    private bool ValidTileNamesShape() => (Slot is null || Slot == GraphicsSlots.TileNames) && !Stack && !HasVariants && DataBinding is null && Image is null && Feed is null;
     private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
     public static bool ValidVariants(IReadOnlyList<GraphicsPlaylistVariant>? variants) => variants is not null && variants.Count <= 64 &&
         variants.All(v => v is { IsValid: true }) && variants.Select(v => v.Id).Distinct(StringComparer.Ordinal).Count() == variants.Count;
@@ -116,7 +121,7 @@ public sealed record GraphicsPlaylistRow
         (ImagePath is null || (ImagePath.Length <= 2048 && !ImagePath.Contains('\0'))) && ValidMotion(Motion) && ValidSpeed(MotionSpeed) && ValidVariants(Variants) && (Placement is null || Placement.IsValid) && (Clock is null || Clock.IsValid) &&
         (Image is null || (Image.TemplateId.Length is > 0 and <= 64 && Image.TemplateVersion >= 1 && Image.AssetId.Length is > 0 and <= 64)) &&
         GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape() &&
-        (Slot is null || GraphicsSlots.All.Contains(Slot, StringComparer.Ordinal) && Slot != GraphicsSlots.TileNames) &&
+        (Slot is null || GraphicsSlots.All.Contains(Slot, StringComparer.Ordinal) && (Slot != GraphicsSlots.TileNames || Kind == TileNames)) &&
         (Feed is null || Kind == Title && Feeds.Contains(Feed, StringComparer.Ordinal) && !HasVariants && DataBinding is null && !FollowSources);
 }
 

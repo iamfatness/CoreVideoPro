@@ -979,13 +979,14 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         Assert.All(Bodies("graphics.instance.cue"), b => Assert.True(b.GetProperty("rideTake").GetBoolean()));
         Assert.Equal(new[] { "playlist-title", "playlist-logo" }, service.Strip.OnPreview.Select(i => i.InstanceId)); Assert.Empty(service.Strip.OnProgram);
         Assert.Contains("Open cued", result.Reason);
-        // A Guest-row layout cues the entries routed in that scene when given, else the Program subject.
+        // A Guest-row layout cues one plate: the Program subject when routed in that scene, else the first routed guest, else the subject.
         ClearCommands(); _sceneSelects.Clear();
         var ada = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada"), new(2, "capture:camera", "HD60")], (_, n) => (n, "Guest"))!;
         var hd60 = service.GuestEntryFor("capture:camera", [new(1, "zoom:7", "Ada"), new(2, "capture:camera", "HD60")], (_, n) => (n, "Guest"))!;
         var panel = await service.CueLayoutAsync("panel", SelectScene, programSubject: ada, sceneGuests: [ada, hd60]);
         Assert.True(panel.Accepted, panel.Reason); Assert.Equal(new[] { "panel" }, _sceneSelects);
-        Assert.Equal(new[] { GraphicsPlayoutService.InstanceIdFor(ada), GraphicsPlayoutService.InstanceIdFor(hd60), "playlist-logo" }, Bodies("graphics.instance.cue").Select(b => b.GetProperty("instanceId").GetString()));
+        // P2 Task 8 (owner ruling): the Lower third is strictly one at a time, so the Guest row cues only the Program subject.
+        Assert.Equal(new[] { GraphicsPlayoutService.InstanceIdFor(ada), "playlist-logo" }, Bodies("graphics.instance.cue").Select(b => b.GetProperty("instanceId").GetString()));
         ClearCommands();
         var twoUp = await service.CueLayoutAsync("two-up", SelectScene, programSubject: ada, sceneGuests: []);
         Assert.True(twoUp.Accepted, twoUp.Reason);

@@ -99,6 +99,60 @@ public sealed partial class StudioViewModel
         if (_graphicsPlayout is null) return;
         _graphicsPlayout.Observe(state);
         RefreshGuestEntries(_graphicsPlayout);
+        MaybeMigrateTileNames();
+    }
+
+    // ---- P2 Task 8: multi-guest shot layouts move to Tile names, once ----------------------------
+    private bool _tileNamesMigrationAttempted;
+    private string _tileNamesMigrationNotice = "";
+    /// <summary>Manage's dismissible "Tile names: changed layouts ..." notice. Session only: the dismissal is not saved, and the
+    /// permanent record is the launch.log lines written when the layouts changed.</summary>
+    public string TileNamesMigrationNotice
+    {
+        get => _tileNamesMigrationNotice;
+        set { if (_tileNamesMigrationNotice == value) return; _tileNamesMigrationNotice = value; OnPropertyChanged(); }
+    }
+
+    /// <summary>People a scene routes: Show Input slot routes and Fixed participant routes that are visible, without requiring a
+    /// current assignment (the filter of <see cref="GuestEntriesRoutedIn"/>). 0 for a scene this show does not have.</summary>
+    internal int PersonRoutesInScene(string sceneId)
+    {
+        if (sceneId.Length == 0 || Scenes.All(scene => !string.Equals(scene.Id, sceneId, StringComparison.Ordinal))) return 0;
+        return GetMutableRoutes(sceneId).Count(route => route.Mode != SourceRouteMode.None && route.Visible &&
+            (route.ShowInputSlotNumber is not null || route.Mode == SourceRouteMode.Fixed && route.ParticipantId is { Length: > 0 }));
+    }
+
+    /// <summary>Runs the migration once per show: after the library has loaded a writable document with a playlist and layouts, and the
+    /// scenes are known. One <c>SavePlaylistAsync</c> writes rows, layouts and the flag together; every change is logged and shown in
+    /// Manage. A show with no playlist or layouts yet waits (nothing to judge); a failed save is logged and not retried this session.</summary>
+    internal void MaybeMigrateTileNames()
+    {
+        if (_tileNamesMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        var document = GraphicsLibrary.Document;
+        if (document.TileNamesMigrated || document.Playlist.Count == 0 || document.ShotLayouts.Count == 0) return;
+        _tileNamesMigrationAttempted = true;
+        _ = MigrateTileNamesAsync(document);
+    }
+
+    private async Task MigrateTileNamesAsync(GraphicsShowDocument document)
+    {
+        try
+        {
+            var (rows, layouts, log) = GraphicsTileNamesMigration.Migrate(document.Playlist, document.ShotLayouts, PersonRoutesInScene);
+            if (!await GraphicsLibrary.SavePlaylistAsync(rows, layouts, tileNamesMigrated: true))
+            {
+                LaunchLog.Write($"graphics: Tile names migration was not saved: {GraphicsLibrary.Status}");
+                return;
+            }
+            foreach (var line in log) LaunchLog.Write("graphics: Tile names migration: " + line);
+            if (log.Count == 0) return;
+            var changed = layouts.Where((layout, index) => !ReferenceEquals(layout, document.ShotLayouts[index])).Select(layout => layout.Name).ToArray();
+            TileNamesMigrationNotice = $"Tile names: changed layouts {string.Join(", ", changed)}.";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"graphics: Tile names migration failed: {ex.Message}");
+        }
     }
 
     private void RefreshGuestEntries(GraphicsPlayoutService? service)
