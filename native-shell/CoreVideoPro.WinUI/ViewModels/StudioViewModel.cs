@@ -3905,6 +3905,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     partial void OnActiveTabChanged(StudioTab value)
     {
         if (!KeepNavigationAvailable(value)) return;
+        EditNavigationTabChanged?.Invoke(value);
         foreach (var name in StudioTabPlumbing.ActiveTabDependentProperties)
         {
             OnPropertyChanged(name);
