@@ -1284,6 +1284,7 @@ describe("invokeAction: every action, happy path", () => {
       const inResult = invokeAction(rig.engine, "ohg.gfx.question.in", []);
       expect(inResult).toEqual({ kind: "ok" });
       const shown = await rig.tick();
+      expect(shown.overlays.questionVisible).toBe(true);
       expect(shown.overlays.question).toEqual({
         askerName: "Ivy Nunes",
         text: "How is the panel funded?",
@@ -1294,7 +1295,9 @@ describe("invokeAction: every action, happy path", () => {
       const outResult = invokeAction(rig.engine, "ohg.gfx.question.out", []);
       expect(outResult).toEqual({ kind: "ok" });
       const hidden = await rig.tick();
-      expect(hidden.overlays.question).toBeNull();
+      // P1 Task 12: out drops the visibility request; the question stays as data for the host's row.
+      expect(hidden.overlays.questionVisible).toBe(false);
+      expect(hidden.overlays.question?.text).toBe("How is the panel funded?");
     });
   });
 

@@ -250,8 +250,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
-        var signature = $"{Mode}|{libraryBusy}|{_selectedKey}|{subject}|" +
-            string.Join('|', rows.Select(r => $"{r.Id}:{r.Kind}:{r.Name}:{r.Hotkey}:{r.PlayOutAfterMs}:{r.FollowSources}:{r.TemplateId}:{StateOf(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{CurrentText(r)}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{playout.Refusal(r.Id)}:{RowIsAir(r.Id)}")) + "|" +
+        var signature = $"{Mode}|{libraryBusy}|{_selectedKey}|{subject}|{playout.NextQuestion?.Text}{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}|{studio.OhgShow is not null}|" +
+            string.Join('|', rows.Select(r => $"{r.Id}:{r.Kind}:{r.Feed}:{r.Name}:{r.Hotkey}:{r.PlayOutAfterMs}:{r.FollowSources}:{r.TemplateId}:{StateOf(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{CurrentText(r)}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{playout.Refusal(r.Id)}:{RowIsAir(r.Id)}")) + "|" +
             string.Join('|', entries.Select(e => $"{e.RowId}:{e.SourceId}:{e.Label}:{e.Title}:{StateOf(GraphicsPlayoutService.InstanceIdFor(e))}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(e))}"));
         if (signature != _listSignature) {
             _listSignature = signature; _list.Children.Clear();
@@ -591,6 +591,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         body.Children.Add(head);
         if (_attached?.GraphicsPlayout.Refusal(row.Id) is { } refusal)
             body.Children.Add(new TextBlock { Text = refusal, Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0) });
+        // P1 Task 12: the Q&A question row carries its approval queue in the rail. It never shows a question by itself.
+        if (IsRail && row.Feed == GraphicsPlaylistRow.QuestionFeed && _attached is not null) body.Children.Add(QuestionQueue(row));
         if (row.Clock is { Mode: "countdown" } && !IsManage) {
             // Countdown transport in every form (the old compact panel dropped it). The rail puts the readout
             // above the buttons so the row fits its width.

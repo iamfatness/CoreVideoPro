@@ -31,7 +31,7 @@ export type Response =
   | { id: string | null; ok: false; error: { message: string } };
 
 export type HostCommandName =
-  | "assignSlot" | "applyLook" | "setPreview" | "cut" | "auto" | "setGallery" | "setNameplates" | "setQuestion";
+  | "assignSlot" | "applyLook" | "setPreview" | "cut" | "auto" | "setGallery" | "setNameplates" | "setQuestion" | "setHeadline";
 
 export type Event =
   | ({ event: "handshake" } & HandshakePayload)

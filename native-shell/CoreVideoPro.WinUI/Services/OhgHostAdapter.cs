@@ -29,8 +29,14 @@ namespace CoreVideoPro.WinUI.Services;
 /// array — which is why <c>applyLook</c>'s <c>boxes</c> and <c>setGallery</c>'s cells arrive as
 /// arrays of two-element arrays). Field names are read from the engine's own types:
 /// <c>LookPlacement</c> (<c>hostAdapter.ts</c>), <c>ProgramSource</c> (<c>contracts.ts</c>),
-/// <c>Nameplate</c> (<c>lookDirector.ts</c>) and <c>QuestionOverlay</c>
-/// (<c>overlayDirector.ts</c>).
+/// <c>Nameplate</c> (<c>lookDirector.ts</c>), <c>QuestionOverlay</c>
+/// (<c>overlayDirector.ts</c>) and <c>HeadlinePayload</c> (<c>hostAdapter.ts</c>).
+///
+/// **Q&amp;A question and Headline (P1 Task 12).** <c>setQuestion</c>/<c>setHeadline</c> carry DATA plus a visibility
+/// REQUEST; the rail rows own what is on air. The adapter forwards data only when it changed, and a show/hide request
+/// only on an EDGE of the engine's own request. The engine re-sends both whenever any overlay changes (a nameplate,
+/// a vote count), so a level-triggered adapter would re-show a row the operator had hidden; edge-triggered, an
+/// operator Hide stands until the engine's request actually goes down and up again. Nothing here touches captions.
 /// </summary>
 public sealed class OhgHostAdapter
 {
@@ -67,6 +73,12 @@ public sealed class OhgHostAdapter
     /// <summary>Reported (preset, sorted missing-route-set) keys — a scene that is simply missing
     /// a route would otherwise repeat its warning on every look change.</summary>
     private readonly HashSet<string> _reportedMissingRoutes = new(StringComparer.Ordinal);
+
+    /// <summary>The last feed data forwarded and the last visibility request seen, per feed (edge detection, see the
+    /// class summary). Start empty and hidden, so a show's first all-empty overlay tick forwards nothing.</summary>
+    private readonly Dictionary<string, (string Name, string Title, bool Visible)> _feedState = new(StringComparer.Ordinal);
+
+    internal const string QuestionFeed = "ohg.question", HeadlineFeed = "ohg.headline";
 
     private bool _reportedGalleryNote;
     private bool _reportedNameplateLocationNote;
@@ -143,7 +155,8 @@ public sealed class OhgHostAdapter
                 "cut" => await ApplyTakeAsync("cut", "cut").ConfigureAwait(true),
                 "auto" => await ApplyAutoAsync(command.Args).ConfigureAwait(true),
                 "setNameplates" => ApplySetNameplates(command.Args),
-                "setQuestion" => ApplySetQuestion(command.Args),
+                "setQuestion" => await ApplySetQuestionAsync(command.Args).ConfigureAwait(true),
+                "setHeadline" => await ApplySetHeadlineAsync(command.Args).ConfigureAwait(true),
                 _ => Refuse($"unknown host command '{command.Name}'")
             };
         }
@@ -157,7 +170,7 @@ public sealed class OhgHostAdapter
     private static bool IsKnownCommand(string name) => name switch
     {
         "assignSlot" or "applyLook" or "setPreview" or "cut" or "auto" or "setGallery"
-            or "setNameplates" or "setQuestion" => true,
+            or "setNameplates" or "setQuestion" or "setHeadline" => true,
         _ => false
     };
 
@@ -331,15 +344,50 @@ public sealed class OhgHostAdapter
             : $"setNameplates: slots {ids} are not assigned");
     }
 
-    private string? ApplySetQuestion(JsonElement args)
+    /// <summary><c>setQuestion(question|null, visible)</c>. An engine built before Task 12 sends one argument (the question
+    /// only while it was on screen); without the second argument a question counts as a show request.</summary>
+    private Task<string?> ApplySetQuestionAsync(JsonElement args)
     {
         var question = Arg(args, 0);
-        var text = question.ValueKind == JsonValueKind.Null || question.ValueKind == JsonValueKind.Undefined
-            ? string.Empty
-            : RequiredString(question, "text");
+        var hasQuestion = question.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+        var text = hasQuestion ? RequiredString(question, "text") : string.Empty;
+        var asker = hasQuestion ? RequiredString(question, "askerName") : string.Empty;
+        var flag = Arg(args, 1);
+        var visible = flag.ValueKind == JsonValueKind.Undefined ? hasQuestion : ReadBool(flag, "visible") && hasQuestion;
+        return ApplyFeedAsync("setQuestion", QuestionFeed, text.Trim().Length == 0 ? "" : text,
+            text.Trim().Length == 0 || asker.Trim().Length == 0 ? "" : "from " + asker.Trim(), visible);
+    }
 
-        _facade.SetCaption(text);
-        return null;
+    /// <summary><c>setHeadline({text, visible})</c>: the headline line goes to the Headline row's name.</summary>
+    private Task<string?> ApplySetHeadlineAsync(JsonElement args)
+    {
+        var headline = RequiredObject(args, 0, "headline");
+        var text = RequiredString(headline, "text");
+        if (!headline.TryGetProperty("visible", out var flag))
+        {
+            throw new FormatException("missing 'visible'");
+        }
+
+        return ApplyFeedAsync("setHeadline", HeadlineFeed, text, "", ReadBool(flag, "visible") && text.Trim().Length > 0);
+    }
+
+    private async Task<string?> ApplyFeedAsync(string command, string feed, string name, string title, bool visible)
+    {
+        var last = _feedState.TryGetValue(feed, out var state) ? state : (Name: "", Title: "", Visible: false);
+        _feedState[feed] = (name, title, visible);
+
+        if (name != last.Name || title != last.Title)
+        {
+            _facade.OfferFeedData(feed, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = name, ["title"] = title });
+        }
+
+        if (visible == last.Visible)
+        {
+            return null;
+        }
+
+        var refusal = await _facade.RequestFeedRowAsync(feed, visible).ConfigureAwait(true);
+        return refusal is null ? null : Refuse($"{command}: {refusal}");
     }
 
     // ---- route naming (spec D11) ----------------------------------------------------
@@ -524,6 +572,13 @@ public sealed class OhgHostAdapter
         JsonValueKind.String => value.GetString(),
         JsonValueKind.Null or JsonValueKind.Undefined => null,
         _ => throw new FormatException($"'{name}' must be a string or null, got {value.ValueKind}")
+    };
+
+    private static bool ReadBool(JsonElement value, string name) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => throw new FormatException($"'{name}' must be a boolean, got {value.ValueKind}")
     };
 
     private static int ReadInt(JsonElement value, string name)

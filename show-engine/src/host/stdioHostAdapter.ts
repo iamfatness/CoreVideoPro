@@ -10,7 +10,7 @@
  * exactly one place in the codebase that knows how a Map goes over the wire.
  */
 
-import type { HostAdapter, HostCapabilities, LookPlacement } from "../hostAdapter.js";
+import type { HeadlinePayload, HostAdapter, HostCapabilities, LookPlacement } from "../hostAdapter.js";
 import type { ProgramSource } from "../contracts.js";
 import type { Nameplate } from "../lookDirector.js";
 import type { QuestionOverlay } from "../overlayDirector.js";
@@ -82,7 +82,11 @@ export class StdioHostAdapter implements HostAdapter {
     this.emit("setNameplates", [plates]);
   }
 
-  setQuestion(question: QuestionOverlay | null): void {
-    this.emit("setQuestion", [question]);
+  setQuestion(question: QuestionOverlay | null, visible: boolean): void {
+    this.emit("setQuestion", [question, visible]);
+  }
+
+  setHeadline(headline: HeadlinePayload): void {
+    this.emit("setHeadline", [headline]);
   }
 }

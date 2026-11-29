@@ -95,7 +95,8 @@ public sealed class OhgAdapterSlotTests
         public bool CanTake => true;
         public Task<bool> TakeAsync(string transition) => Task.FromResult(true);
         public bool IsKnownTransition(string transition) => true;
-        public void SetCaption(string text) { }
+        public void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields) { }
+        public Task<string?> RequestFeedRowAsync(string feed, bool visible) => Task.FromResult<string?>(null);
         public void ReportStatus(string line) { }
     }
 

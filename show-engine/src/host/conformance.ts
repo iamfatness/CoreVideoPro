@@ -48,7 +48,7 @@
 
 import { CONFORMANCE_CONFIG, HOST_CONFORMANCE_CASES, type ConformanceCase } from "../conformance.js";
 import type { ProgramSource } from "../contracts.js";
-import type { HostCapabilities, LookPlacement } from "../hostAdapter.js";
+import type { HeadlinePayload, HostCapabilities, LookPlacement } from "../hostAdapter.js";
 import type { Nameplate } from "../lookDirector.js";
 import { MockHost } from "../mockHost.js";
 import type { QuestionOverlay } from "../overlayDirector.js";
@@ -182,9 +182,14 @@ export class RecordingStdioFacade extends MockHost {
     this.wire.setNameplates(plates);
   }
 
-  override setQuestion(question: QuestionOverlay | null): void {
-    super.setQuestion(question);
-    this.wire.setQuestion(question);
+  override setQuestion(question: QuestionOverlay | null, visible: boolean): void {
+    super.setQuestion(question, visible);
+    this.wire.setQuestion(question, visible);
+  }
+
+  override setHeadline(headline: HeadlinePayload): void {
+    super.setHeadline(headline);
+    this.wire.setHeadline(headline);
   }
 }
 

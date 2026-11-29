@@ -18,7 +18,8 @@ public interface IBrowserOverlayAir
 }
 
 /// <summary>How a Caption row reaches Program: the existing <c>push-caption-cue</c> path. <see cref="Clear"/> must only
-/// clear what <see cref="Push"/> put there (an OHG question the show engine pushed since is not the row's to clear).</summary>
+/// clear what <see cref="Push"/> put there (a caption Magic Scene automation or a core live-production patch wrote since is
+/// not the row's to clear).</summary>
 public interface ICaptionAir
 {
     void Push(string text, string? speaker);

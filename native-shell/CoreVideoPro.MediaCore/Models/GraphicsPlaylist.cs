@@ -17,6 +17,10 @@ public sealed record GraphicsPlaylistRow
     public const string WebPage = "webPage", Caption = "caption";
     public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption];
     public const string CaptionTextField = "text", CaptionSpeakerField = "speaker";
+    /// <summary>P1 Task 12: the two show-engine feeds a Title row can carry. The OHG engine supplies the row's text and a
+    /// visibility request; the row (the operator) owns what is on air.</summary>
+    public const string QuestionFeed = "ohg.question", HeadlineFeed = "ohg.headline";
+    public static readonly IReadOnlyList<string> Feeds = [QuestionFeed, HeadlineFeed];
     public static readonly IReadOnlyList<int> PlayOutAfterChoices = [0, 8000, 15000];
     private static readonly Regex HotkeyPattern = new("^F([1-9]|1[0-2])$", RegexOptions.CultureInvariant);
 
@@ -33,6 +37,10 @@ public sealed record GraphicsPlaylistRow
     /// and omitted from the document then, so a document written before Task 11 loads and saves unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BrowserSourceId { get; init; }
+    /// <summary>P1 Task 12: a Title row the OHG show engine feeds (<see cref="QuestionFeed"/> or <see cref="HeadlineFeed"/>).
+    /// Null on every other row and omitted from the document then, so older documents load and save unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Feed { get; init; }
     public int TemplateVersion { get; init; }
     public IReadOnlyDictionary<string, JsonElement> Fields { get; init; } = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
     public LowerThirdAppearance Style { get; init; } = new();
@@ -98,7 +106,8 @@ public sealed record GraphicsPlaylistRow
         Fields is not null && Fields.Count <= 32 && Fields.Keys.All(k => k.Length is > 0 and <= 64) && Style is { IsValid: true } &&
         (ImagePath is null || (ImagePath.Length <= 2048 && !ImagePath.Contains('\0'))) && ValidMotion(Motion) && ValidSpeed(MotionSpeed) && ValidVariants(Variants) && (Placement is null || Placement.IsValid) && (Clock is null || Clock.IsValid) &&
         (Image is null || (Image.TemplateId.Length is > 0 and <= 64 && Image.TemplateVersion >= 1 && Image.AssetId.Length is > 0 and <= 64)) &&
-        GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape();
+        GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape() &&
+        (Feed is null || Kind == Title && Feeds.Contains(Feed, StringComparer.Ordinal) && !HasVariants && DataBinding is null && !FollowSources);
 }
 
 /// <summary>One line of a row's names list. <see cref="Id"/> is stable across edits so an

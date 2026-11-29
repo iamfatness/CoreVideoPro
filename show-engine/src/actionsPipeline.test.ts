@@ -778,7 +778,9 @@ const ACTION_CASES: Record<string, ActionCase> = {
   "ohg.gfx.question.in": {
     args: [],
     drives: ({ before, after, calls }) => {
-      expect(before.overlays.question).toBeNull();
+      // P1 Task 12: the question is data before and after; in raises the visibility request.
+      expect(before.overlays.questionVisible).toBe(false);
+      expect(after.overlays.questionVisible).toBe(true);
       expect(after.overlays.question).toEqual({
         askerName: "Ivy Nunes",
         text: "How is the panel funded?",
@@ -786,7 +788,7 @@ const ACTION_CASES: Record<string, ActionCase> = {
         votes: 7
       });
       expect(
-        calls.some((call) => call.kind === "setQuestion" && call.question !== null)
+        calls.some((call) => call.kind === "setQuestion" && call.question !== null && call.visible)
       ).toBe(true);
     }
   },
@@ -797,8 +799,9 @@ const ACTION_CASES: Record<string, ActionCase> = {
     },
     args: [],
     drives: ({ before, after }) => {
-      expect(before.overlays.question).not.toBeNull();
-      expect(after.overlays.question).toBeNull();
+      expect(before.overlays.questionVisible).toBe(true);
+      expect(after.overlays.questionVisible).toBe(false);
+      expect(after.overlays.question).not.toBeNull();
     }
   },
   "ohg.mukana.sync": {

@@ -5907,9 +5907,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public bool HasCaptionTranscript => CaptionTranscript.Count > 0;
 
     // #767: honest about the source. CoreVideo has no speech-to-text; the caption track only
-    // carries cues the show engine (setQuestion) or a control client pushed.
+    // carries cues a Caption row or a control client pushed. (P1 Task 12: the show engine's
+    // question is a Q&A row now, not a caption.)
     public string CaptionTranscriptEmptyGuidance =>
-        "No caption cues yet. Cues come from the show engine's question feed or a control client; CoreVideo does not transcribe speech.";
+        "No caption cues yet. Cues come from a Caption row or a control client; CoreVideo does not transcribe speech.";
 
     [RelayCommand]
     private void RefreshMediaBin()

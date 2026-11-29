@@ -121,6 +121,14 @@ WinUI.Tests, not ShowEngine.Tests, because ShowEngine cannot reference WinUI.) O
 `node scripts/validate-show-engine.mjs --base http://127.0.0.1:8011` against a running app;
 its judgement logic is unit-tested offline by `npm run test:show-engine-drill-judge`.
 
+**Q&A question and Headline are rail rows (P1 Task 12).** `setQuestion(question|null, visible)` and `setHeadline({text, visible})`
+carry DATA plus a visibility REQUEST; the engine's `overlays.question` stays as data while hidden, and `overlays.questionVisible` is the
+request (mirroring `headline`/`headlineVisible`). `OhgHostAdapter` forwards data only when it changed (`IOhgHostFacade.OfferFeedData`)
+and a show/hide only on an EDGE of the engine's request (`RequestFeedRowAsync`, owner `auto`): the engine re-sends both overlays with
+every nameplate change, so a level-triggered adapter would re-show a row the operator hid. An engine built before Task 12 sends
+`setQuestion([question])`; a question without the second argument counts as a show request. Nothing on the host path writes
+`CaptionText` any more. Row behaviour (approval queue, Update rule): [graphics-playout.md](graphics-playout.md).
+
 **Three gotchas learned the hard way:**
 
 - **Every supervisor event is guarded by generation, and a dead child is drained to EOF.** A

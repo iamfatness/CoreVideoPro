@@ -92,6 +92,7 @@ describe("ShowEngine construction", () => {
     expect(snap.overlays).toEqual({
       nameplates: [],
       question: null,
+      questionVisible: false,
       headline: null,
       headlineVisible: false
     });

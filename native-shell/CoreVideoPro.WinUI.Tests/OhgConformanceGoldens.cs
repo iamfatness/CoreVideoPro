@@ -87,21 +87,19 @@ internal static class OhgConformanceGoldens
         "CueSceneWithRoutes(conformance-scene, ohg-box-1=3, ohg-box-2=null, ohg-host=1, ohg-reader=2)",
         "SetInputDisplayName(1, Cara Ames)",
         "SetInputDisplayName(2, Dev Blake)",
-        "SetInputDisplayName(3, Eve Cole)",
-        "SetCaption()"
+        "SetInputDisplayName(3, Eve Cole)"
     };
 
     /// <summary>#767: the first setNameplates whose plates carry a `location` makes the adapter say,
     /// once per adapter lifetime, that the shell has no per-input lower-third title to put it on
     /// (it used to be a silent no-op success). It rides the same tick as the plates, after the
-    /// name lines and before the question's caption.</summary>
+    /// name lines.</summary>
     private static readonly string[] NameplateLocationNote =
     {
         "ReportStatus(nameplates: location line not applied (the shell has no per-input lower-third title))"
     };
 
-    private static string[] WithNote(string[] look) =>
-        look.Take(look.Length - 1).Concat(NameplateLocationNote).Concat(look.Skip(look.Length - 1)).ToArray();
+    private static string[] WithNote(string[] look) => look.Concat(NameplateLocationNote).ToArray();
 
     /// <summary>The same look with an EMPTY box 1: both guest routes carry nobody and the plates
     /// name only the two chairs.</summary>
@@ -110,8 +108,7 @@ internal static class OhgConformanceGoldens
         "SceneExists(conformance-scene)",
         "CueSceneWithRoutes(conformance-scene, ohg-box-1=null, ohg-box-2=null, ohg-host=1, ohg-reader=2)",
         "SetInputDisplayName(1, Cara Ames)",
-        "SetInputDisplayName(2, Dev Blake)",
-        "SetCaption()"
+        "SetInputDisplayName(2, Dev Blake)"
     };
 
     /// <summary>The solo-host look resolving: ONE guest box (this look declares one), the host
@@ -121,8 +118,7 @@ internal static class OhgConformanceGoldens
     {
         "SceneExists(conformance-scene)",
         "CueSceneWithRoutes(conformance-scene, ohg-box-1=null, ohg-host=1, ohg-reader=null)",
-        "SetInputDisplayName(1, Cara Ames)",
-        "SetCaption()"
+        "SetInputDisplayName(1, Cara Ames)"
     };
 
     private static string[] Sequence(params string[][] parts) => parts.SelectMany(part => part).ToArray();
@@ -193,8 +189,10 @@ internal static class OhgConformanceGoldens
             // silent ticks contributing NOTHING; then — the box cleared — the same look again with
             // its guest route emptied and plates naming only the two chairs. Each plate is one
             // facade call (display name); the location line is reported unapplied once (#767). The question overlay is null
-            // throughout (no question feed is configurable in CONFORMANCE_CONFIG), which is an
-            // empty caption, published alongside each plate change.
+            // throughout (no question feed is configurable in CONFORMANCE_CONFIG) and no headline is typed, so
+            // setQuestion(null,false) and setHeadline({text:"",visible:false}) ride each plate change and the adapter
+            // forwards NOTHING for them: no data changed and no visibility request moved (P1 Task 12: the
+            // question no longer touches the caption, and neither overlay is ever re-shown by a re-send).
             ["nameplates and question emit on change and stay silent otherwise"] =
                 Sequence(SeatingPreamble, LookPreviewCue, WithNote(FullLook), EmptyBoxLook),
 

@@ -52,7 +52,11 @@ public sealed class OhgHostAdapterTests
 
         public List<string> Takes { get; } = new();
 
-        public List<string> Captions { get; } = new();
+        /// <summary>P1 Task 12: the show engine's data for a feed row (feed, name, title), in order.</summary>
+        public List<(string Feed, string Name, string Title)> FeedOffers { get; } = new();
+
+        /// <summary>P1 Task 12: show (true) / hide (false) requests for a feed row, as owner "auto".</summary>
+        public List<(string Feed, bool Visible)> FeedRequests { get; } = new();
 
         public List<string> StatusLines { get; } = new();
 
@@ -146,10 +150,17 @@ public sealed class OhgHostAdapterTests
             return Transitions.Contains(transition);
         }
 
-        public void SetCaption(string text)
+        public void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields)
         {
-            Guard(nameof(SetCaption));
-            Captions.Add(text);
+            Guard(nameof(OfferFeedData));
+            FeedOffers.Add((feed, fields.GetValueOrDefault("name", ""), fields.GetValueOrDefault("title", "")));
+        }
+
+        public Task<string?> RequestFeedRowAsync(string feed, bool visible)
+        {
+            Guard(nameof(RequestFeedRowAsync));
+            FeedRequests.Add((feed, visible));
+            return Task.FromResult<string?>(null);
         }
 
         public void ReportStatus(string line)
@@ -542,25 +553,107 @@ public sealed class OhgHostAdapterTests
         Assert.Contains(refusal, log);
     }
 
+    // ---- P1 Task 12: Q&A question and Headline rows ------------------------------------
+    // The engine supplies data plus a visibility REQUEST; the rail row owns what is on air.
+    // Captions are not involved at all any more.
+
+    private const string Question = """{"askerName":"Ada","text":"Why now?","tag":"policy","votes":4}""";
+
     [Fact]
-    public async Task SetQuestion_SetsTheCaptionToTheQuestionText()
+    public async Task SetQuestionVisibleShowsTheQaRowAsAutoAndNeverTouchesCaptions()
     {
         var (adapter, facade, _) = Build();
 
-        var refusal = await adapter.ApplyAsync(Cmd("setQuestion",
-            """[{"askerName":"Ada","text":"Why now?","tag":"policy","votes":4}]"""));
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},true]")));
 
-        Assert.Null(refusal);
-        Assert.Equal("Why now?", Assert.Single(facade.Captions));
+        Assert.Equal(new[] { ("ohg.question", "Why now?", "from Ada") }, facade.FeedOffers);
+        Assert.Equal(new[] { ("ohg.question", true) }, facade.FeedRequests);
+        // No caption path exists on the facade, and the real facade never writes CaptionText.
+        Assert.DoesNotContain(typeof(IOhgHostFacade).GetMethods(), m => m.Name.Contains("Caption", StringComparison.Ordinal));
+        Assert.DoesNotContain("CaptionText", ReadService("StudioViewModelOhgFacade.cs"), StringComparison.Ordinal);
+        Assert.DoesNotContain("SetCaption", ReadService("OhgHostAdapter.cs"), StringComparison.Ordinal);
+
+        // Hidden again: a hide request; the question data is unchanged, so it is not re-offered.
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},false]", seq: 2)));
+        Assert.Equal(new[] { ("ohg.question", true), ("ohg.question", false) }, facade.FeedRequests);
+        Assert.Single(facade.FeedOffers);
     }
 
     [Fact]
-    public async Task SetQuestion_Null_ClearsTheCaption()
+    public async Task SetQuestionDataWhileHiddenIsOfferedWithoutAShowRequest()
+    {
+        var (adapter, facade, _) = Build();
+
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},false]")));
+
+        Assert.Equal(new[] { ("ohg.question", "Why now?", "from Ada") }, facade.FeedOffers);
+        Assert.Empty(facade.FeedRequests);
+    }
+
+    [Fact]
+    public async Task SetHeadlineFillsAndShowsTheHeadlineRow()
+    {
+        var (adapter, facade, _) = Build();
+
+        Assert.Null(await adapter.ApplyAsync(Cmd("setHeadline", """[{"text":"Ann Lee · Santa Venetia","visible":true}]""")));
+
+        Assert.Equal(new[] { ("ohg.headline", "Ann Lee · Santa Venetia", "") }, facade.FeedOffers);
+        Assert.Equal(new[] { ("ohg.headline", true) }, facade.FeedRequests);
+
+        Assert.Null(await adapter.ApplyAsync(Cmd("setHeadline", """[{"text":"Ann Lee · Santa Venetia","visible":false}]""", seq: 2)));
+        Assert.Equal(new[] { ("ohg.headline", true), ("ohg.headline", false) }, facade.FeedRequests);
+    }
+
+    [Fact]
+    public async Task OperatorHideOfTheQaRowIsNotUndoneByARepeatedEngineIntentWithTheSameQuestion()
+    {
+        var (adapter, facade, _) = Build();
+
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},true]", seq: 1)));
+        // The operator hides the row from the rail (the adapter is not told). The engine then
+        // re-sends the same overlay state, as it does whenever a nameplate changes.
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},true]", seq: 2)));
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},true]", seq: 3)));
+
+        Assert.Equal(new[] { ("ohg.question", true) }, facade.FeedRequests);
+        Assert.Single(facade.FeedOffers);
+    }
+
+    [Fact]
+    public async Task ANewQuestionWhileVisibleIsOfferedButNotShownAgain()
+    {
+        var (adapter, facade, _) = Build();
+
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question},true]", seq: 1)));
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion",
+            """[{"askerName":"Bo","text":"And then?","tag":"","votes":0},true]""", seq: 2)));
+
+        Assert.Equal(("ohg.question", "And then?", "from Bo"), facade.FeedOffers[^1]);
+        Assert.Equal(new[] { ("ohg.question", true) }, facade.FeedRequests);
+    }
+
+    [Fact]
+    public async Task SetQuestion_OldSingleArgWire_NullIsNothingAndAQuestionIsAShowRequest()
     {
         var (adapter, facade, _) = Build();
 
         Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", "[null]")));
-        Assert.Equal("", Assert.Single(facade.Captions));
+        Assert.Empty(facade.FeedOffers);
+        Assert.Empty(facade.FeedRequests);
+
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", $"[{Question}]", seq: 2)));
+        Assert.Equal(new[] { ("ohg.question", true) }, facade.FeedRequests);
+    }
+
+    [Fact]
+    public async Task SetHeadline_MalformedArgsRefuse()
+    {
+        var (adapter, facade, _) = Build();
+
+        var refusal = await adapter.ApplyAsync(Cmd("setHeadline", """[{"text":3,"visible":true}]"""));
+
+        Assert.StartsWith("setHeadline: malformed args: ", refusal);
+        Assert.Empty(facade.FeedRequests);
     }
 
     [Fact]
@@ -662,13 +755,14 @@ public sealed class OhgHostAdapterTests
         Assert.Null(await adapter.ApplyAsync(Cmd("setGallery", "[[[1,3]]]", seq: 6)));
         Assert.Null(await adapter.ApplyAsync(Cmd("setNameplates",
             """[[{"position":{"kind":"host"},"slot":1,"name":"Ada","location":"Helsinki","tone":"host"}]]""", seq: 7)));
-        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", "[null]", seq: 8)));
+        Assert.Null(await adapter.ApplyAsync(Cmd("setQuestion", "[null,false]", seq: 8)));
+        Assert.Null(await adapter.ApplyAsync(Cmd("setHeadline", """[{"text":"Ann Lee","visible":true}]""", seq: 9)));
 
         Assert.Empty(facade.Violations);
-        Assert.Equal(8, adapter.ShadowLog.Count);
+        Assert.Equal(9, adapter.ShadowLog.Count);
         Assert.Equal("""1 assignSlot([3,"guest-77"])""", adapter.ShadowLog[0]);
-        Assert.Equal("8 setQuestion([null])", adapter.ShadowLog[7]);
-        Assert.Equal("8 setQuestion([null])", adapter.ShadowLastCommand);
+        Assert.Equal("8 setQuestion([null,false])", adapter.ShadowLog[7]);
+        Assert.Equal("""9 setHeadline([{"text":"Ann Lee","visible":true}])""", adapter.ShadowLastCommand);
 
         // ReportStatus IS allowed in shadow mode — the gallery note is operator-visible text.
         Assert.Equal("gallery: cell order not applied (Tiles has no explicit order API)",
@@ -748,5 +842,19 @@ public sealed class OhgHostAdapterTests
         Assert.Equal("ohg-host", Assert.Single(routes).Key);
         Assert.Equal(1, routes["ohg-host"]);
         Assert.False(routes.ContainsKey("ohg-reader"));
+    }
+
+    private static string ReadService(string fileName)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "native-shell", "CoreVideoPro.WinUI", "Services", fileName);
+            if (File.Exists(candidate))
+            {
+                return File.ReadAllText(candidate);
+            }
+        }
+
+        throw new FileNotFoundException($"Could not locate {fileName} from the test output directory.");
     }
 }

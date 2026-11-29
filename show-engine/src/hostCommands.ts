@@ -34,10 +34,17 @@
  * so everything reads as changed.
  */
 
-import type { GalleryCell, Slot } from "./contracts.js";
+import type { GalleryCell, Headline, Slot } from "./contracts.js";
 import type { HostAdapter, LookPlacement } from "./hostAdapter.js";
 import type { LookResolution } from "./lookDirector.js";
 import type { OverlayState } from "./overlayDirector.js";
+
+/** The headline as the one line of text `setHeadline` carries: `"name · location"`, the name alone
+ * when there is no location, `""` when no headline was ever typed. */
+export function headlineText(headline: Headline | null): string {
+  if (headline === null) return "";
+  return headline.location === "" ? headline.name : `${headline.name} · ${headline.location}`;
+}
 
 /** Structural equality for two maps with the same key/value types — used to decide whether a whole-collection command is worth re-sending. */
 function mapsEqual<K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): boolean {
@@ -186,6 +193,13 @@ export class HostCommandEmitter {
   emitOverlays(overlays: OverlayState, changed: boolean): void {
     if (!changed) return;
     this.host.setNameplates(overlays.nameplates);
-    this.host.setQuestion(overlays.question);
+    // P1 Task 12: data plus a visibility REQUEST for both overlays. The host owns what is on
+    // air (the WinUI shell renders them as rail rows the operator controls); nothing to show
+    // is never a show request.
+    this.host.setQuestion(overlays.question, overlays.questionVisible && overlays.question !== null);
+    this.host.setHeadline({
+      text: headlineText(overlays.headline),
+      visible: overlays.headlineVisible && overlays.headline !== null
+    });
   }
 }

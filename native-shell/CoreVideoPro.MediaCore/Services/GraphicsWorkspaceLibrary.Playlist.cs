@@ -7,8 +7,44 @@ public sealed partial class GraphicsWorkspaceLibrary
 {
     /// <summary>The five default rows for a show starter, built from the same curated
     /// templates and sample copy that <see cref="GraphicsShowStarters.Prepare"/> uses.
-    /// Hotkeys F1..F5 in row order. Pure; nothing is created, cued or shown.</summary>
-    public static IReadOnlyList<GraphicsPlaylistRow> DefaultPlaylistFor(GraphicsShowStarter starter, NativeGraphicsState state)
+    /// Hotkeys F1..F5 in row order. With <paramref name="ohgEnabled"/> (P1 Task 12) the OHG
+    /// Q&amp;A question and Headline rows follow, on the starter's lower third. Pure; nothing is
+    /// created, cued or shown.</summary>
+    public static IReadOnlyList<GraphicsPlaylistRow> DefaultPlaylistFor(GraphicsShowStarter starter, NativeGraphicsState state, bool ohgEnabled = false)
+    {
+        var rows = DefaultStarterRows(starter, state);
+        if (!ohgEnabled) return rows;
+        var lowerThird = GraphicsShowStarters.Prepare(starter, state)[0];
+        return [.. rows, .. OhgFeedRows(lowerThird.Template, lowerThird.Draft.Style, rows)];
+    }
+
+    /// <summary>P1 Task 12: the OHG feed rows missing from <paramref name="existing"/> — a Q&amp;A question row (name =
+    /// the question, title = "from {asker}") and a Headline row (name = the headline), both Title rows on the given
+    /// lower-third template, with empty text until the show engine supplies it. No hotkey (the F-keys belong to the
+    /// operator's own rows).</summary>
+    public static IReadOnlyList<GraphicsPlaylistRow> OhgFeedRows(NativeGraphicsTemplate lowerThird, LowerThirdAppearance? style, IReadOnlyList<GraphicsPlaylistRow> existing)
+    {
+        var added = new List<GraphicsPlaylistRow>();
+        foreach (var (feed, id, name) in new[] { (GraphicsPlaylistRow.QuestionFeed, "qa-question", "Q&A question"), (GraphicsPlaylistRow.HeadlineFeed, "headline", "Headline") })
+        {
+            if (existing.Concat(added).Any(r => r.Feed == feed)) continue;
+            var taken = existing.Concat(added).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            var rowId = id; for (var n = 2; taken.Contains(rowId); n++) rowId = id + "-" + n;
+            var fields = lowerThird.Runtime == "declarative"
+                ? lowerThird.Fields.ToDictionary(f => f.Id, f => f.Default?.Clone() ?? JsonSerializer.SerializeToElement(""), StringComparer.Ordinal)
+                : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            fields[GraphicsPlaylistEntry.NameVariable] = JsonSerializer.SerializeToElement("");
+            fields[GraphicsPlaylistEntry.TitleVariable] = JsonSerializer.SerializeToElement("");
+            added.Add(new GraphicsPlaylistRow {
+                Id = rowId, Kind = GraphicsPlaylistRow.Title, Name = name, Feed = feed,
+                TemplateId = lowerThird.TemplateId, TemplateVersion = lowerThird.TemplateVersion, Fields = fields,
+                Style = style ?? LowerThirdAppearance.FromPreset(lowerThird.TemplateId)
+            });
+        }
+        return added;
+    }
+
+    private static IReadOnlyList<GraphicsPlaylistRow> DefaultStarterRows(GraphicsShowStarter starter, NativeGraphicsState state)
     {
         var graphics = GraphicsShowStarters.Prepare(starter, state);
         GraphicsPlaylistRow Row(string id, string kind, string name, string hotkey, int playOutAfterMs, GraphicsStarterGraphic? graphic, bool followSources = false, bool showClock = false) => new() {
@@ -54,6 +90,8 @@ public sealed partial class GraphicsWorkspaceLibrary
         await LoadAsync();
         if (rows is null || rows.Count > 64 || rows.Any(r => r is null || !r.IsValid) || rows.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count)
             return Fail("The playlist has an invalid or duplicate row. Previous playlist retained.");
+        if (rows.Where(r => r.Feed is not null).GroupBy(r => r.Feed).Any(g => g.Count() > 1))
+            return Fail("Two playlist rows carry the same show-engine feed. Previous playlist retained.");
         if (layouts is not null && !ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous playlist retained.");
         var templates = Document.Templates.ToList();
         foreach (var key in rows.Where(r => r.TemplateId.Length > 0).Select(r => (Id: r.TemplateId, Version: r.TemplateVersion))

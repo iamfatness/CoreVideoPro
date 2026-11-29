@@ -11,7 +11,8 @@ namespace CoreVideoPro.MediaCore.Services;
 public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string DerivedName);
 
 /// <summary>One chip on the on-air strip. Owner is "playlist" (an instance this
-/// playlist created), "auto" (targeted by a native automation rule) or "design"
+/// playlist created), "auto" (targeted by a native automation rule, or a playlist row the
+/// OHG show engine asked to show, P1 Task 12) or "design"
 /// (any other instance, e.g. a Design workspace cue). OnAirSinceUtc and AutoOutDeadlineUtc are
 /// shell-observed (first seen on Program; the deadline the shell armed), not core-reported.</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
@@ -285,7 +286,8 @@ public sealed partial class GraphicsPlayoutService
     {
         _observedGraphics = state;
         if (state is null) return;
-        if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); }
+        if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); ForgetAllAutoShown(); }
+        PruneAutoShown(state);
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
         var rows = Playlist;
         var nonInstance = NonInstanceOnAirRows(rows).ToArray();
@@ -295,7 +297,7 @@ public sealed partial class GraphicsPlayoutService
         {
             var row = RowOf(i.InstanceId, rows);
             var rule = rules.FirstOrDefault(r => r.Enabled && r.InstanceId == i.InstanceId);
-            var owner = row is not null ? "playlist" : rule is not null ? "auto" : "design";
+            var owner = row is not null ? (IsAutoShown(i.InstanceId) ? AutoOwner : "playlist") : rule is not null ? "auto" : "design";
             var source = i.Binding?.SourceId ?? i.SourceId;
             // A names-list instance has no binding; its line is recoverable from the instance id.
             if (source.Length == 0 && row is { HasVariants: true }) source = VariantSourceIdOf(row, i.InstanceId);
@@ -341,7 +343,7 @@ public sealed partial class GraphicsPlayoutService
         return shown.Accepted ? shown with { InstanceId = cued.InstanceId, Reason = "Shown from Preview." } : shown;
     }, InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> PlayOutAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => PlayOutAsync(InstanceIdFor(entry), cancellation);
-    public Task<NativeGraphicsOperationResult> PlayOutAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Hide(instanceId, cancellation), instanceId);
+    public Task<NativeGraphicsOperationResult> PlayOutAsync(string instanceId, CancellationToken cancellation = default) => Run(() => { ForgetAutoShown(instanceId); return Hide(instanceId, cancellation); }, instanceId);
     public Task<NativeGraphicsOperationResult> RemoveFromPreviewAsync(string instanceId, CancellationToken cancellation = default) =>
         RowOf(instanceId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, false) : Run(() => Uncue(instanceId, cancellation), instanceId);
     public Task<NativeGraphicsOperationResult> PlayOutAllAsync(CancellationToken cancellation = default) => Run(async () => {

@@ -551,7 +551,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var presetLayouts = _vm.GraphicsPlayout.Layouts.Count == 0 ? GraphicsWorkspaceLibrary.DefaultShotLayouts() : null;
                 try
                 {
-                    var rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState);
+                    var rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState, ohgEnabled: _vm.OhgShow is not null);
                     return await _vm.GraphicsLibrary.SavePlaylistAsync(rows, presetLayouts).ConfigureAwait(true) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 }
                 catch (InvalidOperationException ex) { return ControlInvokeResult.Fail(ex.Message); }

@@ -426,7 +426,27 @@ public sealed partial class MainWindow : Window
             OhgSnapshotProjection.LookOptionsFromEngine(config.Engine),
             config.Shell.DriveHost);
         show.Attach(bridge);
+        // P1 Task 12: the tab's Question / Headline buttons drive the rail rows; with OHG on, the playlist carries them.
+        show.FeedRows = new StudioOhgFeedRows(ViewModel);
         ViewModel.OhgShow = show;
+        _ = EnsureOhgFeedRowsAsync();
+    }
+
+    /// <summary>Adds the Q&amp;A question and Headline rows when OHG is on. Before the core has reported its templates this
+    /// is refused and logged; the first feed data from the engine adds them then (StudioViewModelOhgFacade).</summary>
+    private async Task EnsureOhgFeedRowsAsync()
+    {
+        try
+        {
+            if (await ViewModel.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } refusal)
+            {
+                LaunchLog.Write($"ohg: feed rows not added yet — {refusal}");
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"ohg: feed rows not added — {ex.Message}");
+        }
     }
 
     /// <summary>Drops the workspace VM and its bridge subscriptions. Null-safe and idempotent —

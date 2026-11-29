@@ -6,7 +6,7 @@ using Xunit;
 
 namespace CoreVideoPro.MediaCore.Tests;
 
-public sealed class GraphicsPlayoutServiceTests : IDisposable
+public sealed partial class GraphicsPlayoutServiceTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "cvp-graphics-playout-" + Guid.NewGuid().ToString("N"));
     private readonly List<(string Action, JsonElement Body)> _commands = [];

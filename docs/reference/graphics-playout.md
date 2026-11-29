@@ -1439,3 +1439,22 @@ chips use owner `web` / `caption` and the id `playlist-<rowId>`, so Hide, the ro
 Preview stage (Cue stages the DSK key on Preview, Remove cue clears it, Show consumes it); a Caption row has none (Cue refuses). A Shot Layout containing either is refused. A Caption edit typed into the row while on air waits
 for Update; `graphics.caption.set` updates the on-air caption at once. Hide only clears a caption the row pushed. DSK in/out in the
 `ToggleBrowserOverlayOnAir` / `ToggleBrowserOverlayPreview` (and the control API) create the Web page row on first use and run through it. Adding a page from a URL adds the row and stages nothing.
+
+## Q&A question and Headline rows (P1 Task 12)
+
+With the OHG show engine on, the playlist carries two Title rows marked by `GraphicsPlaylistRow.Feed` (`"ohg.question"` /
+`"ohg.headline"`; additive, omitted from the document on every other row; one row per feed). `DefaultPlaylistFor(starter, state,
+ohgEnabled)` adds them on the starter's lower third, and `GraphicsPlayoutService.EnsureFeedRowsAsync` adds missing ones (newest
+`compact-solid`, else any lower third) when the OHG view model attaches or the engine first sends data. Question: `name` = the
+question, `title` = "from {asker}"; Headline: `name` = "name · location". Text is clipped to 256 UTF-8 bytes with an ellipsis (the
+compatibility lower third's field limit; Mukana questions run to 279 characters).
+
+**The engine supplies data; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Headline text is written into the row; on
+air it waits for Update like any edit. A new question is NOT written: it waits as `NextQuestion` (owner ruling 2026-11-14: the
+operator approves each question). The rail's Q&A row has a **Question approval** expander: approved count (this session, counted by
+the shell; Mukana reports no queue), the waiting question, **Approve** (fills the row; never shows it), **Skip** (the same question
+offered again stays skipped) and **Sync** (`ohg.mukana.sync`). An engine show/hide request (`ohg.gfx.question.in`/`.out`,
+`ohg.gfx.headline.in`/`.out` from Companion, OSC or the control API) runs the row's ordinary Show / Hide; a question show request
+approves the waiting question first. A row the engine showed is listed in the strip with owner `auto` until it leaves Program. The
+OHG tab's Question / Headline In and Out buttons call the rows directly (`IOhgFeedRows`, owner `playlist`). The OHG question no
+longer touches the caption track. Host side: [ohg-show-engine-host.md](ohg-show-engine-host.md).

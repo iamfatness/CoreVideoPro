@@ -44,6 +44,7 @@ describe("OverlayDirector", () => {
     expect(new OverlayDirector().state()).toEqual({
       nameplates: [],
       question: null,
+      questionVisible: false,
       headline: null,
       headlineVisible: false
     });
@@ -95,11 +96,20 @@ describe("OverlayDirector", () => {
     });
   });
 
-  it("hides the question when not visible", () => {
+  // P1 Task 12: hiding is a request; the question stays as data (the shell's Q&A row needs it).
+  it("drops the visibility request but keeps the question as data when not visible", () => {
     const director = new OverlayDirector();
     director.update({ ...hidden, question, questionVisible: true });
     expect(director.update({ ...hidden, question, questionVisible: false })).toBe(true);
-    expect(director.state().question).toBeNull();
+    expect(director.state().questionVisible).toBe(false);
+    expect(director.state().question?.text).toBe("Why does it work?");
+  });
+
+  it("carries a question that was never requested on screen", () => {
+    const director = new OverlayDirector();
+    expect(director.update({ ...hidden, question })).toBe(true);
+    expect(director.state().question?.askerName).toBe("Douglas");
+    expect(director.state().questionVisible).toBe(false);
   });
 
   it("shows no question when there is none", () => {
@@ -155,6 +165,7 @@ describe("OverlayDirector", () => {
     expect(director.state()).toEqual({
       nameplates: [],
       question: null,
+      questionVisible: false,
       headline: null,
       headlineVisible: false
     });
@@ -176,6 +187,7 @@ describe("OverlayDirector", () => {
       expect(director.state()).toEqual({
         nameplates: [],
         question: null,
+        questionVisible: false,
         headline,
         headlineVisible: true
       });
@@ -233,6 +245,7 @@ describe("OverlayDirector", () => {
       expect(director.state()).toEqual({
         nameplates: [],
         question: null,
+        questionVisible: false,
         headline,
         headlineVisible: true
       });

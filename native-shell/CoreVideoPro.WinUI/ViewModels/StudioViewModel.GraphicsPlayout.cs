@@ -121,7 +121,9 @@ public sealed partial class StudioViewModel
     }
 
     /// <summary>Pushes a Caption row through <see cref="CaptionText"/> (which the production sync sends as push-caption-cue).
-    /// Clear only clears the text this adapter pushed: a question the OHG engine put in the caption since is not the row's.</summary>
+    /// Clear only clears the text this adapter pushed: a caption another writer put there since (Magic Scene automation, a
+    /// core live-production patch) is not the row's. The OHG question no longer writes captions (P1 Task 12), but those
+    /// writers remain, so the ownership check stays.</summary>
     private sealed class CaptionAirAdapter(StudioViewModel owner) : ICaptionAir
     {
         private string? _pushed;

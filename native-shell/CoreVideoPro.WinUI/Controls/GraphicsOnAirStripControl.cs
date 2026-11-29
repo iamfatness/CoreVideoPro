@@ -165,7 +165,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     /// <summary>The chip's amber Update state: a playlist instance on Program whose row has edits not on air
     /// (<see cref="GraphicsPlayoutService.InstanceDirtyOnAir"/>, native truth).</summary>
     private static bool IsDirty(GraphicsPlayoutService playout, GraphicsStripItem item) =>
-        item.Owner is "playlist" or GraphicsPlayoutService.WebOwner or GraphicsPlayoutService.CaptionOwner && item.RowId.Length > 0 && playout.InstanceDirtyOnAir(item.InstanceId);
+        item.Owner is "playlist" or GraphicsPlayoutService.AutoOwner or GraphicsPlayoutService.WebOwner or GraphicsPlayoutService.CaptionOwner && item.RowId.Length > 0 && playout.InstanceDirtyOnAir(item.InstanceId);
 
     /// <summary>Update: the row's edits go to Program without replaying the entrance. A refusal shows on the row.</summary>
     private async Task UpdateRow(string rowId)

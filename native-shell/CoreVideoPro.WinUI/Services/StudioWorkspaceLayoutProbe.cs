@@ -213,6 +213,8 @@ internal static class StudioWorkspaceLayoutProbe
             new GraphicsPlaylistRow { Id = "rail-clock", Kind = GraphicsPlaylistRow.Title, Name = "Countdown", Hotkey = "F4", Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 300 } },
             new GraphicsPlaylistRow { Id = "rail-names", Kind = GraphicsPlaylistRow.Title, Name = "Panel names", Hotkey = "F5",
                 Variants = [new GraphicsPlaylistVariant { Id = "ada", Name = "Ada Lovelace", Title = "Analyst" }, new GraphicsPlaylistVariant { Id = "grace", Name = "Grace Hopper", Title = "Admiral" }] },
+            // P1 Task 12: the OHG Q&A question row (Feed) carries its approval queue in the rail.
+            new GraphicsPlaylistRow { Id = "rail-qa", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed },
         };
         var layouts = new[]
         {
@@ -296,6 +298,48 @@ internal static class StudioWorkspaceLayoutProbe
         if (!Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBox>().Where(Visible).Any(t => t.Text == "Rail lands in Studio today"))
             failures.Add("rail: selecting a row did not show its text in EDIT");
         checks.Add("rail: selecting a row shows its text fields in EDIT");
+
+        // qa-row-expander-lists-the-approved-queue-and-approve-does-not-show (P1 Task 12)
+        {
+            const string check = "qa-row-expander-lists-the-approved-queue-and-approve-does-not-show";
+            var playout = studio.GraphicsPlayout;
+            var qaInstance = GraphicsPlayoutService.InstanceIdFor("rail-qa", "");
+            await playout.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Probe: how is the panel funded?", "Ivy"));
+            await Task.Delay(200); page.UpdateLayout();
+            var queue = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().Where(Visible).FirstOrDefault(e => e.Tag as string == "question-queue");
+            if (queue is null) failures.Add($"{check}: the Q&A question row has no approval expander in the rail");
+            else
+            {
+                var queueTexts = Descendants(queue).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                if (!queueTexts.Contains("Probe: how is the panel funded?") || !queueTexts.Contains("from Ivy")) failures.Add($"{check}: the expander does not list the waiting question [{string.Join(" | ", queueTexts)}]");
+                if (!queueTexts.Contains("Approved this session: 0")) failures.Add($"{check}: the expander does not show the approved count before approval");
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-qa-queue.png"));
+                var approve = Descendants(queue).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible).FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Approve question");
+                if (approve is null || !approve.IsEnabled) failures.Add($"{check}: no enabled Approve in the expander");
+                else
+                {
+                    var programBefore = studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).ToArray();
+                    new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(approve).Invoke();
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    while (playout.ApprovedQuestions == 0 && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(30);
+                    await Task.Delay(200); page.UpdateLayout();
+                    var row = playout.Row("rail-qa");
+                    var name = row is not null && row.Fields.TryGetValue("name", out var value) ? value.GetString() : null;
+                    if (name != "Probe: how is the panel funded?") failures.Add($"{check}: Approve did not put the question on the row (name '{name}')");
+                    if (playout.ApprovedQuestions != 1 || playout.NextQuestion is not null) failures.Add($"{check}: after Approve the count is {playout.ApprovedQuestions} and a question still waits: {playout.NextQuestion is not null}");
+                    if (studio.GraphicsStrip.OnProgram.Any(i => i.InstanceId == qaInstance) || studio.GraphicsStrip.OnPreview.Any(i => i.InstanceId == qaInstance)
+                        || playout.IsRowPending("rail-qa") || !studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).SequenceEqual(programBefore))
+                        failures.Add($"{check}: Approve changed Program or Preview, or started a Show");
+                    var after = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().Where(Visible).FirstOrDefault(e => e.Tag as string == "question-queue");
+                    if (after is null || !Descendants(after).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == "Approved this session: 1"))
+                        failures.Add($"{check}: the expander does not show 'Approved this session: 1' after Approve");
+                }
+            }
+            // A second question waits through the fit checks below, so the expander is measured with content.
+            await playout.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Probe: a second question that is long enough to wrap across the rail width twice?", "Bo"));
+            await Task.Delay(150); page.UpdateLayout();
+            checks.Add($"{check}: the Q&A row's rail expander lists the waiting question with its asker and the approved count; Approve puts it on the row and counts it, and nothing goes to Preview or Program");
+        }
 
         static Windows.UI.Color? ColorOf(Brush? brush) => (brush as SolidColorBrush)?.Color;
         // rail-update-amber-on-dirty (Task 6): Program still shows older text than the row, so the ON AIR chip offers an
