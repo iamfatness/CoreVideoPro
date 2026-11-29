@@ -164,7 +164,7 @@ public sealed partial class SourcesWorkspaceControl : UserControl, IEditRevealSu
         foreach (var input in inputs)
             if (!_rows.ContainsKey(input.SlotNumber))
             {
-                var row = new SourcesTableRowControl(input, State.Inspect, Grade, ApplyState);
+                var row = new SourcesTableRowControl(input, State.Inspect, Grade, ApplyState, () => Studio);
                 _rows[input.SlotNumber] = row;
                 _rowsPanel.Children.Insert(inputs.TakeWhile(item => item != input).Count(item => _rows.ContainsKey(item.SlotNumber)), row);
             }
@@ -199,8 +199,8 @@ public sealed partial class SourcesWorkspaceControl : UserControl, IEditRevealSu
     }
     internal void Grade(ShowInputSlotViewModel? input)
     {
-        if (input?.SourceColorGradeId is not { Length: > 0 } id || Studio is null) return;
-        Studio.OpenColorGradeEditorCommand.Execute(id);
+        if (input is null || Studio is null) return;
+        SourceGradeLauncher.Open(Studio, input);
     }
     private StackPanel BuildQuality()
     {

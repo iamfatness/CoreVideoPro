@@ -580,40 +580,9 @@ public sealed partial class ShowMultiviewHost : UserControl
 
     private void UpdateClock() => ClockText.Text = MultiviewOverlayFormatting.FormatClock(DateTime.Now);
 
-    // Resolves the source identity the tile-click command (PreviewMultiviewTile / BuildSoloRoute)
-    // expects: a Participant.Id of the raw participant id for Zoom, or "capture:{id}" / "media:{id}".
-    private static ParticipantSurfaceTile ToSurfaceTile(MultiviewTile tile)
-    {
-        var routingId = ResolveRoutingId(tile);
-        return new ParticipantSurfaceTile
-        {
-            IsEmpty = string.IsNullOrWhiteSpace(routingId),
-            SourceIndex = tile.Slot + 1,
-            Participant = new Participant
-            {
-                Id = routingId,
-                Name = tile.Label,
-                Role = ParticipantRole.Guest,
-                Health = FeedHealth.Live
-            }
-        };
-    }
-
-    private static string ResolveRoutingId(MultiviewTile tile)
-    {
-        if (!string.IsNullOrWhiteSpace(tile.SourceId))
-        {
-            if (tile.SourceId.StartsWith("zoom:", StringComparison.Ordinal))
-            {
-                return tile.SourceId["zoom:".Length..];
-            }
-
-            // capture:{deviceId} and media:{assetId} are already the routing identity.
-            return tile.SourceId;
-        }
-
-        return tile.ParticipantId;
-    }
+    // The source identity the tile-click command expects lives in MultiviewSurfaceTiles (shared with the Source menu).
+    private static ParticipantSurfaceTile ToSurfaceTile(MultiviewTile tile) =>
+        MultiviewSurfaceTiles.ForSource(string.IsNullOrWhiteSpace(tile.SourceId) ? tile.ParticipantId : tile.SourceId, tile.Label, tile.Slot);
 
     // ----- Drag-to-reorder (EIC rearranges the source wall) -----
 

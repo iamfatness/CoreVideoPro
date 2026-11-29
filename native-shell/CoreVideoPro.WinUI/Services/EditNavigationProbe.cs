@@ -174,6 +174,55 @@ internal static class EditNavigationProbe
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot);
         Require(focusOk, "back-returns-focus-to-the-origin: focus is " + focused?.GetType().Name);
         checks.Add("back-returns-focus-to-the-origin");
+
+        // ---- Source menu on the Sources list (P6 task 9) ----
+        studio.ActiveTab = StudioTab.Inputs;
+        await Eventually(() => Descendants(stage).OfType<SourcesWorkspaceControl>().Any(w => w.IsLoaded));
+        var menuWorkspace = Descendants(stage).OfType<SourcesWorkspaceControl>().Single();
+        await Eventually(() => Descendants(menuWorkspace).OfType<SourcesTableRowControl>().Count() >= 3);
+        menuWorkspace.State.Query = ""; menuWorkspace.State.InspectorOpen = false;
+        var menuRows = Descendants(menuWorkspace).OfType<SourcesTableRowControl>().ToDictionary(r => r.Input.SlotNumber);
+        var row2 = menuRows[2];
+        menuWorkspace.State.SelectedInput = menuRows[1].Input;
+        studio.EditNavigation.Back();
+        var backBefore = studio.EditNavigation.CanGoBack;
+        studio.ActiveTab = StudioTab.Inputs;
+        await Task.Delay(200);
+        var rowFlyout = (MenuFlyout)row2.ContextFlyout;
+        async Task<MenuFlyoutItem> OpenAndFind(string text)
+        {
+            rowFlyout.ShowAt(row2);
+            await Eventually(() => rowFlyout.IsOpen && rowFlyout.Items.OfType<MenuFlyoutItem>().Any(i => i.Text.StartsWith(text, StringComparison.Ordinal)));
+            return rowFlyout.Items.OfType<MenuFlyoutItem>().First(i => i.Text.StartsWith(text, StringComparison.Ordinal));
+        }
+
+        var editItem = await OpenAndFind("Edit source");
+        Require(rowFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "menus-register-no-keyboard-accelerators: an item has a KeyboardAccelerator");
+        checks.Add("menus-register-no-keyboard-accelerators");
+        var canGoBackBefore = studio.EditNavigation.CanGoBack;
+        new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(editItem).Invoke();
+        await Eventually(() => ReferenceEquals(menuWorkspace.State.SelectedInput, row2.Input) && menuWorkspace.State.InspectorOpen);
+        Require(studio.ActiveTab == StudioTab.Inputs && studio.EditNavigation.CanGoBack == canGoBackBefore && !studio.EditNavigation.CanGoBack,
+            "sources-row-menu-edit-source-reveals-in-place: tab " + studio.ActiveTab + " canGoBack " + studio.EditNavigation.CanGoBack + " (before " + backBefore + ")");
+        checks.Add("sources-row-menu-edit-source-reveals-in-place");
+
+        var programBefore = studio.ActiveSceneId; var previewBefore = studio.PreviewSceneId;
+        var previewItem = await OpenAndFind("Send to Preview");
+        new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(previewItem).Invoke();
+        await Eventually(() => studio.PreviewSceneId != previewBefore || studio.PreviewSceneId.StartsWith("multiview-solo", StringComparison.Ordinal));
+        Require(studio.ActiveSceneId == programBefore, "sources-row-menu-send-to-preview-leaves-program: Program changed");
+        Require(studio.PreviewSceneId.StartsWith("multiview-solo", StringComparison.Ordinal), "sources-row-menu-send-to-preview-leaves-program: Preview is " + studio.PreviewSceneId);
+        checks.Add("sources-row-menu-send-to-preview-leaves-program");
+
+        studio.ActiveTab = StudioTab.Inputs;
+        row2.Focus(FocusState.Programmatic);
+        await Task.Delay(100);
+        rowFlyout.ShowAt(row2);
+        await Eventually(() => rowFlyout.IsOpen);
+        rowFlyout.Hide();
+        var rowFocused = await Settles(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == row2 || Ancestors(f).Contains(row2)));
+        Require(rowFocused, "escape-returns-focus-to-the-row: focus is " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot)?.GetType().Name);
+        checks.Add("escape-returns-focus-to-the-row");
         window.Content = new Grid();
     }
 

@@ -92,7 +92,8 @@ public sealed partial class SourcesPage
     private bool _propertiesOpen;
     private void SetWorkspace(StudioViewModel? studio)
     {
-        Workspace?.Dispose(); Workspace=studio is null?null:new(studio);Bindings.Update();
+        if(Workspace is not null&&ViewModel is {} prior&&ReferenceEquals(prior.SceneWorkspace,Workspace))prior.SceneWorkspace=null;
+        Workspace?.Dispose(); Workspace=studio is null?null:new(studio);if(studio is not null)studio.SceneWorkspace=Workspace;Bindings.Update();
         if (Workspace is not null)
         {
             Workspace.PropertyChanged += (_,e)=>

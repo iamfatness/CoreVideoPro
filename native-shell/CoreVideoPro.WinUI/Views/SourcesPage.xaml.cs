@@ -83,6 +83,7 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _editNavigation?.Unregister(this); _editNavigation = null;
+        if(ViewModel is {} owner&&ReferenceEquals(owner.SceneWorkspace,Workspace))owner.SceneWorkspace=null;
         Workspace?.Dispose();Workspace=null;
         _subscriptions.Unload();
         SceneCanvasEditor.SetCompositeSurface(null);
