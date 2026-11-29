@@ -36,6 +36,11 @@ std::optional<Json> entryFor(const GraphicsInstanceThumbnails& cache, const std:
   for (const auto& row : snapshot.asArray()) if (row.getString("subjectId") == subject) return row;
   return std::nullopt;
 }
+// Task 12: pixels come only from fetch(); "" when the key has no ready picture.
+std::string pixelsOf(const GraphicsInstanceThumbnails& cache, const std::string& key) {
+  const auto fetched = cache.fetch({key});
+  return fetched.empty() ? std::string() : fetched.front().pngBase64.asString();
+}
 }  // namespace
 
 TEST(GraphicsInstanceThumbnails, SizeIsBoundedTo160By90KeepingAspect) {
@@ -66,7 +71,7 @@ TEST(GraphicsInstanceThumbnails, SameKeyHitsTheCacheWithoutASecondRender) {
   EXPECT_EQ("ready", ready->getString("state"));
   EXPECT_EQ(160., ready->getNumber("width"));
   EXPECT_EQ(29., ready->getNumber("height"));
-  EXPECT_FALSE(ready->getString("pngBase64").empty());
+  EXPECT_FALSE(pixelsOf(cache, "key-1").empty());
   EXPECT_EQ("thumbnail-cached", cache.submit(jobFor("subject-b", "key-1")));
   EXPECT_FALSE(cache.takeWork().has_value());
   ASSERT_TRUE(entryFor(cache, "subject-b").has_value());
@@ -110,7 +115,7 @@ TEST(GraphicsInstanceThumbnails, BudgetRefusalPublishesBudgetRefusedAndCachesNot
   cache.complete("key-1", pngOf(100));
   ASSERT_TRUE(entryFor(cache, "subject-a").has_value());
   EXPECT_EQ("budget-refused", entryFor(cache, "subject-a")->getString("state"));
-  EXPECT_EQ("", entryFor(cache, "subject-a")->getString("pngBase64"));
+  EXPECT_EQ("", pixelsOf(cache, "key-1"));
   EXPECT_EQ(0u, budget.counters().cpuBytes);
   EXPECT_EQ("thumbnail-queued", cache.submit(jobFor("subject-a", "key-1")));
 }
@@ -125,7 +130,7 @@ TEST(GraphicsInstanceThumbnails, OversizedPngIsUnavailable) {
   ASSERT_TRUE(entry.has_value());
   EXPECT_EQ("unavailable", entry->getString("state"));
   EXPECT_EQ("thumbnail-too-large", entry->getString("reason"));
-  EXPECT_EQ("", entry->getString("pngBase64"));
+  EXPECT_EQ("", pixelsOf(cache, "key-1"));
   EXPECT_EQ(0u, budget.counters().cpuBytes);
 }
 
@@ -186,8 +191,11 @@ TEST(GraphicsInstanceThumbnails, PackageWorkerRendersAQueuedRowOffTheCaller) {
   EXPECT_LE(row.getNumber("width"), 160.);
   EXPECT_LE(row.getNumber("height"), 90.);
   EXPECT_TRUE(row.getNumber("width") == 160. || row.getNumber("height") == 90.);
-  EXPECT_FALSE(row.getString("pngBase64").empty());
-  EXPECT_LE(row.getString("pngBase64").size(), (GraphicsInstanceThumbnails::kMaxPngBytes + 2) / 3 * 4);
+  EXPECT_EQ(nullptr, row.get("pngBase64")) << "the snapshot carries no pixels (Task 12)";
+  const auto fetched = registry.fetchInstanceThumbnails({"compat-key"});
+  ASSERT_EQ(1u, fetched.size());
+  EXPECT_FALSE(fetched.front().pngBase64.asString().empty());
+  EXPECT_LE(fetched.front().pngBase64.asString().size(), (GraphicsInstanceThumbnails::kMaxPngBytes + 2) / 3 * 4);
 }
 
 TEST(GraphicsInstanceThumbnails, CapIsSixteenKiBAndTheBudgetIsChargedBase64) {
@@ -199,7 +207,7 @@ TEST(GraphicsInstanceThumbnails, CapIsSixteenKiBAndTheBudgetIsChargedBase64) {
   cache.complete("key-1", pngOf(GraphicsInstanceThumbnails::kMaxPngBytes));
   EXPECT_EQ("ready", entryFor(cache, "subject-a")->getString("state"));
   EXPECT_EQ(GraphicsInstanceThumbnails::base64Size(GraphicsInstanceThumbnails::kMaxPngBytes), budget.counters().cpuBytes);
-  EXPECT_EQ(budget.counters().cpuBytes, entryFor(cache, "subject-a")->getString("pngBase64").size());
+  EXPECT_EQ(budget.counters().cpuBytes, pixelsOf(cache, "key-1").size());
 }
 
 TEST(GraphicsInstanceThumbnails, OversizedRenderIsRedrawnSmallerUntilItFits) {
@@ -259,50 +267,130 @@ TEST(GraphicsInstanceThumbnails, RetainDropsSubjectsTheShellNoLongerShowsAndRele
   EXPECT_EQ(0u, budget.counters().cpuBytes);
 }
 
-// Final review I1 measurement: the worst-case row-thumbnail payload every core
-// snapshot carries (16 ready subjects at the 16 KiB cap, incompressible PNGs).
+// Task 12: the snapshot carries metadata and a revision; pixels come from fetch().
+TEST(GraphicsInstanceThumbnails, SnapshotCarriesMetadataAndRevisionsButNoPixels) {
+  GraphicsResourceBudget budget;
+  GraphicsInstanceThumbnails cache{budget};
+  uint64_t revision = 0;
+  EXPECT_TRUE(cache.snapshot(&revision).asArray().empty());
+  const auto empty = revision;
+  ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-a", "key-1")));
+  const auto pending = cache.snapshot(&revision).asArray().front();
+  EXPECT_GT(revision, empty) << "a new pending row bumps thumbnailsRevision";
+  EXPECT_EQ("pending", pending.getString("state"));
+  EXPECT_EQ(nullptr, pending.get("pngBase64"));
+  const auto afterSubmit = revision;
+  ASSERT_TRUE(cache.takeWork().has_value());
+  cache.complete("key-1", pngOf(1000));
+  const auto ready = cache.snapshot(&revision).asArray().front();
+  EXPECT_GT(revision, afterSubmit) << "a completed render bumps thumbnailsRevision";
+  EXPECT_EQ("ready", ready.getString("state"));
+  EXPECT_EQ(nullptr, ready.get("pngBase64")) << "no pixels ride the snapshot";
+  EXPECT_EQ(1000., ready.getNumber("pngBytes"));
+  EXPECT_EQ(160., ready.getNumber("width"));
+  EXPECT_EQ(29., ready.getNumber("height"));
+  const auto entryRevision = ready.getNumber("revision");
+  EXPECT_GT(entryRevision, 0.);
+  // A second subject showing the same picture carries the picture's revision; the list changed, so the counter moves.
+  const auto afterComplete = revision;
+  ASSERT_EQ("thumbnail-cached", cache.submit(jobFor("subject-b", "key-1")));
+  const auto shared = entryFor(cache, "subject-b");
+  ASSERT_TRUE(shared.has_value());
+  EXPECT_EQ(entryRevision, shared->getNumber("revision"));
+  cache.snapshot(&revision);
+  EXPECT_GT(revision, afterComplete);
+  // Pruning a subject is a change too; pruning nothing is not.
+  const auto beforeRetain = revision;
+  cache.retain({"subject-a", "subject-b"});
+  cache.snapshot(&revision);
+  EXPECT_EQ(beforeRetain, revision);
+  cache.retain({"subject-b"});
+  cache.snapshot(&revision);
+  EXPECT_GT(revision, beforeRetain);
+}
+
+TEST(GraphicsInstanceThumbnails, FetchReturnsPixelsForReadyKeysOnly) {
+  GraphicsResourceBudget budget;
+  GraphicsInstanceThumbnails cache{budget};
+  ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-a", "key-ready")));
+  ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-b", "key-pending")));
+  ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-c", "key-big")));
+  ASSERT_TRUE(cache.takeWork().has_value());
+  cache.complete("key-ready", pngOf(300));
+  ASSERT_TRUE(cache.takeWork().has_value());
+  ASSERT_TRUE(cache.takeWork().has_value());
+  cache.complete("key-big", pngOf(GraphicsInstanceThumbnails::kMaxPngBytes + 1));
+  const auto fetched = cache.fetch({"key-ready", "key-pending", "key-big", "key-unknown", "key-ready"});
+  ASSERT_EQ(1u, fetched.size()) << "only a ready key has pixels; a repeated key is answered once";
+  const auto& entry = fetched.front();
+  EXPECT_EQ("key-ready", entry.key);
+  EXPECT_EQ(160, entry.width);
+  EXPECT_EQ(29, entry.height);
+  EXPECT_EQ("test", entry.backend);
+  EXPECT_EQ(entryFor(cache, "subject-a")->getNumber("revision"), double(entry.revision));
+  EXPECT_EQ(GraphicsInstanceThumbnails::base64Size(300), entry.pngBase64.asString().size());
+  // The fetched string is the cached one (shared, not copied), so a fetch costs no pixel copy under the lock.
+  EXPECT_EQ(&cache.fetch({"key-ready"}).front().pngBase64.asString(), &entry.pngBase64.asString());
+}
+
+// Final review I1 / Task 12 measurement: what every core snapshot carries for
+// 16 ready max-size row thumbnails (now metadata only), and the cost of the
+// separate fetch that carries their pixels.
 TEST(GraphicsInstanceThumbnails, WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded) {
   GraphicsResourceBudget budget;
   GraphicsInstanceThumbnails cache{budget};
   std::mt19937 random(1234);
+  std::vector<std::string> keys;
   for (size_t i = 0; i < GraphicsInstanceThumbnails::kMaxSubjects; ++i) {
     const auto key = std::string(62, char('a' + i % 6)) + (i < 10 ? "0" : "") + std::to_string(i);
-    ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("row-" + std::to_string(i), key)));
+    // A realistic subject id: "row-" + a 32-hex-digit row id.
+    const auto subject = "row-" + std::string(30, char('0' + i % 10)) + (i < 10 ? "0" : "") + std::to_string(i);
+    ASSERT_EQ("thumbnail-queued", cache.submit(jobFor(subject, key)));
     ASSERT_TRUE(cache.takeWork().has_value());
     auto png = pngOf(GraphicsInstanceThumbnails::kMaxPngBytes);
     for (auto& byte : png.png) byte = uint8_t(random());
     png.width = 160; png.height = 90;
     cache.complete(key, png);
+    keys.push_back(key);
   }
   const auto rows = cache.snapshot();
   ASSERT_EQ(16u, rows.asArray().size());
   for (const auto& row : rows.asArray()) ASSERT_EQ("ready", row.getString("state"));
   constexpr int runs = 50;
-  size_t bytes = 0;
+  size_t bytes = 0, emptyBytes = Json(Json::Object{{"thumbnails", Json::Array{}}, {"thumbnailsRevision", 0}}).stringify().size();
   double snapshotUs = 0, stringifyUs = 0;
   for (int i = 0; i < runs; ++i) {
     const auto t0 = std::chrono::steady_clock::now();
-    Json wrapped(Json::Object{{"thumbnails", cache.snapshot()}});
+    uint64_t revision = 0;
+    auto list = cache.snapshot(&revision);
+    Json wrapped(Json::Object{{"thumbnails", std::move(list)}, {"thumbnailsRevision", double(revision)}});
     const auto t1 = std::chrono::steady_clock::now();
     bytes = wrapped.stringify().size();
     const auto t2 = std::chrono::steady_clock::now();
     snapshotUs += std::chrono::duration<double, std::micro>(t1 - t0).count();
     stringifyUs += std::chrono::duration<double, std::micro>(t2 - t1).count();
   }
-  std::printf("[thumbnail-snapshot-bench] subjects=16 pngBytes=%zu serializedBytes=%zu snapshotUs=%.1f stringifyUs=%.1f (mean of %d)\n",
-      GraphicsInstanceThumbnails::kMaxPngBytes, bytes, snapshotUs / runs, stringifyUs / runs, runs);
-  // For comparison, the pre-fix worst case (64 KiB PNGs) stringified the same way.
-  Json::Array old;
-  for (const auto& row : rows.asArray()) {
-    auto copy = row.asObject();
-    copy["pngBase64"] = std::string(GraphicsInstanceThumbnails::base64Size(64 * 1024), 'A');
-    old.emplace_back(std::move(copy));
+  std::printf("[thumbnail-snapshot-bench] subjects=16 pngBytes=%zu serializedBytes=%zu growthBytes=%zu snapshotUs=%.1f stringifyUs=%.1f (mean of %d)\n",
+      GraphicsInstanceThumbnails::kMaxPngBytes, bytes, bytes - emptyBytes, snapshotUs / runs, stringifyUs / runs, runs);
+  // The pixels now ride only a fetch: all 16 keys at once, shaped as the RPC reply carries them.
+  size_t fetchBytes = 0;
+  double fetchUs = 0, fetchStringifyUs = 0;
+  for (int i = 0; i < runs; ++i) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Json::Array out;
+    for (const auto& entry : cache.fetch(keys))
+      out.emplace_back(Json::Object{{"key", entry.key}, {"revision", double(entry.revision)}, {"width", entry.width},
+          {"height", entry.height}, {"backend", entry.backend}, {"pngBase64", entry.pngBase64}});
+    Json reply(Json::Object{{"id", 1}, {"ok", true}, {"type", "graphics-template-thumbnail-fetch"}, {"thumbnails", Json(std::move(out))}, {"missing", Json::Array{}}});
+    const auto t1 = std::chrono::steady_clock::now();
+    fetchBytes = reply.stringify().size();
+    const auto t2 = std::chrono::steady_clock::now();
+    fetchUs += std::chrono::duration<double, std::micro>(t1 - t0).count();
+    fetchStringifyUs += std::chrono::duration<double, std::micro>(t2 - t1).count();
   }
-  const auto o0 = std::chrono::steady_clock::now();
-  const auto oldBytes = Json(Json::Object{{"thumbnails", Json(std::move(old))}}).stringify().size();
-  const auto oldUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - o0).count();
-  std::printf("[thumbnail-snapshot-bench] pre-fix 64 KiB cap: serializedBytes=%zu stringifyUs=%.1f (one run)\n", oldBytes, oldUs);
-  // 16 x base64(16 KiB) = 349,568 bytes of pixels plus the row fields.
-  EXPECT_LT(bytes, 360u * 1024u);
-  EXPECT_GE(bytes, 16u * GraphicsInstanceThumbnails::base64Size(GraphicsInstanceThumbnails::kMaxPngBytes));
+  std::printf("[thumbnail-fetch-bench] keys=16 serializedBytes=%zu fetchUs=%.1f stringifyUs=%.1f (mean of %d)\n",
+      fetchBytes, fetchUs / runs, fetchStringifyUs / runs, runs);
+  // Task 12 target: thumbnails grow the snapshot by under 4 KB.
+  EXPECT_LT(bytes - emptyBytes, 4096u);
+  EXPECT_GE(fetchBytes, 16u * GraphicsInstanceThumbnails::base64Size(GraphicsInstanceThumbnails::kMaxPngBytes));
 }

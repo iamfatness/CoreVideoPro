@@ -55,7 +55,7 @@ public sealed partial class StudioViewModel
     private GraphicsRowThumbnails? _graphicsThumbnails;
     /// <summary>The row thumbnails the core rendered for the playlist (one request per content; see <see cref="GraphicsRowThumbnails"/>).</summary>
     public GraphicsRowThumbnails GraphicsThumbnails => _graphicsThumbnails ??= WireThumbnails(new GraphicsRowThumbnails(GraphicsLibrary, InvokeGraphicsActionAsync,
-        () => _bridge.LastSnapshot?.Graphics) { GuestEntries = () => GuestEntries });
+        () => _bridge.LastSnapshot?.Graphics, fetch: FetchGraphicsThumbnailsAsync) { GuestEntries = () => GuestEntries });
     /// <summary>The row id whose thumbnail changed; always raised on the UI thread. The rail and Manage write only that row's Image.</summary>
     public event Action<string>? GraphicsThumbnailChanged;
 

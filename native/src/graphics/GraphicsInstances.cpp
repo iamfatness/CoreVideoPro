@@ -1862,7 +1862,7 @@ void GraphicsInstances::publish() {
           {"refused", double(budget.refused)}, {"cpuLimit", double(budget.cpuLimit)},
           {"gpuLimit", double(budget.gpuLimit)}, {"preparationLimit", double(budget.preparationLimit)}}},
       {"templates", templatesPublication_->catalog}, {"templateInstalls", templatesPublication_->installs},
-      {"templatePacks", templatesPublication_->packs}, {"thumbnails", templatesPublication_->instanceThumbnails}, {"templateThumbnailPalette", templatesPublication_->thumbnailPalette},
+      {"templatePacks", templatesPublication_->packs}, {"thumbnails", templatesPublication_->instanceThumbnails}, {"thumbnailsRevision", double(templatesPublication_->instanceThumbnailsRevision)}, {"templateThumbnailPalette", templatesPublication_->thumbnailPalette},
       {"encodedTemplateAssetBytes", double(templatesPublication_->encodedAssetBytes)}, {"encodedTemplateAssetLimit", 128 * 1024 * 1024},
       {"sources", sources_->rows()}, {"sourceBindingStatus", sources_->status()}, {"lastResult", lastResult_}};
 }

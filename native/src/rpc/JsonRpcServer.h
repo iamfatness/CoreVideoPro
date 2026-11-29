@@ -41,6 +41,10 @@ class JsonRpcServer {
   // Comms (Zoom talkback) comms-* requests: engine-runtime only, never
   // coreMutex. nullopt for anything that is not a comms verb.
   [[nodiscard]] std::optional<Json> handleCommsWithoutCore(const Json& request);
+  // Graphics operate P2 Task 12: graphics-template-thumbnail-fetch hands out
+  // row thumbnail pixels from the thumbnail cache alone, never coreMutex and
+  // never a response-assembly slot. nullopt for any other request.
+  [[nodiscard]] std::optional<Json> handleThumbnailFetchWithoutCore(const Json& request);
   [[nodiscard]] Json finishDeferredEngineSpine(const DeferredEngineSpine& deferred);
   [[nodiscard]] Json spineSyncResponse(const Json& id, const Json& snapshot) const;
   [[nodiscard]] Json success(const Json& id, Json::Object payload) const;

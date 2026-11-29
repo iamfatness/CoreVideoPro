@@ -15,28 +15,38 @@ const Json::Array kEmptyArray;
 const Json::Object kEmptyObject;
 const std::string kEmptyString;
 
+// Runs of bytes that need no escape are appended in bulk (Graphics operate P2
+// Task 12: a per-character stream write cost ~25 ns/byte, about 8.6 ms for 16
+// base64 row thumbnails). The output is byte-identical to the per-character
+// writer it replaces (ImmutableJsonCapture.StringEscapingIsUnchangedForEveryByteValue).
 std::string escapeString(const std::string& value) {
-  std::ostringstream out;
-  out << '"';
-  for (char ch : value) {
+  std::string out;
+  out.reserve(value.size() + 2);
+  out += '"';
+  const char* data = value.data();
+  size_t run = 0;
+  for (size_t i = 0; i < value.size(); ++i) {
+    const char ch = data[i];
+    if (static_cast<unsigned char>(ch) >= 0x20 && ch != '"' && ch != '\\') continue;
+    out.append(data + run, i - run);
+    run = i + 1;
     switch (ch) {
-      case '"': out << "\\\""; break;
-      case '\\': out << "\\\\"; break;
-      case '\n': out << "\\n"; break;
-      case '\r': out << "\\r"; break;
-      case '\t': out << "\\t"; break;
-      default:
-        if (static_cast<unsigned char>(ch) < 0x20) {
-          out << "\\u00";
-          constexpr char hex[] = "0123456789abcdef";
-          out << hex[(ch >> 4) & 0xf] << hex[ch & 0xf];
-        } else {
-          out << ch;
-        }
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: {
+        constexpr char hex[] = "0123456789abcdef";
+        out += "\\u00";
+        out += hex[(ch >> 4) & 0xf];
+        out += hex[ch & 0xf];
+      }
     }
   }
-  out << '"';
-  return out.str();
+  out.append(data + run, value.size() - run);
+  out += '"';
+  return out;
 }
 
 class Parser {

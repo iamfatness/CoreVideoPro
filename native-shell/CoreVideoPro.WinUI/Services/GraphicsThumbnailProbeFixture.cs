@@ -18,7 +18,9 @@ internal sealed class GraphicsThumbnailProbeFixture
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _keys = new(StringComparer.Ordinal);       // subject -> accepted key
     private readonly List<string> _requests = [];                                         // subject of every request, in order
+    private readonly Dictionary<string, (long Revision, byte[] Png)> _pictures = new(StringComparer.Ordinal);   // key -> fixture picture
     private NativeGraphicsState _state = new();
+    private long _revision;
 
     /// <summary>A request whose fields mention this text is refused with a budget reason (the core's honest "no picture").</summary>
     public string RefuseWhenFieldsContain { get; init; } = "Over budget";
@@ -27,26 +29,40 @@ internal sealed class GraphicsThumbnailProbeFixture
 
     public GraphicsThumbnailProbeFixture(StudioViewModel studio)
     {
-        Thumbnails = new GraphicsRowThumbnails(studio.GraphicsLibrary, InvokeAsync, () => { lock (_gate) return _state; }, (_, _) => Task.CompletedTask);
+        Thumbnails = new GraphicsRowThumbnails(studio.GraphicsLibrary, InvokeAsync, () => { lock (_gate) return _state; }, (_, _) => Task.CompletedTask, fetch: FetchAsync);
         studio.UseGraphicsThumbnailsForProbe(Thumbnails);
     }
 
     public IReadOnlyList<string> Requests { get { lock (_gate) return [.. _requests]; } }
     public int RequestsFor(string rowId) { lock (_gate) return _requests.Count(r => r == GraphicsRowThumbnails.SubjectFor(rowId)); }
 
-    /// <summary>The state the core would carry now: <paramref name="state"/> plus a ready fixture picture for every accepted key.</summary>
+    /// <summary>The state the core would carry now: <paramref name="state"/> plus a ready entry (metadata only, as the core publishes it since
+    /// Task 12) for every accepted key; the fixture picture itself is served by the fetch.</summary>
     public NativeGraphicsState Publish(NativeGraphicsState state)
     {
         lock (_gate)
         {
-            _state = state with { Thumbnails = [.. _keys.Select(pair => new NativeGraphicsInstanceThumbnail {
-                SubjectId = pair.Key, Key = pair.Value, State = "ready", Backend = "probe-fixture", Width = 160, Height = 90, PngBase64 = Convert.ToBase64String(Picture(pair.Key)) })] };
+            foreach (var (subject, key) in _keys)
+                if (!_pictures.ContainsKey(key)) _pictures[key] = (_pictures.Count + 1, Picture(subject));
+            _state = state with { ThumbnailsRevision = ++_revision, Thumbnails = [.. _keys.Select(pair => new NativeGraphicsInstanceThumbnail {
+                SubjectId = pair.Key, Key = pair.Value, State = "ready", Width = 160, Height = 90, PngBytes = _pictures[pair.Value].Png.Length, Revision = _pictures[pair.Value].Revision })] };
             return _state;
         }
     }
 
     /// <summary>The state with no thumbnails yet (the core is still rendering).</summary>
-    public NativeGraphicsState Pending(NativeGraphicsState state) { lock (_gate) return _state = state with { Thumbnails = [] }; }
+    public NativeGraphicsState Pending(NativeGraphicsState state) { lock (_gate) return _state = state with { Thumbnails = [], ThumbnailsRevision = ++_revision }; }
+
+    private Task<NativeGraphicsThumbnailFetchResult> FetchAsync(IReadOnlyList<string> keys, CancellationToken cancellation)
+    {
+        lock (_gate)
+        {
+            var found = keys.Where(_pictures.ContainsKey).ToArray();
+            return Task.FromResult(new NativeGraphicsThumbnailFetchResult { Accepted = true, Missing = keys.Except(found).ToArray(),
+                Thumbnails = found.Select(k => new NativeGraphicsThumbnailPixels { Key = k, Revision = _pictures[k].Revision, Width = 160, Height = 90,
+                    Backend = "probe-fixture", PngBase64 = Convert.ToBase64String(_pictures[k].Png) }).ToArray() });
+        }
+    }
 
     private Task<NativeGraphicsOperationResult> InvokeAsync(string action, string request, CancellationToken cancellation)
     {

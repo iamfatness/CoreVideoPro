@@ -1402,6 +1402,10 @@ TEST(GraphicsSlots, ThumbnailCommandKeyFollowsFieldsAndNeedsNoInstance) {
   EXPECT_EQ(ada, thumbnail("Ada"));
   ASSERT_NE(nullptr, state.snapshot().get("thumbnails"));
   EXPECT_TRUE(state.snapshot().get("thumbnails")->isArray());
+  // Task 12: the graphics snapshot names a thumbnailsRevision; rows carry no pixels.
+  ASSERT_NE(nullptr, state.snapshot().get("thumbnailsRevision"));
+  EXPECT_TRUE(state.snapshot().get("thumbnailsRevision")->isNumber());
+  for (const auto& row : state.snapshot().get("thumbnails")->asArray()) EXPECT_EQ(nullptr, row.get("pngBase64"));
   // A bad subject is refused by name.
   Json::Object bad{{"schemaVersion", 1}, {"requestId", "thumb-bad"}, {"clientId", "test-client"}, {"coreEpoch", "test-core"},
       {"subjectId", "Row With Spaces"}, {"templateId", "compact-solid"}, {"templateVersion", 1}};

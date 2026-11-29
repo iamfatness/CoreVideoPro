@@ -118,6 +118,13 @@ class MediaCore {
   // Production startup only (main.cpp): the built-in style packs under
   // graphicsPacksDirectory() join the graphics catalog (slice 11).
   bool loadBuiltInGraphicsPacks(const std::string& dir) { return graphicsInstances_.loadBuiltInPacks(dir); }
+  // Row thumbnail pixels for graphics-template-thumbnail-fetch (P2 Task 12).
+  // Called WITHOUT coreMutex by the RPC loop: it reads only the thumbnail
+  // cache under that cache's own lock (graphicsInstances_ lives as long as
+  // the core), so a cosmetic fetch never queues for the core lock.
+  std::vector<graphics::GraphicsInstanceThumbnails::Fetched> graphicsThumbnailsUnlocked(const std::vector<std::string>& keys) const {
+    return graphicsInstances_.fetchThumbnails(keys);
+  }
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).

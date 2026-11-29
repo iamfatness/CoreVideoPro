@@ -21,8 +21,10 @@ class GraphicsTemplateRegistry {
     // Built-in style packs: [{id, name, genre, version, state, detail?, templates[]}]
     // and the palette the declarative thumbnails render under: {revision, palette}.
     rpc::Json packs, thumbnailPalette;
-    // Row thumbnails (P2): GraphicsInstanceThumbnails::snapshot(), newest first, at most 16.
+    // Row thumbnails (P2): GraphicsInstanceThumbnails::snapshot(), newest first, at most 16,
+    // metadata only; the revision is the snapshot's thumbnailsRevision (Task 12).
     rpc::Json instanceThumbnails = rpc::Json::Array{};
+    uint64_t instanceThumbnailsRevision = 0;
     std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions;
     uint64_t encodedAssetBytes = 0;
     uint64_t documentBytes = 0;
@@ -59,6 +61,12 @@ class GraphicsTemplateRegistry {
   // Keeps only these row-thumbnail subjects (final review I1); never takes the
   // registry mutex. Returns "thumbnail-subjects-retained".
   std::string retainInstanceThumbnails(const std::set<std::string>& subjectIds);
+  // The ready row-thumbnail pictures among `keys` (Task 12). Never takes the
+  // registry mutex (only the cache's own short lock), so the RPC loop answers
+  // graphics-template-thumbnail-fetch without coreMutex.
+  std::vector<GraphicsInstanceThumbnails::Fetched> fetchInstanceThumbnails(const std::vector<std::string>& keys) const {
+    return instanceThumbnails_.fetch(keys);
+  }
   // Frees an unused imported version's slot and document bytes. The caller
   // (the instance owner) decides in-use first; the registry refuses built-ins
   // and unknown versions. Contention is retryable, never waited on.

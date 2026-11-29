@@ -235,6 +235,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         CancellationToken cancellationToken = default) =>
         _supervisor.SetCaptureAudioSyncOffsetAsync(deviceId, offsetMs, cancellationToken);
 
+    public Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default) => _supervisor.FetchGraphicsThumbnailsAsync(keys, cancellationToken);
+
     public Task<NativeZoomGuestAvSyncAck> SetZoomGuestAvSyncOffsetAsync(
         string participantId, int offsetMs, CancellationToken cancellationToken = default) =>
         _supervisor.SetZoomGuestAvSyncOffsetAsync(participantId, offsetMs, cancellationToken);

@@ -18,6 +18,12 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
     private TimeSpan _clock = TimeSpan.FromHours(1);   // the injected clock: the fake delay advances it
     private Func<TimeSpan, CancellationToken, Task>? _delayOverride;
     private NativeGraphicsState _state = StateOf("core-a");
+    // Task 12: the fake core's thumbnail cache. Snapshots carry metadata only; pixels come from the fetch.
+    private readonly Dictionary<string, byte[]> _pixels = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _keyRevision = new(StringComparer.Ordinal);
+    private readonly List<string[]> _fetches = [];
+    private readonly Queue<NativeGraphicsThumbnailFetchResult> _fetchReplies = new();
+    private long _revision, _pictures;
 
     private static NativeGraphicsTemplate Template(string id, string runtime, params string[] fields) => new() {
         TemplateId = id, TemplateVersion = 1, Name = id, Family = "lower-third", Runtime = runtime, ManifestHash = id,
@@ -50,6 +56,19 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, Reason = "thumbnail-queued", ThumbnailKey = Hash(content) });
     }
 
+    private Task<NativeGraphicsThumbnailFetchResult> Fetch(IReadOnlyList<string> keys, CancellationToken cancellation)
+    {
+        lock (_sent) _fetches.Add([.. keys]);
+        if (_fetchReplies.Count > 0) return Task.FromResult(_fetchReplies.Dequeue());
+        var found = keys.Where(_pixels.ContainsKey).ToArray();
+        return Task.FromResult(new NativeGraphicsThumbnailFetchResult { Accepted = true,
+            Thumbnails = found.Select(k => new NativeGraphicsThumbnailPixels { Key = k, Revision = _keyRevision[k], Width = 160, Height = 90, Backend = "cpu", PngBase64 = Convert.ToBase64String(_pixels[k]) }).ToArray(),
+            Missing = keys.Except(found).ToArray() });
+    }
+
+    /// <summary>The core state with these row thumbnails, under a new thumbnailsRevision (as the core bumps it on every change).</summary>
+    private NativeGraphicsState With(IReadOnlyList<NativeGraphicsInstanceThumbnail> rows) => _state with { Thumbnails = rows, ThumbnailsRevision = ++_revision };
+
     private async Task<GraphicsRowThumbnails> Build(params GraphicsPlaylistRow[] rows)
     {
         var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Reason = "declined" }), () => _state); session.Observe(_state);
@@ -59,12 +78,13 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
             if (_delayOverride is { } custom) return custom(span, ct);
             lock (_delays) { _delays.Add(span); _clock += span; }
             return Task.CompletedTask;
-        }, () => { lock (_delays) return _clock; });
+        }, () => { lock (_delays) return _clock; }, Fetch);
     }
 
     private static string KeyOfBody(JsonElement input) => Hash(string.Join('|', new[] { "templateId", "templateVersion", "fields", "style", "palette", "image" }.Select(k => input.TryGetProperty(k, out var v) ? v.GetRawText() : "")));
     private (string Action, JsonElement Body)[] Sent { get { lock (_sent) return [.. _sent]; } }
     private string[][] Retains { get { lock (_sent) return [.. _retains]; } }
+    private string[][] Fetches { get { lock (_sent) return [.. _fetches]; } }
     private TimeSpan[] Backoffs { get { lock (_delays) return _delays.Where(d => d != GraphicsRowThumbnails.Debounce).ToArray(); } }
 
     private static byte[] Png(int width, int height)
@@ -75,8 +95,16 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(16, 4), (uint)width); BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(20, 4), (uint)height);
         return bytes;
     }
-    private static NativeGraphicsInstanceThumbnail Ready(string subject, string key, byte[]? png = null) =>
-        new() { SubjectId = subject, Key = key, State = "ready", Backend = "cpu", Width = 160, Height = 90, PngBase64 = Convert.ToBase64String(png ?? Png(160, 90)) };
+    /// <summary>A ready row as the core publishes it (no pixels); the picture goes into the fake core's cache for the fetch. The same key keeps
+    /// its picture revision unless a new picture is given.</summary>
+    private NativeGraphicsInstanceThumbnail Ready(string subject, string key, byte[]? png = null)
+    {
+        lock (_sent)
+        {
+            if (png is not null || !_keyRevision.ContainsKey(key)) { _pixels[key] = png ?? Png(160, 90); _keyRevision[key] = 1000 + ++_pictures; }
+            return new() { SubjectId = subject, Key = key, State = "ready", Width = 160, Height = 90, PngBytes = _pixels[key].Length, Revision = _keyRevision[key] };
+        }
+    }
 
     [Fact]
     public async Task RequestCarriesTheRowsTemplateFieldsAndPalette()
@@ -155,9 +183,10 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.Equal("Tonight", Sent[1].Body.GetProperty("fields").GetProperty("heading").GetString());
         // A different content is a different key: the picture of the first key is not the edited row's picture.
         Assert.NotEqual(KeyOfBody(Sent[0].Body), KeyOfBody(Sent[1].Body));
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[0].Body))] });
+        thumbnails.Observe(With([Ready("row-title", KeyOfBody(Sent[0].Body))])); await thumbnails.WhenIdleAsync();
         Assert.Null(thumbnails.Bytes("title"));
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[1].Body))] });
+        Assert.Empty(Fetches);   // a key the row does not show is never fetched
+        thumbnails.Observe(With([Ready("row-title", KeyOfBody(Sent[1].Body))])); await thumbnails.WhenIdleAsync();
         Assert.NotNull(thumbnails.Bytes("title"));
     }
 
@@ -197,40 +226,46 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var key = KeyOfBody(Sent[0].Body);
 
         // A stale-key entry (another look of the same subject) is never shown.
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", "0000-stale")] });
+        thumbnails.Observe(With([Ready("row-title", "0000-stale")]));
         Assert.Null(thumbnails.Bytes("title")); Assert.Empty(raised);
         // A pending entry for the right key has no picture yet.
-        thumbnails.Observe(_state with { Thumbnails = [new() { SubjectId = "row-title", Key = key, State = "pending" }] });
+        thumbnails.Observe(With([new() { SubjectId = "row-title", Key = key, State = "pending" }]));
         Assert.Null(thumbnails.Bytes("title")); Assert.Empty(raised);
 
-        var ready = _state with { Thumbnails = [Ready("row-title", key)] };
-        thumbnails.Observe(ready);
+        var ready = With([Ready("row-title", key)]);
+        thumbnails.Observe(ready); await thumbnails.WhenIdleAsync();
         var bytes = Assert.IsType<byte[]>(thumbnails.Bytes("title"));
         Assert.Equal(Png(160, 90), bytes);
         Assert.Equal(["title"], raised);
         Assert.Equal(key, thumbnails.KeyOf("title"));
 
-        // The same key again: no new decode, no event, and the very same array.
-        thumbnails.Observe(ready); thumbnails.Observe(ready);
+        // The same key again: no new fetch, no new decode, no event, and the very same array.
+        thumbnails.Observe(ready); thumbnails.Observe(ready); await thumbnails.WhenIdleAsync();
         Assert.Equal(["title"], raised);
+        Assert.Equal([key], Assert.Single(Fetches));
         Assert.Same(bytes, thumbnails.Bytes("title"));
         // The core dropping the entry from its carried list does not blank a picture the shell already decoded.
         thumbnails.Observe(_state);
         Assert.Same(bytes, thumbnails.Bytes("title"));
     }
 
-    // The core's wire shape (graphics.thumbnails) reads into Thumbnails, and a state with none serializes without the key (the
-    // graphics-shell vectors and the Mac shell see no new field).
+    // The core's wire shape (graphics.thumbnails, metadata only since Task 12, plus graphics.thumbnailsRevision) reads into Thumbnails,
+    // and a state with none serializes without either key (the graphics-shell vectors and the Mac shell see no new field).
     [Fact]
     public void TheCoresThumbnailListReadsFromTheWireAndAnEmptyOneIsNotWritten()
     {
-        var wire = JsonSerializer.Deserialize<NativeGraphicsState>("{\"coreEpoch\":\"c\",\"thumbnails\":[{\"subjectId\":\"row-guest\",\"key\":\"abc\",\"state\":\"ready\",\"reason\":\"\",\"backend\":\"cpu\",\"width\":160,\"height\":90,\"pngBase64\":\"AA==\"}]}",
-            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var wire = JsonSerializer.Deserialize<NativeGraphicsState>("{\"coreEpoch\":\"c\",\"thumbnailsRevision\":42,\"thumbnails\":[{\"subjectId\":\"row-guest\",\"key\":\"abc\",\"state\":\"ready\",\"reason\":\"\",\"width\":160,\"height\":90,\"pngBytes\":1234,\"revision\":7}]}", web)!;
         var entry = Assert.Single(wire.Thumbnails);
-        Assert.Equal(("row-guest", "abc", "ready", 160, 90), (entry.SubjectId, entry.Key, entry.State, entry.Width, entry.Height));
-        Assert.Equal("ready", entry.ToThumbnail().State);
-        Assert.DoesNotContain("thumbnails", JsonSerializer.Serialize(new NativeGraphicsState { CoreEpoch = "c" }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-        Assert.Contains("thumbnails", JsonSerializer.Serialize(wire, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.Equal(("row-guest", "abc", "ready", 160, 90, 1234, 7L), (entry.SubjectId, entry.Key, entry.State, entry.Width, entry.Height, entry.PngBytes, entry.Revision));
+        Assert.Equal(42, wire.ThumbnailsRevision);
+        Assert.DoesNotContain("pngBase64", JsonSerializer.Serialize(entry, web));   // no pixels on the snapshot model
+        Assert.DoesNotContain("thumbnails", JsonSerializer.Serialize(new NativeGraphicsState { CoreEpoch = "c" }, web));
+        Assert.Contains("thumbnails", JsonSerializer.Serialize(wire, web));
+        // The fetch reply carries the pixels.
+        var fetched = JsonSerializer.Deserialize<NativeGraphicsThumbnailFetchResult>("{\"ok\":true,\"thumbnails\":[{\"key\":\"abc\",\"revision\":7,\"width\":160,\"height\":90,\"backend\":\"cpu\",\"pngBase64\":\"AA==\"}],\"missing\":[\"def\"]}", web)!;
+        Assert.Equal(("abc", 7L, "AA=="), (fetched.Thumbnails[0].Key, fetched.Thumbnails[0].Revision, fetched.Thumbnails[0].PngBase64));
+        Assert.Equal(["def"], fetched.Missing);
         var result = JsonSerializer.Deserialize<NativeGraphicsOperationResult>("{\"accepted\":true,\"thumbnailKey\":\"abc\"}", new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Equal("abc", result.ThumbnailKey);
     }
@@ -241,8 +276,12 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var thumbnails = await Build(Title);
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
         var key = KeyOfBody(Sent[0].Body);
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", key, Png(10, 10))] });   // header says 10x10, entry says 160x90
+        var bad = With([Ready("row-title", key, Png(10, 10))]);   // header says 10x10, entry says 160x90
+        thumbnails.Observe(bad); await thumbnails.WhenIdleAsync();
         Assert.Null(thumbnails.Bytes("title"));
+        // The honest placeholder stays: the same picture revision is not fetched again in a storm.
+        for (var i = 0; i < 5; i++) { thumbnails.Observe(With(bad.Thumbnails)); await thumbnails.WhenIdleAsync(); }
+        Assert.Single(Fetches);
     }
 
     [Fact]
@@ -252,7 +291,7 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var refusals = new List<(string, string)>(); thumbnails.Refused += (row, reason) => refusals.Add((row, reason));
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
         var key = KeyOfBody(Sent[0].Body);
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", key)] });
+        thumbnails.Observe(With([Ready("row-title", key)])); await thumbnails.WhenIdleAsync();
         Assert.NotNull(thumbnails.Bytes("title"));
         var raised = new List<string>(); thumbnails.ThumbnailChanged += raised.Add;
 
@@ -314,7 +353,7 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.Equal(2, Sent.Length);
         Assert.Equal([TimeSpan.FromSeconds(1)], Backoffs);
         Assert.Empty(refusals);
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[1].Body))] });
+        thumbnails.Observe(With([Ready("row-title", KeyOfBody(Sent[1].Body))])); await thumbnails.WhenIdleAsync();
         Assert.NotNull(thumbnails.Bytes("title"));
     }
 
@@ -399,7 +438,7 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var thumbnails = await Build(Title, Guest);
         thumbnails.Request([Title, Guest]); await thumbnails.WhenIdleAsync();
         Assert.Empty(Retains);   // nothing stale yet
-        _state = _state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[0].Body)), Ready("row-guest", KeyOfBody(Sent[1].Body))] };
+        _state = With([Ready("row-title", KeyOfBody(Sent[0].Body)), Ready("row-guest", KeyOfBody(Sent[1].Body))]);
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
         Assert.Equal(["row-title"], Assert.Single(Retains));
         // A show with no thumbnailable rows prunes everything.
@@ -407,7 +446,7 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.Equal(2, Retains.Length);
         Assert.Empty(Retains[1]);
         // Once the core dropped them, nothing more is sent.
-        _state = _state with { Thumbnails = [] };
+        _state = With([]);
         thumbnails.Request([]); await thumbnails.WhenIdleAsync();
         Assert.Equal(2, Retains.Length);
     }
@@ -422,16 +461,16 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var thumbnails = await Build(Title);
         var raised = new List<string>(); thumbnails.ThumbnailChanged += raised.Add;
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
-        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[0].Body))] });
+        thumbnails.Observe(With([Ready("row-title", KeyOfBody(Sent[0].Body))])); await thumbnails.WhenIdleAsync();
         Assert.NotNull(thumbnails.Bytes("title")); raised.Clear();
 
         var edited = Title with { Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Heavier") } };
         thumbnails.Request([edited]); await thumbnails.WhenIdleAsync();
         var key = KeyOfBody(Sent[1].Body);
         // Pending: the old picture stays (smooth), nothing raised.
-        thumbnails.Observe(_state with { Thumbnails = [new() { SubjectId = "row-title", Key = key, State = "pending" }] });
+        thumbnails.Observe(With([new() { SubjectId = "row-title", Key = key, State = "pending" }]));
         Assert.Empty(raised);
-        var failed = _state with { Thumbnails = [new() { SubjectId = "row-title", Key = key, State = failedState, Reason = "no" }] };
+        var failed = With([new() { SubjectId = "row-title", Key = key, State = failedState, Reason = "no" }]);
         thumbnails.Observe(failed);
         Assert.Equal(["title"], raised);
         Assert.Null(thumbnails.Bytes("title")); Assert.Null(thumbnails.KeyOf("title"));
@@ -459,5 +498,86 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         _state = StateOf("core-a");
         thumbnails.Observe(_state); await thumbnails.WhenIdleAsync();
         Assert.Single(Sent);
+    }
+
+    // Task 12: pixels ride their own fetch, and only when thumbnailsRevision moved AND a shown row's key became ready with a new revision.
+    [Fact]
+    public async Task PixelsAreFetchedOnlyWhenARowsKeyBecomesReadyWithANewRevision()
+    {
+        var twin = Title with { Id = "twin" };   // the same content as Title, so the same key
+        var thumbnails = await Build(Title, Guest, twin);
+        thumbnails.Request([Title, Guest, twin]); await thumbnails.WhenIdleAsync();
+        var (title, guest) = (KeyOfBody(Sent[0].Body), KeyOfBody(Sent[1].Body));
+        Assert.Equal(title, KeyOfBody(Sent[2].Body));
+
+        thumbnails.Observe(With([new() { SubjectId = "row-title", Key = title, State = "pending" }, new() { SubjectId = "row-guest", Key = guest, State = "pending" }]));
+        await thumbnails.WhenIdleAsync();
+        Assert.Empty(Fetches);   // nothing ready: nothing fetched
+
+        var titleReady = Ready("row-title", title);
+        var pendingGuest = new NativeGraphicsInstanceThumbnail { SubjectId = "row-guest", Key = guest, State = "pending" };
+        var once = With([titleReady, pendingGuest, titleReady with { SubjectId = "row-twin" }]);
+        thumbnails.Observe(once); await thumbnails.WhenIdleAsync();
+        Assert.Equal([title], Assert.Single(Fetches));   // one key, once, although two rows show it
+        Assert.NotNull(thumbnails.Bytes("title"));
+        Assert.Same(thumbnails.Bytes("title"), thumbnails.Bytes("twin"));   // decoded once, cached by key
+
+        // The same revision any number of times, and a newer thumbnailsRevision that changed nothing for this key: no fetch.
+        thumbnails.Observe(once); thumbnails.Observe(once); await thumbnails.WhenIdleAsync();
+        thumbnails.Observe(With(once.Thumbnails)); await thumbnails.WhenIdleAsync();
+        Assert.Single(Fetches);
+
+        // The guest key becomes ready: only it is fetched.
+        thumbnails.Observe(With([titleReady, Ready("row-guest", guest), titleReady with { SubjectId = "row-twin" }])); await thumbnails.WhenIdleAsync();
+        Assert.Equal(2, Fetches.Length);
+        Assert.Equal([guest], Fetches[1]);
+        Assert.NotNull(thumbnails.Bytes("guest"));
+        // A re-render of the title key (a new picture revision) is fetched again.
+        thumbnails.Observe(With([Ready("row-title", title, Png(160, 90)), Ready("row-guest", guest)])); await thumbnails.WhenIdleAsync();
+        Assert.Equal(3, Fetches.Length);
+        Assert.Equal([title], Fetches[2]);
+    }
+
+    [Fact]
+    public async Task AKeyTheFetchNoLongerFindsKeepsThePlaceholderUntilANewRevision()
+    {
+        var thumbnails = await Build(Title);
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        var key = KeyOfBody(Sent[0].Body);
+        var ready = Ready("row-title", key);
+        _fetchReplies.Enqueue(new() { Accepted = true, Missing = [key] });   // evicted between the snapshot and the fetch
+        thumbnails.Observe(With([ready])); await thumbnails.WhenIdleAsync();
+        Assert.Null(thumbnails.Bytes("title"));
+        for (var i = 0; i < 5; i++) { thumbnails.Observe(With([ready])); await thumbnails.WhenIdleAsync(); }
+        Assert.Single(Fetches);   // not asked again in a storm
+        thumbnails.Observe(With([Ready("row-title", key, Png(160, 90))])); await thumbnails.WhenIdleAsync();
+        Assert.Equal(2, Fetches.Length);
+        Assert.NotNull(thumbnails.Bytes("title"));
+    }
+
+    [Theory]
+    [InlineData(GraphicsCommandGateway.ThumbnailYielded)]
+    [InlineData("graphics-command-overloaded")]
+    public async Task ABusyFetchBacksOffOneFourSixteenSecondsThenParks(string reason)
+    {
+        var thumbnails = await Build(Title);
+        var refusals = new List<(string, string)>(); thumbnails.Refused += (row, why) => { lock (refusals) refusals.Add((row, why)); };
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        var key = KeyOfBody(Sent[0].Body);
+        for (var i = 0; i < 4; i++) _fetchReplies.Enqueue(new() { Accepted = false, Reason = reason });
+        var ready = With([Ready("row-title", key)]);
+        thumbnails.Observe(ready); await thumbnails.WhenIdleAsync();
+        Assert.Equal(1 + GraphicsRowThumbnails.TransientBackoff.Count, Fetches.Length);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(16)], Backoffs);
+        Assert.Equal([("title", reason)], refusals);   // logged once, when it parks
+        Assert.Null(thumbnails.Bytes("title"));
+        for (var i = 0; i < 5; i++) thumbnails.Observe(With(ready.Thumbnails));
+        await thumbnails.WhenIdleAsync();
+        Assert.Equal(4, Fetches.Length);   // parked
+        // A new core epoch re-arms it once (the new core re-renders: the shell asks again, then fetches).
+        _state = StateOf("core-b") with { Thumbnails = ready.Thumbnails, ThumbnailsRevision = ++_revision };
+        thumbnails.Observe(_state); await thumbnails.WhenIdleAsync();
+        Assert.Equal(5, Fetches.Length);
+        Assert.NotNull(thumbnails.Bytes("title"));
     }
 }

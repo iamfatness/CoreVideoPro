@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace corevideo::graphics {
 // Row thumbnails (Graphics Operate P2): a passive, thread-safe cache and queue.
@@ -19,6 +20,10 @@ namespace corevideo::graphics {
 // it off every lock and completes it, so a thumbnail never touches the render
 // thread, coreMutex or Program pixels. Keys are the Program content hash of the
 // row's template + fields + palette + style + image, so one look renders once.
+//
+// Pixels never ride the core snapshot (Task 12): snapshot() carries per-subject
+// metadata and one revision counter; fetch() hands out the cached base64 PNGs of
+// ready keys for the lock-free graphics-template-thumbnail-fetch request.
 //
 // Lock order: the registry mutex may take this mutex, never the reverse.
 class GraphicsInstanceThumbnails {
@@ -29,11 +34,21 @@ class GraphicsInstanceThumbnails {
     compositor::LowerThirdAppearance appearance;
     std::string name, title;
   };
+  // One ready picture as fetch() returns it. pngBase64 is the cached string
+  // itself (a shared immutable lease), so a fetch copies no pixels.
+  struct Fetched {
+    std::string key, backend;
+    uint64_t revision = 0;
+    int width = 0, height = 0;
+    rpc::Json pngBase64;
+  };
   static constexpr int kMaxWidth = 160, kMaxHeight = 90;
-  // kMaxPngBytes (16 KiB, final review I1) bounds what every core snapshot can
-  // carry: 16 subjects x base64(16 KiB) is about 350 KB at worst. The budget is
-  // charged the base64 bytes the snapshot actually holds.
+  // kMaxPngBytes (16 KiB, final review I1) bounds one fetch reply: 16 keys x
+  // base64(16 KiB) is about 350 KB at worst. The budget is charged the base64
+  // bytes the cache holds.
   static constexpr size_t kMaxSubjects = 16, kMaxCached = 32, kMaxPending = 8, kMaxPngBytes = 16 * 1024;
+  // At most this many keys per fetch (the rows the shell can show).
+  static constexpr size_t kMaxFetchKeys = 16;
   // Boxes tried in order while a PNG is over kMaxPngBytes (PNG is lossless, so a
   // smaller picture is the only smaller encoding). Still too large at the last
   // box: published as unavailable / thumbnail-too-large.
@@ -58,14 +73,23 @@ class GraphicsInstanceThumbnails {
   // dropped and cached pictures no kept subject shows are released (final review I1).
   void retain(const std::set<std::string>& subjectIds);
   void complete(const std::string& key, const GraphicsThumbnailPng& png);
-  // Newest request first, at most kMaxSubjects:
-  // [{subjectId, key, state, reason, backend, width, height, pngBase64}],
+  // Newest request first, at most kMaxSubjects, metadata only (Task 12):
+  // [{subjectId, key, state, reason, width, height, pngBytes, revision}],
   // state = pending | ready | unavailable | unsupported | budget-refused.
-  rpc::Json snapshot() const;
+  // A ready row's revision is its picture's (shared by every subject showing
+  // it); *revision (thumbnailsRevision) moves whenever any row changes.
+  rpc::Json snapshot(uint64_t* revision = nullptr) const;
+  // The ready pictures among `keys` (each at most once, in order); keys that are
+  // pending, failed or unknown are left out. Copies shared leases under this
+  // mutex and nothing else; never touches coreMutex.
+  std::vector<Fetched> fetch(const std::vector<std::string>& keys) const;
 
  private:
   struct Entry {
-    rpc::Json row;  // {state:"ready", reason, backend, width, height, pngBase64}
+    rpc::Json row;  // {state:"ready", reason, width, height, pngBytes, revision}
+    rpc::Json pngBase64;  // the pixels: only fetch() hands them out
+    std::string backend;
+    uint64_t revision = 0;
     std::shared_ptr<GraphicsResourceBudget::RetainedLease> lease;
     uint64_t lastUse = 0;
   };
@@ -79,5 +103,6 @@ class GraphicsInstanceThumbnails {
   std::set<std::string> inFlight_;
   std::deque<Subject> subjects_;  // newest first
   uint64_t clock_ = 0;
+  uint64_t revision_ = 0;  // thumbnailsRevision: bumped on every published change
 };
 }  // namespace corevideo::graphics

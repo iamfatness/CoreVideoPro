@@ -32,26 +32,64 @@ public sealed record NativeGraphicsState
     /// <summary>The palette the declarative library thumbnails are rendering under (slice 11).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeGraphicsThumbnailPalette? TemplateThumbnailPalette { get; init; }
-    /// <summary>Row thumbnails the core rendered for graphics.template.thumbnail (P2 Task 10), newest request first, at most 16.</summary>
+    /// <summary>Row thumbnails the core rendered for graphics.template.thumbnail (P2 Task 10), newest request first, at most 16. Metadata
+    /// only since Task 12: the pixels come from <c>graphics-template-thumbnail-fetch</c>.</summary>
     [JsonIgnore] public IReadOnlyList<NativeGraphicsInstanceThumbnail> Thumbnails { get => ThumbnailsWire ?? []; init => ThumbnailsWire = value is { Count: > 0 } ? value : null; }
     // Written only when there is one, so a state with no row thumbnails serializes exactly as it did before (the graphics-shell vectors).
     [JsonPropertyName("thumbnails"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<NativeGraphicsInstanceThumbnail>? ThumbnailsWire { get; init; }
+    /// <summary>Moves whenever any row thumbnail entry changes (Task 12). The shell fetches pixels only after it moves. Written only when
+    /// non-zero, so a state with no row thumbnails serializes exactly as it did before.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long ThumbnailsRevision { get; init; }
 }
 
 /// <summary>One row thumbnail as the core published it: the subject that asked (<c>row-&lt;rowId&gt;</c>), the content-hash
 /// <see cref="Key"/> of the template, fields and palette it shows, and its state (pending, ready, unavailable, unsupported or
-/// budget-refused). Only a <c>ready</c> entry carries pixels.</summary>
+/// budget-refused). Metadata only (Task 12): a <c>ready</c> entry names its picture's <see cref="Revision"/> and size; the pixels
+/// come from <c>graphics-template-thumbnail-fetch</c> (<see cref="NativeGraphicsThumbnailPixels"/>).</summary>
 public sealed record NativeGraphicsInstanceThumbnail
 {
     public string SubjectId { get; init; } = "";
     public string Key { get; init; } = "";
     public string State { get; init; } = "not-requested";
     public string Reason { get; init; } = "";
-    public string Backend { get; init; } = "";
     public int Width { get; init; }
     public int Height { get; init; }
+    /// <summary>The PNG's byte length (ready, too-large and budget-refused entries).</summary>
+    public int PngBytes { get; init; }
+    /// <summary>A ready entry's picture revision, shared by every subject showing that picture; a new render is a new revision.</summary>
+    public long Revision { get; init; }
+}
+
+/// <summary>One ready row thumbnail's pixels, as <c>graphics-template-thumbnail-fetch</c> returns them (Task 12).</summary>
+public sealed record NativeGraphicsThumbnailPixels
+{
+    public string Key { get; init; } = "";
+    public long Revision { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public string Backend { get; init; } = "";
     public string PngBase64 { get; init; } = "";
-    public NativeGraphicsThumbnail ToThumbnail() => new() { State = State, Reason = Reason, Backend = Backend, Width = Width, Height = Height, PngBase64 = PngBase64 };
+    public NativeGraphicsThumbnail ToThumbnail() => new() { State = "ready", Backend = Backend, Width = Width, Height = Height, PngBase64 = PngBase64 };
+}
+
+/// <summary>The reply to <c>graphics-template-thumbnail-fetch</c>: the ready pictures among the asked keys, and the keys the core had no
+/// ready picture for. A refusal (no core, a busy cosmetic lane, a malformed request) carries its <see cref="Reason"/> and nothing else.</summary>
+public sealed record NativeGraphicsThumbnailFetchResult
+{
+    [JsonPropertyName("ok")] public bool Accepted { get; init; }
+    public string Reason { get; init; } = "";
+    public IReadOnlyList<NativeGraphicsThumbnailPixels> Thumbnails { get; init; } = [];
+    public IReadOnlyList<string> Missing { get; init; } = [];
+    public static NativeGraphicsThumbnailFetchResult Refuse(string reason) => new() { Accepted = false, Reason = reason };
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+    /// <summary>Reads the core's reply line: <c>{ok:true, thumbnails, missing}</c>, or <c>{ok:false, error:{code}}</c> as a refusal.</summary>
+    public static NativeGraphicsThumbnailFetchResult Parse(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+            return Refuse(root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+                error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String ? code.GetString()! : "thumbnail-fetch-failed");
+        return root.Deserialize<NativeGraphicsThumbnailFetchResult>(Web) ?? Refuse("thumbnail-fetch-failed");
+    }
 }
 
 /// <summary>One built-in style pack as the core loaded it. <see cref="State"/> is "ready" or "invalid"

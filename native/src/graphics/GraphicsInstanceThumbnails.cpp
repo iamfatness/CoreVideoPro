@@ -5,10 +5,10 @@
 namespace corevideo::graphics {
 using rpc::Json;
 namespace {
-Json rowOf(const std::string& state, const std::string& reason, const std::string& backend = {}, int width = 0, int height = 0,
-           Json pngBase64 = std::string()) {
-  return Json::Object{{"state", state}, {"reason", reason}, {"backend", backend}, {"width", width}, {"height", height},
-      {"pngBase64", std::move(pngBase64)}};
+// Metadata only (Task 12): the pixels stay in the cache entry for fetch().
+Json rowOf(const std::string& state, const std::string& reason, uint64_t revision, int width = 0, int height = 0, size_t pngBytes = 0) {
+  return Json::Object{{"state", state}, {"reason", reason}, {"width", width}, {"height", height},
+      {"pngBytes", double(pngBytes)}, {"revision", double(revision)}};
 }
 }  // namespace
 
@@ -25,6 +25,7 @@ std::string GraphicsInstanceThumbnails::submit(Job job) {
   std::lock_guard lock(mutex_);
   if (const auto found = cache_.find(job.key); found != cache_.end()) {
     found->second.lastUse = ++clock_;
+    ++revision_;  // the published list changed; the row keeps its picture's revision
     publishSubjectLocked(job.subjectId, job.key, found->second.row);
     return "thumbnail-cached";
   }
@@ -34,7 +35,7 @@ std::string GraphicsInstanceThumbnails::submit(Job job) {
     // At most kMaxPending renders outstanding (queued or on the worker).
     if (pending_.size() + inFlight_.size() >= kMaxPending) return "thumbnail-queue-full";
   }
-  publishSubjectLocked(job.subjectId, job.key, rowOf("pending", ""));
+  publishSubjectLocked(job.subjectId, job.key, rowOf("pending", "", ++revision_));
   if (!rendering) pending_.push_back(std::move(job));
   return "thumbnail-queued";
 }
@@ -54,22 +55,23 @@ bool GraphicsInstanceThumbnails::hasWork() const {
 }
 
 void GraphicsInstanceThumbnails::complete(const std::string& key, const GraphicsThumbnailPng& png) {
-  // Encode outside the lock; the published string is shared, never copied again.
+  // Encode outside the lock; the cached string is shared, never copied again.
   const bool encodable = png.supported && !png.png.empty() && png.png.size() <= kMaxPngBytes;
-  // The budget is charged what the snapshot carries: the base64 text, not the PNG.
+  // The budget is charged what the cache holds for fetch(): the base64 text, not the PNG.
   const Json encoded = encodable ? Json(modules::base64Encode(png.png.data(), png.png.size())) : Json(std::string());
   std::lock_guard lock(mutex_);
   inFlight_.erase(key);
+  const auto revision = ++revision_;
   Json row;
-  if (!png.supported) row = rowOf("unsupported", png.warning, png.backend);
-  else if (png.png.empty()) row = rowOf("unavailable", png.warning, png.backend);
-  else if (png.png.size() > kMaxPngBytes) row = rowOf("unavailable", "thumbnail-too-large", png.backend, png.width, png.height);
+  if (!png.supported) row = rowOf("unsupported", png.warning, revision);
+  else if (png.png.empty()) row = rowOf("unavailable", png.warning, revision);
+  else if (png.png.size() > kMaxPngBytes) row = rowOf("unavailable", "thumbnail-too-large", revision, png.width, png.height, png.png.size());
   else if (auto lease = budget_.tryRetain(encoded.asString().size()); !lease) {
     // The graphics budget said no: publish the refusal, keep nothing.
-    row = rowOf("budget-refused", "graphics-resource-budget", png.backend, png.width, png.height);
+    row = rowOf("budget-refused", "graphics-resource-budget", revision, png.width, png.height, png.png.size());
   } else {
-    row = rowOf("ready", png.warning, png.backend, png.width, png.height, encoded);
-    cache_[key] = Entry{row, std::move(lease), ++clock_};
+    row = rowOf("ready", png.warning, revision, png.width, png.height, png.png.size());
+    cache_[key] = Entry{row, encoded, png.backend, revision, std::move(lease), ++clock_};
     evictLocked();
   }
   for (auto& subject : subjects_) if (subject.key == key) subject.row = row;
@@ -86,8 +88,10 @@ GraphicsThumbnailPng GraphicsInstanceThumbnails::renderWithinCap(const std::func
 
 void GraphicsInstanceThumbnails::retain(const std::set<std::string>& subjectIds) {
   std::lock_guard lock(mutex_);
+  const auto before = subjects_.size();
   subjects_.erase(std::remove_if(subjects_.begin(), subjects_.end(), [&](const Subject& s) { return !subjectIds.count(s.subjectId); }),
       subjects_.end());
+  if (subjects_.size() != before) ++revision_;
   const auto shown = [&](const std::string& key) {
     return std::any_of(subjects_.begin(), subjects_.end(), [&](const Subject& s) { return s.key == key; });
   };
@@ -111,8 +115,24 @@ void GraphicsInstanceThumbnails::evictLocked() {
   }
 }
 
-Json GraphicsInstanceThumbnails::snapshot() const {
+std::vector<GraphicsInstanceThumbnails::Fetched> GraphicsInstanceThumbnails::fetch(const std::vector<std::string>& keys) const {
+  std::vector<Fetched> out;
   std::lock_guard lock(mutex_);
+  out.reserve(std::min(keys.size(), kMaxFetchKeys));
+  for (const auto& key : keys) {
+    if (out.size() >= kMaxFetchKeys) break;
+    if (std::any_of(out.begin(), out.end(), [&](const Fetched& f) { return f.key == key; })) continue;
+    const auto found = cache_.find(key);
+    if (found == cache_.end()) continue;
+    const auto& entry = found->second;
+    out.push_back({key, entry.backend, entry.revision, int(entry.row.getNumber("width")), int(entry.row.getNumber("height")), entry.pngBase64});
+  }
+  return out;
+}
+
+Json GraphicsInstanceThumbnails::snapshot(uint64_t* revision) const {
+  std::lock_guard lock(mutex_);
+  if (revision) *revision = revision_;
   Json::Array out;
   out.reserve(subjects_.size());
   for (const auto& subject : subjects_) {

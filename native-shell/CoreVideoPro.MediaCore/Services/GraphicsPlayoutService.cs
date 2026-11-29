@@ -293,7 +293,8 @@ public sealed partial class GraphicsPlayoutService
     /// disabled) before any side effect, so no scene is staged and no status claims a graphic the Take would not carry. The rule is
     /// the core's own (<see cref="GraphicsSlots.Interact"/>, the shared table): the same capacity-one slot, Full screen with a Lower
     /// third or Tile names, and Lower third with Tile names while the core's "Lower third hides tile names" is on. Free and Stack
-    /// rows are exempt; a layout's Tile names row is one group.</summary>
+    /// rows are exempt; a layout's Tile names row is one group. Until P4 the Tile names row is a stub that puts nothing on air, so it is
+    /// never refused against a Full screen row (nothing could be hidden); its other pairs are unchanged.</summary>
     private string? SlotConflict(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows)
     {
         var state = _observedGraphics ?? _observe();
@@ -305,12 +306,16 @@ public sealed partial class GraphicsPlayoutService
             {
                 var (a, b) = (claims[i], claims[j]);
                 if (!GraphicsSlots.Interact(a.Slot, b.Slot, a.Row.Id == b.Row.Id, suspends)) continue;
+                if (StubUnderFullScreen(a, b) || StubUnderFullScreen(b, a)) continue;
                 return a.Slot == b.Slot
                     ? $"{layout.Name}: {a.Row.Name} and {b.Row.Name} share the {GraphicsSlots.Label(a.Slot)} slot; only one can be on air. Set one to Stack instead or edit the layout."
                     : $"{layout.Name}: {a.Row.Name} ({GraphicsSlots.Label(a.Slot)}) and {b.Row.Name} ({GraphicsSlots.Label(b.Slot)}) cannot both be on air; the {GraphicsSlots.Label(a.Slot == GraphicsSlots.FullScreen || b.Slot == GraphicsSlots.FullScreen ? GraphicsSlots.FullScreen : GraphicsSlots.LowerThird)} would hide the other. Set one to Stack instead or edit the layout.";
             }
         return null;
     }
+
+    private static bool StubUnderFullScreen((GraphicsPlaylistRow Row, string Slot) stub, (GraphicsPlaylistRow Row, string Slot) other) =>
+        GraphicsTileNamesStub.Is(stub.Row) && other.Slot == GraphicsSlots.FullScreen;
 
     private async Task<NativeGraphicsOperationResult> CueLayout(string layoutId, Func<string, CancellationToken, Task<bool>> sceneSelect,
         GraphicsPlaylistEntry? programSubject, IReadOnlyList<GraphicsPlaylistEntry>? sceneGuests, CancellationToken cancellation, Func<string>? previewStamp)

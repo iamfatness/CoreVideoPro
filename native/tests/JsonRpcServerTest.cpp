@@ -1209,3 +1209,91 @@ TEST(JsonRpcServer, TerminalShutdownStopsProgramDeliveryBeforeWriterRetirement) 
   EXPECT_FALSE(observer->stoppedDuringRender);
   EXPECT_FALSE(observer->renderedAfterStop.load());
 }
+
+// Graphics operate P2 Task 12: row thumbnail pixels ride their own request,
+// answered without coreMutex and without a response-assembly slot, so a
+// thumbnail fetch never queues behind (or ahead of) an operator's command
+// for the core lock. The snapshot carries only thumbnail metadata.
+TEST(JsonRpcServer, ThumbnailFetchIsAnsweredWithoutCoreMutexOrAResponseAssemblySlot) {
+  struct Recorder : std::stringbuf {
+    std::mutex mutex; std::condition_variable changed; std::string text;
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+      { std::lock_guard lock(mutex); text.append(data, static_cast<size_t>(count)); }
+      changed.notify_all();
+      return count;
+    }
+    int overflow(int ch) override {
+      if (ch != EOF) { const char c = static_cast<char>(ch); xsputn(&c, 1); }
+      return ch;
+    }
+    bool waitFor(const std::string& needle) {
+      std::unique_lock lock(mutex);
+      return changed.wait_for(lock, std::chrono::seconds(30), [&] { return text.find(needle) != std::string::npos; });
+    }
+    std::string all() { std::lock_guard lock(mutex); return text; }
+  } buffer;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  std::latch entered{1}, release{1};
+  std::atomic<int> assemblies{0};
+  corevideo::rpc::JsonRpcServer server(core, {}, [&](const corevideo::core::CoreStateCapture& capture,
+      corevideo::core::SnapshotProjection kind) {
+    if (++assemblies == 1) { entered.count_down(); release.wait(); }
+    return capture.assemble(kind);
+  });
+  std::istringstream input(
+      "{\"id\":1,\"type\":\"snapshot\"}\n"
+      "{\"id\":2,\"type\":\"snapshot\"}\n"
+      "{\"id\":3,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"abc123\"]}\n"
+      "{\"id\":4,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[]}\n"
+      "{\"id\":5,\"type\":\"snapshot\"}\n");
+  std::ostream output(&buffer);
+  auto run = std::async(std::launch::async, [&] { server.run(input, output); });
+  if (!waitForLatch(entered)) { release.count_down(); run.get(); ASSERT_TRUE(false) << "response assembly was never reached"; }
+  // Snapshot 1 is stalled in assembly and snapshot 2 holds the pending slot:
+  // a command that needed a slot (or coreMutex after one) would wait here.
+  const bool answered = buffer.waitFor("\"id\":4");
+  const auto beforeRelease = buffer.all();
+  release.count_down();
+  run.get();
+  ASSERT_TRUE(answered) << "a thumbnail fetch waited behind response assembly";
+  EXPECT_EQ(std::string::npos, beforeRelease.find("\"id\":1,")) << beforeRelease;
+  std::map<int, corevideo::rpc::Json> responses;
+  std::istringstream lines(buffer.all()); std::string line;
+  while (std::getline(lines, line)) {
+    auto parsed = corevideo::rpc::Json::parse(line);
+    if (parsed && parsed->get("id") && parsed->get("id")->isNumber())
+      responses.emplace(static_cast<int>(parsed->getNumber("id")), *parsed);
+  }
+  ASSERT_EQ(5u, responses.size());
+  const auto& fetched = responses[3];
+  EXPECT_TRUE(fetched.get("ok")->asBool());
+  EXPECT_EQ("graphics-template-thumbnail-fetch", fetched.getString("type"));
+  ASSERT_NE(nullptr, fetched.get("thumbnails"));
+  EXPECT_TRUE(fetched.get("thumbnails")->asArray().empty());
+  ASSERT_NE(nullptr, fetched.get("missing"));
+  ASSERT_EQ(1u, fetched.get("missing")->asArray().size());
+  EXPECT_EQ("abc123", fetched.get("missing")->asArray().front().asString());
+  EXPECT_EQ(nullptr, fetched.get("snapshot")) << "a fetch reply carries no snapshot";
+  const auto& refused = responses[4];
+  EXPECT_FALSE(refused.get("ok")->asBool());
+  EXPECT_EQ("invalid-thumbnail-fetch", refused.get("error")->getString("code"));
+}
+
+TEST(JsonRpcServer, ThumbnailFetchRefusesMalformedOrTooManyKeys) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto code = [&](const std::string& request) {
+    const auto reply = server.handle(*corevideo::rpc::Json::parse(request));
+    return reply.get("ok")->asBool() ? std::string("ok") : reply.get("error")->getString("code");
+  };
+  std::string sixteen = "[", seventeen;
+  for (int i = 0; i < 16; ++i) sixteen += (i ? ",\"k" : "\"k") + std::to_string(i) + "\"";
+  seventeen = sixteen + ",\"k16\"]"; sixteen += "]";
+  EXPECT_EQ("ok", code("{\"id\":1,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":" + sixteen + "}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":2,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":" + seventeen + "}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":3,\"type\":\"graphics-template-thumbnail-fetch\"}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":4,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[1]}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":5,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"\"]}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":6,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"" + std::string(129, 'a') + "\"]}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":7,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"a b\"]}"));
+}

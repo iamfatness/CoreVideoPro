@@ -872,6 +872,21 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         }
     }
 
+    /// <summary>Graphics operate P2 Task 12: the PNGs of ready row-thumbnail keys. The core answers from its thumbnail cache without
+    /// coreMutex or a response-assembly slot; the snapshot carries only thumbnail metadata.</summary>
+    public async Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await SendAsync(
+            new Dictionary<string, object?>
+            {
+                ["id"] = NextId(),
+                ["type"] = "graphics-template-thumbnail-fetch",
+                ["keys"] = keys.ToArray()
+            }, cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
+        using (response) return NativeGraphicsThumbnailFetchResult.Parse(response.RootElement);
+    }
+
     public async Task<NativeZoomGuestAvSyncAck> SetZoomGuestAvSyncOffsetAsync(
         string participantId, int offsetMs, CancellationToken cancellationToken = default)
     {

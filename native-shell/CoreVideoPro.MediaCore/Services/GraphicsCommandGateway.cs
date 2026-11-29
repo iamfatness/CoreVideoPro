@@ -13,6 +13,7 @@ public sealed class GraphicsCommandGateway
     private readonly Func<NativeMediaCoreStateSnapshot?> _observe;
     private readonly Func<IReadOnlyList<NativeMediaCoreCommand>, CancellationToken, Task<NativeMediaCoreStateSnapshot>> _send;
     private readonly IGraphicsPackageReader? _packages;
+    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<NativeGraphicsThumbnailFetchResult>>? _fetch;
     private int _sending, _sendingThumbnail;
     /// <summary>graphics.authority.set keeps its id but only selects "instances" (P1 Task 10, #1166).</summary>
     public const string ThumbnailAction = "graphics.template.thumbnail";
@@ -24,11 +25,14 @@ public sealed class GraphicsCommandGateway
         : this(() => bridge.Running && bridge.Profile?.HasAvailableCapability("graphics-instances") == true, () => bridge.LastSnapshot,
             (commands, cancellation) => bridge.SyncAsync(commands, cancellationToken: cancellation),
             new GraphicsPackageReader(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT") ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics"))) { }
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics")),
+            (keys, cancellation) => bridge.FetchGraphicsThumbnailsAsync(keys, cancellation)) { }
 
+    /// <param name="fetch">Row thumbnail pixels (<c>graphics-template-thumbnail-fetch</c>, P2 Task 12); null when the transport has none.</param>
     public GraphicsCommandGateway(Func<bool> running, Func<NativeMediaCoreStateSnapshot?> observe,
-        Func<IReadOnlyList<NativeMediaCoreCommand>, CancellationToken, Task<NativeMediaCoreStateSnapshot>> send, IGraphicsPackageReader? packages = null)
-        => (_running, _observe, _send, _packages) = (running, observe, send, packages);
+        Func<IReadOnlyList<NativeMediaCoreCommand>, CancellationToken, Task<NativeMediaCoreStateSnapshot>> send, IGraphicsPackageReader? packages = null,
+        Func<IReadOnlyList<string>, CancellationToken, Task<NativeGraphicsThumbnailFetchResult>>? fetch = null)
+        => (_running, _observe, _send, _packages, _fetch) = (running, observe, send, packages, fetch);
 
     public Task<NativeGraphicsOperationResult> InvokeAsync(string action, string request,
         CancellationToken cancellationToken = default) => InvokeCoreAsync(action, request, false, cancellationToken);
@@ -84,6 +88,25 @@ public sealed class GraphicsCommandGateway
         }
         catch (MediaCoreCommandOverloadedException) { return Refuse(requestId, "graphics-command-overloaded"); }
         finally { Volatile.Write(ref thumbnail ? ref _sendingThumbnail : ref _sending, 0); }
+    }
+
+    /// <summary>Fetches the PNGs of up to 16 ready row-thumbnail keys (P2 Task 12). Cosmetic: it shares the row-thumbnail lane, so it is
+    /// not sent while an operator command (or another thumbnail send) is in flight (<see cref="ThumbnailYielded"/>), and an operator
+    /// command never sees it. The core answers it without coreMutex. Never throws for a refusal.</summary>
+    public async Task<NativeGraphicsThumbnailFetchResult> FetchThumbnailsAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (keys.Count is 0 or > GraphicsRowThumbnails.MaxRows || keys.Any(k => string.IsNullOrEmpty(k) || k.Length > 128))
+            return NativeGraphicsThumbnailFetchResult.Refuse("invalid-thumbnail-fetch");
+        if (_fetch is null) return NativeGraphicsThumbnailFetchResult.Refuse("thumbnail-fetch-unavailable");
+        if (!_running()) return NativeGraphicsThumbnailFetchResult.Refuse("graphics-native-state-unavailable");
+        if (Volatile.Read(ref _sending) != 0) return NativeGraphicsThumbnailFetchResult.Refuse(ThumbnailYielded);
+        if (Interlocked.CompareExchange(ref _sendingThumbnail, 1, 0) != 0) return NativeGraphicsThumbnailFetchResult.Refuse(ThumbnailYielded);
+        try { return await _fetch(keys, cancellationToken).ConfigureAwait(false); }
+        catch (MediaCoreCommandOverloadedException) { return NativeGraphicsThumbnailFetchResult.Refuse("graphics-command-overloaded"); }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or IOException or JsonException)
+        { return NativeGraphicsThumbnailFetchResult.Refuse("thumbnail-fetch-failed: " + ex.Message); }
+        finally { Volatile.Write(ref _sendingThumbnail, 0); }
     }
 
     private static NativeGraphicsOperationResult Refuse(string requestId, string reason) =>

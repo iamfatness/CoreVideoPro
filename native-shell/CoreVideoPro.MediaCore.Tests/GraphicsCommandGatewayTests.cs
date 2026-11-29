@@ -131,6 +131,47 @@ public sealed class GraphicsCommandGatewayTests
         Assert.True((await thumbnail).Accepted);
     }
 
+    // Task 12: row thumbnail pixels are fetched on the same cosmetic lane. A fetch yields to an operator command (and to another
+    // thumbnail send), and an operator command is never refused or delayed because a fetch is in flight.
+    [Fact]
+    public async Task ThumbnailFetchSharesTheThumbnailLaneAndYieldsToOperators()
+    {
+        var fetchHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fetched = new List<string[]>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, async (commands, _) => {
+            operatorStarted.TrySetResult(); await operatorHeld.Task;
+            return Ack(commands[0], reason: "ok") with { Graphics = Observed with { LastResult = new() { RequestId = commands[0].ExtensionData!["graphics"].GetProperty("requestId").GetString()!, Accepted = true, Reason = "ok" } } };
+        }, fetch: async (keys, _) => {
+            lock (fetched) fetched.Add([.. keys]);
+            fetchStarted.TrySetResult(); await fetchHeld.Task;
+            return new NativeGraphicsThumbnailFetchResult { Accepted = true, Thumbnails = [new() { Key = keys[0], Revision = 3, Width = 160, Height = 90, PngBase64 = "AA==" }] };
+        });
+        var fetch = gateway.FetchThumbnailsAsync(["abc"]);
+        await fetchStarted.Task;
+        // A second fetch while one is in flight yields (transient); it never queues behind it.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.FetchThumbnailsAsync(["def"])).Reason);
+        // The operator's Show is admitted at once, not "overloaded".
+        var operatorShow = gateway.InvokeAsync("graphics.instance.trigger", Request("\"action\":\"show\"", "operator-show"));
+        await operatorStarted.Task;
+        fetchHeld.SetResult();
+        var first = await fetch;
+        Assert.True(first.Accepted);
+        Assert.Equal(("abc", 3L), (first.Thumbnails[0].Key, first.Thumbnails[0].Revision));
+        // While the operator command is in flight a fetch is not sent at all.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.FetchThumbnailsAsync(["abc"])).Reason);
+        operatorHeld.SetResult();
+        Assert.True((await operatorShow).Accepted);
+        Assert.Single(fetched);
+        // Bounded before the transport: 1..16 keys.
+        Assert.Equal("invalid-thumbnail-fetch", (await gateway.FetchThumbnailsAsync([])).Reason);
+        Assert.Equal("invalid-thumbnail-fetch", (await gateway.FetchThumbnailsAsync(Enumerable.Range(0, 17).Select(i => "k" + i).ToArray())).Reason);
+        Assert.Single(fetched);
+        // A gateway with no fetch transport says so (the row keeps its placeholder), it never throws.
+        var bare = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => throw new InvalidOperationException());
+        Assert.Equal("thumbnail-fetch-unavailable", (await bare.FetchThumbnailsAsync(["abc"])).Reason);
+    }
+
     [Fact]
     public void ImportsAreBoundedOpaqueNativeWorkAndInstalledVersionsUseTypedFields()
     {

@@ -389,19 +389,32 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   after library thumbnails, off every lock and never on the render thread or
   under coreMutex (`renderGraphicsInstanceThumbnail`, 160×90 max, the library
   thumbnail's raster path). The snapshot's `graphics.thumbnails` lists at most
-  16 subjects, newest first: `{subjectId, key, state: pending | ready |
-  unavailable | unsupported | budget-refused, reason, backend, width, height,
-  pngBase64}`. The cache holds 32 entries (LRU, never evicting a published
+  16 subjects, newest first, **metadata only** (P2 Task 12): `{subjectId, key,
+  state: pending | ready | unavailable | unsupported | budget-refused, reason,
+  width, height, pngBytes, revision}`, plus one `graphics.thumbnailsRevision`
+  that moves whenever any entry changes. A ready entry's `revision` is its
+  picture's (shared by every subject showing it; a new render is a new
+  revision). The pixels come only from `graphics-template-thumbnail-fetch`
+  (below). The cache holds 32 entries (LRU, never evicting a published
   subject's entry while another can go). Each PNG is capped at 16 KiB (final
   review I1): a render over the cap at 160×90 is redrawn at 120×68, then 80×45
   (`GraphicsInstanceThumbnails::renderWithinCap`, PNG is lossless so a smaller
   picture is the only smaller encoding), and one still over the cap publishes
   `unavailable` / `thumbnail-too-large`. The budget is charged the base64 bytes
-  the snapshot carries (`tryRetain`); a refusal caches nothing. Every snapshot
-  and sync reply carries these rows, so the worst case is bounded: 16 ready
-  max-size thumbnails serialize to 352,454 bytes (native bench
-  `WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded`; about 1.4 MB at the
-  old 64 KiB cap). Pruning: `graphics-template-thumbnail {retainSubjects: [ids]}`
+  the cache holds (`tryRetain`); a refusal caches nothing. Every snapshot and
+  sync reply carries the metadata rows: 16 ready max-size thumbnails add 3,340
+  bytes and about 29 µs of serialization (native bench
+  `WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded`; before Task 12 the
+  pixels rode every reply, 352,454 bytes and 8.7 ms). **Pixels:**
+  `graphics-template-thumbnail-fetch {keys: [1..16 tokens]}` is a top-level
+  request (not a graphics command) that the RPC loop answers without coreMutex
+  and without a response-assembly slot: `MediaCore::graphicsThumbnailsUnlocked`
+  copies the cached base64 strings (shared leases) under the thumbnail cache's
+  own lock, and the reply `{type, thumbnails: [{key, revision, width, height,
+  backend, pngBase64}], missing: [keys]}` lists ready keys only; anything else
+  (malformed, more than 16, an empty key) is `invalid-thumbnail-fetch`. All 16
+  at the cap serialize to 351,973 bytes in about 0.57 ms (string escaping copies
+  plain runs in bulk since Task 12). Pruning: `graphics-template-thumbnail {retainSubjects: [ids]}`
   (no `subjectId`/`templateId`, at most 16 ids, else `invalid-thumbnail-retain`)
   keeps only those subjects, drops their queued renders and releases cached
   pictures no kept subject shows, answering `thumbnail-subjects-retained`; the
@@ -411,7 +424,14 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
 - **Row thumbnails (shell, P2).** `GraphicsRowThumbnails` (MediaCore) asks for each playlist row's picture and
   `GraphicsThumbnailImageCache` (WinUI, 32 `BitmapImage`s, UI thread only) turns the PNG into a bitmap. The rail and Manage
   rows carry a fixed 64x36 box (F-key badge, thumbnail, name); the `Image` inside it is written in place and only when the
-  row's thumbnail key changes (never a rebuilt card or list; no layout jump). Request: `graphics.template.thumbnail`
+  row's thumbnail key changes (never a rebuilt card or list; no layout jump). Pixels (P2 Task 12): the snapshot carries only
+  metadata; when `thumbnailsRevision` moves and a shown row's accepted key is `ready` with a revision the shell has not decoded,
+  the background loop fetches the PNGs (`GraphicsCommandGateway.FetchThumbnailsAsync`, one call for up to 16 distinct keys, on
+  the same cosmetic lane as the render request: it yields to an operator command with `thumbnail-yielded` and an operator
+  command never sees it). Decoded pictures are cached by key and revision, so rows sharing a look are fetched and decoded once.
+  A key the fetch does not return, or whose PNG fails its header check, keeps the placeholder until the core publishes a new
+  revision (no re-fetch storm); a busy fetch uses the same 1 s / 4 s / 16 s backoff, parks, logs once and is re-armed by a new
+  epoch or the library becoming ready. A new epoch drops the cached pictures (the new core numbers revisions afresh). Request: `graphics.template.thumbnail`
   through the gateway with `subjectId = "row-" + rowId`, the row's template, the same fields Show would send (Sources text,
   mappings, row values, for a Guest row its first routed entry, for a names list its first line), `style` for a compatibility
   look and the resolved `palette` for a declarative one, `image` when set. No request for Web page, Caption, Tile names, a
@@ -430,8 +450,8 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   `graphics: no thumbnail for row '<id>': <reason>`, drops the row's
   old picture (it is no longer that content) and leaves the placeholder; nothing is drawn that the core did not render. The
   shell shows the PNG of the key the core accepted and nothing else: an entry with another key, a `pending`,
-  `unavailable` or `budget-refused` entry, or a PNG whose header disagrees with its size shows no picture. It decodes
-  once per key and keeps the decoded picture when the core drops the entry from its carried 16. Probe checks:
+  `unavailable` or `budget-refused` entry, or a PNG whose header disagrees with its size shows no picture. It fetches and
+  decodes once per key and revision and keeps the decoded picture when the core drops the entry from its carried 16. Probe checks:
   `rail-row-shows-core-thumbnail`, `manage-row-shows-core-thumbnail` (a probe fixture stands in for the core and its
   pictures are synthetic mock-ups, not renders).
 - **Colours by role.** A pack look shows one `CvColorField` per palette colour
@@ -1137,7 +1157,9 @@ the per-tile Show. See "Tile names stub and layout Guest rows (P2 Task 8)" below
 
 Rail and Manage rows show a 64x36 picture of what Show would draw. The core renders it (`graphics-template-thumbnail`, at most
 160x90 PNG, 16 KiB, cached by Program's content hash, budget-charged, 8 queued) and the shell asks over its own gateway lane,
-so a thumbnail can be late or refused but never makes an operator command refuse. A refused or missing picture is an honest
+so a thumbnail can be late or refused but never makes an operator command refuse. The snapshot carries only thumbnail metadata
+and `thumbnailsRevision`; the pixels come from the lock-free `graphics-template-thumbnail-fetch`, fetched only when a row's key
+becomes ready with a new revision, so no operator reply or snapshot poll pays for pictures (P2 Task 12). A refused or missing picture is an honest
 empty box (WEB / CC / TILES labels for rows with no template render), never a stale picture of other content. Wire and shell
 detail are in the "Row thumbnails (core, P2)" and "Row thumbnails (shell, P2)" bullets under "One truth for Preview and Program".
 
@@ -1702,5 +1724,5 @@ Right-click or the Menu key on a row card (the rail and Graphics → Manage, sam
 ## Tile names stub and layout Guest rows (P2 Task 8)
 
 - `GraphicsPlaylistRow.TileNames` (`"tileNames"`): one per show, slot fixed to `tile-names`, no stack, names list or data binding; a template is optional (lower-third family in the Manage picker). In P2 it is a stub: Cue, Show, To Preview, F-key and `graphics.row.toggle` are refused with `GraphicsTileNamesStub.NotYet` and create no instance. P4 replaces the refusals with the per-tile Show.
-- Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows whose slots interact (the shared table above) are refused, and the layout disabled, before any side effect (slots-enabled hosts only).
+- Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows whose slots interact (the shared table above) are refused, and the layout disabled, before any side effect (slots-enabled hosts only). Exception until P4 (Task 12): the Tile names stub is never refused against a Full screen row, because the stub puts nothing on air; its pair with a Lower third (while "Lower third hides tile names" is on) is still refused, and P4 testing should expect the Full screen pair to be refused again once the stub shows plates.
 - `GraphicsTileNamesMigration.Migrate` (pure) moves layouts with a Guest row on a scene routing 2+ people to the Tile names row, once per show (`GraphicsShowDocument.TileNamesMigrated`), logging each change to launch.log and showing a session-only Manage notice. It waits while the show has no playlist or layouts. `ApplyAsync` runs it: when it changes anything, it first copies the document once to `<name>.pre-tile-names-<yyyyMMddHHmmss>.bak` beside it (`GraphicsDocumentStore.BackupOnceAsync`, never replacing an earlier copy), logs the path and names the file in the notice; a backup that cannot be written stops the migration with the show unchanged (final review I3). Rolling back to v1.2.0 or older needs that file: a `tileNames` row fails v1.2.0's playlist validation (CHANGELOG "Upgrade notes").

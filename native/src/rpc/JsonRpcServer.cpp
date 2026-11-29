@@ -18,6 +18,7 @@
 #include <random>
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -135,6 +136,39 @@ std::optional<Json> JsonRpcServer::handleWithoutCore(const Json& request) {
                                      });
 }
 
+std::optional<Json> JsonRpcServer::handleThumbnailFetchWithoutCore(const Json& request) {
+  if (!hasType(request, "graphics-template-thumbnail-fetch")) return std::nullopt;
+  if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
+    return std::nullopt;  // the locked path answers incompatible-protocol
+  const Json id = requestId(request);
+  // 1..16 keys (the rows the shell can show), each a short content-hash token.
+  const Json* keys = request.get("keys");
+  if (!keys || !keys->isArray() || keys->asArray().empty() ||
+      keys->asArray().size() > graphics::GraphicsInstanceThumbnails::kMaxFetchKeys)
+    return failure(id, "invalid-thumbnail-fetch", "keys must list 1 to 16 thumbnail keys.");
+  std::vector<std::string> wanted;
+  for (const auto& key : keys->asArray()) {
+    const bool token = key.isString() && !key.asString().empty() && key.asString().size() <= 128 &&
+        std::all_of(key.asString().begin(), key.asString().end(),
+            [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; });
+    if (!token) return failure(id, "invalid-thumbnail-fetch", "Each thumbnail key must be a short token.");
+    wanted.push_back(key.asString());
+  }
+  // Shared leases copied under the cache's own lock; the reply is serialized
+  // by the caller with no lock held.
+  const auto fetched = mediaCore_.graphicsThumbnailsUnlocked(wanted);
+  Json::Array thumbnails, missing;
+  for (const auto& entry : fetched)
+    thumbnails.emplace_back(Json::Object{{"key", entry.key}, {"revision", double(entry.revision)}, {"width", entry.width},
+        {"height", entry.height}, {"backend", entry.backend}, {"pngBase64", entry.pngBase64}});
+  for (const auto& key : wanted)
+    if (std::none_of(fetched.begin(), fetched.end(), [&](const auto& entry) { return entry.key == key; }) &&
+        std::none_of(missing.begin(), missing.end(), [&](const Json& seen) { return seen.asString() == key; }))
+      missing.emplace_back(key);
+  return success(id, Json::Object{{"type", "graphics-template-thumbnail-fetch"}, {"thumbnails", std::move(thumbnails)},
+      {"missing", std::move(missing)}});
+}
+
 Json JsonRpcServer::handle(const Json& request) {
   const Json id = requestId(request);
   const std::string type = request.getString("type");
@@ -156,6 +190,7 @@ Json JsonRpcServer::handle(const Json& request) {
 
   // The live loop answers these before taking coreMutex; direct callers too.
   if (auto comms = handleCommsWithoutCore(request)) return std::move(*comms);
+  if (auto thumbnails = handleThumbnailFetchWithoutCore(request)) return std::move(*thumbnails);
 
   if (hasType(request, "zoom-media-spine-sync")) {
     const Json* payload = request.get("spinePayload");
@@ -1279,6 +1314,14 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           // no CoreStateCapture, so no response-assembly slot either.
           h0 = std::chrono::steady_clock::now();
           lockFreeResponse = handleCommsWithoutCore(*request);
+          h1 = std::chrono::steady_clock::now();
+        }
+        if (reqType == "graphics-template-thumbnail-fetch") {
+          // Graphics operate P2 Task 12: row thumbnail pixels are cosmetic.
+          // The thumbnail cache answers under its own lock: no coreMutex, no
+          // response-assembly slot, so an operator command never waits on one.
+          h0 = std::chrono::steady_clock::now();
+          lockFreeResponse = handleThumbnailFetchWithoutCore(*request);
           h1 = std::chrono::steady_clock::now();
         }
         if (reqType == "zoom-snapshot") {

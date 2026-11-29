@@ -680,6 +680,25 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.Null(service.LayoutBlockedReason(service.Layout("l")!));
     }
 
+    // Task 12 fold-in: until P4 the Tile names row is a stub that puts nothing on air, so a layout holding it and a Full screen row is not
+    // refused for a slot conflict (nothing could be hidden). Every other refusal is unchanged.
+    [Fact] public async Task LayoutWithTheTileNamesStubAndAFullScreenIsNotRefusedForASlotConflict()
+    {
+        var (library, service) = await Build(true, SponsorRow, TileNamesRow, GuestRow);
+        Assert.True(await library.SaveShotLayoutsAsync([
+            new ShotLayout { Id = "l", Name = "Sponsor", SceneId = "intro", RowIds = ["sponsor", "tile-names"] },
+            new ShotLayout { Id = "clash", Name = "Clash", SceneId = "intro", RowIds = ["sponsor", "guest", "tile-names"] }]), library.Status);
+        _state = _state with { Slots = Occupancy() with { LowerThirdSuspendsTileNames = true } };
+        service.Observe(_state);
+        Assert.Null(service.LayoutBlockedReason(service.Layout("l")!));
+        var result = await service.CueLayoutAsync("l", (_, _) => Task.FromResult(true), Guest);
+        Assert.DoesNotContain("cannot both be on air", result.Reason);
+        Assert.DoesNotContain("share the", result.Reason);
+        // A real conflict in the same layout is still refused (the stub is only exempt from the Full screen pair).
+        Assert.Equal("Clash: Sponsor card (Full screen) and Guest name (Lower third) cannot both be on air; the Full screen would hide the other. Set one to Stack instead or edit the layout.",
+            service.LayoutBlockedReason(service.Layout("clash")!));
+    }
+
     [Theory]
     [InlineData(GraphicsSlots.FullScreen, GraphicsSlots.LowerThird, false, true)]
     [InlineData(GraphicsSlots.FullScreen, GraphicsSlots.TileNames, false, true)]

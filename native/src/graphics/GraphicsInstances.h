@@ -40,6 +40,11 @@ class GraphicsInstances {
   // on the template worker. The production core calls this once at startup;
   // tests opt in, so their catalogs stay exactly the curated set.
   bool loadBuiltInPacks(const std::string& dir) { return templates_.loadBuiltInPacks(dir); }
+  // Row thumbnail pixels (Task 12): the ready pictures among `keys`. Thread-safe
+  // without coreMutex: it reads only the thumbnail cache, under its own lock.
+  std::vector<GraphicsInstanceThumbnails::Fetched> fetchThumbnails(const std::vector<std::string>& keys) const {
+    return templates_.fetchInstanceThumbnails(keys);
+  }
   bool hasCue() const;
   // Take: every cued instance whose cue is ready and opted in (rideTake) goes
   // to Program from its cue and leaves Preview. Rehearsal cues stay put.

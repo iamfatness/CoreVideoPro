@@ -6,6 +6,13 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <summary>Row thumbnails (graphics operate P2 Task 10). Asks the core to render each playlist row's template and fields off
 /// Program (<c>graphics.template.thumbnail</c>) and hands the shell the decoded PNG of the row's accepted key.
 ///
+/// Pixels never ride the core snapshot (Task 12): the snapshot carries each entry's state and picture revision plus one
+/// <c>thumbnailsRevision</c>. Only when that revision moves and a shown row's key is ready with a revision this class has not
+/// decoded does the background loop fetch the PNGs (<c>graphics-template-thumbnail-fetch</c>, on the gateway's cosmetic lane that
+/// yields to operator commands). Decoded pictures are cached by key, so rows that share a look are fetched and decoded once. A key
+/// the fetch did not find, or whose PNG does not decode, keeps the honest placeholder until the core publishes a new revision. A busy
+/// fetch uses the same bounded backoff as a busy render request.
+///
 /// The shell owns no pixels: it sends what a row would send on Show, remembers which request body the core accepted per
 /// subject (<c>row-&lt;rowId&gt;</c>), and never asks for the same body twice. A permanently refused body (budget, unavailable,
 /// unsupported, invalid) is remembered, so it is not re-asked in a storm: the row keeps its placeholder until its content changes
@@ -33,6 +40,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
     private readonly Func<NativeGraphicsState?> _observe;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Func<TimeSpan> _now;
+    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<NativeGraphicsThumbnailFetchResult>>? _fetch;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
     // All guarded by _gate.
@@ -41,7 +49,12 @@ public sealed class GraphicsRowThumbnails : IDisposable
     private readonly Dictionary<string, string> _acceptedKey = new(StringComparer.Ordinal);   // subject -> thumbnail key it answered
     private readonly Dictionary<string, string> _failed = new(StringComparer.Ordinal);                // permanent: until the content changes
     private readonly Dictionary<string, Busy> _busy = new(StringComparer.Ordinal);                    // busy refusals in backoff, or parked
-    private readonly Dictionary<string, (string Key, byte[]? Bytes)> _decoded = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Key, long Revision, byte[] Bytes)> _decoded = new(StringComparer.Ordinal);   // subject -> shown picture
+    private readonly Dictionary<string, (long Revision, byte[]? Bytes)> _images = new(StringComparer.Ordinal);   // key -> decoded picture (null = placeholder)
+    private NativeGraphicsState? _lastState;           // the state Observe last saw: what the fetch is judged against
+    private long _seenRevision = -1;                   // the thumbnailsRevision Reconcile last ran for
+    private bool _fetchDue;                            // a shown row's key is ready with a revision not decoded yet
+    private (int Tries, TimeSpan RetryAt, bool Parked)? _fetchBusy;   // a busy fetch on the bounded backoff, or parked
     private Task _loop = Task.CompletedTask;
     private bool _loopRunning, _dirty, _needState;
     private string _epoch = "";
@@ -56,9 +69,11 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// <param name="delay">The debounce and backoff wait (tests inject one). A finished backoff wait makes its retries due even if
     /// <paramref name="now"/> did not move, so an instant fake delay can never spin the loop.</param>
     /// <param name="now">A monotonic clock (tests inject one); only used to measure how long to wait.</param>
+    /// <param name="fetch">Fetches the PNGs of ready keys (<see cref="GraphicsCommandGateway.FetchThumbnailsAsync"/>). Null: no pictures.</param>
     public GraphicsRowThumbnails(GraphicsWorkspaceLibrary library, Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> invoke,
-        Func<NativeGraphicsState?> observe, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<TimeSpan>? now = null)
-        => (_library, _invoke, _observe, _delay, _now) = (library, invoke, observe, delay ?? Task.Delay, now ?? (() => TimeSpan.FromMilliseconds(Environment.TickCount64)));
+        Func<NativeGraphicsState?> observe, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<TimeSpan>? now = null,
+        Func<IReadOnlyList<string>, CancellationToken, Task<NativeGraphicsThumbnailFetchResult>>? fetch = null)
+        => (_library, _invoke, _observe, _delay, _now, _fetch) = (library, invoke, observe, delay ?? Task.Delay, now ?? (() => TimeSpan.FromMilliseconds(Environment.TickCount64)), fetch);
 
     /// <summary>The Guest row's routed entries (the first of its own is the one thumbnailed). Set once by the shell.</summary>
     public Func<IReadOnlyList<GraphicsPlaylistEntry>>? GuestEntries { get; set; }
@@ -113,8 +128,8 @@ public sealed class GraphicsRowThumbnails : IDisposable
 
     /// <summary>Feeds the latest native state. A new core epoch forgets the accepted bodies and every refusal (the new core has none).
     /// The template library becoming ready (an install or pack job finishing, the installed template or pack count changing) re-arms
-    /// busy refusals once; permanent refusals still wait for a content change. A ready thumbnail for an accepted key is decoded once
-    /// and announced. Cheap on a state that changed nothing.</summary>
+    /// busy refusals once; permanent refusals still wait for a content change. When <c>thumbnailsRevision</c> moved, a ready entry for
+    /// an accepted key shows its cached picture at once or is queued for one fetch. Cheap on a state that changed nothing.</summary>
     public void Observe(NativeGraphicsState? state)
     {
         if (state is null) return;
@@ -123,7 +138,8 @@ public sealed class GraphicsRowThumbnails : IDisposable
         {
             var again = _needState;
             if (state.CoreEpoch != _epoch) {
-                _epoch = state.CoreEpoch; _accepted.Clear(); _failed.Clear(); _busy.Clear(); _prune = null; again = true;
+                // A new core renders afresh and numbers its picture revisions anew: forget its predecessor's pictures too.
+                _epoch = state.CoreEpoch; _accepted.Clear(); _failed.Clear(); _busy.Clear(); _prune = null; _images.Clear(); _fetchBusy = null; again = true;
             }
             // A template install can make a row renderable (RequestFor was null for it); a permanently refused body is not re-asked for that.
             if (state.Templates.Count != _templateCount) { _templateCount = state.Templates.Count; again = true; ReArmBusy(); }
@@ -133,7 +149,9 @@ public sealed class GraphicsRowThumbnails : IDisposable
             if ((_libraryBusy && !busy) || packs != _packCount) { if (_packCount >= 0 || _libraryBusy) { again = true; ReArmBusy(); } }
             _libraryBusy = busy; _packCount = packs;
             if (again && _rows.Count > 0) { _needState = false; Schedule(); }
-            changed = Reconcile(state);
+            _lastState = state;
+            // Pixels are judged only when the core's thumbnail list moved (or the shell's own view of it did).
+            if (again || state.ThumbnailsRevision != _seenRevision) { _seenRevision = state.ThumbnailsRevision; changed = Reconcile(state); }
         }
         Announce(changed);
     }
@@ -175,6 +193,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
                 IReadOnlyList<GraphicsPlaylistRow> rows;
                 lock (_gate) { _dirty = false; rows = _rows; }
                 await FlushAsync(rows, _stop.Token).ConfigureAwait(false);
+                await FetchPixelsAsync(_stop.Token).ConfigureAwait(false);
                 TimeSpan wait, due; CancellationTokenSource wake;
                 lock (_gate)
                 {
@@ -205,9 +224,10 @@ public sealed class GraphicsRowThumbnails : IDisposable
     private void ReArmBusy()   // _gate held
     {
         // Once: every busy body (parked or still in backoff) is forgotten, so the next flush sends it as new and a later busy refusal
-        // starts a fresh bounded backoff.
+        // starts a fresh bounded backoff. A parked or waiting fetch gets the same fresh start.
         _busy.Clear();
         if (_prune is not null) _prune = (0, TimeSpan.Zero);
+        if (_fetchBusy is not null) { _fetchBusy = null; _fetchDue = true; }
     }
 
     /// <summary>The earliest time a busy retry (or a refused prune) is due, or null when nothing waits on a timer.</summary>
@@ -215,6 +235,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
     {
         TimeSpan? next = _prune?.RetryAt;
         foreach (var busy in _busy.Values) if (!busy.Parked && (next is null || busy.RetryAt < next)) next = busy.RetryAt;
+        if (_fetchBusy is { Parked: false } fetch && (next is null || fetch.RetryAt < next)) next = fetch.RetryAt;
         return next;
     }
 
@@ -222,6 +243,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
     {
         foreach (var (subject, busy) in _busy.ToArray()) if (!busy.Parked && busy.RetryAt <= due) _busy[subject] = busy with { RetryAt = TimeSpan.Zero };
         if (_prune is { } prune && prune.RetryAt <= due) _prune = (prune.Tries, TimeSpan.Zero);
+        if (_fetchBusy is { Parked: false } fetch && fetch.RetryAt <= due) _fetchBusy = fetch with { RetryAt = TimeSpan.Zero };
     }
 
     private async Task FlushAsync(IReadOnlyList<GraphicsPlaylistRow> rows, CancellationToken cancellation)
@@ -247,8 +269,9 @@ public sealed class GraphicsRowThumbnails : IDisposable
             foreach (var subject in _acceptedKey.Keys.Concat(_decoded.Keys).Concat(_failed.Keys).Concat(_busy.Keys).Distinct().Where(s => !keep.Contains(s)).ToArray())
             {
                 _accepted.Remove(subject); _acceptedKey.Remove(subject); _failed.Remove(subject); _busy.Remove(subject);
-                if (_decoded.Remove(subject, out var old) && old.Bytes is not null) (gone ??= []).Add(subject["row-".Length..]);
+                if (_decoded.Remove(subject, out _)) (gone ??= []).Add(subject["row-".Length..]);
             }
+            PruneImages();
         }
         Announce(gone);
         // ... and leave the core's snapshot, so stale pictures stop riding every sync reply (final review I1).
@@ -320,7 +343,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
                 }
                 // Either way the old picture no longer shows this row's content, so it goes.
                 _accepted.Remove(subject); _acceptedKey.Remove(subject);
-                announce = _decoded.Remove(subject, out var had) && had.Bytes is not null;
+                announce = _decoded.Remove(subject, out _);
             }
         }
         Announce(ready);
@@ -328,28 +351,114 @@ public sealed class GraphicsRowThumbnails : IDisposable
         if (refused.Length > 0) Refused?.Invoke(rowId, refused);
     }
 
-    /// <summary>Decodes the entry of every accepted key that is ready and not decoded yet. Returns the row ids whose picture changed.</summary>
+    /// <summary>Shows the cached picture of every accepted key that is ready (decoded once per key and revision), clears a row whose
+    /// current content failed to render, and marks a fetch due for a ready key whose revision has no decoded picture yet. Returns the
+    /// row ids whose picture changed.</summary>
     private List<string> Reconcile(NativeGraphicsState state)   // _gate held
     {
         var changed = new List<string>();
         if (_acceptedKey.Count == 0) return changed;
+        var wanted = false;
         foreach (var (subject, key) in _acceptedKey)
         {
-            if (_decoded.TryGetValue(subject, out var done) && done.Key == key) continue;
             var entry = state.Thumbnails.FirstOrDefault(t => t.SubjectId == subject && t.Key == key);
             if (entry is { State: not ("ready" or "pending") })
             {
                 // The core accepted this content but could not render it (budget-refused, unavailable, unsupported): the old picture is not
                 // this content, so it goes and the placeholder shows. Announced once: the decoded entry is what is removed.
-                if (_decoded.Remove(subject, out var stale) && stale.Bytes is not null) changed.Add(subject["row-".Length..]);
+                if (_decoded.Remove(subject, out _)) changed.Add(subject["row-".Length..]);
                 continue;
             }
             if (entry is not { State: "ready" }) continue;   // pending, or a stale key: no picture yet
-            var bytes = GraphicsThumbnailBytes.Decode(entry.ToThumbnail());
-            _decoded[subject] = (key, bytes);
-            changed.Add(subject["row-".Length..]);
+            if (_decoded.TryGetValue(subject, out var shown) && shown.Key == key && shown.Revision == entry.Revision) continue;
+            if (_images.TryGetValue(key, out var image) && image.Revision == entry.Revision)
+            {
+                // Already fetched for this revision. A placeholder (not found, or not a valid PNG) waits for a new revision: no storm.
+                if (image.Bytes is null) continue;
+                _decoded[subject] = (key, entry.Revision, image.Bytes);
+                changed.Add(subject["row-".Length..]);
+                continue;
+            }
+            wanted = true;
+        }
+        if (wanted && _fetch is not null)
+        {
+            _fetchDue = true;
+            // A fetch waiting out its backoff (or parked) is not hurried by a new snapshot; the loop's timer, or a re-arm, runs it.
+            if (_fetchBusy is null) Schedule();
         }
         return changed;
+    }
+
+    /// <summary>The distinct keys (at most <see cref="MaxRows"/>) a shown row needs pixels for under <paramref name="state"/>, with the
+    /// revision the state names for each.</summary>
+    private Dictionary<string, long> WantedKeys(NativeGraphicsState state)   // _gate held
+    {
+        var wanted = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var (subject, key) in _acceptedKey)
+        {
+            if (wanted.Count >= MaxRows) break;
+            if (wanted.ContainsKey(key)) continue;
+            if (state.Thumbnails.FirstOrDefault(t => t.SubjectId == subject && t.Key == key) is not { State: "ready" } entry) continue;
+            if (_images.TryGetValue(key, out var image) && image.Revision == entry.Revision) continue;
+            wanted[key] = entry.Revision;
+        }
+        return wanted;
+    }
+
+    private async Task FetchPixelsAsync(CancellationToken cancellation)
+    {
+        if (_fetch is null) return;
+        Dictionary<string, long> wanted;
+        lock (_gate)
+        {
+            if (!_fetchDue) return;
+            if (_fetchBusy is { } waiting && (waiting.Parked || waiting.RetryAt > _now())) return;
+            _fetchDue = false;
+            if ((_lastState ?? _observe()) is not { } state) return;
+            wanted = WantedKeys(state);
+            if (wanted.Count == 0) { _fetchBusy = null; return; }
+        }
+        var keys = wanted.Keys.ToArray();
+        var result = await _fetch(keys, cancellation).ConfigureAwait(false);
+        List<string>? changed = null; var refused = ""; var refusedRow = "";
+        lock (_gate)
+        {
+            if (!result.Accepted && TransientReasons.Contains(result.Reason, StringComparer.Ordinal))
+            {
+                // Busy (the cosmetic lane yielded to an operator, or the command lane is full): 1 s, 4 s, 16 s, then parked (and logged once)
+                // until a new epoch or the library becoming ready re-arms it. The rows keep their placeholder meanwhile.
+                var tries = (_fetchBusy?.Tries ?? -1) + 1;
+                var parked = tries >= TransientBackoff.Count;
+                _fetchBusy = (tries, parked ? TimeSpan.MaxValue : _now() + TransientBackoff[tries], parked);
+                _fetchDue = true;
+                if (parked) refused = result.Reason;
+            }
+            else
+            {
+                _fetchBusy = null;
+                if (!result.Accepted) refused = "thumbnail-fetch-refused: " + result.Reason;
+                foreach (var (key, revision) in wanted)
+                {
+                    // Not returned (evicted, re-rendering) or refused: the placeholder for this revision; a new revision asks again.
+                    var pixels = result.Accepted ? result.Thumbnails.FirstOrDefault(t => t.Key == key) : null;
+                    _images[key] = pixels is null ? (revision, null) : (pixels.Revision, GraphicsThumbnailBytes.Decode(pixels.ToThumbnail()));
+                }
+                PruneImages();
+                if ((_lastState ?? _observe()) is { } now) changed = Reconcile(now);
+            }
+            if (refused.Length > 0) refusedRow = _acceptedKey.FirstOrDefault(p => wanted.ContainsKey(p.Value)).Key is { Length: > 0 } subject ? subject["row-".Length..] : "";
+        }
+        Announce(changed);
+        if (refused.Length > 0) Refused?.Invoke(refusedRow, refused);
+    }
+
+    /// <summary>Keeps only the decoded pictures an accepted key still names (at most twice the row cap).</summary>
+    private void PruneImages()   // _gate held
+    {
+        var used = _acceptedKey.Values.ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _images.Keys.Where(k => !used.Contains(k)).ToArray()) _images.Remove(key);
+        while (_images.Count > 2 * MaxRows) _images.Remove(_images.Keys.First());
     }
 
     private void Announce(List<string>? rowIds)

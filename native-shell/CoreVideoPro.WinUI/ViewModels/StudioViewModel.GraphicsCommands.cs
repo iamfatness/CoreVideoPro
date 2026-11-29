@@ -66,4 +66,9 @@ public sealed partial class StudioViewModel
     public Task<NativeGraphicsOperationResult> InvokeGraphicsActionAsync(string action, string request,
         CancellationToken cancellationToken = default) =>
         (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).InvokeAsync(action, request, cancellationToken);
+
+    /// <summary>Row thumbnail pixels (P2 Task 12) on the same gateway, so they share its cosmetic lane and yield to operator commands.</summary>
+    public Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default) =>
+        (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).FetchThumbnailsAsync(keys, cancellationToken);
 }
