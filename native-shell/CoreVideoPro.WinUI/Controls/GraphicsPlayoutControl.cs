@@ -230,21 +230,21 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     public void Refresh()
     {
         if (_attached is not { } studio) return;
-        var rows = studio.GraphicsPlayout.Playlist; var entries = studio.GuestEntries; var busy = studio.GraphicsPlayoutBusy;
+        var rows = studio.GraphicsPlayout.Playlist; var entries = studio.GuestEntries; var libraryBusy = studio.GraphicsLibrary.Busy;
         if (studio.GraphicsPlayoutStatus.Length > 0) _status.Text = studio.GraphicsPlayoutStatus;
-        _add.IsEnabled = !busy && !studio.GraphicsLibrary.Busy;
+        _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
-        var signature = $"{Mode}|{busy}|{_selectedKey}|{subject}|" +
+        var signature = $"{Mode}|{libraryBusy}|{_selectedKey}|{subject}|" +
             string.Join('|', rows.Select(r => $"{r.Id}:{r.Kind}:{r.Name}:{r.Hotkey}:{r.PlayOutAfterMs}:{r.FollowSources}:{r.TemplateId}:{StateOf(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{CurrentText(r)}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{playout.Refusal(r.Id)}:{RowIsAir(r.Id)}")) + "|" +
             string.Join('|', entries.Select(e => $"{e.RowId}:{e.SourceId}:{e.Label}:{e.Title}:{StateOf(GraphicsPlayoutService.InstanceIdFor(e))}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(e))}"));
         if (signature != _listSignature) {
             _listSignature = signature; _list.Children.Clear();
-            if (rows.Count == 0) _list.Children.Add(EmptyState(busy));
-            foreach (var row in rows) _list.Children.Add(RowCard(row, entries.Where(e => e.RowId == row.Id).ToArray(), subject, busy));
+            if (rows.Count == 0) _list.Children.Add(EmptyState(libraryBusy));
+            foreach (var row in rows) _list.Children.Add(RowCard(row, entries.Where(e => e.RowId == row.Id).ToArray(), subject));
         }
-        RefreshLayouts(studio, rows, busy); RefreshInspector(rows, entries);
+        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries);
     }
 
     // ---- shot layouts (#1076 slice 2) ---------------------------------------------------
@@ -258,20 +258,22 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         return scene + " · " + graphics;
     }
 
-    private void RefreshLayouts(StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows, bool busy)
+    private void RefreshLayouts(StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows, bool libraryBusy)
     {
         if (_layoutEditorOpen) return;
         var playout = studio.GraphicsPlayout;
         var progress = playout.LayoutProgress;
         var layouts = playout.Layouts;
         var preview = studio.PreviewSceneId ?? "";
+        // Layout Cue/Take conflict only with their own rows' operations and a layout already preparing, never with another row's.
+        var layoutPendingSignature = playout.LayoutPreparing + ":" + string.Join(',', layouts.SelectMany(l => l.RowIds).Distinct().Where(playout.IsRowPending));
         var progressSignature = progress is null ? "" : JsonSerializer.Serialize(progress);
         // A layout prepared by any path (Shift+F hotkey, API, Companion, automation) becomes the selection, so the
         // outline and Cue/Take follow what the next Take airs (re-review round 1, Important 2).
         var preparedId = playout.PreparedLayout?.Layout.Id;
         _selectedLayoutId = GraphicsLayoutSelection.FollowPrepared(_selectedLayoutId, _lastPreparedLayoutId, preparedId);
         _lastPreparedLayoutId = preparedId ?? "";
-        var signature = $"{Mode}|{busy}|{_selectedLayoutId}|{preparedId}|{preview}|{rows.Count}|{studio.GraphicsLayoutTakePending}|{progressSignature}|" + string.Join('|', layouts.Select(l => $"{l.Id}:{l.Name}:{l.SceneId}:{string.Join(',', l.RowIds)}:{l.Hotkey}{(l.PlayOutOthers ? 1 : 0)}:{l.RowSettings.Count}:{LayoutSummary(studio, l, rows)}"));
+        var signature = $"{Mode}|{libraryBusy}|{layoutPendingSignature}|{_selectedLayoutId}|{preparedId}|{preview}|{rows.Count}|{studio.GraphicsLayoutTakePending}|{progressSignature}|" + string.Join('|', layouts.Select(l => $"{l.Id}:{l.Name}:{l.SceneId}:{string.Join(',', l.RowIds)}:{l.Hotkey}{(l.PlayOutOthers ? 1 : 0)}:{l.RowSettings.Count}:{LayoutSummary(studio, l, rows)}"));
         if (signature == _layoutsSignature) return;
         _layoutsSignature = signature; _layouts.Children.Clear();
         var header = new Grid { ColumnSpacing = 8 };
@@ -288,12 +290,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         // (review Task 4, Important 1). Acting on another layout cancels the prepared one first.
         var choice = GraphicsLayoutSelection.Resolve(layouts, _selectedLayoutId, playout.PreparedLayout?.Layout, studio.GraphicsLayoutTakePending);
         var selected = choice.Target;
+        var selectedBusy = playout.LayoutPreparing || selected?.RowIds.Any(playout.IsRowPending) == true;
         var replaces = choice.ReplacesPrepared ? $" Cancels the prepared {playout.PreparedLayout?.Layout.Name} first." : "";
         if (selected is not null && !IsManage)
         {
             // A card click only selects (spec 6.1); Cue is the explicit step that changes Preview.
             var cue = StudioBrushes.ChipButton(GraphicsOperateWords.Cue);
-            cue.IsEnabled = !busy && !choice.Blocked;
+            cue.IsEnabled = !selectedBusy && !choice.Blocked;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cue, "Cue shot layout " + selected.Name);
             ToolTipService.SetToolTip(cue, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces);
             cue.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutCue, selected.Id);
@@ -304,7 +307,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var guarded = selected.RowSettings.Count > 0;
             var label = guarded ? GraphicsOperateWords.Take : GraphicsOperateWords.CueAndTake;
             var take = StudioBrushes.ChipButton(label);
-            take.IsEnabled = !busy && !choice.Blocked;
+            take.IsEnabled = !selectedBusy && !choice.Blocked;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(take, label + " shot layout " + selected.Name);
             if (replaces.Length > 0) ToolTipService.SetToolTip(take, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : label + " " + selected.Name + "." + replaces);
             take.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutTake, selected.Id);
@@ -321,7 +324,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             };
             actions.Children.Add(cancel);
         }
-        var edit = StudioBrushes.ChipButton("Edit layouts"); edit.IsEnabled = !busy;
+        var edit = StudioBrushes.ChipButton("Edit layouts"); edit.IsEnabled = !libraryBusy;
         ToolTipService.SetToolTip(edit, "Pick a scene, tick the graphics and set a Shift+F key for each layout. Program and Preview are unchanged.");
         edit.Click += async (_, _) => await OpenLayoutEditorAsync(edit, studio, rows);
         Grid.SetColumn(edit, 1); header.Children.Add(edit);
@@ -333,7 +336,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             return;
         }
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var layout in layouts) strip.Children.Add(LayoutButton(studio, layout, rows, layout.Id == selected?.Id, layout.SceneId.Length > 0 && layout.SceneId == preview, busy));
+        foreach (var layout in layouts) strip.Children.Add(LayoutButton(studio, layout, rows, layout.Id == selected?.Id, layout.SceneId.Length > 0 && layout.SceneId == preview));
         _layouts.Children.Add(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto });
     }
 
@@ -358,7 +361,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
 
     /// <summary>One layout button: name + hotkey badge, one-line "scene · rows" summary. Click = select
     /// only (spec 6.1: no cue on first click); the header then offers Cue and Cue and Take for it.</summary>
-    private Button LayoutButton(StudioViewModel studio, ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows, bool selected, bool onPreview, bool busy)
+    private Button LayoutButton(StudioViewModel studio, ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows, bool selected, bool onPreview)
     {
         var body = new StackPanel { Spacing = 2, MinWidth = 150, MaxWidth = 240 };
         var title = new Grid { ColumnSpacing = 8 };
@@ -371,7 +374,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         body.Children.Add(title);
         body.Children.Add(new TextBlock { Text = LayoutSummary(studio, layout, rows), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         var button = new Button { Content = body, Padding = new Thickness(10, 7, 10, 7), HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = StudioBrushes.Panel,
-            BorderBrush = selected ? StudioBrushes.Text : StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), IsEnabled = !busy };
+            BorderBrush = selected ? StudioBrushes.Text : StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Shot layout " + layout.Name);
         ToolTipService.SetToolTip(button, $"Select {layout.Name}: {LayoutSummary(studio, layout, rows)}. Cue stages it; Cue and Take airs the picture and the graphics together.");
         button.Click += (_, _) => { if (_selectedLayoutId == layout.Id) return; _selectedLayoutId = layout.Id; _layoutsSignature = ""; Refresh(); };
@@ -497,7 +500,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         finally
         {
             _layoutEditorOpen = false;
-            anchor.IsEnabled = !studio.GraphicsPlayoutBusy;
+            anchor.IsEnabled = !studio.GraphicsLibrary.Busy;
             Refresh();
         }
     }
@@ -513,7 +516,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         return candidate;
     }
 
-    private FrameworkElement RowCard(GraphicsPlaylistRow row, IReadOnlyList<GraphicsPlaylistEntry> guests, string subject, bool busy)
+    private FrameworkElement RowCard(GraphicsPlaylistRow row, IReadOnlyList<GraphicsPlaylistEntry> guests, string subject)
     {
         var multi = row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants;
         var selected = _selectedKey == row.Id || (multi && _selectedKey.StartsWith(row.Id + "|", StringComparison.Ordinal));
@@ -624,7 +627,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         Make("▲", GraphicsOperateWords.MoveUp, index > 0, GraphicsOperateWords.MoveUp, () => MoveRowAsync(row.Id, -1));
         Make("▼", GraphicsOperateWords.MoveDown, index >= 0 && index < rows.Count - 1, GraphicsOperateWords.MoveDown, () => MoveRowAsync(row.Id, +1));
         var onAir = RowIsAir(row.Id);
-        Make("✕", GraphicsOperateWords.RemoveGraphic, !onAir, onAir ? $"{row.Name} is on Program or cued. Hide or remove the cue in the Studio rail first." : GraphicsOperateWords.RemoveGraphic, () => RemoveRowAsync(row));
+        Make("✕", GraphicsOperateWords.RemoveGraphic, !onAir, onAir ? "On air: hide it first" : GraphicsOperateWords.RemoveGraphic, () => RemoveRowAsync(row));
         return panel;
     }
     private async Task MoveRowAsync(string rowId, int delta)
@@ -640,7 +643,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private async Task RemoveRowAsync(GraphicsPlaylistRow row)
     {
         if (_attached is not { } studio) return;
-        if (RowIsAir(row.Id)) { _status.Text = $"{row.Name} is on Program or cued. Hide it or remove the cue first."; return; }
+        if (RowIsAir(row.Id)) { _status.Text = $"On air: hide it first. {row.Name} is on Program or cued."; return; }
+        if (XamlRoot is not { } root || !await GraphicsConfirm.ConfirmAsync(root, $"Remove {row.Name}?",
+                $"This deletes the \"{row.Name}\" row with its text, names list, source mappings and hotkey. It cannot be undone.", GraphicsOperateWords.RemoveGraphic.Replace(" graphic", ""))) return;
+        if (RowIsAir(row.Id)) { _status.Text = $"On air: hide it first. {row.Name} is on Program or cued."; return; } // went to air while the dialog was open
         var rows = studio.GraphicsPlayout.Playlist.Where(r => r.Id != row.Id).ToArray();
         if (_selectedKey == row.Id || _selectedKey.StartsWith(row.Id + "|", StringComparison.Ordinal)) _selectedKey = "";
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows)) _status.Text = studio.GraphicsLibrary.Status;
@@ -657,14 +663,14 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private static string CurrentText(GraphicsPlaylistRow row) => row.Kind != GraphicsPlaylistRow.Guest && TitleFieldKey(row) is { } key ? FieldText(row, key) : "";
 
     // ---- empty state ---------------------------------------------------------------------
-    private FrameworkElement EmptyState(bool busy)
+    private FrameworkElement EmptyState(bool libraryBusy)
     {
         var host = new Grid { MinHeight = IsRail ? 200 : 260 };
         host.Children.Add(new Rectangle { Stroke = StudioBrushes.Border, StrokeThickness = 1.5, StrokeDashArray = [4, 3], RadiusX = 10, RadiusY = 10, Fill = StudioBrushes.Panel });
         var body = new StackPanel { Spacing = 12, Padding = new Thickness(IsRail ? 16 : 28), MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         body.Children.Add(new TextBlock { Text = "Your graphics will live here", FontSize = IsRail ? 15 : 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center });
         body.Children.Add(new TextBlock { Text = "Lower thirds, a title, your logo, a LIVE bug and a sponsor card, each on its own F-key. Nothing goes on air until you say so.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
-        var add = StudioBrushes.AccentButton("＋ Add your first graphic"); add.HorizontalAlignment = HorizontalAlignment.Center; add.IsEnabled = !busy;
+        var add = StudioBrushes.AccentButton("＋ Add your first graphic"); add.HorizontalAlignment = HorizontalAlignment.Center; add.IsEnabled = !libraryBusy;
         add.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlaylistDefault, GraphicsShowStarters.All[0].Id); body.Children.Add(add);
         var verbs = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 6, 0, 0) };
         var steps = new[] { ("1", "Add", "Pick a graphic; it joins the playlist with a hotkey."), ("2", "Show / Cue", "Show puts it on air now; Cue stages it to ride the next Take."), ("3", "Hide", "Hide takes it off, or let it hide itself after 8 or 15 seconds.") };

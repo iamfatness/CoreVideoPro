@@ -1114,6 +1114,22 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.False(service.IsPending(idA)); Assert.False(service.Busy);
     }
 
+    [Fact] public async Task AnotherRowsOperationDoesNotDisableAddOrLayouts()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var rowA = library.Document.Playlist[1]; var rowB = library.Document.Playlist[0];
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(50)] = hold; _holdCueInstance = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(rowA));
+        var cue = service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(rowA));
+        await _heldCueReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // What Add, Edit layouts, layout cards and a layout of other rows gate on: row-level pending and layout preparation, not Busy.
+        Assert.True(service.IsRowPending(rowA.Id)); Assert.False(service.IsRowPending(rowB.Id)); Assert.False(service.LayoutPreparing);
+        Assert.True(service.Busy); // compatibility flag stays true, and no UI gate reads it
+        hold.SetResult(); _holdCueInstance = null; _state = _state with { Instances = _state.Instances.Select(i => i with { CuePending = false }).ToArray() };
+        await cue;
+        Assert.False(service.IsRowPending(rowA.Id));
+    }
+
     [Fact] public async Task ARefusalIsVisibleOnItsRowForSixSecondsThenClears()
     {
         var (library, service) = await BuildWithDefaultPlaylist();

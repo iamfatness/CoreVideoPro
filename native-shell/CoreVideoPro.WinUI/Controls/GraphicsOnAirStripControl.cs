@@ -79,7 +79,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     }
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.GraphicsPlayoutBusy)
+        if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GraphicsPlayoutStatus)
             or nameof(StudioViewModel.GuestEntries)) Refresh();
     }
 
@@ -112,12 +112,12 @@ public sealed class GraphicsOnAirStripControl : UserControl
         RefreshVertical(studio);
     }
 
-    private Border ArmedChip(GraphicsStripState strip, bool busy)
+    private Border ArmedChip(GraphicsStripState strip)
     {
         var chip = ChipShell(StudioBrushes.Pending);
         var body = (StackPanel)chip.Child;
         body.Children.Add(new TextBlock { Text = "Armed · " + strip.AutomationMode, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center });
-        var disarm = StudioBrushes.ChipButton("Disarm"); disarm.IsEnabled = !busy;
+        var disarm = StudioBrushes.ChipButton("Disarm"); // idempotent; never gated on playout work
         disarm.Click += async (_, _) => { if (_attached is { } s) { var ok = await s.GraphicsWorkspace.AutomationControlAsync("disarm"); if (!ok) Report(s.GraphicsWorkspace.Status); } };
         body.Children.Add(disarm);
         ToolTipService.SetToolTip(chip, strip.Auto.Count == 0 ? "A native automation rule is armed." : "Armed rule targets: " + string.Join(", ", strip.Auto.Select(a => a.Label)));
@@ -127,7 +127,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     // ---- vertical (rail ON AIR section) -------------------------------------------------
     private void RefreshVertical(StudioViewModel studio)
     {
-        var strip = studio.GraphicsStrip; var busy = studio.GraphicsPlayoutBusy;
+        var strip = studio.GraphicsStrip;
         var playout = studio.GraphicsPlayout;
         _verticalClearAll.IsEnabled = strip.OnProgram.Count > 0 && !strip.OnProgram.Any(i => playout.IsPending(i.InstanceId));
         if (studio.GraphicsPlayoutStatus.Length > 0 && studio.GraphicsPlayoutStatus != _status.Text) Report(studio.GraphicsPlayoutStatus);
@@ -135,7 +135,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var cued = strip.OnPreview.Where(i => strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
         // Times are not in the signature: the tick rewrites them in place. Whether a time exists (and the
         // armed deadline itself) is, so a newly armed auto-hide adds its line.
-        var signature = $"v|{busy && strip.AutomationArmed}|{strip.AutomationArmed}:{strip.AutomationMode}|" + string.Join('|', onAir.Concat(cued).Select(c =>
+        var signature = $"v|{strip.AutomationArmed}:{strip.AutomationMode}|" + string.Join('|', onAir.Concat(cued).Select(c =>
             $"{c.OnAir}:{c.Item.InstanceId}:{c.Item.Label}:{c.Text}:{c.Item.Owner}:{c.Item.RowId}:{c.Item.SourceId}:{c.Item.CuePending}:{c.Item.OnAirSinceUtc?.Ticks}:{c.Item.AutoOutDeadlineUtc?.Ticks}:{playout.IsPending(c.Item.InstanceId)}:{RefusalOf(playout, c.Item)}"));
         if (signature == _signature) return;
         _signature = signature;
@@ -143,7 +143,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         foreach (var (item, air, text) in onAir.Concat(cued)) _chips.Children.Add(RailChip(item, air, text, playout));
         _verticalEmpty.Visibility = onAir.Length + cued.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         _verticalCount.Text = onAir.Length == 0 && cued.Length == 0 ? "" : $"{onAir.Length} on air" + (cued.Length > 0 ? $" · {cued.Length} cued" : "");
-        if (strip.AutomationArmed) _verticalAuto.Children.Add(ArmedChip(strip, busy));
+        if (strip.AutomationArmed) _verticalAuto.Children.Add(ArmedChip(strip));
         UpdateTimes();
         UpdateTick();
     }

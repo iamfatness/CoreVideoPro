@@ -79,6 +79,8 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True while an operation on this exact instance is in flight or queued. UI row buttons gate on this, not on <see cref="Busy"/>,
     /// so one slow row never greys out the others (operations still run one at a time behind the gate).</summary>
     public bool IsPending(string instanceId) { lock (_pendingIds) return _pendingIds.ContainsKey(instanceId); }
+    /// <summary>True while an operation on any instance of this playlist row (a guest or names-list row has one per line) is pending.</summary>
+    public bool IsRowPending(string rowId) { lock (_pendingIds) return _pendingIds.Keys.Any(id => (RowOf(id)?.Id ?? id) == rowId); }
     /// <summary>The core's refusal text for the newest refused operation on this row (or Design instance id), non-null for
     /// <see cref="RefusalVisible"/> after the refusal; null once it expires or a later operation on the row is accepted.</summary>
     public string? Refusal(string rowId) { lock (_refusals) return _refusals.TryGetValue(rowId, out var r) && _utcNow() - r.At < RefusalVisible && _utcNow() >= r.At ? r.Text : null; }

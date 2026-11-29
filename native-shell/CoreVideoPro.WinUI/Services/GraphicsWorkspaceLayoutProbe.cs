@@ -1013,6 +1013,25 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(Descendants(playout).OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>().Any(b => b.ActualHeight > 0 && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal)), $"Manage has no '{name}' row button");
         Require(Descendants(playout).OfType<TextBox>().Any(t => t.Header as string == "Name" && t.ActualHeight > 0), "Manage's inspector lost the full Name field");
         await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-mode.png"));
+        // remove-asks-first-and-is-refused-while-on-air (fix round 1): Remove confirms by name; Cancel keeps the row; on air it is disabled with the reason.
+        Microsoft.UI.Xaml.Controls.ContentDialog? FindRemoveDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen)
+            .Select(popup => popup.Child).Where(child => child is not null).SelectMany(child => Descendants(child).Prepend(child)).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>()
+            .FirstOrDefault(d => d.Title as string == "Remove Probe strap?");
+        Button RemoveButton() => Descendants(playout).OfType<Button>().Single(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == GraphicsOperateWords.RemoveGraphic + " Probe strap");
+        Invoke(RemoveButton());
+        await Eventually(() => FindRemoveDialog() is { IsLoaded: true }, "Remove did not ask before deleting the row");
+        var removeDialog = FindRemoveDialog()!;
+        Require(Descendants(removeDialog).OfType<TextBlock>().Any(t => t.Text.Contains("\"Probe strap\"")), "The Remove confirmation does not name the row");
+        Invoke(Button(removeDialog, GraphicsOperateWords.Cancel));
+        await Eventually(() => FindRemoveDialog() is null && !GraphicsConfirm.IsOpen, "The Remove confirmation did not close on Cancel");
+        Require(studio.GraphicsLibrary.Document.Playlist.Any(r => r.Id == "probe-strap"), "Cancel on the Remove confirmation still deleted the row");
+        studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "probe-remove", Instances = [new NativeGraphicsInstance { InstanceId = GraphicsPlayoutService.InstanceIdFor("probe-strap", ""), Label = "Probe strap", TemplateId = "probe", Revision = 1, ProgramRevision = 1, Visibility = "visible" }] });
+        await Task.Delay(150); page.UpdateLayout();
+        Require(!RemoveButton().IsEnabled && Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(RemoveButton()) as string == "On air: hide it first", "Remove is not disabled with \"On air: hide it first\" while the row is on Program");
+        studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "probe-remove" });
+        await Task.Delay(150); page.UpdateLayout();
+        Require(RemoveButton().IsEnabled, "Remove stayed disabled after the row left Program");
+        checks.Add("remove-asks-first-and-is-refused-while-on-air: Remove opens a confirmation naming the row, Cancel keeps the row, and while the row is on Program Remove is disabled with \"On air: hide it first\"");
         checks.Add("manage-mode-has-no-show-buttons: Manage lists the rows with move up, move down and remove and the full inspector, and offers no Show, Hide, Cue, Take, Clear all or transport button");
         TextBox? Location() => Descendants(playout).OfType<TextBox>().SingleOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Row variable location");
         await Eventually(() => Location() is { ActualHeight: > 0 }, "Operate's row inspector has no box for the design's location variable");
