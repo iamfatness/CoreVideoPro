@@ -14,7 +14,7 @@ namespace CoreVideoPro.WinUI.Controls;
 /// <summary>The Studio graphics rail (P1, spec 6.1): docked right, expanded by default, resizable
 /// (300..560, <see cref="GraphicsRailLayout.ClampWidth"/>) and collapsible to a 44 px ON AIR tally
 /// column so live graphics are never invisible. Expanded, one vertical scroller holds four sections:
-/// ON AIR (<see cref="GraphicsOnAirStripControl"/> in vertical form), then SHOW GRAPHICS, SHOT LAYOUTS
+/// ON AIR (<see cref="GraphicsOnAirStripControl"/>), then SHOW GRAPHICS, SHOT LAYOUTS
 /// and EDIT (<see cref="GraphicsPlayoutControl"/> in <see cref="GraphicsPlayoutMode.Rail"/>). A footer
 /// carries the latest refusal or status. While the core is reconnecting
 /// (<see cref="StudioViewModel.GraphicsRailBlockedReason"/>) every graphics control is disabled,
@@ -31,7 +31,7 @@ public sealed class GraphicsRailControl : UserControl
     private const double GripWidth = 6;
 
     private StudioViewModel? _attached;
-    private readonly GraphicsOnAirStripControl _strip = new() { Vertical = true };
+    private readonly GraphicsOnAirStripControl _strip = new();
     private readonly GraphicsPlayoutControl _playout = new() { Mode = GraphicsPlayoutMode.Rail };
     private readonly Grid _root = new();
     private readonly RailResizeGrip _grip = new() { Width = GripWidth };
@@ -41,6 +41,7 @@ public sealed class GraphicsRailControl : UserControl
     private readonly StackPanel _tally = new() { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly List<string> _tallyIds = [];
     private string _tallySignature = "", _lastStatus = "";
+    private GraphicsRefusalWatcher? _refusals;
     private double _dragStartX, _dragStartWidth;
     private bool _dragging;
 
@@ -125,13 +126,14 @@ public sealed class GraphicsRailControl : UserControl
         Detach();
         _attached = Studio; _attached.PropertyChanged += OnStudioProperty;
         _strip.Studio = _attached; _playout.Studio = _attached;
+        _refusals ??= new GraphicsRefusalWatcher(DispatcherQueue, RenderFooter); _refusals.Attach(_attached.GraphicsPlayout);
         _tallySignature = ""; ApplyLayout(); RefreshTally(); RefreshBlocked();
     }
 
     private void Detach()
     {
         if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;
-        _attached = null;
+        _attached = null; _refusals?.Detach();
         // Clearing the children's Studio detaches their handlers and stops the ON AIR tick.
         _strip.Studio = null; _playout.Studio = null;
         EndDrag(commit: false);
@@ -177,7 +179,8 @@ public sealed class GraphicsRailControl : UserControl
     private void RenderFooter()
     {
         var reason = _attached?.GraphicsRailBlockedReason ?? "";
-        _footer.Text = reason.Length > 0 ? reason : _lastStatus;
+        // The newest refusal (6 s) outranks the last status line; the core-reconnecting reason outranks both.
+        _footer.Text = reason.Length > 0 ? reason : _attached?.GraphicsPlayout.NewestRefusal() ?? _lastStatus;
         _footer.Foreground = reason.Length > 0 ? StudioBrushes.Pending : StudioBrushes.Muted;
         ToolTipService.SetToolTip(_footer, _footer.Text.Length > 0 ? _footer.Text : null);
     }

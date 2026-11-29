@@ -13,6 +13,16 @@ public static class GraphicsOperateWords
     public const string Update = "Update";
     public const string UpdateOnAir = "Update on air";
     public const string ClearAll = "Clear all…";
+    public const string ClearAllTitle = "Clear all graphics?";
+    public const string ClearAllConfirm = "Clear all";
+    public const string Cancel = "Cancel";
+    public const string MoveUp = "Move up";
+    public const string MoveDown = "Move down";
+    public const string RemoveGraphic = "Remove graphic";
+
+    /// <summary>The Clear all confirmation body: what will leave Program, and that cued graphics are untouched.</summary>
+    public static string ClearAllBody(int onAir) =>
+        $"This hides {(onAir == 1 ? "the graphic" : $"all {onAir} graphics")} on Program now. Cued graphics stay cued.";
 
     public const string OnAirHeader = "ON AIR";
     public const string ShowGraphicsHeader = "SHOW GRAPHICS";

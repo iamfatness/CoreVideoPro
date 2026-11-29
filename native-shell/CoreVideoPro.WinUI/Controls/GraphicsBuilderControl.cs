@@ -34,7 +34,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly TextBlock _looksNote = Note("");
     private readonly Grid _center = new() { RowSpacing = 8 };
     private readonly GraphicsAuthoringCanvas _canvas = new() { WholeGraphic = true };
-    private readonly TextBlock _previewLine = Note("Private preview. Nothing here is on air until you Show it from Operate.");
+    private readonly TextBlock _previewLine = Note("Private preview. Nothing here is on air until you Show it from the Studio rail.");
     private readonly StackPanel _form = new() { Spacing = 10, MinWidth = 280 };
     private readonly StackPanel _fields = new() { Spacing = 8 };
     private readonly StackPanel _colors = new() { Spacing = 6 };
@@ -64,7 +64,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly Grid _placementRow = new() { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
     private readonly StackPanel _placementNote = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _discard = StudioBrushes.GhostButton("Start over");
-    private readonly Button _operate = StudioBrushes.GhostButton("Open in Operate →");
+    private readonly Button _operate = StudioBrushes.GhostButton("Open in Manage →");
     private readonly TextBlock _status = Note("");
     private readonly Button _sponsorPick = StudioBrushes.GhostButton("Choose image…");
     private readonly TextBlock _sponsorFile = Note("PNG or JPG, 1920×1080 works best.");
@@ -170,7 +170,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _saveCue.Click += async (_, _) => await SaveAsync(cue: true);
         WirePackControls();
         _discard.Click += (_, _) => StartNew();
-        _operate.Click += (_, _) => { if (_attached is { } s) s.GraphicsMode = StudioViewModel.GraphicsModePlayout; };
+        _operate.Click += (_, _) => { if (_attached is { } s) s.GraphicsMode = StudioViewModel.GraphicsModeManage; };
         _follow.Toggled += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
         _clockMode.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; _clockMinutes.IsEnabled = _clockFinish.IsEnabled = _clockMode.SelectedIndex == 1; RefreshSaveButton(); } };
         foreach (var box in new ComboBox[] { _clockFormat, _clockFinish }) box.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
@@ -366,7 +366,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
             }
             if (!ok) { _status.Text = _library.Status; return; }
             _editingRowId = row.Id; _dirty = false;
-            _status.Text = $"Saved. \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from Operate when you want it on air.";
+            _status.Text = $"Saved. \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from the Studio rail when you want it on air.";
             if (cue) _status.Text = await CueSavedRowAsync(studio, row);
             _operate.Visibility = Visibility.Visible;
             RefreshYours(); RefreshSaveButton();
@@ -628,7 +628,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         // Save & Cue stays available on an unchanged saved row: it then only cues it on Preview.
         _saveCue.IsEnabled = !_saving && (Kind.Id == GraphicsBuilder.SponsorKindId ? _sponsorPath.Length > 0 || editing : _session?.Draft is not null);
         _discard.Content = editing ? "New graphic" : "Start over";
-        _previewLine.Text = _session?.PreviewValidation is { Length: > 0 } problem ? problem : _session?.Status is { Length: > 0 } s && s.StartsWith("Waiting", StringComparison.Ordinal) ? s : "Private preview. Nothing here is on air until you Show it from Operate.";
+        _previewLine.Text = _session?.PreviewValidation is { Length: > 0 } problem ? problem : _session?.Status is { Length: > 0 } s && s.StartsWith("Waiting", StringComparison.Ordinal) ? s : "Private preview. Nothing here is on air until you Show it from the Studio rail.";
     }
 
     private void Reflow(double width)

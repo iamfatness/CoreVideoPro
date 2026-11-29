@@ -46,8 +46,9 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
     {
         var session = new GraphicsWorkspaceSession(Invoke, Observe); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
-        return (library, new GraphicsPlayoutService(library, Invoke, Observe, Delay, () => DateTime.UtcNow));
+        return (library, new GraphicsPlayoutService(library, Invoke, Observe, Delay, () => _now ?? DateTime.UtcNow));
     }
+    private DateTime? _now;
     private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> BuildWithDefaultPlaylist()
     {
         var built = Build();
@@ -1096,5 +1097,50 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         ClearCommands();
         Assert.True((await service.PlayInAsync(entry)).Accepted);
         Assert.Empty(Bodies("graphics.instance.update"));
+    }
+
+    [Fact] public async Task PendingIsPerInstanceSoOtherRowsStayEnabled()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var rowA = library.Document.Playlist[1]; var rowB = library.Document.Playlist[0];
+        var idA = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(rowA)); var idB = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(rowB));
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(50)] = hold; _holdCueInstance = idA;
+        var cue = service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(rowA));
+        await _heldCueReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(service.IsPending(idA)); Assert.False(service.IsPending(idB)); Assert.True(service.Busy);
+        hold.SetResult(); _holdCueInstance = null; _state = _state with { Instances = _state.Instances.Select(i => i with { CuePending = false }).ToArray() };
+        await cue;
+        Assert.False(service.IsPending(idA)); Assert.False(service.Busy);
+    }
+
+    [Fact] public async Task ARefusalIsVisibleOnItsRowForSixSecondsThenClears()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var row = library.Document.Playlist[1]; var entry = GraphicsPlayoutService.EntryFor(row);
+        var raised = new List<string>(); service.RefusalChanged += raised.Add;
+        _now = new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _refuseHide = true;
+        Assert.False((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Contains(row.Id, raised);
+        _now = new DateTime(2026, 11, 28, 12, 0, 5, 900, DateTimeKind.Utc);
+        Assert.NotNull(service.Refusal(row.Id)); Assert.NotNull(service.NewestRefusal());
+        _now = new DateTime(2026, 11, 28, 12, 0, 6, DateTimeKind.Utc);
+        Assert.Null(service.Refusal(row.Id)); Assert.Null(service.NewestRefusal());
+    }
+
+    [Fact] public async Task RefusalTextIsTheCoreReasonVerbatim()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var row = library.Document.Playlist[1]; var entry = GraphicsPlayoutService.EntryFor(row);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _refuseHide = true;
+        Assert.False((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Equal("hide-refused", service.Refusal(row.Id));
+        Assert.Null(service.Refusal(library.Document.Playlist[0].Id));
+        _refuseHide = false;
+        Assert.True((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Null(service.Refusal(row.Id)); // a later accepted operation on the row clears it
     }
 }

@@ -12,17 +12,18 @@ namespace CoreVideoPro.WinUI.ViewModels;
 /// preferences (production output preferences); it never changes Program or Preview.</summary>
 public sealed partial class StudioViewModel
 {
-    public const string GraphicsModePlayout = "playout", GraphicsModeDesign = "design";
-    private string _graphicsMode = GraphicsModePlayout;
+    public const string GraphicsModeManage = "manage", GraphicsModeDesign = "design";
+    private string _graphicsMode = GraphicsModeManage;
     private bool _graphicsFooterBound;
 
-    /// <summary>"playout" (default) or "design". Any other value normalises to playout.</summary>
+    /// <summary>"manage" (default) or "design". Any other value normalises to manage, including the retired
+    /// "playout" an older profile saved. Running the show (Show / Hide / Cue) lives in the Studio rail, not here.</summary>
     public string GraphicsMode
     {
         get => _graphicsMode;
         set { if (ApplyGraphicsMode(value)) SaveProductionOutputPreferences(); }
     }
-    public bool IsGraphicsPlayoutMode => _graphicsMode == GraphicsModePlayout;
+    public bool IsGraphicsManageMode => _graphicsMode == GraphicsModeManage;
     public bool IsGraphicsDesignMode => _graphicsMode == GraphicsModeDesign;
 
     /// <summary>Restore from saved preferences without writing them back.</summary>
@@ -30,9 +31,9 @@ public sealed partial class StudioViewModel
 
     private bool ApplyGraphicsMode(string? value)
     {
-        var next = value == GraphicsModeDesign ? GraphicsModeDesign : GraphicsModePlayout;
+        var next = value == GraphicsModeDesign ? GraphicsModeDesign : GraphicsModeManage;
         if (!SetProperty(ref _graphicsMode, next, nameof(GraphicsMode))) return false;
-        OnPropertyChanged(nameof(IsGraphicsPlayoutMode)); OnPropertyChanged(nameof(IsGraphicsDesignMode));
+        OnPropertyChanged(nameof(IsGraphicsManageMode)); OnPropertyChanged(nameof(IsGraphicsDesignMode));
         NotifyGraphicsDesignSurface();
         return true;
     }

@@ -31,7 +31,7 @@ public sealed partial class OverlaysPage : UserControl
             typeof(OverlaysPage),
             new PropertyMetadata(null, (d, e) => { var page = (OverlaysPage)d; if (page.IsLoaded) { page.Bind((StudioViewModel?)e.NewValue); page.ApplyGraphicsMode(); } }));
 
-    // ---- #1076 Playout | Design -------------------------------------------------------------
+    // ---- #1076 Design | Manage -------------------------------------------------------------
     private void Bind(StudioViewModel? next)
     {
         if (ReferenceEquals(_boundViewModel, next)) return;
@@ -49,7 +49,7 @@ public sealed partial class OverlaysPage : UserControl
     {
         if (e.PropertyName is nameof(StudioViewModel.GraphicsMode) or nameof(StudioViewModel.GraphicsDesignAdvanced) or nameof(StudioViewModel.GraphicsDesignerOpen)) ApplyGraphicsMode();
     }
-    private void OnPlayoutModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModePlayout; }
+    private void OnManageModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeManage; }
     private void OnDesignModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeDesign; }
 
     /// <summary>Segmented-toggle chrome plus the workspace preview lease: the Design canvas only
@@ -61,7 +61,7 @@ public sealed partial class OverlaysPage : UserControl
         var text = (Brush)Application.Current.Resources["StudioTextBrush"];
         var onAccent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x06, 0x17, 0x0D));
         var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        PlayoutModeButton.Background = design ? clear : accent; PlayoutModeButton.Foreground = design ? text : onAccent;
+        ManageModeButton.Background = design ? clear : accent; ManageModeButton.Foreground = design ? text : onAccent;
         DesignModeButton.Background = design ? accent : clear; DesignModeButton.Foreground = design ? onAccent : text;
         PaletteButton.Visibility = design ? Visibility.Visible : Visibility.Collapsed;
         if (design) ResumeWorkspacePreviewIfDesign(); else SuspendDesignPreviews();

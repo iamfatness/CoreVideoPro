@@ -76,7 +76,7 @@ public sealed partial class StudioWorkspace : UserControl
         }
 
         args.Handled = true;
-        _ = GraphicsPlayoutActions.InvokeAsync(vm, route.ActionId, route.Args.ToArray());
+        _ = GraphicsPlayoutActions.InvokeFromOperatorAsync(vm, XamlRoot, route.ActionId, route.Args.ToArray());
     }
 
     private void OnNdiOutputTileClicked(object sender, RoutedEventArgs args) =>

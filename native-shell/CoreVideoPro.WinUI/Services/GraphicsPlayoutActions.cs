@@ -22,6 +22,20 @@ public static class GraphicsPlayoutActions
     /// <summary>The in-process control surface, registered by MainWindow once it exists.</summary>
     public static Func<string, IReadOnlyList<object?>, CancellationToken, Task<ControlInvokeResult>>? Surface { get; set; }
 
+    /// <summary>An operator gesture (button or hotkey): the same actions as <see cref="InvokeAsync"/>, except that Clear all
+    /// asks first through <see cref="GraphicsConfirm"/> when something is on Program. Declining does nothing and is not an error.
+    /// The control API calls <see cref="InvokeAsync"/> directly and never confirms.</summary>
+    public static async Task<ControlInvokeResult> InvokeFromOperatorAsync(StudioViewModel studio, Microsoft.UI.Xaml.XamlRoot? root, string actionId, params object?[] args)
+    {
+        if (actionId == PlayOutAll && studio.GraphicsStrip.OnProgram.Count is var onAir and > 0)
+        {
+            if (root is null) return ControlInvokeResult.Fail("Clear all needs the window open to ask first.");
+            if (!await GraphicsConfirm.ConfirmAsync(root, GraphicsOperateWords.ClearAllTitle, GraphicsOperateWords.ClearAllBody(onAir), GraphicsOperateWords.ClearAllConfirm))
+                return ControlInvokeResult.Success;
+        }
+        return await InvokeAsync(studio, actionId, args);
+    }
+
     public static async Task<ControlInvokeResult> InvokeAsync(StudioViewModel studio, string actionId, params object?[] args)
     {
         if (Surface is { } surface) {

@@ -171,7 +171,7 @@ public sealed class GraphicsDesignWorkflow
         await _designs.ReleaseAsync(design.TemplateId); // the version the row pinned before is now unused
         if (zoomLowerThirds)
             return saved with { Message = saved.Message + $" \"{design.Name}\" is now the Zoom lower third: LT, the lower-third hotkeys and automation use it (playlist row \"{row.Name}\"). After more edits, Save to playlist updates it." };
-        return saved with { Message = saved.Message + $" \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from Operate when you want it on air." };
+        return saved with { Message = saved.Message + $" \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from the Studio rail when you want it on air." };
     }
 
     /// <summary>The F-key Save to playlist will use: the design's existing row's key, else the next free one ("" when all twelve are taken).</summary>

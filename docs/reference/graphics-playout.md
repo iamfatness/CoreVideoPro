@@ -29,10 +29,9 @@ Three verbs, one list, nothing hidden:
   rides the next Take. **Hide** takes it off Program. **Clear cue** takes it off
   Preview. Hide always sits beside the thing it removes, in the row and in
   the strip.
-- **The On Air strip** at the top of the Graphics tab: ON PROGRAM chips (each
-  with Hide), ON PREVIEW chips (each with Remove), an "auto" badge on graphics
-  the native automation put up, an armed rule chip with Disarm, plus Clear all
-  and Clear cued. The strip is built only from what the core is compositing
+- **The On Air strip** (now only the rail's ON AIR section; it left the Graphics tab in P1 Task 5): ON PROGRAM chips (each
+  with Hide), cued chips (each with Show and Remove cue), an "auto" badge on graphics
+  the native automation put up, an armed rule chip with Disarm, plus Clear all. The strip is built only from what the core is compositing
   (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and
   visibility not hidden or building-out, Preview = `CueRevision > 0`), never
   from button state.
@@ -55,9 +54,19 @@ Three verbs, one list, nothing hidden:
   otherwise shows the latest refusal or status. Time on air and the countdown
   are shell-observed (`GraphicsAirClock`, `GraphicsRailText`); a 1 Hz tick
   rewrites only those strings, never the chip list.
-- **Operate | Design.** The tab header toggle. Design is the existing graphics
+- **Design | Manage.** The Graphics tab header toggle (P1 Task 5; was Operate | Design). Design is the existing graphics
   workspace (template library, starters, automation drawer, style designer),
-  unchanged. Nothing is on air that the strip does not show.
+  unchanged. Manage (`GraphicsPlayoutControl Mode="Manage"`, the default; a saved `"playout"` mode restores as
+  `"manage"`, `StudioViewModel.GraphicsModeManage`) edits the playlist: rows with move up, move down and remove (refused while
+  the row is on Program or cued) beside the full inspector, Add graphic, Social review and Edit layouts. It has no Show, Hide,
+  Cue, Take or transport button; the Studio rail runs the show. The rail's EDIT is quick fields only (the row's text
+  variables, Hides after, Hotkey, live data actions for data rows, and a "More in Manage" link).
+- **Per-row busy, refusals, confirmation.** Row buttons gate on `GraphicsPlayoutService.IsPending(instanceId)`, not the global
+  `Busy` (kept for compatibility), so one slow row never greys out the others; the core still runs operations one at a time
+  behind one gate. A refused operation records the core's reason verbatim for 6 s (`Refusal(rowId)`, `NewestRefusal()`,
+  `RefusalChanged`); it shows under its row or chip and in the rail footer, and clears on expiry or when a later operation on
+  the row is accepted. **Clear all** from the button or an F12 hotkey asks first (`GraphicsConfirm`,
+  `GraphicsPlayoutActions.InvokeFromOperatorAsync`; Cancel is the default button); control API calls (`InvokeAsync`) never confirm.
 
 Vocabulary (owner, 2026-10-31): Cue, Show, Hide, the verbs the graphics workspace
 and automation already use; "Play In / Play Out" was dropped because playout has

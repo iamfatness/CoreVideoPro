@@ -297,6 +297,47 @@ internal static class StudioWorkspaceLayoutProbe
             failures.Add("rail: selecting a row did not show its text in EDIT");
         checks.Add("rail: selecting a row shows its text fields in EDIT");
 
+        // clear-all-asks-first (Task 5): Clear all from the button and from the operator (hotkey) path asks first; Cancel leaves Program alone.
+        {
+            string[] OnAirIds() => studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            Microsoft.UI.Xaml.Controls.ContentDialog? FindConfirm() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen)
+                .Select(popup => popup.Child).Where(child => child is not null).SelectMany(child => Descendants(child).Prepend(child)).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>()
+                .FirstOrDefault(d => d.Title as string == GraphicsOperateWords.ClearAllTitle);
+            async Task CancelAndCheck(string path, bool screenshot)
+            {
+                var before = OnAirIds(); var statusBefore = studio.GraphicsPlayoutStatus;
+                var watch = Stopwatch.StartNew();
+                while (FindConfirm() is not { IsLoaded: true } && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                var dialog = FindConfirm();
+                if (dialog is null) { failures.Add($"clear-all-asks-first: {path} did not open the confirmation dialog"); return; }
+                dialog.UpdateLayout();
+                var body = string.Join(" ", Descendants(dialog).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Select(t => t.Text));
+                if (!body.Contains(GraphicsOperateWords.ClearAllBody(before.Length))) failures.Add($"clear-all-asks-first: {path} dialog text does not say what Clear all hides: '{body}'");
+                if (screenshot) await ReviewImageWriter.SaveAsync(dialog, Path.Combine(evidence, "clear-all-confirm.png"));
+                var cancel = Descendants(dialog).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Content as string == GraphicsOperateWords.Cancel);
+                if (cancel is null) { failures.Add($"clear-all-asks-first: {path} dialog has no Cancel"); return; }
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(cancel).Invoke();
+                watch.Restart();
+                while ((FindConfirm() is not null || GraphicsConfirm.IsOpen) && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                await Task.Delay(150); page.UpdateLayout();
+                if (FindConfirm() is not null) failures.Add($"clear-all-asks-first: {path} dialog stayed open after Cancel");
+                if (!OnAirIds().SequenceEqual(before) || before.Length == 0) failures.Add($"clear-all-asks-first: {path} Cancel changed Program ([{string.Join(", ", before)}] -> [{string.Join(", ", OnAirIds())}])");
+                if (studio.GraphicsPlayoutStatus != statusBefore || studio.GraphicsPlayout.Busy) failures.Add($"clear-all-asks-first: {path} Cancel still sent a command (status '{studio.GraphicsPlayoutStatus}', busy={studio.GraphicsPlayout.Busy})");
+            }
+            var clearAll = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible).FirstOrDefault(b => b.Content as string == GraphicsOperateWords.ClearAll);
+            if (clearAll is null) failures.Add("clear-all-asks-first: no Clear all button in the rail");
+            else
+            {
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(clearAll).Invoke();
+                await CancelAndCheck("the Clear all button", screenshot: true);
+            }
+            var operatorPath = GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
+            await CancelAndCheck("the hotkey path", screenshot: false);
+            var declined = await operatorPath;
+            if (!declined.Ok) failures.Add("clear-all-asks-first: declining the confirmation was reported as an error: " + declined.Error);
+            checks.Add("clear-all-asks-first: Clear all (button and hotkey path) opens a confirmation that says what leaves Program; Cancel closes it and leaves the on-air graphic and the core untouched; API calls skip it by construction (GraphicsPlayoutActions.InvokeAsync)");
+        }
+
         // rail-fits-at-1280x720-and-3840x2160
         foreach (var (width, height) in new[] { (1280, 720), (3840, 2160) })
         {

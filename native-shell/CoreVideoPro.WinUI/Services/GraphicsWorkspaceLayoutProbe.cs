@@ -28,11 +28,17 @@ internal static class GraphicsWorkspaceLayoutProbe
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));
             window.AppWindow.Show(false);
             await Eventually(() => page.IsLoaded);
-            // #1076: Playout is the default mode; the strip and playlist mount above/instead of the
-            // workspace, which stays in the tree (exactly one) with Visibility toggled.
-            Require(studio.IsGraphicsPlayoutMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single().Visibility == Visibility.Visible, "Graphics did not open in Playout mode");
-            Require(Descendants(page).OfType<GraphicsOnAirStripControl>().Any(), "On Air strip is missing from the Graphics tab");
-            Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "Design workspace is visible in Playout mode");
+            // Task 5: Manage is the default mode (the playlist with its inspector); the On Air strip left this tab for the Studio rail.
+            // The workspace stays in the tree (exactly one) with Visibility toggled.
+            Require(studio.IsGraphicsManageMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single() is { Visibility: Visibility.Visible, Mode: GraphicsPlayoutMode.Manage }, "Graphics did not open in Manage mode");
+            Require(!Descendants(page).OfType<GraphicsOnAirStripControl>().Any(), "The On Air strip is still on the Graphics tab");
+            Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "Design workspace is visible in Manage mode");
+            // legacy-playout-mode-restores-as-manage: a profile saved before Task 5 holds "playout".
+            studio.GraphicsMode = StudioViewModel.GraphicsModeDesign; studio.RestoreGraphicsMode("playout");
+            Require(studio.GraphicsMode == StudioViewModel.GraphicsModeManage && studio.IsGraphicsManageMode && !studio.IsGraphicsDesignMode, $"A saved \"playout\" mode did not restore as Manage (got '{studio.GraphicsMode}')");
+            studio.RestoreGraphicsMode("design"); Require(studio.IsGraphicsDesignMode, "A saved \"design\" mode did not restore");
+            studio.RestoreGraphicsMode(null); Require(studio.IsGraphicsManageMode, "No saved mode did not open Manage");
+            checks.Add("legacy-playout-mode-restores-as-manage: a saved \"playout\" graphics mode restores as Manage, \"design\" stays Design, and a missing value opens Manage");
             foreach (var provider in new[] { "YouTube", "Twitch" })
                 await CheckSocialReviewAsync(window, page, studio, checks, directory, provider);
             // Graphics Designer slice 1: one stored design (document only; no core needed to list it).
@@ -99,7 +105,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             var cuesWorkspace = Descendants(page).OfType<GraphicsWorkspaceControl>().Single();
             Require(!Descendants(cuesWorkspace).OfType<Button>().Any(b => b.Content?.ToString() is "Edit layers ↗" or "Save design" || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) is "Save design" or "Save to playlist"),
                 "Cues & automation still offers Edit layers or the design save actions");
-            checks.Add("Graphics opens in Playout (strip + playlist); Design reveals the builder with every kind; Cues & automation reveals the single existing workspace control, with no Edit layers or design save actions");
+            checks.Add("Graphics opens in Manage (playlist + inspector, no On Air strip); Design reveals the builder with every kind; Cues & automation reveals the single existing workspace control, with no Edit layers or design save actions");
             var backToBuilder = Button(cuesWorkspace, "← Build a graphic");
             Require(backToBuilder.ActualHeight > 0 && backToBuilder.IsEnabled, "Cues & automation has no visible way back to the builder");
             Invoke(backToBuilder); await Task.Delay(80); page.UpdateLayout();
@@ -648,7 +654,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             TemplateId = "design-probe-data", TemplateVersion = 1, DataBinding = binding, Fields = GraphicsDataTable.Fields(data, binding)
         };
         Require(await studio.GraphicsLibrary.SavePlaylistAsync([row]), "The probe data row could not be saved.");
-        studio.GraphicsMode = StudioViewModel.GraphicsModePlayout;
+        studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
         await Task.Delay(100);
         var playout = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
         playout.SelectRow(row.Id);
@@ -995,10 +1001,19 @@ internal static class GraphicsWorkspaceLayoutProbe
             TemplateId = v2.TemplateId, TemplateVersion = 2, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["name"] = Text("Name"), ["title"] = Text("Title"), ["location"] = Text("Oslo") } };
         Require(await studio.GraphicsLibrary.SavePlaylistAsync([row]), "The probe design row could not be saved: " + studio.GraphicsLibrary.Status);
         var mode = studio.GraphicsMode;
-        studio.GraphicsMode = StudioViewModel.GraphicsModePlayout; await Task.Delay(100); page.UpdateLayout();
+        studio.GraphicsMode = StudioViewModel.GraphicsModeManage; await Task.Delay(100); page.UpdateLayout();
         var playout = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
-        Require(playout.Visibility == Visibility.Visible, "Operate did not show the playlist");
+        Require(playout.Visibility == Visibility.Visible, "Manage did not show the playlist");
         playout.SelectRow("probe-strap"); await Task.Delay(100); page.UpdateLayout();
+        // manage-mode-has-no-show-buttons: Manage edits the playlist; running it (Show / Hide / Cue / Take / transport) is the Studio rail's.
+        var banned = new[] { GraphicsOperateWords.Show, GraphicsOperateWords.Hide, GraphicsOperateWords.Cue, GraphicsOperateWords.RemoveCue, GraphicsOperateWords.CueAndTake, GraphicsOperateWords.Take, GraphicsOperateWords.ClearAll, "Start", "Reset" };
+        var shown = Descendants(playout).OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>().Where(b => b.ActualHeight > 0).Select(b => b.Content as string ?? "").Where(c => banned.Contains(c)).ToArray();
+        Require(shown.Length == 0, "Manage still offers run-the-show buttons: " + string.Join(", ", shown));
+        foreach (var name in new[] { GraphicsOperateWords.MoveUp, GraphicsOperateWords.MoveDown, GraphicsOperateWords.RemoveGraphic })
+            Require(Descendants(playout).OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>().Any(b => b.ActualHeight > 0 && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal)), $"Manage has no '{name}' row button");
+        Require(Descendants(playout).OfType<TextBox>().Any(t => t.Header as string == "Name" && t.ActualHeight > 0), "Manage's inspector lost the full Name field");
+        await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-mode.png"));
+        checks.Add("manage-mode-has-no-show-buttons: Manage lists the rows with move up, move down and remove and the full inspector, and offers no Show, Hide, Cue, Take, Clear all or transport button");
         TextBox? Location() => Descendants(playout).OfType<TextBox>().SingleOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Row variable location");
         await Eventually(() => Location() is { ActualHeight: > 0 }, "Operate's row inspector has no box for the design's location variable");
         var box = Location()!;

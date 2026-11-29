@@ -166,7 +166,7 @@ public sealed class ProductionOutputPreferences
     public bool MultiviewShowTally { get; set; } = true;
     public bool MultiviewShowMeters { get; set; } = true;
     public bool MultiviewShowClock { get; set; }
-    // #1076: Graphics tab mode, "playout" (default) or "design". UI preference only.
+    // #1076: Graphics tab mode, "manage" (default) or "design"; a saved "playout" restores as manage. UI preference only.
     public string? GraphicsMode { get; set; }
     // Studio graphics rail (v19): null = expanded (true). Width null = 380, clamped to 300..560.
     public bool? ShowGraphicsRail { get; set; }

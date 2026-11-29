@@ -54,6 +54,10 @@ public sealed partial class GraphicsPlayoutService
     private readonly Dictionary<string, CancellationTokenSource> _autoOut = new(StringComparer.Ordinal);
     private string _epoch = "", _stripSignature = "";
     private int _pending;
+    private readonly Dictionary<string, int> _pendingIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Text, DateTime At)> _refusals = new(StringComparer.Ordinal);
+    /// <summary>How long a refusal stays on its row.</summary>
+    public static readonly TimeSpan RefusalVisible = TimeSpan.FromSeconds(6);
     private readonly GraphicsAirClock _clock;
 
     public GraphicsPlayoutService(GraphicsWorkspaceLibrary library,
@@ -72,6 +76,17 @@ public sealed partial class GraphicsPlayoutService
     public GraphicsStripState Strip { get; private set; } = GraphicsStripState.Empty;
     public string Status { get; private set; } = "";
     public bool Busy => Volatile.Read(ref _pending) > 0;
+    /// <summary>True while an operation on this exact instance is in flight or queued. UI row buttons gate on this, not on <see cref="Busy"/>,
+    /// so one slow row never greys out the others (operations still run one at a time behind the gate).</summary>
+    public bool IsPending(string instanceId) { lock (_pendingIds) return _pendingIds.ContainsKey(instanceId); }
+    /// <summary>The core's refusal text for the newest refused operation on this row (or Design instance id), non-null for
+    /// <see cref="RefusalVisible"/> after the refusal; null once it expires or a later operation on the row is accepted.</summary>
+    public string? Refusal(string rowId) { lock (_refusals) return _refusals.TryGetValue(rowId, out var r) && _utcNow() - r.At < RefusalVisible && _utcNow() >= r.At ? r.Text : null; }
+    /// <summary>The newest refusal still visible on any row (the rail footer), or null.</summary>
+    public string? NewestRefusal() { lock (_refusals) { var now = _utcNow(); return _refusals.Values.Where(r => now - r.At < RefusalVisible).OrderByDescending(r => r.At).Select(r => r.Text).FirstOrDefault(); } }
+    /// <summary>Raised (with the row id) when a refusal is recorded or cleared by a later accept. UI re-reads <see cref="Refusal"/>;
+    /// expiry raises nothing, so the UI schedules its own refresh after <see cref="RefusalVisible"/>.</summary>
+    public event Action<string>? RefusalChanged;
     public IReadOnlyList<GraphicsPlaylistRow> Playlist => _library.Document.Playlist;
     public GraphicsPlaylistRow? Row(string rowId) => Playlist.FirstOrDefault(r => r.Id == rowId);
     /// <summary>The playlist row that created an instance id (prefix match), or null for a Design/automation instance.</summary>
@@ -302,8 +317,8 @@ public sealed partial class GraphicsPlayoutService
     }
 
     // ---- operations -------------------------------------------------------------------
-    public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation));
-    public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Cue(entry, cancellation));
+    public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation), InstanceIdFor(entry));
+    public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(async () => {
         var cued = await Cue(entry, cancellation);
         if (!cued.Accepted) return cued;
@@ -317,10 +332,10 @@ public sealed partial class GraphicsPlayoutService
         var shown = await Send("graphics.instance.trigger", new() { ["instanceId"] = cued.InstanceId, ["expectedRevision"] = cued.CurrentRevision, ["target"] = "cue", ["action"] = "show" }, cancellation);
         if (shown.Accepted && Row(entry.RowId) is { } row) ArmAutoOut(row, cued.InstanceId, _epoch);
         return shown.Accepted ? shown with { InstanceId = cued.InstanceId, Reason = "Shown from Preview." } : shown;
-    });
+    }, InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> PlayOutAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => PlayOutAsync(InstanceIdFor(entry), cancellation);
-    public Task<NativeGraphicsOperationResult> PlayOutAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Hide(instanceId, cancellation));
-    public Task<NativeGraphicsOperationResult> RemoveFromPreviewAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Uncue(instanceId, cancellation));
+    public Task<NativeGraphicsOperationResult> PlayOutAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Hide(instanceId, cancellation), instanceId);
+    public Task<NativeGraphicsOperationResult> RemoveFromPreviewAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Uncue(instanceId, cancellation), instanceId);
     public Task<NativeGraphicsOperationResult> PlayOutAllAsync(CancellationToken cancellation = default) => Run(async () => {
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = "Nothing is on Program." };
         foreach (var instance in state.Instances.Where(i => IsOnProgram(i) || i.ShowPending).ToArray()) {
@@ -328,7 +343,7 @@ public sealed partial class GraphicsPlayoutService
             if (!result.Accepted) return result;
         }
         return result.Accepted ? result with { Reason = "All graphics hidden." } : result;
-    });
+    }, OnProgramIds());
     public Task<NativeGraphicsOperationResult> ClearPreviewAsync(CancellationToken cancellation = default) => Run(async () => {
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = "Preview is already clear." };
         foreach (var instance in state.Instances.Where(i => IsOnPreview(i) &&
@@ -337,7 +352,7 @@ public sealed partial class GraphicsPlayoutService
             if (!result.Accepted) return result;
         }
         return result.Accepted ? result with { Reason = "Preview cleared." } : result;
-    });
+    }, _observe()?.Instances.Where(i => IsOnPreview(i)).Select(i => i.InstanceId).ToArray());
 
     private async Task<NativeGraphicsOperationResult> Ensure(GraphicsPlaylistEntry entry, CancellationToken cancellation,
         GraphicsLayoutResolver.ResolvedRow? resolved = null)
@@ -427,7 +442,7 @@ public sealed partial class GraphicsPlayoutService
         if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } instance) return Refuse("That row is not on Preview or Program yet. Cue or Show it first.");
         var result = await Send("graphics.clock.control", new() { ["instanceId"] = id, ["expectedRevision"] = Math.Max(1, instance.Revision), ["action"] = action }, cancellation);
         return result.Accepted ? result with { InstanceId = id, Reason = "Clock " + action + "." } : result;
-    });
+    }, InstanceIdFor(entry));
 
     private async Task<NativeGraphicsOperationResult> Cue(GraphicsPlaylistEntry entry, CancellationToken cancellation,
         GraphicsLayoutResolver.ResolvedRow? resolved = null, string? owner = null, DateTime? deadline = null,
@@ -494,7 +509,7 @@ public sealed partial class GraphicsPlayoutService
         source.Dispose();
         if (_observe() is not { } state || state.CoreEpoch != epoch) return;
         if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance || !(instance.ProgramRevision > 0 || instance.ShowPending)) { Observe(state); return; }
-        await Run(() => Hide(instanceId, CancellationToken.None));
+        await Run(() => Hide(instanceId, CancellationToken.None), instanceId);
     }
     private void CancelAutoOut(string instanceId)
     {
@@ -511,15 +526,36 @@ public sealed partial class GraphicsPlayoutService
     }
 
     // ---- plumbing ---------------------------------------------------------------------
-    private async Task<NativeGraphicsOperationResult> Run(Func<Task<NativeGraphicsOperationResult>> action)
+    private string[]? OnProgramIds() => _observe()?.Instances.Where(i => IsOnProgram(i) || i.ShowPending).Select(i => i.InstanceId).ToArray();
+    private void Mark(string[]? ids, int delta)
     {
-        Interlocked.Increment(ref _pending); Changed?.Invoke(this, EventArgs.Empty);
+        if (ids is null) return;
+        lock (_pendingIds) foreach (var id in ids) {
+            var n = (_pendingIds.TryGetValue(id, out var c) ? c : 0) + delta;
+            if (n <= 0) _pendingIds.Remove(id); else _pendingIds[id] = n;
+        }
+    }
+    private void RecordOutcome(string[]? ids, NativeGraphicsOperationResult result)
+    {
+        if (ids is null) return;
+        var keys = ids.Select(id => RowOf(id)?.Id ?? id).Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var key in keys) {
+            bool changed;
+            lock (_refusals) changed = result.Accepted ? _refusals.Remove(key) : SetRefusal(key, result.Reason);
+            if (changed) RefusalChanged?.Invoke(key);
+        }
+    }
+    private bool SetRefusal(string key, string reason) { _refusals[key] = (reason, _utcNow()); return true; }
+    private async Task<NativeGraphicsOperationResult> Run(Func<Task<NativeGraphicsOperationResult>> action, params string[]? ids)
+    {
+        Mark(ids, +1); Interlocked.Increment(ref _pending); Changed?.Invoke(this, EventArgs.Empty);
         await _gate.WaitAsync();
         NativeGraphicsOperationResult result;
         try { result = await action(); }
         catch (InvalidOperationException ex) { result = Refuse(ex.Message); }
         catch (OperationCanceledException) { result = Refuse("Graphics playout cancelled. Retry explicitly when ready."); }
-        finally { _gate.Release(); Interlocked.Decrement(ref _pending); }
+        finally { _gate.Release(); Interlocked.Decrement(ref _pending); Mark(ids, -1); }
+        RecordOutcome(ids, result);
         Status = result.Reason; Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty);
         return result;
     }
