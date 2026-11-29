@@ -124,6 +124,9 @@ class GraphicsInstances {
     std::string slotWaitFor;
     std::shared_ptr<const Revision> slotWaitRevision;
     std::shared_ptr<const GraphicsPreparedResource> slotWaitResource;
+    // The slot the wait claimed. The wait presents into it even if the slot
+    // metadata changes meanwhile (a slot change applies from the next Show).
+    GraphicsSlot slotWaitSlot = GraphicsSlot::Free;
     // The slot this instance left when its exit started (an exiting graphic
     // no longer occupies its slot). Wait timing waits on it; cleared when
     // Program presence ends or the instance is presented again.
@@ -156,7 +159,9 @@ class GraphicsInstances {
   static double exitEndsAtMs(const Instance&, double now);
   static void cancelSlotWait(Instance&);
   bool completeSlotWaits();
-  void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>);
+  // claimed: the slot a completed wait claimed; otherwise the instance's own slot.
+  void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>,
+               std::optional<GraphicsSlot> claimed = std::nullopt);
   void evict(Instance& occupant, const std::string& by, const std::string& via);
   void suspend(Instance& target, const std::string& by);
   void releaseSuspensionsBy(const std::string& id, const std::string& transferTo = {});

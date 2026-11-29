@@ -1030,3 +1030,36 @@ TEST(GraphicsSlots, WaitTimingHoldsALowerThirdShownWhileTheFullScreenExits) {
   EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
   EXPECT_TRUE(hasLayerFor(state, "lt"));
 }
+
+TEST(GraphicsSlots, ASlotChangeWhileWaitingPresentsIntoTheClaimedSlot) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "bug", "corner-tr"));
+  ASSERT_TRUE(showFor(state, "a")); ASSERT_TRUE(showFor(state, "bug")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "b"));
+  ASSERT_EQ("waiting-for-slot", visibility(state, "b"));
+  // Moved to the bug's slot while it waits: applies from b's next Show.
+  ASSERT_TRUE(state.apply(requestFor("b", "graphics-instance-update", {{"target", "cue"}, {"slot", "corner-tr"}, {"expectedRevision", rev(state, "b")}})));
+  EXPECT_EQ("corner-tr", rowFor(state, "b").getString("slot"));
+  EXPECT_EQ(Ids{"b"}, occupancy(state, "lower-third"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ(rev(state, "b"), rowFor(state, "b").getNumber("programRevision"));
+  EXPECT_EQ("lower-third", rowFor(state, "b").getString("occupiedSlot"));
+  EXPECT_EQ(Ids{"b"}, occupancy(state, "lower-third"));
+  EXPECT_EQ(Ids{"bug"}, occupancy(state, "corner-tr"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "bug"));
+  // Its next Show claims the new slot and replaces the bug.
+  ASSERT_TRUE(hideFor(state, "b"));
+  now = 500; state.observe(ProgramFrame{});
+  ASSERT_EQ("hidden", visibility(state, "b"));
+  ASSERT_TRUE(showFor(state, "b"));
+  EXPECT_EQ(Ids{"bug"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ("bug", rowFor(state, "b").getString("slotWaitFor"));
+  now = 750; state.observe(ProgramFrame{});
+  EXPECT_EQ(Ids{"b"}, occupancy(state, "corner-tr"));
+  EXPECT_EQ(Ids{}, occupancy(state, "lower-third"));
+  EXPECT_EQ(0., rowFor(state, "bug").getNumber("programRevision"));
+}

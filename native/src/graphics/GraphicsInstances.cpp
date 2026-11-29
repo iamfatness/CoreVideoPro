@@ -1355,6 +1355,7 @@ GraphicsInstances::SlotClaim GraphicsInstances::claimSlot(Instance& incoming, bo
     }
     if (last) {
       incoming.slotWaitFor = last->id;
+      incoming.slotWaitSlot = slot;
       incoming.occupied = slot;  // a later Show in this slot replaces the waiting one
       incoming.presentedSequence = incoming.showRequestSequence;
       incoming.replacedBy.clear(); incoming.replacedVia.clear(); incoming.slotRefusal.clear();
@@ -1381,6 +1382,7 @@ void GraphicsInstances::cancelSlotWait(Instance& instance) {
   instance.slotWaitFor.clear();
   instance.slotWaitRevision.reset();
   instance.slotWaitResource.reset();
+  instance.slotWaitSlot = GraphicsSlot::Free;
 }
 
 // Presents every waiting instance whose awaited exit has ended (or whose
@@ -1394,6 +1396,7 @@ bool GraphicsInstances::completeSlotWaits() {
     if (awaited != instances_.end() && awaited->second.program && motionPhase(awaited->second, now) == "exiting") continue;
     auto revision = std::move(instance.slotWaitRevision);
     auto resource = std::move(instance.slotWaitResource);
+    const auto claimed = instance.slotWaitSlot;
     cancelSlotWait(instance);
     changed = true;
     if (!revision || (revision->binding && !sources_->contains(*revision->binding))) {
@@ -1401,7 +1404,9 @@ bool GraphicsInstances::completeSlotWaits() {
       if (!instance.program) endProgramPresence(instance);
       continue;
     }
-    present(instance, std::move(revision), std::move(resource));
+    // Into the slot the wait claimed (still held: every way a claim is lost
+    // cancels the wait), never a slot set by metadata while it waited.
+    present(instance, std::move(revision), std::move(resource), claimed);
   }
   return changed;
 }
@@ -1501,8 +1506,9 @@ void GraphicsInstances::endProgramPresence(Instance& instance) {
 }
 
 void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revision> revision,
-                                std::shared_ptr<const GraphicsPreparedResource> resource) {
-  const auto slot = effectiveSlot(instance);
+                                std::shared_ptr<const GraphicsPreparedResource> resource,
+                                std::optional<GraphicsSlot> claimed) {
+  const auto slot = claimed ? *claimed : effectiveSlot(instance);
   instance.occupied = slot == GraphicsSlot::Free ? std::nullopt : std::optional<GraphicsSlot>(slot);
   instance.exitingFrom.reset();
   cancelSlotWait(instance);
