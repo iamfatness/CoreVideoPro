@@ -624,7 +624,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
-        return GraphicsRowMenuBuilder.BuildItems(row, strip.OnProgram.Any(i => i.RowId == rowId), strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId));
+        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.RowUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId));
     }
 
     private async Task RunRowMenuAsync(string rowId, GraphicsMenuItem item)
@@ -644,7 +644,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                     if (item.ActionId == GraphicsPlayoutActions.RowToggle)
                     {
                         // The label was drawn when the menu opened; the row may have changed since. Never invert it.
-                        var onAir = studio.GraphicsStrip.OnProgram.Where(i => i.RowId == row.Id).Select(i => i.SourceId).ToArray();
+                        var onAir = studio.GraphicsPlayout.RowUp(row.Id).Select(i => i.SourceId).ToArray();
                         if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), item.Argument))
                         { _status.Text = item.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; Refresh(); return; }
                     }

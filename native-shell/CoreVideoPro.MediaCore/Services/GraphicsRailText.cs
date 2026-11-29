@@ -15,6 +15,9 @@ public static class GraphicsRailText
         return (seconds / 60).ToString(CultureInfo.InvariantCulture) + ":" + (seconds % 60).ToString("00", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>A chip's air clock: "held" for a held graphic (suspended or waiting; owner ruling, P2), else time on air.</summary>
+    public static string AirTime(GraphicsStripItem item, DateTime nowUtc) => item.Held.Length > 0 ? GraphicsOperateWords.Held : OnAir(item.OnAirSinceUtc, nowUtc);
+
     /// <summary>"hides in Ns" for an armed auto-hide, rounded up so it never claims less time than is left; "" when none is armed.</summary>
     public static string HidesIn(DateTime? deadlineUtc, DateTime nowUtc)
     {

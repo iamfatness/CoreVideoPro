@@ -87,7 +87,7 @@ public sealed partial class GraphicsPlayoutService
     public Task<NativeGraphicsOperationResult> UpdateRowOnAirAsync(string rowId, CancellationToken cancellation = default)
     {
         if (Row(rowId) is { IsNonInstance: true } plain) return Run(() => Task.FromResult(UpdateCaption(plain)), InstanceIdFor(rowId, ""));
-        var onAirIds = _observe()?.Instances.Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Id == rowId).Select(i => i.InstanceId).ToArray() ?? [];
+        var onAirIds = _observe()?.Instances.Where(i => IsPresented(i) && RowOf(i.InstanceId)?.Id == rowId).Select(i => i.InstanceId).ToArray() ?? [];
         return Run(async () => {
             await _library.LoadAsync();
             if (Row(rowId) is not { } row) return Refuse("That playlist row no longer exists.");
@@ -214,13 +214,13 @@ public sealed partial class GraphicsPlayoutService
     /// the row-resolved fields recorded when that revision was sent, else the native Program fields.</summary>
     private IReadOnlyList<string> DirtyFields(NativeGraphicsInstance instance, NativeGraphicsState state)
     {
-        if (!IsOnProgram(instance) || RowOf(instance.InstanceId) is not { } row || WantedFields(row, instance, state) is not { } wanted) return [];
+        if (!IsPresented(instance) || RowOf(instance.InstanceId) is not { } row || WantedFields(row, instance, state) is not { } wanted) return [];
         var baseline = AiredBaseline(state.CoreEpoch, instance.InstanceId, instance.ProgramRevision) ?? (instance.ProgramFields is { } program ? FieldMap(program) : null);
         if (baseline is null) return [];
         return wanted.Where(pair => !(baseline.TryGetValue(pair.Key, out var value) && JsonElement.DeepEquals(value, pair.Value))).Select(pair => pair.Key).ToArray();
     }
 
-    private bool PaletteStale(NativeGraphicsInstance instance) => IsOnProgram(instance) && DesiredPalette(instance) is { } want &&
+    private bool PaletteStale(NativeGraphicsInstance instance) => IsPresented(instance) && DesiredPalette(instance) is { } want &&
         !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(instance.ProgramPalette), want);
 
     /// <summary>The draft's design differs from Program's (template version, motion, style, placement,
@@ -234,7 +234,7 @@ public sealed partial class GraphicsPlayoutService
         ContentDirty(instance, state) && !DesignDiffers(instance) && !UpdatePreparing(instance);
 
     private IEnumerable<NativeGraphicsInstance> OnAirOf(NativeGraphicsState state, string rowId) =>
-        state.Instances.Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Id == rowId);
+        state.Instances.Where(i => IsPresented(i) && RowOf(i.InstanceId)?.Id == rowId);
 
     /// <summary>The last observed native state (the one the strip's chips render from), or null while the core is
     /// unavailable (no epoch): nothing is dirty then. A new core epoch replaces it whole on the next Observe.</summary>

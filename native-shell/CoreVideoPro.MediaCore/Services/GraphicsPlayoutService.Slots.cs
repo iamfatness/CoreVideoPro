@@ -16,6 +16,13 @@ public sealed partial class GraphicsPlayoutService
     private readonly bool _slotsEnabled;
     private readonly object _slotsGate = new();
     private string _slotsConfiguredEpoch = "";
+    /// <summary>Retry after a failed configure that was not the core judging the settings (owner ruling, round 2: never stay
+    /// silently unconfigured): the next snapshot at or after <see cref="_slotsRetryAt"/> sends again, backing off 1 s, 2 s, 4 s ... 30 s.</summary>
+    private DateTime _slotsRetryAt = DateTime.MinValue;
+    private TimeSpan _slotsBackoff = SlotsRetryFirst;
+    public static readonly TimeSpan SlotsRetryFirst = TimeSpan.FromSeconds(1), SlotsRetryMax = TimeSpan.FromSeconds(30);
+    /// <summary>The one configure refusal that is the core judging the settings themselves: retrying cannot help.</summary>
+    private const string InvalidSlotSettings = "invalid-slot-settings";
 
     /// <summary>True when playout sends slot fields and configures the core (production). Vector and probe hosts keep it off.</summary>
     public bool SlotsEnabled => _slotsEnabled;
@@ -82,6 +89,7 @@ public sealed partial class GraphicsPlayoutService
     private void AutoConfigureSlots(NativeGraphicsState state)
     {
         if (!_slotsEnabled || state.Slots is not { } slots || state.CoreEpoch.Length == 0) return;
+        lock (_slotsGate) if (_utcNow() < _slotsRetryAt) return; // backing off after a failed send
         if (!slots.Configured)
         {
             lock (_slotsGate)
@@ -100,7 +108,7 @@ public sealed partial class GraphicsPlayoutService
             if (_slotsConfiguredEpoch != state.CoreEpoch) _slotsConfiguredEpoch = state.CoreEpoch; // configured elsewhere: this epoch is spoken for
             if (_slotsSend is { } sent && sent.Epoch == state.CoreEpoch && sent.Key == SlotsKey(desired)) return;
         }
-        _ = ReportSlotsAsync(ConfigureSlotsAsync(desired, state.CoreEpoch, CancellationToken.None));
+        _ = ReportSlotsAsync(ConfigureSlotsAsync(desired, state.CoreEpoch, CancellationToken.None), state.CoreEpoch);
     }
 
     private async Task AutoConfigureSlotsAsync(string epoch)
@@ -109,18 +117,28 @@ public sealed partial class GraphicsPlayoutService
         {
             // The saved show must be loaded first: configuring with defaults would spend this epoch's one configure.
             await _library.LoadAsync();
-            await ReportSlotsAsync(ConfigureSlotsAsync(_library.Document.SlotSettings ?? new(), epoch, CancellationToken.None));
+            await ReportSlotsAsync(ConfigureSlotsAsync(_library.Document.SlotSettings ?? new(), epoch, CancellationToken.None), epoch);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException) { await ReportSlotsAsync(Task.FromResult(Refuse(ex.Message))); }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException) { await ReportSlotsAsync(Task.FromResult(Refuse(ex.Message)), epoch); }
     }
 
-    private async Task ReportSlotsAsync(Task<NativeGraphicsOperationResult> send)
+    private async Task ReportSlotsAsync(Task<NativeGraphicsOperationResult> send, string epoch)
     {
         NativeGraphicsOperationResult result;
         try { result = await send; }
         catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException) { result = Refuse(ex.Message); }
-        if (result.Accepted) return;
-        Status = "Graphics slot settings were not applied: " + result.Reason;
+        if (result.Accepted) { lock (_slotsGate) { _slotsBackoff = SlotsRetryFirst; _slotsRetryAt = DateTime.MinValue; } return; }
+        var retry = result.Reason != InvalidSlotSettings;
+        if (retry)
+            lock (_slotsGate)
+            {
+                // Forget this epoch's attempt so the next snapshot after the backoff sends again.
+                if (_slotsConfiguredEpoch == epoch) _slotsConfiguredEpoch = "";
+                if (_slotsSend is { } sent && sent.Epoch == epoch && ReferenceEquals(sent.Task, send)) _slotsSend = null;
+                _slotsRetryAt = _utcNow() + _slotsBackoff;
+                _slotsBackoff = TimeSpan.FromTicks(Math.Min(_slotsBackoff.Ticks * 2, SlotsRetryMax.Ticks));
+            }
+        Status = "Graphics slot settings were not applied: " + result.Reason + (retry ? ". Retrying." : "");
         Changed?.Invoke(this, EventArgs.Empty);
     }
 

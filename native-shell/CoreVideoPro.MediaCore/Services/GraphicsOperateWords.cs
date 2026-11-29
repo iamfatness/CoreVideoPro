@@ -47,6 +47,8 @@ public static class GraphicsOperateWords
     /// <summary>A held chip: waiting for <paramref name="label"/>'s exit to finish.</summary>
     public static string WaitingFor(string label) => $"waiting for {label} to leave";
     public const string StackInstead = "Stack instead";
+    /// <summary>A held chip's air clock (shell-observed): shown instead of time on air.</summary>
+    public const string Held = "held";
     /// <summary>The slot picker's automatic choice, naming the family default it resolves to.</summary>
     public static string Automatic(string slotLabel) => $"Automatic ({slotLabel})";
 }

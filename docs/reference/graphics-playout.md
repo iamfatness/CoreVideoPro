@@ -1174,7 +1174,15 @@ makes the Take carry them:
   `HeldBy`, never in `OnProgram` (tally, `LowerThirdOnAir`, ControlState, OSC, Companion). Hide, Clear all, LT out,
   layout play-out and the row toggle all reach held graphics (Hide cancels a wait), in `HideOrder`: held graphics first
   and every graphic before its suspenders, because a suspender releases as its exit starts and the held graphic would
-  replay its entrance on Program before its own hide. `OutcomeOf` / `HintOf` predict a
+  replay its entrance on Program before its own hide.
+  Owner rulings (round 2): a toggle on a held graphic is Hide, it ends the hold and the graphic does not come back
+  (`RowUp` = OnProgram + Held for the row toggle, F-key and row menu; `GuestLowerThirdOnProgram` counts held for the
+  footer Lower third; "set on" for a held subject replays nothing). Update on air works on a held row with a Program
+  copy (`IsPresented`): only edited keys reach the Program copy, so the restored graphic shows the edit, and the amber
+  Update state shows as for on-air rows. A held chip's air clock reads "held" (`GraphicsRailText.AirTime`); the clock
+  keeps running while held, so time on air resumes from the original Show. A failed auto-configure that is not
+  `invalid-slot-settings` is retried on the next snapshot after a backoff (1 s doubling to 30 s), with "Retrying" in
+  the playout status. `OutcomeOf` / `HintOf` predict a
   Show from core occupancy and the strip: "will replace …", "hides … until it ends", "stays hidden under …".
 - `graphics-instance-trigger action=show target=cue` (Show from Preview) also
   clears the cue. `action=uncue` (Remove) clears exactly that instance's cue and

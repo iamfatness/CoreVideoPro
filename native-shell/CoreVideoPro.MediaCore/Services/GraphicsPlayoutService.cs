@@ -127,6 +127,9 @@ public sealed partial class GraphicsPlayoutService
     public static string HeldState(NativeGraphicsInstance instance) =>
         instance.Visibility == "waiting-for-slot" ? "waiting" : instance.SuspendedBy.Count > 0 || instance.Visibility == "suspended" ? "suspended" : "";
     public static bool IsHeld(NativeGraphicsInstance instance) => HeldState(instance).Length > 0;
+    /// <summary>Has a Program copy the operator can Update (owner ruling, P2 Task 6 round 2): on Program, or held with a
+    /// Program revision (a suspended graphic restores with the edit). Update on air and its amber dirty state use this.</summary>
+    public static bool IsPresented(NativeGraphicsInstance instance) => IsOnProgram(instance) || (IsHeld(instance) && instance.ProgramRevision > 0);
     /// <summary>The order a multi-hide must use (P2): held graphics first, and every graphic before the ones that suspend it.
     /// Hiding a suspender first releases its suspensions as its exit starts, so the held graphic would replay its entrance
     /// on Program and then exit; hidden first, a held graphic is cleared without an entrance or a second exit.</summary>
@@ -195,7 +198,11 @@ public sealed partial class GraphicsPlayoutService
     public const string NoGuestRowReason = "The lower third plays the Graphics playlist's Guest row. Add a Guest row in Graphics, Manage.";
     /// <summary>True when an instance of a Guest row is on Program (strip truth). The toggle reads this, so a
     /// lower-third Design cue on Program never makes the button Hide nothing.</summary>
-    public bool GuestLowerThirdOnProgram => Strip.OnProgram.Any(i => RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest);
+    /// Held Guest-row graphics count (owner ruling, P2 Task 6 round 2): toggling a held lower third hides it, ending the hold.
+    public bool GuestLowerThirdOnProgram => Strip.OnProgram.Concat(Strip.Held).Any(i => RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest);
+    /// <summary>The row's graphics a toggle treats as up: on Program or held (suspended / waiting). Every toggle path (F-key,
+    /// control API, row menu, footer Lower third) reads this, so a toggle on a held graphic is Hide everywhere.</summary>
+    public IReadOnlyList<GraphicsStripItem> RowUp(string rowId) => Strip.OnProgram.Concat(Strip.Held).Where(i => i.RowId == rowId).ToArray();
     /// <summary>The "LT in/out" intent (footer button, graphics.lowerThird.toggle/set). Instances are the only
     /// lower-third authority (the legacy keyer was retired in 1.3, #1166): <paramref name="subject"/> is the
     /// Guest-row entry of the current Program subject (null when none is bound). In = Show unless already on
@@ -216,8 +223,12 @@ public sealed partial class GraphicsPlayoutService
         if (!HasGuestRow) return Refuse(NoGuestRowReason);
         if (subject is null) return Refuse("Lower third needs a Program subject bound to a Show Input. Choose a guest in the playlist instead.");
         var id = InstanceIdFor(subject);
-        if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is { } current && IsOnProgram(current))
+        var current = _observe()?.Instances.FirstOrDefault(i => i.InstanceId == id);
+        if (current is not null && IsOnProgram(current))
             return new() { Accepted = true, InstanceId = id, CurrentRevision = current.Revision, Reason = "The lower third is already on air." };
+        // Held (suspended under a Full screen, or waiting): already shown; a replay would change nothing on Program.
+        if (current is not null && IsHeld(current))
+            return new() { Accepted = true, InstanceId = id, CurrentRevision = current.Revision, Reason = "The lower third is already shown and held; it appears when the graphic over it leaves." };
         return await PlayInAsync(subject, cancellation);
     }
 
@@ -326,7 +337,8 @@ public sealed partial class GraphicsPlayoutService
         var rows = Playlist;
         ObserveCaptions();
         var nonInstance = NonInstanceOnAirRows(rows).ToArray();
-        _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId).Concat(nonInstance.Select(r => InstanceIdFor(r.Id, "")))); var rules = state.Automation?.Configuration.Rules ?? [];
+        // Held graphics with a Program copy keep their air clock (the chip says "held"; time resumes when restored).
+        _clock.Observe(state.Instances.Where(IsPresented).Select(i => i.InstanceId).Concat(nonInstance.Select(r => InstanceIdFor(r.Id, "")))); var rules = state.Automation?.Configuration.Rules ?? [];
         HashSet<string> armed; lock (_autoOut) armed = [.. _autoOut.Keys];
         string LabelOf(string instanceId) => state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is { } other ? StripLabel(other, rows) : instanceId;
         GraphicsStripItem Item(NativeGraphicsInstance i)

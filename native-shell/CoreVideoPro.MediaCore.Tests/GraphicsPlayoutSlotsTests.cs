@@ -14,7 +14,8 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private bool _showDoesNotLand;
-    private const string GuestId = "playlist-guest-0123456789ab";
+    private readonly Queue<NativeGraphicsOperationResult> _configureReplies = new();
+    private static readonly string GuestId = GraphicsPlayoutService.InstanceIdFor("guest", "zoom:7");
 
     private static NativeGraphicsTemplate Template(string id, string family, string runtime, params string[] fields) => new() {
         TemplateId = id, TemplateVersion = 1, Name = id, Family = family, Runtime = runtime, ManifestHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id))).ToLowerInvariant(),
@@ -40,6 +41,7 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
     private Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken cancellation)
     {
         var input = JsonDocument.Parse(body).RootElement.Clone(); lock (_commands) _commands.Add((action, input));
+        if (action == "graphics.slots.configure" && _configureReplies.Count > 0) return Task.FromResult(_configureReplies.Dequeue());
         var id = input.TryGetProperty("instanceId", out var rawId) ? rawId.GetString()! : "";
         long revision = 1;
         NativeGraphicsInstance[] Map(Func<NativeGraphicsInstance, NativeGraphicsInstance> change) => _state.Instances.Select(i => i.InstanceId == id ? change(i) : i).ToArray();
@@ -49,7 +51,8 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
                     TemplateVersion = input.GetProperty("templateVersion").GetInt32(), Scope = "global",
                     Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
                     Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
-                    Slot = input.TryGetProperty("slot", out var slot) ? slot.GetString()! : GraphicsSlots.Free, Stack = input.TryGetProperty("stack", out var stack) && stack.GetBoolean() }] };
+                    Slot = input.TryGetProperty("slot", out var slot) ? slot.GetString()! : GraphicsSlots.Free, Stack = input.TryGetProperty("stack", out var stack) && stack.GetBoolean(),
+                    Palette = input.TryGetProperty("palette", out var createdPalette) && createdPalette.ValueKind == JsonValueKind.Object ? createdPalette.Clone() : null }] };
                 break;
             case "graphics.instance.update":
                 if (input.TryGetProperty("slot", out var newSlot)) {
@@ -59,7 +62,11 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
                     return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "graphics-slot-metadata-updated" });
                 }
                 revision = _state.Instances.Single(i => i.InstanceId == id).Revision + 1;
+                var toProgram = input.GetProperty("target").GetString() == "program";
                 _state = _state with { Instances = Map(i => i with { Revision = revision,
+                    ProgramRevision = toProgram ? revision : i.ProgramRevision,
+                    ProgramFields = toProgram && input.TryGetProperty("fields", out var pf) ? JsonSerializer.Deserialize<NativeGraphicsFields>(pf, Json)! : i.ProgramFields,
+                    ProgramPalette = toProgram && input.TryGetProperty("palette", out var pp) && pp.ValueKind == JsonValueKind.Object ? pp.Clone() : i.ProgramPalette,
                     Fields = input.TryGetProperty("fields", out var f) ? JsonSerializer.Deserialize<NativeGraphicsFields>(f, Json)! : i.Fields,
                     TemplateVersion = input.TryGetProperty("templateVersion", out var version) ? version.GetInt32() : i.TemplateVersion,
                     Animations = input.TryGetProperty("animations", out var animations) ? JsonSerializer.Deserialize<NativeGraphicsAnimations>(animations, Json)! : i.Animations,
@@ -71,7 +78,8 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
                 break;
             case "graphics.instance.trigger":
                 _state = input.GetProperty("action").GetString() switch {
-                    "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, Visibility = "visible", CueRevision = 0, Cued = false }) },
+                    "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, Visibility = "visible", CueRevision = 0, Cued = false,
+                        ProgramFields = i.Fields, ProgramPalette = i.Palette, ProgramTemplateVersion = i.TemplateVersion, ProgramAnimations = i.Animations, ProgramStyle = i.Style, ProgramPlacement = i.Placement, ProgramImage = i.Image }) },
                     "hide" => Release(_state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden", SlotWaitFor = "", SuspendedBy = [] }) }, id),
                     _ => _state };
                 break;
@@ -462,5 +470,111 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         _state = _state with { Slots = new() { Configured = true, ReplaceTiming = GraphicsSlots.Wait, LowerThirdSuspendsTileNames = false } };
         service.Observe(_state);
         Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
+    }
+
+    // ---- fix round 2 (owner rulings) ---------------------------------------------------
+    [Fact] public async Task HeldLowerThirdToggleHidesItViaEveryPath()
+    {
+        _state = SponsorOverGuest();
+        var (_, service) = await Build();
+        service.Observe(_state);
+        // Footer Lower third / graphics.lowerThird.toggle read GuestLowerThirdOnProgram: held counts as up, so the toggle Hides.
+        Assert.True(service.GuestLowerThirdOnProgram);
+        // graphics.row.toggle, the F-key and the row menu read RowUp: the held guest is up there too (GraphicsRowToggle plans Hide).
+        Assert.Equal(GuestId, Assert.Single(service.RowUp("guest")).InstanceId);
+        // A Lower third "set on" for a held subject is already shown: nothing is replayed.
+        Assert.True((await service.ApplyLowerThirdIntentAsync(true, Guest)).Accepted);
+        Assert.DoesNotContain(Commands, c => c.Action.StartsWith("graphics.instance.", StringComparison.Ordinal));
+        var hidden = await service.ApplyLowerThirdIntentAsync(!service.GuestLowerThirdOnProgram, Guest);
+        Assert.True(hidden.Accepted, hidden.Reason);
+        Assert.Equal([GuestId], Hidden);
+        Assert.Empty(_replayed);
+        service.Observe(_state);
+        Assert.False(service.GuestLowerThirdOnProgram);
+        Assert.Empty(service.RowUp("guest"));
+    }
+
+    [Fact] public async Task UpdateOnAHeldRowUpdatesTheRestoredCopy()
+    {
+        var (library, service) = await Build();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        var id = GraphicsPlayoutService.InstanceIdFor(entry);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        // A Full screen suspends the title; then the operator edits its heading.
+        _state = _state with { Instances = [.. _state.Instances.Select(i => i.InstanceId == id ? i with { Visibility = "suspended", SuspendedBy = ["playlist-sponsor"] } : i),
+            OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen)] };
+        var edited = TitleRow with { Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["heading"] = JsonSerializer.SerializeToElement("Late edit") } };
+        Assert.True(await library.SavePlaylistAsync([GuestRow, edited, SponsorRow, LogoRow]), library.Status);
+        service.Observe(_state);
+        Assert.Empty(service.Strip.OnProgram.Where(i => i.InstanceId == id));
+        Assert.True(service.RowDirtyOnAir("title")); // amber Update shows for the held row
+        lock (_commands) _commands.Clear();
+        var result = await service.UpdateRowOnAirAsync("title");
+        Assert.True(result.Accepted, result.Reason);
+        var update = Assert.Single(Commands, c => c.Action == "graphics.instance.update").Body;
+        Assert.Equal("program", update.GetProperty("target").GetString());
+        Assert.Equal(id, update.GetProperty("instanceId").GetString());
+        Assert.Equal("Late edit", update.GetProperty("fields").GetProperty("heading").GetString());
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.trigger"); // no entrance, no show
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir("title"));
+    }
+
+    [Fact] public async Task HeldRowShowsHeldNotAirTime()
+    {
+        _now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird)] };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        var since = Assert.Single(service.Strip.OnProgram).OnAirSinceUtc;
+        _now += TimeSpan.FromSeconds(5);
+        Assert.Equal("0:05", GraphicsRailText.AirTime(service.Strip.OnProgram[0], _now.Value));
+        _state = SponsorOverGuest();
+        service.Observe(_state);
+        var held = Assert.Single(service.Strip.Held);
+        Assert.Equal("held", GraphicsRailText.AirTime(held, _now.Value));
+        // Restored: time on air continues from the original Show (the clock was kept while held).
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird)] };
+        _now += TimeSpan.FromSeconds(5);
+        service.Observe(_state);
+        Assert.Equal(since, Assert.Single(service.Strip.OnProgram).OnAirSinceUtc);
+        Assert.Equal("0:10", GraphicsRailText.AirTime(service.Strip.OnProgram[0], _now.Value));
+    }
+
+    [Fact] public async Task AutoConfigureRetriesAfterATransportFailure()
+    {
+        _now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        var (_, service) = await Build();
+        _configureReplies.Enqueue(new() { Reason = "graphics-native-state-unavailable" });
+        _state = _state with { Slots = new() { Configured = false } };
+        service.Observe(_state);
+        Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
+        Assert.Contains("Retrying", service.Status);
+        service.Observe(_state); // inside the backoff: no resend
+        Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
+        _now += GraphicsPlayoutService.SlotsRetryFirst;
+        service.Observe(_state); // the next snapshot after the backoff sends again, and is accepted
+        Assert.Equal(2, Commands.Count(c => c.Action == "graphics.slots.configure"));
+        _now += GraphicsPlayoutService.SlotsRetryMax;
+        service.Observe(_state); // accepted: the epoch is configured, nothing more
+        Assert.Equal(2, Commands.Count(c => c.Action == "graphics.slots.configure"));
+    }
+
+    [Fact] public async Task AFailedReconfigureIsRetriedButInvalidSettingsAreNot()
+    {
+        _now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        _state = _state with { Slots = new() { Configured = true } };
+        var (library, service) = await Build();
+        _configureReplies.Enqueue(new() { Reason = "graphics-native-state-unavailable" });
+        Assert.True(await library.SaveSlotSettingsAsync(new GraphicsSlotSettings { ReplaceTiming = GraphicsSlots.Wait }), library.Status);
+        Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
+        _now += GraphicsPlayoutService.SlotsRetryFirst;
+        _configureReplies.Enqueue(new() { Reason = "invalid-slot-settings" });
+        service.Observe(_state);
+        Assert.Equal(2, Commands.Count(c => c.Action == "graphics.slots.configure"));
+        _now += GraphicsPlayoutService.SlotsRetryMax;
+        service.Observe(_state); // the core judged the settings: no loop
+        Assert.Equal(2, Commands.Count(c => c.Action == "graphics.slots.configure"));
+        Assert.DoesNotContain("Retrying", service.Status);
     }
 }

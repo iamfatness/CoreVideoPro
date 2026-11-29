@@ -29,7 +29,7 @@ public static class GraphicsPlayoutActions
     /// The control API calls <see cref="InvokeAsync"/> directly and never confirms.</summary>
     public static async Task<ControlInvokeResult> InvokeFromOperatorAsync(StudioViewModel studio, Microsoft.UI.Xaml.XamlRoot? root, string actionId, params object?[] args)
     {
-        if (actionId == PlayOutAll && studio.GraphicsStrip.OnProgram.Count is var onAir and > 0)
+        if (actionId == PlayOutAll && studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.Held.Count is var onAir and > 0)
         {
             if (root is null) return ControlInvokeResult.Fail("Clear all needs the window open to ask first.");
             var answer = await GraphicsConfirm.AskAsync(root, GraphicsOperateWords.ClearAllTitle, GraphicsOperateWords.ClearAllBody(onAir), GraphicsOperateWords.ClearAllConfirm);
@@ -38,7 +38,7 @@ public static class GraphicsPlayoutActions
         }
         if (actionId == RowToggle && args.Length > 0 && args[0] is string rowId && studio.GraphicsPlayout.Row(rowId) is { } row)
         {
-            var rowOnAir = studio.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).Select(i => i.SourceId).ToArray();
+            var rowOnAir = studio.GraphicsPlayout.RowUp(rowId).Select(i => i.SourceId).ToArray();
             // A menu's Show or Hide carries its labelled direction as a third argument; a row that changed state while the menu
             // was open does nothing (no confirmation either).
             if (args.Length > 2 && GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, rowOnAir, args[1] as string ?? "", null), args[2] as string)) return ControlInvokeResult.Success;

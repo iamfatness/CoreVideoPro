@@ -670,7 +670,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     return GraphicsResult(await _vm.GraphicsPlayout.HideAfterShowAsync(rowId, pendingShows).ConfigureAwait(true));
                 }
                 // P2: a held row (suspended under a Full screen, or waiting for a slot) toggles off: Hide cancels it, never a replay.
-                var onAir = _vm.GraphicsStrip.OnProgram.Concat(_vm.GraphicsStrip.Held).Where(i => i.RowId == rowId).ToArray();
+                var onAir = _vm.GraphicsPlayout.RowUp(rowId).ToArray();
                 if (row.HasVariants && onAir.Select(i => i.SourceId).LastOrDefault(s => s.Length > 0) is { } visible) _lastShownVariant[rowId] = visible;
                 _lastShownVariant.TryGetValue(rowId, out var last);
                 var plan = GraphicsRowToggle.Plan(row, onAir.Select(i => i.SourceId).ToArray(), sourceId, last);

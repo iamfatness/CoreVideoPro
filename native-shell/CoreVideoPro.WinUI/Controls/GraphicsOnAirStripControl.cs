@@ -346,7 +346,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var now = DateTime.UtcNow;
         foreach (var (item, onAir, hides) in _timed)
         {
-            var since = GraphicsRailText.OnAir(item.OnAirSinceUtc, now);
+            var since = GraphicsRailText.AirTime(item, now);
             if (onAir.Text != since) onAir.Text = since;
             var left = GraphicsRailText.HidesIn(item.AutoOutDeadlineUtc, now);
             if (hides.Text != left) { hides.Text = left; hides.Visibility = left.Length == 0 ? Visibility.Collapsed : Visibility.Visible; }
