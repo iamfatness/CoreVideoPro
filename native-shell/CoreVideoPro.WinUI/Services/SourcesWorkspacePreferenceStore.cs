@@ -18,9 +18,12 @@ public interface ISourcesWorkspacePreferenceStore
 public sealed class SourcesWorkspacePreferenceStore(string path) : ISourcesWorkspacePreferenceStore
 {
     private readonly AtomicJsonFile _file = new(path);
-    public SourcesWorkspacePreferenceStore() : this(Path.Combine(
+    /// <summary>Probes and tests point the store at an isolated file so they never touch the owner's real settings.</summary>
+    public const string PathEnvironmentVariable = "COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH";
+    public SourcesWorkspacePreferenceStore() : this(DefaultPath()) { }
+    internal static string DefaultPath() => Environment.GetEnvironmentVariable(PathEnvironmentVariable) is { Length: > 0 } overridePath ? overridePath : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreVideoPro", "sources-workspace.json")) { }
+        "CoreVideoPro", "sources-workspace.json");
 
     public SourcesWorkspacePreferences Load()
     {

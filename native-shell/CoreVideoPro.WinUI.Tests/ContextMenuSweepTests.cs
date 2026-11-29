@@ -84,7 +84,7 @@ public sealed class ContextMenuSweepTests
             foreach (var item in Flatten(items).Where(i => !i.Separator))
             {
                 Assert.True(item.Text.Length > 0, $"{name}: empty label");
-                Assert.True(item.Enabled || item.DisabledReason is { Length: > 0 } || item.Text.StartsWith("No ", StringComparison.Ordinal), $"{name}: '{item.Text}' is disabled without a reason");
+                Assert.True(item.Enabled || item.DisabledReason is { Length: > 0 } || item.Text == OverlayLayerMenuBuilder.EmptyMediaText, $"{name}: '{item.Text}' is disabled without a reason");
                 if (item.Text.StartsWith("Remove", StringComparison.Ordinal) && item.Enabled)
                     Assert.True(item.Confirm || item.ActionId is "local.remove" or "local.scene.remove" or "local.source.removeFromScene" or "graphics.layout.remove" or "local.layout.remove" or "local.overlay.remove",
                         $"{name}: '{item.Text}' ({item.ActionId}) removes without a confirmation");
