@@ -857,6 +857,84 @@ internal static class StudioWorkspaceLayoutProbe
             await Task.Delay(150); page.UpdateLayout();
         }
 
+        // rail-row-shows-core-thumbnail (P2 Task 10): a row's Image shows the picture the core rendered for its template and fields.
+        // The fixture answers like the core (accept with a key, or refuse); everything from the request to the compiled Image is real.
+        {
+            const string check = "rail-row-shows-core-thumbnail";
+            var fixture = new GraphicsThumbnailProbeFixture(studio);
+            var thRows = new[]
+            {
+                new GraphicsPlaylistRow { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", Hotkey = "F1", FollowSources = true, TemplateId = "compact-solid", TemplateVersion = 1 },
+                new GraphicsPlaylistRow { Id = "headline", Kind = GraphicsPlaylistRow.Title, Name = "Show headline", Hotkey = "F2", TemplateId = "centered-title", TemplateVersion = 1,
+                    Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["heading"] = JsonSerializer.SerializeToElement("Tonight on the show") } },
+                new GraphicsPlaylistRow { Id = "overbudget", Kind = GraphicsPlaylistRow.Title, Name = "Too heavy", Hotkey = "F3", TemplateId = "centered-title", TemplateVersion = 1,
+                    Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["heading"] = JsonSerializer.SerializeToElement("Over budget") } },
+                new GraphicsPlaylistRow { Id = "sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card", Hotkey = "F4" },
+                new GraphicsPlaylistRow { Id = "web", Kind = GraphicsPlaylistRow.WebPage, Name = "Web page", Hotkey = "F5", BrowserSourceId = "browser:1" },
+                new GraphicsPlaylistRow { Id = "caption", Kind = GraphicsPlaylistRow.Caption, Name = "Caption" },
+            };
+            NativeGraphicsState thState = new()
+            {
+                CoreEpoch = "rail-thumbs", SchemaVersion = 1,
+                Templates = [
+                    new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility", ManifestHash = "compact-solid" },
+                    new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Name = "Centered title", Family = "title", Runtime = "declarative", ManifestHash = "centered-title",
+                        Fields = [new NativeGraphicsTemplateField { Id = "heading", Type = "string" }] }],
+            };
+            fixture.Pending(thState);
+            if (!await studio.GraphicsLibrary.SavePlaylistAsync(thRows)) { failures.Add($"{check}: could not seed the thumbnail playlist: {studio.GraphicsLibrary.Status}"); }
+            else
+            {
+                studio.GraphicsPlayout.Observe(thState);
+                fixture.Thumbnails.Observe(thState);
+                await fixture.Thumbnails.WhenIdleAsync();
+                await Task.Delay(200); page.UpdateLayout();
+                var thControl = Descendants(rail).OfType<Controls.GraphicsPlayoutControl>().First(c => c.Mode == Controls.GraphicsPlayoutMode.Rail);
+                Microsoft.UI.Xaml.Controls.Image? ImageOf(string rowId) => thControl.RowCardForProbe(rowId) is { } card
+                    ? Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Image>().FirstOrDefault(i => i.Tag as string == "row-thumbnail") : null;
+                FrameworkElement? HostOf(string rowId) => thControl.RowCardForProbe(rowId) is { } card
+                    ? Descendants(card).OfType<FrameworkElement>().FirstOrDefault(e => e.Tag as string == "row-thumbnail-host") : null;
+                string[] all = ["guest", "headline", "overbudget", "sponsor", "web", "caption"];
+                var imagesBefore = all.Select(ImageOf).ToArray();
+                var hostSizeBefore = all.Select(id => HostOf(id) is { } h ? (h.ActualWidth, h.ActualHeight) : (0d, 0d)).ToArray();
+                var buildsBefore = thControl.CardBuildsForProbe;
+                if (imagesBefore.Any(i => i is null)) failures.Add($"{check}: a row has no thumbnail Image (rows with an Image: {imagesBefore.Count(i => i is not null)} of {all.Length})");
+                if (imagesBefore.Any(i => i?.Source is not null)) failures.Add($"{check}: a row shows a picture before the core published one");
+                // The core publishes the pictures: only those rows' Images are written.
+                fixture.Thumbnails.Observe(fixture.Publish(thState));
+                await Task.Delay(400); page.UpdateLayout();
+                var guestImage = ImageOf("guest"); var guestHost = HostOf("guest");
+                if (guestImage?.Source is null) failures.Add($"{check}: the Guest row's Image.Source is null after the core published its thumbnail");
+                if (ImageOf("headline")?.Source is null) failures.Add($"{check}: the Headline row (declarative template) shows no thumbnail");
+                if (guestHost is null || Math.Abs(guestHost.ActualWidth - 64) > .5 || Math.Abs(guestHost.ActualHeight - 36) > .5) failures.Add($"{check}: the Guest thumbnail box is {guestHost?.ActualWidth:F1}x{guestHost?.ActualHeight:F1}, expected 64x36");
+                if (guestImage is null || Math.Abs(guestImage.ActualWidth - 64) > .5 || Math.Abs(guestImage.ActualHeight - 36) > .5) failures.Add($"{check}: the Guest Image is {guestImage?.ActualWidth:F1}x{guestImage?.ActualHeight:F1}, expected 64x36");
+                foreach (var none in new[] { "overbudget", "sponsor", "web", "caption" })
+                    if (ImageOf(none)?.Source is not null) failures.Add($"{check}: row '{none}' shows a picture the core never rendered for it");
+                for (var i = 0; i < all.Length; i++)
+                {
+                    var host = HostOf(all[i]);
+                    if (host is null || Math.Abs(host.ActualWidth - hostSizeBefore[i].Item1) > .5 || Math.Abs(host.ActualHeight - hostSizeBefore[i].Item2) > .5) failures.Add($"{check}: row '{all[i]}' thumbnail box changed size when its picture arrived (layout jumped)");
+                }
+                // In place: no card rebuilt, the same Image elements, only the rows with a picture were written.
+                if (thControl.CardBuildsForProbe != buildsBefore) failures.Add($"{check}: publishing thumbnails rebuilt {thControl.CardBuildsForProbe - buildsBefore} row card(s)");
+                for (var i = 0; i < all.Length; i++) if (!ReferenceEquals(imagesBefore[i], ImageOf(all[i]))) failures.Add($"{check}: row '{all[i]}' got a new Image element instead of an in-place Source");
+                // Kind labels on rows with no template render; no request for them.
+                var glyphs = new[] { "web", "caption" }.Select(id => thControl.RowCardForProbe(id) is { } c ? Descendants(c).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray() : []).ToArray();
+                if (!glyphs[0].Contains("WEB")) failures.Add($"{check}: the Web page row lost its WEB kind label"); if (!glyphs[1].Contains("CC")) failures.Add($"{check}: the Caption row lost its CC kind label");
+                foreach (var none in new[] { "sponsor", "web", "caption" })
+                    if (fixture.RequestsFor(none) != 0) failures.Add($"{check}: the shell asked the core for a '{none}' thumbnail; it has no template render");
+                // The refused row asked once and is not asked in a storm.
+                for (var i = 0; i < 4; i++) { fixture.Thumbnails.Request(studio.GraphicsLibrary.Document.Playlist); await fixture.Thumbnails.WhenIdleAsync(); fixture.Thumbnails.Observe(fixture.Publish(thState)); }
+                if (fixture.RequestsFor("overbudget") != 1) failures.Add($"{check}: the refused row was asked {fixture.RequestsFor("overbudget")} times (expected once until its content changes)");
+                if (fixture.RequestsFor("guest") != 1 || fixture.RequestsFor("headline") != 1) failures.Add($"{check}: unchanged rows were asked again (guest {fixture.RequestsFor("guest")}, headline {fixture.RequestsFor("headline")})");
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-thumbnails.png"));
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-thumbnails-1600x900.png"));
+                checks.Add($"{check}: with the core's pictures published, the Guest and declarative rows show a 64x36 Image written in place (no card or Image rebuilt, no layout jump); rows with no template render, and a refused row, keep their placeholder and are asked at most once");
+            }
+            studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
+            await Task.Delay(100); page.UpdateLayout();
+        }
+
         // Empty playlist: every section header stays; the empty state offers Add.
         if (!await studio.GraphicsLibrary.SavePlaylistAsync([], [])) failures.Add("rail: could not clear the probe playlist");
         studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });

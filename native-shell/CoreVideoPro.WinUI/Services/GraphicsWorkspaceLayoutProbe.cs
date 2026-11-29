@@ -48,6 +48,52 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(!captionButton.IsEnabled, "A second Caption row can be added");
             await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeCaption); await Task.Delay(120);
             checks.Add($"web-page-and-caption-rows-in-manage: the interim expander is gone; Manage adds a Web page (flyout with Add from URL) or the Caption row ('{captionRow.Id}' shows Caption text and Speaker) and only one Caption row can exist");
+            // manage-row-shows-core-thumbnail (P2 Task 10): Manage rows carry the same 64x36 thumbnail between the F-key badge and the name.
+            {
+                var fixture = new GraphicsThumbnailProbeFixture(studio);
+                var thRows = new[]
+                {
+                    new GraphicsPlaylistRow { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", Hotkey = "F1", FollowSources = true, TemplateId = "compact-solid", TemplateVersion = 1 },
+                    new GraphicsPlaylistRow { Id = "headline", Kind = GraphicsPlaylistRow.Title, Name = "Show headline", Hotkey = "F2", TemplateId = "centered-title", TemplateVersion = 1,
+                        Fields = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal) { ["heading"] = System.Text.Json.JsonSerializer.SerializeToElement("Tonight on the show") } },
+                    new GraphicsPlaylistRow { Id = "sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card", Hotkey = "F3" },
+                    captionRow,
+                };
+                NativeGraphicsState thState = new()
+                {
+                    CoreEpoch = "manage-thumbs", SchemaVersion = 1,
+                    Templates = [
+                        new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility", ManifestHash = "compact-solid" },
+                        new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Name = "Centered title", Family = "title", Runtime = "declarative", ManifestHash = "centered-title",
+                            Fields = [new NativeGraphicsTemplateField { Id = "heading", Type = "string" }] }],
+                };
+                fixture.Pending(thState);
+                Require(await studio.GraphicsLibrary.SavePlaylistAsync(thRows), "Manage thumbnail rows could not be stored: " + studio.GraphicsLibrary.Status);
+                fixture.Thumbnails.Observe(thState);
+                await fixture.Thumbnails.WhenIdleAsync();
+                await Task.Delay(150); page.UpdateLayout();
+                Image? ImageOf(string rowId) => manageControl.RowCardForProbe(rowId) is { } card ? Descendants(card).OfType<Image>().FirstOrDefault(i => i.Tag as string == "row-thumbnail") : null;
+                var guestImageBefore = ImageOf("guest");
+                var buildsBefore = manageControl.CardBuildsForProbe;
+                Require(guestImageBefore is not null && guestImageBefore.Source is null, "Manage Guest row has no empty thumbnail before the core publishes");
+                fixture.Thumbnails.Observe(fixture.Publish(thState));
+                await Eventually(() => ImageOf("guest")?.Source is not null, "The Manage Guest row never showed its thumbnail");
+                page.UpdateLayout();
+                var guestImage = ImageOf("guest")!;
+                var host = Descendants(manageControl.RowCardForProbe("guest")!).OfType<FrameworkElement>().First(e => e.Tag as string == "row-thumbnail-host");
+                Require(Math.Abs(host.ActualWidth - 64) < .5 && Math.Abs(host.ActualHeight - 36) < .5, $"The Manage thumbnail box is {host.ActualWidth:F1}x{host.ActualHeight:F1}, expected 64x36");
+                Require(ReferenceEquals(guestImage, guestImageBefore) && manageControl.CardBuildsForProbe == buildsBefore, "Publishing a thumbnail rebuilt a Manage row card or its Image");
+                Require(ImageOf("headline")?.Source is not null, "The Manage declarative row shows no thumbnail");
+                Require(ImageOf("sponsor")?.Source is null && ImageOf("caption")?.Source is null && fixture.RequestsFor("sponsor") == 0 && fixture.RequestsFor("caption") == 0,
+                    "A row with no template render got a picture or a request in Manage");
+                // Order inside the row: F-key badge, then the thumbnail, then the name.
+                var texts = Descendants(manageControl.RowCardForProbe("guest")!).OfType<TextBlock>().Where(t => t.Text == "F1" || t.Text == "Guest name").ToArray();
+                var xs = texts.Select(t => t.TransformToVisual(manageControl).TransformPoint(new(0, 0)).X).ToArray();
+                var hostX = host.TransformToVisual(manageControl).TransformPoint(new(0, 0)).X;
+                Require(texts.Length == 2 && xs[0] < hostX && hostX < xs[1], $"The Manage row order is not F-key, thumbnail, name (x: badge {xs.FirstOrDefault():F0}, thumbnail {hostX:F0}, name {xs.LastOrDefault():F0})");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-thumbnails.png"));
+                checks.Add("manage-row-shows-core-thumbnail: Manage rows show the 64x36 core thumbnail between the F-key badge and the name, written in place; template-less rows keep their placeholder");
+            }
             // legacy-playout-mode-restores-as-manage: a profile saved before Task 5 holds "playout".
             studio.GraphicsMode = StudioViewModel.GraphicsModeDesign; studio.RestoreGraphicsMode("playout");
             Require(studio.GraphicsMode == StudioViewModel.GraphicsModeManage && studio.IsGraphicsManageMode && !studio.IsGraphicsDesignMode, $"A saved \"playout\" mode did not restore as Manage (got '{studio.GraphicsMode}')");

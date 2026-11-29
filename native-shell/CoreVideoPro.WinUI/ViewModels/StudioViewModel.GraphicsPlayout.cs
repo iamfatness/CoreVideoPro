@@ -41,12 +41,40 @@ public sealed partial class StudioViewModel
             TakeCommand.NotifyCanExecuteChanged();
         };
         service.StripChanged += (_, _) => OnPropertyChanged(nameof(GraphicsStrip));
+        // Thumbnails ask again whenever a row, its template, its Sources text or the show palette can have changed.
+        GraphicsLibrary.Changed += (_, _) => RequestRowThumbnails();
+        _ = GraphicsThumbnails;
         ShowInputEditors.CollectionChanged += OnShowInputEditorsChangedForPlayout;
         _ = GraphicsLibrary.LoadAsync();
         service.Observe(_bridge.LastSnapshot?.Graphics);
         RefreshGuestEntries(service);
         return service;
     }
+
+    // ---- P2 Task 10: rail and Manage row thumbnails ----------------------------------------------
+    private GraphicsRowThumbnails? _graphicsThumbnails;
+    /// <summary>The row thumbnails the core rendered for the playlist (one request per content; see <see cref="GraphicsRowThumbnails"/>).</summary>
+    public GraphicsRowThumbnails GraphicsThumbnails => _graphicsThumbnails ??= WireThumbnails(new GraphicsRowThumbnails(GraphicsLibrary, InvokeGraphicsActionAsync,
+        () => _bridge.LastSnapshot?.Graphics) { GuestEntries = () => GuestEntries });
+    /// <summary>The row id whose thumbnail changed; always raised on the UI thread. The rail and Manage write only that row's Image.</summary>
+    public event Action<string>? GraphicsThumbnailChanged;
+
+    private GraphicsRowThumbnails WireThumbnails(GraphicsRowThumbnails thumbnails)
+    {
+        thumbnails.ThumbnailChanged += rowId => RunOnUiThread(() => GraphicsThumbnailChanged?.Invoke(rowId));
+        // Loud, once per refused body: the row keeps its placeholder, and this is why.
+        thumbnails.Refused += (rowId, reason) => LaunchLog.Write($"graphics: no thumbnail for row '{rowId}': {reason}");
+        return thumbnails;
+    }
+
+    /// <summary>Probe seam: a thumbnail service that talks to a fake core, so the compiled rail can be judged without one.</summary>
+    internal void UseGraphicsThumbnailsForProbe(GraphicsRowThumbnails thumbnails)
+    {
+        _graphicsThumbnails?.Dispose();
+        _graphicsThumbnails = WireThumbnails(thumbnails);
+    }
+
+    private void RequestRowThumbnails() => _graphicsThumbnails?.Request(GraphicsLibrary.Document.Playlist);
 
     private void OnShowInputEditorsChangedForPlayout(object? sender, NotifyCollectionChangedEventArgs e) => RefreshGuestEntries(_graphicsPlayout);
 
@@ -98,6 +126,7 @@ public sealed partial class StudioViewModel
     {
         if (_graphicsPlayout is null) return;
         _graphicsPlayout.Observe(state);
+        _graphicsThumbnails?.Observe(state);
         RefreshGuestEntries(_graphicsPlayout);
         MaybeMigrateTileNames();
     }
@@ -164,6 +193,7 @@ public sealed partial class StudioViewModel
         if (signature == _guestEntriesSignature) return;
         _guestEntriesSignature = signature; GuestEntries = entries;
         OnPropertyChanged(nameof(GuestEntries));
+        RequestRowThumbnails();
     }
 
     private sealed class BrowserOverlayAirAdapter(StudioViewModel owner) : IBrowserOverlayAir

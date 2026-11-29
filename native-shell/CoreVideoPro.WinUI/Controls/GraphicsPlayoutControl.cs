@@ -19,7 +19,7 @@ public enum GraphicsPlayoutMode
     /// <summary>Graphics tab: playlist and shot layouts beside the inspector column.</summary>
     Full,
     /// <summary>Studio graphics rail (P1, spec 6.1): one column, SHOW GRAPHICS then SHOT LAYOUTS then EDIT,
-    /// with no inner scroller (the rail scrolls) and no inspector column. No thumbnails in P1.</summary>
+    /// with no inner scroller (the rail scrolls) and no inspector column. Rows carry a 64x36 core-rendered thumbnail (P2).</summary>
     Rail,
     /// <summary>Graphics tab Manage mode (P1 Task 5): the Full form (rows beside the full inspector) with no Show / Hide /
     /// Cue / transport buttons; each row gets move up, move down and remove instead. The Studio rail runs the show.</summary>
@@ -204,7 +204,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private void Attach()
     {
         if (Studio is null || !IsLoaded || ReferenceEquals(_attached, Studio)) return;
-        Detach(); _attached = Studio; _attached.PropertyChanged += OnStudioProperty;
+        Detach(); _attached = Studio; _attached.PropertyChanged += OnStudioProperty; _attached.GraphicsThumbnailChanged += OnThumbnailChanged;
         _library = Studio.GraphicsLibrary; _library.Changed += OnLibraryChanged; _ = _library.LoadAsync();
         _refusals ??= new GraphicsRefusalWatcher(DispatcherQueue, Refresh); _refusals.Attach(Studio.GraphicsPlayout);
         _listSignature = ""; _inspectorSignature = ""; _layoutsSignature = ""; Refresh();
@@ -213,7 +213,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private void Detach()
     {
         _editNavigation?.Unregister(this); _editNavigation = null;
-        if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;
+        if (_attached is not null) { _attached.PropertyChanged -= OnStudioProperty; _attached.GraphicsThumbnailChanged -= OnThumbnailChanged; }
         if (_library is not null) _library.Changed -= OnLibraryChanged;
         _attached = null; _library = null; _refusals?.Detach();
     }
@@ -665,11 +665,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         view.Focusables["card"] = card;
         var body = new StackPanel { Spacing = 6 }; card.Child = body;
         var head = new Grid { ColumnSpacing = 10 };
-        // Manage adds a slot column (P2) before the buttons; the buttons are always the last column.
-        foreach (var width in IsManage ? new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto }
-                     : new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) head.ColumnDefinitions.Add(new() { Width = width });
-        var buttonColumn = IsManage ? 4 : 3;
+        // The rail and Manage put a 64x36 thumbnail between the F-key badge and the name (P2 Task 10, spec 6.1); Manage adds a slot
+        // column (P2) before the buttons; the buttons are always the last column.
+        var shift = IsRail || IsManage ? 1 : 0;
+        var columns = new List<GridLength> { GridLength.Auto };
+        if (shift == 1) columns.Add(GridLength.Auto);
+        columns.AddRange([new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto]);
+        if (IsManage) columns.Add(GridLength.Auto);
+        foreach (var width in columns) head.ColumnDefinitions.Add(new() { Width = width });
+        var buttonColumn = columns.Count - 1;
         head.Children.Add(StudioBrushes.HotkeyBadge(row.Hotkey));
+        if (shift == 1) { var thumb = ThumbnailHost(row, view); Grid.SetColumn(thumb, 1); head.Children.Add(thumb); }
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         var nameBlock = new TextBlock { Text = row.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
         if (IsRail)
@@ -687,20 +693,20 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var line = IsRail && CurrentText(row) is { Length: > 0 } current ? current : Caption(row);
         text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         card.Tag = row.Id;
-        Grid.SetColumn(text, 1); head.Children.Add(text);
+        Grid.SetColumn(text, 1 + shift); head.Children.Add(text);
         if (!multi) {
             var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption };
             view.Instances.Add(instance);
-            if (!IsManage) { instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(instance.Dot, 2); head.Children.Add(instance.Dot); }
+            if (!IsManage) { instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(instance.Dot, 2 + shift); head.Children.Add(instance.Dot); }
             FrameworkElement actions = IsManage ? ManageButtons(row, view) : ActionButtons(view, instance); Grid.SetColumn(actions, buttonColumn); head.Children.Add(actions);
             if (IsRail) instance.Entry = GraphicsPlayoutService.EntryFor(row);
         } else {
             var unit = row.HasVariants ? "name" : "guest";
             var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(count, 2); head.Children.Add(count);
+            Grid.SetColumn(count, 2 + shift); head.Children.Add(count);
             if (IsManage) { var manage = ManageButtons(row, view); Grid.SetColumn(manage, buttonColumn); head.Children.Add(manage); }
         }
-        if (IsManage) { var slotColumn = SlotColumn(view, row); Grid.SetColumn(slotColumn, 3); head.Children.Add(slotColumn); }
+        if (IsManage) { var slotColumn = SlotColumn(view, row); Grid.SetColumn(slotColumn, 3 + shift); head.Children.Add(slotColumn); }
         body.Children.Add(head);
         // A row's hint (rail): what its Show would replace or hide. A Guest or names row puts one under each guest line instead.
         if (IsRail && !multi && view.Instances.Count == 1)

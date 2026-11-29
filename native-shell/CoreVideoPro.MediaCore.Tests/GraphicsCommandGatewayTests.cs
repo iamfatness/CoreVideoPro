@@ -82,6 +82,27 @@ public sealed class GraphicsCommandGatewayTests
         Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"style\":{\"fontFamily\":\"Segoe UI\",\"safeOffsetX\":0.1}"), patch, out _, out _, out _));
     }
 
+    // P2 Task 10: a row thumbnail has no instance. Its fields are judged against the template the request names, exactly as
+    // graphics.instance.create judges them, and the request needs no instanceId or revision.
+    [Fact]
+    public void TemplateThumbnailValidatesDeclarativeFieldsWithoutAnInstance()
+    {
+        string Thumbnail(string extra) => "{\"schemaVersion\":1,\"requestId\":\"thumb-one\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," +
+            "\"subjectId\":\"row-title\",\"templateId\":\"corporate-lower-third\",\"templateVersion\":1," + extra + "}";
+        var advertised = Observed with { Templates = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative",
+            Fields = [new() { Id = "name", Type = "string", MaxLength = 8 }] }] };
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"fields\":{\"name\":\"Guest\"},\"palette\":{\"brand.primary\":\"#112233FF\"}"),
+            advertised, out var command, out _, out _));
+        Assert.Equal("graphics-template-thumbnail", command!.Type);
+        Assert.Equal("row-title", command.ExtensionData!["graphics"].GetProperty("subjectId").GetString());
+        // A field the template does not declare, or a value past its bound, is refused before the core sees it.
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"fields\":{\"ghost\":\"x\"}"), advertised, out _, out _, out _));
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"fields\":{\"name\":\"far too long\"}"), advertised, out _, out _, out _));
+        // Declarative styles carry only the consumed keys, the same rule a create has.
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"style\":{\"width\":0.7}"), advertised, out _, out _, out _));
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"style\":{\"fontFamily\":\"Segoe UI\"}"), advertised, out _, out _, out _));
+    }
+
     [Fact]
     public void ImportsAreBoundedOpaqueNativeWorkAndInstalledVersionsUseTypedFields()
     {

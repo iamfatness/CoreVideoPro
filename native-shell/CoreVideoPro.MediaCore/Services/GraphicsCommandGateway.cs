@@ -94,7 +94,9 @@ public static class GraphicsCommandRequest
         ["graphics.slots.configure"] = ["replaceTiming", "lowerThirdSuspendsTileNames"],
         ["graphics.instance.remove"] = [], ["graphics.program.clear"] = ["channel"],
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
-        ["graphics.template.remove"] = ["templateId", "templateVersion"]
+        ["graphics.template.remove"] = ["templateId", "templateVersion"],
+        // P2 Task 10: a row's template and fields rendered off Program. No instance, no revision.
+        ["graphics.template.thumbnail"] = ["subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image"]
     };
     private static readonly HashSet<string> Common = new(StringComparer.Ordinal)
         { "schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision" };
@@ -104,7 +106,9 @@ public static class GraphicsCommandRequest
         { "nameSize", "titleSize", "backgroundOpacity", "padding", "width", "cornerRadius", "safeOffsetX", "safeOffsetY", "logoScale" };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public static IReadOnlyCollection<string> Actions => Parameters.Keys.ToArray();
+    /// <summary>The graphics actions the control API (HTTP, OSC, Companion) exposes. Row thumbnails are the shell's own request to the core
+    /// for the pictures on its rows; they are not an operator or remote action, so they are not listed here.</summary>
+    public static IReadOnlyCollection<string> Actions => Parameters.Keys.Where(action => action != "graphics.template.thumbnail").ToArray();
 
     /// <summary>True when a graphics.authority.set body asks for the retired "legacy" authority. Malformed JSON is
     /// not this refusal; the ordinary admission reports it.</summary>
@@ -243,7 +247,7 @@ public static class GraphicsCommandRequest
                 if (fields.ValueKind != JsonValueKind.Object) return false;
                 var instance = observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"));
                 var template = observed.Templates.FirstOrDefault(t => t.TemplateId ==
-                    (action == "graphics.instance.create" ? Text(body, "templateId") : instance?.TemplateId) &&
+                    (NamesItsTemplate(action) ? Text(body, "templateId") : instance?.TemplateId) &&
                     t.TemplateVersion == (body.TryGetProperty("templateVersion",out _) ? Number(body,"templateVersion") : instance?.TemplateVersion));
                 var fieldNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var field in fields.EnumerateObject())
@@ -261,7 +265,7 @@ public static class GraphicsCommandRequest
             if (body.TryGetProperty("style", out var style))
             {
                 if (style.ValueKind != JsonValueKind.Object) return false;
-                var templateId = action == "graphics.instance.create" ? Text(body, "templateId") :
+                var templateId = NamesItsTemplate(action) ? Text(body, "templateId") :
                     observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.TemplateId;
                 var declarative = observed.Templates.Any(t => t.TemplateId == templateId && t.Runtime == "declarative");
                 var current = observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.Style
@@ -293,6 +297,9 @@ public static class GraphicsCommandRequest
         catch (JsonException) { return false; }
         catch (InvalidOperationException) { return false; }
     }
+
+    /// <summary>Actions that carry their own template id (there is no instance to read it from).</summary>
+    private static bool NamesItsTemplate(string action) => action is "graphics.instance.create" or "graphics.template.thumbnail";
 
     private static string Text(JsonElement value, string key) => value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String ? item.GetString()! : "";
     internal static bool ValidField(JsonElement value, NativeGraphicsTemplateField field)

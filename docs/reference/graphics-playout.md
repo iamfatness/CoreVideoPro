@@ -42,7 +42,7 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and visibility not hidden or building-out, Preview =
     `CueRevision > 0`), never from button state.
   - **SHOW GRAPHICS**: the rows (`GraphicsPlayoutControl Mode="Rail"`) with Cue + Show/Hide (a cued row offers Show and X),
-    the countdown transport and the Guest / names-list lines; no thumbnails in P1. Row cards and ON AIR chips are keyed
+    the countdown transport and the Guest / names-list lines; a 64x36 core-rendered thumbnail sits between the F-key badge and the name (P2, see "Row thumbnails (shell, P2)"). Row cards and ON AIR chips are keyed
     (`GraphicsPlayoutControl.Cards.cs`, `GraphicsOnAirStripControl.ChipView`): a card or chip is rebuilt only when its structure
     changes (rows added, removed or reordered; kind, name, hotkey, text, timing, guests). Air state, pending, refusals and
     selection are written into the existing elements, and Show becomes Hide on the same button, so keyboard focus survives a
@@ -396,6 +396,27 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   (`thumbnail-too-large`) and charged to the graphics budget with `tryRetain`;
   a refusal caches nothing. Lock order: registry mutex, then thumbnails mutex.
   Library thumbnails stay 320×180 via `graphicsThumbnailSize`.
+- **Row thumbnails (shell, P2).** `GraphicsRowThumbnails` (MediaCore) asks for each playlist row's picture and
+  `GraphicsThumbnailImageCache` (WinUI, 32 `BitmapImage`s, UI thread only) turns the PNG into a bitmap. The rail and Manage
+  rows carry a fixed 64x36 box (F-key badge, thumbnail, name); the `Image` inside it is written in place and only when the
+  row's thumbnail key changes (never a rebuilt card or list; no layout jump). Request: `graphics.template.thumbnail`
+  through the gateway with `subjectId = "row-" + rowId`, the row's template, the same fields Show would send (Sources text,
+  mappings, row values, for a Guest row its first routed entry, for a names list its first line), `style` for a compatibility
+  look and the resolved `palette` for a declarative one, `image` when set. No request for Web page, Caption, Tile names, a
+  row with no template yet, or a template this core has not installed: those rows keep an empty box (a short WEB / CC / TILES
+  label for the first three). Rules: the request is debounced 300 ms and runs on a background loop, so no UI call waits on the
+  core; a body the core accepted is never re-sent (fields are sorted, so order cannot make a new key); at most 16 rows
+  are asked (the core carries 16); a new `coreEpoch` forgets accepted bodies and re-asks every row once; the installed
+  template count changing re-asks refused rows. `template-library-busy`, `graphics-command-overloaded` and
+  `thumbnail-queue-full` are retried at most 3 times in a row (250 ms, 1 s), then the body is remembered as refused for 5 s;
+  any other refusal (budget, invalid, template not installed) for 2 minutes, re-asked only on a later snapshot after that or when the row's
+  content changes. A refusal is logged once in `launch.log` as `graphics: no thumbnail for row '<id>': <reason>`, drops the row's
+  old picture (it is no longer that content) and leaves the placeholder; nothing is drawn that the core did not render. The
+  shell shows the PNG of the key the core accepted and nothing else: an entry with another key, a `pending`,
+  `unavailable` or `budget-refused` entry, or a PNG whose header disagrees with its size shows no picture. It decodes
+  once per key and keeps the decoded picture when the core drops the entry from its carried 16. Probe checks:
+  `rail-row-shows-core-thumbnail`, `manage-row-shows-core-thumbnail` (a probe fixture stands in for the core and its
+  pictures are synthetic mock-ups, not renders).
 - **Colours by role.** A pack look shows one `CvColorField` per palette colour
   role it draws with (`GraphicsBuilder.ColourRoles`: its `brandTokens` plus every
   `{"token": ...}` in its layers, labelled Plate, Second plate, Accent, Surface,

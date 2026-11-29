@@ -32,6 +32,26 @@ public sealed record NativeGraphicsState
     /// <summary>The palette the declarative library thumbnails are rendering under (slice 11).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeGraphicsThumbnailPalette? TemplateThumbnailPalette { get; init; }
+    /// <summary>Row thumbnails the core rendered for graphics.template.thumbnail (P2 Task 10), newest request first, at most 16.</summary>
+    [JsonIgnore] public IReadOnlyList<NativeGraphicsInstanceThumbnail> Thumbnails { get => ThumbnailsWire ?? []; init => ThumbnailsWire = value is { Count: > 0 } ? value : null; }
+    // Written only when there is one, so a state with no row thumbnails serializes exactly as it did before (the graphics-shell vectors).
+    [JsonPropertyName("thumbnails"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<NativeGraphicsInstanceThumbnail>? ThumbnailsWire { get; init; }
+}
+
+/// <summary>One row thumbnail as the core published it: the subject that asked (<c>row-&lt;rowId&gt;</c>), the content-hash
+/// <see cref="Key"/> of the template, fields and palette it shows, and its state (pending, ready, unavailable, unsupported or
+/// budget-refused). Only a <c>ready</c> entry carries pixels.</summary>
+public sealed record NativeGraphicsInstanceThumbnail
+{
+    public string SubjectId { get; init; } = "";
+    public string Key { get; init; } = "";
+    public string State { get; init; } = "not-requested";
+    public string Reason { get; init; } = "";
+    public string Backend { get; init; } = "";
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public string PngBase64 { get; init; } = "";
+    public NativeGraphicsThumbnail ToThumbnail() => new() { State = State, Reason = Reason, Backend = Backend, Width = Width, Height = Height, PngBase64 = PngBase64 };
 }
 
 /// <summary>One built-in style pack as the core loaded it. <see cref="State"/> is "ready" or "invalid"
@@ -294,6 +314,8 @@ public sealed record NativeGraphicsOperationResult
     public string RequestId { get; init; } = "";
     public bool Accepted { get; init; }
     public string Reason { get; init; } = "";
+    /// <summary>graphics.template.thumbnail only: the content-hash key the core will publish the thumbnail under.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public string ThumbnailKey { get; init; } = "";
     [JsonIgnore] public IReadOnlyList<string> ReplacedInstanceIds { get => ReplacedWire ?? []; init => ReplacedWire = value is { Count: > 0 } ? value : null; }
     [JsonPropertyName("replacedInstanceIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? ReplacedWire { get; init; }
     [JsonIgnore] public IReadOnlyList<string> SuspendedInstanceIds { get => SuspendedWire ?? []; init => SuspendedWire = value is { Count: > 0 } ? value : null; }

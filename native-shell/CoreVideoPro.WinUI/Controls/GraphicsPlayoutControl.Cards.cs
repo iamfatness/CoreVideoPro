@@ -49,6 +49,12 @@ public sealed partial class GraphicsPlayoutControl
         /// <summary>The rail's slot badge ("LT"); null outside the rail. Written in place from the row's effective slot.</summary>
         public Border? Badge { get; set; }
         public TextBlock? BadgeText { get; set; }
+        /// <summary>The row's 64x36 thumbnail (rail and Manage; null elsewhere), the key it shows now, and the key a decode is running for.
+        /// The Image is written in place and only when that key changes; the host never changes size, so the row never jumps.</summary>
+        public Image? Thumb { get; set; }
+        public TextBlock? ThumbGlyph { get; set; }
+        public string ThumbKey { get; set; } = "";
+        public string ThumbLoading { get; set; } = "";
         /// <summary>Manage's slot picker and Stack instead (P2); null outside Manage and on rows that claim no slot. A refresh writes them
         /// in place under <see cref="Syncing"/>, so it never rebuilds the picker under focus or echoes a save.</summary>
         public ComboBox? SlotBox { get; set; }
@@ -162,6 +168,7 @@ public sealed partial class GraphicsPlayoutControl
         if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
         view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (IsRail) UpdateSlotHints(view, row, playout);
+        if (view.Thumb is not null) ShowThumbnail(view, row.Id, clearWhenGone: false);
         if (view.SlotBox is not null) SyncSlotControls(view, row, playout);
         if (view.ManageRemove is { } remove)
         {
@@ -375,5 +382,74 @@ public sealed partial class GraphicsPlayoutControl
         if (button.Visibility == want) return;
         if (!visible && button.FocusState != FocusState.Unfocused) fallback.Focus(FocusState.Programmatic);
         button.Visibility = want;
+    }
+}
+
+public sealed partial class GraphicsPlayoutControl
+{
+    // ---- P2 Task 10: row thumbnails ---------------------------------------------------------------------------------
+    /// <summary>The thumbnail's size in the rail and Manage (spec 6.1 puts it between the F-key badge and the name).</summary>
+    internal const double ThumbWidth = 64, ThumbHeight = 36;
+
+    /// <summary>The fixed 64x36 box and its Image. A row the core renders no thumbnail for (Web page, Caption, Tile names) keeps a short
+    /// kind label in it; every other row is an empty box until its picture is ready. No fake picture, ever.</summary>
+    private static FrameworkElement ThumbnailHost(GraphicsPlaylistRow row, RowView view)
+    {
+        var glyph = row.Kind switch { GraphicsPlaylistRow.WebPage => "WEB", GraphicsPlaylistRow.Caption => "CC", GraphicsPlaylistRow.TileNames => "TILES", _ => "" };
+        var host = new Grid { Width = ThumbWidth, Height = ThumbHeight, Background = StudioBrushes.Field, VerticalAlignment = VerticalAlignment.Center, Tag = "row-thumbnail-host", CornerRadius = new CornerRadius(3) };
+        view.ThumbGlyph = new TextBlock { Text = glyph, FontSize = 9, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Visibility = glyph.Length == 0 ? Visibility.Collapsed : Visibility.Visible };
+        view.Thumb = new Image { Width = ThumbWidth, Height = ThumbHeight, Stretch = Stretch.Uniform, Tag = "row-thumbnail" };
+        // Decoration of the row, not a control: out of the accessibility tree and never a tab stop.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(view.Thumb, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        host.Children.Add(view.ThumbGlyph); host.Children.Add(view.Thumb);
+        return host;
+    }
+
+    private void OnThumbnailChanged(string rowId)
+    {
+        if (_rowViews.TryGetValue(rowId, out var view) && view.Thumb is not null) ShowThumbnail(view, rowId, clearWhenGone: true);
+    }
+
+    /// <summary>Writes only this row's Image.Source, and only when the key it should show differs from the one it shows. A refresh
+    /// never clears a picture (the next one replaces it); the "thumbnail changed" event does, when the core says the picture is gone.</summary>
+    private void ShowThumbnail(RowView view, string rowId, bool clearWhenGone)
+    {
+        if (_attached?.GraphicsThumbnails is not { } thumbnails || view.Thumb is not { } image) return;
+        var key = thumbnails.KeyOf(rowId);
+        if (key is null)
+        {
+            if (clearWhenGone && view.ThumbKey.Length > 0)
+            {
+                image.Source = null; view.ThumbKey = ""; view.ThumbLoading = "";
+                if (view.ThumbGlyph is { } glyph && glyph.Text.Length > 0) glyph.Visibility = Visibility.Visible;
+            }
+            return;
+        }
+        if (key == view.ThumbKey || key == view.ThumbLoading) return;
+        if (GraphicsThumbnailImageCache.Shared.TryGet(key) is { } cached) { Apply(view, image, key, cached); return; }
+        if (thumbnails.Bytes(rowId) is not { } png) return;
+        view.ThumbLoading = key;
+        _ = LoadThumbnailAsync(view, rowId, key, png);
+    }
+
+    private async Task LoadThumbnailAsync(RowView view, string rowId, string key, byte[] png)
+    {
+        try
+        {
+            var bitmap = await GraphicsThumbnailImageCache.Shared.GetAsync(key, png);
+            // Still the same card, and still the picture the core means for this row?
+            if (view.ThumbLoading == key) view.ThumbLoading = "";
+            if (bitmap is null || view.Thumb is not { } image || !_rowViews.TryGetValue(rowId, out var current) || !ReferenceEquals(current, view)) return;
+            if (_attached?.GraphicsThumbnails.KeyOf(rowId) != key) return;
+            Apply(view, image, key, bitmap);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { view.ThumbLoading = ""; }
+    }
+
+    private static void Apply(RowView view, Image image, string key, Microsoft.UI.Xaml.Media.Imaging.BitmapImage bitmap)
+    {
+        image.Source = bitmap; view.ThumbKey = key; view.ThumbLoading = "";
+        if (view.ThumbGlyph is { } glyph) glyph.Visibility = Visibility.Collapsed;
     }
 }
