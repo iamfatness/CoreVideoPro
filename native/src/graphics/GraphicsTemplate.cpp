@@ -1030,10 +1030,46 @@ bool GraphicsTemplate::resolve(const Json& fields, const Json& brand, GraphicsDr
     need(brand.isObject(), "template-brand-required"); drawing = Layout(document_, fields, brand, assets_, false, std::move(logo)).run(); error.clear(); return true;
   } catch (const std::exception& e) { error = e.what(); return false; }
 }
+std::optional<Json> GraphicsTemplate::parseDocument(const std::string& manifest, std::string& error) {
+  try { auto document = DocumentParser(manifest).parse(); error.clear(); return document; }
+  catch (const std::exception& e) { error = e.what(); return std::nullopt; }
+}
+
+namespace {
+// The structural limits DocumentParser enforces on text, applied to a document
+// that arrived already parsed (a Designer delta applied to a held base).
+void documentLimits(const Json& value, int depth, size_t& values) {
+  need(depth <= 32 && ++values <= 4096, "template-json-structure-limit");
+  if (value.isString()) need(value.asString().size() <= 4096, "template-json-string-limit");
+  else if (value.isNumber()) need(std::isfinite(value.asNumber()), "template-json-number");
+  else if (value.isArray()) for (const auto& child : value.asArray()) documentLimits(child, depth + 1, values);
+  else if (value.isObject()) for (const auto& [key, child] : value.asObject()) {
+    need(key.size() <= 128, "template-json-duplicate-or-long-key");
+    documentLimits(child, depth + 1, values);
+  }
+}
+}  // namespace
+
 std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string& manifest, std::string& error, GraphicsAssets assets) {
+  try { return build(DocumentParser(manifest).parse(), nullptr, error, std::move(assets)); }
+  catch (const std::exception& e) { error = e.what(); return {}; }
+}
+
+std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::loadDocument(const Json& document, const std::string& canonical,
+                                                                      std::string& error, GraphicsAssets assets) {
+  try {
+    size_t values = 0;
+    documentLimits(document, 0, values);
+    need(canonical.size() <= 256 * 1024, "template-json-size-or-encoding");
+    return build(document, &canonical, error, std::move(assets));
+  } catch (const std::exception& e) { error = e.what(); return {}; }
+}
+
+std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::build(Json document, const std::string* canonicalText,
+                                                               std::string& error, GraphicsAssets assets) {
   try {
     auto definition = std::shared_ptr<GraphicsTemplate>(new GraphicsTemplate);
-    definition->document_ = DocumentParser(manifest).parse(); const auto& d = definition->document_;
+    definition->document_ = std::move(document); const auto& d = definition->document_;
     keys(d, {"schemaVersion", "templateId", "templateVersion", "name", "family", "canvas", "bounds", "fields", "layers", "animations", "brandTokens", "assets", "metadata", "defaultPlacement"});
     need(number(d, "schemaVersion", 1, 1) == 1 && validTemplateId(d.getString("templateId")), "template-header");
     const auto version = number(d, "templateVersion", 1, 2147483647.); need(std::floor(version) == version, "template-version");
@@ -1097,7 +1133,9 @@ std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string
     motion.crawl = layout.hasCrawl();
     for (const auto& field : fields->asArray()) if (boolean(field,"required"))
       need(analysis.usedFields.count(field.getString("id")) != 0,"required-template-field-unused");
-    const auto canonical = d.stringify(); definition->hash_ = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(canonical.data()), canonical.size());
+    // canonicalText, when given, is d.stringify() computed by the caller (the Designer delta path).
+    const auto canonical = canonicalText ? *canonicalText : d.stringify();
+    definition->hash_ = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(canonical.data()), canonical.size());
     error.clear(); return definition;
   } catch (const std::exception& e) { error = e.what(); return {}; }
 }

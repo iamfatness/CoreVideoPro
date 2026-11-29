@@ -46,6 +46,8 @@
 #include "compositor/ComPtrLite.h"
 #include "compositor/CompositorOverlayRaster.h"
 #include "modules/Sha256.h"
+#include "graphics/GraphicsAuthoringDelta.h"
+#include <tuple>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "version.lib")
@@ -692,6 +694,43 @@ TEST(PrimitiveRasterCache, DesignerEditsStayByteIdenticalToAFreshRaster) {
     const auto counters = warm.primitiveCacheCounters();
     EXPECT_GT(counters.hits, 0u) << name << ": unchanged primitives were not reused";
     EXPECT_LE(counters.bytes, corevideo::compositor::PrimitiveRasterCache::ByteBudget);
+  }
+}
+
+// perf/designer-delta-edits: a document rebuilt from a delta rasterises to the
+// same bytes as the equivalent full document parsed from text.
+TEST(GraphicsAuthoringDelta, DeltaDocumentsRasteriseLikeTheFullDocument) {
+  ASSERT_TRUE(sharedDevice().device) << "no D3D11 device";
+  const std::string repo = COREVIDEO_REPO_ROOT;
+  const auto packRoot = repo + "/native/resources/graphics-packs/corporate-clarity";
+  std::ifstream file(packRoot + "/templates/lower-third.json", std::ios::binary);
+  const std::string manifest((std::istreambuf_iterator<char>(file)), {});
+  std::string error;
+  auto current = *corevideo::graphics::GraphicsTemplate::parseDocument(manifest, error);
+  auto expected = current;
+  const auto brand = packBrand("#172433E6");
+  for (const auto& [layer, key, value] : std::vector<std::tuple<std::string, std::string, Json>>{
+           {"plate", "x", Json(60.5)}, {"name-text", "y", Json(72.0)}, {"strip", "height", Json(40.0)}, {"plate", "width", Json(700.0)}}) {
+    Json next;
+    ASSERT_TRUE(corevideo::graphics::applyAuthoringDelta(current, Json(Json::Array{Json::Object{{"layer", layer}, {"set", Json::Object{{key, value}}}}}), next, error)) << error;
+    current = next;
+    expected = withLayer(expected, layer, key, value);
+    const auto render = [&](std::shared_ptr<const GraphicsTemplate> definition) {
+      auto input = std::make_shared<GraphicsTemplateInput>();
+      input->definition = definition; input->fields = definition->defaultFields(); input->brand = brand;
+      corevideo::modules::CompositorOverlayContent overlay;
+      overlay.appearance.enabled = true; overlay.graphicsTemplate = input;
+      overlay.graphicsContentHash = revisionHash(definition->document().stringify() + layer + key);
+      overlay.hasGraphicsContentHash = true;
+      corevideo::modules::CompositorOverlayRaster raster;
+      return renderExact(raster, overlay, int(std::lround(definition->width())), int(std::lround(definition->height())));
+    };
+    const auto full = GraphicsTemplate::load(expected.stringify(), error);
+    ASSERT_TRUE(full) << error;
+    const auto delta = GraphicsTemplate::loadDocument(current, current.stringify(), error);
+    ASSERT_TRUE(delta) << error;
+    EXPECT_EQ(full->hash(), delta->hash());
+    EXPECT_EQ(0u, differingBytes(render(full), render(delta))) << layer << "." << key;
   }
 }
 

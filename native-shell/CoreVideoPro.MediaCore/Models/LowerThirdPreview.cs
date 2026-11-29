@@ -52,10 +52,19 @@ public sealed record NativeGraphicsPlacement
     public bool IsValid => Anchors.Contains(Anchor,StringComparer.Ordinal) && double.IsFinite(X) && Math.Abs(X)<=3840 && double.IsFinite(Y) && Math.Abs(Y)<=2160 && double.IsFinite(Scale) && Scale is >=.1 and <=4;
 }
 
-public sealed record NativeGraphicsScratch(string Manifest,string Hash)
+public sealed record NativeGraphicsScratch(
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string Manifest,
+    string Hash)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? PackageRoot { get; init; }
+    /// <summary>Wire-only Designer delta (perf/designer-delta-edits): the hash of the document the core holds and the
+    /// edits that turn it into this one (<see cref="Services.GraphicsScratchDelta"/>). Set only on a private preview send,
+    /// with <see cref="Manifest"/> null; never persisted (both are omitted when null).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Base { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public System.Text.Json.Nodes.JsonArray? Ops { get; init; }
     public static NativeGraphicsScratch From(System.Text.Json.JsonElement definition)
     {
         var manifest=definition.GetRawText(); var bytes=System.Text.Encoding.UTF8.GetBytes(manifest);

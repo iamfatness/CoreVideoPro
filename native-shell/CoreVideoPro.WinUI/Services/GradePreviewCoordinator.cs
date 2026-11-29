@@ -29,6 +29,10 @@ public sealed class GradePreviewCoordinator : IDisposable
     private volatile bool _disposed;
     private bool _sending, _sentOnce, _retrying;
     private long _lastRevision = -1, _lastSent;
+    // The edited template document the core confirmed it holds for this preview (its heldBase
+    // acknowledgement, perf/designer-delta-edits). Touched only by the one send in flight.
+    private NativeGraphicsScratch? _coreBase;
+    private static readonly System.Text.Json.JsonSerializerOptions WireJson = new(System.Text.Json.JsonSerializerDefaults.Web);
     internal GradePreviewTimings Timings { get; }
     private sealed record Draft(long Revision, ColorGrade Grade, bool ScopesEnabled, bool ScopesOriginal, int HistogramMode, int WaveformMode, bool CompareOriginal, int ScopeView, GradeScopeRoi Roi, LowerThirdPreview? LowerThirdPreview);
     public GradePreviewCoordinator(IGradePreviewTransport bridge, ColorGradeEditorViewModel editor, Action<Action> dispatch)
@@ -91,22 +95,48 @@ public sealed class GradePreviewCoordinator : IDisposable
     private async Task<bool> SendAsync(Draft draft, bool enabled, bool renew = false)
     {
         try {
+            var scratch = draft.LowerThirdPreview?.Graphics?.Scratch;
+            var preview = renew || !enabled ? draft.LowerThirdPreview : WithDelta(draft.LowerThirdPreview, scratch);
             var wire = new MediaCoreColorGradeWire(draft.Grade.Lut, draft.Grade.Exposure, draft.Grade.Contrast, draft.Grade.Saturation,
                 draft.Grade.Temperature, draft.Grade.Advanced?.Copy(), draft.ScopesEnabled, draft.ScopesOriginal,
-                draft.HistogramMode, draft.WaveformMode, draft.CompareOriginal, draft.ScopeView, draft.Roi, draft.LowerThirdPreview);
-            Timings.Sent(draft.Revision, renew);
+                draft.HistogramMode, draft.WaveformMode, draft.CompareOriginal, draft.ScopeView, draft.Roi, preview);
+            Timings.Sent(draft.Revision, renew, renew || preview is null ? 0 : System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(preview, WireJson).Length,
+                delta: preview?.Graphics?.Scratch?.Base is not null);
             if (renew) await _bridge.RenewGradePreviewAsync(_editor.InstanceId,_editor.SourceId,draft.Revision,wire).ConfigureAwait(false);
-            else await _bridge.SetGradePreviewAsync(_editor.InstanceId,_editor.SourceId,draft.Revision,enabled,wire).ConfigureAwait(false);
+            else {
+                var held = await _bridge.SetGradePreviewAcknowledgedAsync(_editor.InstanceId,_editor.SourceId,draft.Revision,enabled,wire).ConfigureAwait(false);
+                // Deltas only against a base the core confirmed holding: the full document of this revision.
+                _coreBase = enabled && scratch is { Manifest: not null } && held == scratch.Hash ? scratch : null;
+            }
             if (!renew) Timings.Acked(draft.Revision);
+            return true;
+        }
+        catch (GradePreviewBaseMismatchException)
+        {
+            // The core lost or never had the base (a restart, a lease that lapsed): send the whole document now.
+            _coreBase = null;
+            Timings.Failed();
+            lock (_gate) { if (_lastRevision == draft.Revision) _lastRevision = -1; }
             return true;
         }
         catch (Exception ex)
         {
+            _coreBase = null;
             Timings.Failed();
             lock (_gate) { if (_lastRevision == draft.Revision) _lastRevision = -1; }
             if (enabled) _dispatch(() => { if (!_disposed && _editor.Revision == draft.Revision) _editor.SetNativeUnavailable(ex.Message); });
             return false;
         }
+    }
+    // A delta against the confirmed base when the change is a property edit; otherwise the preview unchanged
+    // (whole document). Same revision, same hash: the core rebuilds exactly this document (GraphicsScratchDelta).
+    private LowerThirdPreview? WithDelta(LowerThirdPreview? preview, NativeGraphicsScratch? scratch)
+    {
+        if (preview?.Graphics is not { } graphics || scratch is not { Manifest: not null } || _coreBase is not { } held ||
+            held.PackageRoot != scratch.PackageRoot) return preview;
+        var ops = held.Hash == scratch.Hash ? new System.Text.Json.Nodes.JsonArray() : GraphicsScratchDelta.Ops(held, scratch);
+        if (ops is null) return preview;
+        return preview with { Graphics = graphics with { Scratch = scratch with { Manifest = null!, Base = held.Hash, Ops = ops } } };
     }
     private void OnObservation(GradePreviewObservation observation)
     {
@@ -118,7 +148,7 @@ public sealed class GradePreviewCoordinator : IDisposable
     {
         if (health.Recovering || health.Stopped)
         {
-            lock (_gate) { _lastRevision = -1; if (!_disposed && !_sending) Schedule(Wait()); }
+            lock (_gate) { _lastRevision = -1; _coreBase = null; if (!_disposed && !_sending) Schedule(Wait()); }
             _dispatch(() => { if (!_disposed) { _editor.ResetGradeAuthority(); _editor.SetNativeUnavailable("Native preview reconnecting."); } });
         }
     }

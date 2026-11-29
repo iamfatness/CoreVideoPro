@@ -202,7 +202,9 @@ class MediaCore {
   // G0: {present, sourceEpoch, revision} from the last render tick (SourceGradeState::query).
   [[nodiscard]] rpc::Json querySourceGrade(const std::string& sourceId) const;
   bool configureSourcePreviewDemand(const rpc::Json& command);
-  bool configureGradePreview(const rpc::Json& command, bool* overloaded = nullptr);
+  bool configureGradePreview(const rpc::Json& command, bool* overloaded = nullptr, bool* baseMismatch = nullptr);
+  // The Designer delta base this preview holds (GradePreviewController::heldBase).
+  [[nodiscard]] std::string gradePreviewHeldBase(const std::string& instanceId) const { return gradePreviews_.heldBase(instanceId); }
   // Publishes an in-flight Designer revision that settled on the worker
   // (GradePreviewController::observe), then admits the waiting draft
   // (promote). Called under coreMutex off the render thread by the RPC

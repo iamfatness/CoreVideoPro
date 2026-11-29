@@ -5,6 +5,7 @@
 #include "graphics/GraphicsAssets.h"
 #include "graphics/GraphicsPlacement.h"
 #include <array>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -107,6 +108,15 @@ struct GraphicsDrawing {
 class GraphicsTemplate {
  public:
   static std::shared_ptr<const GraphicsTemplate> load(const std::string& manifest, std::string& error, GraphicsAssets assets = {});
+  // The parse step of load() alone (same parser and text limits).
+  static std::optional<rpc::Json> parseDocument(const std::string& manifest, std::string& error);
+  // load() for a document already parsed (a Designer delta applied to a held
+  // base; perf/designer-delta-edits): the text parser's structural limits are
+  // re-checked on the document, then the same validation runs. `canonical`
+  // must be document.stringify(); it is the definition's hash input, exactly
+  // as load() hashes the parsed text's canonical form.
+  static std::shared_ptr<const GraphicsTemplate> loadDocument(const rpc::Json& document, const std::string& canonical,
+                                                              std::string& error, GraphicsAssets assets = {});
   static std::shared_ptr<const GraphicsTemplate> corporateLowerThird();
   static const std::vector<std::shared_ptr<const GraphicsTemplate>>& curated();
   const rpc::Json& document() const { return document_; }
@@ -122,6 +132,8 @@ class GraphicsTemplate {
   bool validateFields(const rpc::Json& fields, bool requireValues, std::string& error) const;
   bool resolve(const rpc::Json& fields, const rpc::Json& brand, GraphicsDrawing& drawing, std::string& error, std::shared_ptr<const GraphicsAsset> logo = {}) const;
  private:
+  static std::shared_ptr<const GraphicsTemplate> build(rpc::Json document, const std::string* canonical, std::string& error,
+                                                       GraphicsAssets assets);
   GraphicsMotionSummary motion_;
   rpc::Json document_;
   std::array<uint8_t, 32> hash_{};

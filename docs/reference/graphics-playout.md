@@ -808,6 +808,63 @@ with this change (two runs, plain and glass).
 
 62 frames/s is the shell's 16 ms send pacing. The compile path (whole-manifest
 parse and layout, 0.5-2 ms) was not split for geometry-only revisions.
+
+**Delta edits (perf/designer-delta-edits, step 4).** While a private Designer
+preview is open, a property edit travels as a delta instead of the whole edited
+template document:
+
+- *Wire.* `lowerThirdPreview.graphics.scratch` is either the full
+  `{manifest, hash, packageRoot?}` or `{base, hash, ops, packageRoot?}`, where
+  `base` is the shell's hash of the document the core holds and `ops` are
+  `{layer, set, unset}` per changed layer plus one `{root: true, set, unset}`
+  for top-level keys other than `layers` (`GraphicsScratchDelta` in the shell,
+  `graphics/GraphicsAuthoringDelta.h` in the core). `id`, `children` and the
+  root `layers` are never edited by an op: adding, removing, reordering or
+  regrouping layers sends the whole document. So do a template switch, a
+  package-root change, the first send, any failed send, a core restart (health
+  recovery) and a delta that would not be under half the document's size.
+- *Acknowledged base.* The `set-grade-preview` acknowledgement carries
+  `heldBase`, the shell's hash of the document the preview now holds
+  (`GradePreviewController::heldBase`). The coordinator sends a delta only
+  against a base the core confirmed; a core that does not report one (an older
+  core) always gets the whole document. A delta that names a base the core does
+  not hold is refused with `grade-preview-base-mismatch` and the coordinator
+  resends the whole document at once.
+- *Core.* A delta is resolved on arrival (`GradePreviewController::resolveDraft`),
+  before coalescing, so a waiting draft is always complete. The held document is
+  the newest accepted revision's, one per preview, dropped with its lease
+  (close, lease expiry, capacity); at most three, each at most 256 KiB. The
+  result compiles without a text parse: `GraphicsTemplate::loadDocument`
+  re-applies the parser's structural limits to the document, then runs exactly
+  the validation and layout a full document gets, hashing the document's
+  canonical form as `load()` does. The compile is keyed on the core's own hash
+  of that canonical form; the shell's `hash` is only reported back
+  (`authoring.input.manifestHash`) so its layout overlay correlates. The
+  core-only document form is refused from the wire. Saves and installs always
+  send the whole manifest. The Mac core shares this code and accepts deltas;
+  the Mac shell does not send them.
+- *Equivalence.* `GraphicsAuthoringDelta.RandomDeltaSequencesCompileExactlyLikeTheFullDocument`
+  applies 240 random edit sequences to four pack templates and compares the
+  definition hash, document and resolved drawing against compiling the
+  equivalent full text; `DeltaDocumentsRasteriseLikeTheFullDocument` compares
+  raster bytes. Garbage edit lists are refused without touching the held base.
+- *Measured.* Per compile on the owner's box: text parse 0.07 ms, validation
+  0.15 ms, layout 0.71 ms (text measurement dominates); a delta saves the parse
+  only. Shell `GraphicsTemplateEditor.Set` costs 0.17 ms per move and the delta
+  diff 0.07 ms more (on the send thread); neither was changed. Probe, main
+  09c99001 -> this change (two runs each):
+
+| | frames/s | edit to frame p50 / p95 | compile p50 | bytes per send p50 |
+|---|---|---|---|---|
+| Drag, plain | 55.5-60.0 -> 56.0-58.0 | 26.1-27.3 / 35.7-46.4 -> 28.1-29.6 / 40.4-52.3 ms | 0.8 -> 0.5 ms | 3675 -> 980 |
+| Drag, glass | 62 -> 61.5-62 | 16.7-16.8 / 25.4-26.4 -> 17.2-18.2 / 25.2-27.8 ms | 1.4 -> 1.1 ms | 5042 -> 1026 |
+| Fixed-text typing, plain | | 13.1-14.1 / 18.9-21.4 -> 14.5-15.0 / 17.8-19.6 ms | 0.8-0.9 -> 0.5-0.6 ms | 4196 -> 995 |
+| Fixed-text typing, glass | | 12.1-12.6 / 17.2-18.1 -> 13.1-14.8 / 17.9-18.7 ms | 1.1 -> 0.8 ms | 5029 -> 1045 |
+| Field typing, plain / glass | 15 -> 15 | 14.3-14.6 / 18.5-23.1 -> 14.3-15.9 / 19.4-23.0 ms | unchanged | 794 / 841 (no edited document to delta) |
+
+  Bytes fall about 4-5x and compile by 0.3 ms; edit-to-frame latency is
+  unchanged within run-to-run noise, because layout and raster, not transport
+  or parse, are what remains.
 **Sample text** buttons under the canvas change only the preview: **Typical**
 (your draft's values; drags work on this one), **Longest name** (the first
 text variable filled to its limit, to check the layout; the other variables keep

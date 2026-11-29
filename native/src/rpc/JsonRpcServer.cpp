@@ -304,12 +304,19 @@ Json JsonRpcServer::handle(const Json& request) {
     return success(id, Json::Object{{"type", "source-preview-control"}, {"accepted", true}});
   }
   if (hasType(request, "set-grade-preview")) {
-    bool overloaded = false;
-    if (!mediaCore_.configureGradePreview(request, &overloaded))
-      return overloaded
+    bool overloaded = false, baseMismatch = false;
+    if (!mediaCore_.configureGradePreview(request, &overloaded, &baseMismatch))
+      return baseMismatch
+          ? failure(id, "grade-preview-base-mismatch", "The Designer edit names a document this preview does not hold; send the whole document.")
+          : overloaded
           ? failure(id, "grade-preview-overloaded", "Grading preview preparation or event capacity is busy; retry after pending work drains.")
           : failure(id, "protocol-error", "Invalid grading preview identity or revision.");
-    return success(id, Json::Object{{"type", "grade-preview-control"}, {"accepted", true}});
+    Json::Object accepted{{"type", "grade-preview-control"}, {"accepted", true}};
+    // perf/designer-delta-edits: the document the preview now holds, by the
+    // shell's hash. The shell sends deltas only against a confirmed base.
+    if (const auto held = mediaCore_.gradePreviewHeldBase(request.getString("instanceId")); !held.empty())
+      accepted.emplace("heldBase", held);
+    return success(id, std::move(accepted));
   }
 
   if (hasType(request, "connect-capture-device")) {

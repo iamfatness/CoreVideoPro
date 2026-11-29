@@ -140,6 +140,8 @@ internal static class DesignerPreviewProbe
             coreWorkerMs = Stats(core.Select(c => c.WorkerMs).ToArray()),
             coreCompileMs = Stats(core.Select(c => c.CompileMs).ToArray()),
             coreRasterMs = Stats(core.Select(c => c.RasterMs).ToArray()),
+            bytesPerSend = Stats(snapshot.Revisions.Where(r => r.SentAt != 0).Select(r => (double)r.BytesSent).ToArray()),
+            deltaSends = snapshot.Revisions.Count(r => r.SentAt != 0 && r.Delta),
         };
     }
 
@@ -183,6 +185,10 @@ internal static class DesignerPreviewProbe
         return new {
             layer = layer.Id, addedTextLayer = added, keystrokes = keystrokes.Length, keystrokesWithOwnFrame = framed.Length, keystrokesPerSecond = KeystrokesPerSecond,
             keystrokeToFrameMs = Stats(framed.Select(r => Ms(r.EditedAt, r.ReadyAt)).ToArray()),
+            compileMs = Stats(framed.Where(r => r.Core is not null).Select(r => r.Core!.CompileMs).ToArray()),
+            rasterMs = Stats(framed.Where(r => r.Core is not null).Select(r => r.Core!.RasterMs).ToArray()),
+            bytesPerSend = Stats(snapshot.Revisions.Where(r => r.SentAt != 0).Select(r => (double)r.BytesSent).ToArray()),
+            deltaSends = snapshot.Revisions.Count(r => r.SentAt != 0 && r.Delta),
             lastKeystrokeToFrameMs = Math.Round(Ms(keystrokes.First(r => r.Number == last).EditedAt, keystrokes.First(r => r.Number == last).ReadyAt), 1),
             draftUnchanged = session.Draft?.Scratch?.Hash == document.Hash || session.Draft?.Scratch is null,
         };
