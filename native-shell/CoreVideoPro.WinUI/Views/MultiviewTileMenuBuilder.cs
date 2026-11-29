@@ -9,8 +9,9 @@ internal static class MultiviewTileMenuBuilder
 {
     public const string SendToPreviewText = "Send to Preview (one-up)";
 
-    /// <summary>The source id the menu addresses: the tile's, or <c>input-N</c> (N = slot + 1) for a tile with no source.</summary>
-    public static string SourceIdFor(MultiviewTile tile) => tile.SourceId is { Length: > 0 } id ? id : $"input-{tile.Slot + 1}";
+    /// <summary>The source id the menu addresses: the tile's, or null for a tile with no source (its source items are then disabled
+    /// with <see cref="SourceMenuBuilder.NoSourceReason"/>; clicking an empty tile does nothing either).</summary>
+    public static string? SourceIdFor(MultiviewTile tile) => tile.SourceId is { Length: > 0 } id ? id : null;
 
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(SourceMenuContext c)
     {

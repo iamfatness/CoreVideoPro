@@ -180,8 +180,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             UpdateLayout();
         }
         card.StartBringIntoView();
-        // The card is a Border (not focusable): focus its first focusable control.
-        if (FocusManager.FindFirstFocusableElement(card) is Microsoft.UI.Xaml.Controls.Control first) first.Focus(FocusState.Programmatic);
+        // Focus the card itself (a tab stop with the row's name and context menu), never its first control: in Manage that is ▲/▼ or
+        // ✕ Remove, and a stray Enter or Space after the jump would reorder the playlist or open Remove (final review triage T4 #3).
+        card.Focus(FocusState.Programmatic);
         return null;
     }
 
@@ -695,7 +696,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         }
         card.Tapped += (_, _) => Select(row.Id);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, row.Name);
-        if (!IsManage) ContextMenuRenderer.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item, card));
+        // Spec 6.6 "Graphic row (rail, Manage)": the same row menu, items and guards in the rail and in Graphics -> Manage (final review I4).
+        // Attach makes the card a tab stop, so it is also the safe focus target of an Edit... jump (RevealAsync).
+        ContextMenuRenderer.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item, card));
         return view;
     }
 

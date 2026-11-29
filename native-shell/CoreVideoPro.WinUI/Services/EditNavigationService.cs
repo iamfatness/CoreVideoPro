@@ -22,8 +22,14 @@ public interface IEditNavigationHost
     void SetAudioTabMode(string mode);
     string PreviewSceneId { get; }
     string ActiveSceneId { get; }
-    /// <summary>Cue a scene to Preview, through the same command the scene rail uses.</summary>
+    /// <summary>Cue a scene to Preview, through the same command the scene rail uses. Like a rail click, this pauses Magic Scene
+    /// Set &amp; Forget (automation would otherwise re-cue Preview and Take over the edit); the service makes that pause visible and
+    /// Back restores it.</summary>
     void CueScene(string sceneId);
+    /// <summary>True while Magic Scene Set &amp; Forget is driving the show.</summary>
+    bool AutomationRunning { get; }
+    /// <summary>Turn Set &amp; Forget back on (Back after an edit cue paused it).</summary>
+    void ResumeAutomation();
     bool SceneExists(string id);
     bool RowExists(string id);
     /// <summary>Open a design in the Designer. Null when opened, else the reason; an unknown id gives
@@ -37,8 +43,10 @@ public interface IEditNavigationHost
 
 /// <summary>Where the operator started before the first Edit… jump. <see cref="SceneCuedByEdit"/> is the scene
 /// the jump chain cued to Preview (null when none), so Back re-cues <see cref="PreviewSceneId"/> only while
-/// Preview still shows that scene.</summary>
-public sealed record EditReturnPoint(StudioTab Tab, string GraphicsMode, string AudioTabMode, string PreviewSceneId, string? SceneCuedByEdit, WeakReference<object>? Focus);
+/// Preview still shows that scene. <see cref="ResumeAutomation"/> is true when an edit cue paused Set &amp; Forget, so Back turns it
+/// back on when it re-cues (navigation never changes the automation mode silently).</summary>
+public sealed record EditReturnPoint(StudioTab Tab, string GraphicsMode, string AudioTabMode, string PreviewSceneId, string? SceneCuedByEdit,
+    WeakReference<object>? Focus, bool ResumeAutomation = false);
 
 /// <summary>P6 jump-to-edit: opens an <see cref="EditLink"/> on the surface that edits it and keeps ONE return
 /// point (where the operator started), so Back goes home in one step. Back restores the tab and modes and
@@ -47,6 +55,10 @@ public sealed record EditReturnPoint(StudioTab Tab, string GraphicsMode, string 
 public sealed partial class EditNavigationService : ObservableObject
 {
     private const string ModeManage = "manage", ModeDesign = "design", AudioShow = "show";
+    public const string AutomationPausedStatus = "Automation paused for editing. Back resumes Set & Forget.",
+        AutomationPausedNoBackStatus = "Automation paused for editing. Turn Set & Forget back on in Automation.",
+        AutomationResumedStatus = "Set & Forget resumed.",
+        AutomationStaysPausedStatus = "Automation stays paused: Preview changed after the edit. Turn Set & Forget back on in Automation.";
     private readonly IEditNavigationHost _host;
     private readonly Dictionary<EditTargetKind, IEditRevealSurface> _surfaces = [];
     private (EditTargetKind Kind, string Id)? _pending;
@@ -203,9 +215,15 @@ public sealed partial class EditNavigationService : ObservableObject
         }
         finally { _selfNavigation--; }
         // Re-cue only while Preview still shows what the jump cued: a later operator choice always wins.
-        if (point.SceneCuedByEdit is { } cued && _host.PreviewSceneId == cued
-            && point.PreviewSceneId != cued && _host.SceneExists(point.PreviewSceneId))
-            _host.CueScene(point.PreviewSceneId);
+        var recue = point.SceneCuedByEdit is { } cued && _host.PreviewSceneId == cued
+            && point.PreviewSceneId != cued && _host.SceneExists(point.PreviewSceneId);
+        if (recue) _host.CueScene(point.PreviewSceneId);
+        // An edit cue that paused Set & Forget is undone together with the cue; if the operator has since chosen Preview, say so.
+        if (point.ResumeAutomation && !_host.AutomationRunning)
+        {
+            if (recue) { _host.ResumeAutomation(); _host.SetStatus(AutomationResumedStatus); }
+            else _host.SetStatus(AutomationStaysPausedStatus);
+        }
         Clear();
         return ControlInvokeResult.Success;
     }
@@ -215,8 +233,13 @@ public sealed partial class EditNavigationService : ObservableObject
         if (_host.PreviewSceneId == sceneId) return;
         // The jump chain owns Preview while it still shows what the chain left there (the start, or its last cue).
         var owned = _returnPoint is { } point && _host.PreviewSceneId == (point.SceneCuedByEdit ?? point.PreviewSceneId);
+        var wasRunning = _host.AutomationRunning;
         _host.CueScene(sceneId);
-        if (owned && _host.PreviewSceneId == sceneId) ReturnPoint = _returnPoint! with { SceneCuedByEdit = sceneId };
+        var paused = wasRunning && !_host.AutomationRunning;
+        if (owned && _host.PreviewSceneId == sceneId)
+            ReturnPoint = _returnPoint! with { SceneCuedByEdit = sceneId, ResumeAutomation = _returnPoint!.ResumeAutomation || paused };
+        // Never silent: the cue's own "queued on preview" line is replaced by the pause, and the line says how it comes back.
+        if (paused) _host.SetStatus(_returnPoint is { ResumeAutomation: true } ? AutomationPausedStatus : AutomationPausedNoBackStatus);
     }
 
     private EditReturnPoint Capture(object? focusOrigin) =>

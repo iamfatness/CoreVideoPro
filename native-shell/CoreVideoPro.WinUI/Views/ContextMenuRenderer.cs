@@ -18,6 +18,8 @@ internal static class ContextMenuRenderer
     public static void Render(MenuFlyout flyout, IReadOnlyList<GraphicsMenuItem> items, Func<GraphicsMenuItem, Task> invoke, Action<string>? onError = null)
     {
         flyout.Items.Clear();
+        // A context menu (the flyout is its target's ContextFlyout) never opens during a Shift+F10 press: shot layout 10 owns the key.
+        if (flyout.Target is { } target && ReferenceEquals(target.ContextFlyout, flyout) && ContextMenuKeys.SuppressIfShiftF10(flyout, clearItems: true)) return;
         AddAll(flyout.Items, ContextMenuKeys.AssignAccessKeys(items), invoke, onError);
     }
 

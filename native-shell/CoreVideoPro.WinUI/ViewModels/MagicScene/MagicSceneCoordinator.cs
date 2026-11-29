@@ -149,6 +149,16 @@ public sealed partial class MagicSceneCoordinator : ObservableObject
         _host.CommandStatus = "Automation paused � operator selected preview";
     }
 
+    /// <summary>P6 Back after an Edit… jump paused Set &amp; Forget: restores exactly the mode the operator had. No status of its own
+    /// (the navigation service says what happened). Does nothing when scene automation is unavailable or already running.</summary>
+    public void ResumeSetAndForget()
+    {
+        if (!_sceneAutomationAvailable || ProductionMode == ProductionMode.SetAndForget) return;
+        ProductionMode = ProductionMode.SetAndForget;
+        _host.RefreshProductionReadouts();
+        RefreshTransportAutomationState();
+    }
+
     private void CuePreview(string sceneId)
     {
         _settingPreview = true;

@@ -38,6 +38,7 @@ public sealed partial class StudioWorkspace : UserControl
             () => ParticipantListView.ItemsSource = _boundViewModel?.ParticipantListItems);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        AttachShiftF10Guard();
         AttachGraphicsHotkeys();
         AttachTransportHotkeys();
     }
@@ -46,7 +47,8 @@ public sealed partial class StudioWorkspace : UserControl
     // F1..F12 toggle the playlist row with that hotkey; Ctrl+F cues it; Shift+F1..F11 cue shot layouts;
     // Ctrl+Shift+F12 clears all. Confirmations (Clear all, multi-instance hide) live in
     // GraphicsPlayoutActions.InvokeFromOperatorAsync. Graphics actions fire only when no text input has
-    // focus, but every Shift+F key press is handled regardless (never a context menu, see IsHandled). The router is pure; the focus check lives
+    // focus, but every Shift+F key press is handled regardless (never a context menu, see IsHandled; Shift+F10 is handled window-wide in
+    // StudioWorkspace.ShiftF10.cs before any ContextRequested). The router is pure; the focus check lives
     // here in Invoked so typing in any text box never fires a graphic (Handled stays false).
     private void AttachGraphicsHotkeys()
     {
@@ -54,6 +56,8 @@ public sealed partial class StudioWorkspace : UserControl
         {
             foreach (var modifiers in new[] { Windows.System.VirtualKeyModifiers.None, Windows.System.VirtualKeyModifiers.Shift, Windows.System.VirtualKeyModifiers.Control, Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift })
             {
+                // Shift+F10 is owned by the window-level PreviewKeyDown (StudioWorkspace.ShiftF10.cs): no accelerator, so it never fires twice.
+                if (number == 10 && modifiers == Windows.System.VirtualKeyModifiers.Shift) continue;
                 var accelerator = new KeyboardAccelerator { Key = (Windows.System.VirtualKey)((int)Windows.System.VirtualKey.F1 + number - 1), Modifiers = modifiers };
                 accelerator.Invoked += OnGraphicsHotkeyInvoked;
                 KeyboardAccelerators.Add(accelerator);

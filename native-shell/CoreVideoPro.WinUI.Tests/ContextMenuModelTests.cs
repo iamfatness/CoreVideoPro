@@ -44,17 +44,24 @@ public sealed class ContextMenuModelTests
     [Fact]
     public void ShiftF10IsNeverAMenuKeyEvenWhenTheFocusedObjectHasAMenu()
     {
-        // Coordinator ruling 2026-11-28: Shift+F10 is shot layout 10 regardless of focus. No yield, ever.
-        Assert.False(ContextMenuKeys.OpensContextMenu(VirtualKey.F10, VirtualKeyModifiers.Shift));
+        // Coordinator rulings 2026-11-28: Shift+F10 is shot layout 10 regardless of focus; the window-level guard owns exactly Shift+F10.
+        Assert.True(ContextMenuKeys.IsShiftF10(VirtualKey.F10, shift: true, ctrl: false, alt: false, win: false));
         Assert.True(GraphicsHotkeyRouter.IsHandled(VirtualKey.F10, VirtualKeyModifiers.Shift, null));
-        Assert.True(ContextMenuKeys.OpensContextMenu(VirtualKey.Application, VirtualKeyModifiers.None));
+        Assert.False(ContextMenuKeys.IsShiftF10(VirtualKey.F10, shift: false, ctrl: false, alt: false, win: false));
+        Assert.False(ContextMenuKeys.IsShiftF10(VirtualKey.F10, shift: true, ctrl: true, alt: false, win: false));
+        Assert.False(ContextMenuKeys.IsShiftF10(VirtualKey.F9, shift: true, ctrl: false, alt: false, win: false));
     }
 
     [Fact]
-    public void PlainF10AndCtrlShiftF10NeverOpenAMenu()
+    public void ShiftF10ArmsAShortMenuSuppressionThatDisarms()
     {
-        Assert.False(ContextMenuKeys.OpensContextMenu(VirtualKey.F10, VirtualKeyModifiers.None));
-        Assert.False(ContextMenuKeys.OpensContextMenu(VirtualKey.F10, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift));
+        ContextMenuKeys.DisarmShiftF10Suppression();
+        Assert.False(ContextMenuKeys.ShiftF10Pressed);
+        ContextMenuKeys.ArmShiftF10Suppression();
+        Assert.True(ContextMenuKeys.ShiftF10Pressed);
+        ContextMenuKeys.DisarmShiftF10Suppression();
+        Assert.False(ContextMenuKeys.ShiftF10Pressed);
+        Assert.InRange(ContextMenuKeys.ShiftF10SuppressMs, 200, 1000);
     }
 
     [Fact]

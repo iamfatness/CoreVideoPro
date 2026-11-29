@@ -386,7 +386,7 @@
                             <StackPanel Spacing="5">
                                 <TextBlock Text="Scene background" FontSize="11" FontWeight="SemiBold"/>
                                 <ComboBox PlaceholderText="No background" ItemsSource="{x:Bind ViewModel.SuperSourceBackgroundOptions, Mode=OneWay}" SelectedValue="{x:Bind ViewModel.PreviewSceneBackgroundAssetId, Mode=TwoWay}" SelectedValuePath="Value" DisplayMemberPath="Label" HorizontalAlignment="Stretch">
-                                    <ComboBox.ContextFlyout><MenuFlyout><MenuFlyoutItem Text="Import background media" Command="{x:Bind ViewModel.ImportMediaAssetsCommand}"/></MenuFlyout></ComboBox.ContextFlyout>
+                                    <ComboBox.ContextFlyout><MenuFlyout Opening="OnStaticContextMenuOpening"><MenuFlyoutItem Text="Import background media" Command="{x:Bind ViewModel.ImportMediaAssetsCommand}"/></MenuFlyout></ComboBox.ContextFlyout>
                                 </ComboBox>
                             </StackPanel>
                         </Border>

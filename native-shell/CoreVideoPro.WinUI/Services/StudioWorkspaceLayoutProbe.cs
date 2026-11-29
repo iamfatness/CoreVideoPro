@@ -352,7 +352,7 @@ internal static class StudioWorkspaceLayoutProbe
         // keyboard ContextRequested on the focused menuCard) opens the spec's menu; right-click is the same ContextFlyout.
         // The probe does not inject keys (owner rule: no input injection), so it proves the two preconditions the framework
         // needs (flyout attached, menuCard focusable), opens the flyout as the framework does and reads the built menu.
-        // Shift+F10 stays shot layout 10: ContextMenuRenderer.Attach (ContextMenuKeys.IsShiftKeyboardRequest) swallows a keyboard request with Shift down.
+        // Shift+F10 stays shot layout 10: the root PreviewKeyDown (StudioWorkspace.ShiftF10.cs) handles it before any ContextRequested.
         // P6 Task 7: the flyout is built by ContextMenuRenderer, so the check also proves disabled items carry their reason as help text.
         {
             const string check = "row-menu-opens-on-menu-key";

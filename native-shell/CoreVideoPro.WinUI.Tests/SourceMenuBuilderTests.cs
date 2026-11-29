@@ -75,7 +75,24 @@ public sealed class SourceMenuBuilderTests
     {
         var audio = Find(SourceMenuBuilder.BuildItems(Ctx(audio: null)), "Audio…");
         Assert.False(audio.Enabled);
-        Assert.Equal("No audio channel for this source", audio.DisabledReason);
+        Assert.Equal("Audio for this source isn't on the mixer yet", audio.DisabledReason);
+    }
+
+    [Fact]
+    public void NoResolvedSourceDisablesEditAndPreviewWithAReasonAndNoArgs()
+    {
+        var items = SourceMenuBuilder.BuildItems(Ctx(assigned: false, nameEditable: false, audio: null) with { SourceId = null });
+        foreach (var text in new[] { "Edit source…", "Send to Preview" })
+        {
+            var item = Find(items, text);
+            Assert.False(item.Enabled);
+            Assert.Equal("No source assigned", item.DisabledReason);
+            Assert.Null(item.Args);
+        }
+        var rule = SourceMenuBuilder.BuildItems(Ctx(slot: null, audio: null) with { SourceId = null, NoSourceReason = SourceMenuBuilder.FollowsRuleReason });
+        Assert.Equal("Follows a role or live rule", Find(rule, "Edit source…").DisabledReason);
+        Assert.Equal("Follows a role or live rule", Find(rule, "Send to Preview").DisabledReason);
+        Assert.Empty(ContextMenuSafety.Violations(items));
     }
 
     [Fact]

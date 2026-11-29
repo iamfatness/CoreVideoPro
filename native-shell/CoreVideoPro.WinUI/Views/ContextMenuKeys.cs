@@ -8,9 +8,11 @@ namespace CoreVideoPro.WinUI.Views;
 
 /// <summary>Keyboard rules shared by every context menu (P6 Task 7). Every item has an access key, unique on its level, and no
 /// item ever gets a <c>KeyboardAccelerator</c>, so a menu never steals an F-key. Menus open from right-click and the Menu key
-/// only. <b>Shift+F10 is never a menu key</b> (coordinator ruling 2026-11-28): it is shot layout 10 whatever has focus
-/// (<see cref="Services.GraphicsHotkeyRouter.IsHandled"/> consumes every Shift+F1..F12), and <see cref="ContextMenuRenderer.Attach"/>
-/// swallows a keyboard context request that arrives with Shift held.</summary>
+/// only. <b>Shift+F10 is never a menu key</b> (coordinator rulings 2026-11-28): the main window's root <c>PreviewKeyDown</c>
+/// (<c>StudioWorkspace.OnShiftF10PreviewKeyDown</c>) marks every Shift+F10 handled before any <c>ContextRequested</c>, runs shot layout 10
+/// when no text input has focus, and arms <see cref="SuppressIfShiftF10"/>, which every context menu's Opening consults
+/// (<see cref="ContextMenuRenderer.Render"/> for rebuilt menus, <see cref="OnStaticContextMenuOpening"/> for static XAML ones).
+/// <see cref="ContextMenuRenderer.Attach"/> also swallows a keyboard context request that arrives with Shift held.</summary>
 internal static class ContextMenuKeys
 {
     private const string Digits = "1234567890";
@@ -38,8 +40,42 @@ internal static class ContextMenuKeys
         return result;
     }
 
-    /// <summary>The keys that open a context menu from the keyboard: the Menu (Application) key alone. Never Shift+F10.</summary>
-    public static bool OpensContextMenu(VirtualKey key, VirtualKeyModifiers mods) => key == VirtualKey.Application && mods == VirtualKeyModifiers.None;
+    /// <summary>How long after a Shift+F10 press a context menu Opening is suppressed (the keyboard context request, if the platform
+    /// raises one at all, arrives within the same key press).</summary>
+    internal const int ShiftF10SuppressMs = 600;
+    private static long _shiftF10Until;
+
+    /// <summary>True for exactly Shift+F10 (Shift down; Ctrl, Alt and Windows up): shot layout 10, never a menu key.</summary>
+    internal static bool IsShiftF10(VirtualKey key, bool shift, bool ctrl, bool alt, bool win) => key == VirtualKey.F10 && shift && !ctrl && !alt && !win;
+
+    /// <summary>Called by the main window's root PreviewKeyDown on every Shift+F10 press, before any ContextRequested.</summary>
+    internal static void ArmShiftF10Suppression() => _shiftF10Until = Environment.TickCount64 + ShiftF10SuppressMs;
+
+    internal static void DisarmShiftF10Suppression() => _shiftF10Until = 0;
+
+    internal static bool ShiftF10Pressed => Environment.TickCount64 < _shiftF10Until;
+
+    /// <summary>Second line of defence behind the window-level PreviewKeyDown: a context menu that starts opening during a Shift+F10 press
+    /// shows nothing. A menu rebuilt on every Opening (<paramref name="clearItems"/>) is emptied, so it has nothing to show; a static
+    /// XAML menu keeps its items and is hidden on the next dispatcher turn (never re-entrantly inside Opening). True when suppressed.</summary>
+    internal static bool SuppressIfShiftF10(Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase flyout, bool clearItems)
+    {
+        if (!ShiftF10Pressed) return false;
+        if (clearItems && flyout is Microsoft.UI.Xaml.Controls.MenuFlyout menu) menu.Items.Clear();
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        queue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
+        {
+            try { if (flyout.IsOpen) flyout.Hide(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Shift+F10 menu hide failed: " + ex.Message); }
+        });
+        return true;
+    }
+
+    /// <summary>XAML <c>Opening</c> handler for a static (not rebuilt) <c>ContextFlyout</c>: Shift+F10 never opens it.</summary>
+    internal static void OnStaticContextMenuOpening(object? sender, object e)
+    {
+        if (sender is Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase flyout) SuppressIfShiftF10(flyout, clearItems: false);
+    }
 
     /// <summary>True for a keyboard-invoked context request with Shift down: that is Shift+F10, which belongs to shot layout 10.</summary>
     internal static bool IsShiftKeyboardRequest(FrameworkElement element, ContextRequestedEventArgs e) =>

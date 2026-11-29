@@ -13,12 +13,12 @@ characters and the decoded id at 256 (the core's source-id bound); anything else
 |---|---|---|
 | `source` | source id (`zoom:<p>`, `capture:<d>`, `input-N`, slot) | Sources tab, filter cleared, row selected, inspector open, scrolled and focused |
 | `scene` | scene id | Scenes tab (the Studio nav entry for it is labelled Scenes), the scene cued to Preview unless it already is, row scrolled and focused |
-| `graphic-row` | row id | Graphics, Manage mode, row selected, inspector following |
+| `graphic-row` | row id | Graphics, Manage mode, row selected, inspector following, focus on the row card (never its ▲/▼ or ✕ buttons) |
 | `design` | design id | Graphics, Design mode, that design open in the Designer (`OpenGraphicsDesignInDesignerAsync`) |
 | `audio` | channel id | Audio tab, channel selected and scrolled into view (the tab page, not the pop-out mixer) |
 
 Unknown ids are refused with a status line and nothing changes: the tab does not move and Back stays as it was.
-Jumping never changes Program.
+Jumping never changes Program, and it never changes the Magic Scene automation mode silently (rule 6 below).
 
 ## Navigation and Back
 
@@ -31,6 +31,14 @@ the Preview scene it cued (`SceneCuedByEdit`). Rules:
    scene still exists. If the operator cued something else meanwhile, Back leaves Preview alone.
 4. The return point is dropped when the operator navigates to a tab that is neither origin nor target.
 5. A surface that is not loaded yet gets one pending id, revealed after its first layout; a newer link replaces it.
+6. **Automation (final review I3, coordinator ruling 2026-11-28).** Cueing a scene for editing goes through the rail's
+   `SelectScene`, which pauses Magic Scene Set & Forget. Left running, automation would re-cue Preview and Take over the edit.
+   The pause is never silent. The status line reads "Automation paused for editing. Back resumes Set & Forget." When there is
+   no return point it ends "Turn Set & Forget back on in Automation." instead. It is written after the cue, so "queued on
+   preview" does not overwrite it. The return point records `ResumeAutomation`. Back turns Set & Forget back on exactly when it
+   re-cues the saved Preview, and says "Set & Forget resumed.". If the operator chose a Preview after the jump, Back leaves both
+   alone and says "Automation stays paused: Preview changed after the edit…". Manual mode is never touched. Release builds
+   construct the coordinator with scene automation unavailable, so this applies only where Set & Forget can run at all.
 
 The Studio nav shows **Back to <tab>** (`EditBackButton`, also **Alt+Left**). Below 1400 px of nav width the label is hidden and
 the arrow, tooltip and automation name remain; the fit is probed at 1904, 1600, 1424 and 1360
@@ -47,12 +55,26 @@ the reasons above; Back is refused when there is no return point.
 
 All menus are data (`GraphicsMenuItem`: text, action id, enabled, reason, separator, access key, children, optional
 `Args`, `IsChecked`, `Confirm`) built by a pure `*MenuBuilder`, rendered by `ContextMenuRenderer`, run by
-`ContextMenuDispatcher`. Right-click and the Menu key open them; **Shift+F10 never does** (it is shot layout 10; the
-Shift keyboard request is swallowed, `ContextMenuKeys.IsShiftKeyboardRequest`).
+`ContextMenuDispatcher`. Right-click and the Menu key open them. **Shift+F10 never opens any context menu anywhere in the
+main window** (coordinator ruling 2026-11-28, final review I2):
+
+- The main window's root content, `StudioWorkspace`, intercepts Shift+F10 in a tunnelling `PreviewKeyDown`
+  (`StudioWorkspace.ShiftF10.cs`). This runs before any focused element sees the key and before any keyboard `ContextRequested`.
+- Exactly Shift+F10 (no Ctrl, Alt or Windows key) is marked handled. When no text input has focus, it runs shot layout 10
+  through the graphics hotkey router and operator path; otherwise it does nothing.
+- It also arms `ContextMenuKeys.SuppressIfShiftF10` for 600 ms.
+- There is no Shift+F10 `KeyboardAccelerator`, so the layout fires once.
+- Second line of defence: every context menu's Opening consults the suppression.
+  - `ContextMenuRenderer.Render` empties any flyout that is its target's `ContextFlyout`. That covers every built menu, including
+    the XAML-declared ones on the scene rail button, the Scenes list row and the Audio channel button and strip.
+  - The static XAML menus (the Scene background ComboBox and the OHG Show seat, box and gallery buttons) use
+    `OnStaticContextMenuOpening`, which hides them on the next dispatcher turn.
+- The older per-owner swallow, `ContextMenuKeys.IsShiftKeyboardRequest`, stays.
+- Pop-out windows (multiview, mixer) are separate windows. The multiview buttons keep their own swallow.
 
 | Surface | Items | Builder |
 |---|---|---|
-| Graphics row card | Show/Hide, Cue, Update on air, Edit text…, Edit design…, Hotkey, Duplicate, Remove… | `GraphicsRowMenuBuilder` |
+| Graphics row card (rail and Graphics → Manage) | Show/Hide (direction-guarded), Cue, Update on air, Edit text…, Edit design…, Hotkey ▸, Duplicate (disabled for Web page and Caption), Remove… (confirms; disabled on air) | `GraphicsRowMenuBuilder`: the same items and guards in both forms. In Manage, Edit text… selects the row for the inspector |
 | On-air chip | Hide, Update, Edit text…, Edit design…, Stop auto-hide | `GraphicsRowMenuBuilder.BuildChipItems` |
 | Shot layout card (rail and Manage) | Cue, Cue and Take, Edit layout…, Remove… | `ShotLayoutMenuBuilder` (shares `GraphicsLayoutCueGuard` with the card buttons) |
 | Overlay layer; Audio Add insert / Add processing | layer actions; insert and VST lists | `OverlayLayerMenuBuilder`, `AudioPage` |
@@ -62,8 +84,20 @@ Shift keyboard request is swallowed, `ContextMenuKeys.IsShiftKeyboardRequest`).
 | Program / Preview monitor | Take, Fade to black, Edit current scene…, Graphics on Program ▸ ("Hide <name> from Program"), the source under the pointer, Sources in this scene ▸ | `MonitorMenuBuilder`, `SceneHitTest` |
 | Audio strip / channel button | Edit processing…, Mute (Program audio), Solo (Program audio), Route ▸ | `AudioStripMenuBuilder` |
 
+**Source ids (final review I1).** Every source menu addresses the canonical source id (`zoom:<p>`, `capture:<d>`, `media:<a>`,
+…). That is the id `edit://source/` and Send to Preview understand.
+
+- A scene layer's id comes from `EditTargetResolver.SourceIdForRoute`, through `MonitorMenuActions.CanonicalSourceId`. A camera
+  added from Live sources is `capture:<d>`, a fixed participant is `zoom:<p>`, and a Show Input layer uses its slot's source.
+- Sometimes no real source resolves: an unassigned Sources row, an empty multiview tile, an empty slot layer, or a role,
+  spotlight, active-speaker or screen-share layer. Then Edit source… and Send to Preview are disabled with "No source assigned"
+  or "Follows a role or live rule". They never act on a made-up `input-N` or route id.
+- Audio… without a mixer channel reads "Audio for this source isn't on the mixer yet". Capture devices are not mapped to
+  mixer channels yet.
+
 The monitor hit-test maps the pointer through the aspect-fit content rect, so letterbox bars or an ambiguous point give no
-source items; a Menu key press has no pointer and gets none either.
+source items. A Menu key press on a multiview monitor tile hit-tests the tile centre (`ShowMultiviewHost` passes it), so its
+"source under the pointer" entry is whatever sits at the centre. Sources in this scene ▸ always lists every source.
 
 ### Rulings
 
@@ -98,11 +132,26 @@ Keyboard: every item gets an access key (`ContextMenuKeys.AssignAccessKeys`, uni
 ## Probes
 
 `--verify-studio-layout` (via `scripts/test-studio-layout.ps1`) runs `EditNavigationProbe`. It does not inject keys: the Menu
-key and Escape are checked through the same handlers by seam, and real presses are owner acceptance. Every `--verify-*` run
+key and Escape are checked through the same handlers by seam, and real presses are owner acceptance.
+
+Shift+F10 has two probe checks:
+
+- `shift-f10-always-cues-layout-10` runs the root handler body (`ProcessShiftF10`) with the scene button focused.
+- `shift-f10-opens-no-xaml-declared-menu` works on three owners: the scene rail button, a Scenes list row (focused through its
+  `ListViewItem`) and an Audio channel button. For each one it first opens the menu normally, to prove it has items. Then it
+  runs the root handler and asks the owner's XAML-declared `ContextFlyout` to open with `ShowAt`. That is what a keyboard
+  `ContextRequested` would do if the platform raised one anyway. Nothing may open. Once the press is over, the menu must open
+  normally again.
+
+The `PreviewKeyDown` wiring itself is exercised only by a real key press (owner acceptance). Also probed:
+`manage-row-has-the-row-menu`, `edit-graphic-row-focuses-the-card-not-a-reorder-or-remove-button`,
+`unassigned-source-row-disables-edit-and-preview` and `empty-multiview-tile-disables-edit-and-preview`. Every `--verify-*` run
 redirects the owner's preference files so a probe never modifies them: `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH` and
 `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH` (plus the per-probe graphics document override).
 
 ## Unverified until the owner checks
 
-Real Menu key and Escape presses; Shift+F10 on a real keyboard; Alt+Left; opening a real design from `edit://design`; the
+Real Menu key and Escape presses; Shift+F10 on a real keyboard with a scene rail button, a Scenes list row and an Audio
+channel button focused (I2); the Scenes list Menu key (its flyout sits on the template root while focus is on the
+`ListViewItem`); F-keys pressed while a menu is open; Alt+Left; opening a real design from `edit://design`; the
 pop-out multiview menu and its Edit… jump; Mute, Solo and Route on a live core; Back focus return at 1280 px and 1400–1423 px.

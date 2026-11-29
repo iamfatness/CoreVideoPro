@@ -26,13 +26,18 @@ public sealed class MultiviewTileMenuBuilderTests
     }
 
     [Fact]
-    public void EmptySourceIdFallsBackToTheSlotLink()
+    public void EmptyTileDisablesItsSourceItemsInsteadOfCueingAMadeUpId()
     {
         var tile = new MultiviewTile { SourceId = "", Slot = 2, Role = "source" };
         var id = MultiviewTileMenuBuilder.SourceIdFor(tile);
-        Assert.Equal("input-3", id);
-        var edit = MultiviewTileMenuBuilder.BuildItems(Ctx(id, slot: 3, audio: null))[1];
-        Assert.Equal(["edit://source/input-3"], edit.Args);
+        Assert.Null(id);
+        var items = MultiviewTileMenuBuilder.BuildItems(Ctx(id!, slot: 3, assigned: false, editable: false, audio: null));
+        foreach (var item in items.Where(i => i.Text is "Send to Preview (one-up)" or "Edit source…"))
+        {
+            Assert.False(item.Enabled);
+            Assert.Equal(SourceMenuBuilder.NoSourceReason, item.DisabledReason);
+            Assert.Null(item.Args);
+        }
         Assert.Equal("zoom:x", MultiviewTileMenuBuilder.SourceIdFor(new MultiviewTile { SourceId = "zoom:x", Slot = 0 }));
     }
 

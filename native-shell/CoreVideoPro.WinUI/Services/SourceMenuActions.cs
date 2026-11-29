@@ -11,10 +11,11 @@ namespace CoreVideoPro.WinUI.Services;
 /// wall (Task 10) and scene layers (Task 12): preview, rename, grade, ISO and remove from scene. None of them changes Program.</summary>
 internal static class SourceMenuActions
 {
-    /// <summary>The menu context for a Show Input row. The audio channel is the one <c>edit://audio/</c> resolves for the source.</summary>
+    /// <summary>The menu context for a Show Input row. The audio channel is the one <c>edit://audio/</c> resolves for the source. An
+    /// unassigned input has no source id (null), so Edit source… and Send to Preview are disabled rather than acting on <c>input-N</c>.</summary>
     public static SourceMenuContext ContextFor(StudioViewModel studio, ShowInputSlotViewModel input, string? sceneId = null, string? routeId = null)
     {
-        var sourceId = input.SourceId is { Length: > 0 } id ? id : $"input-{input.SlotNumber}";
+        var sourceId = input.IsAssigned && input.SourceId is { Length: > 0 } id ? id : null;
         var channel = input.SourceId is { Length: > 0 } source
             ? EditTargetResolver.AudioChannel(source, studio.AudioParticipantRows.Select(r => r.Id).ToList()) : null;
         return new SourceMenuContext(sourceId, input.DisplayName, input.SlotNumber, input.IsAssigned, input.IsDisplayNameEditable,

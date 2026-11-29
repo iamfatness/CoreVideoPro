@@ -37,13 +37,37 @@ internal static class MonitorMenuActions
 
     private static SourceMenuContext SourceContext(StudioViewModel studio, SourceRoute route, string sceneId)
     {
-        var input = route.ShowInputSlotNumber is { } slot ? studio.ShowInputEditors.FirstOrDefault(i => i.SlotNumber == slot) : null;
+        ShowInputSlotViewModel? Input(int n) => studio.ShowInputEditors.FirstOrDefault(i => i.SlotNumber == n);
+        var input = route.ShowInputSlotNumber is { } slot ? Input(slot) : null;
         if (input is not null) return SourceMenuActions.ContextFor(studio, input, sceneId, route.Id);
-        var id = route.ParticipantId is { Length: > 0 } p ? p : route.CaptureDeviceId is { Length: > 0 } d ? d : route.Id;
-        var name = route.DisplayName.Length > 0 ? route.DisplayName : id;
+        var id = CanonicalSourceId(route, n => Input(n)?.SourceId);
+        var name = route.DisplayName.Length > 0 ? route.DisplayName : id ?? FallbackName(route);
+        var reason = id is null && FollowsRule(route) ? SourceMenuBuilder.FollowsRuleReason : null;
         return new SourceMenuContext(id, name, route.ShowInputSlotNumber, false, false, false, false, null, sceneId, route.Id,
-            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal));
+            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal), reason);
     }
+
+    /// <summary>The canonical source id of a scene layer (<see cref="EditTargetResolver.SourceIdForRoute"/>), or null when no real
+    /// source resolves: a role, spotlight or active-speaker layer, or a Show Input slot that no longer exists or holds nothing (the
+    /// resolver's <c>input-N</c> placeholder is not a source).</summary>
+    internal static string? CanonicalSourceId(SourceRoute route, Func<int, string?> slotSourceId)
+    {
+        var id = EditTargetResolver.SourceIdForRoute(route, slotSourceId);
+        return id is null || (route.ShowInputSlotNumber is { } n && id == $"input-{n}") ? null : id;
+    }
+
+    /// <summary>A layer whose picture follows a role, spotlight or active-speaker rule: no one source to edit or cue.</summary>
+    internal static bool FollowsRule(SourceRoute route) =>
+        !string.IsNullOrEmpty(route.ProductionRoleId) || route.Mode is SourceRouteMode.ActiveSpeaker or SourceRouteMode.Spotlight or SourceRouteMode.ScreenShare;
+
+    private static string FallbackName(SourceRoute route) =>
+        !string.IsNullOrEmpty(route.ProductionRoleId) ? route.ProductionRoleId! : route.Mode switch
+        {
+            SourceRouteMode.ActiveSpeaker => "Active speaker",
+            SourceRouteMode.Spotlight => "Spotlight",
+            SourceRouteMode.ScreenShare => "Screen share",
+            _ => "Layer",
+        };
 
     public static IReadOnlyDictionary<string, Func<IReadOnlyList<object?>, Task>> Handlers(StudioViewModel studio, XamlRoot? root)
     {

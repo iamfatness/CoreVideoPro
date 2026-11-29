@@ -25,7 +25,11 @@ public sealed class EditNavigationServiceTests
         public List<string> Status { get; } = [];
         public List<string> Cued { get; } = [];
         public List<string> OpenedDesigns { get; } = [];
-        public void CueScene(string sceneId) { Cued.Add(sceneId); PreviewSceneId = sceneId; }
+        // Like SelectScene: a cue is an operator Preview choice, which pauses Set & Forget (MagicScene.NotifyManualSceneSelection).
+        public void CueScene(string sceneId) { Cued.Add(sceneId); PreviewSceneId = sceneId; AutomationRunning = false; }
+        public bool AutomationRunning { get; set; }
+        public int Resumed { get; private set; }
+        public void ResumeAutomation() { Resumed++; AutomationRunning = true; }
         public bool SceneExists(string id) => Scenes.Contains(id);
         public bool RowExists(string id) => Rows.Contains(id);
         public Task<string?> OpenDesignAsync(string designId)
@@ -260,6 +264,67 @@ public sealed class EditNavigationServiceTests
         var surface = new FakeSurface(EditTargetKind.Audio); nav.Register(surface);
         await nav.OpenAsync(new EditLink(EditTargetKind.Audio, "zoom:a"));
         Assert.Equal(["a"], surface.Revealed);
+    }
+
+    [Fact]
+    public async Task EditSceneUnderSetAndForgetSaysAutomationPausedAndBackRestoresIt()
+    {
+        var host = new FakeHost { AutomationRunning = true }; var nav = new EditNavigationService(host);
+        Assert.True((await nav.OpenAsync(new EditLink(EditTargetKind.Scene, "B"))).Ok);
+        Assert.False(host.AutomationRunning);
+        Assert.Equal(EditNavigationService.AutomationPausedStatus, host.Status[^1]);
+        Assert.True(nav.ReturnPoint!.ResumeAutomation);
+        Assert.True(nav.Back().Ok);
+        Assert.Equal("A", host.PreviewSceneId);
+        Assert.True(host.AutomationRunning);
+        Assert.Equal(1, host.Resumed);
+        Assert.Equal(EditNavigationService.AutomationResumedStatus, host.Status[^1]);
+    }
+
+    [Fact]
+    public async Task ManualModeStaysManualThroughEditAndBackWithNoAutomationStatus()
+    {
+        var host = new FakeHost { AutomationRunning = false }; var nav = new EditNavigationService(host);
+        await nav.OpenAsync(new EditLink(EditTargetKind.Scene, "B"));
+        Assert.False(nav.ReturnPoint!.ResumeAutomation);
+        nav.Back();
+        Assert.False(host.AutomationRunning);
+        Assert.Equal(0, host.Resumed);
+        Assert.DoesNotContain(host.Status, t => t.Contains("Automation", StringComparison.Ordinal) || t.Contains("Set & Forget", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BackDoesNotResumeAutomationWhenTheOperatorChosePreviewAfterTheEdit()
+    {
+        var host = new FakeHost { AutomationRunning = true }; var nav = new EditNavigationService(host);
+        await nav.OpenAsync(new EditLink(EditTargetKind.Scene, "B"));
+        host.CueScene("C"); // the operator's own choice
+        nav.Back();
+        Assert.Equal("C", host.PreviewSceneId);
+        Assert.False(host.AutomationRunning);
+        Assert.Equal(0, host.Resumed);
+        Assert.Equal(EditNavigationService.AutomationStaysPausedStatus, host.Status[^1]);
+    }
+
+    [Fact]
+    public async Task EditSceneWithoutAReturnPointStillSaysAutomationPaused()
+    {
+        var host = new FakeHost { AutomationRunning = true, ActiveTab = StudioTab.Sources }; var nav = new EditNavigationService(host);
+        await nav.OpenAsync(new EditLink(EditTargetKind.Scene, "B"));
+        Assert.Null(nav.ReturnPoint);
+        Assert.Equal(EditNavigationService.AutomationPausedNoBackStatus, host.Status[^1]);
+    }
+
+    [Fact]
+    public async Task EditOfTheSceneAlreadyOnPreviewLeavesAutomationRunning()
+    {
+        var host = new FakeHost { AutomationRunning = true }; var nav = new EditNavigationService(host);
+        await nav.OpenAsync(new EditLink(EditTargetKind.Scene, "A"));
+        Assert.True(host.AutomationRunning);
+        Assert.Empty(host.Status);
+        nav.Back();
+        Assert.True(host.AutomationRunning);
+        Assert.Equal(0, host.Resumed);
     }
 
     [Fact]

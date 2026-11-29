@@ -27,6 +27,8 @@ public sealed partial class StudioViewModel
         public string PreviewSceneId => vm.PreviewSceneId;
         public string ActiveSceneId => vm.ActiveSceneId;
         public void CueScene(string sceneId) => vm.SelectSceneCommand.Execute(sceneId);
+        public bool AutomationRunning => vm.MagicScene.ProductionMode == ProductionMode.SetAndForget;
+        public void ResumeAutomation() => vm.MagicScene.ResumeSetAndForget();
         public bool SceneExists(string id) => vm.Scenes.Any(s => string.Equals(s.Id, id, StringComparison.Ordinal));
         public bool RowExists(string id) => vm.GraphicsLibrary.Document.Playlist.Any(r => string.Equals(r.Id, id, StringComparison.Ordinal));
 

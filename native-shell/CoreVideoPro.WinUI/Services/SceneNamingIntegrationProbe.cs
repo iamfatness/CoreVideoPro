@@ -225,9 +225,21 @@ internal static class SceneNamingIntegrationProbe
             await Eventually(() => (button = Descendants(stage).OfType<Button>().FirstOrDefault(b =>
                 b.CommandParameter as string == sceneId && b.ContextFlyout is MenuFlyout)) is not null);
             var flyout = (MenuFlyout)button!.ContextFlyout;
+            // A ShowAt while the previous menu's popup is still closing is ignored (pre-existing flake, also seen on 1c43009a): wait for
+            // open popups to close, then re-request at most once a second until the menu is up.
+            await Eventually(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(button.XamlRoot).Count == 0);
             flyout.ShowAt(button);
+            var retry = Stopwatch.StartNew();
             MenuFlyoutItem? item = null;
-            await Eventually(() => (item = flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(textStart, StringComparison.Ordinal))) is { IsLoaded: true });
+            try
+            {
+                await Eventually(() =>
+                {
+                    if (!flyout.IsOpen && retry.ElapsedMilliseconds > 1000) { retry.Restart(); flyout.ShowAt(button); }
+                    return (item = flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(textStart, StringComparison.Ordinal))) is { IsLoaded: true };
+                });
+            }
+            catch (InvalidOperationException) { throw new InvalidOperationException("Scene menu '" + textStart + "' on " + sceneId + " did not open: open " + flyout.IsOpen + ", items " + string.Join(" | ", flyout.Items.OfType<MenuFlyoutItem>().Select(i => i.Text + (i.IsLoaded ? "" : " (not loaded)")))); }
             return item!;
         }
         static void Click(MenuFlyoutItem item) => ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)).Invoke();

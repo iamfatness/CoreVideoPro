@@ -111,9 +111,29 @@ internal static class EditNavigationProbe
         Require(studio.GraphicsMode == "manage", "edit-graphic-row: mode " + studio.GraphicsMode);
         Require(manage.InspectorVisibleForProbe, "edit-graphic-row: inspector is not visible");
         Require(studio.ActiveSceneId == program, "edit-graphic-row changed Program");
+        // The jump focuses the card itself, never its ▲/▼ or ✕ Remove buttons (a stray Enter/Space must not reorder or remove).
+        var manageCard = manage.RowCardForProbe("edit-row-b")!;
+        Require(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) == manageCard,
+            "edit-graphic-row-focuses-the-card-not-a-reorder-or-remove-button: focus is " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot)?.GetType().Name);
         await Task.Delay(300);
         await Screenshot(window, Path.Combine(directory, "p6-edit-graphic-row.png"));
         checks.Add("edit-graphic-row-opens-manage-with-row-selected");
+        checks.Add("edit-graphic-row-focuses-the-card-not-a-reorder-or-remove-button");
+
+        // Graphics -> Manage rows have the rail's row menu (spec 6.6 "Graphic row (rail, Manage)"; final review I4).
+        Require(manageCard.ContextFlyout is MenuFlyout, "manage-row-has-the-row-menu: the Manage card has no context menu");
+        var manageFlyout = (MenuFlyout)manageCard.ContextFlyout;
+        manageFlyout.ShowAt(manageCard);
+        Require(await Settles(() => manageFlyout.IsOpen), "manage-row-has-the-row-menu: the menu did not open");
+        var manageTexts = manageFlyout.Items.OfType<MenuFlyoutItemBase>().Select(i => (i as MenuFlyoutItem)?.Text ?? (i as MenuFlyoutSubItem)?.Text ?? "").Where(t => t.Length > 0).ToList();
+        var expectedTexts = ContextMenuKeys.AssignAccessKeys(GraphicsRowMenuBuilder.BuildItems(studio.GraphicsPlayout.Row("edit-row-b")!,
+            false, false, false, studio.GraphicsDesignForRow(studio.GraphicsPlayout.Row("edit-row-b")!)?.DesignId)).Where(i => !i.Separator).Select(i => i.DisplayText).ToList();
+        Require(manageTexts.SequenceEqual(expectedTexts) && manageTexts.Any(t => t.StartsWith("Edit text", StringComparison.Ordinal)) && manageTexts.Any(t => t.StartsWith("Remove", StringComparison.Ordinal)),
+            "manage-row-has-the-row-menu: items " + string.Join(" | ", manageTexts) + " expected " + string.Join(" | ", expectedTexts));
+        Require(manageFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0 && (i is MenuFlyoutSeparator || i.AccessKey.Length == 1)), "manage-row-has-the-row-menu: access key or accelerator rule broken");
+        manageFlyout.Hide();
+        Require(await Settles(() => !manageFlyout.IsOpen), "manage-row-has-the-row-menu: the menu did not close");
+        checks.Add("manage-row-has-the-row-menu");
 
         // Audio channel: opens Audio with the channel selected and its button focused.
         studio.EditNavigation.Back();
@@ -205,8 +225,12 @@ internal static class EditNavigationProbe
         await Eventually(() => Descendants(menuWorkspace).OfType<SourcesTableRowControl>().Count() >= 3);
         menuWorkspace.State.Query = ""; menuWorkspace.State.InspectorOpen = false;
         var menuRows = Descendants(menuWorkspace).OfType<SourcesTableRowControl>().ToDictionary(r => r.Input.SlotNumber);
-        var row2 = menuRows[2];
-        menuWorkspace.State.SelectedInput = menuRows[1].Input;
+        // The menu row must hold a real source: an unassigned row's Edit source… / Send to Preview are disabled (final review I1).
+        // Slot 1 (the synthetic Zoom guest) keeps its source in this headless run; the synthetic camera and clip are dropped by the
+        // roster reconcile because no device delivers them. The menu acts on its row, not on the selected row (slot 2).
+        var row2 = menuRows[1];
+        Require(row2.Input.IsAssigned, "source menu: slot 1 lost its synthetic source");
+        menuWorkspace.State.SelectedInput = menuRows[2].Input;
         studio.EditNavigation.Back();
         var backBefore = studio.EditNavigation.CanGoBack;
         studio.ActiveTab = StudioTab.Inputs;
@@ -223,6 +247,7 @@ internal static class EditNavigationProbe
         Require(rowFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "menus-register-no-keyboard-accelerators: an item has a KeyboardAccelerator");
         checks.Add("menus-register-no-keyboard-accelerators");
         var canGoBackBefore = studio.EditNavigation.CanGoBack;
+        Require(editItem.IsEnabled, "sources-row-menu-edit-source: disabled on an assigned row: '" + editItem.Text + "' assigned " + row2.Input.IsAssigned + " source " + row2.Input.SourceId);
         new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(editItem).Invoke();
         await Eventually(() => ReferenceEquals(menuWorkspace.State.SelectedInput, row2.Input) && menuWorkspace.State.InspectorOpen);
         Require(studio.ActiveTab == StudioTab.Inputs && studio.EditNavigation.CanGoBack == canGoBackBefore && !studio.EditNavigation.CanGoBack,
@@ -236,6 +261,19 @@ internal static class EditNavigationProbe
         Require(studio.ActiveSceneId == programBefore, "sources-row-menu-send-to-preview-leaves-program: Program changed");
         Require(studio.PreviewSceneId.StartsWith("multiview-solo", StringComparison.Ordinal), "sources-row-menu-send-to-preview-leaves-program: Preview is " + studio.PreviewSceneId);
         checks.Add("sources-row-menu-send-to-preview-leaves-program");
+
+        if (menuRows.Values.FirstOrDefault(r => !r.Input.IsAssigned && r.ActualHeight > 0) is { } emptyRow)
+        {
+            var emptyFlyout = (MenuFlyout)emptyRow.ContextFlyout;
+            emptyFlyout.ShowAt(emptyRow);
+            await Eventually(() => emptyFlyout.IsOpen && emptyFlyout.Items.Count > 0);
+            var sourceItems = emptyFlyout.Items.OfType<MenuFlyoutItem>().Where(i => i.Text.StartsWith("Edit source", StringComparison.Ordinal) || i.Text.StartsWith("Send to Preview", StringComparison.Ordinal)).ToList();
+            Require(sourceItems.Count == 2 && sourceItems.All(i => !i.IsEnabled && i.Text.EndsWith(SourceMenuBuilder.NoSourceReason, StringComparison.Ordinal)),
+                "unassigned-source-row-disables-edit-and-preview: " + string.Join(" | ", sourceItems.Select(i => i.Text + " enabled=" + i.IsEnabled)));
+            emptyFlyout.Hide();
+            await Eventually(() => !emptyFlyout.IsOpen);
+            checks.Add("unassigned-source-row-disables-edit-and-preview");
+        }
 
         studio.ActiveTab = StudioTab.Inputs;
         row2.Focus(FocusState.Programmatic);
@@ -260,12 +298,18 @@ internal static class EditNavigationProbe
             new() { SourceId = "", Slot = 2, Role = "source", Label = "Clip", X = .66, Y = 0, W = .34, H = 1 },
         };
         await Task.Delay(300);
-        var tileFlyout = tileHost.OpenTileMenuForProbe(2);
-        Require(tileFlyout.Items.OfType<MenuFlyoutItem>().Any(i => i.Text.StartsWith("Send to Preview", StringComparison.Ordinal)),
+        // An empty tile has no source: its Edit source… and Send to Preview are disabled with a reason (final review I1).
+        var emptyTileFlyout = tileHost.OpenTileMenuForProbe(2);
+        var emptyTileItems = emptyTileFlyout.Items.OfType<MenuFlyoutItem>().Where(i => i.Text.StartsWith("Send to Preview", StringComparison.Ordinal) || i.Text.StartsWith("Edit source", StringComparison.Ordinal)).ToList();
+        Require(emptyTileItems.Count == 2 && emptyTileItems.All(i => !i.IsEnabled && i.Text.EndsWith(SourceMenuBuilder.NoSourceReason, StringComparison.Ordinal)),
+            "empty-multiview-tile-disables-edit-and-preview: " + string.Join(" | ", emptyTileItems.Select(i => i.Text + " enabled=" + i.IsEnabled)));
+        checks.Add("empty-multiview-tile-disables-edit-and-preview");
+        var tileFlyout = tileHost.OpenTileMenuForProbe(0);
+        Require(tileFlyout.Items.OfType<MenuFlyoutItem>().Any(i => i.Text.StartsWith("Send to Preview", StringComparison.Ordinal) && i.IsEnabled),
             "multiview-tile-edit-source: tile menu was not built");
         Require(tileFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "multiview-tile-menu: an item has a KeyboardAccelerator");
         var tileProgram = studio.ActiveSceneId;
-        var tileButton = Descendants(tileHost).OfType<Button>().First(b => b.Tag is MultiviewTile t && t.Slot == 2);
+        var tileButton = Descendants(tileHost).OfType<Button>().First(b => b.Tag is MultiviewTile t && t.Slot == 0);
         tileFlyout.ShowAt(tileButton);
         await Eventually(() => tileFlyout.IsOpen);
         await Task.Delay(300);
@@ -275,7 +319,7 @@ internal static class EditNavigationProbe
         var tileWorkspace = Descendants(stage).OfType<SourcesWorkspaceControl>().FirstOrDefault();
         await Eventually(() => studio.ActiveTab == StudioTab.Inputs
             && Descendants(stage).OfType<SourcesWorkspaceControl>().FirstOrDefault() is { } w && w.IsLoaded && w.State.InspectorOpen
-            && w.State.SelectedInput?.SlotNumber == 3);
+            && w.State.SelectedInput?.SlotNumber == 1);
         Require(studio.ActiveSceneId == tileProgram, "multiview-tile-edit-source: Program changed");
         checks.Add("multiview-tile-edit-source-opens-sources-with-row-selected");
 
@@ -475,19 +519,52 @@ internal static class EditNavigationProbe
             }
         }
 
-        // Shift+F10 is shot layout 10, never a menu: the handler's own routing, with a scene button focused.
+        // Shift+F10 is shot layout 10, never a menu (final review I2): the window-level handler's own decision with a scene button focused,
+        // then the XAML-declared ContextFlyouts themselves. Real key presses are not injected (owner PC rule); the probe runs the root
+        // PreviewKeyDown body (ProcessShiftF10) and then asks each owner's ContextFlyout to open exactly as a keyboard ContextRequested
+        // would (ShowAt on the focused owner). During the press nothing may open; after the press the same menu must open (non-vacuous).
         var sweepScene = SceneOwner();
         Require(sweepScene!.Focus(FocusState.Keyboard), "shift-f10: scene button cannot take focus");
         await Task.Delay(80);
-        var (routed, consumed) = stage.RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey.F10, Windows.System.VirtualKeyModifiers.Shift);
-        Require(routed is { ActionId: "graphics.layout.cue" } && routed.Args.Count == 1 && routed.Args[0] as string == "sweep-ten" && consumed,
-            "shift-f10-always-cues-layout-10: route " + routed?.ActionId + " consumed " + consumed);
+        var routed = stage.ProcessShiftF10(invoke: false);
+        Require(routed is { ActionId: "graphics.layout.cue" } && routed.Args.Count == 1 && routed.Args[0] as string == "sweep-ten" && ContextMenuKeys.ShiftF10Pressed,
+            "shift-f10-always-cues-layout-10: route " + routed?.ActionId + " armed " + ContextMenuKeys.ShiftF10Pressed);
         Require(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject sceneFocus && Inside(sceneFocus, sweepScene), "shift-f10: focus left the scene button");
         var (plain, _) = stage.RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey.F10, Windows.System.VirtualKeyModifiers.None);
         Require(plain is null || plain.ActionId != "graphics.layout.cue", "shift-f10: plain F10 cued a layout");
-        Require(!ContextMenuKeys.OpensContextMenu(Windows.System.VirtualKey.F10, Windows.System.VirtualKeyModifiers.Shift)
-            && ContextMenuKeys.OpensContextMenu(Windows.System.VirtualKey.Application, Windows.System.VirtualKeyModifiers.None), "shift-f10: the Menu-key rule is wrong");
+        Require(!ContextMenuKeys.IsShiftF10(Windows.System.VirtualKey.F10, true, true, false, false) && ContextMenuKeys.IsShiftF10(Windows.System.VirtualKey.F10, true, false, false, false),
+            "shift-f10: the key rule is wrong");
+        ContextMenuKeys.DisarmShiftF10Suppression();
         checks.Add("shift-f10-always-cues-layout-10");
+
+        async Task ShiftF10OpensNoMenu(string name, FrameworkElement? owner)
+        {
+            Require(owner?.ContextFlyout is MenuFlyout, "shift-f10-opens-no-menu: " + name + " has no MenuFlyout ContextFlyout");
+            var flyout = (MenuFlyout)owner!.ContextFlyout;
+            // Keyboard focus sits on the owner, or on the ListViewItem container that holds a list template's owner.
+            var focusTarget = owner is Microsoft.UI.Xaml.Controls.Control ? owner : Ancestors(owner).OfType<ListViewItem>().FirstOrDefault() as UIElement ?? owner;
+            Require(focusTarget.Focus(FocusState.Keyboard), "shift-f10-opens-no-menu: " + name + " cannot take keyboard focus");
+            await Task.Delay(80);
+            // Control first: outside a Shift+F10 press the same request opens the menu with items, so the check below is not vacuous.
+            ContextMenuKeys.DisarmShiftF10Suppression();
+            flyout.ShowAt(owner);
+            Require(await Settles(() => flyout.IsOpen && flyout.Items.Count > 0), "shift-f10-opens-no-menu: " + name + " menu did not open outside Shift+F10 (items "
+                + flyout.Items.Count + ", context " + owner.DataContext?.GetType().Name + ", loaded " + owner.IsLoaded + ")");
+            await CloseMenu(flyout);
+            Require(focusTarget.Focus(FocusState.Keyboard), "shift-f10-opens-no-menu: " + name + " cannot take keyboard focus again");
+            await Task.Delay(150);
+            // During the press: the window handler has run, then the request arrives anyway. Nothing may open.
+            stage.ProcessShiftF10(invoke: false);
+            flyout.ShowAt(owner);
+            await Task.Delay(300);
+            Require(!flyout.IsOpen && flyout.Items.Count == 0, "shift-f10-opens-no-menu: " + name + " menu opened during Shift+F10 (open " + flyout.IsOpen + ", items " + flyout.Items.Count + ")");
+            // After the press the menu still opens normally (the suppression leaves nothing behind).
+            await Task.Delay(ContextMenuKeys.ShiftF10SuppressMs + 100);
+            flyout.ShowAt(owner);
+            Require(await Settles(() => flyout.IsOpen && flyout.Items.Count > 0), "shift-f10-opens-no-menu: " + name + " menu did not reopen after the Shift+F10 press (open "
+                + flyout.IsOpen + ", items " + flyout.Items.Count + ")");
+            await CloseMenu(flyout);
+        }
 
         await OwnerChecks(("scene button", SceneOwner), ("multiview tile", TileOwner), ("monitor cell", MonitorOwner), ("graphics row", RowOwner), ("shot layout card", LayoutOwner), ("on-air chip", ChipOwner));
         await ProgramSweep("scene button", SceneOwner);
@@ -506,6 +583,19 @@ internal static class EditNavigationProbe
         await Eventually(() => AudioOwner() is not null);
         await OwnerChecks(("audio strip", AudioOwner));
         await ProgramSweep("audio strip", AudioOwner, StudioTab.Audio);
+        await ShiftF10OpensNoMenu("audio channel button", AudioOwner());
+
+        studio.ActiveTab = StudioTab.Sources;
+        FrameworkElement? ScenesListOwner() => Descendants(stage).OfType<SourcesPage>().SelectMany(p => Descendants(p)).OfType<Grid>()
+            .FirstOrDefault(g => g.ContextFlyout is MenuFlyout && g.ActualWidth > 0 && Ancestors(g).OfType<ListViewItem>().Any());
+        await Eventually(() => ScenesListOwner() is not null);
+        await ShiftF10OpensNoMenu("scenes list row", ScenesListOwner());
+
+        studio.ActiveTab = StudioTab.Studio;
+        await Eventually(() => SceneOwner() is not null);
+        await Task.Delay(200);
+        await ShiftF10OpensNoMenu("scene rail button", SceneOwner());
+        checks.Add("shift-f10-opens-no-xaml-declared-menu (scene rail button, scenes list row, audio channel button)");
         checks.Add("every-menu-opens-from-its-focused-owner");
         Require(invoked > 10, "no-unlabelled-menu-action-changes-program: swept too few items (" + invoked + ", skipped " + skipped + ")");
         checks.Add("no-unlabelled-menu-action-changes-program (" + invoked + " items invoked, " + skipped + " skipped as Program-labelled, dialog or jump)");

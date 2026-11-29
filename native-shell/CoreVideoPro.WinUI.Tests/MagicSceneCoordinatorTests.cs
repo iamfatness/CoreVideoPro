@@ -11,7 +11,7 @@ namespace CoreVideoPro.WinUI.Tests;
 /// the coordinator is constructible in isolation (via <see cref="FakeMagicSceneHost"/>), which
 /// StudioViewModel itself is not (it new()s ~10 services + launches the native core).
 /// </summary>
-public sealed class MagicSceneCoordinatorTests
+public sealed partial class MagicSceneCoordinatorTests
 {
     [Fact]
     public void NativeDecisionAdvancesWithoutAnyStructuralRosterRefresh()
