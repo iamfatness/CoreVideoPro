@@ -199,7 +199,13 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True when an instance of a Guest row is on Program (strip truth). The toggle reads this, so a
     /// lower-third Design cue on Program never makes the button Hide nothing.</summary>
     /// Held Guest-row graphics count (owner ruling, P2 Task 6 round 2): toggling a held lower third hides it, ending the hold.
-    public bool GuestLowerThirdOnProgram => Strip.OnProgram.Concat(Strip.Held).Any(i => RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest);
+    public bool GuestLowerThirdOnProgram => GuestLowerThirdUp(Strip, Playlist);
+    /// <summary>The toggle and its footer label's one rule: a Guest-row graphic is on Program or held.</summary>
+    public static bool GuestLowerThirdUp(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        strip.OnProgram.Concat(strip.Held).Any(i => RowOf(i.InstanceId, rows)?.Kind == GraphicsPlaylistRow.Guest);
+    /// <summary>A Guest-row graphic is held (suspended or waiting) and none is on Program.</summary>
+    public static bool GuestLowerThirdHeldOnly(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        !strip.OnProgram.Any(i => RowOf(i.InstanceId, rows)?.Kind == GraphicsPlaylistRow.Guest) && strip.Held.Any(i => RowOf(i.InstanceId, rows)?.Kind == GraphicsPlaylistRow.Guest);
     /// <summary>The row's graphics a toggle treats as up: on Program or held (suspended / waiting). Every toggle path (F-key,
     /// control API, row menu, footer Lower third) reads this, so a toggle on a held graphic is Hide everywhere.</summary>
     public IReadOnlyList<GraphicsStripItem> RowUp(string rowId) => Strip.OnProgram.Concat(Strip.Held).Where(i => i.RowId == rowId).ToArray();

@@ -132,9 +132,16 @@ public sealed partial class StudioViewModel
     public bool GraphicsStripLowerThirdOnAir =>
         _graphicsPlayout is { } playout && playout.Strip.OnProgram.Any(i => i.RowId.Length > 0 && playout.Row(i.RowId)?.Kind == GraphicsPlaylistRow.Guest);
 
-    /// <summary>Footer / header LT button text, from the Guest row's strip truth only (P1 Task 10: the legacy key is gone).</summary>
-    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return FormatStudioLowerThirdActionLabel(GraphicsStripLowerThirdOnAir); } }
-    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return GraphicsStripLowerThirdOnAir ? "On air" : !HasPlaylistGuestRow ? "No Guest row" : StudioLowerThirdCompactStatus; } }
+    /// <summary>Footer / header LT button text, from the Guest row's strip truth only (P1 Task 10: the legacy key is gone).
+    /// It says what a press does: a held lower third (P2) reads "LT out", because the toggle hides it.</summary>
+    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return FooterLowerThirdLabelFor(GraphicsPlayout.Strip, GraphicsPlayout.Playlist); } }
+    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return FooterLowerThirdStatusFor(GraphicsPlayout.Strip, GraphicsPlayout.Playlist, HasPlaylistGuestRow, StudioLowerThirdCompactStatus); } }
+    /// <summary>The footer LT label: the same rule as the toggle (<see cref="LowerThirdIntentVisible"/>).</summary>
+    public static string FooterLowerThirdLabelFor(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        FormatStudioLowerThirdActionLabel(GraphicsPlayoutService.GuestLowerThirdUp(strip, rows));
+    public static string FooterLowerThirdStatusFor(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows, bool hasGuestRow, string idle) =>
+        GraphicsPlayoutService.GuestLowerThirdHeldOnly(strip, rows) ? "Held"
+        : GraphicsPlayoutService.GuestLowerThirdUp(strip, rows) ? "On air" : !hasGuestRow ? "No Guest row" : idle;
 
     private void EnsureGraphicsFooterBound()
     {
