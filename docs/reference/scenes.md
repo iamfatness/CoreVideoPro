@@ -33,6 +33,8 @@ The Sources tab's **+** starter chooser asks for a name before creating a scene.
 targets that row's stable ID without cueing it. Blank and case-insensitive duplicate
 names are rejected; surrounding whitespace is trimmed. Cancel changes nothing.
 
+**Program / Preview monitor menu** (P6: Take, Fade to black, Edit current scene…, Graphics on air ▸ with each on-air graphic's chip items, the source under the pointer, Sources in this scene ▸; `MonitorMenuBuilder`, `MonitorMenuActions`, wired in `StudioMenus.OnMultiviewTileMenu` for `pgm` / `pvw` tiles). Take, Fade to black and on-air Hide / Update are the labelled Program changes; Edit current scene… cues the scene to Preview for the Scene Builder. The pointer is hit-tested against the monitor scene's layout (`SceneHitTest.RouteAt`); Tiles wall members have no shell geometry and are not individually hit. Snapshot is omitted: no still-capture path exists (backlog: Program snapshot).
+
 `SceneNamingDialog` uses `StudioViewModel.SceneNaming` and `SceneNamingPolicy`.
 Rename updates metadata only, including the saved draft and current Preview draft
 names. It must not call `UpdateScene`, commit route edits, refresh Auto policy or

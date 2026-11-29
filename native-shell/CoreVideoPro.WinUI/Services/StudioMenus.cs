@@ -9,11 +9,21 @@ namespace CoreVideoPro.WinUI.Services;
 internal static class StudioMenus
 {
     /// <summary>Fills the tile's flyout. A <c>source</c> tile gets <see cref="MultiviewTileMenuBuilder"/>'s menu; <c>pgm</c> / <c>pvw</c>
-    /// tiles are Task 12 and get no menu yet. <paramref name="beforeEdit"/> runs before an Edit… jump (the pop-out brings the main
+    /// tiles get <see cref="MonitorMenuBuilder"/>'s (Task 12). <paramref name="beforeEdit"/> runs before an Edit… jump (the pop-out brings the main
     /// window forward, because the jump lands there).</summary>
     public static void OnMultiviewTileMenu(StudioViewModel studio, XamlRoot? root, TileContextMenuEventArgs e, Action? beforeEdit = null)
     {
         var tile = e.Tile;
+        if (tile.Role is "pgm" or "pvw")
+        {
+            var program = tile.Role == "pgm";
+            ContextMenuRenderer.Render(e.Flyout, MonitorMenuBuilder.BuildItems(MonitorMenuActions.ContextFor(studio, program, e.PointInTile)), async item =>
+            {
+                if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Edit) beforeEdit?.Invoke();
+                await ContextMenuDispatcher.InvokeAsync(studio, root, item, MonitorMenuActions.Handlers(studio, root));
+            }, message => studio.CommandStatus = message);
+            return;
+        }
         if (tile.Role != "source") { e.Flyout.Items.Clear(); return; }
         var slot = tile.Slot + 1;
         var input = studio.ShowInputEditors.FirstOrDefault(i => i.SlotNumber == slot);

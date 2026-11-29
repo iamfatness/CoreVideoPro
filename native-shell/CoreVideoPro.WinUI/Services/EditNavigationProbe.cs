@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Controls;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels;
@@ -263,7 +264,83 @@ internal static class EditNavigationProbe
         Require(studio.ActiveSceneId == tileProgram, "multiview-tile-menu-then-back-restores-studio: Program changed");
         Require(Descendants(stage).OfType<ShowMultiviewHost>().Any(h => h.IsLoaded && h.ActualWidth > 0), "multiview-tile-menu-then-back-restores-studio: wall not visible");
         checks.Add("multiview-tile-menu-then-back-restores-studio");
-        tileHost.TileRects = originalRects;
+
+        // ---- Program and Preview monitor menu (P6 task 12) ----
+        var monitorHost = Descendants(stage).OfType<ShowMultiviewHost>().First();
+        MultiviewTile[] MonitorTiles() =>
+        [
+            new() { SourceId = "", Slot = 0, Role = "pgm", Label = "Program", X = 0, Y = 0, W = .5, H = 1 },
+            new() { SourceId = "", Slot = 1, Role = "pvw", Label = "Preview", X = .5, Y = 0, W = .5, H = 1 },
+        ];
+        monitorHost.TileRects = MonitorTiles();
+        await Task.Delay(300);
+        Require(studio.GraphicsPlayout.Row("edit-row-a") is not null, "program-monitor-menu: seeded row edit-row-a is not in the playout");
+        void SetOnAir(bool on) => studio.GraphicsPlayout.Observe(new NativeGraphicsState
+        {
+            CoreEpoch = "probe-monitor",
+            Instances = on ? [new NativeGraphicsInstance { InstanceId = GraphicsPlayoutService.InstanceIdFor("edit-row-a", ""), Label = "Edit row A", Revision = 1, ProgramRevision = 1, Visibility = "on-air" }] : [],
+        });
+        SetOnAir(true);
+        var pgmFlyout = monitorHost.OpenTileMenuForProbe(0);
+        string[] TextsOf(MenuFlyout f) => f.Items.Select(i => i switch { MenuFlyoutSubItem s => s.Text, MenuFlyoutItem m => m.Text, _ => "" }).ToArray();
+        var pgmTexts = TextsOf(pgmFlyout);
+        Require(pgmTexts.Length >= 6 && pgmTexts[0] == "Take" && pgmTexts[1] == "Fade to black" && pgmTexts[2] == "Edit current scene…"
+            && pgmTexts[3] == "Graphics on air ▸" && pgmTexts[^1] == "Sources in this scene ▸" && !pgmTexts.Any(t => t.Contains("Snapshot")),
+            "program-monitor-menu-lists-take-ftb-edit-scene-and-on-air: " + string.Join(" | ", pgmTexts));
+        var onAirSub = (MenuFlyoutSubItem)pgmFlyout.Items[3];
+        Require(onAirSub.IsEnabled && onAirSub.Items.OfType<MenuFlyoutSubItem>().Any(s => s.Text == "Edit row A ▸"), "program-monitor-menu-lists-take-ftb-edit-scene-and-on-air: on-air row missing");
+        Require(pgmFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "program-monitor-menu: an item has a KeyboardAccelerator");
+        checks.Add("program-monitor-menu-lists-take-ftb-edit-scene-and-on-air");
+
+        var monitorProgram = studio.ActiveSceneId;
+        var stripBefore = string.Join(",", studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId));
+        var monitorButton = Descendants(monitorHost).OfType<Button>().First(b => b.Tag is MultiviewTile t && t.Role == "pgm");
+        pgmFlyout.ShowAt(monitorButton);
+        await Eventually(() => pgmFlyout.IsOpen);
+        await Task.Delay(300);
+        await Screenshot(window, Path.Combine(directory, "p6-monitor-menu.png"));
+        new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer((MenuFlyoutItem)pgmFlyout.Items[2]).Invoke();
+        await Eventually(() => studio.ActiveTab == StudioTab.Sources);
+        Require(studio.ActiveSceneId == monitorProgram, "program-monitor-menu-actions-other-than-take-and-ftb-leave-program: Edit current scene… changed Program");
+        Require(studio.EditNavigation.CanGoBack, "program-monitor-menu-actions-other-than-take-and-ftb-leave-program: no Back after Edit current scene…");
+        studio.EditNavigation.Back();
+        await Eventually(() => studio.ActiveTab == StudioTab.Studio);
+        Require(studio.ActiveSceneId == monitorProgram && string.Join(",", studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId)) == stripBefore,
+            "program-monitor-menu-actions-other-than-take-and-ftb-leave-program: Program scene or graphics strip changed");
+        checks.Add("program-monitor-menu-actions-other-than-take-and-ftb-leave-program");
+
+        // Preview: a one-up of a routed source; the pointer hit names it.
+        monitorHost = Descendants(stage).OfType<ShowMultiviewHost>().First();
+        monitorHost.TileRects = MonitorTiles();
+        studio.PreviewMultiviewTileCommand.Execute(MultiviewSurfaceTiles.ForSource("capture:synthetic-camera", "Camera", 1));
+        await Eventually(() => studio.PreviewSceneId.StartsWith("multiview-solo", StringComparison.Ordinal) && studio.PreviewSceneRoutes.Any(r => r.Visible));
+        await Task.Delay(300);
+        var pvwFlyout = monitorHost.OpenTileMenuForProbe(1, new Windows.Foundation.Point(.5, .5));
+        var pvwTexts = TextsOf(pvwFlyout);
+        var hitIndex = Array.IndexOf(pvwTexts, "") + 1;
+        Require(hitIndex > 0 && hitIndex < pvwTexts.Length - 1 && pvwFlyout.Items[hitIndex] is MenuFlyoutSubItem hitSub && hitSub.Text.EndsWith(" ▸", StringComparison.Ordinal)
+            && hitSub.Items.OfType<MenuFlyoutItem>().Any(i => i.Text.StartsWith("Edit source", StringComparison.Ordinal))
+            && ((MenuFlyoutSubItem)pvwFlyout.Items[^1]).Items.OfType<MenuFlyoutSubItem>().Any(s => s.Text == hitSub.Text),
+            "preview-monitor-hit-source-submenu-names-the-routed-source: " + string.Join(" | ", pvwTexts));
+        checks.Add("preview-monitor-hit-source-submenu-names-the-routed-source");
+
+        // Spec acceptance (graphic row): Graphics on air > row > Edit text… opens Manage on that row; Back returns to Studio.
+        var rowProgram = studio.ActiveSceneId;
+        var rowFlyout2 = monitorHost.OpenTileMenuForProbe(0);
+        var rowOnAir = (MenuFlyoutSubItem)rowFlyout2.Items[3];
+        var rowSub = rowOnAir.Items.OfType<MenuFlyoutSubItem>().Single(s => s.Text == "Edit row A ▸");
+        var editTextItem = rowSub.Items.OfType<MenuFlyoutItem>().First(i => i.Text.StartsWith("Edit text", StringComparison.Ordinal));
+        Require(editTextItem.IsEnabled, "program-monitor-on-air-edit-text-opens-manage-on-that-row-and-back-returns: Edit text… is disabled");
+        new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(editTextItem).Invoke();
+        await Eventually(() => Descendants(stage).OfType<GraphicsPlayoutControl>().Any(c => c.Mode == GraphicsPlayoutMode.Manage && c.IsLoaded
+            && c.SelectedKeyForProbe == "edit-row-a"));
+        Require(studio.ActiveTab == StudioTab.Overlays && studio.ActiveSceneId == rowProgram, "program-monitor-on-air-edit-text-opens-manage-on-that-row-and-back-returns: tab " + studio.ActiveTab);
+        studio.EditNavigation.Back();
+        await Eventually(() => studio.ActiveTab == StudioTab.Studio);
+        Require(studio.ActiveSceneId == rowProgram, "program-monitor-on-air-edit-text-opens-manage-on-that-row-and-back-returns: Program changed on Back");
+        checks.Add("program-monitor-on-air-edit-text-opens-manage-on-that-row-and-back-returns");
+        SetOnAir(false);
+        Descendants(stage).OfType<ShowMultiviewHost>().First().TileRects = originalRects;
         window.Content = new Grid();
     }
 

@@ -329,12 +329,13 @@ public sealed partial class ShowMultiviewHost : UserControl
         TileContextMenuRequested.Invoke(this, new TileContextMenuEventArgs(tile, pointInTile, flyout));
     }
 
-    /// <summary>Probe hook: raises the tile-menu event for overlay button <paramref name="index"/> (tile centre) and returns its flyout.</summary>
-    internal MenuFlyout OpenTileMenuForProbe(int index)
+    /// <summary>Probe hook: raises the tile-menu event for overlay button <paramref name="index"/> (the tile centre, or
+    /// <paramref name="point"/> normalised within the tile) and returns its flyout.</summary>
+    internal MenuFlyout OpenTileMenuForProbe(int index, Windows.Foundation.Point? point = null)
     {
         var button = _overlayButtons[index];
         var flyout = (MenuFlyout)button.ContextFlyout;
-        RaiseTileMenu(button, flyout, TileCentre);
+        RaiseTileMenu(button, flyout, point ?? TileCentre);
         return flyout;
     }
 
