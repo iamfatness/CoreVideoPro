@@ -29,7 +29,7 @@ double-click one-up; they never appear on the rail (`VisibleScenes`).
 
 The Sources tab's **+** starter chooser asks for a name before creating a scene.
 **Rename** above the Scene Builder list renames the selected Preview scene; a
-**Rename scene** context menu on either the Builder row or Studio scene button
+**Scene menu** (P6: Cue to Preview, Take, Edit scene…, Rename, Duplicate, Remove… disabled with the policy reason; `SceneMenuBuilder`) on on either the Builder row or Studio scene button
 targets that row's stable ID without cueing it. Blank and case-insensitive duplicate
 names are rejected; surrounding whitespace is trimmed. Cancel changes nothing.
 
