@@ -137,8 +137,48 @@ internal static class EditNavigationProbe
         Require(!result.Ok && result.Error == "No design 'nope'.", "edit-design-unknown-is-refused-and-tab-unchanged: " + result.Ok + " " + result.Error);
         Require(studio.ActiveTab == StudioTab.Studio, "edit-design-unknown: tab changed to " + studio.ActiveTab);
         checks.Add("edit-design-unknown-is-refused-and-tab-unchanged");
+
+        // ---- Back affordance (task 5) ----
+        studio.ActiveTab = StudioTab.Studio;
+        await Task.Delay(400);
+        var backButton = (Button)stage.FindName("EditBackButton");
+        Require(backButton is not null, "back-button-hidden-without-a-return-point: EditBackButton not found");
+        Require(!studio.EditNavigation.CanGoBack && backButton!.Visibility == Visibility.Collapsed, "back-button-hidden-without-a-return-point: visible with no return point");
+        checks.Add("back-button-hidden-without-a-return-point");
+
+        var railControl = Descendants(stage).OfType<GraphicsRailControl>().FirstOrDefault();
+        var railScroll = railControl is null ? null : Descendants(railControl).OfType<ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll");
+        var host = Descendants(stage).OfType<ShowMultiviewHost>().FirstOrDefault();
+        var sceneButton = FindSceneButton(stage, studio.ActiveSceneId);
+        Require(sceneButton is not null, "back-returns-focus-to-the-origin: no active scene button in the Studio rail");
+        var beforeActive = studio.ActiveSceneId; var beforePreview = studio.PreviewSceneId;
+        var beforePanel = studio.ShowGraphicsPanel; var beforeWidth = studio.GraphicsRailWidth;
+        var beforeOffset = railScroll?.VerticalOffset ?? 0; var beforeRects = host?.TileRects;
+        sceneButton!.Focus(FocusState.Programmatic);
+        result = await studio.EditNavigation.OpenAsync(new EditLink(EditTargetKind.Source, "input-" + slots[1].SlotNumber), sceneButton);
+        Require(result.Ok, "Back probe: source link refused: " + result.Error);
+        await Eventually(() => studio.ActiveTab == StudioTab.Inputs && backButton.Visibility == Visibility.Visible && backButton.ActualWidth > 0);
+        Require(studio.EditNavigation.BackLabel == "Back to Studio", "back label: " + studio.EditNavigation.BackLabel);
+        await Task.Delay(300);
+        await Screenshot(window, Path.Combine(directory, "p6-back-visible.png"));
+        new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(backButton).Invoke();
+        await Eventually(() => studio.ActiveTab == StudioTab.Studio);
+        var focusOk = await Settles(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) == sceneButton);
+        await Task.Delay(150);
+        Require(studio.ActiveSceneId == beforeActive && studio.PreviewSceneId == beforePreview, "back-restores-studio-unchanged: scenes changed");
+        Require(studio.ShowGraphicsPanel == beforePanel && studio.GraphicsRailWidth == beforeWidth, "back-restores-studio-unchanged: rail changed");
+        Require(Math.Abs((railScroll?.VerticalOffset ?? 0) - beforeOffset) < 0.5, "back-restores-studio-unchanged: rail scroll moved");
+        Require(ReferenceEquals(host?.TileRects, beforeRects), "back-restores-studio-unchanged: multiview TileRects replaced");
+        Require(backButton.Visibility == Visibility.Collapsed, "back-restores-studio-unchanged: Back still visible");
+        checks.Add("back-restores-studio-unchanged");
+        var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot);
+        Require(focusOk, "back-returns-focus-to-the-origin: focus is " + focused?.GetType().Name);
+        checks.Add("back-returns-focus-to-the-origin");
         window.Content = new Grid();
     }
+
+    private static Button? FindSceneButton(DependencyObject root, string sceneId) =>
+        Descendants(root).OfType<Button>().FirstOrDefault(b => b.Command is not null && b.IsLoaded && b.CommandParameter is string id && id == sceneId && b.Content is Grid);
 
     private static bool InViewport(FrameworkElement row)
     {

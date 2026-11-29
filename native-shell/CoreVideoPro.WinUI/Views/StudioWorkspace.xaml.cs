@@ -81,6 +81,59 @@ public sealed partial class StudioWorkspace : UserControl
         _ = GraphicsPlayoutActions.InvokeFromOperatorAsync(vm, XamlRoot, route.ActionId, route.Args.ToArray());
     }
 
+    /// <summary>P6 Back: read the origin BEFORE <c>Back()</c> (it clears the return point), then restore focus once the
+    /// tab has laid out. The wait is bounded by elapsed time, not ticks: low-priority ticks can be starved.</summary>
+    private async void OnEditBackClicked(object sender, RoutedEventArgs args)
+    {
+        var vm = _boundViewModel ?? ViewModel;
+        if (vm is null) return;
+        object? origin = null;
+        vm.EditNavigation.ReturnPoint?.Focus?.TryGetTarget(out origin);
+        var result = vm.EditNavigation.Back();
+        if (!result.Ok) return;
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 500)
+            {
+                await NextTickAsync();
+                if (XamlRoot is null) return;
+                if (origin is Microsoft.UI.Xaml.Controls.Control c && c.IsLoaded && c.Visibility == Visibility.Visible && c.ActualWidth > 0
+                    && c.Focus(FocusState.Programmatic)) return;
+            }
+            if (XamlRoot is not null) FindActiveSceneButton(vm)?.Focus(FocusState.Programmatic);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Back focus restore failed: " + ex.Message); }
+    }
+
+    // The nav bar has no room for "Back to Graphics" at 1360 px (it would push Media under the scroll edge):
+    // below 1400 px the button keeps its arrow, tooltip and automation name, and drops the visible label.
+    private void OnNavTitleBarSizeChanged(object sender, SizeChangedEventArgs args) =>
+        EditBackLabel.Visibility = args.NewSize.Width < 1400 ? Visibility.Collapsed : Visibility.Visible;
+
+    private Task NextTickAsync()
+    {
+        var tcs = new TaskCompletionSource();
+        if (_dispatcher is null || !_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => tcs.TrySetResult())) return Task.Delay(16);
+        return tcs.Task;
+    }
+
+    private Button? FindActiveSceneButton(StudioViewModel vm)
+    {
+        static IEnumerable<DependencyObject> Walk(DependencyObject n)
+        {
+            for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(n); i++)
+            {
+                var c = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(n, i);
+                yield return c;
+                foreach (var d in Walk(c)) yield return d;
+            }
+        }
+        return Walk(this).OfType<Button>().FirstOrDefault(b => b.Command is not null && b.IsLoaded
+            && b.CommandParameter is string id && string.Equals(id, vm.ActiveSceneId, StringComparison.Ordinal)
+            && b.Content is Grid);
+    }
+
     private void OnNdiOutputTileClicked(object sender, RoutedEventArgs args) =>
         NdiOutputControls.ToggleFromTile(ViewModel, sender);
 

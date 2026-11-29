@@ -89,6 +89,8 @@ internal static class StudioWorkspaceLayoutProbe
                 }
                 CheckMultiviewMessagePriority(page, failures, $"{width}x{height}");
                 CheckDirectorHeader(page, failures, $"{width}x{height}");
+                await CheckBackButtonFitsAsync(page, studio, failures, $"{width}x{height}", directory, width, height);
+                checks.Add($"back-button-fits-at-{width}x{height}: the P6 Back button sits inside the nav bar without growing it, hiding the Studio button or adding scroll");
                 checks.Add($"Multiview assignment, preparation, renderer failure and available-picture states are mutually exclusive at {width}x{height}");
                 foreach (var entry in savedHealth) ((Microsoft.UI.Xaml.Controls.TextBlock)page.FindName(entry.Key)).Text = entry.Value;
                 studio.ProgramBlackoutLabel = "Fade to Black";
@@ -607,6 +609,46 @@ internal static class StudioWorkspaceLayoutProbe
         if (!rail.SectionHeadersForProbe.SequenceEqual(expectedHeaders)) failures.Add($"rail: the empty rail headers are [{string.Join(", ", rail.SectionHeadersForProbe)}]");
         await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-empty.png"));
         checks.Add("rail: an empty playlist keeps all four section headers and shows the add-graphics empty state");
+    }
+
+    /// <summary>P6 Back: the nav bar with the Back button visible (longest label) keeps its height, contains the button,
+    /// leaves the Studio button visible, does not overlap its neighbours and adds no horizontal scroll.</summary>
+    private static async Task CheckBackButtonFitsAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, string size, string directory, int width, int height)
+    {
+        var navigation = studio.EditNavigation;
+        var property = typeof(Services.EditNavigationService).GetProperty(nameof(Services.EditNavigationService.ReturnPoint))!;
+        var bar = (FrameworkElement)page.FindName("NavTitleBar");
+        var back = (Microsoft.UI.Xaml.Controls.Button)page.FindName("EditBackButton");
+        var scroller = Descendants(bar).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().First();
+        var barHeight = bar.ActualHeight; var scrollBefore = scroller.ScrollableWidth;
+        var wasVisible = back.Visibility;
+        property.SetValue(navigation, new Services.EditReturnPoint(CoreVideoPro.WinUI.Models.StudioTab.Overlays, "play", "show", "", null, null));
+        await Task.Delay(120); page.UpdateLayout();
+        try
+        {
+            if (back.Visibility != Visibility.Visible || back.ActualWidth <= 0) { failures.Add($"back-button-fits {size}: Back is not visible with a return point"); return; }
+            var b = back.TransformToVisual(page).TransformPoint(new(0, 0));
+            var barOrigin = bar.TransformToVisual(page).TransformPoint(new(0, 0));
+            if (Math.Abs(bar.ActualHeight - barHeight) > 1) failures.Add($"back-button-fits {size}: nav bar height {barHeight:F0} -> {bar.ActualHeight:F0}");
+            if (b.X < barOrigin.X - 1 || b.Y < barOrigin.Y - 1 || b.Y + back.ActualHeight > barOrigin.Y + bar.ActualHeight + 1)
+                failures.Add($"back-button-fits {size}: Back leaves the nav bar ({b.X:F0},{b.Y:F0},{back.ActualWidth:F0}x{back.ActualHeight:F0})");
+            if (scroller.ScrollableWidth > scrollBefore + 1) failures.Add($"back-button-fits {size}: nav scroll grew {scrollBefore:F0} -> {scroller.ScrollableWidth:F0}");
+            var neighbours = Descendants(scroller).OfType<ButtonBase>().Where(Visible).Where(x => x != back && x.ActualWidth > 0).ToArray();
+            foreach (var other in neighbours)
+            {
+                var o = other.TransformToVisual(page).TransformPoint(new(0, 0));
+                if (Math.Min(b.X + back.ActualWidth, o.X + other.ActualWidth) - Math.Max(b.X, o.X) > 1 &&
+                    Math.Min(b.Y + back.ActualHeight, o.Y + other.ActualHeight) - Math.Max(b.Y, o.Y) > 1)
+                    failures.Add($"back-button-fits {size}: Back overlaps '{Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(other)}'");
+            }
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"studio-back-{width}x{height}.png"));
+        }
+        finally
+        {
+            property.SetValue(navigation, null);
+            await Task.Delay(60); page.UpdateLayout();
+            if (back.Visibility != wasVisible) failures.Add($"back-button-fits {size}: Back did not hide again");
+        }
     }
 
     private static void CheckRailFits(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, string size)

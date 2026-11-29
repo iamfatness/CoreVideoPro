@@ -138,7 +138,7 @@
 
         <!-- Row 0 doubles as the window title bar (drag region); right padding
              reserves space for the min/max/close caption buttons. -->
-        <Border Grid.Row="0" x:Name="NavTitleBar" Padding="12,10,148,10"
+        <Border Grid.Row="0" x:Name="NavTitleBar" SizeChanged="OnNavTitleBarSizeChanged" Padding="12,10,148,10"
                   Background="{StaticResource StudioSurfaceBrush}"
                   BorderBrush="{StaticResource StudioBorderBrush}" BorderThickness="0,0,0,1">
             <Grid ColumnSpacing="10">
@@ -175,6 +175,14 @@
                     <TextBlock Text="Produce" FontSize="10" FontWeight="Bold"
                                Foreground="{StaticResource StudioMutedBrush}"
                                VerticalAlignment="Center" Margin="0,0,2,0" />
+                    <Button x:Name="EditBackButton" Style="{StaticResource GhostButton}" Click="OnEditBackClicked"
+                            Visibility="{x:Bind ViewModel.EditNavigation.CanGoBack, Mode=OneWay}"
+                            AutomationProperties.Name="{x:Bind ViewModel.EditNavigation.BackLabel, Mode=OneWay}"
+                            ToolTipService.ToolTip="{x:Bind ViewModel.EditNavigation.BackLabel, Mode=OneWay}">
+                        <Button.KeyboardAccelerators><KeyboardAccelerator Key="Left" Modifiers="Menu"/></Button.KeyboardAccelerators>
+                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE72B;" FontSize="12"/>
+                            <TextBlock x:Name="EditBackLabel" Text="{x:Bind ViewModel.EditNavigation.BackLabel, Mode=OneWay}"/></StackPanel>
+                    </Button>
                     <Button Content="Studio" Style="{StaticResource GhostButton}"
                             Background="{x:Bind ViewModel.StudioTabChrome.Background, Mode=OneWay}"
                             BorderBrush="{x:Bind ViewModel.StudioTabChrome.BorderBrush, Mode=OneWay}"
