@@ -49,4 +49,25 @@ public sealed class EditLinkTests
         Assert.Null(link);
         Assert.Equal(expected, error);
     }
+
+    [Fact]
+    public void TooLongLinkIsRefused()
+    {
+        var text = "edit://source/" + new string('a', EditLink.MaxLinkLength);
+        Assert.False(EditLink.TryParse(text, out var link, out var error));
+        Assert.Null(link);
+        Assert.Equal(BadShape, error);
+    }
+
+    [Fact]
+    public void TooLongDecodedIdIsRefused()
+    {
+        Assert.True(EditLink.TryParse("edit://source/" + new string('a', EditLink.MaxIdLength), out _, out _));
+        Assert.False(EditLink.TryParse("edit://source/" + new string('a', EditLink.MaxIdLength + 1), out var link, out var error));
+        Assert.Null(link);
+        Assert.Equal(BadShape, error);
+        // Escaped form stays under the link cap but decodes past the id cap.
+        Assert.False(EditLink.TryParse("edit://source/" + string.Concat(Enumerable.Repeat("%61", 257)), out _, out error));
+        Assert.Equal(BadShape, error);
+    }
 }

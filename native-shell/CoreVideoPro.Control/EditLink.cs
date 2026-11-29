@@ -7,6 +7,8 @@ public enum EditTargetKind { Source, Scene, GraphicRow, Design, Audio }
 public sealed record EditLink(EditTargetKind Kind, string Id)
 {
     private const string Prefix = "edit://";
+    public const int MaxLinkLength = 1024;
+    public const int MaxIdLength = 256;
     private const string BadShape = "Edit link must look like edit://<source|scene|graphic-row|design|audio>/<id>.";
 
     public static string Segment(EditTargetKind kind) => kind switch
@@ -25,7 +27,7 @@ public sealed record EditLink(EditTargetKind Kind, string Id)
     {
         link = null;
         error = BadShape;
-        if (text is null || !text.StartsWith(Prefix, StringComparison.Ordinal)) return false;
+        if (text is null || text.Length > MaxLinkLength || !text.StartsWith(Prefix, StringComparison.Ordinal)) return false;
         var rest = text[Prefix.Length..];
         var slash = rest.IndexOf('/');
         if (slash < 0) return false;
@@ -36,6 +38,7 @@ public sealed record EditLink(EditTargetKind Kind, string Id)
         string id;
         try { id = Uri.UnescapeDataString(rest[(slash + 1)..]); }
         catch (UriFormatException) { return false; }
+        if (id.Length > MaxIdLength) return false;
         if (id.Trim().Length == 0) { error = "Edit link has no id."; return false; }
         link = new EditLink(kind.Value, id);
         error = null;
