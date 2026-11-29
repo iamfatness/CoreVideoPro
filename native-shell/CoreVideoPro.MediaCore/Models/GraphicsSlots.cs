@@ -39,6 +39,6 @@ public sealed record GraphicsSlotSettings
     public string ReplaceTiming { get; init; } = GraphicsSlots.Overlap;
     /// <summary>Governs both directions of the Lower third / Tile names interaction (wire key
     /// <c>lowerThirdSuspendsTileNames</c>).</summary>
-    public bool LowerThirdHidesTileNames { get; init; } = true;
+    public bool LowerThirdSuspendsTileNames { get; init; } = true;
     [JsonIgnore] public bool IsValid => ReplaceTiming is not null && GraphicsSlots.ReplaceTimings.Contains(ReplaceTiming, StringComparer.Ordinal);
 }

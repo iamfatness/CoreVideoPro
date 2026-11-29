@@ -413,6 +413,19 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.playlist.slot.set", title: "Set graphics row slot", description: "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "slot", type: .string, required: false, description: "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"),
+                ControlParam(name: "stack", type: .bool, required: false, description: "Stack instead: neither replaces nor is replaced"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.slots.settings.set", title: "Set graphics slot settings", description: "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.", params: [
+                ControlParam(name: "replaceTiming", type: .string, required: true, description: "overlap | wait"),
+                ControlParam(name: "lowerThirdSuspendsTileNames", type: .bool, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.default", title: "Install default graphics playlist", description: "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.", params: [
                 ControlParam(name: "starterId", type: .string, required: false, description: "Show starter id; default is the first starter"),
             ]),

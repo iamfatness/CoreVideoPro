@@ -246,6 +246,27 @@ public sealed class ControlActionRegistryTests
     }
 
     [Fact]
+    public void RegistryExposesTheSlotIds()
+    {
+        var s = ControlParamType.String; var b = ControlParamType.Bool;
+        void Params(string id, params (string Name, ControlParamType Type, bool Required)[] expected)
+        {
+            Assert.True(ControlActionRegistry.TryGet(id, out var action), $"missing action {id}");
+            Assert.Equal(expected, action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        }
+        Params("graphics.playlist.slot.set", ("rowId", s, true), ("slot", s, false), ("stack", b, false));
+        Params("graphics.slots.settings.set", ("replaceTiming", s, true), ("lowerThirdSuspendsTileNames", b, true));
+        // The slot ids sit right after graphics.playlist.hotkey.set in the registry (manifest order).
+        var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
+        var hotkey = ids.IndexOf("graphics.playlist.hotkey.set");
+        Assert.Equal(["graphics.playlist.slot.set", "graphics.slots.settings.set"], ids.Skip(hotkey + 1).Take(2));
+        Assert.True(ControlActionRegistry.TryBind("graphics.playlist.slot.set", new object?[] { "guest" }, out var bound, out _));
+        Assert.Equal("guest", bound[0]); Assert.Null(bound[1]); Assert.Null(bound[2]);
+        Assert.False(ControlActionRegistry.TryBind("graphics.slots.settings.set", new object?[] { "wait" }, out _, out var error));
+        Assert.Contains("lowerThirdSuspendsTileNames", error);
+    }
+
+    [Fact]
     public void GraphicsStripAndPlaylistSerializeForFeedback()
     {
         var state = new ControlState

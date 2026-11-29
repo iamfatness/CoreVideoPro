@@ -30,12 +30,12 @@ public sealed class GraphicsDocumentStoreTests : IDisposable
         var store = new GraphicsDocumentStore(DocumentPath);
         var row = new GraphicsPlaylistRow { Id = "row-a", Name = "A", Slot = "ticker", Stack = true };
         await store.SaveAsync(Example with { Playlist = [row, row with { Id = "row-b", Slot = null, Stack = false }],
-            SlotSettings = new() { ReplaceTiming = "wait", LowerThirdHidesTileNames = false } });
+            SlotSettings = new() { ReplaceTiming = "wait", LowerThirdSuspendsTileNames = false } });
         var saved = await File.ReadAllTextAsync(DocumentPath);
         var loaded = (await new GraphicsDocumentStore(DocumentPath).LoadAsync()).Document;
         Assert.Equal("ticker", loaded.Playlist[0].Slot); Assert.True(loaded.Playlist[0].Stack);
         Assert.Null(loaded.Playlist[1].Slot); Assert.False(loaded.Playlist[1].Stack);
-        Assert.Equal("wait", loaded.SlotSettings!.ReplaceTiming); Assert.False(loaded.SlotSettings.LowerThirdHidesTileNames);
+        Assert.Equal("wait", loaded.SlotSettings!.ReplaceTiming); Assert.False(loaded.SlotSettings.LowerThirdSuspendsTileNames);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(saved, "\"stack\""));
         File.Delete(DocumentPath);
         await File.WriteAllTextAsync(DocumentPath, "{\"schemaVersion\":3,\"showId\":\"default\",\"playlist\":[{\"id\":\"row-a\",\"kind\":\"title\",\"name\":\"A\"}]}");

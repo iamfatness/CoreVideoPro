@@ -125,6 +125,27 @@ public sealed partial class GraphicsWorkspaceLibrary
         return await Save(Document with { ShotLayouts = layouts.ToArray() }, "Shot layouts saved. Program and Preview are unchanged.");
     }
 
+    /// <summary>P2: set one row's slot (null = automatic) and Stack instead. Program and Preview are unchanged; an on-air
+    /// graphic occupies its new slot from its next Show.</summary>
+    public async Task<bool> SaveRowSlotAsync(string rowId, string? slot, bool stack, CancellationToken cancellation = default)
+    {
+        await LoadAsync();
+        var rows = Document.Playlist.ToList(); var index = rows.FindIndex(r => r.Id == rowId);
+        if (index < 0) return Fail("That playlist row no longer exists.");
+        var changed = rows[index] with { Slot = slot, Stack = stack };
+        if (!changed.IsValid) return Fail("That slot is not valid for this row. Previous slot retained.");
+        rows[index] = changed;
+        return await Save(Document with { Playlist = rows.ToArray() }, "Slot saved. Program and Preview are unchanged.", cancellation);
+    }
+
+    /// <summary>P2: save the show's slot settings (replace timing, Lower third over Tile names). The caller sends them to the core.</summary>
+    public async Task<bool> SaveSlotSettingsAsync(GraphicsSlotSettings settings, CancellationToken cancellation = default)
+    {
+        await LoadAsync();
+        if (settings is null || !settings.IsValid) return Fail("Replace timing must be overlap or wait. Previous settings retained.");
+        return await Save(Document with { SlotSettings = settings }, "Slot settings saved. They apply from the next Show.", cancellation);
+    }
+
     private static bool ValidLayouts(IReadOnlyList<ShotLayout> layouts) =>
         layouts is not null && layouts.Count <= 32 && layouts.All(l => l is { IsValid: true }) && layouts.Select(l => l.Id).Distinct(StringComparer.Ordinal).Count() == layouts.Count;
 

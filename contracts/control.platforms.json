@@ -88,6 +88,8 @@
     {"id": "graphics.playlist.clock", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playlist.row.remove", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playlist.hotkey.set", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.playlist.slot.set", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.slots.settings.set", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playlist.default", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playIn", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.toPreview", "mac": "blocked", "blockedOn": "GFX"},

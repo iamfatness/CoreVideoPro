@@ -30,9 +30,9 @@ public sealed class GraphicsCommandGateway
     public Task<NativeGraphicsOperationResult> InvokeAsync(string action, string request,
         CancellationToken cancellationToken = default) => InvokeCoreAsync(action, request, false, cancellationToken);
 
-    public GraphicsSocialPlayout CreateSocialPlayout() => new(
+    public GraphicsSocialPlayout CreateSocialPlayout(bool slotsEnabled = false) => new(
         (action, request, cancellation) => InvokeCoreAsync(action, request, true, cancellation),
-        () => _observe()?.Graphics);
+        () => _observe()?.Graphics) { SlotsEnabled = slotsEnabled };
 
     private async Task<NativeGraphicsOperationResult> InvokeCoreAsync(string action, string request,
         bool socialReview, CancellationToken cancellationToken)

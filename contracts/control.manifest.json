@@ -1166,6 +1166,50 @@
       ]
     },
     {
+      "Id": "graphics.playlist.slot.set",
+      "Title": "Set graphics row slot",
+      "Description": "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.",
+      "OscAddress": "/cvp/graphics/playlist/slot/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "slot",
+          "Type": "string",
+          "Required": false,
+          "Description": "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"
+        },
+        {
+          "Name": "stack",
+          "Type": "bool",
+          "Required": false,
+          "Description": "Stack instead: neither replaces nor is replaced"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.slots.settings.set",
+      "Title": "Set graphics slot settings",
+      "Description": "Save the show\u0027s slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.",
+      "OscAddress": "/cvp/graphics/slots/settings/set",
+      "Params": [
+        {
+          "Name": "replaceTiming",
+          "Type": "string",
+          "Required": true,
+          "Description": "overlap | wait"
+        },
+        {
+          "Name": "lowerThirdSuspendsTileNames",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
       "Id": "graphics.playlist.default",
       "Title": "Install default graphics playlist",
       "Description": "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.",

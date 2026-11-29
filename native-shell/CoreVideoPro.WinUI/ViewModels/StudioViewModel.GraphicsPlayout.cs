@@ -29,7 +29,7 @@ public sealed partial class StudioViewModel
     private GraphicsPlayoutService CreateGraphicsPlayout()
     {
         // Guest plates are dirty against the Sources text projected here (Task 6: name changes wait for Update).
-        var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics) {
+        var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics, slotsEnabled: true) {
             AirEntries = () => GuestEntries,
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
             BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this)

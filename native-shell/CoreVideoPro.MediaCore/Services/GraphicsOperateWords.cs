@@ -38,4 +38,15 @@ public static class GraphicsOperateWords
 
     /// <summary>The note shown when a staged change would replace <paramref name="label"/> (P2 copy).</summary>
     public static string WillReplace(string label) => $"will replace {label}";
+    /// <summary>The note when a Show would suspend <paramref name="label"/> until it ends (a Full screen over a Lower third).</summary>
+    public static string WillHide(string label) => $"hides {label} until it ends";
+    /// <summary>The note when a Show would present under an on-air Full screen <paramref name="label"/>.</summary>
+    public static string StaysHiddenUnder(string label) => $"stays hidden under {label}";
+    /// <summary>A held chip: suspended under <paramref name="label"/>.</summary>
+    public static string HiddenUnder(string label) => $"hidden under {label}";
+    /// <summary>A held chip: waiting for <paramref name="label"/>'s exit to finish.</summary>
+    public static string WaitingFor(string label) => $"waiting for {label} to leave";
+    public const string StackInstead = "Stack instead";
+    /// <summary>The slot picker's automatic choice, naming the family default it resolves to.</summary>
+    public static string Automatic(string slotLabel) => $"Automatic ({slotLabel})";
 }

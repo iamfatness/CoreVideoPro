@@ -239,6 +239,12 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("rowId", s, true) }),
             new("graphics.playlist.hotkey.set", "Set graphics hotkey", "Assign F1..F12 to a playlist row (blank clears). A key already on another row moves to this one.",
                 new[] { new ControlParam("rowId", s, true), new ControlParam("key", s, false, "F1..F12 or blank") }),
+            // Graphics operate P2: slots. Saving never changes Program; an on-air graphic uses its new slot from its next Show.
+            new("graphics.playlist.slot.set", "Set graphics row slot", "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("slot", s, false, "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"),
+                    new ControlParam("stack", b, false, "Stack instead: neither replaces nor is replaced") }),
+            new("graphics.slots.settings.set", "Set graphics slot settings", "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.",
+                new[] { new ControlParam("replaceTiming", s, true, "overlap | wait"), new ControlParam("lowerThirdSuspendsTileNames", b, true) }),
             new("graphics.playlist.default", "Install default graphics playlist", "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.",
                 new[] { new ControlParam("starterId", s, false, "Show starter id; default is the first starter") }),
             new("graphics.playIn", "Play In graphic", "Take a playlist row to Program: create or refresh its native instance, cue it, show from the cue. Guest rows take sourceId (zoom:/capture:/media:) or default to the current Program subject.",

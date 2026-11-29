@@ -37,6 +37,9 @@ public sealed partial class GraphicsWorkspaceSession
     public event EventHandler<string>? EditRefused;
     private void RefuseEdit(string message) { Status=message; Changed?.Invoke(this,EventArgs.Empty); EditRefused?.Invoke(this,message); }
     public NativeGraphicsState? State { get; private set; }
+    /// <summary>P2: Design creates and restores send the template's family slot (production). Off for the preview probe and vectors.</summary>
+    public bool SlotsEnabled { get; init; }
+    private void AddSlot(Dictionary<string, object?> body, NativeGraphicsTemplate? template) { if (SlotsEnabled) body["slot"] = GraphicsSlotDefaults.ForTemplate(template); }
     /// <summary>The show palette every declarative draft resolves against (graphics styles slice 1).
     /// Set by <see cref="GraphicsWorkspaceLibrary"/>; changing it refreshes the private preview only.</summary>
     public GraphicsPalette? Palette { get; private set; }
@@ -368,8 +371,10 @@ public sealed partial class GraphicsWorkspaceSession
         Run(async () => {
             var draft = Selected is null && Draft?.TemplateId == template.TemplateId && Draft.TemplateVersion == template.TemplateVersion ? Draft : NewDraft(template);
             var id = "graphic-" + Guid.NewGuid().ToString("N");
-            if (!await Send("graphics.instance.create", new() { ["instanceId"] = id, ["templateId"] = template.TemplateId,
-                ["templateVersion"] = template.TemplateVersion, ["scope"] = scope, ["sceneId"] = sceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding }, cancellation)) return false;
+            var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = template.TemplateId,
+                ["templateVersion"] = template.TemplateVersion, ["scope"] = scope, ["sceneId"] = sceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding };
+            AddSlot(body, template);
+            if (!await Send("graphics.instance.create", body, cancellation)) return false;
             // Selection here is deliberate operator intent, not metadata refresh.
             Busy = false; Select(id); Busy = true; if(draft.Scratch is not null) {Draft=draft;NotifyPreview();} return true;
         });
@@ -530,6 +535,7 @@ public sealed partial class GraphicsWorkspaceSession
         var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = draft.TemplateId, ["templateVersion"] = draft.TemplateVersion,
             ["scope"] = cue.Scope, ["sceneId"] = cue.SceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image };
         if (binding is not null) body["binding"] = binding;
+        AddSlot(body, State?.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion));
         if (!await Send("graphics.instance.create", body, cancellation)) return false;
         Busy = false; Select(id); Busy = true;
         Draft=draft with {Binding=binding};NotifyPreview();

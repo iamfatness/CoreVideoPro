@@ -14,20 +14,24 @@ public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string
 /// playlist created), "auto" (targeted by a native automation rule, or a playlist row the
 /// OHG show engine asked to show, P1 Task 12) or "design"
 /// (any other instance, e.g. a Design workspace cue). OnAirSinceUtc and AutoOutDeadlineUtc are
-/// shell-observed (first seen on Program; the deadline the shell armed), not core-reported.</summary>
+/// shell-observed (first seen on Program; the deadline the shell armed), not core-reported. Held (P2) is "" for a graphic
+/// on Program or Preview, "suspended" (under a Full screen or a Lower third) or "waiting" (for an exit to finish);
+/// HeldBy is the label of the first suspender or of the graphic it waits for.</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
     long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "",
-    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null);
+    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "");
 
 /// <summary>Strip truth derived ONLY from <see cref="NativeGraphicsState.Instances"/>:
 /// never from a locally accepted command. Program = ProgramRevision>0 and not
-/// hidden/building-out; Preview = CueRevision>0.</summary>
+/// hidden/building-out and not held (P2: suspended or waiting for a slot); Preview = CueRevision>0.</summary>
 public sealed record GraphicsStripState
 {
     public static readonly GraphicsStripState Empty = new();
     public string CoreEpoch { get; init; } = "";
     public IReadOnlyList<GraphicsStripItem> OnProgram { get; init; } = [];
     public IReadOnlyList<GraphicsStripItem> OnPreview { get; init; } = [];
+    /// <summary>P2: graphics the core holds off air (suspended, or waiting for a slot). Never on Program for tally.</summary>
+    public IReadOnlyList<GraphicsStripItem> Held { get; init; } = [];
     /// <summary>Instances a native automation rule targets (the "armed rule" chips), whether or not on air.</summary>
     public IReadOnlyList<GraphicsStripItem> Auto { get; init; } = [];
     public string AutomationMode { get; init; } = "manual";
@@ -64,9 +68,9 @@ public sealed partial class GraphicsPlayoutService
     public GraphicsPlayoutService(GraphicsWorkspaceLibrary library,
         Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> invoke,
         Func<NativeGraphicsState?> observe,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTime>? utcNow = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTime>? utcNow = null, bool slotsEnabled = false)
     {
-        (_library, _invoke, _observe) = (library, invoke, observe);
+        (_library, _invoke, _observe, _slotsEnabled) = (library, invoke, observe, slotsEnabled);
         _delay = delay ?? Task.Delay; _utcNow = utcNow ?? (() => DateTime.UtcNow);
         _clock = new GraphicsAirClock(_utcNow);
         library.Changed += (_, _) => { Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty); };
@@ -116,7 +120,13 @@ public sealed partial class GraphicsPlayoutService
     public static string InstanceIdFor(string rowId, string sourceId) => sourceId.Length == 0 ? InstancePrefix + rowId
         : InstancePrefix + rowId + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sourceId)))[..12].ToLowerInvariant();
     public static string InstanceIdFor(GraphicsPlaylistEntry entry) => InstanceIdFor(entry.RowId, entry.SourceId);
-    public static bool IsOnProgram(NativeGraphicsInstance instance) => instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "building-out");
+    /// <summary>On Program for tally: a Program revision that is not hidden, leaving, or held by a slot rule (P2).</summary>
+    public static bool IsOnProgram(NativeGraphicsInstance instance) => instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "building-out") && HeldState(instance).Length == 0;
+    /// <summary>P2: "suspended" (suspendedBy non-empty, including its ~200 ms "exiting" phase, or visibility "suspended"),
+    /// "waiting" (visibility "waiting-for-slot"), else "". A held graphic is off air but can still be hidden.</summary>
+    public static string HeldState(NativeGraphicsInstance instance) =>
+        instance.Visibility == "waiting-for-slot" ? "waiting" : instance.SuspendedBy.Count > 0 || instance.Visibility == "suspended" ? "suspended" : "";
+    public static bool IsHeld(NativeGraphicsInstance instance) => HeldState(instance).Length > 0;
     public static bool IsOnPreview(NativeGraphicsInstance instance) => instance.CueRevision > 0;
 
     // ---- entries ----------------------------------------------------------------------
@@ -172,7 +182,7 @@ public sealed partial class GraphicsPlayoutService
     public async Task<NativeGraphicsOperationResult> ApplyLowerThirdIntentAsync(bool visible, GraphicsPlaylistEntry? subject, CancellationToken cancellation = default)
     {
         if (!visible) {
-            var targets = (_observe()?.Instances ?? []).Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest).Select(i => i.InstanceId).ToArray();
+            var targets = (_observe()?.Instances ?? []).Where(i => (IsOnProgram(i) || IsHeld(i)) && RowOf(i.InstanceId)?.Kind == GraphicsPlaylistRow.Guest).Select(i => i.InstanceId).ToArray();
             if (targets.Length == 0) { Observe(_observe()); return new() { Accepted = true, Reason = "No playlist lower third is on Program." }; }
             NativeGraphicsOperationResult result = new() { Accepted = true };
             foreach (var instanceId in targets) {
@@ -270,7 +280,7 @@ public sealed partial class GraphicsPlayoutService
         }
         if (layout.PlayOutOthers) {
             var state = Available();
-            foreach (var instance in state.Instances.Where(i => (IsOnProgram(i) || i.ShowPending) && !carried.Contains(i.InstanceId)).ToArray()) {
+            foreach (var instance in state.Instances.Where(i => (IsOnProgram(i) || IsHeld(i) || i.ShowPending) && !carried.Contains(i.InstanceId)).ToArray()) {
                 var hidden = await Hide(instance.InstanceId, cancellation);
                 if (!hidden.Accepted) return hidden with { Reason = $"{layout.Name}: {hidden.Reason}" };
             }
@@ -289,11 +299,14 @@ public sealed partial class GraphicsPlayoutService
         if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); ForgetAllAutoShown(); }
         PruneAutoShown(state);
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
+        AutoConfigureSlots(state);
+        SettleShows(state);
         var rows = Playlist;
         ObserveCaptions();
         var nonInstance = NonInstanceOnAirRows(rows).ToArray();
         _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId).Concat(nonInstance.Select(r => InstanceIdFor(r.Id, "")))); var rules = state.Automation?.Configuration.Rules ?? [];
         HashSet<string> armed; lock (_autoOut) armed = [.. _autoOut.Keys];
+        string LabelOf(string instanceId) => state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is { } other ? StripLabel(other, rows) : instanceId;
         GraphicsStripItem Item(NativeGraphicsInstance i)
         {
             var row = RowOf(i.InstanceId, rows);
@@ -302,22 +315,23 @@ public sealed partial class GraphicsPlayoutService
             var source = i.Binding?.SourceId ?? i.SourceId;
             // A names-list instance has no binding; its line is recoverable from the instance id.
             if (source.Length == 0 && row is { HasVariants: true }) source = VariantSourceIdOf(row, i.InstanceId);
-            var label = i.TemplateId == GraphicsSocialPlayout.TemplateId ? "YouTube chat" : row is null ? (i.Label.Length > 0 ? i.Label : i.Fields.Name.Length > 0 ? i.Fields.Name : i.TemplateId)
-                : (row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants) && i.Fields.Name.Length > 0 ? row.Name + " · " + i.Fields.Name : row.Name;
-            return new(i.InstanceId, label, owner, row?.Id ?? "", source, i.Revision, i.Visibility, i.CuePending, armed.Contains(i.InstanceId), rule?.Id ?? "",
-                _clock.OnAirSinceUtc(i.InstanceId), _clock.DeadlineUtc(i.InstanceId));
+            var held = HeldState(i);
+            var heldBy = held switch { "suspended" when i.SuspendedBy.Count > 0 => LabelOf(i.SuspendedBy[0]), "waiting" when i.SlotWaitFor.Length > 0 => LabelOf(i.SlotWaitFor), _ => "" };
+            return new(i.InstanceId, StripLabel(i, rows), owner, row?.Id ?? "", source, i.Revision, i.Visibility, i.CuePending, armed.Contains(i.InstanceId), rule?.Id ?? "",
+                _clock.OnAirSinceUtc(i.InstanceId), _clock.DeadlineUtc(i.InstanceId), held, heldBy);
         }
         var next = new GraphicsStripState {
             CoreEpoch = state.CoreEpoch,
             OnProgram = state.Instances.Where(IsOnProgram).Select(Item).Concat(nonInstance.Select(NonInstanceItem)).ToArray(),
             OnPreview = state.Instances.Where(i => IsOnPreview(i) &&
                 !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(Item).Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
+            Held = state.Instances.Where(IsHeld).Select(Item).ToArray(),
             Auto = state.Instances.Where(i => !i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && rules.Any(r => r.Enabled && r.InstanceId == i.InstanceId)).Select(Item).ToArray(),
             AutomationMode = state.Automation?.Mode ?? "manual", AutomationArmed = state.Automation?.Armed == true
         };
         var signature = next.CoreEpoch + "|" + next.AutomationMode + ":" + next.AutomationArmed + "|" +
-            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}")) +
-            "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count;
+            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}")) +
+            "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count + ":" + next.Held.Count;
         signature += "|" + string.Join('|', state.Instances.Where(i => i.CrawlPlayback.Length > 0 || RowOf(i.InstanceId, rows)?.DataBinding?.Remote == true)
             .Select(i => $"{i.InstanceId}:{i.CrawlPlayback}:{i.ProgramRevision}:{i.CrawlPendingRevision}:{i.Preparation}:{i.Warning}"));
         if (signature == _stripSignature) return;
@@ -356,7 +370,7 @@ public sealed partial class GraphicsPlayoutService
         var hiddenPlain = 0;
         foreach (var plain in NonInstanceHideableRows(Playlist).ToArray()) { HideNonInstance(plain); hiddenPlain++; }
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = hiddenPlain > 0 ? "All graphics hidden." : "Nothing is on Program." };
-        foreach (var instance in state.Instances.Where(i => IsOnProgram(i) || i.ShowPending).ToArray()) {
+        foreach (var instance in state.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || i.ShowPending).ToArray()) {
             result = await Hide(instance.InstanceId, cancellation);
             if (!result.Accepted) return result;
         }
@@ -412,12 +426,15 @@ public sealed partial class GraphicsPlayoutService
         var draft = new NativeGraphicsDraft(templateId, version, fields, row.Style, motion, placement, Image: row.Image) { BrandOverrides = row.BrandOverrides };
         // Row override -> show palette (graphics styles slice 1). Compatibility looks keep their appearance.
         var palette = declarative ? draft.PaletteWire(_library.EffectivePalette) : null;
+        // P2: the slot this row claims on Show (its choice or the family default); never sent when slots are off.
+        var (slot, stack) = SlotFields(row, installed);
         if (state.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } existing) {
             var body = new Dictionary<string, object?> {
                 ["instanceId"] = id, ["templateId"] = templateId, ["templateVersion"] = version, ["scope"] = "global", ["sceneId"] = "",
                 ["fields"] = fields, ["style"] = draft.StyleWire(), ["animations"] = motion, ["placement"] = placement, ["image"] = row.Image };
             if (palette is not null) body["palette"] = palette;
             if (identity is not null) body["binding"] = identity;
+            if (_slotsEnabled) { body["slot"] = slot; body["stack"] = stack; }
             var created = await Send("graphics.instance.create", body, cancellation);
             if (!created.Accepted) return created;
             if (created.CurrentRevision < 1 || created.InstanceId != id) return Refuse("The native create result has no matching revision identity.");
@@ -426,6 +443,13 @@ public sealed partial class GraphicsPlayoutService
             return created with { Reason = "Ready." };
         }
         if (configureClock) await ConfigureClock(row, existing, cancellation);
+        // P2: slot metadata must travel alone (graphics-slot-metadata-must-be-separate), before the cue refresh. It never
+        // bumps the revision and never touches Program: an on-air instance occupies its new slot from its next Show.
+        if (_slotsEnabled && (existing.Slot != slot || existing.Stack != stack)) {
+            var moved = await Send("graphics.instance.update", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision, ["target"] = "cue", ["slot"] = slot, ["stack"] = stack }, cancellation);
+            if (!moved.Accepted) return moved;
+            existing = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
+        }
         // Only the cue copy is refreshed. Program changes only on the next Show or on an explicit
         // Update on air (UpdateRowOnAirAsync, target=program, no replayed entrance), never here.
         var designChanged = existing.TemplateVersion != version || existing.Animations != motion;
@@ -505,10 +529,12 @@ public sealed partial class GraphicsPlayoutService
     private async Task<NativeGraphicsOperationResult> Hide(string instanceId, CancellationToken cancellation)
     {
         CancelAutoOut(instanceId);
+        lock (_showsInFlight) _showsAwaitingProgram.Remove(instanceId); // a Hide ends the "showing" window
         if (RowOf(instanceId) is { IsNonInstance: true } plain) return HideNonInstance(plain);
         var state = Available(); _epoch = state.CoreEpoch;
         if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance) return Refuse("That graphic no longer exists.");
-        if (!(instance.ProgramRevision > 0 || instance.ShowPending)) return Refuse("That graphic is not on Program.");
+        // A waiting graphic (P2) holds its slot without a Program revision: Hide cancels the wait.
+        if (!(instance.ProgramRevision > 0 || instance.ShowPending || instance.Visibility == "waiting-for-slot")) return Refuse("That graphic is not on Program.");
         return await Send("graphics.instance.trigger", new() { ["instanceId"] = instanceId, ["expectedRevision"] = instance.Revision, ["action"] = "hide" }, cancellation);
     }
 
@@ -538,7 +564,7 @@ public sealed partial class GraphicsPlayoutService
         _clock.Disarmed(instanceId); // the timer fired: no countdown remains, even if the hide is refused
         source.Dispose();
         if (_observe() is not { } state || state.CoreEpoch != epoch) return;
-        if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance || !(instance.ProgramRevision > 0 || instance.ShowPending)) { Observe(state); return; }
+        if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance || !(instance.ProgramRevision > 0 || instance.ShowPending || instance.Visibility == "waiting-for-slot")) { Observe(state); return; }
         await Run(() => Hide(instanceId, CancellationToken.None), instanceId);
     }
     private void CancelAutoOut(string instanceId)
@@ -566,7 +592,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     // ---- plumbing ---------------------------------------------------------------------
-    private string[]? OnProgramIds() => _observe()?.Instances.Where(i => IsOnProgram(i) || i.ShowPending).Select(i => i.InstanceId).ToArray();
+    private string[]? OnProgramIds() => _observe()?.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || i.ShowPending).Select(i => i.InstanceId).ToArray();
     private void Mark(string[]? ids, int delta)
     {
         if (ids is null) return;

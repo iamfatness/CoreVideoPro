@@ -794,6 +794,65 @@
           }
         ]
       }
+    },
+    {
+      "name": "graphics-playlist-slot-set-unknown-slot-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.slot.set\", \"args\": [\"guest\", \"middle\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "slot must be blank or one of: lower-third, corner-tl, corner-tr, corner-bl, corner-br, scoreboard, ticker, clock, full-screen, free."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "slot must be blank or one of: lower-third, corner-tl, corner-tr, corner-bl, corner-br, scoreboard, ticker, clock, full-screen, free."
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.slot.set",
+            "args": [
+              "guest",
+              "middle",
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-slot-set-valid-slot-succeeds",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.slot.set\", \"args\": [\"title\", \"lower-third\", true]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.slot.set",
+            "args": [
+              "title",
+              "lower-third",
+              true
+            ]
+          }
+        ]
+      }
     }
   ],
   "snapshot": [

@@ -247,5 +247,5 @@ public sealed partial class StudioViewModel
     private Task _graphicsSocialShutdown = Task.CompletedTask;
     internal GraphicsSocialReviewViewModel GraphicsSocialReview =>
         _graphicsSocialReview ??= new(GraphicsLibrary,
-            (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).CreateSocialPlayout(), _dispatcher);
+            (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).CreateSocialPlayout(slotsEnabled: true), _dispatcher);
 }

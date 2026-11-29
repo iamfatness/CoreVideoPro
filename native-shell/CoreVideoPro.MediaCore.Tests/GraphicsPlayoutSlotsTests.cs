@@ -1,0 +1,355 @@
+using System.Text.Json;
+using CoreVideoPro.MediaCore.Contracts;
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using Xunit;
+
+namespace CoreVideoPro.MediaCore.Tests;
+
+/// <summary>Graphics operate P2 Task 6: playout sends slots, configures the core once per epoch, predicts what a Show
+/// replaces or hides, and counts suspended / waiting graphics as held, never on air.</summary>
+public sealed class GraphicsPlayoutSlotsTests : IDisposable
+{
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "cvp-graphics-slots-" + Guid.NewGuid().ToString("N"));
+    private readonly List<(string Action, JsonElement Body)> _commands = [];
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private bool _showDoesNotLand;
+    private const string GuestId = "playlist-guest-0123456789ab";
+
+    private static NativeGraphicsTemplate Template(string id, string family, string runtime, params string[] fields) => new() {
+        TemplateId = id, TemplateVersion = 1, Name = id, Family = family, Runtime = runtime, ManifestHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id))).ToLowerInvariant(),
+        Definition = JsonSerializer.SerializeToElement(new { templateId = id, templateVersion = 1 }),
+        Fields = fields.Select(f => new NativeGraphicsTemplateField { Id = f, Type = "string", Default = JsonSerializer.SerializeToElement("") }).ToArray() };
+    private static SourceInstanceIdentity Identity(string sourceId) => new() { SourceId = sourceId, InstanceId = sourceId + "-gen-1", ProcessEpoch = "zoom-a", Generation = 1 };
+
+    private NativeGraphicsState _state = new() {
+        CoreEpoch = "core-a", SchemaVersion = 1,
+        Templates = [Template("compact-solid", "lower-third", "compatibility"), Template("centered-title", "title", "declarative", "heading", "subtitle"),
+            Template("corner-logo", "bug", "declarative")],
+        Sources = [new() { VideoOn = true, DisplayName = "Ada", Identity = Identity("zoom:7") }]
+    };
+
+    private static readonly GraphicsPlaylistRow GuestRow = new() { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", TemplateId = "compact-solid", TemplateVersion = 1 };
+    private static readonly GraphicsPlaylistRow TitleRow = new() { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Show title", TemplateId = "centered-title", TemplateVersion = 1, Slot = GraphicsSlots.LowerThird };
+    private static readonly GraphicsPlaylistRow SponsorRow = new() { Id = "sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card" };
+    private static readonly GraphicsPlaylistRow LogoRow = new() { Id = "logo", Kind = GraphicsPlaylistRow.Logo, Name = "Logo", TemplateId = "corner-logo", TemplateVersion = 1, Slot = GraphicsSlots.Free };
+
+    public void Dispose() { try { Directory.Delete(_directory, true); } catch (DirectoryNotFoundException) { } }
+
+    private NativeGraphicsState? Observe() => _state;
+    private Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken cancellation)
+    {
+        var input = JsonDocument.Parse(body).RootElement.Clone(); lock (_commands) _commands.Add((action, input));
+        var id = input.TryGetProperty("instanceId", out var rawId) ? rawId.GetString()! : "";
+        long revision = 1;
+        NativeGraphicsInstance[] Map(Func<NativeGraphicsInstance, NativeGraphicsInstance> change) => _state.Instances.Select(i => i.InstanceId == id ? change(i) : i).ToArray();
+        switch (action) {
+            case "graphics.instance.create":
+                _state = _state with { Instances = [.. _state.Instances, new() { InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!,
+                    TemplateVersion = input.GetProperty("templateVersion").GetInt32(), Scope = "global",
+                    Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
+                    Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
+                    Slot = input.TryGetProperty("slot", out var slot) ? slot.GetString()! : GraphicsSlots.Free, Stack = input.TryGetProperty("stack", out var stack) && stack.GetBoolean() }] };
+                break;
+            case "graphics.instance.update":
+                if (input.TryGetProperty("slot", out var newSlot)) {
+                    // Slot metadata never bumps the revision (graphics-slot-metadata-updated).
+                    revision = _state.Instances.Single(i => i.InstanceId == id).Revision;
+                    _state = _state with { Instances = Map(i => i with { Slot = newSlot.GetString()!, Stack = input.TryGetProperty("stack", out var s) && s.GetBoolean() }) };
+                    return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "graphics-slot-metadata-updated" });
+                }
+                revision = _state.Instances.Single(i => i.InstanceId == id).Revision + 1;
+                _state = _state with { Instances = Map(i => i with { Revision = revision,
+                    Fields = input.TryGetProperty("fields", out var f) ? JsonSerializer.Deserialize<NativeGraphicsFields>(f, Json)! : i.Fields,
+                    TemplateVersion = input.TryGetProperty("templateVersion", out var version) ? version.GetInt32() : i.TemplateVersion,
+                    Animations = input.TryGetProperty("animations", out var animations) ? JsonSerializer.Deserialize<NativeGraphicsAnimations>(animations, Json)! : i.Animations,
+                    Palette = input.TryGetProperty("palette", out var palette) ? (palette.ValueKind == JsonValueKind.Object ? palette.Clone() : null) : i.Palette }) };
+                break;
+            case "graphics.instance.cue":
+                var expected = input.GetProperty("expectedRevision").GetInt64();
+                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = false, Cued = true }) };
+                break;
+            case "graphics.instance.trigger":
+                _state = input.GetProperty("action").GetString() switch {
+                    "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, Visibility = "visible", CueRevision = 0, Cued = false }) },
+                    "hide" => _state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden", SlotWaitFor = "" }) },
+                    _ => _state };
+                break;
+        }
+        return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "accepted" });
+    }
+    private (string Action, JsonElement Body)[] Commands { get { lock (_commands) return [.. _commands]; } }
+
+    private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> Build(bool slotsEnabled = true, params GraphicsPlaylistRow[] rows)
+    {
+        var session = new GraphicsWorkspaceSession(Invoke, Observe); session.Observe(_state);
+        var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
+        var service = new GraphicsPlayoutService(library, Invoke, Observe, (_, _) => Task.CompletedTask, slotsEnabled: slotsEnabled);
+        Assert.True(await library.SavePlaylistAsync(rows.Length > 0 ? rows : [GuestRow, TitleRow, SponsorRow, LogoRow]), library.Status);
+        lock (_commands) _commands.Clear();
+        return (library, service);
+    }
+
+    private static NativeGraphicsSlots Occupancy(params (string Slot, string Id)[] occupants) => new() {
+        Configured = true,
+        Occupancy = occupants.GroupBy(o => o.Slot).ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(o => o.Id).ToArray()) };
+    private static NativeGraphicsInstance OnAir(string id, string templateId, string name = "", string slot = GraphicsSlots.Free) => new() {
+        InstanceId = id, TemplateId = templateId, TemplateVersion = 1, Revision = 1, ProgramRevision = 1, Visibility = "visible",
+        Fields = new() { Name = name }, Slot = slot, OccupiedSlot = slot == GraphicsSlots.Free ? "" : slot };
+    private static GraphicsPlaylistEntry Guest => new("guest", "zoom:7", "Ada", "Host");
+
+    [Fact] public async Task CreateCarriesTheFamilyDefaultSlotWhenEnabled()
+    {
+        var (_, service) = await Build();
+        var result = await service.EnsureInstanceAsync(Guest);
+        Assert.True(result.Accepted, result.Reason);
+        var create = Commands.Single(c => c.Action == "graphics.instance.create").Body;
+        Assert.Equal("lower-third", create.GetProperty("slot").GetString());
+        Assert.False(create.GetProperty("stack").GetBoolean());
+    }
+
+    [Fact] public async Task CreateCarriesNoSlotFieldsWhenDisabled()
+    {
+        var (_, service) = await Build(slotsEnabled: false);
+        var result = await service.EnsureInstanceAsync(Guest);
+        Assert.True(result.Accepted, result.Reason);
+        var create = Commands.Single(c => c.Action == "graphics.instance.create").Body;
+        Assert.False(create.TryGetProperty("slot", out _));
+        Assert.False(create.TryGetProperty("stack", out _));
+        Assert.False(create.TryGetProperty("slotGroup", out _));
+    }
+
+    [Fact] public async Task ASlotChangeIsSentAloneBeforeTheCueUpdate()
+    {
+        var id = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(TitleRow));
+        _state = _state with { Instances = [new() { InstanceId = id, TemplateId = "centered-title", TemplateVersion = 1, Revision = 3, Slot = GraphicsSlots.Free,
+            Animations = GraphicsPlayoutService.Motion }] };
+        var (_, service) = await Build();
+        var result = await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(TitleRow));
+        Assert.True(result.Accepted, result.Reason);
+        var commands = Commands.Where(c => c.Action.StartsWith("graphics.instance.", StringComparison.Ordinal)).ToArray();
+        Assert.Equal("graphics.instance.update", commands[0].Action);
+        var first = commands[0].Body;
+        Assert.Equal(["clientId", "coreEpoch", "expectedRevision", "instanceId", "requestId", "schemaVersion", "slot", "stack", "target"],
+            first.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal("cue", first.GetProperty("target").GetString());
+        Assert.Equal("lower-third", first.GetProperty("slot").GetString());
+        Assert.False(first.GetProperty("stack").GetBoolean());
+        Assert.Equal(3, first.GetProperty("expectedRevision").GetInt64());
+        // Then the ordinary cue path: the field refresh (cue target) and the cue itself.
+        Assert.Contains(commands.Skip(1), c => c.Action == "graphics.instance.cue");
+        Assert.DoesNotContain(commands.Skip(1), c => c.Body.TryGetProperty("slot", out _));
+    }
+
+    [Fact] public async Task AMatchingSlotSendsNoMetadataUpdate()
+    {
+        var (_, service) = await Build();
+        Assert.True((await service.EnsureInstanceAsync(Guest)).Accepted);
+        lock (_commands) _commands.Clear();
+        Assert.True((await service.EnsureInstanceAsync(Guest)).Accepted);
+        Assert.DoesNotContain(Commands, c => c.Body.TryGetProperty("slot", out _));
+    }
+
+    [Fact] public async Task OutcomeNamesTheLowerThirdItWillReplace()
+    {
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird)], Slots = Occupancy((GraphicsSlots.LowerThird, GuestId)) };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        Assert.Equal("Guest name · Ada", Assert.Single(service.Strip.OnProgram).Label);
+        var outcome = service.OutcomeOf(GraphicsPlayoutService.EntryFor(TitleRow));
+        Assert.Equal(GuestId, Assert.Single(outcome.Replaces).InstanceId);
+        Assert.Empty(outcome.Hides);
+        Assert.Equal("will replace Guest name · Ada", service.HintOf(GraphicsPlayoutService.EntryFor(TitleRow)));
+    }
+
+    [Fact] public async Task OutcomeForAFullScreenListsWhatItHides()
+    {
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird)], Slots = Occupancy((GraphicsSlots.LowerThird, GuestId)) };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        var outcome = service.OutcomeOf(GraphicsPlayoutService.EntryFor(SponsorRow));
+        Assert.Empty(outcome.Replaces);
+        Assert.Equal(GuestId, Assert.Single(outcome.Hides).InstanceId);
+        Assert.Equal("hides Guest name · Ada until it ends", service.HintOf(GraphicsPlayoutService.EntryFor(SponsorRow)));
+    }
+
+    [Fact] public async Task OutcomeUnderAFullScreenSaysItStaysHidden()
+    {
+        _state = _state with { Instances = [OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen)], Slots = Occupancy((GraphicsSlots.FullScreen, "playlist-sponsor")) };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        var outcome = service.OutcomeOf(GraphicsPlayoutService.EntryFor(TitleRow));
+        Assert.Equal("Sponsor card", outcome.HeldUnder);
+        Assert.Equal("stays hidden under Sponsor card", service.HintOf(GraphicsPlayoutService.EntryFor(TitleRow)));
+    }
+
+    [Fact] public async Task OutcomeJoinsReplaceAndHideWithADot()
+    {
+        _state = _state with { Instances = [OnAir("playlist-title", "centered-title", "", GraphicsSlots.LowerThird), OnAir("graphic-sponsor-2", "corner-logo", "Promo", GraphicsSlots.FullScreen)],
+            Slots = Occupancy((GraphicsSlots.LowerThird, "playlist-title"), (GraphicsSlots.FullScreen, "graphic-sponsor-2")) };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        Assert.Equal("will replace Promo · hides Show title until it ends", service.HintOf(GraphicsPlayoutService.EntryFor(SponsorRow)));
+    }
+
+    [Fact] public async Task FreeOrStackOrAlreadyOnAirHasNoHint()
+    {
+        var titleId = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(TitleRow));
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird)], Slots = Occupancy((GraphicsSlots.LowerThird, GuestId), (GraphicsSlots.CornerTopRight, "graphic-bug")) };
+        var stacked = TitleRow with { Id = "stacked", Stack = true };
+        var (_, service) = await Build(true, GuestRow, TitleRow, SponsorRow, LogoRow, stacked);
+        service.Observe(_state);
+        Assert.Equal("", service.HintOf(GraphicsPlayoutService.EntryFor(LogoRow)));
+        Assert.Equal("", service.HintOf(GraphicsPlayoutService.EntryFor(stacked)));
+        // The title is already on Program in the lower third: showing it again replaces nothing.
+        _state = _state with { Instances = [OnAir(titleId, "centered-title", "", GraphicsSlots.LowerThird)], Slots = Occupancy((GraphicsSlots.LowerThird, titleId)) };
+        service.Observe(_state);
+        Assert.Equal("", service.HintOf(GraphicsPlayoutService.EntryFor(TitleRow)));
+        // A core without slots predicts nothing.
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird)], Slots = null };
+        service.Observe(_state);
+        Assert.Equal("", service.HintOf(GraphicsPlayoutService.EntryFor(TitleRow)));
+    }
+
+    [Fact] public async Task SuspendedIsHeldNotOnProgram()
+    {
+        _state = _state with {
+            Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "suspended", SuspendedBy = ["playlist-sponsor"] },
+                OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen)],
+            Slots = Occupancy((GraphicsSlots.LowerThird, GuestId), (GraphicsSlots.FullScreen, "playlist-sponsor")) };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        Assert.DoesNotContain(service.Strip.OnProgram, i => i.InstanceId == GuestId);
+        var held = Assert.Single(service.Strip.Held);
+        Assert.Equal(GuestId, held.InstanceId);
+        Assert.Equal("suspended", held.Held);
+        Assert.Equal("Sponsor card", held.HeldBy);
+        Assert.False(service.LowerThirdOnAir);
+        Assert.False(GraphicsPlayoutService.IsOnProgram(_state.Instances[0]));
+    }
+
+    [Fact] public async Task ASuspensionExitIsAlreadyHeld()
+    {
+        // The first ~200 ms of a suspension the core reports visibility "exiting" with suspendedBy set: held, not on air.
+        _state = _state with {
+            Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "exiting", SuspendedBy = ["playlist-sponsor"] },
+                OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen)] };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        Assert.Equal("suspended", Assert.Single(service.Strip.Held).Held);
+        Assert.Equal("playlist-sponsor", Assert.Single(service.Strip.OnProgram).InstanceId);
+    }
+
+    [Fact] public async Task AWaitingInstanceIsHeldUnderTheOccupantItWaitsFor()
+    {
+        _state = _state with { Instances = [OnAir("playlist-title", "centered-title", "", GraphicsSlots.LowerThird) with { ProgramRevision = 0, Visibility = "building-out" },
+            OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "waiting-for-slot", SlotWaitFor = "playlist-title" }] };
+        var (_, service) = await Build();
+        service.Observe(_state);
+        var held = Assert.Single(service.Strip.Held);
+        Assert.Equal("waiting", held.Held);
+        Assert.Equal("Show title", held.HeldBy);
+        Assert.Empty(service.Strip.OnProgram);
+    }
+
+    [Fact] public async Task HideCancelsAWaitingInstance()
+    {
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { ProgramRevision = 0, Visibility = "waiting-for-slot", SlotWaitFor = "graphic-x" }] };
+        var (_, service) = await Build();
+        var result = await service.PlayOutAsync(GuestId);
+        Assert.True(result.Accepted, result.Reason);
+        var hide = Commands.Single(c => c.Action == "graphics.instance.trigger").Body;
+        Assert.Equal("hide", hide.GetProperty("action").GetString());
+        Assert.Equal(GuestId, hide.GetProperty("instanceId").GetString());
+    }
+
+    [Fact] public async Task ClearAllAlsoHidesHeldGraphics()
+    {
+        _state = _state with { Instances = [OnAir(GuestId, "compact-solid", "Ada", GraphicsSlots.LowerThird) with { Visibility = "suspended", SuspendedBy = ["playlist-sponsor"] },
+            OnAir("playlist-sponsor", "image-sponsor", "", GraphicsSlots.FullScreen)] };
+        var (_, service) = await Build();
+        Assert.True((await service.PlayOutAllAsync()).Accepted);
+        Assert.Equal([GuestId, "playlist-sponsor"], Commands.Where(c => c.Action == "graphics.instance.trigger").Select(c => c.Body.GetProperty("instanceId").GetString()).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact] public async Task UnconfiguredCoreIsConfiguredOncePerEpoch()
+    {
+        var (library, service) = await Build();
+        Assert.True(await library.SaveSlotSettingsAsync(new GraphicsSlotSettings { ReplaceTiming = GraphicsSlots.Wait, LowerThirdSuspendsTileNames = false }), library.Status);
+        lock (_commands) _commands.Clear();
+        _state = _state with { Slots = new() { Configured = false } };
+        service.Observe(_state);
+        service.Observe(_state);
+        var configure = Assert.Single(Commands, c => c.Action == "graphics.slots.configure").Body;
+        Assert.Equal("wait", configure.GetProperty("replaceTiming").GetString());
+        Assert.False(configure.GetProperty("lowerThirdSuspendsTileNames").GetBoolean());
+        Assert.Equal("core-a", configure.GetProperty("coreEpoch").GetString());
+        _state = _state with { CoreEpoch = "core-b" };
+        service.Observe(_state);
+        service.Observe(_state);
+        Assert.Equal(2, Commands.Count(c => c.Action == "graphics.slots.configure"));
+    }
+
+    [Fact] public async Task AConfiguredCoreOrSlotsOffSendsNoConfigure()
+    {
+        var (_, service) = await Build();
+        _state = _state with { Slots = new() { Configured = true } };
+        service.Observe(_state);
+        var (_, off) = await Build(slotsEnabled: false);
+        _state = _state with { CoreEpoch = "core-c", Slots = new() { Configured = false } };
+        off.Observe(_state);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.slots.configure");
+    }
+
+    [Fact] public async Task ConfigureSlotsSendsBothKeysUnderTheWireName()
+    {
+        var (_, service) = await Build();
+        var result = await service.ConfigureSlotsAsync(new GraphicsSlotSettings());
+        Assert.True(result.Accepted, result.Reason);
+        var body = Commands.Single(c => c.Action == "graphics.slots.configure").Body;
+        Assert.Equal("overlap", body.GetProperty("replaceTiming").GetString());
+        Assert.True(body.GetProperty("lowerThirdSuspendsTileNames").GetBoolean());
+        Assert.False(body.TryGetProperty("instanceId", out _));
+    }
+
+    [Fact] public async Task AnAcceptedShowCountsAsShowingUntilTheCoreReportsIt()
+    {
+        // P1 carry-over: the window between an accepted Show and the snapshot that reports it on Program.
+        _showDoesNotLand = true;
+        var (_, service) = await Build();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        var id = GraphicsPlayoutService.InstanceIdFor(entry);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        Assert.Equal([id], service.ShowsPending("title"));
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ProgramRevision = 1, Visibility = "visible" }).ToArray() };
+        service.Observe(_state);
+        Assert.Empty(service.ShowsPending("title"));
+    }
+
+    [Fact] public async Task AShowThatLandsHeldIsSettled()
+    {
+        _showDoesNotLand = true;
+        var (_, service) = await Build();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ProgramRevision = 1, Visibility = "suspended", SuspendedBy = ["playlist-sponsor"] }).ToArray() };
+        service.Observe(_state);
+        Assert.Empty(service.ShowsPending("title"));
+    }
+
+    [Fact] public async Task AToggleInTheWindowHidesAfterTheShow()
+    {
+        _showDoesNotLand = true;
+        var (_, service) = await Build();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        var id = GraphicsPlayoutService.InstanceIdFor(entry);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        var pending = service.ShowsPending("title");
+        Assert.NotEmpty(pending);
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ProgramRevision = 1, Visibility = "visible" }).ToArray() };
+        var hidden = await service.HideAfterShowAsync("title", pending);
+        Assert.True(hidden.Accepted, hidden.Reason);
+        Assert.Equal(1, Commands.Count(c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "show"));
+        Assert.Contains(Commands, c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide" && c.Body.GetProperty("instanceId").GetString() == id);
+    }
+}
