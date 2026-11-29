@@ -44,7 +44,8 @@ void GraphicsInstances::observeProgramScene(const std::string& onAirSceneId, boo
 // - follow tie, `to` not tied: present -> exit;
 // - follow tie, `to` tied: present -> stays (no replay); held down by a manual
 //   Hide while Program stays inside its set -> stays hidden; else an entry
-//   candidate;
+//   candidate (a row still playing its exit counts as absent, so a quick cut
+//   back re-enters it);
 // - legacy scope ("scene", no follow) on Program: held outside its scenes,
 //   released inside them; it never auto-shows;
 // - global on Program: held in its except scenes, released elsewhere.
@@ -63,12 +64,22 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
     if (instance.preparation == "failed") return "graphics-preparation-failed";
     return {};
   };
+  const auto now = monotonicMs_();
+  // A row playing its own exit (a cut away, a Hide, a replace) is leaving air:
+  // it is absent for every rule. A cut back into its scenes re-enters it (the
+  // entrance replaces the exit, same Program revision, no flash), and it is
+  // never exited or held a second time. A suspension exit is not leaving: a
+  // suspended row stays on Program.
+  const auto leaving = [&](const Instance& instance) {
+    return instance.program && instance.suspendedBy.empty() && !instance.showPending &&
+        instance.slotWaitFor.empty() && motionPhase(instance, now) == "exiting";
+  };
   for (const auto* item : orderedInstances()) {
     const auto& instance = *item;
     if (riders.count(instance.id)) continue;
     const auto& ties = instance.ties;
     if (ties.followScene) {
-      const bool present = instance.program || instance.showPending || !instance.slotWaitFor.empty();
+      const bool present = (instance.program || instance.showPending || !instance.slotWaitFor.empty()) && !leaving(instance);
       if (!ties.ties(to)) {
         if (present) plan.exit.push_back(instance.id);
         continue;
@@ -81,7 +92,7 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
       candidates.push_back(item);
       continue;
     }
-    if (!instance.program) continue;
+    if (!instance.program || leaving(instance)) continue;
     const bool belongs = ties.scoped() ? ties.ties(to) : !ties.excepts(to);
     const bool held = sceneHeld(instance);
     if (!belongs && !held) plan.hold.push_back(instance.id);

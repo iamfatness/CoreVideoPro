@@ -1,6 +1,7 @@
 #include "graphics/GraphicsInstances.h"
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -760,4 +761,75 @@ TEST(GraphicsSceneTies, AutomationShowInAnExceptScenePresentsHeld) {
   cut(state, "interview");
   EXPECT_EQ(Ids{"a"}, cutList(state, "restored"));
   EXPECT_EQ(Ids{}, ids(rowFor(state, "a").get("suspendedBy")));
+}
+
+// Fix round 1: a row playing its exit is absent for entry (coordinator ruling).
+TEST(GraphicsSceneTies, CutBackWhileTheExitPlaysReentersTheTiedRow) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  const auto r = rowFor(state, "t").getNumber("programRevision");
+  cut(state, "intro");
+  ASSERT_EQ("exiting", visibility(state, "t"));
+  now = 100;
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t"}, occupancy(state, "corner-tr"));
+  EXPECT_EQ(r, rowFor(state, "t").getNumber("programRevision"));  // same revision: no flash, no new instance
+  now = 500; state.observe({});
+  EXPECT_EQ("on-air", visibility(state, "t"));
+  EXPECT_EQ(r, rowFor(state, "t").getNumber("programRevision"));
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "interview";
+  state.append(plan, false, {}, GraphicsInstances::ScopePass::Global);
+  EXPECT_EQ(1, std::count_if(plan.layers.begin(), plan.layers.end(),
+      [](const auto& layer) { return layer.layerId == "graphics:t"; }));
+  // Leaving again exits it once more.
+  cut(state, "intro");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "exited"));
+}
+
+TEST(GraphicsSceneTies, CutBackAfterTheExitFinishedReentersTheTiedRow) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  cut(state, "intro");
+  now = 250; state.observe({});
+  ASSERT_EQ("hidden", visibility(state, "t"));
+  ASSERT_EQ(0., rowFor(state, "t").getNumber("programRevision"));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+}
+
+TEST(GraphicsSceneTies, RowHiddenInsideItsSetStaysDownWhileItsExitPlays) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview", "panel"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_TRUE(trigger(state, "t", "hide")) << reason(state);
+  ASSERT_EQ("exiting", visibility(state, "t"));
+  now = 100;
+  cut(state, "panel");  // ruling 2: hidden until the next entry into the set
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{}, cutList(state, "exited"));
+  now = 500; state.observe({});
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ("hidden-until-entry", rowFor(state, "t").getString("tieHold"));
+}
+
+TEST(GraphicsSceneTies, GlobalRowExitingFromAHideIsNotHeldByAnExceptCut) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "bug", "corner-tr", {"slides"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "bug")); drawProgram(state);
+  ASSERT_TRUE(trigger(state, "bug", "hide"));
+  cut(state, "slides");
+  EXPECT_EQ(Ids{}, cutList(state, "held"));
+  now = 500; state.observe({});
+  EXPECT_EQ(0., rowFor(state, "bug").getNumber("programRevision"));
 }
