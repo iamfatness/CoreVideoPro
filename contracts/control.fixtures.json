@@ -645,6 +645,155 @@
       "expect": {
         "status": 200
       }
+    },
+    {
+      "name": "graphics-row-toggle-passes-args",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.toggle\", \"args\": [\"guest\", \"zoom:7\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.row.toggle",
+            "args": [
+              "guest",
+              "zoom:7"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-row-toggle-needs-row",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.toggle\"}"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "ok": false,
+          "error": "Action 'graphics.row.toggle' requires parameter 'rowId' at position 0."
+        },
+        "invocations": []
+      }
+    },
+    {
+      "name": "graphics-row-toggle-unknown-row-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.toggle\", \"args\": [\"nope\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "Playlist row 'nope' does not exist."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "Playlist row 'nope' does not exist."
+        },
+        "invocations": [
+          {
+            "action": "graphics.row.toggle",
+            "args": [
+            "nope",
+            null
+          ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-row-update-clean-row-succeeds",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.update\", \"args\": [\"title\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.row.update",
+            "args": [
+              "title"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-data-publish-passes-row",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.data.publish\", \"args\": [\"standings\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.data.publish",
+            "args": [
+              "standings"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-layout-cancel-takes-no-args",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.layout.cancel\"}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.layout.cancel",
+            "args": []
+          }
+        ]
+      }
     }
   ],
   "snapshot": [

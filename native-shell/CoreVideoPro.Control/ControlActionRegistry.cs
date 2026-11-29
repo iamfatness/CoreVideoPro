@@ -260,6 +260,15 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("layoutId", s, true) }),
             new("graphics.layout.take", "Cue and Take shot layout", "graphics.layout.cue followed by the ordinary Take. A layout with no scene and no rows (Clean) only plays out.",
                 new[] { new ControlParam("layoutId", s, true) }),
+            // Studio graphics rail (P1): the per-row toggle, Update on air and the rail's other controls. Never confirm: confirmation is UI-only.
+            new("graphics.row.toggle", "Toggle graphic", "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }),
+            new("graphics.row.update", "Update graphic on air", "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).",
+                new[] { new ControlParam("rowId", s, true) }),
+            new("graphics.palette.updateOnAir", "Update palette on air", "Carry the show palette to every graphic on Program without replaying entrances."),
+            new("graphics.layout.cancel", "Cancel shot layout", "Cancel the shot layout that is cueing or preparing. Program is unchanged."),
+            new("graphics.data.publish", "Publish graphics data", "Publish the row's staged local data revision to the graphics that bind it.",
+                new[] { new ControlParam("rowId", s, true) }),
 
             // ---- Audio ------------------------------------------------------------------
             new("audio.zoomMode.set", "Zoom audio mode", "Choose independently routed ISO stems or Zoom's combined fallback mix.",

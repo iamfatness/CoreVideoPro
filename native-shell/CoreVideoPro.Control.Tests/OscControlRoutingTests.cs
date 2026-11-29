@@ -148,6 +148,22 @@ public sealed class OscControlRoutingTests
     }
 
     [Fact]
+    public void Feedback_PublishesRowUpdatePending()
+    {
+        var state = ControlState.Empty with
+        {
+            GraphicsPlaylist = new[]
+            {
+                new ControlGraphicsPlaylistRow("title", "title", "Title", "", 0, OnProgram: true, UpdatePending: true),
+                new ControlGraphicsPlaylistRow("logo", "logo", "Logo", "", 0)
+            }
+        };
+        var byAddress = OscFeedback.Encode(state, new OscAddressMap()).ToDictionary(m => m.Address, m => m.Args);
+        Assert.Equal(1, byAddress["/cvp/state/graphics/row/title/updatePending"][0]);
+        Assert.Equal(0, byAddress["/cvp/state/graphics/row/logo/updatePending"][0]);
+    }
+
+    [Fact]
     public void Manifest_CoversEveryActionWithAnOscAddress_AndSerializes()
     {
         var manifest = ControlManifest.Build();

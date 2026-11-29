@@ -228,6 +228,24 @@ public sealed class ControlActionRegistryTests
     }
 
     [Fact]
+    public void RegistryExposesTheFiveNewGraphicsIds()
+    {
+        var s = ControlParamType.String;
+        void Params(string id, params (string Name, ControlParamType Type, bool Required)[] expected)
+        {
+            Assert.True(ControlActionRegistry.TryGet(id, out var action), $"missing action {id}");
+            Assert.Equal(expected, action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        }
+        Params("graphics.row.toggle", ("rowId", s, true), ("sourceId", s, false));
+        Params("graphics.row.update", ("rowId", s, true));
+        Params("graphics.palette.updateOnAir");
+        Params("graphics.layout.cancel");
+        Params("graphics.data.publish", ("rowId", s, true));
+        Assert.False(ControlActionRegistry.TryBind("graphics.row.update", System.Array.Empty<object?>(), out _, out var error));
+        Assert.Contains("rowId", error);
+    }
+
+    [Fact]
     public void GraphicsStripAndPlaylistSerializeForFeedback()
     {
         var state = new ControlState

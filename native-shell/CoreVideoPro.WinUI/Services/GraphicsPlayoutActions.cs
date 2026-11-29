@@ -17,7 +17,9 @@ public static class GraphicsPlayoutActions
     public const string PlayIn = "graphics.playIn", ToPreview = "graphics.toPreview", PlayOut = "graphics.playOut",
         PreviewRemove = "graphics.preview.remove", PlayOutAll = "graphics.playOutAll", PreviewClear = "graphics.preview.clear",
         PlaylistDefault = "graphics.playlist.default", HotkeySet = "graphics.playlist.hotkey.set",
-        LayoutCue = "graphics.layout.cue", LayoutTake = "graphics.layout.take", LayoutSet = "graphics.layout.set", LayoutRemove = "graphics.layout.remove";
+        LayoutCue = "graphics.layout.cue", LayoutTake = "graphics.layout.take", LayoutSet = "graphics.layout.set", LayoutRemove = "graphics.layout.remove",
+        RowToggle = "graphics.row.toggle", RowUpdate = "graphics.row.update", PaletteUpdateOnAir = "graphics.palette.updateOnAir",
+        LayoutCancel = "graphics.layout.cancel", DataPublish = "graphics.data.publish";
 
     /// <summary>The in-process control surface, registered by MainWindow once it exists.</summary>
     public static Func<string, IReadOnlyList<object?>, CancellationToken, Task<ControlInvokeResult>>? Surface { get; set; }

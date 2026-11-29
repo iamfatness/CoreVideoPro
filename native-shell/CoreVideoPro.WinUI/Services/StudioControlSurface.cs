@@ -83,6 +83,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
+        "graphics.row.toggle", "graphics.row.update", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
         "audio.zoomMode.set", "audio.monitor.set", "audio.monitor.volume", "audio.route.set", "audio.masterLimiter.set",
         "audio.mastering.set", "audio.mastering.target", "audio.vst.scan",
         "multiview.layout.set", "multiview.tileCount.set",
@@ -623,6 +624,37 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return Graphics(await _vm.CueLayoutAsync(Str(args, 0)).ConfigureAwait(true));
             case "graphics.layout.take":
                 return Graphics(await _vm.CueAndTakeLayoutAsync(Str(args, 0)).ConfigureAwait(true));
+            // ---- Studio graphics rail (P1). Never confirms: confirmation is UI-only. ------------
+            case "graphics.row.toggle":
+            {
+                var rowId = Str(args, 0); var sourceId = Str(args, 1);
+                if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return RowNotFound(rowId);
+                var onAir = _vm.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).ToArray();
+                if (row.HasVariants && onAir.Select(i => i.SourceId).LastOrDefault(s => s.Length > 0) is { } visible) _lastShownVariant[rowId] = visible;
+                _lastShownVariant.TryGetValue(rowId, out var last);
+                var plan = GraphicsRowToggle.Plan(row, onAir.Select(i => i.SourceId).ToArray(), sourceId, last);
+                if (plan.Hide)
+                {
+                    var hide = plan.HideSourceId.Length > 0 ? onAir.Where(i => i.SourceId == plan.HideSourceId) : onAir;
+                    NativeGraphicsOperationResult hidden = new() { Accepted = true };
+                    foreach (var instance in hide.ToArray()) { hidden = await _vm.GraphicsPlayout.PlayOutAsync(instance.InstanceId).ConfigureAwait(true); if (!hidden.Accepted) break; }
+                    return Graphics(hidden);
+                }
+                if (ResolvePlaylistEntry(rowId, plan.ShowSourceId.Length > 0 ? plan.ShowSourceId : sourceId, out var entry) is { } refusal) return refusal;
+                var shown = await _vm.GraphicsPlayout.PlayInAsync(entry!).ConfigureAwait(true);
+                if (shown.Accepted && row.HasVariants) _lastShownVariant[rowId] = entry!.SourceId;
+                return Graphics(shown);
+            }
+            case "graphics.row.update":
+                if (_vm.GraphicsPlayout.Row(Str(args, 0)) is null) return RowNotFound(Str(args, 0));
+                return Graphics(await _vm.GraphicsPlayout.UpdateRowOnAirAsync(Str(args, 0)).ConfigureAwait(true));
+            case "graphics.palette.updateOnAir":
+                return Graphics(await _vm.GraphicsPlayout.UpdateOnAirAsync().ConfigureAwait(true));
+            case "graphics.layout.cancel":
+                return Graphics(await _vm.GraphicsPlayout.CancelLayoutAsync().ConfigureAwait(true));
+            case "graphics.data.publish":
+                if (_vm.GraphicsPlayout.Row(Str(args, 0)) is null) return RowNotFound(Str(args, 0));
+                return Graphics(await _vm.GraphicsPlayout.PublishDataAsync(Str(args, 0)).ConfigureAwait(true));
             case "graphics.caption.set":
                 _vm.CaptionText = Str(args, 0);
                 if (args.Count > 1 && args[1] is string speaker)
@@ -790,12 +822,18 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         previewSceneId = _vm.PreviewSceneId, activeSceneId = _vm.ActiveSceneId,
     }, PlayoutJson);
 
+    /// <summary>The refusal every graphics row action gives for an unknown rowId (the graphics.playIn text).</summary>
+    private static ControlInvokeResult RowNotFound(string rowId) => ControlInvokeResult.Fail(rowId.Length == 0 ? "rowId is required." : $"Playlist row '{rowId}' does not exist.");
+
+    /// <summary>The names-list line graphics.row.toggle last showed per row, so the toggle after a Hide shows the next line.</summary>
+    private readonly Dictionary<string, string> _lastShownVariant = new(StringComparer.Ordinal);
+
     /// <summary>rowId (+ optional sourceId) -> playable entry. Guest rows need a bound source: the
     /// given one, else the current Program subject. Other rows ignore sourceId.</summary>
     private ControlInvokeResult? ResolvePlaylistEntry(string rowId, string sourceId, out GraphicsPlaylistEntry? entry)
     {
         entry = null;
-        if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return ControlInvokeResult.Fail(rowId.Length == 0 ? "rowId is required." : $"Playlist row '{rowId}' does not exist.");
+        if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return RowNotFound(rowId);
         if (row.HasVariants)
         {
             // Names list: a named variant, else the next one after whatever is on Program.
@@ -828,7 +866,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     }
 
     private IReadOnlyList<ControlGraphicsPlaylistRow> ControlPlaylist() =>
-        _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs)).ToArray();
+        _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs,
+            _vm.GraphicsStrip.OnProgram.Any(i => i.RowId == r.Id), _vm.GraphicsStrip.OnPreview.Any(i => i.RowId == r.Id), _vm.GraphicsPlayout.RowDirtyOnAir(r.Id))).ToArray();
 
     private string PlaylistJson() => JsonSerializer.Serialize(new
     {

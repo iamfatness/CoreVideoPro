@@ -469,6 +469,28 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.row.toggle", title: "Toggle graphic", description: "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "sourceId", type: .string, required: false, description: "Guest rows: bound source id; blank = current Program subject"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.row.update", title: "Update graphic on air", description: "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.palette.updateOnAir", title: "Update palette on air", description: "Carry the show palette to every graphic on Program without replaying entrances.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.layout.cancel", title: "Cancel shot layout", description: "Cancel the shot layout that is cueing or preparing. Program is unchanged.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.data.publish", title: "Publish graphics data", description: "Publish the row's staged local data revision to the graphics that bind it.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "audio.zoomMode.set", title: "Zoom audio mode", description: "Choose independently routed ISO stems or Zoom's combined fallback mix.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "perGuestIso | programMix"),
             ]),

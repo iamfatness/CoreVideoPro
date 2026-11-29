@@ -1,0 +1,28 @@
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+
+namespace CoreVideoPro.WinUI.Services;
+
+/// <summary>What graphics.row.toggle does for a row (P1 Studio graphics rail): Hide when any instance of
+/// the row is on Program, else Show. A names list hides the visible name; because nothing is then on
+/// Program, the next toggle shows the line after the one last shown (wrapping), not the first again.</summary>
+public static class GraphicsRowToggle
+{
+    /// <param name="Hide">True = play out; <paramref name="HideSourceId"/> "" hides every on-Program instance of the row.</param>
+    public readonly record struct Decision(bool Hide, string HideSourceId, string ShowSourceId);
+
+    /// <param name="onProgramSourceIds">Source ids of the row's instances on Program ("" for a plain row).</param>
+    /// <param name="sourceId">The caller's optional sourceId.</param>
+    /// <param name="lastShownVariant">The names-list line this shell last showed for the row, or null.</param>
+    public static Decision Plan(GraphicsPlaylistRow row, IReadOnlyCollection<string> onProgramSourceIds, string sourceId, string? lastShownVariant)
+    {
+        if (onProgramSourceIds.Count > 0)
+            return new(true, sourceId.Length > 0 && onProgramSourceIds.Contains(sourceId) ? sourceId : "", "");
+        if (row.HasVariants && sourceId.Length == 0)
+        {
+            var next = GraphicsPlayoutService.NextVariant(row, lastShownVariant is null ? [] : [lastShownVariant]);
+            return new(false, "", next?.SourceId ?? "");
+        }
+        return new(false, "", sourceId);
+    }
+}
