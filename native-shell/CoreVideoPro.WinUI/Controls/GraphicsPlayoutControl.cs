@@ -31,7 +31,7 @@ public enum GraphicsPlayoutMode
 /// <see cref="Mode"/> picks the Graphics tab form (inspector column) or the Studio rail form
 /// (sections stacked; EDIT under the playlist). Row state comes from the native strip,
 /// never from the button that was pressed.</summary>
-public sealed partial class GraphicsPlayoutControl : UserControl
+public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSurface
 {
     public static readonly DependencyProperty StudioProperty = DependencyProperty.Register(nameof(Studio), typeof(StudioViewModel),
         typeof(GraphicsPlayoutControl), new PropertyMetadata(null, (d, e) => ((GraphicsPlayoutControl)d).OnStudioChanged(e.NewValue)));
@@ -139,6 +139,50 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             Content = root;
         }
         _listSignature = ""; _layoutsSignature = ""; _inspectorSignature = ""; Refresh();
+        if (IsLoaded) SyncEditRegistration();
+    }
+
+    // ---- P6 edit links -------------------------------------------------------------------
+    private EditNavigationService? _editNavigation;
+    public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.GraphicRow;
+
+    /// <summary>Only the Graphics → Manage form is the configuration surface an edit link lands on; the Studio rail
+    /// and the Full form never register. Called on Loaded, on a mode change and on Detach.</summary>
+    private void SyncEditRegistration()
+    {
+        var wanted = IsManage && _attached is not null ? _attached.EditNavigation : null;
+        if (ReferenceEquals(wanted, _editNavigation)) return;
+        _editNavigation?.Unregister(this);
+        _editNavigation = wanted;
+        _editNavigation?.Register(this);
+    }
+
+    /// <summary>The selected key and whether the inspector holds content for it; used by the edit probe.</summary>
+    internal string SelectedKeyForProbe => _selectedKey;
+    internal bool InspectorVisibleForProbe => _inspector.Children.Count > 0 && _inspector.ActualHeight > 0 && _inspector.Visibility == Visibility.Visible;
+    internal FrameworkElement? RowCardForProbe(string rowId) => _list.Children.OfType<FrameworkElement>().FirstOrDefault(c => c.Tag is string t && t == rowId);
+
+    /// <summary>Select the row as a click on its card does (the inspector follows), then scroll to it and focus it.</summary>
+    public async Task<string?> RevealAsync(string rowId)
+    {
+        string Refusal() => $"No graphics row '{rowId}'.";
+        if (_attached is not { } studio || !studio.GraphicsLibrary.Document.Playlist.Any(r => r.Id == rowId)) return Refusal();
+        Select(rowId);
+        // The card exists once Refresh has run and layout measured it: wait low-priority dispatcher ticks, bounded by time.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        FrameworkElement? card;
+        while ((card = RowCardForProbe(rowId)) is null || card.ActualHeight <= 0)
+        {
+            if (clock.ElapsedMilliseconds > 500) return $"Graphics row '{rowId}' did not reach the Manage list.";
+            var tick = new TaskCompletionSource();
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) return Refusal();
+            await tick.Task;
+            UpdateLayout();
+        }
+        card.StartBringIntoView();
+        // The card is a Border (not focusable): focus its first focusable control.
+        if (FocusManager.FindFirstFocusableElement(card) is Microsoft.UI.Xaml.Controls.Control first) first.Focus(FocusState.Programmatic);
+        return null;
     }
 
     // ---- lifecycle -----------------------------------------------------------------------
@@ -154,9 +198,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         _library = Studio.GraphicsLibrary; _library.Changed += OnLibraryChanged; _ = _library.LoadAsync();
         _refusals ??= new GraphicsRefusalWatcher(DispatcherQueue, Refresh); _refusals.Attach(Studio.GraphicsPlayout);
         _listSignature = ""; _inspectorSignature = ""; _layoutsSignature = ""; Refresh();
+        SyncEditRegistration();
     }
     private void Detach()
     {
+        _editNavigation?.Unregister(this); _editNavigation = null;
         if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;
         if (_library is not null) _library.Changed -= OnLibraryChanged;
         _attached = null; _library = null; _refusals?.Detach();
@@ -578,6 +624,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         text.Children.Add(new TextBlock { Text = row.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis });
         var line = IsRail && CurrentText(row) is { Length: > 0 } current ? current : Caption(row);
         text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        card.Tag = row.Id;
         Grid.SetColumn(text, 1); head.Children.Add(text);
         if (!multi) {
             var entry = GraphicsPlayoutService.EntryFor(row); var state = StateOf(GraphicsPlayoutService.InstanceIdFor(entry));

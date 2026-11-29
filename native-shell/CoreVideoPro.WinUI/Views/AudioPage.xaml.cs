@@ -1,4 +1,5 @@
 using CoreVideoPro.WinUI.Models;
+using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -6,11 +7,49 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace CoreVideoPro.WinUI.Views;
 
-public sealed partial class AudioPage : UserControl
+public sealed partial class AudioPage : UserControl, IEditRevealSurface
 {
+    private EditNavigationService? _editNavigation;
+
     public AudioPage()
     {
         InitializeComponent();
+        Loaded += (_, _) =>
+        {
+            // The pop-out mixer hosts a second AudioPage (ShowPopOutButton false); only the tab's page is the surface.
+            if (!ShowPopOutButton || ViewModel is null) return;
+            _editNavigation?.Unregister(this);
+            _editNavigation = ViewModel.EditNavigation; _editNavigation.Register(this);
+        };
+        Unloaded += (_, _) => { _editNavigation?.Unregister(this); _editNavigation = null; };
+    }
+
+    public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.Audio;
+
+    /// <summary>P6: select the channel as a click on its button does, then scroll to its button and focus it.</summary>
+    public async Task<string?> RevealAsync(string channel)
+    {
+        string Refusal() => $"No audio channel '{channel}'.";
+        if (ViewModel is not { } vm) return Refusal();
+        var index = -1;
+        for (var i = 0; i < vm.AudioParticipantRows.Count; i++) if (vm.AudioParticipantRows[i].Id == channel) { index = i; break; }
+        if (index < 0) return Refusal();
+        vm.SelectParticipantCommand.Execute(channel);
+        // The repeater realizes its buttons after layout: wait low-priority dispatcher ticks, bounded by time.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Button? button;
+        while ((button = ChannelSelectRepeater.TryGetElement(index) as Button) is null || button.ActualWidth <= 0)
+        {
+            UpdateLayout();
+            if (ChannelSelectRepeater.GetOrCreateElement(index) is Button made && made.ActualWidth > 0) { button = made; break; }
+            if (clock.ElapsedMilliseconds > 500) return $"Audio channel '{channel}' did not reach the channel row.";
+            var tick = new TaskCompletionSource();
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) return Refusal();
+            await tick.Task;
+        }
+        button.StartBringIntoView();
+        button.Focus(FocusState.Programmatic);
+        return null;
     }
 
     private void OnGuestSyncFlyoutOpening(object sender, object e)

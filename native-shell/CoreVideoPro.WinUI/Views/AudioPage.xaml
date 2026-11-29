@@ -950,7 +950,7 @@
             <!-- Channel select row -->
             <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
                           VerticalScrollMode="Disabled" HorizontalScrollMode="Enabled">
-                <ItemsRepeater ItemsSource="{x:Bind ViewModel.AudioParticipantRows, Mode=OneWay}">
+                <ItemsRepeater x:Name="ChannelSelectRepeater" ItemsSource="{x:Bind ViewModel.AudioParticipantRows, Mode=OneWay}">
                     <ItemsRepeater.Layout>
                         <StackLayout Orientation="Horizontal" Spacing="4" />
                     </ItemsRepeater.Layout>

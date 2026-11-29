@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CoreVideoPro.Control;
+using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.WinUI.Controls;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels;
@@ -19,6 +20,14 @@ namespace CoreVideoPro.WinUI.Services;
 internal static class EditNavigationProbe
 {
     internal static async Task CheckAsync(Window window, List<string> checks, string directory)
+    {
+        var previousPath = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH");
+        Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", Path.Combine(directory, "isolated-graphics-edit-" + Guid.NewGuid().ToString("N") + ".json"));
+        try { await RunAsync(window, checks, directory); }
+        finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", previousPath); }
+    }
+
+    private static async Task RunAsync(Window window, List<string> checks, string directory)
     {
         var store = new InMemoryProductionOutputPreferencesStore();
         await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(store, startInteractiveServices: false));
@@ -84,6 +93,50 @@ internal static class EditNavigationProbe
         await Task.Delay(300);
         await Screenshot(window, Path.Combine(directory, "p6-edit-scene.png"));
         checks.Add("edit-scene-opens-scenes-on-that-scene-and-leaves-program");
+
+        // Graphics row: opens Graphics -> Manage with the row selected and its inspector visible.
+        studio.EditNavigation.Back();
+        studio.ActiveTab = StudioTab.Studio; studio.GraphicsMode = StudioViewModel.GraphicsModeDesign;
+        Require(await studio.GraphicsLibrary.SavePlaylistAsync([
+            new GraphicsPlaylistRow { Id = "edit-row-a", Kind = GraphicsPlaylistRow.Guest, Name = "Edit row A" },
+            new GraphicsPlaylistRow { Id = "edit-row-b", Kind = GraphicsPlaylistRow.Guest, Name = "Edit row B" }]), "Could not seed graphics rows");
+        result = await studio.EditNavigation.OpenAsync(new EditLink(EditTargetKind.GraphicRow, "edit-row-b"));
+        Require(result.Ok, "Graphics row edit link refused: " + result.Error);
+        await Eventually(() => Descendants(stage).OfType<GraphicsPlayoutControl>().Any(c => c.Mode == GraphicsPlayoutMode.Manage && c.IsLoaded));
+        var manage = Descendants(stage).OfType<GraphicsPlayoutControl>().Single(c => c.Mode == GraphicsPlayoutMode.Manage);
+        await Eventually(() => manage.SelectedKeyForProbe == "edit-row-b" && manage.RowCardForProbe("edit-row-b") is { } c && c.ActualHeight > 0
+            && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == c || Ancestors(f).Contains(c)));
+        Require(studio.ActiveTab == StudioTab.Overlays, "edit-graphic-row-opens-manage-with-row-selected: wrong tab " + studio.ActiveTab);
+        Require(studio.GraphicsMode == "manage", "edit-graphic-row: mode " + studio.GraphicsMode);
+        Require(manage.InspectorVisibleForProbe, "edit-graphic-row: inspector is not visible");
+        Require(studio.ActiveSceneId == program, "edit-graphic-row changed Program");
+        await Task.Delay(300);
+        await Screenshot(window, Path.Combine(directory, "p6-edit-graphic-row.png"));
+        checks.Add("edit-graphic-row-opens-manage-with-row-selected");
+
+        // Audio channel: opens Audio with the channel selected and its button focused.
+        studio.EditNavigation.Back();
+        studio.AudioParticipantRows.Add(new AudioParticipantRow { Id = "synthetic-a", Name = "Alice test source" });
+        result = await studio.EditNavigation.OpenAsync(new EditLink(EditTargetKind.Audio, "zoom:synthetic-a"));
+        Require(result.Ok, "Audio edit link refused: " + result.Error);
+        await Eventually(() => Descendants(stage).OfType<AudioPage>().Any(a => a.IsLoaded));
+        var audio = Descendants(stage).OfType<AudioPage>().Single();
+        var repeater = (ItemsRepeater)audio.FindName("ChannelSelectRepeater");
+        await Eventually(() => studio.SelectedParticipantId == "synthetic-a" && repeater.TryGetElement(studio.AudioParticipantRows.Count - 1) is Button b
+            && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == b || Ancestors(f).Contains(b)));
+        Require(studio.ActiveTab == StudioTab.Audio, "edit-audio-opens-audio-with-channel-selected: wrong tab " + studio.ActiveTab);
+        Require(studio.ActiveSceneId == program, "edit-audio changed Program");
+        await Task.Delay(300);
+        await Screenshot(window, Path.Combine(directory, "p6-edit-audio.png"));
+        checks.Add("edit-audio-opens-audio-with-channel-selected");
+
+        // Unknown design: refused, nothing changes. (A real design needs a core: unit-tested through the host adapter, owner-checked, unverified here.)
+        studio.EditNavigation.Back();
+        studio.ActiveTab = StudioTab.Studio;
+        result = await studio.EditNavigation.OpenAsync(new EditLink(EditTargetKind.Design, "nope"));
+        Require(!result.Ok && result.Error == "No design 'nope'.", "edit-design-unknown-is-refused-and-tab-unchanged: " + result.Ok + " " + result.Error);
+        Require(studio.ActiveTab == StudioTab.Studio, "edit-design-unknown: tab changed to " + studio.ActiveTab);
+        checks.Add("edit-design-unknown-is-refused-and-tab-unchanged");
         window.Content = new Grid();
     }
 
