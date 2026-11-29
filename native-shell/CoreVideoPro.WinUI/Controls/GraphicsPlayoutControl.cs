@@ -394,13 +394,14 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var selected = choice.Target;
         var selectedBusy = playout.LayoutPreparing || selected?.RowIds.Any(playout.IsRowPending) == true;
         var replaces = choice.ReplacesPrepared ? $" Cancels the prepared {playout.PreparedLayout?.Layout.Name} first." : "";
+        var stubReason = selected is null ? null : playout.LayoutBlockedReason(selected);
         if (selected is not null && !IsManage)
         {
             // A card click only selects (spec 6.1); Cue is the explicit step that changes Preview.
             var cue = StudioBrushes.ChipButton(GraphicsOperateWords.Cue);
-            cue.IsEnabled = !selectedBusy && !choice.Blocked;
+            cue.IsEnabled = !selectedBusy && !choice.Blocked && stubReason is null;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cue, "Cue shot layout " + selected.Name);
-            ToolTipService.SetToolTip(cue, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces);
+            ToolTipService.SetToolTip(cue, stubReason ?? (choice.Blocked ? GraphicsLayoutSelection.BlockedReason : $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces));
             cue.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutCue, selected.Id);
             actions.Children.Add(cue);
         }
@@ -409,9 +410,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             var guarded = selected.RowSettings.Count > 0;
             var label = guarded ? GraphicsOperateWords.Take : GraphicsOperateWords.CueAndTake;
             var take = StudioBrushes.ChipButton(label);
-            take.IsEnabled = !selectedBusy && !choice.Blocked;
+            take.IsEnabled = !selectedBusy && !choice.Blocked && stubReason is null;
+            if (stubReason is not null) ToolTipService.SetToolTip(take, stubReason);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(take, label + " shot layout " + selected.Name);
-            if (replaces.Length > 0) ToolTipService.SetToolTip(take, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : label + " " + selected.Name + "." + replaces);
+            if (stubReason is null && replaces.Length > 0) ToolTipService.SetToolTip(take, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : label + " " + selected.Name + "." + replaces);
             take.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutTake, selected.Id);
             actions.Children.Add(take);
         }

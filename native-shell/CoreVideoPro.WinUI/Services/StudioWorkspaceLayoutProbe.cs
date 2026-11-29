@@ -726,6 +726,7 @@ internal static class StudioWorkspaceLayoutProbe
                 new GraphicsPlaylistRow { Id = "slots-headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Slot = GraphicsSlots.LowerThird,
                     Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["title"] = JsonSerializer.SerializeToElement("Slots land today") } },
                 new GraphicsPlaylistRow { Id = "slots-sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card" },
+                new GraphicsPlaylistRow { Id = "slots-tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", Hotkey = "F6" },
                 new GraphicsPlaylistRow { Id = "slots-plain", Kind = GraphicsPlaylistRow.Title, Name = "Plain note",
                     Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["title"] = JsonSerializer.SerializeToElement("No slot") } },
             };
@@ -770,7 +771,26 @@ internal static class StudioWorkspaceLayoutProbe
                 if (!headlineBadges.SequenceEqual(["LT"])) failures.Add($"{check}: the row with the Lower third slot shows [{string.Join(", ", headlineBadges)}], expected LT");
                 if (!sponsorBadges.SequenceEqual(["FS"])) failures.Add($"{check}: the Sponsor card row shows [{string.Join(", ", sponsorBadges)}], expected FS");
                 if (plainBadges.Length != 0) failures.Add($"{check}: a Free row shows a badge [{string.Join(", ", plainBadges)}]");
-                checks.Add($"{check}: the rail shows LT on the Guest row, FS on the Sponsor card and no badge on a Free row");
+                var tileBadges = BadgesOf("slots-tile-names");
+                if (!tileBadges.SequenceEqual(["TN"])) failures.Add($"{check}: the Tile names row shows [{string.Join(", ", tileBadges)}], expected TN");
+                checks.Add($"{check}: the rail shows LT on the Guest row, FS on the Sponsor card, TN on the Tile names row and no badge on a Free row");
+            }
+            // rail-tile-names-show-refused: Show on the Tile names row says why, inline on the row, and creates nothing.
+            {
+                const string check = "rail-tile-names-show-refused";
+                var tileInstance = GraphicsPlayoutService.InstanceIdFor("slots-tile-names", "");
+                var show = Card("slots-tile-names") is { } tileCard ? Descendants(tileCard).OfType<ButtonBase>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "primary:" + tileInstance) : null;
+                if (show is null) failures.Add($"{check}: the Tile names row has no Show button");
+                else
+                {
+                    var before = studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.OnPreview.Count;
+                    new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Microsoft.UI.Xaml.Controls.Button)show).Invoke();
+                    await Task.Delay(300); page.UpdateLayout();
+                    var refusals = Card("slots-tile-names") is { } tc ? Texts(tc, "refusal").Where(Visible).Select(t => t.Text).ToArray() : [];
+                    if (!refusals.Any(t => t.Contains(GraphicsTileNamesStub.NotYet))) failures.Add($"{check}: no inline refusal reads the NotYet reason (saw [{string.Join(" | ", refusals)}])");
+                    if (studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.OnPreview.Count != before) failures.Add($"{check}: Show on the Tile names row changed the strip");
+                }
+                checks.Add($"{check}: Show on the Tile names row shows the not-yet reason inline and puts nothing on Program or Preview");
             }
             // rail-hint-says-will-replace-guest-name
             {

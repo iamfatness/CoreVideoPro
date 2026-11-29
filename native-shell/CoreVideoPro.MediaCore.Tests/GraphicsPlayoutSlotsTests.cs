@@ -633,4 +633,38 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.False(result.Accepted); Assert.False(selected); Assert.Empty(Commands);
         Assert.Equal("Clash: Guest name and Show title share the Lower third slot; only one can be on air. Set one to Stack instead or edit the layout.", result.Reason);
     }
+
+    [Fact] public async Task LayoutOfOnlyTileNamesIsRefusedOnCueAndOnCueAndTakeWithNoTake()
+    {
+        var (library, service) = await Build(true, GuestRow, TileNamesRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "tn", Name = "Names only", RowIds = ["tile-names"] }]), library.Status);
+        Assert.Equal(GraphicsTileNamesStub.NotYet, service.LayoutBlockedReason(service.Layout("tn")!));
+        var cue = await service.CueLayoutAsync("tn", (_, _) => Task.FromResult(true), null);
+        Assert.False(cue.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, cue.Reason);
+        var taken = false;
+        var take = await service.CueAndTakeLayoutAsync("tn", (_, _) => Task.FromResult(true), null, null, _ => { taken = true; return Task.FromResult<string?>(null); });
+        Assert.False(take.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, take.Reason); Assert.False(taken);
+        Assert.Empty(Commands);
+    }
+
+    [Fact] public async Task LayoutWithASceneOrOtherRowsAndTileNamesIsNotBlocked()
+    {
+        var (library, service) = await Build(true, GuestRow, LogoRow, TileNamesRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "a", Name = "A", SceneId = "intro", RowIds = ["tile-names"] }, new ShotLayout { Id = "b", Name = "B", RowIds = ["tile-names", "logo"] }]), library.Status);
+        Assert.Null(service.LayoutBlockedReason(service.Layout("a")!)); Assert.Null(service.LayoutBlockedReason(service.Layout("b")!));
+        var result = await service.CueLayoutAsync("a", (_, _) => Task.FromResult(true), null);
+        Assert.True(result.Accepted, result.Reason); Assert.EndsWith(" Tile names: not available yet.", result.Reason);
+    }
+
+    [Fact] public async Task FKeyAndRowToggleRefuseTheTileNamesRowWithNotYet()
+    {
+        // The F-key and graphics.row.toggle both plan a Show for a row with nothing on air and call PlayInAsync with the row's entry.
+        var row = TileNamesRow with { Hotkey = "F6" };
+        var (_, service) = await Build(true, GuestRow, row);
+        Assert.Empty(service.RowUp(row.Id));
+        var shown = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(shown.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, shown.Reason);
+        Assert.Equal(GraphicsTileNamesStub.NotYet, service.Status);
+        Assert.Empty(Commands);
+    }
 }

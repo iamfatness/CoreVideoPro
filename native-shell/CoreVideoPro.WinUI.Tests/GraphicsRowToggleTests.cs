@@ -90,4 +90,11 @@ public sealed class GraphicsRowToggleTests
         Assert.True(plan.Hide);
         Assert.Equal("zoom:1", plan.HideSourceId);
     }
+
+    [Fact] public void TileNamesRowTogglesAsAPlainShowNeverAHide()
+    {
+        var row = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", Hotkey = "F6" };
+        var plan = GraphicsRowToggle.Plan(row, [], "", null);
+        Assert.False(plan.Hide); Assert.Equal("", plan.ShowSourceId);
+    }
 }

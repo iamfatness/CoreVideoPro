@@ -273,6 +273,15 @@ public sealed partial class GraphicsPlayoutService
         return error is null ? cued with { Reason = $"{layout.Name} taken." } : Refuse($"{layout.Name}: {error}");
     }
 
+    /// <summary>A layout whose only effect would be the Tile names stub: no scene, nothing played out, and every row a Tile names row.
+    /// Cue and Cue and Take refuse it whole (no plain Take, no status that claims graphics were hidden).</summary>
+    private static bool TileNamesOnly(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Count > 0 && rows.All(GraphicsTileNamesStub.Is);
+
+    /// <summary>The reason Cue and Take on <paramref name="layout"/> are unavailable (the rail disables them with it), or null.</summary>
+    public string? LayoutBlockedReason(ShotLayout layout) =>
+        TileNamesOnly(layout, layout.RowIds.Select(Row).OfType<GraphicsPlaylistRow>().ToArray()) && layout.RowIds.All(id => Row(id) is not null) ? GraphicsTileNamesStub.NotYet : null;
+
     private const string TileNamesNotYetNote = " Tile names: not available yet.";
 
     /// <summary>Two layout rows that claim the same capacity-one slot cannot both be on air; refused before any side effect.
@@ -314,6 +323,7 @@ public sealed partial class GraphicsPlayoutService
             else if (programSubject is not null) entries.Add(programSubject with { RowId = row.Id });
             else return Refuse($"{layout.Name}: {row.Name} needs a Program subject bound to a Show Input. Route a guest first.");
         }
+        if (TileNamesOnly(layout, layoutRows)) return Refuse(GraphicsTileNamesStub.NotYet);
         if (_slotsEnabled && SlotConflict(layout, layoutRows) is { } clash) return Refuse(clash);
         GraphicsLayoutResolver.ResolvedRow[]? resolved = null;
         if (layout.RowSettings.Count > 0)
