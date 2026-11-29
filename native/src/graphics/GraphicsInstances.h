@@ -43,14 +43,17 @@ class GraphicsInstances {
   bool hasCue() const;
   // Take: every cued instance whose cue is ready and opted in (rideTake) goes
   // to Program from its cue and leaves Preview. Rehearsal cues stay put.
-  // Slots (P2): per non-free effective slot only the most recently cued
-  // eligible instance is shown (for tile-names, that cue's whole group); the
-  // other cues in that slot stay cued on Preview, untouched.
+  // Slots (P2): the most recently cued eligible instance wins against every
+  // cue it interacts with (same slot, Lower third / Tile names, Full screen
+  // over either); a Tile names winner brings its whole group. The losers stay
+  // cued on Preview, untouched.
   void promoteCuedForTake();
   struct LayoutCue { std::string instanceId; uint64_t revision; };
   std::string unavailableLayoutCue(const std::string& owner, const std::vector<LayoutCue>& cues) const;
-  // The second instance id of the first pair of cues that share a capacity-1
-  // effective slot (for tile-names, a pair with different groups), else "".
+  // The second instance id of the first pair of cues that interact (share a
+  // capacity-1 effective slot, for tile-names with different groups; Lower
+  // third + Tile names under lowerThirdSuspendsTileNames; Full screen + Lower
+  // third or Tile names), else "".
   // A guarded layout Take with a conflict is refused whole.
   std::string layoutSlotConflict(const std::vector<LayoutCue>& cues) const;
   bool commitLayoutTake(const std::string& owner, const std::vector<LayoutCue>& cues, bool playOutOthers);
@@ -163,6 +166,9 @@ class GraphicsInstances {
   bool show(Instance& instance, bool fromCue = false, bool adoptPending = false);
   void stampShowRequest(Instance&);
   GraphicsSlot effectiveSlot(const Instance&) const;
+  // Showing both would hide one (same slot, Lower third / Tile names under
+  // lowerThirdSuspendsTileNames, Full screen over either). Take arbitration.
+  bool slotsInteract(const Instance&, const Instance&) const;
   enum class SlotClaim { Refused, Present, Wait };
   SlotClaim claimSlot(Instance& incoming, bool adoptPending);
   // Wait timing: whether `exiting`'s running exit holds back an entrance in `slot`.

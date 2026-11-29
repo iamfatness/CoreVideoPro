@@ -1575,19 +1575,32 @@ std::string GraphicsInstances::unavailableLayoutCue(const std::string& owner,
   return {};
 }
 
-// Two cues conflict when they share a capacity-1 effective slot (Tile names:
-// different groups). Free and stacked graphics never conflict.
+// Two graphics interact when showing both would hide one of them: the same
+// capacity-1 effective slot (Tile names: different groups), Lower third and
+// Tile names while lowerThirdSuspendsTileNames is on (either way round), and
+// a Full screen with a Lower third or Tile names. Free and stacked graphics
+// never interact.
+bool GraphicsInstances::slotsInteract(const Instance& a, const Instance& b) const {
+  const auto first = effectiveSlot(a), second = effectiveSlot(b);
+  if (first == GraphicsSlot::Free || second == GraphicsSlot::Free) return false;
+  if (first == second) return !(first == GraphicsSlot::TileNames && a.slotGroup == b.slotGroup);
+  const auto pair = [&](GraphicsSlot x, GraphicsSlot y) {
+    return (first == x && second == y) || (first == y && second == x);
+  };
+  if (pair(GraphicsSlot::LowerThird, GraphicsSlot::TileNames)) return slotSettings_.lowerThirdSuspendsTileNames;
+  return pair(GraphicsSlot::FullScreen, GraphicsSlot::LowerThird) || pair(GraphicsSlot::FullScreen, GraphicsSlot::TileNames);
+}
+
+// A guarded layout Take whose cues interact is refused whole: one Take must
+// never show a graphic and hide it again.
 std::string GraphicsInstances::layoutSlotConflict(const std::vector<LayoutCue>& cues) const {
   for (std::size_t second = 1; second < cues.size(); ++second) {
     const auto later = instances_.find(cues[second].instanceId);
     if (later == instances_.end()) continue;
-    const auto slot = effectiveSlot(later->second);
-    if (slot == GraphicsSlot::Free) continue;
     for (std::size_t first = 0; first < second; ++first) {
       const auto earlier = instances_.find(cues[first].instanceId);
-      if (earlier == instances_.end() || earlier == later || effectiveSlot(earlier->second) != slot) continue;
-      if (slot == GraphicsSlot::TileNames && earlier->second.slotGroup == later->second.slotGroup) continue;
-      return cues[second].instanceId;
+      if (earlier == instances_.end() || earlier == later) continue;
+      if (slotsInteract(earlier->second, later->second)) return cues[second].instanceId;
     }
   }
   return {};
@@ -1627,14 +1640,14 @@ void GraphicsInstances::clearCue(Instance& instance) {
   instance.cued = false; instance.cuePreparation = "unprepared"; instance.cueWarning.clear();
 }
 
-// Ordinary Take (P2 Task 4). Per non-free effective slot only the most
-// recently cued eligible instance rides the Take (Tile names: the winner's
-// whole group); the others stay cued on Preview, untouched. Rehearsal cues
-// (rideTake=false) are never eligible, so they never displace Program. Each
-// shown cue goes through show(), so slot rules apply to Program occupants.
-// Cues are shown oldest first (a Tile names group at its winner's position),
-// so cross-slot rules (suspension, Tile names over Lower third) resolve in
-// favour of the newest cue, the same as successive Shows would.
+// Ordinary Take (P2 Task 4). The most recently cued eligible instance wins
+// against every cue it interacts with (slotsInteract: same slot, Lower third /
+// Tile names, Full screen over either); the losers stay cued on Preview,
+// untouched, so one Take never shows a graphic and evicts it again (and never
+// draws an exit for a graphic that never entered). A Tile names winner brings
+// its whole group. Rehearsal cues (rideTake=false) are never eligible, so they
+// never displace Program. Each shown cue goes through show(), so slot rules
+// apply to Program occupants. Winners are shown oldest first.
 void GraphicsInstances::promoteCuedForTake() {
   lastReplaced_.clear(); lastSuspended_.clear();
   std::vector<Instance*> eligible;
@@ -1644,28 +1657,15 @@ void GraphicsInstances::promoteCuedForTake() {
     if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) continue;
     eligible.push_back(&instance);
   }
-  std::map<GraphicsSlot, const Instance*> winners;
-  for (const auto* instance : eligible) {
-    const auto slot = effectiveSlot(*instance);
-    if (slot == GraphicsSlot::Free) continue;
-    auto& winner = winners[slot];
-    if (!winner || instance->cueSequence > winner->cueSequence) winner = instance;
-  }
-  std::vector<std::pair<std::pair<uint64_t, uint64_t>, Instance*>> shown;
+  // Newest first; each cue rides unless it interacts with one already riding.
+  std::sort(eligible.begin(), eligible.end(), [](const Instance* a, const Instance* b) { return a->cueSequence > b->cueSequence; });
+  std::vector<Instance*> shown;
   for (auto* instance : eligible) {
-    const auto slot = effectiveSlot(*instance);
-    uint64_t order = instance->cueSequence;
-    if (slot != GraphicsSlot::Free) {
-      const auto* winner = winners.at(slot);
-      const bool rides = winner == instance ||
-          (slot == GraphicsSlot::TileNames && winner->slotGroup == instance->slotGroup);
-      if (!rides) continue;
-      order = winner->cueSequence;
-    }
-    shown.push_back({{order, instance->cueSequence}, instance});
+    if (std::any_of(shown.begin(), shown.end(), [&](const Instance* rider) { return slotsInteract(*rider, *instance); })) continue;
+    shown.push_back(instance);
   }
-  std::sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  for (auto& [_, instance] : shown)
+  std::reverse(shown.begin(), shown.end());
+  for (auto* instance : shown)
     if (show(*instance, true)) clearCue(*instance);
   if (!shown.empty()) publish();
 }

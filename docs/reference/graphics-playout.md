@@ -1153,10 +1153,12 @@ makes the Take carry them:
 - `MediaCore::beginTakeTransition` calls `GraphicsInstances::promoteCuedForTake()`:
   every cued, ready, `rideTake` instance is shown from its cue and its cue is
   cleared, so it leaves Preview and does not ride the next Take. Slots (P2):
-  per non-free slot only the most recently cued one is shown (for Tile names,
-  that cue's whole group) and replaces the Program occupant with its exit; the
-  other cues in that slot stay on Preview for a later Take. A Rehearsal cue
-  never displaces Program. A guarded Shot Layout Take whose cues share a slot is
+  the most recently cued wins against every cue it would hide or be hidden by
+  (same slot; Lower third and Tile names while Lower third suspends Tile names;
+  Full screen with either). A Tile names winner brings its whole group; each
+  winner replaces the Program occupant with its exit; the losing cues stay on Preview
+  for a later Take, so one Take never shows a graphic and evicts it. A Rehearsal
+  cue never displaces Program. A guarded Shot Layout Take with two such cues is
   refused whole (`layout-slot-conflict:<id>`). Full rules, including wait
   timing and the Full screen exit hold, are in
   [`volt-native-instances.md`](volt-native-instances.md) ("Slots").

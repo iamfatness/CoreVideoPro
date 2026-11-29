@@ -1246,3 +1246,128 @@ TEST(GraphicsSlots, LayoutTakeShowsEveryCueOfOneTileNamesGroup) {
   EXPECT_EQ("on-air", rowFor(state, "t2").getString("visibility"));
   EXPECT_EQ((Ids{"t1", "t2"}), occupancy(state, "tile-names"));
 }
+
+// --- Task 4 review fix: interacting slots arbitrate like one slot ---
+TEST(GraphicsSlots, TakeWithNewerTileNamesThanLowerThirdShowsOnlyTileNames) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(createSlotted(state, "t2", "tile-names", false, "tn"));
+  ASSERT_TRUE(cueFor(state, "t2")); ASSERT_TRUE(cueFor(state, "lt")); ASSERT_TRUE(cueFor(state, "t1"));
+  state.promoteCuedForTake();
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("on-air", visibility(state, "t2"));
+  EXPECT_TRUE(cued(state, "lt"));
+  EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_EQ(Ids{}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSlots, TakeWithNewerLowerThirdThanTileNamesShowsOnlyTheLowerThird) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(cueFor(state, "t1")); ASSERT_TRUE(cueFor(state, "lt"));
+  state.promoteCuedForTake();
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+  EXPECT_TRUE(cued(state, "t1"));
+  EXPECT_EQ(0., rowFor(state, "t1").getNumber("programRevision"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "t1"));
+  EXPECT_EQ(Ids{}, occupancy(state, "tile-names"));
+}
+
+TEST(GraphicsSlots, TakeNeverDrawsAnExitForAGraphicThatNeverEntered) {
+  for (const auto* timing : {"overlap", "wait"}) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    ASSERT_TRUE(configureSlots(state, {{"replaceTiming", timing}, {"lowerThirdSuspendsTileNames", true}}));
+    ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+    ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+    ASSERT_TRUE(cueFor(state, "lt")); ASSERT_TRUE(cueFor(state, "t1"));
+    state.promoteCuedForTake();
+    // The Lower third was never presented: no exit, no layer, no eviction
+    // report, and the Tile names entrance is not held behind it.
+    EXPECT_EQ("hidden", visibility(state, "lt")) << timing;
+    EXPECT_FALSE(hasLayerFor(state, "lt")) << timing;
+    EXPECT_EQ("", rowFor(state, "lt").getString("replacedBy")) << timing;
+    EXPECT_EQ("", rowFor(state, "t1").getString("slotWaitFor")) << timing;
+    EXPECT_TRUE(hasLayerFor(state, "t1")) << timing;
+    drawProgram(state);
+    EXPECT_EQ("on-air", visibility(state, "t1")) << timing;
+    EXPECT_EQ("hidden", visibility(state, "lt")) << timing;
+  }
+}
+
+TEST(GraphicsSlots, TakeWithTheTileNamesSettingOffShowsLowerThirdAndTileNames) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", false}}));
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(cueFor(state, "lt")); ASSERT_TRUE(cueFor(state, "t1"));
+  state.promoteCuedForTake();
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_FALSE(cued(state, "lt")); EXPECT_FALSE(cued(state, "t1"));
+  LayoutCues pair{layoutCue(state, "lt"), layoutCue(state, "t1")};
+  EXPECT_EQ("", state.layoutSlotConflict(pair));
+}
+
+TEST(GraphicsSlots, TakeWithFullScreenAndLowerThirdMostRecentWins) {
+  {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+    ASSERT_TRUE(cueFor(state, "lt")); ASSERT_TRUE(cueFor(state, "fs"));
+    state.promoteCuedForTake();
+    drawProgram(state);
+    EXPECT_EQ("on-air", visibility(state, "fs"));
+    EXPECT_TRUE(cued(state, "lt"));
+    EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  }
+  {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+    ASSERT_TRUE(cueFor(state, "fs")); ASSERT_TRUE(cueFor(state, "lt"));
+    state.promoteCuedForTake();
+    drawProgram(state);
+    EXPECT_EQ("on-air", visibility(state, "lt"));
+    EXPECT_TRUE(cued(state, "fs"));
+    EXPECT_EQ(0., rowFor(state, "fs").getNumber("programRevision"));
+  }
+}
+
+TEST(GraphicsSlots, TakeWithFullScreenNewestLeavesBothSuspendableCuesOnPreview) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", false}}));
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn")); ASSERT_TRUE(createSlotted(state, "bug", "corner-tr"));
+  ASSERT_TRUE(cueFor(state, "t1")); ASSERT_TRUE(cueFor(state, "lt")); ASSERT_TRUE(cueFor(state, "bug")); ASSERT_TRUE(cueFor(state, "fs"));
+  state.promoteCuedForTake();
+  EXPECT_EQ(Ids{"fs"}, occupancy(state, "full-screen"));
+  EXPECT_EQ(Ids{"bug"}, occupancy(state, "corner-tr"));
+  EXPECT_TRUE(cued(state, "lt")); EXPECT_TRUE(cued(state, "t1"));
+}
+
+TEST(GraphicsSlots, GuardedLayoutWithLowerThirdAndTileNamesIsRefusedWhole) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  for (const auto* id : {"lt", "t1", "fs"}) ASSERT_TRUE(cueFor(state, id, {{"cueOwner", "layout-1"}}));
+  EXPECT_EQ("t1", state.layoutSlotConflict(LayoutCues{layoutCue(state, "lt"), layoutCue(state, "t1")}));
+  EXPECT_EQ("lt", state.layoutSlotConflict(LayoutCues{layoutCue(state, "t1"), layoutCue(state, "lt")}));
+  EXPECT_EQ("fs", state.layoutSlotConflict(LayoutCues{layoutCue(state, "lt"), layoutCue(state, "fs")}));
+  EXPECT_EQ("fs", state.layoutSlotConflict(LayoutCues{layoutCue(state, "t1"), layoutCue(state, "fs")}));
+  EXPECT_FALSE(state.commitLayoutTake("layout-1", LayoutCues{layoutCue(state, "lt"), layoutCue(state, "t1")}, false));
+  EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_EQ(0., rowFor(state, "t1").getNumber("programRevision"));
+  EXPECT_TRUE(cued(state, "lt")); EXPECT_TRUE(cued(state, "t1"));
+}
