@@ -77,10 +77,29 @@ internal static class ContextMenuDispatcher
             }
             return result.Ok ? result : Refuse(studio, report, result.Error ?? "Refused.");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException)
+        catch (Exception ex)
         {
+            // Every exception: this runs under an async-void click handler, where an unhandled one crashes the app.
+            LogFailure($"context menu '{item.Text}' ({id})", ex);
             return Refuse(studio, report, ex.Message);
         }
+    }
+
+    /// <summary>Runs a menu click's work so nothing escapes the async-void handler: any exception is logged to launch.log and
+    /// reported (the status line) instead of crashing the app.</summary>
+    public static async Task RunGuardedAsync(Func<Task> work, Action<string>? report)
+    {
+        try { await work(); }
+        catch (Exception ex)
+        {
+            LogFailure("context menu click", ex);
+            try { report?.Invoke(ex.Message); } catch { }
+        }
+    }
+
+    private static void LogFailure(string context, Exception ex)
+    {
+        try { LaunchLog.WriteException(context, ex); } catch { }
     }
 
     private static ControlInvokeResult Refuse(StudioViewModel studio, Action<string>? report, string reason)

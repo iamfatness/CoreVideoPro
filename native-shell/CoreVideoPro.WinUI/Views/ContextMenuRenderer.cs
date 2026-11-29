@@ -15,26 +15,26 @@ internal static class ContextMenuRenderer
     /// <see cref="ToggleMenuFlyoutItem"/>, anything else a <see cref="MenuFlyoutItem"/>. A disabled item reads "Text — reason" with
     /// the reason as its automation help text. Items get an <c>AccessKey</c> and never a <c>KeyboardAccelerator</c>. Escape
     /// closing the flyout and returning focus to its owner is the framework's own behaviour.</summary>
-    public static void Render(MenuFlyout flyout, IReadOnlyList<GraphicsMenuItem> items, Func<GraphicsMenuItem, Task> invoke)
+    public static void Render(MenuFlyout flyout, IReadOnlyList<GraphicsMenuItem> items, Func<GraphicsMenuItem, Task> invoke, Action<string>? onError = null)
     {
         flyout.Items.Clear();
-        AddAll(flyout.Items, ContextMenuKeys.AssignAccessKeys(items), invoke);
+        AddAll(flyout.Items, ContextMenuKeys.AssignAccessKeys(items), invoke, onError);
     }
 
     /// <summary>Gives <paramref name="element"/> a context menu that opens on right-click and the Menu key only, rebuilt from
     /// <paramref name="items"/> on every Opening. Shift+F10 is shot layout 10, never a menu key: a keyboard-invoked request with
     /// Shift held is swallowed here. The element is made focusable so the Menu key can reach it.</summary>
-    public static MenuFlyout Attach(FrameworkElement element, Func<IReadOnlyList<GraphicsMenuItem>> items, Func<GraphicsMenuItem, Task> invoke)
+    public static MenuFlyout Attach(FrameworkElement element, Func<IReadOnlyList<GraphicsMenuItem>> items, Func<GraphicsMenuItem, Task> invoke, Action<string>? onError = null)
     {
         var flyout = new MenuFlyout();
-        flyout.Opening += (_, _) => Render(flyout, items(), invoke);
+        flyout.Opening += (_, _) => Render(flyout, items(), invoke, onError);
         element.ContextFlyout = flyout;
         element.IsTabStop = true;
         element.ContextRequested += (_, e) => { if (ContextMenuKeys.IsShiftKeyboardRequest(element, e)) e.Handled = true; };
         return flyout;
     }
 
-    private static void AddAll(IList<MenuFlyoutItemBase> target, IReadOnlyList<GraphicsMenuItem> items, Func<GraphicsMenuItem, Task> invoke)
+    private static void AddAll(IList<MenuFlyoutItemBase> target, IReadOnlyList<GraphicsMenuItem> items, Func<GraphicsMenuItem, Task> invoke, Action<string>? onError)
     {
         foreach (var item in items)
         {
@@ -43,14 +43,15 @@ internal static class ContextMenuRenderer
             if (item.Children is { } children)
             {
                 var sub = new MenuFlyoutSubItem { Text = item.DisplayText };
-                AddAll(sub.Items, children, invoke);
+                AddAll(sub.Items, children, invoke, onError);
                 built = sub;
             }
             else
             {
                 var entry = item.IsChecked is { } isChecked ? new ToggleMenuFlyoutItem { Text = item.DisplayText, IsChecked = isChecked } : new MenuFlyoutItem { Text = item.DisplayText };
                 var captured = item;
-                entry.Click += async (_, _) => { if (captured.Enabled) await invoke(captured); };
+                // async void: an unhandled exception here crashes the app (docs/reference/winui-crash-class-0xc000027b.md), so catch everything.
+                entry.Click += async (_, _) => { if (captured.Enabled) await ContextMenuDispatcher.RunGuardedAsync(() => invoke(captured), onError); };
                 built = entry;
             }
             built.IsEnabled = item.Enabled;
