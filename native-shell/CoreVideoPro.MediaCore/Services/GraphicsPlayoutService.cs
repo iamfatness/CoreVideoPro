@@ -12,9 +12,11 @@ public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string
 
 /// <summary>One chip on the on-air strip. Owner is "playlist" (an instance this
 /// playlist created), "auto" (targeted by a native automation rule) or "design"
-/// (any other instance, e.g. a Design workspace cue).</summary>
+/// (any other instance, e.g. a Design workspace cue). OnAirSinceUtc and AutoOutDeadlineUtc are
+/// shell-observed (first seen on Program; the deadline the shell armed), not core-reported.</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
-    long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "");
+    long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "",
+    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null);
 
 /// <summary>Strip truth derived ONLY from <see cref="NativeGraphicsState.Instances"/>:
 /// never from a locally accepted command. Program = ProgramRevision>0 and not
@@ -52,6 +54,7 @@ public sealed partial class GraphicsPlayoutService
     private readonly Dictionary<string, CancellationTokenSource> _autoOut = new(StringComparer.Ordinal);
     private string _epoch = "", _stripSignature = "";
     private int _pending;
+    private readonly GraphicsAirClock _clock;
 
     public GraphicsPlayoutService(GraphicsWorkspaceLibrary library,
         Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> invoke,
@@ -60,6 +63,7 @@ public sealed partial class GraphicsPlayoutService
     {
         (_library, _invoke, _observe) = (library, invoke, observe);
         _delay = delay ?? Task.Delay; _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _clock = new GraphicsAirClock(_utcNow);
         library.Changed += (_, _) => { Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty); };
     }
 
@@ -263,7 +267,8 @@ public sealed partial class GraphicsPlayoutService
     {
         _observedGraphics = state;
         if (state is null) return;
-        if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) CancelAllAutoOut();
+        if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); }
+        _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId));
         var rows = Playlist; var rules = state.Automation?.Configuration.Rules ?? [];
         HashSet<string> armed; lock (_autoOut) armed = [.. _autoOut.Keys];
         GraphicsStripItem Item(NativeGraphicsInstance i)
@@ -276,7 +281,8 @@ public sealed partial class GraphicsPlayoutService
             if (source.Length == 0 && row is { HasVariants: true }) source = VariantSourceIdOf(row, i.InstanceId);
             var label = i.TemplateId == GraphicsSocialPlayout.TemplateId ? "YouTube chat" : row is null ? (i.Label.Length > 0 ? i.Label : i.Fields.Name.Length > 0 ? i.Fields.Name : i.TemplateId)
                 : (row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants) && i.Fields.Name.Length > 0 ? row.Name + " · " + i.Fields.Name : row.Name;
-            return new(i.InstanceId, label, owner, row?.Id ?? "", source, i.Revision, i.Visibility, i.CuePending, armed.Contains(i.InstanceId), rule?.Id ?? "");
+            return new(i.InstanceId, label, owner, row?.Id ?? "", source, i.Revision, i.Visibility, i.CuePending, armed.Contains(i.InstanceId), rule?.Id ?? "",
+                _clock.OnAirSinceUtc(i.InstanceId), _clock.DeadlineUtc(i.InstanceId));
         }
         var next = new GraphicsStripState {
             CoreEpoch = state.CoreEpoch,
@@ -476,6 +482,7 @@ public sealed partial class GraphicsPlayoutService
         if (row.PlayOutAfterMs <= 0) return;
         var source = new CancellationTokenSource();
         lock (_autoOut) _autoOut[instanceId] = source;
+        _clock.Armed(instanceId, _utcNow() + TimeSpan.FromMilliseconds(row.PlayOutAfterMs));
         _ = AutoOutAsync(instanceId, row.PlayOutAfterMs, epoch, source);
     }
     private async Task AutoOutAsync(string instanceId, int afterMs, string epoch, CancellationTokenSource source)
@@ -492,6 +499,7 @@ public sealed partial class GraphicsPlayoutService
     {
         CancellationTokenSource? source;
         lock (_autoOut) { if (_autoOut.Remove(instanceId, out source) is false) return; }
+        _clock.Disarmed(instanceId);
         source!.Cancel(); source.Dispose();
     }
     private void CancelAllAutoOut()
