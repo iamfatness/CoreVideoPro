@@ -235,7 +235,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
 
     /// <summary>The chip's amber Update state: a playlist instance on Program whose row has edits not on air
     /// (<see cref="GraphicsPlayoutService.InstanceDirtyOnAir"/>, native truth).</summary>
-    private static bool IsDirty(GraphicsPlayoutService playout, GraphicsStripItem item) =>
+    internal static bool IsDirty(GraphicsPlayoutService playout, GraphicsStripItem item) =>
         item.Owner is "playlist" or GraphicsPlayoutService.AutoOwner or GraphicsPlayoutService.WebOwner or GraphicsPlayoutService.CaptionOwner && item.RowId.Length > 0 && playout.InstanceDirtyOnAir(item.InstanceId);
 
     /// <summary>Update: the row's edits go to Program without replaying the entrance. A refusal shows on the row.</summary>
@@ -252,20 +252,25 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (_attached is not { } studio) return [];
         var playout = studio.GraphicsPlayout;
         var live = studio.GraphicsStrip.OnProgram.FirstOrDefault(i => i.InstanceId == item.InstanceId) ?? item;
-        return GraphicsRowMenuBuilder.BuildChipItems(live.RowId.Length > 0 ? playout.Row(live.RowId) : null, IsDirty(playout, live), live.AutoOutArmed);
+        var row = live.RowId.Length > 0 ? playout.Row(live.RowId) : null;
+        // This strip lives in the rail, so Edit text… selects the row in the rail's EDIT section (inRail).
+        return GraphicsRowMenuBuilder.BuildChipItems(row, IsDirty(playout, live), live.AutoOutArmed, live.InstanceId, inRail: true,
+            designId: row is null ? null : studio.GraphicsDesignForRow(row)?.DesignId);
     }
 
-    private async Task RunChipMenuAsync(GraphicsStripItem item, GraphicsMenuItem menuItem)
+    /// <summary>Runs a chip menu item through the shared <see cref="ContextMenuDispatcher"/>: Hide and Update go to their control
+    /// actions; Edit text, the builder fallback of Edit design and Stop auto-hide are local to the rail.</summary>
+    private async Task RunChipMenuAsync(GraphicsStripItem item, GraphicsMenuItem menuItem, FrameworkElement owner)
     {
         if (_attached is not { } studio) return;
-        switch (menuItem.ActionId)
+        var local = new Dictionary<string, Func<IReadOnlyList<object?>, Task>>(StringComparer.Ordinal)
         {
-            case GraphicsPlayoutActions.PlayOut: await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); break;
-            case GraphicsPlayoutActions.RowUpdate: await UpdateRow(item.RowId); break;
-            case GraphicsRowMenuBuilder.EditText: EditTextRequested?.Invoke(item.RowId); break;
-            case GraphicsRowMenuBuilder.EditDesign: studio.OpenGraphicInDesign(item.RowId); break;
-            case GraphicsRowMenuBuilder.StopAutoHide: studio.GraphicsPlayout.StopAutoHide(item.InstanceId); Refresh(); break;
-        }
+            [GraphicsRowMenuBuilder.EditText] = _ => { EditTextRequested?.Invoke(item.RowId); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.EditDesign] = _ => { studio.OpenGraphicInDesign(item.RowId); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.StopAutoHide] = _ => { studio.GraphicsPlayout.StopAutoHide(item.InstanceId); Refresh(); return Task.CompletedTask; },
+        };
+        await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, menuItem, local, report: Report, focusOrigin: owner);
+        if (ContextMenuDispatcher.RouteOf(menuItem.ActionId) == ContextMenuRoute.Playout) Refresh();
     }
 
     private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key)
@@ -335,7 +340,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         }
         Grid.SetColumn(buttons, 3); grid.Children.Add(buttons);
         chip.Child = grid;
-        if (onAir) GraphicsRowMenuBuilder.Attach(chip, () => ChipMenuItems(item), menuItem => RunChipMenuAsync(item, menuItem));
+        if (onAir) ContextMenuRenderer.Attach(chip, () => ChipMenuItems(item), menuItem => RunChipMenuAsync(item, menuItem, chip));
         ToolTipService.SetToolTip(lines, $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
         return view;
     }

@@ -38,6 +38,7 @@ public sealed partial class StudioWorkspace : UserControl
             () => ParticipantListView.ItemsSource = _boundViewModel?.ParticipantListItems);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        AttachShiftF10Guard();
         AttachGraphicsHotkeys();
         AttachTransportHotkeys();
     }
@@ -46,7 +47,8 @@ public sealed partial class StudioWorkspace : UserControl
     // F1..F12 toggle the playlist row with that hotkey; Ctrl+F cues it; Shift+F1..F11 cue shot layouts;
     // Ctrl+Shift+F12 clears all. Confirmations (Clear all, multi-instance hide) live in
     // GraphicsPlayoutActions.InvokeFromOperatorAsync. Graphics actions fire only when no text input has
-    // focus, but every Shift+F key press is handled regardless (never a context menu, see IsHandled). The router is pure; the focus check lives
+    // focus, but every Shift+F key press is handled regardless (never a context menu, see IsHandled; Shift+F10 is handled window-wide in
+    // StudioWorkspace.ShiftF10.cs before any ContextRequested). The router is pure; the focus check lives
     // here in Invoked so typing in any text box never fires a graphic (Handled stays false).
     private void AttachGraphicsHotkeys()
     {
@@ -54,6 +56,8 @@ public sealed partial class StudioWorkspace : UserControl
         {
             foreach (var modifiers in new[] { Windows.System.VirtualKeyModifiers.None, Windows.System.VirtualKeyModifiers.Shift, Windows.System.VirtualKeyModifiers.Control, Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift })
             {
+                // Shift+F10 is owned by the window-level PreviewKeyDown (StudioWorkspace.ShiftF10.cs): no accelerator, so it never fires twice.
+                if (number == 10 && modifiers == Windows.System.VirtualKeyModifiers.Shift) continue;
                 var accelerator = new KeyboardAccelerator { Key = (Windows.System.VirtualKey)((int)Windows.System.VirtualKey.F1 + number - 1), Modifiers = modifiers };
                 accelerator.Invoked += OnGraphicsHotkeyInvoked;
                 KeyboardAccelerators.Add(accelerator);
@@ -64,21 +68,97 @@ public sealed partial class StudioWorkspace : UserControl
     private void OnGraphicsHotkeyInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         var vm = _boundViewModel ?? ViewModel;
-        if (vm is null || vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays))
-        {
-            return;
-        }
-
-        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
-        var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
-        var route = GraphicsHotkeyRouter.TryRoute(sender.Key, sender.Modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
-        if (GraphicsHotkeyRouter.IsHandled(sender.Key, sender.Modifiers, route)) args.Handled = true;
+        if (vm is null) return;
+        var route = ResolveGraphicsHotkey(vm, sender.Key, sender.Modifiers, out var handled);
+        if (handled) args.Handled = true;
         if (route is null)
         {
             return;
         }
 
         _ = GraphicsPlayoutActions.InvokeFromOperatorAsync(vm, XamlRoot, route.ActionId, route.Args.ToArray());
+    }
+
+    /// <summary>The body of <see cref="OnGraphicsHotkeyInvoked"/>, shared with the probe seam so the probe judges the real routing:
+    /// null route and not handled outside Studio / Graphics; otherwise the router's answer for the current focus.</summary>
+    private GraphicsHotkeyRouter.Route? ResolveGraphicsHotkey(StudioViewModel vm, Windows.System.VirtualKey key, Windows.System.VirtualKeyModifiers modifiers, out bool handled)
+    {
+        handled = false;
+        if (vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays)) return null;
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
+        var route = GraphicsHotkeyRouter.TryRoute(key, modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
+        handled = GraphicsHotkeyRouter.IsHandled(key, modifiers, route);
+        return route;
+    }
+
+    /// <summary>Probe seam (P6 Task 15): what the hotkey handler would do for this key right now, without running it. The result is
+    /// the route (never a menu) and whether the key press is consumed.</summary>
+    internal (GraphicsHotkeyRouter.Route? Route, bool Handled) RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey key, Windows.System.VirtualKeyModifiers modifiers)
+    {
+        var vm = _boundViewModel ?? ViewModel;
+        if (vm is null) return (null, false);
+        var route = ResolveGraphicsHotkey(vm, key, modifiers, out var handled);
+        return (route, handled);
+    }
+
+    /// <summary>P6 Back: read the origin BEFORE <c>Back()</c> (it clears the return point), then restore focus once the
+    /// tab has laid out. The wait is bounded by elapsed time, not ticks: low-priority ticks can be starved.</summary>
+    private async void OnEditBackClicked(object sender, RoutedEventArgs args)
+    {
+        var vm = _boundViewModel ?? ViewModel;
+        if (vm is null) return;
+        object? origin = null;
+        vm.EditNavigation.ReturnPoint?.Focus?.TryGetTarget(out origin);
+        var result = vm.EditNavigation.Back();
+        if (!result.Ok) return;
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 500)
+            {
+                await NextTickAsync();
+                if (XamlRoot is null) return;
+                if (origin is Microsoft.UI.Xaml.Controls.Control c && c.IsLoaded && c.Visibility == Visibility.Visible && c.ActualWidth > 0
+                    && c.Focus(FocusState.Programmatic)) return;
+            }
+            if (XamlRoot is not null) FindActiveSceneButton(vm)?.Focus(FocusState.Programmatic);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Back focus restore failed: " + ex.Message); }
+    }
+
+    // The nav bar has no room for "Back to Graphics" at 1360 px (it would push Media under the scroll edge):
+    // below 1400 px the button keeps its arrow, tooltip and automation name, and drops the visible label.
+    private void OnNavTitleBarSizeChanged(object sender, SizeChangedEventArgs args) =>
+        EditBackLabel.Visibility = args.NewSize.Width < 1400 ? Visibility.Collapsed : Visibility.Visible;
+
+    private Task NextTickAsync()
+    {
+        var tcs = new TaskCompletionSource();
+        if (_dispatcher is null || !_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => tcs.TrySetResult())) return Task.Delay(16);
+        return tcs.Task;
+    }
+
+    private Button? FindActiveSceneButton(StudioViewModel vm)
+    {
+        static IEnumerable<DependencyObject> Walk(DependencyObject n)
+        {
+            for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(n); i++)
+            {
+                var c = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(n, i);
+                yield return c;
+                foreach (var d in Walk(c)) yield return d;
+            }
+        }
+        return Walk(this).OfType<Button>().FirstOrDefault(b => b.Command is not null && b.IsLoaded
+            && b.CommandParameter is string id && string.Equals(id, vm.ActiveSceneId, StringComparison.Ordinal)
+            && b.Content is Grid);
+    }
+
+    private void OnMultiviewTileMenu(object? sender, Controls.TileContextMenuEventArgs e)
+    {
+        if (ViewModel is { } studio) Services.StudioMenus.OnMultiviewTileMenu(studio, XamlRoot, e);
+        else e.Flyout.Items.Clear();
     }
 
     private void OnNdiOutputTileClicked(object sender, RoutedEventArgs args) =>

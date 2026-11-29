@@ -84,6 +84,34 @@ public sealed class RoutingMatrixViewModelTests
     }
 
     [Fact]
+    public void SetRoutedRoutesAndUnroutesOneCellAndRespectsIsolatedBuses()
+    {
+        var viewModel = new AudioRoutingMatrixViewModel();
+        viewModel.Build([new RoutingSource("mic-1", "Mic 1"), new RoutingSource("mic-2", "Mic 2")]);
+        var changed = new List<(string, string, bool)>();
+        viewModel.RouteChanged += c => changed.Add((c.SourceId, c.Bus.Id, c.IsRouted));
+
+        Assert.False(viewModel.SetRouted("nope", "master", true));
+        Assert.False(viewModel.SetRouted("mic-1", "nope", true));
+        Assert.Empty(changed);
+
+        Assert.True(viewModel.SetRouted("mic-1", "aux-1", true));
+        Assert.True(FindAudioCell(viewModel, "mic-1", "aux-1").IsRouted);
+        Assert.False(FindAudioCell(viewModel, "mic-2", "aux-1").IsRouted);
+        Assert.Equal([("mic-1", "aux-1", true)], changed);
+
+        // Isolated bus: routing mic-2 to ISO 1 takes mic-1 off it.
+        Assert.True(viewModel.SetRouted("mic-1", "iso-1", true));
+        Assert.True(viewModel.SetRouted("mic-2", "iso-1", true));
+        Assert.False(FindAudioCell(viewModel, "mic-1", "iso-1").IsRouted);
+        Assert.True(FindAudioCell(viewModel, "mic-2", "iso-1").IsRouted);
+
+        Assert.True(viewModel.SetRouted("mic-1", "aux-1", false));
+        Assert.False(FindAudioCell(viewModel, "mic-1", "aux-1").IsRouted);
+        Assert.True(viewModel.SetRouted("mic-1", "aux-1", false)); // already off: found, nothing to do
+    }
+
+    [Fact]
     public void AudioRouting_ApplyCoreSendsReconcilesRoutesAndGainsWithoutEvents()
     {
         var viewModel = new AudioRoutingMatrixViewModel();

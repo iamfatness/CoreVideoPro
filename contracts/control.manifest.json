@@ -1695,6 +1695,27 @@
       ]
     },
     {
+      "Id": "ui.edit.open",
+      "Title": "Open editor",
+      "Description": "Jump the operator UI to the editor for one object: edit://source/\u003Cid\u003E | scene/\u003Cid\u003E | graphic-row/\u003Cid\u003E | design/\u003Cid\u003E | audio/\u003Cchannel\u003E. Selects and reveals it; never changes Program. Unknown ids are refused.",
+      "OscAddress": "/cvp/ui/edit/open",
+      "Params": [
+        {
+          "Name": "target",
+          "Type": "string",
+          "Required": true,
+          "Description": "edit://\u003Ckind\u003E/\u003Cid\u003E"
+        }
+      ]
+    },
+    {
+      "Id": "ui.edit.back",
+      "Title": "Back from editor",
+      "Description": "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.",
+      "OscAddress": "/cvp/ui/edit/back",
+      "Params": []
+    },
+    {
       "Id": "automation.autoAssignInputs.set",
       "Title": "Auto-assign inputs",
       "Description": "Toggle auto-assigning roster participants to Show Inputs.",

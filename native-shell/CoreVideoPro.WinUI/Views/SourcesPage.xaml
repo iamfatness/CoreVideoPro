@@ -92,7 +92,7 @@
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid ColumnSpacing="8" Padding="0,6">
-                                <Grid.ContextFlyout><MenuFlyout><MenuFlyoutItem Text="Rename scene" Tag="{Binding Id}" Click="OnRenameScene"/></MenuFlyout></Grid.ContextFlyout>
+                                <Grid.ContextFlyout><MenuFlyout Opening="OnSceneMenuOpening"/></Grid.ContextFlyout>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="35"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <cvcontrols:SceneLayoutThumbnailControl Item="{Binding}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="{Binding Name}"/>

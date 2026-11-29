@@ -34,6 +34,9 @@ namespace CoreVideoPro.WinUI.Views;
 /// </summary>
 public sealed partial class OhgShowPage : UserControl
 {
+    /// <summary>Opening handler for this page's static context menus: Shift+F10 never opens a menu (P6, see ContextMenuKeys).</summary>
+    private void OnStaticContextMenuOpening(object sender, object e) => ContextMenuKeys.OnStaticContextMenuOpening(sender, e);
+
     /// <summary>Re-entrancy guard: the programmatic selection in <see cref="SyncRoleCombo"/> must
     /// not be echoed back to the engine as an operator role change.</summary>
     private bool _applyingRoleSelection;

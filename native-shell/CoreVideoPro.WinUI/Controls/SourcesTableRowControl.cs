@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
+using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -18,10 +20,11 @@ internal sealed class SourcesTableRowControl : StackPanel, IDisposable
     private readonly Border _thumbnail;
     private readonly SourceAssignmentPicker _sourcePicker;
     private readonly Action _identityChanged;
+    private Func<StudioViewModel?> _menuStudio = () => null;
     internal static readonly double[] WideWidths = [30, -1, 78, 100, 45, 90, 86, 40, 66, 108];
 
     internal SourcesTableRowControl(ShowInputSlotViewModel input, Action<ShowInputSlotViewModel> inspect,
-        Action<ShowInputSlotViewModel> grade, Action identityChanged)
+        Action<ShowInputSlotViewModel> grade, Action identityChanged, Func<StudioViewModel?>? studio = null)
     {
         Input = input; _identityChanged = identityChanged; Spacing = 0;
         var number = Text(input.SlotNumber.ToString("00"));
@@ -93,6 +96,30 @@ internal sealed class SourcesTableRowControl : StackPanel, IDisposable
         }
         details.Child = detailContent; Children.Add(details);
         input.PropertyChanged += OnInputChanged;
+        if (studio is not null) { _menuStudio = studio; AttachMenu(studio); }
+    }
+
+    /// <summary>P6 Task 9: right-click or the Menu key on the row opens the Source menu. Rebuilt from the row's input on every
+    /// Opening, so a rename or assignment made since the last open is never stale.</summary>
+    private void AttachMenu(Func<StudioViewModel?> studio)
+    {
+        StudioViewModel? Current() => studio();
+        var flyout = new MenuFlyout();
+        flyout.Opening += (_, _) =>
+        {
+            if (Current() is not { } vm) { flyout.Items.Clear(); return; }
+            var items = SourceMenuBuilder.BuildItems(SourceMenuActions.ContextFor(vm, Input));
+            ContextMenuRenderer.Render(flyout, items, item => InvokeMenuAsync(item), message => { if (Current() is { } s) s.CommandStatus = message; });
+        };
+        ContextFlyout = flyout; IsTabStop = true;
+        ContextRequested += (_, e) => { if (ContextMenuKeys.IsShiftKeyboardRequest(this, e)) e.Handled = true; };
+    }
+
+    private async Task InvokeMenuAsync(GraphicsMenuItem item)
+    {
+        if (_menuStudio() is not { } vm) return;
+        var handlers = SourceMenuActions.Handlers(vm, XamlRoot, slot => slot == Input.SlotNumber ? Input : null);
+        await ContextMenuDispatcher.InvokeAsync(vm, XamlRoot, item, handlers, focusOrigin: this);
     }
 
     private void OnInputChanged(object? sender, PropertyChangedEventArgs e)

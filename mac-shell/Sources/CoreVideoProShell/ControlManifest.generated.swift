@@ -594,6 +594,14 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "ui.edit.open", title: "Open editor", description: "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.", params: [
+                ControlParam(name: "target", type: .string, required: true, description: "edit://<kind>/<id>"),
+            ]),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ControlManifestEntry(
+            action: ControlAction(id: "ui.edit.back", title: "Back from editor", description: "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.", params: []),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ControlManifestEntry(
             action: ControlAction(id: "automation.autoAssignInputs.set", title: "Auto-assign inputs", description: "Toggle auto-assigning roster participants to Show Inputs.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),

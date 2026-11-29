@@ -3905,6 +3905,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     partial void OnActiveTabChanged(StudioTab value)
     {
         if (!KeepNavigationAvailable(value)) return;
+        EditNavigationTabChanged?.Invoke(value);
         foreach (var name in StudioTabPlumbing.ActiveTabDependentProperties)
         {
             OnPropertyChanged(name);
@@ -13238,6 +13239,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // #1070: catalog scenes are removable like custom ones. The on-air scene and the
     // last visible scene are the only protected ones (SceneCatalogPolicy).
     private bool CanRemoveScene(string sceneId) => SceneRemovalRefusal(sceneId) is null;
+
+    internal string? SceneRemovalRefusalFor(string sceneId) => SceneRemovalRefusal(sceneId);
 
     private string? SceneRemovalRefusal(string sceneId) =>
         SceneCatalogPolicy.RemovalRefusal(

@@ -86,6 +86,7 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
   only while the core shows its text. Duplicate is not offered on Web page and Caption rows: one row drives one graphic.
 - A second F-key, Companion or API press while a graphic is still coming up hides it once it lands, instead of replaying the
   entrance. Keyboard focus stays on the rail button you pressed while the rail updates.
+- **Right-click and jump to edit.** Right-click (or the Menu key) a source row, multiview tile, scene button, graphic row or chip, shot layout, Program or Preview monitor, or audio strip for a menu of what you can do with it, and Edit… takes you to where it is edited. Back (or Alt+Left) returns to Studio as it was, including the scene on Preview. Anything that changes Program says so in its label, such as Hide <name> from Program and Mute (Program audio). Disabled items say why. New `ui.edit.open` and `ui.edit.back` control actions (Windows only). Shift+F10 is still shot layout 10. There is no Snapshot item yet.
 
 ### Removed
 

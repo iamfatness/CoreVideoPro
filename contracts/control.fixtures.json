@@ -147,6 +147,50 @@
       }
     },
     {
+      "name": "ui-edit-open-binds-target",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"ui.edit.open\",\"args\":[\"edit://scene/intro\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "ui.edit.open",
+            "args": [
+              "edit://scene/intro"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "ui-edit-open-missing-target",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"ui.edit.open\"}"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "ok": false,
+          "error": "Action 'ui.edit.open' requires parameter 'target' at position 0."
+        },
+        "invocations": []
+      }
+    },
+    {
       "name": "args-not-array",
       "request": {
         "method": "POST",

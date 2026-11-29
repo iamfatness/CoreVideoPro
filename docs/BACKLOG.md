@@ -596,6 +596,8 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 
+- (not filed): Program snapshot. The Program monitor menu (P6) omits Snapshot because no still-capture path exists in the shell or core; add the capture path, then the menu item. Owner decides whether to file.
+
 - [#1114](https://github.com/iamfatness/CoreVideoPro/issues/1114): Owner-reported Graphics drag feedback. Keep private artwork visible and show completed native revisions while moving or resizing it.
 
 - [#1117](https://github.com/iamfatness/CoreVideoPro/issues/1117): Owner-run controlled YouTube chat acceptance. [Operator check](reference/graphics-youtube-live-check.md).

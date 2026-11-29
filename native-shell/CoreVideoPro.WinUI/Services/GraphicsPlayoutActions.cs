@@ -148,6 +148,14 @@ public static class GraphicsPlayoutActions
                 var rows = playout.Playlist.Select(r => r.Id == rowId ? r with { Hotkey = key } : key.Length > 0 && r.Hotkey == key ? r with { Hotkey = "" } : r).ToArray();
                 return await studio.GraphicsLibrary.SavePlaylistAsync(rows) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
             }
+            case "scene.select": // P6 Task 11: the Scene menu's Cue to Preview on a host without a registered surface (layout probes)
+            {
+                var sceneId = args.Count > 0 ? args[0] as string ?? "" : "";
+                if (SceneSelectArgs.Refuse(sceneId, studio.Scenes.Select(scene => scene.Id).ToList()) is { } selectError) return ControlInvokeResult.Fail(selectError);
+                studio.SelectSceneCommand.Execute(sceneId);
+                return string.Equals(studio.PreviewSceneId, sceneId, StringComparison.Ordinal)
+                    ? ControlInvokeResult.AppliedPreview(studio.PreviewSceneId) : ControlInvokeResult.Fail($"Scene '{sceneId}' was not queued on Preview.");
+            }
             default: return ControlInvokeResult.Fail($"Action '{actionId}' is not a graphics playout action.");
         }
     }

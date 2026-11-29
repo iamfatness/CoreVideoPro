@@ -31,7 +31,7 @@ public enum GraphicsPlayoutMode
 /// <see cref="Mode"/> picks the Graphics tab form (inspector column) or the Studio rail form
 /// (sections stacked; EDIT under the playlist). Row state comes from the native strip,
 /// never from the button that was pressed.</summary>
-public sealed partial class GraphicsPlayoutControl : UserControl
+public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSurface
 {
     public static readonly DependencyProperty StudioProperty = DependencyProperty.Register(nameof(Studio), typeof(StudioViewModel),
         typeof(GraphicsPlayoutControl), new PropertyMetadata(null, (d, e) => ((GraphicsPlayoutControl)d).OnStudioChanged(e.NewValue)));
@@ -139,6 +139,51 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             Content = root;
         }
         _listSignature = ""; _layoutsSignature = ""; _inspectorSignature = ""; Refresh();
+        if (IsLoaded) SyncEditRegistration();
+    }
+
+    // ---- P6 edit links -------------------------------------------------------------------
+    private EditNavigationService? _editNavigation;
+    public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.GraphicRow;
+
+    /// <summary>Only the Graphics → Manage form is the configuration surface an edit link lands on; the Studio rail
+    /// and the Full form never register. Called on Loaded, on a mode change and on Detach.</summary>
+    private void SyncEditRegistration()
+    {
+        var wanted = IsManage && _attached is not null ? _attached.EditNavigation : null;
+        if (ReferenceEquals(wanted, _editNavigation)) return;
+        _editNavigation?.Unregister(this);
+        _editNavigation = wanted;
+        _editNavigation?.Register(this);
+    }
+
+    /// <summary>The selected key and whether the inspector holds content for it; used by the edit probe.</summary>
+    internal string SelectedKeyForProbe => _selectedKey;
+    internal bool InspectorVisibleForProbe => _inspector.Children.Count > 0 && _inspector.ActualHeight > 0 && _inspector.Visibility == Visibility.Visible;
+    internal FrameworkElement? RowCardForProbe(string rowId) => _list.Children.OfType<FrameworkElement>().FirstOrDefault(c => c.Tag is string t && t == rowId);
+
+    /// <summary>Select the row as a click on its card does (the inspector follows), then scroll to it and focus it.</summary>
+    public async Task<string?> RevealAsync(string rowId)
+    {
+        string Refusal() => $"No graphics row '{rowId}'.";
+        if (_attached is not { } studio || !studio.GraphicsLibrary.Document.Playlist.Any(r => r.Id == rowId)) return Refusal();
+        Select(rowId);
+        // The card exists once Refresh has run and layout measured it: wait low-priority dispatcher ticks, bounded by time.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        FrameworkElement? card;
+        while ((card = RowCardForProbe(rowId)) is null || card.ActualHeight <= 0)
+        {
+            if (clock.ElapsedMilliseconds > 500) return $"Graphics row '{rowId}' did not reach the Manage list.";
+            var tick = new TaskCompletionSource();
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) return Refusal();
+            await tick.Task;
+            UpdateLayout();
+        }
+        card.StartBringIntoView();
+        // Focus the card itself (a tab stop with the row's name and context menu), never its first control: in Manage that is ▲/▼ or
+        // ✕ Remove, and a stray Enter or Space after the jump would reorder the playlist or open Remove (final review triage T4 #3).
+        card.Focus(FocusState.Programmatic);
+        return null;
     }
 
     // ---- lifecycle -----------------------------------------------------------------------
@@ -154,9 +199,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         _library = Studio.GraphicsLibrary; _library.Changed += OnLibraryChanged; _ = _library.LoadAsync();
         _refusals ??= new GraphicsRefusalWatcher(DispatcherQueue, Refresh); _refusals.Attach(Studio.GraphicsPlayout);
         _listSignature = ""; _inspectorSignature = ""; _layoutsSignature = ""; Refresh();
+        SyncEditRegistration();
     }
     private void Detach()
     {
+        _editNavigation?.Unregister(this); _editNavigation = null;
         if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;
         if (_library is not null) _library.Changed -= OnLibraryChanged;
         _attached = null; _library = null; _refusals?.Detach();
@@ -387,17 +434,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private async Task ActOnLayoutAsync(string actionId, string layoutId)
     {
         if (_attached is not { } studio) return;
-        if (studio.GraphicsPlayout.PreparedLayout is { } prepared && prepared.Layout.Id != layoutId)
-        {
-            // Re-checked at click time: never cancel a prepared layout whose guarded Take awaits the core.
-            if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return; }
-            try
-            {
-                var cancelled = await studio.GraphicsPlayout.CancelLayoutAsync();
-                if (!cancelled.Accepted) { _status.Text = cancelled.Reason; return; }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; return; }
-        }
+        if (await GraphicsLayoutCueGuard.CancelOtherPreparedAsync(layoutId, studio.GraphicsPlayout.PreparedLayout?.Layout, studio.GraphicsLayoutTakePending,
+                () => studio.GraphicsPlayout.CancelLayoutAsync()) is { } refusal) { _status.Text = refusal; return; }
         await Invoke(actionId, layoutId);
     }
 
@@ -420,7 +458,48 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Shot layout " + layout.Name);
         ToolTipService.SetToolTip(button, $"Select {layout.Name}: {LayoutSummary(studio, layout, rows)}. Cue stages it; Cue and Take airs the picture and the graphics together.");
         button.Click += (_, _) => { if (_selectedLayoutId == layout.Id) return; _selectedLayoutId = layout.Id; _layoutsSignature = ""; Refresh(); };
+        ContextMenuRenderer.Attach(button, () => LayoutMenuItems(layout.Id), item => RunLayoutMenuAsync(layout.Id, item, button));
         return button;
+    }
+
+    /// <summary>The right-click / Menu-key items for a layout card, from the live state (Cued = the prepared layout).</summary>
+    private IReadOnlyList<GraphicsMenuItem> LayoutMenuItems(string layoutId)
+    {
+        if (_attached is not { } studio || studio.GraphicsPlayout.Layouts.All(l => l.Id != layoutId)) return [];
+        var prepared = studio.GraphicsPlayout.PreparedLayout?.Layout;
+        return ShotLayoutMenuBuilder.BuildItems(new(layoutId, prepared?.Id == layoutId, studio.GraphicsLayoutTakePending,
+            BlockedByPending: studio.GraphicsLayoutTakePending && prepared is not null && prepared.Id != layoutId));
+    }
+
+    /// <summary>Runs a layout menu item through the shared dispatcher. Cue and Cue and Take select the card, then take the same path
+    /// as the buttons (<see cref="ActOnLayoutAsync"/>'s guards: refused while a guarded Take is pending, a different prepared layout is
+    /// cancelled first); Edit layout… opens the editor on that layout.</summary>
+    private async Task RunLayoutMenuAsync(string layoutId, GraphicsMenuItem item, FrameworkElement owner)
+    {
+        if (_attached is not { } studio) return;
+        var local = new Dictionary<string, Func<IReadOnlyList<object?>, Task>>(StringComparer.Ordinal)
+        {
+            [ShotLayoutMenuBuilder.Edit] = _ => OpenLayoutEditorAsync(owner, studio, studio.GraphicsPlayout.Playlist.ToList(), layoutId),
+        };
+        await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeLayoutActionAsync, text => _status.Text = text, owner);
+        // Clear the selection only once the remove went through.
+        if (item.ActionId == GraphicsPlayoutActions.LayoutRemove && studio.GraphicsPlayout.Layouts.All(l => l.Id != layoutId) && _selectedLayoutId == layoutId) _selectedLayoutId = "";
+        if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Playout) Refresh();
+
+        async Task<bool> BeforeLayoutActionAsync(GraphicsMenuItem chosen)
+        {
+            if (chosen.ActionId == GraphicsPlayoutActions.LayoutRemove)
+            {
+                if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return false; }
+                if (studio.GraphicsPlayout.PreparedLayout?.Layout.Id == layoutId) { _status.Text = ShotLayoutMenuBuilder.CuedReason; return false; }
+                return true;
+            }
+            if (chosen.ActionId is not (GraphicsPlayoutActions.LayoutCue or GraphicsPlayoutActions.LayoutTake)) return true;
+            _selectedLayoutId = layoutId; _layoutsSignature = "";
+            if (await GraphicsLayoutCueGuard.CancelOtherPreparedAsync(layoutId, studio.GraphicsPlayout.PreparedLayout?.Layout, studio.GraphicsLayoutTakePending,
+                    () => studio.GraphicsPlayout.CancelLayoutAsync()) is { } refusal) { _status.Text = refusal; return false; }
+            return true;
+        }
     }
 
     /// <summary>Edit layouts dialog: choose a layout (or New), name it, pick the scene, tick the
@@ -428,9 +507,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     /// graphics.layout.set, Remove through graphics.layout.remove.</summary>
     private bool _layoutEditorOpen;
 
-    private async Task OpenLayoutEditorAsync(Button anchor, StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows)
+    private async Task OpenLayoutEditorAsync(FrameworkElement anchor, StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows, string? layoutId = null)
     {
         if (_layoutEditorOpen) return;
+        if (layoutId is not null) _selectedLayoutId = layoutId;
         var dialog = new ContentDialog { XamlRoot = anchor.XamlRoot, Title = "Edit Shot Layout", CloseButtonText = "Close" };
         var panel = new StackPanel { Spacing = 10 };
         var footer = new StackPanel { Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
@@ -536,13 +616,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         panel.Children.Add(picker); panel.Children.Add(form);
         Build();
         _layoutEditorOpen = true;
-        anchor.IsEnabled = false;
+        if (anchor is Microsoft.UI.Xaml.Controls.Control anchorControl) anchorControl.IsEnabled = false;
         try { await dialog.ShowAsync(); }
         catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { _status.Text = ex.Message; }
         finally
         {
             _layoutEditorOpen = false;
-            anchor.IsEnabled = !studio.GraphicsLibrary.Busy;
+            if (anchor is Microsoft.UI.Xaml.Controls.Control anchorControl2) anchorControl2.IsEnabled = !studio.GraphicsLibrary.Busy;
             Refresh();
         }
     }
@@ -575,6 +655,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         text.Children.Add(new TextBlock { Text = row.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis });
         var line = IsRail && CurrentText(row) is { Length: > 0 } current ? current : Caption(row);
         text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        card.Tag = row.Id;
         Grid.SetColumn(text, 1); head.Children.Add(text);
         if (!multi) {
             var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption };
@@ -615,7 +696,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         }
         card.Tapped += (_, _) => Select(row.Id);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, row.Name);
-        if (!IsManage) GraphicsRowMenuBuilder.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item));
+        // Spec 6.6 "Graphic row (rail, Manage)": the same row menu, items and guards in the rail and in Graphics -> Manage (final review I4).
+        // Attach makes the card a tab stop, so it is also the safe focus target of an Edit... jump (RevealAsync).
+        ContextMenuRenderer.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item, card));
         return view;
     }
 
@@ -624,39 +707,38 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
-        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.RowUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId));
+        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.RowUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
+            studio.GraphicsDesignForRow(row)?.DesignId);
     }
 
-    private async Task RunRowMenuAsync(string rowId, GraphicsMenuItem item)
+    /// <summary>Runs a row menu item through the shared <see cref="ContextMenuDispatcher"/>. Edit text, the builder fallback of Edit
+    /// design, Duplicate and Remove are this rail's local handlers; Show / Hide / Cue / Update on air / Hotkey go to their control
+    /// actions through the operator path (hiding several graphics of one row asks first, same as the hotkey).</summary>
+    private async Task RunRowMenuAsync(string rowId, GraphicsMenuItem item, FrameworkElement owner)
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return;
-        switch (item.ActionId)
+        var local = new Dictionary<string, Func<IReadOnlyList<object?>, Task>>(StringComparer.Ordinal)
         {
-            case GraphicsRowMenuBuilder.EditText: Select(row.Id); break;
-            case GraphicsRowMenuBuilder.EditDesign: studio.OpenGraphicInDesign(row.Id); break;
-            case GraphicsRowMenuBuilder.Duplicate: await DuplicateRowAsync(row); break;
-            case GraphicsRowMenuBuilder.Remove: await RemoveRowAsync(row); break;
-            case GraphicsPlayoutActions.HotkeySet: await Invoke(GraphicsPlayoutActions.HotkeySet, row.Id, item.Argument ?? ""); break;
-            case GraphicsPlayoutActions.RowToggle or GraphicsPlayoutActions.RowUpdate or GraphicsPlayoutActions.ToPreview:
-                // Through the operator path: hiding several graphics of one row asks first (same as the hotkey).
-                try
-                {
-                    if (item.ActionId == GraphicsPlayoutActions.RowToggle)
-                    {
-                        // The label was drawn when the menu opened; the row may have changed since. Never invert it.
-                        var onAir = studio.GraphicsPlayout.RowUp(row.Id).Select(i => i.SourceId).ToArray();
-                        if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), item.Argument))
-                        { _status.Text = item.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; Refresh(); return; }
-                    }
-                    await _rowText.BeforeAirAsync();
-                    var result = await (item.ActionId == GraphicsPlayoutActions.RowToggle
-                        ? GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id, "", item.Argument)
-                        : GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id));
-                    if (!result.Ok) _status.Text = result.Error ?? "Refused.";
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; }
-                Refresh();
-                break;
+            [GraphicsRowMenuBuilder.EditText] = _ => { Select(row.Id); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.EditDesign] = _ => { studio.OpenGraphicInDesign(row.Id); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.Duplicate] = _ => DuplicateRowAsync(row),
+            [GraphicsRowMenuBuilder.Remove] = _ => RemoveRowAsync(row),
+        };
+        await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeRowActionAsync, text => _status.Text = text, owner);
+        if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Playout) Refresh();
+
+        async Task<bool> BeforeRowActionAsync(GraphicsMenuItem chosen)
+        {
+            if (ContextMenuDispatcher.RouteOf(chosen.ActionId) != ContextMenuRoute.Playout) return true;
+            if (chosen.ActionId == GraphicsPlayoutActions.RowToggle)
+            {
+                // The label was drawn when the menu opened; the row may have changed since. Never invert it.
+                var onAir = studio.GraphicsPlayout.RowUp(row.Id).Select(i => i.SourceId).ToArray(); // Held counts as up: toggle on held = Hide (P2).
+                if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), chosen.Argument))
+                { _status.Text = chosen.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; return false; }
+            }
+            await _rowText.BeforeAirAsync(); // Flush edits before Show, Cue, Update or a hotkey save reads the row.
+            return true;
         }
     }
 
