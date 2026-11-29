@@ -11171,8 +11171,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private void ClearLiveProductionState()
     {
         ClearLiveProductionParticipants();
-        CaptionText = string.Empty;
-        CaptionSpeaker = string.Empty;
+        // CaptionText/CaptionSpeaker are NOT cleared here: an empty CaptionText makes the sync send an explicit caption clear,
+        // and only an operator Hide / Clear all may take a Caption row off Program (not leaving the meeting or Engine off).
         LowerThirdName = string.Empty;
         LowerThirdTitle = string.Empty;
         LowerThirdOrg = string.Empty;
