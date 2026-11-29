@@ -13240,6 +13240,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // last visible scene are the only protected ones (SceneCatalogPolicy).
     private bool CanRemoveScene(string sceneId) => SceneRemovalRefusal(sceneId) is null;
 
+    internal string? SceneRemovalRefusalFor(string sceneId) => SceneRemovalRefusal(sceneId);
+
     private string? SceneRemovalRefusal(string sceneId) =>
         SceneCatalogPolicy.RemovalRefusal(
             sceneId,

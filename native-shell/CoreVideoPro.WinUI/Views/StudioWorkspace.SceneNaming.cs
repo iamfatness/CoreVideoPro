@@ -21,4 +21,13 @@ public sealed partial class StudioWorkspace
         if (ViewModel is { } studio && XamlRoot is { } root && sender is FrameworkElement { Tag: string id })
             await SceneNamingDialog.RenameAsync(studio, root, id);
     }
+
+    /// <summary>P6 Task 11: the Scene menu on a rail button, rebuilt from the scene's row on every Opening.</summary>
+    private void OnSceneMenuOpening(object? sender, object e)
+    {
+        if (sender is not Microsoft.UI.Xaml.Controls.MenuFlyout flyout) return;
+        var target = flyout.Target as FrameworkElement;
+        var id = (target as Microsoft.UI.Xaml.Controls.Button)?.CommandParameter as string ?? target?.Tag as string;
+        Services.SceneMenuActions.Render(ViewModel, XamlRoot, flyout, id, target);
+    }
 }
