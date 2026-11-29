@@ -31,7 +31,7 @@ public sealed class ControlFixtureTests
     public void EveryWindowsFixtureCaseIsRun()
     {
         // RC1 totals (each slice that appends cases updates these).
-        Assert.Equal(41, HttpCases().Count());
+        Assert.Equal(43, HttpCases().Count());
         Assert.Equal(6, SnapshotCases().Count());
     }
 

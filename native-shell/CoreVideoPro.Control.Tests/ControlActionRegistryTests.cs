@@ -15,6 +15,18 @@ public sealed class ControlActionRegistryTests
     }
 
     [Fact]
+    public void RegistryExposesUiEditOpenAndBack()
+    {
+        var open = Assert.Single(ControlActionRegistry.Actions, a => a.Id == "ui.edit.open");
+        var p = Assert.Single(open.Params);
+        Assert.Equal("target", p.Name);
+        Assert.Equal(ControlParamType.String, p.Type);
+        Assert.True(p.Required);
+        var back = Assert.Single(ControlActionRegistry.Actions, a => a.Id == "ui.edit.back");
+        Assert.Empty(back.Params);
+    }
+
+    [Fact]
     public void Actions_HaveUniqueDotNamespacedIds()
     {
         var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();

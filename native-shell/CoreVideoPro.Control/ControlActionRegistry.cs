@@ -315,6 +315,11 @@ public static class ControlActionRegistry
             new("multiview.showClock.set", "Multiview clock", "Toggle the multiview clock.",
                 new[] { new ControlParam("on", b, true) }),
 
+            // ---- Operator UI ------------------------------------------------------------
+            new("ui.edit.open", "Open editor", "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.",
+                new[] { new ControlParam("target", s, true, "edit://<kind>/<id>") }),
+            new("ui.edit.back", "Back from editor", "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to."),
+
             // ---- Automation -------------------------------------------------------------
             new("automation.autoAssignInputs.set", "Auto-assign inputs", "Toggle auto-assigning roster participants to Show Inputs.",
                 new[] { new ControlParam("on", b, true) }),
