@@ -11,6 +11,13 @@ public static class GraphicsRowToggle
     /// <param name="Hide">True = play out; <paramref name="HideSourceId"/> "" hides every on-Program instance of the row.</param>
     public readonly record struct Decision(bool Hide, string HideSourceId, string ShowSourceId);
 
+    /// <summary>How many on-Program instances a toggle would hide (0 when it shows). The operator path confirms above 1.</summary>
+    public static int HideCount(GraphicsPlaylistRow row, IReadOnlyCollection<string> onProgramSourceIds, string sourceId)
+    {
+        var plan = Plan(row, onProgramSourceIds, sourceId, null);
+        return !plan.Hide ? 0 : plan.HideSourceId.Length > 0 ? onProgramSourceIds.Count(s => s == plan.HideSourceId) : onProgramSourceIds.Count;
+    }
+
     /// <param name="onProgramSourceIds">Source ids of the row's instances on Program ("" for a plain row).</param>
     /// <param name="sourceId">The caller's optional sourceId.</param>
     /// <param name="lastShownVariant">The names-list line this shell last showed for the row, or null.</param>

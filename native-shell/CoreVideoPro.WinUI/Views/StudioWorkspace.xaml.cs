@@ -43,8 +43,10 @@ public sealed partial class StudioWorkspace : UserControl
     }
 
     // ==== #1076 graphics hotkeys ====
-    // F1..F12 toggle the playlist row with that hotkey; Ctrl+F cues it; Shift+F1..F11 cue shot layouts
-    // (never focus-dependent); Ctrl+Shift+F12 clears all, confirmed by GraphicsPlayoutActions.InvokeFromOperatorAsync. The router is pure; the focus check lives
+    // F1..F12 toggle the playlist row with that hotkey; Ctrl+F cues it; Shift+F1..F11 cue shot layouts;
+    // Ctrl+Shift+F12 clears all. Confirmations (Clear all, multi-instance hide) live in
+    // GraphicsPlayoutActions.InvokeFromOperatorAsync. Graphics actions fire only when no text input has
+    // focus, but every Shift+F key press is handled regardless (never a context menu, see IsHandled). The router is pure; the focus check lives
     // here in Invoked so typing in any text box never fires a graphic (Handled stays false).
     private void AttachGraphicsHotkeys()
     {
@@ -70,12 +72,12 @@ public sealed partial class StudioWorkspace : UserControl
         var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
         var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
         var route = GraphicsHotkeyRouter.TryRoute(sender.Key, sender.Modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
+        if (GraphicsHotkeyRouter.IsHandled(sender.Key, sender.Modifiers, route)) args.Handled = true;
         if (route is null)
         {
             return;
         }
 
-        args.Handled = true;
         _ = GraphicsPlayoutActions.InvokeFromOperatorAsync(vm, XamlRoot, route.ActionId, route.Args.ToArray());
     }
 

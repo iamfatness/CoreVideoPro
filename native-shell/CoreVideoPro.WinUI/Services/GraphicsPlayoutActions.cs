@@ -35,6 +35,17 @@ public static class GraphicsPlayoutActions
             if (!await GraphicsConfirm.ConfirmAsync(root, GraphicsOperateWords.ClearAllTitle, GraphicsOperateWords.ClearAllBody(onAir), GraphicsOperateWords.ClearAllConfirm))
                 return ControlInvokeResult.Success;
         }
+        if (actionId == RowToggle && args.Length > 0 && args[0] is string rowId && studio.GraphicsPlayout.Row(rowId) is { } row)
+        {
+            var rowOnAir = studio.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).Select(i => i.SourceId).ToArray();
+            var hiding = GraphicsRowToggle.HideCount(row, rowOnAir, args.Length > 1 ? args[1] as string ?? "" : "");
+            if (hiding > 1)
+            {
+                if (root is null) return ControlInvokeResult.Fail("Hiding several graphics needs the window open to ask first.");
+                if (!await GraphicsConfirm.ConfirmAsync(root, $"Hide {hiding} graphics?", $"{row.Name} has {hiding} graphics on Program. Hide all of them?", "Hide"))
+                    return ControlInvokeResult.Success;
+            }
+        }
         return await InvokeAsync(studio, actionId, args);
     }
 
