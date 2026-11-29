@@ -30,7 +30,7 @@ public sealed class AudioStripMenuBuilderTests
     public void RouteChildrenReflectEachBus()
     {
         var route = AudioStripMenuBuilder.BuildItems(Ctx())[3];
-        Assert.Equal(["MASTER", "AUX 1"], route.Children!.Select(c => c.Text));
+        Assert.Equal(["MASTER (Program audio)", "AUX 1"], route.Children!.Select(c => c.Text));
         Assert.Equal([true, false], route.Children!.Select(c => c.IsChecked == true));
         Assert.All(route.Children!, c => Assert.Equal("local.audio.route", c.ActionId));
         Assert.Equal(["zoom-7", "master", false], route.Children![0].Args);
@@ -45,7 +45,14 @@ public sealed class AudioStripMenuBuilderTests
     public void NoSafetyViolations()
     {
         Assert.Empty(ContextMenuSafety.Violations(AudioStripMenuBuilder.BuildItems(Ctx())));
-        // Mute and Solo change the mix that feeds Program: their labels say so.
-        Assert.All(AudioStripMenuBuilder.BuildItems(Ctx()).Skip(1).Take(2), i => Assert.EndsWith("(Program audio)", i.Text));
+        // The safety rule flags an unlabelled Program-audio item: mute, solo, and a route to a Program bus.
+        var bare = new GraphicsMenuItem[]
+        {
+            new("Mute", "local.audio.mute", true, null, false), new("Solo", "local.audio.solo", true, null, false),
+            new("MASTER", "local.audio.route", true, null, false) { Args = ["c", "master", true] },
+            new("PGM L", "local.audio.route", true, null, false) { Args = ["c", "pgm-l", true] },
+            new("AUX 1", "local.audio.route", true, null, false) { Args = ["c", "aux-1", true] },
+        };
+        Assert.Equal(["Mute", "Solo", "MASTER", "PGM L"], ContextMenuSafety.Violations(bare));
     }
 }
