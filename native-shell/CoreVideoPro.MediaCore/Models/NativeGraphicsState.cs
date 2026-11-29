@@ -14,6 +14,9 @@ public sealed record NativeGraphicsState
     public IReadOnlyList<GraphicsLayoutTakeReceipt> LayoutTakeReceipts { get; init; } = [];
     public string CoreEpoch { get; init; } = "";
     public IReadOnlyList<NativeGraphicsInstance> Instances { get; init; } = [];
+    /// <summary>Slot settings and occupancy (graphics operate P2). Null = a core without slots.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NativeGraphicsSlots? Slots { get; init; }
     public IReadOnlyList<NativeGraphicsOperationResult> Operations {get;init;}=[];
     public NativeGraphicsOperationResult? LastResult { get; init; }
     public IReadOnlyList<NativeGraphicsSource> Sources { get; init; } = [];
@@ -213,6 +216,40 @@ public sealed record NativeGraphicsInstance
     public System.Text.Json.JsonElement? CuePalette { get; init; }
     public System.Text.Json.JsonElement? ProgramPalette { get; init; }
     public bool RideTake { get; init; } = true;
+    // P2 slot fields. Each is omitted from serialization at its default so graphics-shell vectors stay byte-identical;
+    // the *Wire properties carry the JSON, the plain properties are what code reads and sets.
+    /// <summary>The slot the instance claims on Show; "free" when none was set.</summary>
+    [JsonIgnore] public string Slot { get => SlotWire ?? GraphicsSlots.Free; init => SlotWire = value == GraphicsSlots.Free ? null : value; }
+    [JsonPropertyName("slot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SlotWire { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Stack { get; init; }
+    [JsonIgnore] public string SlotGroup { get => SlotGroupWire ?? ""; init => SlotGroupWire = Wire(value); }
+    [JsonPropertyName("slotGroup"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SlotGroupWire { get; init; }
+    /// <summary>The slot the instance occupies on Program now; "" when none.</summary>
+    [JsonIgnore] public string OccupiedSlot { get => OccupiedSlotWire ?? ""; init => OccupiedSlotWire = Wire(value); }
+    [JsonPropertyName("occupiedSlot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OccupiedSlotWire { get; init; }
+    /// <summary>Non-empty = held by these instances: not on air even though programRevision is set.</summary>
+    [JsonIgnore] public IReadOnlyList<string> SuspendedBy { get => SuspendedByWire ?? []; init => SuspendedByWire = value is { Count: > 0 } ? value : null; }
+    [JsonPropertyName("suspendedBy"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? SuspendedByWire { get; init; }
+    [JsonIgnore] public string ReplacedBy { get => ReplacedByWire ?? ""; init => ReplacedByWire = Wire(value); }
+    [JsonPropertyName("replacedBy"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ReplacedByWire { get; init; }
+    /// <summary>"operator", "automation" or "pending-show".</summary>
+    [JsonIgnore] public string ReplacedVia { get => ReplacedViaWire ?? ""; init => ReplacedViaWire = Wire(value); }
+    [JsonPropertyName("replacedVia"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ReplacedViaWire { get; init; }
+    [JsonIgnore] public string SlotRefusal { get => SlotRefusalWire ?? ""; init => SlotRefusalWire = Wire(value); }
+    [JsonPropertyName("slotRefusal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SlotRefusalWire { get; init; }
+    [JsonIgnore] public string SlotWaitFor { get => SlotWaitForWire ?? ""; init => SlotWaitForWire = Wire(value); }
+    [JsonPropertyName("slotWaitFor"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SlotWaitForWire { get; init; }
+    private static string? Wire(string? value) => string.IsNullOrEmpty(value) ? null : value;
+}
+
+/// <summary>The core's per-show slot settings and occupancy.</summary>
+public sealed record NativeGraphicsSlots
+{
+    public string ReplaceTiming { get; init; } = GraphicsSlots.Overlap;
+    public bool LowerThirdSuspendsTileNames { get; init; } = true;
+    public bool Configured { get; init; }
+    public long Revision { get; init; }
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Occupancy { get; init; } = new Dictionary<string, IReadOnlyList<string>>();
 }
 
 public sealed record NativeGraphicsResource
@@ -257,6 +294,10 @@ public sealed record NativeGraphicsOperationResult
     public string RequestId { get; init; } = "";
     public bool Accepted { get; init; }
     public string Reason { get; init; } = "";
+    [JsonIgnore] public IReadOnlyList<string> ReplacedInstanceIds { get => ReplacedWire ?? []; init => ReplacedWire = value is { Count: > 0 } ? value : null; }
+    [JsonPropertyName("replacedInstanceIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? ReplacedWire { get; init; }
+    [JsonIgnore] public IReadOnlyList<string> SuspendedInstanceIds { get => SuspendedWire ?? []; init => SuspendedWire = value is { Count: > 0 } ? value : null; }
+    [JsonPropertyName("suspendedInstanceIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? SuspendedWire { get; init; }
 }
 
 public sealed record NativeGraphicsClock

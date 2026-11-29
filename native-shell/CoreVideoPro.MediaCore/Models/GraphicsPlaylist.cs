@@ -77,6 +77,12 @@ public sealed record GraphicsPlaylistRow
     /// show palette for a declarative graphic. Null = the row follows the show palette.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, string>? BrandOverrides { get; init; }
+    /// <summary>P2: the slot this row claims on Show. Null = automatic (the family default, <see cref="GraphicsSlotDefaults"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Slot { get; init; }
+    /// <summary>P2: "Stack instead" - the row neither replaces nor is replaced.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Stack { get; init; }
     [JsonIgnore] public bool HasVariants => Variants.Count > 0;
     /// <summary>True for a Web page or Caption row: shown and hidden outside the native graphics instance path.</summary>
     [JsonIgnore] public bool IsNonInstance => Kind is WebPage or Caption;
@@ -110,6 +116,7 @@ public sealed record GraphicsPlaylistRow
         (ImagePath is null || (ImagePath.Length <= 2048 && !ImagePath.Contains('\0'))) && ValidMotion(Motion) && ValidSpeed(MotionSpeed) && ValidVariants(Variants) && (Placement is null || Placement.IsValid) && (Clock is null || Clock.IsValid) &&
         (Image is null || (Image.TemplateId.Length is > 0 and <= 64 && Image.TemplateVersion >= 1 && Image.AssetId.Length is > 0 and <= 64)) &&
         GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape() &&
+        (Slot is null || GraphicsSlots.All.Contains(Slot, StringComparer.Ordinal) && Slot != GraphicsSlots.TileNames) &&
         (Feed is null || Kind == Title && Feeds.Contains(Feed, StringComparer.Ordinal) && !HasVariants && DataBinding is null && !FollowSources);
 }
 

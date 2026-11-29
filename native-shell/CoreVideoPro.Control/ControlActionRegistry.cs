@@ -183,6 +183,8 @@ public static class ControlActionRegistry
             new("graphics.automation.control", "Control graphics automation", "Select mode, arm/disarm, hold, resume or hide automatic graphics.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
             new("graphics.authority.set", "Select graphics authority", "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.",
                 new[] {new ControlParam("request", s, true, "Versioned JSON graphics request")}),
+            new("graphics.slots.configure", "Configure graphics slots", "Set the show's slot replace timing and whether a Lower third and Tile names hide each other.",
+                new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames")}),
             new("graphics.instance.create", "Create graphic instance", "Create a hidden native graphic; admission is separate from preparation.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.instance.update", "Update graphic instance", "Prepare a cue or explicitly update Program without replaying the reveal.",

@@ -1,0 +1,44 @@
+using System.Text.Json.Serialization;
+
+namespace CoreVideoPro.MediaCore.Models;
+
+/// <summary>Graphics operate P2: the closed set of slots a graphic can claim on Program. Names match the core's
+/// <c>GraphicsSlots.h</c> enum strings. <see cref="Free"/> claims nothing (stacking).</summary>
+public static class GraphicsSlots
+{
+    public const string LowerThird = "lower-third", TileNames = "tile-names", CornerTopLeft = "corner-tl", CornerTopRight = "corner-tr",
+        CornerBottomLeft = "corner-bl", CornerBottomRight = "corner-br", Scoreboard = "scoreboard", Ticker = "ticker", Clock = "clock",
+        FullScreen = "full-screen", Free = "free";
+    public static readonly IReadOnlyList<string> All = [LowerThird, TileNames, CornerTopLeft, CornerTopRight, CornerBottomLeft, CornerBottomRight,
+        Scoreboard, Ticker, Clock, FullScreen, Free];
+
+    public const string Overlap = "overlap", Wait = "wait";
+    public static readonly IReadOnlyList<string> ReplaceTimings = [Overlap, Wait];
+
+    /// <summary>The operator-facing label of a slot (unknown values are returned unchanged).</summary>
+    public static string Label(string slot) => slot switch
+    {
+        LowerThird => "Lower third",
+        TileNames => "Tile names",
+        CornerTopLeft => "Corner bug · top left",
+        CornerTopRight => "Corner bug · top right",
+        CornerBottomLeft => "Corner bug · bottom left",
+        CornerBottomRight => "Corner bug · bottom right",
+        Scoreboard => "Scoreboard",
+        Ticker => "Ticker",
+        Clock => "Clock",
+        FullScreen => "Full screen",
+        Free => "Free",
+        _ => slot,
+    };
+}
+
+/// <summary>Per-show slot settings, saved in the show document. Defaults match the core's.</summary>
+public sealed record GraphicsSlotSettings
+{
+    public string ReplaceTiming { get; init; } = GraphicsSlots.Overlap;
+    /// <summary>Governs both directions of the Lower third / Tile names interaction (wire key
+    /// <c>lowerThirdSuspendsTileNames</c>).</summary>
+    public bool LowerThirdHidesTileNames { get; init; } = true;
+    [JsonIgnore] public bool IsValid => ReplaceTiming is not null && GraphicsSlots.ReplaceTimings.Contains(ReplaceTiming, StringComparer.Ordinal);
+}

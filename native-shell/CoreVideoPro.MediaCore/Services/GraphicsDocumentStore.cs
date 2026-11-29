@@ -61,6 +61,9 @@ public sealed record GraphicsShowDocument
     /// written before the palette, which loads with the app default (see GraphicsWorkspaceLibrary).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphicsPalette? Palette { get; init; }
+    /// <summary>Per-show slot settings (P2). Additive in schema 3; null = defaults.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsSlotSettings? SlotSettings { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Metadata { get; init; }
 }
 
@@ -213,6 +216,7 @@ public sealed class GraphicsDocumentStore
                 (source.FeedSequence is not null) != document.Feeds.Any(feed => feed.Id == source.Id && feed.Format == "wss")) ||
             document.DataSources.Select(source => source.Id).Distinct(StringComparer.Ordinal).Count() != document.DataSources.Count)
             throw new InvalidDataException("Invalid graphics datasets.");
+        if (document.SlotSettings is { IsValid: false }) throw new InvalidDataException("Invalid graphics slot settings.");
         if (document.Palette is { IsValid: false }) throw new InvalidDataException("Invalid graphics palette.");
         if (document.SourceColumns is not { Count: <= GraphicsSourceColumn.MaxColumns } ||
             document.SourceColumns.Any(column => column is null || !column.IsValid()) ||

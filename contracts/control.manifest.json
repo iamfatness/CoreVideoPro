@@ -801,6 +801,20 @@
       ]
     },
     {
+      "Id": "graphics.slots.configure",
+      "Title": "Configure graphics slots",
+      "Description": "Set the show\u0027s slot replace timing and whether a Lower third and Tile names hide each other.",
+      "OscAddress": "/cvp/graphics/slots/configure",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames"
+        }
+      ]
+    },
+    {
       "Id": "graphics.instance.create",
       "Title": "Create graphic instance",
       "Description": "Create a hidden native graphic; admission is separate from preparation.",

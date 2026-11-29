@@ -284,6 +284,11 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.slots.configure", title: "Configure graphics slots", description: "Set the show's slot replace timing and whether a Lower third and Tile names hide each other.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.create", title: "Create graphic instance", description: "Create a hidden native graphic; admission is separate from preparation.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
             ]),

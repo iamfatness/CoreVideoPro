@@ -87,10 +87,11 @@ public static class GraphicsCommandRequest
     {
         ["graphics.automation.configure"] = ["configuration","expectedAutomationRevision"], ["graphics.automation.control"] = ["action","mode","expectedAutomationRevision","expectedActivationRevision"],
         ["graphics.authority.set"] = ["family", "authority"],
-        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image"],
-        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image"],
+        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
+        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
         ["graphics.instance.cue"] = ["rideTake", "cueOwner"], ["graphics.instance.trigger"] = ["action", "target", "cueOwner"],
         ["graphics.clock.control"] = ["action","configuration","expectedClockRevision"],
+        ["graphics.slots.configure"] = ["replaceTiming", "lowerThirdSuspendsTileNames"],
         ["graphics.instance.remove"] = [], ["graphics.program.clear"] = ["channel"],
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
         ["graphics.template.remove"] = ["templateId", "templateVersion"]
@@ -136,7 +137,10 @@ public static class GraphicsCommandRequest
             {
                 if (!names.Add(property.Name) || (!Common.Contains(property.Name) && !specific.Contains(property.Name, StringComparer.Ordinal)))
                 { error = "unsupported-or-duplicate-request-field"; return false; }
-                if(property.Name is "includeThumbnails" or "rideTake") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
+                if(property.Name=="slot" && (property.Value.ValueKind!=JsonValueKind.String || !GraphicsSlots.All.Contains(property.Value.GetString()!,StringComparer.Ordinal))) { error="invalid-slot"; return false; }
+                if(property.Name=="replaceTiming" && (property.Value.ValueKind!=JsonValueKind.String || !GraphicsSlots.ReplaceTimings.Contains(property.Value.GetString()!,StringComparer.Ordinal))) { error="invalid-slot-settings"; return false; }
+                if(property.Name is "stack" or "lowerThirdSuspendsTileNames" && property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error=property.Name=="stack"?"invalid-slot":"invalid-slot-settings"; return false; }
+                if(property.Name is "includeThumbnails" or "rideTake" or "stack" or "lowerThirdSuspendsTileNames") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
                 if (property.Name is "fields" or "style" or "palette" or "animations" or "binding" or "placement" or "configuration" or "image") continue;
                 if (property.Name == "manifest")
                 {
@@ -154,7 +158,7 @@ public static class GraphicsCommandRequest
             if (body.TryGetProperty("cueOwner", out var cueOwner) &&
                 (!Id(cueOwner.GetString()!) || (action == "graphics.instance.trigger" && Text(body, "action") != "uncue")))
                 return false;
-            var libraryAction = action.StartsWith("graphics.automation.",StringComparison.Ordinal) || action=="graphics.authority.set" || action.StartsWith("graphics.template.", StringComparison.Ordinal);
+            var libraryAction = action.StartsWith("graphics.automation.",StringComparison.Ordinal) || action=="graphics.authority.set" || action=="graphics.slots.configure" || action.StartsWith("graphics.template.", StringComparison.Ordinal);
             if(action=="graphics.automation.control" && (Text(body,"action") is "arm" or "enable-automatic") &&
                 (!body.TryGetProperty("expectedAutomationRevision",out var armRevision) || !Integer(armRevision,1) || !body.TryGetProperty("expectedActivationRevision",out var activationRevision) || !Integer(activationRevision,1) || Text(body,"mode") is not ("automatic" or "rehearsal"))) return false;
             if(action=="graphics.automation.control" && Text(body,"action")=="enable-automatic" && Text(body,"mode")!="automatic") return false;
@@ -181,6 +185,7 @@ public static class GraphicsCommandRequest
                 var scope = Text(body, "scope"); var scene = Text(body, "sceneId");
                 if ((scope != "global" && scope != "scene") || (scope == "scene" && scene.Length == 0) || (scope == "global" && scene.Length != 0)) return false;
             }
+            if (action == "graphics.slots.configure" && (!body.TryGetProperty("replaceTiming", out _) || !body.TryGetProperty("lowerThirdSuspendsTileNames", out _))) { error = "invalid-slot-settings"; return false; }
             if (action == "graphics.instance.update" && Text(body, "target") is not ("cue" or "program")) return false;
             if (action == "graphics.instance.trigger" && Text(body, "action") is not ("show" or "hide" or "clear" or "uncue" or "pause" or "resume" or "restart")) return false;
             if (action == "graphics.instance.trigger" && body.TryGetProperty("target", out _) &&

@@ -130,6 +130,43 @@ public sealed class GraphicsCommandGatewayTests
         Assert.True(GraphicsCommandRequest.TryBuild("graphics.automation.control",Request(intent+",\"expectedActivationRevision\":5"),Observed,out _,out _,out _));
         Assert.False(GraphicsCommandRequest.TryBuild("graphics.automation.control",Request(intent.Replace("\"mode\":\"automatic\"", "\"mode\":\"rehearsal\"")+",\"expectedActivationRevision\":5"),Observed,out _,out _,out _));
     }
+    [Fact]
+    public void SlotFieldsAreAcceptedOnCreateAndUpdateAndUnknownSlotIsRefused()
+    {
+        var advertised = Observed with { Templates = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative",
+            Fields = [new() { Id = "name", Type = "string", MaxLength = 256 }] }] };
+        var create = "\"templateId\":\"corporate-lower-third\",\"templateVersion\":1,\"scope\":\"global\",\"fields\":{\"name\":\"G\"}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + ",\"slot\":\"lower-third\",\"stack\":false,\"slotGroup\":\"g1\""), advertised, out var command, out _, out _));
+        Assert.Equal("lower-third", command!.ExtensionData!["graphics"].GetProperty("slot").GetString());
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"slot\":\"full-screen\",\"stack\":true"), advertised, out _, out _, out _));
+        foreach (var action in new[] { "graphics.instance.update", "graphics.instance.create" })
+        {
+            var body = action.EndsWith("create", StringComparison.Ordinal) ? create + "," : "\"target\":\"cue\",";
+            Assert.False(GraphicsCommandRequest.TryBuild(action, Request(body + "\"slot\":\"nowhere\""), advertised, out _, out _, out var error));
+            Assert.Equal("invalid-slot", error);
+            Assert.False(GraphicsCommandRequest.TryBuild(action, Request(body + "\"slot\":7"), advertised, out _, out _, out error));
+            Assert.Equal("invalid-slot", error);
+            Assert.False(GraphicsCommandRequest.TryBuild(action, Request(body + "\"stack\":\"yes\""), advertised, out _, out _, out _));
+        }
+    }
+
+    [Fact]
+    public async Task SlotsConfigureNeedsNoInstanceAndValidatesBothKeys()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0], reason: "graphics-slots-configured")); });
+        string Bare(string extra, string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        var ok = await gateway.InvokeAsync("graphics.slots.configure", Bare("\"replaceTiming\":\"wait\",\"lowerThirdSuspendsTileNames\":false", "slots-ok"));
+        Assert.True(ok.Accepted); Assert.Equal("graphics-slots-configure", Assert.Single(sent).Type);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"replaceTiming\":\"later\",\"lowerThirdSuspendsTileNames\":true", "a"), Observed, out _, out _, out var error));
+        Assert.Equal("invalid-slot-settings", error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"replaceTiming\":\"wait\",\"lowerThirdSuspendsTileNames\":\"no\"", "b"), Observed, out _, out _, out error));
+        Assert.Equal("invalid-slot-settings", error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"replaceTiming\":\"wait\"", "c"), Observed, out _, out _, out _));
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"lowerThirdSuspendsTileNames\":true", "d"), Observed, out _, out _, out _));
+        Assert.Single(sent);
+    }
+
     private static NativeGraphicsState Observed => new()
     {
         SchemaVersion = 1, CoreEpoch = "test-core",
