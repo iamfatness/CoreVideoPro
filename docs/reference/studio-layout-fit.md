@@ -67,7 +67,10 @@ readable UI PNG is not evidence of a live preview frame or installed behavior.
 ## Studio graphics rail (P1)
 
 The rail (`GraphicsRailControl`, column 3) defaults to 380 px, 60 px wider than
-the compact panel it replaced. At 1360 px and below the multiviewer header's
+the compact panel it replaced. Geometry: width 300..560 (`GraphicsRailLayout.ClampWidth`,
+resized by its left edge, saved on release), collapsed 44 px (expand chevron, AIR label, a red dot per
+on-air graphic and a green ring per cued one, which keeps the tally visible), expanded by default on a
+fresh profile. The rail scrolls vertically only; no action may sit outside it at 1280x720 or 3840x2160. At 1360 px and below the multiviewer header's
 labelled buttons no longer fit and the Graphics rail toggle was clipped. When
 the labelled row does not fit, `StudioWorkspace.OnDirectorHeaderSizeChanged`
 drops the button text and keeps icon, tooltip and automation name.
@@ -80,4 +83,5 @@ and a fabricated native graphics state (no core): `rail-visible-on-cold-launch`
 inside their bar, also at every footer size), `rail-removed-row-keeps-on-air-chip-with-hide`,
 `rail-collapse-keeps-tally` (44 px with the on-air tally) and
 `rail-greys-out-while-core-reconnecting`. Review images land in `rail/`
-(populated, collapsed, empty, core reconnecting, 1280x720, 3840x2160).
+(populated, collapsed, empty, core reconnecting, update-dirty, Q&A queue, Clear all confirm, 1280x720, 3840x2160).
+Known gap: at 1280x720 the footer's Health button is clipped at the right edge (not a rail change; unfixed).

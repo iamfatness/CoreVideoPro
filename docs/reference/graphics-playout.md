@@ -19,83 +19,92 @@ video pixels or establish installed preview behavior. See
 
 ## The operator model
 
-Three verbs, one list, nothing hidden:
+Studio runs the show; the Graphics tab edits it. Nothing reaches Program until the operator says so.
 
-- **Playlist.** Every graphic in the show is a row: Guest name (one row, one
-  entry per show-input slot bound to a person or local source), Show title, Logo,
-  LIVE bug, Sponsor card. Each row has a hotkey (F1..F12 by default, in row
-  order) and a "plays out after" of manual, 8 s or 15 s.
-- **Show** puts the graphic on Program now. **Cue** stages it so it
-  rides the next Take. **Hide** takes it off Program. **Clear cue** takes it off
-  Preview. Hide always sits beside the thing it removes, in the row and in
-  the strip.
-- **The On Air strip** (now only the rail's ON AIR section; it left the Graphics tab in P1 Task 5): ON PROGRAM chips (each
-  with Hide), cued chips (each with Show and Remove cue), an "auto" badge on graphics
-  the native automation put up, an armed rule chip with Disarm, plus Clear all. The strip is built only from what the core is compositing
-  (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and
-  visibility not hidden or building-out, Preview = `CueRevision > 0`), never
-  from button state.
-- **The Studio graphics rail** (P1, spec 6.1; `GraphicsRailControl`) docks on
-  the right of Studio and replaced the 320 px compact panel and the strip above
-  the multiviewer. One scroller, four sections: ON AIR (the strip in its
-  `Vertical` form: one chip per instance, on air first; an on-air chip shows its
-  label, current text, time on air as m:ss and "hides in Ns" when an auto-hide
-  is armed, with Hide; a cued chip shows Show and ✕ = Remove cue), SHOW
-  GRAPHICS, SHOT LAYOUTS and EDIT (`GraphicsPlayoutControl` with
-  `Mode="Rail"`; `Compact="True"` still maps to Rail). Rows keep Cue + Show/Hide,
-  the countdown transport and the Guest / names-list lines; no thumbnails in P1.
-  Expanded by default at 380 px, resizable by its left edge (300..560,
-  `GraphicsRailLayout.ClampWidth`, persisted on release), and collapsible (its
-  chevron or the multiviewer header's Graphics toggle) to a 44 px column that
-  still shows a tally dot per on-air (red) and cued (green) graphic. While the
-  core is reconnecting (`StudioViewModel.GraphicsRailBlockedReason`, from bridge
-  health; cleared by the next core handshake profile) every rail control is
-  disabled, the rows stay listed and the footer names the reason. The footer
-  otherwise shows the latest refusal or status. Time on air and the countdown
-  are shell-observed (`GraphicsAirClock`, `GraphicsRailText`); a 1 Hz tick
-  rewrites only those strings, never the chip list.
-- **Design | Manage.** The Graphics tab header toggle (P1 Task 5; was Operate | Design). Design is the existing graphics
-  workspace (template library, starters, automation drawer, style designer),
-  unchanged. Manage (`GraphicsPlayoutControl Mode="Manage"`, the default; a saved `"playout"` mode restores as
-  `"manage"`, `StudioViewModel.GraphicsModeManage`) edits the playlist: rows with move up, move down and remove (refused while
-  the row is on Program or cued) beside the full inspector, Add graphic, Social review and Edit layouts. It has no Show, Hide,
-  Cue, Take or transport button; the Studio rail runs the show. The rail's EDIT is quick fields only (the row's text
-  variables, Hides after, Hotkey, live data actions for data rows, and a "More in Manage" link).
-- **Per-row Update on air** (P1 Task 6, `GraphicsPlayoutService.Update.cs`). Saving a row edit re-cues any ordinary cue
-  of that row (`RefreshRowCueAsync`; Shot Layout cues are left alone), so Preview shows the edit at once. Program never
-  changes on save: an instance with a Show or any operator Program update still pending is skipped (row Update, palette
-  Update on air and data publish all mark it through `Send` until Program adopts the revision; a cue-target update
-  cancels them in the core), and the shared clock of an instance on Program is not reconfigured.
-  **Dirty means "the row was edited since this airing"**: every draft revision the service sends records the row-resolved
-  fields at that moment (`RecordAired`; a Shot Layout's overrides are what is sent, never the baseline), and
-  `RowDirtyOnAir` / `InstanceDirtyOnAir` / `DirtyFieldsOnAir` compare the fields `Ensure` would send now (`RowFields`;
-  Guest text from `AirEntries`, the shell's projected Sources entries, so a Sources rename waits for Update too) with the
-  record for the instance's Program revision, falling back to native `programFields` for an airing this shell did not
-  send. A stale `programPalette` also counts. Records and pending-Update marks are dropped on a core epoch change.
-  The ON AIR chip of a dirty instance shows an amber **Update**; EDIT shows "edits not on air" and outlines each edited field.
-  `UpdateRowOnAirAsync(rowId)` sends `graphics.instance.update {instanceId, expectedRevision: Revision, target:"program",
-  fields, palette}` for every dirty on-Program instance (one per Guest source) and nothing else: no trigger, so the
-  entrance never replays, and a waiting cue is not shown, uncued or re-cued. `fields` is Program's own text for every
-  template field with only the keys edited since the airing swapped in (`ProgramUpdateFields`; the clock-owned `time` is
-  left out), so a Shot Layout override the operator did not edit stays on air and the draft's other values never ride along.
-  **The core builds the Program copy from the whole draft**, so when the draft's design differs from Program's
-  (`templateVersion`/`programTemplateVersion`, animations, style, placement, image) Update is refused with "Design changed:
-  Show again to put it on air" (`GraphicsOperateWords.DesignChangedShowAgain`), no amber Update is offered and EDIT shows that
-  note (`RowDesignChangedOnAir`). Refusals (that one, `required-field-empty`, `revision-conflict`) leave Program as it was
-  and show on the row through `Refusal(rowId)`. A Guest plate whose source left the roster never reads text-dirty (the
-  core would refuse it with `source-identity-changed`).
-- **Per-row busy, refusals, confirmation.** Row buttons gate on `GraphicsPlayoutService.IsPending(instanceId)`, not the global
-  `Busy` (kept for compatibility), so one slow row never greys out the others; the core still runs operations one at a time
-  behind one gate. A refused operation records the core's reason verbatim for 6 s (`Refusal(rowId)`, `NewestRefusal()`,
-  `RefusalChanged`); it shows under its row or chip and in the rail footer, and clears on expiry or when a later operation on
-  the row is accepted. **Clear all** from the button or an F12 hotkey asks first (`GraphicsConfirm`,
-  `GraphicsPlayoutActions.InvokeFromOperatorAsync`; Cancel is the default button); control API calls (`InvokeAsync`) never confirm.
+- **Rows.** Every graphic in the show is a row in the playlist (**SHOW GRAPHICS**): Guest name (one row, one entry per
+  show-input slot bound to a person or local source), Show title, Logo, LIVE bug, Sponsor card, a Names list, a countdown,
+  Web page and Caption rows, and (OHG on) the Q&A question and Headline rows. Each row has a hotkey (F1..F12 by default, in
+  row order) and a "hides after" of manual, 8 s or 15 s.
+- **Vocabulary** (`GraphicsOperateWords`, one list for the rail, Manage, menus and refusals): **Cue** stages a graphic on
+  Preview so it rides the next Take; **Show** puts it on Program now; **Hide** takes it off Program; **Remove cue** (the chip's
+  X) takes it off Preview; **Update** carries edited text to Program without replaying the entrance; **Clear all** hides
+  everything on Program. "Play In / To Preview / Play Out" is not operator wording; those are control-API ids only (below).
+  Hide always sits beside the thing it removes, in the row and in the ON AIR section.
+- **Colours** (`StudioBrushes`): red `#E5433F` (`StudioAirBrush`) = on Program, green `#22C86E` = cued / on Preview, amber
+  `#E8A41F` = pending Update. Green never marks selection (selection is a neutral outline).
+- **The Studio graphics rail** (`GraphicsRailControl`, spec 6.1) docks on the right of Studio and replaced the 320 px compact
+  panel and the strip above the multiviewer. One scroller, four sections:
+  - **ON AIR** (`GraphicsOnAirStripControl`, vertical form): "N on air - N cued" and Clear all...; one chip per core
+    instance, on air first. An on-air chip shows its label, current text, **time on air** (m:ss, shell-observed) and
+    **"hides in Ns"** when an auto-hide is armed, with Hide (and an amber Update when edited). A cued chip shows Show and
+    X = Remove cue. An "auto" badge marks graphics the native automation put up. Built only from what the core is compositing
+    (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and visibility not hidden or building-out, Preview =
+    `CueRevision > 0`), never from button state.
+  - **SHOW GRAPHICS**: the rows (`GraphicsPlayoutControl Mode="Rail"`) with Cue + Show/Hide (a cued row offers Show and X),
+    the countdown transport and the Guest / names-list lines; no thumbnails in P1.
+  - **SHOT LAYOUTS**: Cue and Cue and Take above the layout cards; a card click selects without cueing.
+  - **EDIT**: quick fields for the selected row (its text variables, Hides after, Hotkey, live data actions for data rows,
+    "edits not on air" outlines) and **More in Manage**.
 
-Vocabulary (owner, 2026-10-31): Cue, Show, Hide, the verbs the graphics workspace
-and automation already use; "Play In / Play Out" was dropped because playout has
-its own meaning in production. The control-API ids keep their shape
-(`graphics.playIn` = Show, `graphics.toPreview` = Cue, `graphics.playOut` = Hide,
-`graphics.preview.remove` = Clear cue) so Companion manifests stay stable.
+  Default 380 px, resizable by its left edge (300..560, `GraphicsRailLayout.ClampWidth`, saved on release), collapsible (its
+  chevron or the multiviewer header's Graphics toggle) to a **44 px tally column**: an AIR label and a red dot per on-air
+  graphic, a green ring per cued one. Width and collapsed state persist; a fresh profile opens expanded at 380 px. While the
+  core is reconnecting (`StudioViewModel.GraphicsRailBlockedReason`, from bridge health; cleared by the next core handshake
+  profile) every rail control is disabled, the rows stay listed and the footer names the reason; otherwise the footer shows
+  the latest refusal or status. A 1 Hz tick rewrites only the time strings (`GraphicsAirClock`, `GraphicsRailText`), never the
+  chip list. At 1360 px and below the multiviewer header buttons drop their labels to keep the Graphics toggle visible.
+- **Design | Manage.** The Graphics tab header toggle (was Operate | Design). **Design** is the graphics workspace (builder,
+  Designer, Palette, Cues & automation), unchanged. **Manage** (`GraphicsPlayoutControl Mode="Manage"`, the default; a saved
+  `"playout"` restores as `"manage"`) edits the playlist: rows with move up, move down and remove, beside the full inspector,
+  plus Add graphic, Web page, Caption, Social review and Edit layouts. Remove asks first and is refused while the row is on
+  Program or cued. Manage has no Show, Hide, Cue, Take or transport button: the rail runs the show. The Graphics tab has no
+  On Air strip and no "Existing overlay controls" drawer (retired in P1).
+- **Retired.** The legacy lower-third keyer, the footer's lower-third flyout, the "Use in Studio" look assignment and the
+  Graphics page's legacy overlay drawer are gone (see "One truth for Preview and Program"). The Studio footer **Lower third**
+  button remains and drives the Guest row.
+
+### Per-row busy, refusals, confirmation
+
+Row buttons gate on `GraphicsPlayoutService.IsPending(instanceId)`, not the global
+`Busy` (kept for compatibility), so one slow row never greys out the others; the core still runs operations one at a time
+behind one gate. A refused operation records the core's reason verbatim for 6 s (`Refusal(rowId)`, `NewestRefusal()`,
+`RefusalChanged`); it shows under its row or chip and in the rail footer, and clears on expiry or when a later operation on
+the row is accepted. **Clear all** from the button or Ctrl+Shift+F12 asks first (only when something is on Program; it never clears cues) (`GraphicsConfirm`,
+`GraphicsPlayoutActions.InvokeFromOperatorAsync`; Cancel is the default button); control API calls (`InvokeAsync`) never confirm.
+
+Control-API ids keep their shape so Companion manifests stay stable: `graphics.playIn` = Show, `graphics.toPreview` = Cue,
+`graphics.playOut` = Hide, `graphics.preview.remove` = Remove cue; `graphics.row.toggle` is the hotkey/button toggle.
+
+## Update on air (rows)
+
+Saving a row edit re-cues any ordinary cue
+of that row (`RefreshRowCueAsync`; Shot Layout cues are left alone), so Preview shows the edit at once. Program never
+changes on save: an instance with a Show or any operator Program update still pending is skipped (row Update, palette
+Update on air and data publish all mark it through `Send` until Program adopts the revision; a cue-target update
+cancels them in the core), and the shared clock of an instance on Program is not reconfigured.
+**Dirty means "the row was edited since this airing"**: every draft revision the service sends records the row-resolved
+fields at that moment (`RecordAired`; a Shot Layout's overrides are what is sent, never the baseline), and
+`RowDirtyOnAir` / `InstanceDirtyOnAir` / `DirtyFieldsOnAir` compare the fields `Ensure` would send now (`RowFields`;
+Guest text from `AirEntries`, the shell's projected Sources entries, so a Sources rename waits for Update too) with the
+record for the instance's Program revision, falling back to native `programFields` for an airing this shell did not
+send. A stale `programPalette` also counts. Records and pending-Update marks are dropped on a core epoch change.
+The ON AIR chip of a dirty instance shows an amber **Update**; EDIT shows "edits not on air" and outlines each edited field.
+`UpdateRowOnAirAsync(rowId)` sends `graphics.instance.update {instanceId, expectedRevision: Revision, target:"program",
+fields, palette}` for every dirty on-Program instance (one per Guest source) and nothing else: no trigger, so the
+entrance never replays, and a waiting cue is not shown, uncued or re-cued. `fields` is Program's own text for every
+template field with only the keys edited since the airing swapped in (`ProgramUpdateFields`; the clock-owned `time` is
+left out), so a Shot Layout override the operator did not edit stays on air and the draft's other values never ride along.
+**The core builds the Program copy from the whole draft**, so when the draft's design differs from Program's
+(`templateVersion`/`programTemplateVersion`, animations, style, placement, image) Update is refused with "Design changed:
+Show again to put it on air" (`GraphicsOperateWords.DesignChangedShowAgain`), no amber Update is offered and EDIT shows that
+note (`RowDesignChangedOnAir`). Refusals (that one, `required-field-empty`, `revision-conflict`) leave Program as it was
+and show on the row through `Refusal(rowId)`. A Guest plate whose source left the roster never reads text-dirty (the
+core would refuse it with `source-identity-changed`).
+
+Update is its own button (the amber chip Update, the context menu, `graphics.row.update`, Companion's UPDATE preset); the F-keys
+never send it. Typo-fix flow: edit the text in EDIT or Manage, the chip turns amber, press Update; Program changes with no
+replay. Owner acceptance still has to confirm that Update never restarts the entrance on a live core and that a layout's guarded
+Take still passes after an Update.
 
 ## Add a graphic
 
@@ -161,12 +170,12 @@ numbered steps left to right:
    and the motion list with the pack knobs (next section).
 5. **Save to playlist**: name, hotkey (defaults to the lowest free F-key; taken
    keys say who owns them), hides after (stays / 8 s / 15 s), then **Save to
-   show** (the November 1 quick path's old "Add to playlist") or, for a row opened from Operate or the "Your graphics" chips,
+   show** (the November 1 quick path's old "Add to playlist") or, for a row opened from Manage or the "Your graphics" chips,
    **Save changes** (the id is kept so shot layouts still find it). **Save &
    Cue** saves the same way, then cues the row on Preview
    (`GraphicsPlayoutActions.ResolveEntry` + `GraphicsPlayoutService.ToPreviewAsync`;
    a Guest row cues the current Program subject's entry, and says so when no guest
-   is assigned). Program never changes there. "Open in Operate →" appears after a save.
+   is assigned). Program never changes there. "Open in Manage →" appears after a save.
 
 The builder's header has two more entries (top right):
 
@@ -176,7 +185,7 @@ The builder's header has two more entries (top right):
 - **Cues & automation** is the previous workspace without its layer editor and
   design actions: show templates, saved cues and styles, package import and
   export, the Automation drawer, and Cue / Show / Hide of private cues (the
-  "Existing overlay controls" drawer was retired in P1 Task 10, see below). Probes, the control API and scripts still rely on it;
+  "Existing overlay controls" drawer was retired in P1, see below). Probes, the control API and scripts still rely on it;
   its actions run on `GraphicsWorkspaceSession` / `GraphicsWorkspaceLibrary`.
   **← Build a graphic** (beside the title) returns to the builder.
 
@@ -191,7 +200,7 @@ upsert order) are unit-tested; the control is `GraphicsBuilderControl`, hosted b
 Spec: [graphics styles, colour system and packs](graphics-styles-color-lower-thirds-spec.md)
 sections 4.1 and 10 (owner rulings 2026-11-27).
 
-- **Where.** Graphics → Design → **Palette**, a button beside the Operate | Design
+- **Where.** Graphics → Design → **Palette**, a button beside the Design | Manage
   toggle that opens a flyout (`GraphicsPaletteControl`). It is a flyout, not a
   row above the builder, so the Design canvas keeps its height: the compiled
   Graphics probe requires the builder preview to stay at least 630 px wide at
@@ -421,7 +430,7 @@ direction and playback mode. The crawl takes up to 64 nonempty single-line items
 and fits the existing 4 KiB graphics field limit. The Designer exposes the crawl's
 settings, text styling and window geometry. Save to playlist when ready.
 
-In Operate, use **Cue to Preview** and Take, or use **Show** directly. A Cue pins
+On the Studio rail, use **Cue** and Take, or use **Show** directly. A Cue pins
 its data and runs on its own clock. Program starts from the edge on Take. Select
 the on-air row to pause, resume or restart it. **Hide** is available throughout,
 including after a single pass finishes.
@@ -456,7 +465,7 @@ For a push feed, the producer sends complete JSON text snapshots containing
 The last accepted sequence is saved with the dataset. An identical replay
 confirms freshness, older data is ignored, and a sequence with conflicting
 data is rejected. A producer should repeat its current snapshot at least
-every 10 seconds. Four push feeds may be enabled in a show. Operate displays
+every 10 seconds. Four push feeds may be enabled in a show. the rail displays
 read, validated, accepted, loaded, published, and Program progress.
 **Reconnect now** uses the five-second connection floor. No accepted check
 for 30 seconds marks a feed stale, and 60 seconds on an idle connection
@@ -468,7 +477,7 @@ Editing the endpoint clears the old binding. If a copied show needs
 authorization on this computer, enter a new token. The last accepted
 dataset and Program content remain available while a feed is unavailable.
 
-In Operate, use **Publish data** to apply a staged revision or opt the row
+On the rail, use **Publish data** to apply a staged revision or opt the row
 into **Live follow feed updates**. A cued revision stays pinned through Take.
 Looping crawls adopt prepared content at their loop boundary, and single-pass
 crawls use the next published revision on their next Show or Cue.
@@ -488,7 +497,7 @@ minimum between requests. The default interval is 15 seconds. The settings
 dialog shows available columns and their types once a valid dataset lands.
 Use **Create table…** or **Create crawl…** to bind that feed to a design.
 
-Operate shows feed health, last successful check, accepted data age and loaded,
+Manage shows feed health, last successful check, accepted data age and loaded,
 published and Program revisions. **Publish data** is manual by default. Enable
 **Live follow feed updates** on a row to publish successful changes automatically.
 Tables and crawls use their existing native preparation and publication rules.
@@ -497,7 +506,7 @@ content. Disabling polling keeps the saved dataset available for the next show.
 
 ## Social review
 
-In **Graphics → Operate → Social review**, enter the 11-character video ID
+In **Graphics → Manage → Social review**, enter the 11-character video ID
 of one public YouTube livestream and a YouTube Data API key restricted to
 that API. Connect explicitly. The console stores the key locally with Windows
 data protection. **Clear local data** disconnects and removes the saved key and
@@ -625,13 +634,13 @@ locks are shell-only metadata; native round-trips them untouched, pinned by the
 
 The Designer is where a design's layers are edited (mockup D1). It opens from
 **Open in Designer**, **Open design** / double-click under Your designs, New
-design, and Operate's "Open in Design" on a design's row. A design that is
+design, and the "Open in Design" button on a design's row. A design that is
 already the private draft is shown as is (unsaved edits kept, no core needed);
 one open runs at a time ("Graphics is busy. Try Open design again in a
-moment."). When Operate's "Open in Design" cannot open the design, the builder
+moment."). When the "Open in Design" button cannot open the design, the builder
 opens the row instead and its design status says why. It replaces the old
 workspace's layer pane. Everything you do here edits the private draft;
-nothing reaches Preview or Program until you Show or Cue the row in Operate.
+nothing reaches Preview or Program until you Show or Cue the row on the Studio rail.
 
 **Header.** `LOWER THIRD · DRAFT` and the design name; **← Your designs** (back
 to the builder; unsaved edits stay in the draft); **Undo**; **Save** ("Save as
@@ -890,7 +899,7 @@ Code: `GraphicsDesignerControl` (+ `.Layers` / `.Inspector`) over MediaCore
 `GraphicsDesignerModel` (rows, drop targets, inspector), `GraphicsSnap`,
 `GraphicsPreviewSamples` and the `GraphicsTemplateEditor` structure edits;
 `GraphicsDesignWorkflow.OpenInDesignerAsync` / `OpenForRowAsync` (over `DesignForRow` / `IsEditing`) decide what Open in
-Designer and Operate's "Open in Design" do.
+Designer and the "Open in Design" button do.
 
 ## Motion (Graphics Designer slice 3)
 
@@ -946,7 +955,7 @@ sample switch, or Undo. **Loop** keeps playing and restarts on edits. All
 four controls use the private Designer canvas. Program and the Studio Preview
 bus stay as they were.
 
-**Save to playlist** pins the design version on its row. **Show** in Operate
+**Save to playlist** pins the design version on its row. **Show** on the Studio rail
 uses the latest saved pin even if the row already has an instance. A row's own
 **Motion** makes the whole graphic move as one. With row Motion unset, a
 design row uses its saved motion and a built-in row uses the default fade.
@@ -958,7 +967,7 @@ Play Out during In reverse the current move from its current position.
 1. Open a lower-third design. On **Plate**, choose **Wipe**, set **From left**, and set **Takes** to 0.35 s.
 2. On **Name**, choose **Fade + rise** and set **Starts at** to 0.20 s.
 3. Press **Play preview**. The plate begins before the name in the private canvas.
-4. Press **Save to playlist**. Go to **Operate** and press **Show** on that row.
+4. Press **Save to playlist**. Go to Studio and press **Show** on the rail on that row.
 5. Confirm the plate wipes in first on Program and the name starts 0.20 s later. Confirm the instance leaves air after its last layer finishes Out.
 
 ### Motion polish: reveal, build, loop (graphics styles slice 8, P5-P7)
@@ -1004,12 +1013,11 @@ How it renders, with nothing new on the render thread that allocates or blocks:
 
 ## Show vs Cue
 
-**Show** puts the graphic on Program now: the row's native instance is created
-or refreshed, cued, and shown from that cue in one step. **Cue** stops
-after the cue: the graphic appears in the Preview composite and rides the next
-Take, so the operator can stage a lower third with the next scene and have both
-land together. A graphic on Preview offers Show (now) or Remove; a graphic on
-Program offers Hide. The strip shows which is which from core truth.
+**Show** puts the graphic on Program now: the row's native instance is created or refreshed, cued, and shown from that cue in
+one step. **Cue** stops after the cue: the graphic appears in the Preview composite and rides the next Take, so the operator can
+stage a lower third with the next scene and have both land together. A graphic on Preview offers Show (now) or **Remove cue**
+(X); a graphic on Program offers Hide. The F-key toggles Show/Hide (never Cue); Ctrl+F cues. The ON AIR section shows which is
+which from core truth. Edited text never goes to Program by a Show-or-Cue accident: Program changes only on Show, Take or Update.
 
 ## Shot Layouts
 
@@ -1055,7 +1063,7 @@ name, sceneId and hotkey; OSC feedback adds
 
 ### Data-aware Shot Layouts
 
-In **Graphics → Operate → Edit layouts**, tick the playlist rows to carry and
+In **Graphics → Manage → Edit layouts**, tick the playlist rows to carry and
 expand **Values and data** on a selected row. Use the playlist's published data
 or pin one of the available revisions. You can also override declared text,
 number, Boolean and color variables for this layout. The editor uses the
@@ -1100,7 +1108,7 @@ A lower third built in Design can carry a **names list**: one line per person,
 `Name, Title` (a two-column CSV pastes or imports straight in; a `name,title`
 header is skipped; quotes are stripped). The row saves as a Title-kind row with
 `variants[] { id, name, title }`; Names from Sources is off for a list because
-the list is the binding. In Operate the row expands like a Guest row, one entry
+the list is the binding. On the rail the row expands like a Guest row, one entry
 per line with its own Show / Cue / Hide, and the row's bare hotkey (or
 `graphics.playIn <rowId>` with no sourceId) shows the line **after** whichever
 line is on Program, wrapping to the first. `sourceId` for a line is
@@ -1116,7 +1124,7 @@ as `clock` (`mode` wall|countdown, `format` hms|hm, `finish` hold-zero|hide,
 shown the service sends `graphics.clock.control configure` to its instance
 (with the instance revision and its current clock revision, 1 on a fresh instance;
 the saved settings change; a template without a clock refuses harmlessly). A
-countdown never starts by itself: Operate shows the live readout and Start /
+countdown never starts by itself: the rail shows the live readout and Start /
 Pause / Resume / Reset chips under the row, which call
 `graphics.playlist.clock <rowId> <action>` (refused until the row has an
 instance, i.e. after Cue or Show). Start never shows the graphic and Reset never
@@ -1142,7 +1150,7 @@ makes the Take carry them:
 - `graphics-instance-trigger action=show target=cue` (Show from Preview) also
   clears the cue. `action=uncue` (Remove) clears exactly that instance's cue and
   touches nothing on Program.
-- **Instances are the only lower-third authority (P1 Task 10, closes #1166).**
+- **Instances are the only lower-third authority (P1; #1166 is fixed in code, pending owner verification on an installed build).**
   The legacy keyer was retired in 1.3. On core ready (the first native graphics
   state of each core epoch) the shell sends `graphics.authority.set
   lower-third instances` unconditionally, retrying every 5 s while the core
@@ -1175,10 +1183,7 @@ makes the Take carry them:
   graphics instead." `GraphicsStarterWorkflow.AddAsync` (Save graphics) never
   assigns; its success message points to the Studio rail.
 - The Graphics page's "Existing overlay controls" drawer (Live keyer, legacy
-  lower-third designer, Brand kit) is gone. Until Task 11 turns them into Web
-  page and Caption rows, **Browser overlays** (DSK) and **Captions** keep their
-  existing controls in the "Browser overlays and captions" expander under
-  Graphics, Manage.
+  lower-third designer, Brand kit) is gone. Browser overlays (DSK) and captions are Web page and Caption rows (below).
 - Once per profile (`ProductionOutputPreferences.LegacyOverlaysMigrated`, an
   additive field, no version bump) `LegacyOverlayMigration.Migrate` turns each
   enabled legacy graphic (lower third, bug, image; not `automation-*` or
@@ -1199,7 +1204,11 @@ makes the Take carry them:
 | Control API and state | `CoreVideoPro.Control/ControlActionRegistry.cs`, `ControlState.cs` (`GraphicsStrip`, `GraphicsPlaylist`, `GraphicsLayouts`, `LowerThirdOnAir`), `WinUI/Services/StudioControlSurface.cs` |
 | Design surfaces | `Controls/GraphicsBuilderControl.cs` (builder, Your designs, Open in Designer, Cues & automation), `Controls/GraphicsDesignerControl*.cs` (Designer), `Controls/GraphicsWorkspaceControl*.cs` (Cues & automation), `Services/GraphicsDesignSurfaces.cs` (one surface at a time); decisions in MediaCore `GraphicsBuilder`, `GraphicsDesignWorkflow`, `GraphicsDesignerModel`, `GraphicsSnap`, `GraphicsPreviewSamples` |
 | Motion | `GraphicsDesignerControl.Motion*.cs`, `GraphicsTemplateEditor.Motion.cs`, `GraphicsMotionModel.cs`; native units, phase clock and atlas layout in `GraphicsMotion.*`, drawn by the Windows D3D11 compositor |
-| UI | `Controls/GraphicsOnAirStripControl.cs`, `Controls/GraphicsPlayoutControl.cs` (`Mode` Full / Rail / Manage), `Controls/GraphicsRailControl.cs` (Studio rail), `Views/OverlaysPage.xaml` (toggle), `Views/StudioWorkspace.xaml` (rail), `Services/GraphicsHotkeyRouter.cs` |
+| Rail and Manage UI | `Controls/GraphicsRailControl.cs` (Studio rail), `Controls/GraphicsOnAirStripControl.cs` (ON AIR chips), `Controls/GraphicsPlayoutControl.cs` (`Mode` Full / Rail / Manage), `Views/OverlaysPage.xaml` (Design / Manage toggle), `Views/StudioWorkspace.xaml` (rail column, header compaction), `GraphicsRailLayout`, `GraphicsAirClock`, `GraphicsRailText`, `GraphicsOperateWords`, `StudioBrushes` (Air / Preview / Pending) |
+| Hotkeys, confirms, menus | `Services/GraphicsHotkeyRouter.cs`, `GraphicsPlayoutActions.InvokeFromOperatorAsync`, `GraphicsConfirm`, `GraphicsRowMenuBuilder` |
+| Update, feeds, non-instance rows | `MediaCore/Services/GraphicsPlayoutService.Update.cs`, `.Feeds.cs` (Q&A / Headline), `.NonInstance.cs` (Web page, Caption), `.Palette.cs` |
+| Companion presets | `companion-module-corevideopro/src/graphicsPresets.ts` |
+| Legacy migration | `WinUI/Services/LegacyOverlayMigration.cs` (once per profile) |
 | Core | `native/src/graphics/GraphicsInstances.*` (`rideTake`, `promoteCuedForTake`, `uncue`), `native/src/core/MediaCore.cpp` (`beginTakeTransition`) |
 | Show palette | `MediaCore/Models/GraphicsPalette.cs` (model, resolve, migration), `GraphicsWorkspaceLibrary.Palette.cs` (app default, save), `GraphicsPlayoutService.Palette.cs` (re-cue, Update on air), `WinUI/Controls/GraphicsPaletteControl.cs`; core `graphicsBrand` in `native/src/graphics/GraphicsCompatibility.h`; Mac `GraphicsPalette.swift` |
 
@@ -1220,7 +1229,14 @@ guest entry is `Bindings` of those variables to a source (today `name` and
 | `graphics.toPreview` | `rowId`, `sourceId` (optional) |
 | `graphics.playOut` | `instanceId`, or `rowId` + `sourceId` (a Guest row with no source plays out every entry on Program) |
 | `graphics.preview.remove` | `instanceId` |
-| `graphics.playOutAll`, `graphics.preview.clear` | none |
+| `graphics.playOutAll`, `graphics.preview.clear` | none (never confirm; confirmation is UI-only) |
+| `graphics.row.toggle` | `rowId`, `sourceId` (optional): Hide when any instance of the row is on Program, else Show; a names list hides the visible name and the next toggle shows the next name; a named-guest toggle touches only its own instance |
+| `graphics.row.update` | `rowId`: Update on air; up-to-date succeeds, refused when not on Program or the design changed |
+| `graphics.palette.updateOnAir` | none: carry the show palette to every graphic on Program |
+| `graphics.layout.cancel` | none: cancel the shot layout that is cueing or preparing; Program unchanged |
+| `graphics.data.publish` | `rowId`: publish the row's staged local data revision |
+| `graphics.graphic.toggle` | same as `graphics.row.toggle` (`graphicId` is a row id; unknown ids refused) |
+| `graphics.authority.set`, `graphics.studio.assign` | retired: `legacy` and Studio-look assignment are refused with retired messages |
 | `graphics.strip` | read; `data` = the strip |
 | `graphics.layout.list` | read; `data` = layouts (with `sceneExists`), scenes, `previewSceneId`, `activeSceneId` |
 | `graphics.layout.set` | `layoutJson` (one layout, upsert by id) |
@@ -1254,32 +1270,52 @@ loopback-only by default unless the OSC exposure policy opens them to the LAN.
 
 ## Hotkeys
 
-F1..F12 unmodified: toggle the row with that hotkey (`graphics.row.toggle`: Show,
-or Hide when on air; a Guest row uses the current Program subject). Ctrl+F1..F12: cue
-the row (`graphics.toPreview`). Shift+F1..F11: cue the shot layout
-with that hotkey (`graphics.layout.cue`), always. Ctrl+Shift+F12: Clear all, with
-a confirmation when something is on Program. Shift+F12 is unbound. Keys are
-ignored while a text field has focus and are active only on the Studio and
-Graphics tabs (`GraphicsHotkeyRouter`, pure and unit-tested). Assign keys from
-the inspector (rows) or the Edit layouts flyout (layouts); one key belongs to one
-row or layout and moves when reassigned.
+Active only on the Studio and Graphics tabs (`GraphicsHotkeyRouter`, pure and unit-tested). Keys do nothing while a text input
+has focus.
+
+| Keys | Action |
+|---|---|
+| F1..F12 | Toggle the row with that hotkey (`graphics.row.toggle`: Show, or Hide when on air; a Guest row uses the current Program subject). |
+| Ctrl+F1..F12 | Cue the row (`graphics.toPreview`). |
+| Shift+F1..F11 | Cue the shot layout with that hotkey (`graphics.layout.cue`), always. |
+| Ctrl+Shift+F12 | Clear all (`graphics.playOutAll`), asking first when something is on Program. |
+| Menu key | Opens the focused row's or chip's context menu. |
+
+Shift+F12 is unbound. **Every Shift+F1..F12 press is marked handled** (even when typing or unbound), so the OS never turns
+**Shift+F10 into a context menu**: Shift+F10 is shot layout 10 and is never a menu key (`GraphicsRowMenuBuilder.IsShiftF10`).
+Confirmation lives only in the operator path (`GraphicsPlayoutActions.InvokeFromOperatorAsync`): Clear all, and an F-key hide
+that would hide more than one instance of a row (a Guest row with several names on air), ask first with Cancel as default.
+Control-API calls never confirm. Assign keys from EDIT or Manage (rows) or the Edit layouts flyout (layouts); one key belongs
+to one row or layout and moves when reassigned.
+
+## Companion
+
+The module builds per-row presets from the control state (`companion-module-corevideopro/src/graphicsPresets.ts`): for each row
+a toggle button (`graphics.row.toggle`), CUE and UPDATE buttons, plus CLEAR ALL and one button per shot layout. Tally colours
+match the app: red `#E5433F` = on Program, green `#22C86E` = on Preview, amber `#E8A41F` = update pending. Program is the last
+feedback on the toggle button, so red wins over green when both apply. Feedback ids are `graphicsRowOnProgram<id>`,
+`graphicsRowOnPreview<id>` and `graphicsRowUpdatePending<id>`; presets rebuild only when row ids, names or hotkeys change.
+Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
 
 ## Rules to keep
 
-- Never add a Show or toggle on the Graphics tab without its Hide / Remove in
-  the same place while the graphic is live (owner, 2026-10-31).
-- The strip derives from the core's instance state only. A chip that is not
-  there is a bug in the mapping, not a reason to add local state.
-- Never re-enable the legacy `key:lower-third` from the shell or accept
-  `graphics.authority.set legacy`; lower thirds are Guest-row instances only.
-- Apply a saved row's pinned version and motion to the cue copy before Show.
-  Keep the previous Program revision until the new cue is ready.
-- Keep the private Play preview request and its clock out of the Program
-  render plan and instance state.
-- Instance capacity is eight per bus: entries are created lazily on Show /
-  Cue and hidden ones are removed; a 10-guest roster never pre-creates.
-- Outputs drill: unaffected (it reads `graphics.coreEpoch` only); never rename
-  an action id, the Companion manifest is generated from the registry.
+- Never add a Show or toggle on the Studio rail or Manage without its Hide / Remove cue in the same place while the graphic is
+  live (owner, 2026-10-31).
+- The ON AIR section derives from the core's instance state only. A chip that is not there is a bug in the mapping, not a
+  reason to add local state. Time on air and "hides in Ns" are shell-observed and say so.
+- Program changes only on Show, Take, Hide, Clear all and Update. Row saves, palette edits, data arrival and Sources renames
+  never touch Program (`RefreshRowCueAsync` must never reconfigure a live instance).
+- Update carries only the keys edited since the airing and is refused when the design changed; never widen it.
+- Hotkeys never act while a text box has focus, always consume Shift+F1..F12, and never open a Shift+F10 menu.
+- Never re-enable the legacy `key:lower-third` from the shell or accept `graphics.authority.set legacy`; lower thirds are
+  Guest-row instances only. `graphics.studio.assign` stays refused (retired).
+- Apply a saved row's pinned version and motion to the cue copy before Show. Keep the previous Program revision until the new
+  cue is ready.
+- Keep the private Play preview request and its clock out of the Program render plan and instance state.
+- Instance capacity is eight per bus: entries are created lazily on Show / Cue and hidden ones are removed; a 10-guest roster
+  never pre-creates.
+- Outputs drill: unaffected (it reads `graphics.coreEpoch` only); never rename an action id, the Companion manifest is
+  generated from the registry.
 
 ## Acceptance (owner at the keyboard, installed build)
 
@@ -1287,7 +1323,7 @@ Designer acceptance 1 (spec §4): Design → New design → Lower third blank �
 Open in Designer; Variables tab: add `location` (Text, 40), optionally set its
 Sample value and Apply (the preview then shows it); Layer tab: Add Text, then
 Shows: Variable `location`, drag it into place; **Save to playlist · F-key**.
-In Operate select the row: the inspector has a **Location** box; type the
+In Manage or the rail select the row: the inspector has a **Location** box; type the
 location, then Show (no Enter needed): name and title come from Sources (Guest
 row; a source must be assigned on the Sources page for the row to offer Show)
 and the location is the typed text. The Lower third blank has no room under its
@@ -1319,12 +1355,12 @@ Use **Image…** to import PNG, JPEG or SVG into a design. The builder logo
 picker also accepts SVG. Static SVG artwork becomes a transparent PNG at
 twice the layer dimensions, capped at 4096 pixels per side. Files with active
 content or external references are rejected. Save to playlist pins the
-revision and its assets. Operate installs that revision before showing it,
+revision and its assets. the rail installs that revision before showing it,
 including after a core restart.
 
 For Acceptance 4, import a transparent SVG logo into a lower third and
 inspect it on the private canvas. Save to playlist, reopen the design, then
-show the row from Operate. Check the logo's size and transparent edges at
+show the row from the Studio rail. Check the logo's size and transparent edges at
 1080p on Program.
 
 ## Sources columns and names lists
@@ -1335,12 +1371,12 @@ columns** to see the values by slot. Inspect an assigned slot, choose
 **Graphics columns…**, enter its values and select **Save values**. Values
 stay with the slot when its source changes.
 
-Save the design to the playlist. In Operate, enable **From Sources** on the
+Save the design to the playlist. In Manage, enable **From Sources** on the
 Guest row and choose the column under **Location source**. The typed Location
 on the row remains the fallback for a missing or invalid slot value. Show
 uses the value for the selected guest. The next Show picks up saved changes.
 
-In Operate, open **Names list…** on the Guest row to enter or import its list.
+In Manage, open **Names list…** on the Guest row to enter or import its list.
 A names list can use a CSV header such as `name,title,location`. Use the
 variable ID for each extra column. Quote cells containing commas and double
 any quotes inside a quoted cell. A missing or bare empty cell falls back to
@@ -1357,7 +1393,7 @@ to display, and set the visible row count. Selecting a numeric sort column
 adds a rank and sorts high to low. Equal scores use the row key for order.
 
 Create the design, check it on the private canvas, and use **Save to playlist**.
-In Operate, Cue or Show the saved table as you would a title. **Load CSV /
+On the rail, Cue or Show the saved table as you would a title. **Load CSV /
 JSON…** stages a new revision. **Publish data** saves that revision for the
 next Cue or Show and asks an on-air instance of the same design version to
 update in place. A cue already on Preview keeps the revision it captured.
@@ -1373,7 +1409,7 @@ effect on Program by itself.
 
 ## Twitch social review
 
-Open **Social review** in Operate and select **Twitch**. Enter one channel
+Open **Social review** in Manage and select **Twitch**. Enter one channel
 name and the public Client ID of a registered public Twitch app. Connect,
 then follow **Open Twitch activation** and enter the displayed code. This
 requests read-only chat access. Leave Client ID blank on a later connection
@@ -1429,7 +1465,7 @@ key/fill. Shot layouts landed in slice 2, the template-first builder in slice 3
 (above). NDI fill+key landed as a second NDI source carrying the On Air graphics
 alone, straight alpha: [ndi-graphics-key.md](ndi-graphics-key.md).
 
-## Web page and Caption rows (P1 Task 11)
+## Web page and Caption rows
 
 Browser overlays (DSK) and the caption cue are playlist rows, not native graphics instances (`GraphicsPlayoutService.NonInstance.cs`).
 `webPage` rows carry a `browserSourceId` (additive; omitted from the document on every other kind) and `caption` rows keep their
@@ -1440,7 +1476,7 @@ Preview stage (Cue stages the DSK key on Preview, Remove cue clears it, Show con
 for Update; `graphics.caption.set` updates the on-air caption at once. Hide only clears a caption the row pushed. DSK in/out in the
 `ToggleBrowserOverlayOnAir` / `ToggleBrowserOverlayPreview` (and the control API) create the Web page row on first use and run through it. Adding a page from a URL adds the row and stages nothing.
 
-## Q&A question and Headline rows (P1 Task 12)
+## Q&A and Headline rows
 
 With the OHG show engine on, the playlist carries two Title rows marked by `GraphicsPlaylistRow.Feed` (`"ohg.question"` /
 `"ohg.headline"`; additive, omitted from the document on every other row; one row per feed). `DefaultPlaylistFor(starter, state,
@@ -1466,6 +1502,6 @@ on the rail row, on the command status line and on the OHG tab's strip, and the 
 are re-added if missing (on attach, on the first strip with templates, and on engine data), so deleting one in Manage does not stick.
 The OHG question no longer touches the caption track. Host side: [ohg-show-engine-host.md](ohg-show-engine-host.md).
 
-## Context menus on rows and on-air chips (P1 Task 13)
+## Context menus
 
 Right-click or the Menu key on a rail row card or an on-air chip opens a menu. Shift+F10 never does: it is shot layout 10, and `GraphicsRowMenuBuilder.IsShiftF10` swallows a keyboard context request with Shift down. `GraphicsRowMenuBuilder.BuildItems` (row) and `BuildChipItems` (chip) return plain `GraphicsMenuItem` data (text, action id, enabled, reason, separator, access key, submenu), which P6 reuses for app-wide menus; `Populate` and `Attach` turn it into a `MenuFlyout` rebuilt on every Opening. WinUI shows no tooltip on a disabled item, so the reason is part of its text ("Remove… — On air: hide it first"). Row: Show or Hide, Cue, Update on air (only when dirty), Edit text… (selects the row in EDIT), Edit design… (opens the Designer for a design row, the builder otherwise; disabled for Web page and Caption), Hotkey (F1-F12, None), Duplicate, Remove…. Chip: Hide, Update, Edit text…, Edit design…, Stop auto-hide (`GraphicsPlayoutService.StopAutoHide`: cancels the row's auto-out timer, the graphic stays on Program). Only Show, Hide and Update change Program. The probe check is `row-menu-opens-on-menu-key`; it does not inject keys.
