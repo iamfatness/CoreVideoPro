@@ -14,13 +14,14 @@ internal static class StudioMenus
     public static void OnMultiviewTileMenu(StudioViewModel studio, XamlRoot? root, TileContextMenuEventArgs e, Action? beforeEdit = null)
     {
         var tile = e.Tile;
+        var origin = e.Flyout.Target; // the tile button: Back after an Edit... jump refocuses it
         if (tile.Role is "pgm" or "pvw")
         {
             var program = tile.Role == "pgm";
             ContextMenuRenderer.Render(e.Flyout, MonitorMenuBuilder.BuildItems(MonitorMenuActions.ContextFor(studio, program, e.PointInTile, e.TileAspect)), async item =>
             {
                 if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Edit) beforeEdit?.Invoke();
-                await ContextMenuDispatcher.InvokeAsync(studio, root, item, MonitorMenuActions.Handlers(studio, root));
+                await ContextMenuDispatcher.InvokeAsync(studio, root, item, MonitorMenuActions.Handlers(studio, root), focusOrigin: origin);
             }, message => studio.CommandStatus = message);
             return;
         }
@@ -34,7 +35,7 @@ internal static class StudioMenus
         {
             if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Edit) beforeEdit?.Invoke();
             var handlers = SourceMenuActions.Handlers(studio, root, n => n == slot ? input : null);
-            await ContextMenuDispatcher.InvokeAsync(studio, root, item, handlers);
+            await ContextMenuDispatcher.InvokeAsync(studio, root, item, handlers, focusOrigin: origin);
         }, message => studio.CommandStatus = message);
     }
 }

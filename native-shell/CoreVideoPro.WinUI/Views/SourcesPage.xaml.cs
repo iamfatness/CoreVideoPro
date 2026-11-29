@@ -66,7 +66,8 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
     public async Task<string?> RevealAsync(string sceneId)
     {
         string Refusal() => $"Scene '{sceneId}' did not reach the Scenes list.";
-        for (var attempt = 0; attempt < 10 && !Equals(ScenePicker.SelectedValue, sceneId); attempt++)
+        var clock = System.Diagnostics.Stopwatch.StartNew(); // bounded by elapsed time: low-priority ticks can be starved
+        while (clock.ElapsedMilliseconds < 500 && !Equals(ScenePicker.SelectedValue, sceneId))
         {
             var tick = new TaskCompletionSource();
             if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) break;

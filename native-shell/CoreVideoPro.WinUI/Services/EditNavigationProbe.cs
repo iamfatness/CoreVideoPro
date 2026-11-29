@@ -361,6 +361,157 @@ internal static class EditNavigationProbe
         await Eventually(() => studio.ActiveTab == StudioTab.Studio);
         Require(studio.ActiveSceneId == rowProgram, "program-monitor-on-air-edit-text-opens-manage-on-that-row-and-back-returns: Program changed on Back");
         checks.Add("program-monitor-on-air-edit-text-opens-manage-on-that-row-and-back-returns");
+        // ---- Keyboard and Program sweep over every menu (P6 task 15) ----
+        Require(await studio.GraphicsLibrary.SaveShotLayoutsAsync([new ShotLayout
+            { Id = "sweep-ten", Name = "Sweep ten", RowIds = ["edit-row-a"], Hotkey = ShotLayout.HotkeyPrefix + "10" }]), "Could not seed the sweep layout");
+        studio.ActiveTab = StudioTab.Studio;
+        await Task.Delay(500);
+        var sweepHost = Descendants(stage).OfType<ShowMultiviewHost>().First();
+        sweepHost.TileRects =
+        [
+            new() { SourceId = "capture:synthetic-camera", Slot = 1, Role = "source", Label = "Camera", X = 0, Y = 0, W = .4, H = 1 },
+            new() { SourceId = "", Slot = 0, Role = "pgm", Label = "Program", X = .4, Y = 0, W = .3, H = 1 },
+            new() { SourceId = "", Slot = 1, Role = "pvw", Label = "Preview", X = .7, Y = 0, W = .3, H = 1 },
+        ];
+        await Task.Delay(400);
+        FrameworkElement? SceneOwner() => FindSceneButton(stage, studio.ActiveSceneId);
+        FrameworkElement? TileOwner() => Descendants(Descendants(stage).OfType<ShowMultiviewHost>().First()).OfType<Button>().FirstOrDefault(b => b.Tag is MultiviewTile t && t.Role == "source" && b.ActualWidth > 0);
+        FrameworkElement? MonitorOwner() => Descendants(Descendants(stage).OfType<ShowMultiviewHost>().First()).OfType<Button>().FirstOrDefault(b => b.Tag is MultiviewTile t && t.Role == "pgm" && b.ActualWidth > 0);
+        FrameworkElement? RowOwner() => Descendants(stage).OfType<GraphicsPlayoutControl>().Where(c => c.Mode != GraphicsPlayoutMode.Manage).Select(c => c.RowCardForProbe("edit-row-a")).FirstOrDefault(c => c is not null && c.ActualHeight > 0);
+        FrameworkElement? LayoutOwner() => Descendants(stage).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Sweep ten" && b.ActualWidth > 0);
+        FrameworkElement? ChipOwner() => Descendants(stage).OfType<GraphicsOnAirStripControl>().SelectMany(c => Descendants(c)).OfType<FrameworkElement>().FirstOrDefault(e => e.ContextFlyout is MenuFlyout && e.ActualWidth > 0);
+        FrameworkElement? SourceRowOwner() => Descendants(stage).OfType<SourcesTableRowControl>().FirstOrDefault(r => r.Input.SlotNumber == 2 && r.ActualHeight > 0);
+        FrameworkElement? AudioOwner() { if (studio.AudioParticipantRows.All(r => r.Id != "synthetic-a")) studio.AudioParticipantRows.Add(new AudioParticipantRow { Id = "synthetic-a", Name = "Alice test source" }); return AudioStripButton(); }
+        FrameworkElement? AudioStripButton() => Descendants(stage).OfType<AudioPage>().SelectMany(a => Descendants(a)).OfType<Button>().FirstOrDefault(b => b.Tag as string == "synthetic-a" && b.ContextFlyout is MenuFlyout && b.ActualWidth > 0);
+        await Eventually(() => SceneOwner() is not null && TileOwner() is not null && MonitorOwner() is not null && RowOwner() is not null && LayoutOwner() is not null && ChipOwner() is not null);
+
+        static IEnumerable<MenuFlyoutItemBase> AllItems(IEnumerable<MenuFlyoutItemBase> items) =>
+            items.SelectMany(i => new[] { i }.Concat(i is MenuFlyoutSubItem s ? AllItems(s.Items) : []));
+        static bool Inside(DependencyObject? focused, DependencyObject owner) => focused is not null && (focused == owner || Ancestors(focused).Contains(owner));
+
+        var sweepLast = "(start)";
+        async Task<MenuFlyout> OpenOwnerMenu(string name, FrameworkElement owner)
+        {
+            Require(owner.ContextFlyout is MenuFlyout, name + ": owner has no MenuFlyout ContextFlyout");
+            var flyout = (MenuFlyout)owner.ContextFlyout;
+            owner.Focus(FocusState.Keyboard); await Task.Delay(120);
+            flyout.ShowAt(owner);
+            Require(await Settles(() => flyout.IsOpen), name + ": menu did not open after '" + sweepLast + "' (items " + flyout.Items.Count + ", tab " + studio.ActiveTab + ", loaded " + owner.IsLoaded + ", w " + owner.ActualWidth + ")");
+            return flyout;
+        }
+        async Task CloseMenu(MenuFlyout flyout)
+        {
+            flyout.Hide();
+            Require(await Settles(() => !flyout.IsOpen), "menu did not close");
+        }
+
+        // 1. Every menu opens from its focused owner, every item has an access key and no accelerator, and closing returns focus to the owner.
+        async Task OwnerChecks(params (string Name, Func<FrameworkElement?> Find)[] owners)
+        {
+            foreach (var (name, find) in owners)
+            {
+                var owner = find();
+                Require(owner is not null, name + ": owner not found");
+                Require(owner!.Focus(FocusState.Keyboard), name + ": owner cannot take keyboard focus, so the Menu key could never open its menu");
+                await Task.Delay(80);
+                var flyout = await OpenOwnerMenu(name, owner);
+                var items = AllItems(flyout.Items).Where(i => i is not MenuFlyoutSeparator).ToList();
+                Require(items.Count > 0, name + ": opened empty");
+                Require(items.All(i => i.AccessKey.Length == 1 && i.KeyboardAccelerators.Count == 0),
+                    name + ": item without an access key or with an accelerator: " + string.Join(" | ", items.Where(i => i.AccessKey.Length != 1 || i.KeyboardAccelerators.Count != 0).Select(i => (i as MenuFlyoutItem)?.Text ?? (i as MenuFlyoutSubItem)?.Text)));
+                foreach (var level in new[] { flyout.Items }.Concat(items.OfType<MenuFlyoutSubItem>().Select(sub => sub.Items)))
+                {
+                    var keys = level.Where(i => i is not MenuFlyoutSeparator).Select(i => i.AccessKey.ToUpperInvariant()).ToList();
+                    Require(keys.Distinct().Count() == keys.Count, name + ": repeated access key on one level " + string.Join(",", keys));
+                }
+                await CloseMenu(flyout);
+                var back = await Settles(() => Inside(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) as DependencyObject, owner));
+                Require(back, name + ": focus did not return to the owner; focus is " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot)?.GetType().Name);
+            }
+        }
+
+        // 3. Invoking every enabled item that does not say it changes Program and does not open a dialog or jump leaves Program unchanged.
+        string ProgramState() => studio.ActiveSceneId + "|" + System.Text.Json.JsonSerializer.Serialize(studio.ProgramSceneRoutes) + "|"
+            + string.Join(",", studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId + ":" + i.Revision)) + "|" + studio.ActiveTab;
+        bool SkippedByLabel(string text) => text.EndsWith("…", StringComparison.Ordinal) || text.StartsWith("Rename", StringComparison.Ordinal)
+            || text.Contains(ContextMenuSafety.ProgramAudioSuffix, StringComparison.Ordinal) || ContextMenuSafety.ProgramLabels.Any(l => text.StartsWith(l, StringComparison.Ordinal));
+        var invoked = 0; var skipped = 0;
+        async Task ProgramSweep(string name, Func<FrameworkElement?> find, StudioTab tab = StudioTab.Studio)
+        {
+            Require(await Settles(() => find() is not null), name + ": owner not found (sweep, tab " + studio.ActiveTab + ")");
+            var owner = find();
+            var menu = await OpenOwnerMenu(name, owner!);
+            List<int[]> Paths(IList<MenuFlyoutItemBase> level, int[] prefix)
+            {
+                var result = new List<int[]>();
+                for (var i = 0; i < level.Count; i++)
+                {
+                    if (level[i] is MenuFlyoutSubItem sub) result.AddRange(Paths(sub.Items, [.. prefix, i]));
+                    else if (level[i] is MenuFlyoutItem) result.Add([.. prefix, i]);
+                }
+                return result;
+            }
+            var paths = Paths(menu.Items, []);
+            await CloseMenu(menu);
+            foreach (var path in paths)
+            {
+                owner = find(); Require(owner is not null, name + ": owner vanished mid-sweep");
+                menu = await OpenOwnerMenu(name, owner!);
+                IList<MenuFlyoutItemBase> level = menu.Items; MenuFlyoutItemBase? target = null;
+                foreach (var step in path) { target = level[step]; if (target is MenuFlyoutSubItem sub) level = sub.Items; }
+                var leaf = (MenuFlyoutItem)target!;
+                if (!leaf.IsEnabled || SkippedByLabel(leaf.Text)) { skipped++; await CloseMenu(menu); continue; }
+                var before = ProgramState(); sweepLast = leaf.Text;
+                var peer = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(leaf);
+                if (peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Toggle) is Microsoft.UI.Xaml.Automation.Provider.IToggleProvider toggle) toggle.Toggle();
+                else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                invoked++;
+                await Task.Delay(250);
+                if (menu.IsOpen) await CloseMenu(menu);
+                Require(ProgramState() == before, "no-unlabelled-menu-action-changes-program: '" + leaf.Text + "' on " + name + " changed Program or the tab\nbefore " + before + "\nafter  " + ProgramState());
+                studio.ActiveTab = tab;
+                await Eventually(() => find() is not null);
+                await Task.Delay(150);
+            }
+        }
+
+        // Shift+F10 is shot layout 10, never a menu: the handler's own routing, with a scene button focused.
+        var sweepScene = SceneOwner();
+        Require(sweepScene!.Focus(FocusState.Keyboard), "shift-f10: scene button cannot take focus");
+        await Task.Delay(80);
+        var (routed, consumed) = stage.RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey.F10, Windows.System.VirtualKeyModifiers.Shift);
+        Require(routed is { ActionId: "graphics.layout.cue" } && routed.Args.Count == 1 && routed.Args[0] as string == "sweep-ten" && consumed,
+            "shift-f10-always-cues-layout-10: route " + routed?.ActionId + " consumed " + consumed);
+        Require(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject sceneFocus && Inside(sceneFocus, sweepScene), "shift-f10: focus left the scene button");
+        var (plain, _) = stage.RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey.F10, Windows.System.VirtualKeyModifiers.None);
+        Require(plain is null || plain.ActionId != "graphics.layout.cue", "shift-f10: plain F10 cued a layout");
+        Require(!ContextMenuKeys.OpensContextMenu(Windows.System.VirtualKey.F10, Windows.System.VirtualKeyModifiers.Shift)
+            && ContextMenuKeys.OpensContextMenu(Windows.System.VirtualKey.Application, Windows.System.VirtualKeyModifiers.None), "shift-f10: the Menu-key rule is wrong");
+        checks.Add("shift-f10-always-cues-layout-10");
+
+        await OwnerChecks(("scene button", SceneOwner), ("multiview tile", TileOwner), ("monitor cell", MonitorOwner), ("graphics row", RowOwner), ("shot layout card", LayoutOwner), ("on-air chip", ChipOwner));
+        await ProgramSweep("scene button", SceneOwner);
+        await ProgramSweep("multiview tile", TileOwner);
+        await ProgramSweep("monitor cell", MonitorOwner);
+        await ProgramSweep("graphics row", RowOwner);
+        await ProgramSweep("shot layout card", LayoutOwner);
+        await ProgramSweep("on-air chip", ChipOwner);
+
+        studio.ActiveTab = StudioTab.Inputs;
+        await Eventually(() => SourceRowOwner() is not null);
+        await OwnerChecks(("source row", SourceRowOwner));
+        await ProgramSweep("source row", SourceRowOwner, StudioTab.Inputs);
+
+        studio.ActiveTab = StudioTab.Audio;
+        await Eventually(() => AudioOwner() is not null);
+        await OwnerChecks(("audio strip", AudioOwner));
+        await ProgramSweep("audio strip", AudioOwner, StudioTab.Audio);
+        checks.Add("every-menu-opens-from-its-focused-owner");
+        Require(invoked > 10, "no-unlabelled-menu-action-changes-program: swept too few items (" + invoked + ", skipped " + skipped + ")");
+        checks.Add("no-unlabelled-menu-action-changes-program (" + invoked + " items invoked, " + skipped + " skipped as Program-labelled, dialog or jump)");
+        studio.ActiveTab = StudioTab.Studio;
+        Require(await studio.GraphicsLibrary.SaveShotLayoutsAsync([]), "Could not clear the sweep layout");
+
         SetOnAir(false);
         Descendants(stage).OfType<ShowMultiviewHost>().First().TileRects = originalRects;
         window.Content = new Grid();

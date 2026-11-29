@@ -64,21 +64,38 @@ public sealed partial class StudioWorkspace : UserControl
     private void OnGraphicsHotkeyInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         var vm = _boundViewModel ?? ViewModel;
-        if (vm is null || vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays))
-        {
-            return;
-        }
-
-        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
-        var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
-        var route = GraphicsHotkeyRouter.TryRoute(sender.Key, sender.Modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
-        if (GraphicsHotkeyRouter.IsHandled(sender.Key, sender.Modifiers, route)) args.Handled = true;
+        if (vm is null) return;
+        var route = ResolveGraphicsHotkey(vm, sender.Key, sender.Modifiers, out var handled);
+        if (handled) args.Handled = true;
         if (route is null)
         {
             return;
         }
 
         _ = GraphicsPlayoutActions.InvokeFromOperatorAsync(vm, XamlRoot, route.ActionId, route.Args.ToArray());
+    }
+
+    /// <summary>The body of <see cref="OnGraphicsHotkeyInvoked"/>, shared with the probe seam so the probe judges the real routing:
+    /// null route and not handled outside Studio / Graphics; otherwise the router's answer for the current focus.</summary>
+    private GraphicsHotkeyRouter.Route? ResolveGraphicsHotkey(StudioViewModel vm, Windows.System.VirtualKey key, Windows.System.VirtualKeyModifiers modifiers, out bool handled)
+    {
+        handled = false;
+        if (vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays)) return null;
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
+        var route = GraphicsHotkeyRouter.TryRoute(key, modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
+        handled = GraphicsHotkeyRouter.IsHandled(key, modifiers, route);
+        return route;
+    }
+
+    /// <summary>Probe seam (P6 Task 15): what the hotkey handler would do for this key right now, without running it. The result is
+    /// the route (never a menu) and whether the key press is consumed.</summary>
+    internal (GraphicsHotkeyRouter.Route? Route, bool Handled) RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey key, Windows.System.VirtualKeyModifiers modifiers)
+    {
+        var vm = _boundViewModel ?? ViewModel;
+        if (vm is null) return (null, false);
+        var route = ResolveGraphicsHotkey(vm, key, modifiers, out var handled);
+        return (route, handled);
     }
 
     /// <summary>P6 Back: read the origin BEFORE <c>Back()</c> (it clears the return point), then restore focus once the
