@@ -27,7 +27,7 @@ internal static class StudioWorkspaceLayoutProbe
             var tilesSceneId = studio.PreviewSceneId;
             var originalProgram = studio.ActiveSceneId;
             studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Studio;
-            studio.ShowGraphicsPanel = false;
+            if (!studio.ShowGraphicsPanel) throw new InvalidOperationException("The Studio graphics rail must be expanded by default");
             var page = new StudioWorkspace { ViewModel = studio, RequestedTheme = ElementTheme.Dark };
             window.Content = page;
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));

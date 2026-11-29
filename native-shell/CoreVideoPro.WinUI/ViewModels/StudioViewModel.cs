@@ -12111,6 +12111,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             MultiviewShowMeters = MultiviewShowMeters,
             MultiviewShowClock = MultiviewShowClock,
             GraphicsMode = GraphicsMode,
+            ShowGraphicsRail = ShowGraphicsPanel,
+            GraphicsRailWidth = GraphicsRailWidth,
             CommsPrivate = CommsPrivateForSave(),
             SceneBackgroundAssetIds = CaptureWorkspaceSavedBackgrounds(),
             SourceDisplayNames = _sourceDisplayNames.ToDictionary(
@@ -12419,6 +12421,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         MultiviewShowMeters = preferences.MultiviewShowMeters;
         MultiviewShowClock = preferences.MultiviewShowClock;
         RestoreGraphicsMode(preferences.GraphicsMode);
+        RestoreGraphicsRail(preferences.ShowGraphicsRail, preferences.GraphicsRailWidth);
         RestoreCommsPrivate(preferences.CommsPrivate);
 
         _sceneBackgroundAssetIds.Clear();

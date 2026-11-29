@@ -260,7 +260,7 @@ public sealed class ProductionOutputPreferencesStoreTests
 
         Assert.NotNull(migrated);
         Assert.True(wasMigrated);
-        Assert.Equal(18, ProductionOutputPreferences.CurrentVersion);
+        Assert.Equal(19, ProductionOutputPreferences.CurrentVersion);
         Assert.Equal(ProductionOutputPreferences.CurrentVersion, migrated.Version);
         Assert.Empty(migrated.VstInsertStates);
         Assert.True(migrated.VirtualCameraEnabled);  // untouched fields survive
@@ -284,7 +284,7 @@ public sealed class ProductionOutputPreferencesStoreTests
             ProductionOutputPreferencesSerializer.Serialize(preferences));
 
         Assert.NotNull(roundTripped);
-        Assert.Equal(18, ProductionOutputPreferences.CurrentVersion);
+        Assert.Equal(19, ProductionOutputPreferences.CurrentVersion);
         Assert.Equal("black", roundTripped.SourceDropoutPolicies["zoom:16778240"]);
         Assert.Equal("hold", roundTripped.SourceDropoutPolicies["capture:cam0"]);
     }
@@ -305,7 +305,7 @@ public sealed class ProductionOutputPreferencesStoreTests
 
         Assert.NotNull(migrated);
         Assert.True(wasMigrated);
-        Assert.Equal(18, ProductionOutputPreferences.CurrentVersion);
+        Assert.Equal(19, ProductionOutputPreferences.CurrentVersion);
         Assert.Equal(ProductionOutputPreferences.CurrentVersion, migrated.Version);
         Assert.Empty(migrated.SourceDropoutPolicies);
         Assert.True(migrated.VirtualCameraEnabled);  // untouched fields survive
@@ -345,7 +345,7 @@ public sealed class ProductionOutputPreferencesStoreTests
 
         Assert.NotNull(migrated);
         Assert.True(wasMigrated);
-        Assert.Equal(18, ProductionOutputPreferences.CurrentVersion);
+        Assert.Equal(19, ProductionOutputPreferences.CurrentVersion);
         Assert.Equal(ProductionOutputPreferences.CurrentVersion, migrated.Version);
         Assert.False(migrated.IsoRecordingEnabled);
         Assert.Empty(migrated.IsoRecordingSourceIds);
@@ -386,7 +386,7 @@ public sealed class ProductionOutputPreferencesStoreTests
 
         Assert.NotNull(migrated);
         Assert.True(wasMigrated);
-        Assert.Equal(18, ProductionOutputPreferences.CurrentVersion);
+        Assert.Equal(19, ProductionOutputPreferences.CurrentVersion);
         Assert.Equal(ProductionOutputPreferences.CurrentVersion, migrated.Version);
         Assert.Equal(ZoomAudioModePreference.PerGuestIsoValue, migrated.ZoomAudioMode);
         Assert.Equal(ZoomAudioMode.PerGuestIso, ZoomAudioModePreference.Parse(migrated.ZoomAudioMode));
@@ -921,5 +921,26 @@ public sealed class ProductionOutputPreferencesStoreTests
         Assert.True(migrated);
         Assert.Empty(v14.RemovedCatalogSceneIds);
         Assert.Equal(ProductionOutputPreferences.CurrentVersion, v14.Version);
+    }
+    [Fact]
+    public void PreferencesV18WithoutRailFieldsRestoresRailExpandedAt380()
+    {
+        var loaded = ProductionOutputPreferencesSerializer.Deserialize("{\"Version\":18}", out var migrated);
+
+        Assert.NotNull(loaded);
+        Assert.True(migrated);
+        Assert.True(loaded!.ShowGraphicsRail ?? true);
+        Assert.Equal(380, GraphicsRailLayout.ClampWidth(loaded.GraphicsRailWidth));
+        Assert.Equal(19, loaded.Version);
+    }
+
+    [Fact]
+    public void RailWidthClampsTo300And560()
+    {
+        var narrow = ProductionOutputPreferencesSerializer.Deserialize("{\"Version\":19,\"GraphicsRailWidth\":120}", out _);
+        var wide = ProductionOutputPreferencesSerializer.Deserialize("{\"Version\":19,\"GraphicsRailWidth\":900}", out _);
+
+        Assert.Equal(300, GraphicsRailLayout.ClampWidth(narrow!.GraphicsRailWidth));
+        Assert.Equal(560, GraphicsRailLayout.ClampWidth(wide!.GraphicsRailWidth));
     }
 }

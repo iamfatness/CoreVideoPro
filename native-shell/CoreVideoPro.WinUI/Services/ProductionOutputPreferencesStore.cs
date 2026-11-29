@@ -69,7 +69,9 @@ public sealed class ProductionOutputPreferences
     // v18 (owner ruling 2026-11-13): Show Inputs and the multiviewer hold 16. A saved
     // tile count of 10 was the old product maximum ("every input on the wall"), so it
     // moves once to the new maximum; any other saved count is kept.
-    public const int CurrentVersion = 18;
+    // v19 (graphics operate P1): the Studio graphics rail is expanded by default and
+    // remembers its open/closed state and width. Absent = expanded at 380 (older files).
+    public const int CurrentVersion = 19;
 
     private int _programBufferFrames = ProgramBufferPreference.DefaultFrames;
     public int ProgramBufferFrames
@@ -166,6 +168,9 @@ public sealed class ProductionOutputPreferences
     public bool MultiviewShowClock { get; set; }
     // #1076: Graphics tab mode, "playout" (default) or "design". UI preference only.
     public string? GraphicsMode { get; set; }
+    // Studio graphics rail (v19): null = expanded (true). Width null = 380, clamped to 300..560.
+    public bool? ShowGraphicsRail { get; set; }
+    public double? GraphicsRailWidth { get; set; }
     // Comms "Private comms": the meeting mic is the silent virtual mic and the
     // operator speaks only through talkback. OFF by default (existing shows).
     public bool CommsPrivate { get; set; }
@@ -458,6 +463,14 @@ public static class ProductionOutputPreferencesSerializer
                 preferences.MultiviewTileCount = ShowInputRosterService.MaxMultiviewBoxes;
             }
 
+            if (preferences.Version < 19)
+            {
+                // v19: the graphics rail is expanded by default. Older files carry no rail
+                // fields, so they resolve to expanded at the default width.
+                preferences.ShowGraphicsRail ??= true;
+                preferences.GraphicsRailWidth = GraphicsRailLayout.ClampWidth(preferences.GraphicsRailWidth);
+            }
+
             if (preferences.Version < ProductionOutputPreferences.CurrentVersion)
             {
                 preferences.Version = ProductionOutputPreferences.CurrentVersion;
@@ -625,6 +638,18 @@ public sealed class FileProductionOutputPreferencesStore : IProductionOutputPref
             return null;
         }
     }
+}
+
+/// <summary>Studio graphics rail width rules (graphics operate P1).</summary>
+public static class GraphicsRailLayout
+{
+    public const double DefaultWidth = 380, MinWidth = 300, MaxWidth = 560;
+
+    /// <summary>Null or non-finite means the default; otherwise clamped to 300..560.</summary>
+    public static double ClampWidth(double? width) =>
+        width is { } value && double.IsFinite(value)
+            ? Math.Clamp(value, MinWidth, MaxWidth)
+            : DefaultWidth;
 }
 
 public sealed class InMemoryProductionOutputPreferencesStore : IProductionOutputPreferencesStore

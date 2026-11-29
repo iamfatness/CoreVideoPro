@@ -37,8 +37,31 @@ public sealed partial class StudioViewModel
         return true;
     }
 
-    /// <summary>The compact playlist column in the Studio tab (spec: right panel of the console).</summary>
-    [ObservableProperty] private bool _showGraphicsPanel;
+    private bool _showGraphicsPanel = true;
+    private double _graphicsRailWidth = GraphicsRailLayout.DefaultWidth;
+
+    /// <summary>The Studio graphics rail (the compact playlist column). Expanded by default; the open state is
+    /// an operator UI preference persisted with the other production preferences.</summary>
+    public bool ShowGraphicsPanel
+    {
+        get => _showGraphicsPanel;
+        set { if (SetProperty(ref _showGraphicsPanel, value)) SaveProductionOutputPreferences(); }
+    }
+
+    /// <summary>Width of the Studio graphics rail in device-independent pixels, always within 300..560.
+    /// Persisted with the production preferences.</summary>
+    public double GraphicsRailWidth
+    {
+        get => _graphicsRailWidth;
+        set { if (SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(value))) SaveProductionOutputPreferences(); }
+    }
+
+    /// <summary>Restore the rail from saved preferences without writing them back.</summary>
+    internal void RestoreGraphicsRail(bool? show, double? width)
+    {
+        SetProperty(ref _showGraphicsPanel, show ?? true, nameof(ShowGraphicsPanel));
+        SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(width), nameof(GraphicsRailWidth));
+    }
 
     /// <summary>Design mode shows the template-first builder by default; the old workspace
     /// (show templates, saved cues and styles, packages, automation) sits behind "Cues &amp; automation".
