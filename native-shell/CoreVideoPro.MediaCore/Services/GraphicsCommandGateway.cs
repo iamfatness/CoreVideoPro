@@ -107,7 +107,7 @@ public static class GraphicsCommandRequest
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
         ["graphics.template.remove"] = ["templateId", "templateVersion"],
         // P2 Task 10: a row's template and fields rendered off Program. No instance, no revision.
-        ["graphics.template.thumbnail"] = ["subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image"]
+        ["graphics.template.thumbnail"] = ["subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"]
     };
     private static readonly HashSet<string> Common = new(StringComparer.Ordinal)
         { "schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision" };
@@ -156,6 +156,14 @@ public static class GraphicsCommandRequest
                 if(property.Name=="replaceTiming" && (property.Value.ValueKind!=JsonValueKind.String || !GraphicsSlots.ReplaceTimings.Contains(property.Value.GetString()!,StringComparer.Ordinal))) { error="invalid-slot-settings"; return false; }
                 if(property.Name is "stack" or "lowerThirdSuspendsTileNames" && property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error=property.Name=="stack"?"invalid-slot":"invalid-slot-settings"; return false; }
                 if(property.Name is "includeThumbnails" or "rideTake" or "stack" or "lowerThirdSuspendsTileNames") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
+                if (property.Name == "retainSubjects")
+                {
+                    // Row thumbnails prune-only form (final review I1): the rows the shell still shows, at most 16 ids, nothing else.
+                    if (action != GraphicsCommandGateway.ThumbnailAction || property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > GraphicsRowThumbnails.MaxRows ||
+                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || !Id(item.GetString()!)) ||
+                        body.TryGetProperty("subjectId", out _) || body.TryGetProperty("templateId", out _)) { error = "invalid-thumbnail-retain"; return false; }
+                    continue;
+                }
                 if (property.Name is "fields" or "style" or "palette" or "animations" or "binding" or "placement" or "configuration" or "image") continue;
                 if (property.Name == "manifest")
                 {

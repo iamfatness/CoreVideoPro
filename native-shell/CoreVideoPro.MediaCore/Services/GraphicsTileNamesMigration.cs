@@ -8,6 +8,39 @@ namespace CoreVideoPro.MediaCore.Services;
 /// people; the Guest row itself stays in the playlist.</summary>
 public static class GraphicsTileNamesMigration
 {
+    /// <summary>The backup tag: <c>&lt;document&gt;.pre-tile-names-&lt;yyyyMMddHHmmss&gt;.bak</c>.</summary>
+    public const string BackupTag = "pre-tile-names";
+
+    /// <summary>Runs the migration on the loaded show and saves it with its flag. When it changes anything, the document as it was is
+    /// first copied once to <see cref="BackupTag"/> beside it (final review I3: a <c>tileNames</c> row cannot be read by v1.2.0 or any
+    /// pre-P2 build, so rolling back needs that copy); a backup that cannot be written stops the migration (nothing is saved, the show
+    /// is unchanged). Returns the operator notice ("" when nothing changed or nothing was saved); every line goes to <paramref name="log"/>.</summary>
+    public static async Task<string> ApplyAsync(GraphicsWorkspaceLibrary library, Func<string, int> personRoutesInScene, Action<string> log, DateTime localNow)
+    {
+        var document = library.Document;
+        var (rows, layouts, lines) = Migrate(document.Playlist, document.ShotLayouts, personRoutesInScene);
+        string? backup = null;
+        if (lines.Count > 0)
+        {
+            try { (backup, var created) = await library.BackupOnceAsync(BackupTag, localNow); if (backup is not null) log((created ? "backup written: " : "backup kept: ") + backup); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log("not run: the pre-migration backup could not be written (" + ex.Message + "). The show is unchanged.");
+                return "";
+            }
+        }
+        if (!await library.SavePlaylistAsync(rows, layouts, tileNamesMigrated: true))
+        {
+            log("not saved: " + library.Status);
+            return "";
+        }
+        foreach (var line in lines) log(line);
+        if (lines.Count == 0) return "";
+        var changed = layouts.Where((layout, index) => !ReferenceEquals(layout, document.ShotLayouts[index])).Select(layout => layout.Name).ToArray();
+        var notice = $"Tile names: changed layouts {string.Join(", ", changed)}.";
+        return backup is null ? notice : $"{notice} The previous show is saved as {Path.GetFileName(backup)}; CoreVideo Pro v1.2.0 and older need it to open this show.";
+    }
+
     public static (IReadOnlyList<GraphicsPlaylistRow> Rows, IReadOnlyList<ShotLayout> Layouts, IReadOnlyList<string> Log) Migrate(
         IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts, Func<string, int> personRoutesInScene)
     {

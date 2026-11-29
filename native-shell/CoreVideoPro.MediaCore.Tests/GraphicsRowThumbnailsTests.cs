@@ -14,6 +14,9 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
     private readonly List<(string Action, JsonElement Body)> _sent = [];
     private readonly Queue<NativeGraphicsOperationResult> _replies = new();
     private readonly List<TimeSpan> _delays = [];
+    private readonly List<string[]> _retains = [];
+    private TimeSpan _clock = TimeSpan.FromHours(1);   // the injected clock: the fake delay advances it
+    private Func<TimeSpan, CancellationToken, Task>? _delayOverride;
     private NativeGraphicsState _state = StateOf("core-a");
 
     private static NativeGraphicsTemplate Template(string id, string runtime, params string[] fields) => new() {
@@ -35,6 +38,11 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
     private Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken cancellation)
     {
         var input = JsonDocument.Parse(body).RootElement.Clone();
+        if (input.TryGetProperty("retainSubjects", out var retain))
+        {
+            lock (_sent) _retains.Add(retain.EnumerateArray().Select(e => e.GetString()!).ToArray());
+            return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, Reason = GraphicsRowThumbnails.RetainedReason });
+        }
         lock (_sent) _sent.Add((action, input));
         if (_replies.Count > 0) return Task.FromResult(_replies.Dequeue());
         // The key stands for the content hash: identical template, fields, style and palette give the same key.
@@ -47,11 +55,17 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Reason = "declined" }), () => _state); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
         Assert.True(await library.SavePlaylistAsync(rows), library.Status);
-        return new GraphicsRowThumbnails(library, Invoke, () => _state, (span, ct) => { lock (_delays) _delays.Add(span); return Task.CompletedTask; });
+        return new GraphicsRowThumbnails(library, Invoke, () => _state, (span, ct) => {
+            if (_delayOverride is { } custom) return custom(span, ct);
+            lock (_delays) { _delays.Add(span); _clock += span; }
+            return Task.CompletedTask;
+        }, () => { lock (_delays) return _clock; });
     }
 
     private static string KeyOfBody(JsonElement input) => Hash(string.Join('|', new[] { "templateId", "templateVersion", "fields", "style", "palette", "image" }.Select(k => input.TryGetProperty(k, out var v) ? v.GetRawText() : "")));
     private (string Action, JsonElement Body)[] Sent { get { lock (_sent) return [.. _sent]; } }
+    private string[][] Retains { get { lock (_sent) return [.. _retains]; } }
+    private TimeSpan[] Backoffs { get { lock (_delays) return _delays.Where(d => d != GraphicsRowThumbnails.Debounce).ToArray(); } }
 
     private static byte[] Png(int width, int height)
     {
@@ -250,7 +264,7 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.Equal(["title"], raised);
         Assert.Equal([("title", "thumbnail-budget-refused")], refusals);
 
-        // The same body again, any number of times, is not re-asked until the backoff passes.
+        // The same body again, any number of times, is not re-asked (a permanent refusal waits for a content change).
         for (var i = 0; i < 5; i++) { thumbnails.Request([edited]); await thumbnails.WhenIdleAsync(); thumbnails.Observe(_state); }
         Assert.Equal(2, Sent.Length);
         // Changing the content asks again at once.
@@ -263,23 +277,139 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.Equal(3, Sent.Length);
     }
 
-    [Fact]
-    public async Task LibraryBusyIsRetriedAtMostThreeTimesNeverALoop()
+    // Final review I5: a busy refusal is retried on a real bounded backoff (1 s, 4 s, 16 s), then parked, never a loop.
+    [Theory]
+    [InlineData("template-library-busy")]
+    [InlineData("graphics-command-overloaded")]
+    [InlineData("thumbnail-queue-full")]
+    [InlineData(GraphicsCommandGateway.ThumbnailYielded)]
+    public async Task BusyRefusalsBackOffOneFourSixteenSecondsThenPark(string reason)
     {
         var thumbnails = await Build(Title);
-        for (var i = 0; i < 8; i++) _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
+        var refusals = new List<(string, string)>(); thumbnails.Refused += (row, why) => { lock (refusals) refusals.Add((row, why)); };
+        for (var i = 0; i < 20; i++) _replies.Enqueue(new() { Accepted = false, Reason = reason });
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
-        Assert.Equal(GraphicsRowThumbnails.TransientTries, Sent.Length);
-        // Still busy after the bounded tries: given up until the row's content changes, however many snapshots pass.
+        Assert.Equal(1 + GraphicsRowThumbnails.TransientBackoff.Count, Sent.Length);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(16)], Backoffs);
+        Assert.Equal([("title", reason)], refusals);   // logged once, when it parks
+        // Parked: neither the same rows again nor any number of steady snapshots re-ask it.
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
         for (var i = 0; i < 20; i++) thumbnails.Observe(_state);
         await thumbnails.WhenIdleAsync();
-        Assert.Equal(GraphicsRowThumbnails.TransientTries, Sent.Length);
-        // A busy worker that comes up on the second try is accepted.
+        Assert.Equal(4, Sent.Length);
+        // A content change asks at once.
         var second = Title with { Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Second") } };
-        _replies.Clear(); _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
+        _replies.Clear();
         thumbnails.Request([second]); await thumbnails.WhenIdleAsync();
-        Assert.Equal(GraphicsRowThumbnails.TransientTries + 2, Sent.Length);
+        Assert.Equal(5, Sent.Length);
+    }
+
+    [Fact]
+    public async Task ABusyRowThatComesUpOnARetryIsAcceptedAndNotParked()
+    {
+        var thumbnails = await Build(Title);
+        var refusals = new List<(string, string)>(); thumbnails.Refused += (row, why) => refusals.Add((row, why));
+        _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        Assert.Equal(2, Sent.Length);
+        Assert.Equal([TimeSpan.FromSeconds(1)], Backoffs);
+        Assert.Empty(refusals);
+        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[1].Body))] });
+        Assert.NotNull(thumbnails.Bytes("title"));
+    }
+
+    // The cold-start scenario of the final review: 16 rows, the core queues 8 and refuses 8 as queue-full while the packs load.
+    [Fact]
+    public async Task ColdStartQueueFullRowsGetTheirPictureOnTheBackoff()
+    {
+        var rows = Enumerable.Range(0, 16).Select(i => Title with { Id = "row" + i, Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("H" + i) } }).ToArray();
+        var thumbnails = await Build(rows);
+        for (var i = 0; i < 8; i++) _replies.Enqueue(new() { Accepted = true, Reason = "thumbnail-queued", ThumbnailKey = "k" + i });
+        for (var i = 8; i < 16; i++) _replies.Enqueue(new() { Accepted = false, Reason = "thumbnail-queue-full" });
+        thumbnails.Request(rows); await thumbnails.WhenIdleAsync();
+        Assert.Equal(24, Sent.Length);   // rows 9-16 were asked again after 1 s and accepted
+        Assert.Equal([TimeSpan.FromSeconds(1)], Backoffs);
+        Assert.Equal(Enumerable.Range(8, 8).Select(i => "row-row" + i), Sent.Skip(16).Select(s => s.Body.GetProperty("subjectId").GetString()));
+    }
+
+    [Fact]
+    public async Task TheLibraryBecomingReadyOrANewEpochReArmsParkedBusyRowsOnce()
+    {
+        var thumbnails = await Build(Title);
+        thumbnails.Observe(_state);
+        for (var i = 0; i < 4; i++) _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        Assert.Equal(4, Sent.Length);   // parked
+
+        // An install job running and finishing: one more round, and this time the worker is free.
+        var installing = _state with { TemplateInstalls = [new() { ClientId = "c", RequestId = "r", State = "validating" }] };
+        thumbnails.Observe(installing); await thumbnails.WhenIdleAsync();
+        Assert.Equal(4, Sent.Length);   // still busy: nothing re-arms while the job runs
+        var done = _state with { TemplateInstalls = [new() { ClientId = "c", RequestId = "r", State = "installed" }] };
+        thumbnails.Observe(done); await thumbnails.WhenIdleAsync();
+        Assert.Equal(5, Sent.Length);
+        thumbnails.Observe(done); thumbnails.Observe(done); await thumbnails.WhenIdleAsync();
+        Assert.Equal(5, Sent.Length);   // once, not on every snapshot
+
+        // Built-in packs finishing loading also re-arms (the cold-start case).
+        var fresh = await Build(Title);
+        fresh.Observe(_state);
+        for (var i = 0; i < 4; i++) _replies.Enqueue(new() { Accepted = false, Reason = "thumbnail-queue-full" });
+        fresh.Request([Title]); await fresh.WhenIdleAsync();
+        Assert.Equal(9, Sent.Length);
+        fresh.Observe(_state with { TemplatePacks = [new() { Id = "p", State = "ready" }] }); await fresh.WhenIdleAsync();
+        Assert.Equal(10, Sent.Length);
+
+        // A new epoch forgets everything: a parked row is asked again.
+        for (var i = 0; i < 4; i++) _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
+        var third = await Build(Title);
+        third.Observe(_state);
+        third.Request([Title]); await third.WhenIdleAsync();
+        Assert.Equal(14, Sent.Length);
+        _state = StateOf("core-b");
+        third.Observe(_state); await third.WhenIdleAsync();
+        Assert.Equal(15, Sent.Length);
+    }
+
+    [Fact]
+    public async Task NewWorkWakesABackoffWait()
+    {
+        var thumbnails = await Build(Title);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _delayOverride = (span, ct) => {
+            if (span < TimeSpan.FromSeconds(1)) return Task.CompletedTask;
+            waiting.TrySetResult();
+            return Task.Delay(Timeout.Infinite, ct);   // a real backoff wait: only new work (or Dispose) ends it early
+        };
+        _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
+        thumbnails.Request([Title]);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Single(Sent);
+        var edited = Title with { Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Edited") } };
+        thumbnails.Request([edited]);
+        await thumbnails.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, Sent.Length);
+        Assert.Equal("Edited", Sent[1].Body.GetProperty("fields").GetProperty("heading").GetString());
+    }
+
+    // Final review I1: rows that leave the list leave the core's snapshot too.
+    [Fact]
+    public async Task RowsThatLeaveTheListArePrunedFromTheCoresSnapshot()
+    {
+        var thumbnails = await Build(Title, Guest);
+        thumbnails.Request([Title, Guest]); await thumbnails.WhenIdleAsync();
+        Assert.Empty(Retains);   // nothing stale yet
+        _state = _state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[0].Body)), Ready("row-guest", KeyOfBody(Sent[1].Body))] };
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        Assert.Equal(["row-title"], Assert.Single(Retains));
+        // A show with no thumbnailable rows prunes everything.
+        thumbnails.Request([]); await thumbnails.WhenIdleAsync();
+        Assert.Equal(2, Retains.Length);
+        Assert.Empty(Retains[1]);
+        // Once the core dropped them, nothing more is sent.
+        _state = _state with { Thumbnails = [] };
+        thumbnails.Request([]); await thumbnails.WhenIdleAsync();
+        Assert.Equal(2, Retains.Length);
     }
 
     // The core accepted the new content but its render failed: the old content's picture must not stay.

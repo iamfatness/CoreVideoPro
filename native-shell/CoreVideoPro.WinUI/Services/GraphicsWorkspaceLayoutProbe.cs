@@ -1178,11 +1178,12 @@ internal static class GraphicsWorkspaceLayoutProbe
             await Eventually(() => studio.GraphicsLibrary.Document.TileNamesMigrated && studio.TileNamesMigrationNotice.Length > 0, () => $"The migration did not run (flag={studio.GraphicsLibrary.Document.TileNamesMigrated}, status '{studio.GraphicsLibrary.Status}')");
             await Task.Delay(150); page.UpdateLayout();
             var document = studio.GraphicsLibrary.Document;
-            Require(studio.TileNamesMigrationNotice == "Tile names: changed layouts Probe multi.", "The notice reads '" + studio.TileNamesMigrationNotice + "'");
+            Require(studio.TileNamesMigrationNotice.StartsWith("Tile names: changed layouts Probe multi. The previous show is saved as ", StringComparison.Ordinal) &&
+                studio.TileNamesMigrationNotice.Contains(".pre-tile-names-", StringComparison.Ordinal), "The notice reads '" + studio.TileNamesMigrationNotice + "'");
             Require(document.ShotLayouts.Single(l => l.Id == "probe-multi").RowIds.SequenceEqual(["tile-names"]) && document.ShotLayouts.Single(l => l.Id == "probe-solo").RowIds.SequenceEqual(["probe-strap"]),
                 "The migration changed the wrong layouts");
             Require(document.Playlist.Count(r => r.Kind == GraphicsPlaylistRow.TileNames) == 1 && document.Playlist.Any(r => r.Id == "probe-strap"), "The Tile names row was not added once beside the Guest row");
-            var noticeText = Descendants(playout).OfType<TextBlock>().FirstOrDefault(t => t.Text == "Tile names: changed layouts Probe multi." && t.ActualHeight > 0);
+            var noticeText = Descendants(playout).OfType<TextBlock>().FirstOrDefault(t => t.Text == studio.TileNamesMigrationNotice && t.ActualHeight > 0);
             Require(noticeText is not null, "Manage does not show the Tile names notice");
             Require(Descendants(playout).OfType<Button>().Any(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Dismiss Tile names notice" && b.ActualHeight > 0), "The Tile names notice has no Dismiss button");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-tile-names-notice.png"));
@@ -1191,7 +1192,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             await Task.Delay(150); page.UpdateLayout();
             Require(Descendants(playout).OfType<Border>().Single(b => b.Tag as string == "tile-names-migration-notice").Visibility == Visibility.Collapsed, "Dismiss did not hide the Tile names notice");
             Require(studio.GraphicsLibrary.Document.TileNamesMigrated, "Dismissing the notice cleared the saved migration flag");
-            checks.Add("manage-migration-notice-lists-changed-layouts: a show saved with a Guest layout on a multi-person scene is migrated once; Manage lists \"Tile names: changed layouts Probe multi.\" with Dismiss (session only), the one-guest layout is untouched, and the Tile names row appears beside the Guest row");
+            checks.Add("manage-migration-notice-lists-changed-layouts: a show saved with a Guest layout on a multi-person scene is migrated once; Manage lists \"Tile names: changed layouts Probe multi.\" and the pre-migration backup file with Dismiss (session only), the one-guest layout is untouched, and the Tile names row appears beside the Guest row");
             // Put the probe's own playlist back (the saved flag stays set, so nothing migrates again).
             Require(await studio.GraphicsLibrary.SavePlaylistAsync(original, []), "The probe could not restore its playlist: " + studio.GraphicsLibrary.Status);
             playout.SelectRow("probe-strap"); await Task.Delay(150); page.UpdateLayout();

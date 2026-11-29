@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1406,6 +1409,41 @@ TEST(GraphicsSlots, ThumbnailCommandKeyFollowsFieldsAndNeedsNoInstance) {
   EXPECT_EQ("invalid-thumbnail-subject", reason(state));
 }
 
+TEST(GraphicsSlots, ThumbnailRetainPrunesRowsTheShellNoLongerShows) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  static int sequence = 0;
+  const auto send = [&](Json::Object body) {
+    body["schemaVersion"] = 1; body["requestId"] = "thumb-retain-" + std::to_string(++sequence);
+    body["clientId"] = "test-client"; body["coreEpoch"] = "test-core";
+    return state.apply(Json::Object{{"type", "graphics-template-thumbnail"}, {"graphics", std::move(body)}});
+  };
+  ASSERT_TRUE(send({{"subjectId", "row-a"}, {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Ada"}}}})) << reason(state);
+  ASSERT_TRUE(send({{"subjectId", "row-b"}, {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Bo"}}}})) << reason(state);
+  EXPECT_TRUE(send({{"retainSubjects", Json::Array{"row-b"}}})) << reason(state);
+  EXPECT_EQ("thumbnail-subjects-retained", reason(state));
+  // Prune-only: never mixed with a render request, ids validated, at most 16.
+  EXPECT_FALSE(send({{"retainSubjects", Json::Array{"row-b"}}, {"subjectId", "row-b"}, {"templateId", "compact-solid"}, {"templateVersion", 1}}));
+  EXPECT_EQ("invalid-thumbnail-retain", reason(state));
+  EXPECT_FALSE(send({{"retainSubjects", Json::Array{"Bad Id"}}}));
+  EXPECT_EQ("invalid-thumbnail-retain", reason(state));
+  Json::Array many; for (int i = 0; i < 17; ++i) many.emplace_back("row-" + std::to_string(i));
+  EXPECT_FALSE(send({{"retainSubjects", std::move(many)}}));
+  EXPECT_EQ("invalid-thumbnail-retain", reason(state));
+  // The published list loses row-a once the package worker republishes.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  bool pruned = false;
+  while (!pruned && std::chrono::steady_clock::now() < deadline) {
+    state.observe({});
+    const auto snapshot = state.snapshot();
+    const auto& rows = snapshot.get("thumbnails")->asArray();
+    pruned = std::none_of(rows.begin(), rows.end(), [](const Json& row) { return row.getString("subjectId") == "row-a"; }) &&
+        std::any_of(rows.begin(), rows.end(), [](const Json& row) { return row.getString("subjectId") == "row-b"; });
+    if (!pruned) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_TRUE(pruned) << state.snapshot().get("thumbnails")->stringify();
+}
+
 namespace {
 std::string thumbnailKeyFor(GraphicsInstances& state, const std::string& subject, Json::Object row) {
   static int sequence = 0;
@@ -1476,4 +1514,44 @@ TEST(GraphicsSlots, ThumbnailOfAnInstalledTemplateMatchesProgramAndRenders) {
   auto create = row; create["scope"] = "global";
   ASSERT_TRUE(state.apply(requestFor("opening", "graphics-instance-create", std::move(create)))) << reason(state);
   EXPECT_EQ(key, programHashFor(state, "opening"));
+}
+
+// Final review I2: the core's slot interaction rule is the one shared table
+// (contracts/graphics-slot-interactions.fixtures.json) the shell also checks.
+TEST(GraphicsSlots, InteractionRuleMatchesTheSharedTable) {
+  using corevideo::graphics::GraphicsSlot;
+  using corevideo::graphics::graphicsSlotsInteract;
+  using corevideo::graphics::kGraphicsSlotNames;
+  using corevideo::graphics::parseGraphicsSlot;
+  std::ifstream input(std::filesystem::path(COREVIDEO_REPO_ROOT) / "contracts" / "graphics-slot-interactions.fixtures.json");
+  ASSERT_TRUE(bool(input));
+  std::ostringstream buffer; buffer << input.rdbuf();
+  const auto table = Json::parse(buffer.str());
+  ASSERT_TRUE(table && table->isObject());
+  const auto expected = [&](GraphicsSlot a, GraphicsSlot b, bool sameGroup, bool suspends) {
+    if (a == GraphicsSlot::Free || b == GraphicsSlot::Free) return false;
+    if (a == b) return !(a == GraphicsSlot::TileNames && sameGroup);
+    for (const auto& pair : table->get("interactingPairs")->asArray()) {
+      const auto& slots = pair.get("slots")->asArray();
+      const auto x = parseGraphicsSlot(slots[0].asString()), y = parseGraphicsSlot(slots[1].asString());
+      if (!((a == x && b == y) || (a == y && b == x))) continue;
+      return pair.getString("when") == "always" || (pair.getString("when") == "lowerThirdSuspendsTileNames" && suspends);
+    }
+    return false;
+  };
+  int checked = 0;
+  for (std::size_t i = 0; i < kGraphicsSlotNames.size(); ++i)
+    for (std::size_t j = 0; j < kGraphicsSlotNames.size(); ++j)
+      for (const bool sameGroup : {false, true})
+        for (const bool suspends : {false, true}) {
+          const auto a = GraphicsSlot(i), b = GraphicsSlot(j);
+          EXPECT_EQ(expected(a, b, sameGroup, suspends), graphicsSlotsInteract(a, b, sameGroup, suspends))
+              << kGraphicsSlotNames[i] << " / " << kGraphicsSlotNames[j] << " sameGroup=" << sameGroup << " suspends=" << suspends;
+          ++checked;
+        }
+  EXPECT_EQ(11 * 11 * 4, checked);
+  // The two pairs the shell used to miss.
+  EXPECT_TRUE(graphicsSlotsInteract(GraphicsSlot::FullScreen, GraphicsSlot::LowerThird, false, false));
+  EXPECT_TRUE(graphicsSlotsInteract(GraphicsSlot::LowerThird, GraphicsSlot::TileNames, false, true));
+  EXPECT_FALSE(graphicsSlotsInteract(GraphicsSlot::LowerThird, GraphicsSlot::TileNames, false, false));
 }

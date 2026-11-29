@@ -167,16 +167,11 @@ public sealed partial class StudioViewModel
     {
         try
         {
-            var (rows, layouts, log) = GraphicsTileNamesMigration.Migrate(document.Playlist, document.ShotLayouts, PersonRoutesInScene);
-            if (!await GraphicsLibrary.SavePlaylistAsync(rows, layouts, tileNamesMigrated: true))
-            {
-                LaunchLog.Write($"graphics: Tile names migration was not saved: {GraphicsLibrary.Status}");
-                return;
-            }
-            foreach (var line in log) LaunchLog.Write("graphics: Tile names migration: " + line);
-            if (log.Count == 0) return;
-            var changed = layouts.Where((layout, index) => !ReferenceEquals(layout, document.ShotLayouts[index])).Select(layout => layout.Name).ToArray();
-            TileNamesMigrationNotice = $"Tile names: changed layouts {string.Join(", ", changed)}.";
+            // Backs the document up once before it writes a tileNames row (an older build cannot read one), then saves rows, layouts
+            // and the flag together; every line, including the backup path, goes to launch.log.
+            var notice = await GraphicsTileNamesMigration.ApplyAsync(GraphicsLibrary, PersonRoutesInScene,
+                line => LaunchLog.Write("graphics: Tile names migration: " + line), DateTime.Now);
+            if (notice.Length > 0) TileNamesMigrationNotice = notice;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

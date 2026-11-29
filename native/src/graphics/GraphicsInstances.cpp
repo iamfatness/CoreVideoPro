@@ -409,13 +409,17 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-authority-set", {"family", "authority"}},
       {"graphics-template-install", {"manifest", "packageRoot", "packRoot"}}, {"graphics-template-list", {"includeThumbnails", "palette"}},
       {"graphics-template-remove", {"templateId", "templateVersion"}},
-      {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image"}},
+      {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"}},
       {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}}};
   const auto allowed = actionKeys.find(type);
   if (allowed == actionKeys.end()) return finish(requestId, false, "unsupported-graphics-command");
   for (const auto& [key, value] : body->asObject()) {
     if (!common.count(key) && !allowed->second.count(key)) return finish(requestId, false, "unsupported-request-field");
     if(key=="subjectId") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-thumbnail-subject");}
+    else if(key=="retainSubjects") {
+      if(!value.isArray() || value.asArray().size()>GraphicsInstanceThumbnails::kMaxSubjects) return finish(requestId,false,"invalid-thumbnail-retain");
+      for(const auto& item:value.asArray()) if(!item.isString() || !validId(item.asString())) return finish(requestId,false,"invalid-thumbnail-retain");
+    }
     else if(key=="includeThumbnails") {if(!value.isBool()) return finish(requestId,false,"invalid-thumbnail-demand");}
     else if(key=="rideTake") {if(!value.isBool()) return finish(requestId,false,"invalid-ride-take");}
     else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
@@ -478,6 +482,14 @@ bool GraphicsInstances::apply(const Json& command) {
   if (type == "graphics-template-thumbnail") {
     // Row thumbnails (P2): a row's template + fields rendered off Program by the
     // package worker. No instance, no revision clock, no Program state.
+    if (const auto* retain = body->get("retainSubjects")) {
+      // Prune-only form (final review I1): the shell names the rows it still shows;
+      // every other subject leaves the snapshot and its cached picture is released.
+      if (body->get("subjectId") || body->get("templateId")) return finish(requestId, false, "invalid-thumbnail-retain");
+      std::set<std::string> keep;
+      for (const auto& item : retain->asArray()) keep.insert(item.asString());
+      return finish(requestId, true, templates_.retainInstanceThumbnails(keep));
+    }
     if (!body->get("subjectId")) return finish(requestId, false, "invalid-thumbnail-subject");
     const auto templateId = body->getString("templateId");
     // The same seed graphics-instance-create uses, so the key is Program's content hash.
@@ -1605,14 +1617,8 @@ std::string GraphicsInstances::unavailableLayoutCue(const std::string& owner,
 // a Full screen with a Lower third or Tile names. Free and stacked graphics
 // never interact.
 bool GraphicsInstances::slotsInteract(const Instance& a, const Instance& b) const {
-  const auto first = effectiveSlot(a), second = effectiveSlot(b);
-  if (first == GraphicsSlot::Free || second == GraphicsSlot::Free) return false;
-  if (first == second) return !(first == GraphicsSlot::TileNames && a.slotGroup == b.slotGroup);
-  const auto pair = [&](GraphicsSlot x, GraphicsSlot y) {
-    return (first == x && second == y) || (first == y && second == x);
-  };
-  if (pair(GraphicsSlot::LowerThird, GraphicsSlot::TileNames)) return slotSettings_.lowerThirdSuspendsTileNames;
-  return pair(GraphicsSlot::FullScreen, GraphicsSlot::LowerThird) || pair(GraphicsSlot::FullScreen, GraphicsSlot::TileNames);
+  // The one shared table (GraphicsSlots.h; the shell mirrors it for its layout check).
+  return graphicsSlotsInteract(effectiveSlot(a), effectiveSlot(b), a.slotGroup == b.slotGroup, slotSettings_.lowerThirdSuspendsTileNames);
 }
 
 // A guarded layout Take whose cues interact is refused whole: one Take must

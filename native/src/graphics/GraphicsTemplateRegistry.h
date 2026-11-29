@@ -56,6 +56,9 @@ class GraphicsTemplateRegistry {
   // caller holds the mutex. Otherwise the submit result; the worker renders
   // queued jobs after any library thumbnails and publishes instanceThumbnails.
   std::string requestInstanceThumbnail(GraphicsInstanceThumbnails::Job job);
+  // Keeps only these row-thumbnail subjects (final review I1); never takes the
+  // registry mutex. Returns "thumbnail-subjects-retained".
+  std::string retainInstanceThumbnails(const std::set<std::string>& subjectIds);
   // Frees an unused imported version's slot and document bytes. The caller
   // (the instance owner) decides in-use first; the registry refuses built-ins
   // and unknown versions. Contention is retryable, never waited on.

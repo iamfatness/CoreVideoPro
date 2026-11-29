@@ -12,6 +12,19 @@ public static class GraphicsSlots
     public static readonly IReadOnlyList<string> All = [LowerThird, TileNames, CornerTopLeft, CornerTopRight, CornerBottomLeft, CornerBottomRight,
         Scoreboard, Ticker, Clock, FullScreen, Free];
 
+    /// <summary>Whether two graphics in these slots can both be on Program (false) or showing one hides the other (true): same
+    /// capacity-one slot (Tile names only across groups), Full screen with a Lower third or Tile names, and Lower third with Tile
+    /// names while <paramref name="lowerThirdSuspendsTileNames"/>. The core's <c>graphicsSlotsInteract</c> (GraphicsSlots.h) is the
+    /// same table; both are judged against <c>contracts/graphics-slot-interactions.fixtures.json</c>.</summary>
+    public static bool Interact(string a, string b, bool sameTileGroup, bool lowerThirdSuspendsTileNames)
+    {
+        if (a == Free || b == Free || !All.Contains(a, StringComparer.Ordinal) || !All.Contains(b, StringComparer.Ordinal)) return false;
+        if (a == b) return !(a == TileNames && sameTileGroup);
+        bool Pair(string x, string y) => (a == x && b == y) || (a == y && b == x);
+        if (Pair(LowerThird, TileNames)) return lowerThirdSuspendsTileNames;
+        return Pair(FullScreen, LowerThird) || Pair(FullScreen, TileNames);
+    }
+
     public const string Overlap = "overlap", Wait = "wait";
     public static readonly IReadOnlyList<string> ReplaceTimings = [Overlap, Wait];
 

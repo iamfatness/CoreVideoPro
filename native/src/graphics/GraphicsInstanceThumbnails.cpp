@@ -56,6 +56,7 @@ bool GraphicsInstanceThumbnails::hasWork() const {
 void GraphicsInstanceThumbnails::complete(const std::string& key, const GraphicsThumbnailPng& png) {
   // Encode outside the lock; the published string is shared, never copied again.
   const bool encodable = png.supported && !png.png.empty() && png.png.size() <= kMaxPngBytes;
+  // The budget is charged what the snapshot carries: the base64 text, not the PNG.
   const Json encoded = encodable ? Json(modules::base64Encode(png.png.data(), png.png.size())) : Json(std::string());
   std::lock_guard lock(mutex_);
   inFlight_.erase(key);
@@ -63,7 +64,7 @@ void GraphicsInstanceThumbnails::complete(const std::string& key, const Graphics
   if (!png.supported) row = rowOf("unsupported", png.warning, png.backend);
   else if (png.png.empty()) row = rowOf("unavailable", png.warning, png.backend);
   else if (png.png.size() > kMaxPngBytes) row = rowOf("unavailable", "thumbnail-too-large", png.backend, png.width, png.height);
-  else if (auto lease = budget_.tryRetain(png.png.size()); !lease) {
+  else if (auto lease = budget_.tryRetain(encoded.asString().size()); !lease) {
     // The graphics budget said no: publish the refusal, keep nothing.
     row = rowOf("budget-refused", "graphics-resource-budget", png.backend, png.width, png.height);
   } else {
@@ -72,6 +73,26 @@ void GraphicsInstanceThumbnails::complete(const std::string& key, const Graphics
     evictLocked();
   }
   for (auto& subject : subjects_) if (subject.key == key) subject.row = row;
+}
+
+GraphicsThumbnailPng GraphicsInstanceThumbnails::renderWithinCap(const std::function<GraphicsThumbnailPng(int, int)>& render) {
+  GraphicsThumbnailPng png;
+  for (const auto& [width, height] : kFallbackBoxes) {
+    png = render(width, height);
+    if (!png.supported || png.png.empty() || png.png.size() <= kMaxPngBytes) return png;
+  }
+  return png;  // still over the cap at the smallest box: complete() names it thumbnail-too-large
+}
+
+void GraphicsInstanceThumbnails::retain(const std::set<std::string>& subjectIds) {
+  std::lock_guard lock(mutex_);
+  subjects_.erase(std::remove_if(subjects_.begin(), subjects_.end(), [&](const Subject& s) { return !subjectIds.count(s.subjectId); }),
+      subjects_.end());
+  const auto shown = [&](const std::string& key) {
+    return std::any_of(subjects_.begin(), subjects_.end(), [&](const Subject& s) { return s.key == key; });
+  };
+  pending_.erase(std::remove_if(pending_.begin(), pending_.end(), [&](const Job& job) { return !shown(job.key); }), pending_.end());
+  for (auto it = cache_.begin(); it != cache_.end();) it = shown(it->first) ? std::next(it) : cache_.erase(it);  // leases return their bytes
 }
 
 void GraphicsInstanceThumbnails::evictLocked() {

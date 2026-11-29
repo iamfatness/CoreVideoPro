@@ -234,6 +234,13 @@ presentation. Acknowledged requests and prepared resources remain separate from
 that observation. The native instance owner also enforces bounded IDs, request
 replay protection, the current core epoch and optimistic revision checks.
 
+`graphics-slot-interactions.fixtures.json` is the one table of which two
+graphics slots cannot both be on Program (same capacity-one slot; Full screen
+with Lower third or Tile names; Lower third with Tile names under
+`lowerThirdSuspendsTileNames`). The core's `graphicsSlotsInteract`
+(`GraphicsSlotsTest`) and the shell's `GraphicsSlots.Interact`
+(`GraphicsPlayoutSlotsTests`) are both judged against every slot pair in it.
+
 ## Control API contract (Windows authors, macOS answers)
 
 Three files make the macOS shell answer to the Windows control registry

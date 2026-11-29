@@ -278,23 +278,37 @@ public sealed partial class GraphicsPlayoutService
     private static bool TileNamesOnly(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows) =>
         layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Count > 0 && rows.All(GraphicsTileNamesStub.Is);
 
-    /// <summary>The reason Cue and Take on <paramref name="layout"/> are unavailable (the rail disables them with it), or null.</summary>
-    public string? LayoutBlockedReason(ShotLayout layout) =>
-        TileNamesOnly(layout, layout.RowIds.Select(Row).OfType<GraphicsPlaylistRow>().ToArray()) && layout.RowIds.All(id => Row(id) is not null) ? GraphicsTileNamesStub.NotYet : null;
+    /// <summary>The reason Cue and Take on <paramref name="layout"/> are unavailable (the rail disables them with it), or null:
+    /// a Tile names-only layout, or two rows whose slots interact (only one of them could be on air after the Take).</summary>
+    public string? LayoutBlockedReason(ShotLayout layout)
+    {
+        var rows = layout.RowIds.Select(Row).OfType<GraphicsPlaylistRow>().ToArray();
+        if (TileNamesOnly(layout, rows) && layout.RowIds.All(id => Row(id) is not null)) return GraphicsTileNamesStub.NotYet;
+        return _slotsEnabled ? SlotConflict(layout, rows.Where(r => !r.IsNonInstance).ToArray()) : null;
+    }
 
     private const string TileNamesNotYetNote = " Tile names: not available yet.";
 
-    /// <summary>Two layout rows that claim the same capacity-one slot cannot both be on air; refused before any side effect.
-    /// Free, Stack and the Tile names group (one plate per tile) are exempt.</summary>
+    /// <summary>Two layout rows whose slots interact cannot both be on air after one Take; refused (and the rail's layout button
+    /// disabled) before any side effect, so no scene is staged and no status claims a graphic the Take would not carry. The rule is
+    /// the core's own (<see cref="GraphicsSlots.Interact"/>, the shared table): the same capacity-one slot, Full screen with a Lower
+    /// third or Tile names, and Lower third with Tile names while the core's "Lower third hides tile names" is on. Free and Stack
+    /// rows are exempt; a layout's Tile names row is one group.</summary>
     private string? SlotConflict(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows)
     {
         var state = _observedGraphics ?? _observe();
+        var suspends = state?.Slots?.LowerThirdSuspendsTileNames ?? (_library.Document.SlotSettings ?? new()).LowerThirdSuspendsTileNames;
         var claims = rows.Select(r => (Row: r, Slot: GraphicsSlotDefaults.Effective(r, RowTemplate(r, state))))
-            .Where(c => c.Slot is not (GraphicsSlots.Free or GraphicsSlots.TileNames)).ToArray();
+            .Where(c => c.Slot != GraphicsSlots.Free).ToArray();
         for (var i = 0; i < claims.Length; i++)
             for (var j = i + 1; j < claims.Length; j++)
-                if (claims[i].Slot == claims[j].Slot)
-                    return $"{layout.Name}: {claims[i].Row.Name} and {claims[j].Row.Name} share the {GraphicsSlots.Label(claims[i].Slot)} slot; only one can be on air. Set one to Stack instead or edit the layout.";
+            {
+                var (a, b) = (claims[i], claims[j]);
+                if (!GraphicsSlots.Interact(a.Slot, b.Slot, a.Row.Id == b.Row.Id, suspends)) continue;
+                return a.Slot == b.Slot
+                    ? $"{layout.Name}: {a.Row.Name} and {b.Row.Name} share the {GraphicsSlots.Label(a.Slot)} slot; only one can be on air. Set one to Stack instead or edit the layout."
+                    : $"{layout.Name}: {a.Row.Name} ({GraphicsSlots.Label(a.Slot)}) and {b.Row.Name} ({GraphicsSlots.Label(b.Slot)}) cannot both be on air; the {GraphicsSlots.Label(a.Slot == GraphicsSlots.FullScreen || b.Slot == GraphicsSlots.FullScreen ? GraphicsSlots.FullScreen : GraphicsSlots.LowerThird)} would hide the other. Set one to Stack instead or edit the layout.";
+            }
         return null;
     }
 

@@ -63,6 +63,13 @@ std::string GraphicsTemplateRegistry::requestInstanceThumbnail(GraphicsInstanceT
   wake_.notify_one();
   return result;
 }
+std::string GraphicsTemplateRegistry::retainInstanceThumbnails(const std::set<std::string>& subjectIds) {
+  instanceThumbnails_.retain(subjectIds);
+  // A worker that is not running yet has published no row thumbnails to prune.
+  instanceThumbnailsDirty_.store(true, std::memory_order_release);
+  wake_.notify_one();
+  return "thumbnail-subjects-retained";
+}
 bool GraphicsTemplateRegistry::loadBuiltInPacks(const std::string& dir) {
   if (dir.empty() || dir.size() > 2048 || dir.find('\0') != std::string::npos) return false;
   std::lock_guard lock(mutex_);
@@ -238,8 +245,10 @@ void GraphicsTemplateRegistry::run() {
       // Row thumbnails (P2) after library thumbnails: render off every lock,
       // then complete and publish. Install jobs wait at most one render each.
       while (auto work = instanceThumbnails_.takeWork()) {
-        const auto png = renderGraphicsInstanceThumbnail(work->input, work->appearance, work->name, work->title,
-            GraphicsInstanceThumbnails::kMaxWidth, GraphicsInstanceThumbnails::kMaxHeight);
+        // Over 16 KiB at 160x90: re-rendered smaller (the snapshot carries every ready PNG).
+        const auto png = GraphicsInstanceThumbnails::renderWithinCap([&](int width, int height) {
+          return renderGraphicsInstanceThumbnail(work->input, work->appearance, work->name, work->title, width, height);
+        });
         std::lock_guard lock(mutex_); if (stopping_) return;
         instanceThumbnails_.complete(work->key, png); publishLocked();
         if (!jobs_.empty() || thumbnailsPending_) break;

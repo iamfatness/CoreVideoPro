@@ -65,6 +65,11 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 - **Graphics slots.** A graphic now claims a place on screen: showing a second Lower third replaces the first, a bug and a clock coexist, and a full-screen card (the Sponsor row) hides the Lower third and restores it when it leaves. Each row has a default slot by kind (override in Manage or the row menu, or Stack instead), the rail says "will replace ..." before every Show, and hidden graphics show as held chips. Two show settings choose overlap or wait when replacing and whether a Lower third hides Tile names. Held rows are reported to Companion and OSC.
 - **Row thumbnails.** Rail and Manage rows show a small picture rendered by the core from the row's template and text.
 - **Tile names row (stub).** The row exists but cannot be shown until the per-tile Show lands; layouts with several people on one scene move to it once.
+  Before that one-time change the graphics document is copied beside itself as `graphics.json.pre-tile-names-<yyyyMMddHHmmss>.bak`
+  (named in the Manage notice and in `launch.log`).
+- **Shot layouts refuse graphics that would hide each other.** A layout whose rows cannot both be on air after one Take (a
+  Full screen with a Lower third or Tile names, or a Lower third with Tile names while "Lower third hides tile names" is on) is
+  disabled with the reason and refused before its scene is staged, instead of claiming both ride the Take.
 - **Studio graphics rail.** Graphics now run from a rail on the right of Studio: ON AIR (what is live and cued, with time on
   air and "hides in Ns"), SHOW GRAPHICS, SHOT LAYOUTS and a quick EDIT. It opens expanded at 380 px, resizes from its left edge
   (300 to 560 px) and collapses to a 44 px column that still shows what is on air (red) and cued (green). The Graphics tab is now
@@ -90,6 +95,13 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 - A second F-key, Companion or API press while a graphic is still coming up hides it once it lands, instead of replaying the
   entrance. Keyboard focus stays on the rail button you pressed while the rail updates.
 - **Right-click and jump to edit.** Right-click (or the Menu key) a source row, multiview tile, scene button, graphic row or chip, shot layout, Program or Preview monitor, or audio strip for a menu of what you can do with it, and Edit… takes you to where it is edited. Back (or Alt+Left) returns to Studio as it was, including the scene on Preview. Anything that changes Program says so in its label, such as Hide <name> from Program and Mute (Program audio). Disabled items say why. New `ui.edit.open` and `ui.edit.back` control actions (Windows only). Shift+F10 is still shot layout 10. There is no Snapshot item yet.
+
+### Upgrade notes
+
+- **Rolling back to v1.2.0 or older needs the pre-Tile names backup.** The Tile names change writes a `tileNames` row, which
+  v1.2.0 cannot read: it would open the graphics document read-only and empty. To roll back, quit CoreVideo Pro, replace
+  `graphics.json` with `graphics.json.pre-tile-names-<yyyyMMddHHmmss>.bak` from the same folder (rename it), then start the older
+  build. Graphics changes made after the upgrade are not in the backup.
 
 ### Removed
 

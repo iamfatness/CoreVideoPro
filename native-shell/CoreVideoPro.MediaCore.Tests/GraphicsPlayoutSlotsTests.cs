@@ -634,6 +634,85 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.Equal("Clash: Guest name and Show title share the Lower third slot; only one can be on air. Set one to Stack instead or edit the layout.", result.Reason);
     }
 
+    // Final review I2: the shell's layout check uses the core's interaction table, not only "same slot".
+    [Fact] public async Task LayoutWithAFullScreenAndALowerThirdIsRefusedAndDisabledBeforeAnySideEffect()
+    {
+        var (library, service) = await Build(true, GuestRow, SponsorRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Clash", SceneId = "intro", RowIds = ["sponsor", "guest"] }]), library.Status);
+        const string expected = "Clash: Sponsor card (Full screen) and Guest name (Lower third) cannot both be on air; the Full screen would hide the other. Set one to Stack instead or edit the layout.";
+        Assert.Equal(expected, service.LayoutBlockedReason(service.Layout("l")!));   // the rail disables the layout with this reason
+        var selected = false;
+        var result = await service.CueLayoutAsync("l", (_, _) => { selected = true; return Task.FromResult(true); }, Guest);
+        Assert.False(result.Accepted); Assert.False(selected); Assert.Empty(Commands);
+        Assert.Equal(expected, result.Reason);   // never "2 graphics ... ride the next Take"
+        var taken = false;
+        var take = await service.CueAndTakeLayoutAsync("l", (_, _) => { selected = true; return Task.FromResult(true); }, Guest, null, _ => { taken = true; return Task.FromResult<string?>(null); });
+        Assert.False(take.Accepted); Assert.False(selected); Assert.False(taken); Assert.Empty(Commands);
+    }
+
+    [Fact] public async Task GuardedLayoutWithAFullScreenAndALowerThirdIsRefusedBeforeTheSceneIsStaged()
+    {
+        var (library, service) = await Build(true, GuestRow, SponsorRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "g", Name = "Guarded", SceneId = "intro", RowIds = ["guest", "sponsor"],
+            RowSettings = new Dictionary<string, ShotLayoutRowSettings> { ["guest"] = new() { Overrides = new Dictionary<string, JsonElement> { ["title"] = JsonSerializer.SerializeToElement("Host") } } } }]), library.Status);
+        var selected = false;
+        var result = await service.CueLayoutAsync("g", (_, _) => { selected = true; return Task.FromResult(true); }, Guest);
+        Assert.False(result.Accepted); Assert.False(selected); Assert.Empty(Commands);
+        Assert.Contains("Guest name (Lower third) and Sponsor card (Full screen) cannot both be on air", result.Reason);
+    }
+
+    [Fact] public async Task LayoutWithALowerThirdAndTileNamesFollowsTheCoresSwitch()
+    {
+        var (library, service) = await Build(true, GuestRow, TileNamesRow);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Names", SceneId = "intro", RowIds = ["guest", "tile-names"] }]), library.Status);
+        // "Lower third hides tile names" on (the default, and what the core reports): only one could be on air.
+        _state = _state with { Slots = Occupancy() with { LowerThirdSuspendsTileNames = true } };
+        service.Observe(_state);
+        var blocked = service.LayoutBlockedReason(service.Layout("l")!);
+        Assert.Equal("Names: Guest name (Lower third) and Tile names (Tile names) cannot both be on air; the Lower third would hide the other. Set one to Stack instead or edit the layout.", blocked);
+        var selected = false;
+        var result = await service.CueLayoutAsync("l", (_, _) => { selected = true; return Task.FromResult(true); }, Guest);
+        Assert.False(result.Accepted); Assert.False(selected);
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.cue" or "graphics.instance.create");
+        // Off in the core: both may be on air, so the layout is not blocked.
+        _state = _state with { Slots = Occupancy() with { LowerThirdSuspendsTileNames = false } };
+        service.Observe(_state);
+        Assert.Null(service.LayoutBlockedReason(service.Layout("l")!));
+    }
+
+    [Theory]
+    [InlineData(GraphicsSlots.FullScreen, GraphicsSlots.LowerThird, false, true)]
+    [InlineData(GraphicsSlots.FullScreen, GraphicsSlots.TileNames, false, true)]
+    [InlineData(GraphicsSlots.LowerThird, GraphicsSlots.TileNames, true, true)]
+    [InlineData(GraphicsSlots.LowerThird, GraphicsSlots.TileNames, false, false)]
+    [InlineData(GraphicsSlots.LowerThird, GraphicsSlots.LowerThird, false, true)]
+    [InlineData(GraphicsSlots.Clock, GraphicsSlots.FullScreen, true, false)]
+    [InlineData(GraphicsSlots.Free, GraphicsSlots.Free, true, false)]
+    public void InteractionPairsMatchTheCore(string a, string b, bool suspends, bool interact)
+    {
+        Assert.Equal(interact, GraphicsSlots.Interact(a, b, false, suspends));
+        Assert.Equal(interact, GraphicsSlots.Interact(b, a, false, suspends));
+    }
+
+    // The shell and the core are judged against one table (contracts/graphics-slot-interactions.fixtures.json).
+    [Fact] public void InteractionRuleMatchesTheSharedTable()
+    {
+        using var table = JsonDocument.Parse(File.ReadAllText(ControlRepoPaths.Contract("graphics-slot-interactions.fixtures.json")));
+        var pairs = table.RootElement.GetProperty("interactingPairs").EnumerateArray()
+            .Select(p => (A: p.GetProperty("slots")[0].GetString()!, B: p.GetProperty("slots")[1].GetString()!, When: p.GetProperty("when").GetString()!)).ToArray();
+        var checkedCount = 0;
+        foreach (var a in GraphicsSlots.All) foreach (var b in GraphicsSlots.All) foreach (var same in new[] { false, true }) foreach (var suspends in new[] { false, true })
+        {
+            bool expected;
+            if (a == GraphicsSlots.Free || b == GraphicsSlots.Free) expected = false;
+            else if (a == b) expected = !(a == GraphicsSlots.TileNames && same);
+            else expected = pairs.Any(p => ((p.A == a && p.B == b) || (p.A == b && p.B == a)) && (p.When == "always" || (p.When == "lowerThirdSuspendsTileNames" && suspends)));
+            Assert.True(expected == GraphicsSlots.Interact(a, b, same, suspends), $"{a} / {b} sameGroup={same} suspends={suspends}");
+            checkedCount++;
+        }
+        Assert.Equal(11 * 11 * 4, checkedCount);
+    }
+
     [Fact] public async Task LayoutOfOnlyTileNamesIsRefusedOnCueAndOnCueAndTakeWithNoTake()
     {
         var (library, service) = await Build(true, GuestRow, TileNamesRow);

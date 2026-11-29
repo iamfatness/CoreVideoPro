@@ -392,10 +392,22 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   16 subjects, newest first: `{subjectId, key, state: pending | ready |
   unavailable | unsupported | budget-refused, reason, backend, width, height,
   pngBase64}`. The cache holds 32 entries (LRU, never evicting a published
-  subject's entry while another can go). Each PNG is capped at 64 KiB
-  (`thumbnail-too-large`) and charged to the graphics budget with `tryRetain`;
-  a refusal caches nothing. Lock order: registry mutex, then thumbnails mutex.
-  Library thumbnails stay 320×180 via `graphicsThumbnailSize`.
+  subject's entry while another can go). Each PNG is capped at 16 KiB (final
+  review I1): a render over the cap at 160×90 is redrawn at 120×68, then 80×45
+  (`GraphicsInstanceThumbnails::renderWithinCap`, PNG is lossless so a smaller
+  picture is the only smaller encoding), and one still over the cap publishes
+  `unavailable` / `thumbnail-too-large`. The budget is charged the base64 bytes
+  the snapshot carries (`tryRetain`); a refusal caches nothing. Every snapshot
+  and sync reply carries these rows, so the worst case is bounded: 16 ready
+  max-size thumbnails serialize to 352,454 bytes (native bench
+  `WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded`; about 1.4 MB at the
+  old 64 KiB cap). Pruning: `graphics-template-thumbnail {retainSubjects: [ids]}`
+  (no `subjectId`/`templateId`, at most 16 ids, else `invalid-thumbnail-retain`)
+  keeps only those subjects, drops their queued renders and releases cached
+  pictures no kept subject shows, answering `thumbnail-subjects-retained`; the
+  shell sends it when the snapshot carries a row it no longer shows. Lock order:
+  registry mutex, then thumbnails mutex. Library thumbnails stay 320×180 via
+  `graphicsThumbnailSize`.
 - **Row thumbnails (shell, P2).** `GraphicsRowThumbnails` (MediaCore) asks for each playlist row's picture and
   `GraphicsThumbnailImageCache` (WinUI, 32 `BitmapImage`s, UI thread only) turns the PNG into a bitmap. The rail and Manage
   rows carry a fixed 64x36 box (F-key badge, thumbnail, name); the `Image` inside it is written in place and only when the
@@ -406,11 +418,16 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   row with no template yet, or a template this core has not installed: those rows keep an empty box (a short WEB / CC / TILES
   label for the first three). Rules: the request is debounced 300 ms and runs on a background loop, so no UI call waits on the
   core; a body the core accepted is never re-sent (fields are sorted, so order cannot make a new key); at most 16 rows
-  are asked (the core carries 16); a new `coreEpoch` forgets accepted bodies and re-asks every row once; the installed
-  template count changing re-asks refused rows. `template-library-busy`, `graphics-command-overloaded` and
-  `thumbnail-queue-full` are retried at most 3 times in a row (250 ms, 1 s), then the body is remembered as refused for 5 s;
-  any other refusal (budget, invalid, template not installed) for 2 minutes, re-asked only on a later snapshot after that or when the row's
-  content changes. A refusal is logged once in `launch.log` as `graphics: no thumbnail for row '<id>': <reason>`, drops the row's
+  are asked (the core carries 16); a new `coreEpoch` forgets accepted bodies and every refusal and re-asks every row once;
+  rows that leave the list (or lose their template) are pruned from the core's snapshot with `retainSubjects`. Busy refusals
+  (`template-library-busy`, `graphics-command-overloaded`, `thumbnail-queue-full`, `thumbnail-yielded`; final review I5) are
+  never remembered as refused: the body is re-sent after 1 s, 4 s and 16 s (`TransientBackoff`, a real wait on the background
+  loop that new work cuts short), then parked and logged once; a parked body is re-armed once when the core reports a new epoch
+  or its template library becomes ready (an install or pack job finishing, or the template or pack count changing), so rows
+  9-16 refused as queue-full while the built-in packs load on a cold start still get their picture. Permanent refusals (budget,
+  unavailable, unsupported, invalid, template not installed) are not re-asked until the row's content changes or the core
+  restarts. Tests drive the backoff with an injected delay and clock. A refusal is logged once in `launch.log` as
+  `graphics: no thumbnail for row '<id>': <reason>`, drops the row's
   old picture (it is no longer that content) and leaves the placeholder; nothing is drawn that the core did not render. The
   shell shows the PNG of the key the core accepted and nothing else: an entry with another key, a `pending`,
   `unavailable` or `budget-refused` entry, or a PNG whose header disagrees with its size shows no picture. It decodes
@@ -1095,8 +1112,12 @@ it neither replaces nor is replaced.
   has finished. Hide or Clear on a waiting graphic cancels it.
 - **Take arbitration.** An ordinary Take shows eligible cues newest first by the order Cue was accepted; a cue rides unless it
   interacts with a newer riding cue. The losers stay cued for a later Take. A Rehearsal cue never rides.
-- **Layout conflicts.** A guarded Shot Layout Take whose own cues interact is refused whole (`layout-slot-conflict:<id>`); the
-  shell also refuses two layout rows sharing a capacity-one slot before any side effect.
+- **Layout conflicts.** A guarded Shot Layout Take whose own cues interact is refused whole (`layout-slot-conflict:<id>`). The
+  shell refuses (and the rail disables, `LayoutBlockedReason`) any layout with two interacting rows before any side effect, using
+  the core's own rule (final review I2): `GraphicsSlots.Interact` mirrors `graphicsSlotsInteract` in GraphicsSlots.h, and both
+  are tested against `contracts/graphics-slot-interactions.fixtures.json` (same capacity-one slot; Full screen with Lower third
+  or Tile names; Lower third with Tile names while the core's `lowerThirdSuspendsTileNames` is on). So the rail never says two
+  graphics ride the Take when the core would carry one, and no scene is staged for a layout the core would refuse.
 - **What the API reports.** `graphics.playIn`, `graphics.row.toggle` and `graphics.layout.take` answer
   `data = {"replaced":[...],"suspended":[...]}`. Control and OSC rows carry `Held` (`graphics/row/<id>/held`); Companion has
   `graphicsRowHeld`. Held graphics are in `Strip.Held`, never in `OnProgram`, so tally, LT-on-air and ControlState do not count them.
@@ -1115,7 +1136,7 @@ the per-tile Show. See "Tile names stub and layout Guest rows (P2 Task 8)" below
 ## Row thumbnails
 
 Rail and Manage rows show a 64x36 picture of what Show would draw. The core renders it (`graphics-template-thumbnail`, at most
-160x90 PNG, 64 KiB, cached by Program's content hash, budget-charged, 8 queued) and the shell asks over its own gateway lane,
+160x90 PNG, 16 KiB, cached by Program's content hash, budget-charged, 8 queued) and the shell asks over its own gateway lane,
 so a thumbnail can be late or refused but never makes an operator command refuse. A refused or missing picture is an honest
 empty box (WEB / CC / TILES labels for rows with no template render), never a stale picture of other content. Wire and shell
 detail are in the "Row thumbnails (core, P2)" and "Row thumbnails (shell, P2)" bullets under "One truth for Preview and Program".
@@ -1681,5 +1702,5 @@ Right-click or the Menu key on a row card (the rail and Graphics → Manage, sam
 ## Tile names stub and layout Guest rows (P2 Task 8)
 
 - `GraphicsPlaylistRow.TileNames` (`"tileNames"`): one per show, slot fixed to `tile-names`, no stack, names list or data binding; a template is optional (lower-third family in the Manage picker). In P2 it is a stub: Cue, Show, To Preview, F-key and `graphics.row.toggle` are refused with `GraphicsTileNamesStub.NotYet` and create no instance. P4 replaces the refusals with the per-tile Show.
-- Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows sharing a capacity-one slot are refused before any side effect (slots-enabled hosts only).
-- `GraphicsTileNamesMigration.Migrate` (pure) moves layouts with a Guest row on a scene routing 2+ people to the Tile names row, once per show (`GraphicsShowDocument.TileNamesMigrated`), logging each change to launch.log and showing a session-only Manage notice. It waits while the show has no playlist or layouts.
+- Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows whose slots interact (the shared table above) are refused, and the layout disabled, before any side effect (slots-enabled hosts only).
+- `GraphicsTileNamesMigration.Migrate` (pure) moves layouts with a Guest row on a scene routing 2+ people to the Tile names row, once per show (`GraphicsShowDocument.TileNamesMigrated`), logging each change to launch.log and showing a session-only Manage notice. It waits while the show has no playlist or layouts. `ApplyAsync` runs it: when it changes anything, it first copies the document once to `<name>.pre-tile-names-<yyyyMMddHHmmss>.bak` beside it (`GraphicsDocumentStore.BackupOnceAsync`, never replacing an earlier copy), logs the path and names the file in the notice; a backup that cannot be written stops the migration with the show unchanged (final review I3). Rolling back to v1.2.0 or older needs that file: a `tileNames` row fails v1.2.0's playlist validation (CHANGELOG "Upgrade notes").

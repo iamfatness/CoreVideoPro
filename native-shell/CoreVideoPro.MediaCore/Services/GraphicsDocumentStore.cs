@@ -156,6 +156,26 @@ public sealed class GraphicsDocumentStore
             }, cancellation).ConfigureAwait(false);
         } finally { _owner.Release(); }
     }
+    /// <summary>Copies the document as it is on disk now to <c>&lt;name&gt;.&lt;tag&gt;-&lt;yyyyMMddHHmmss&gt;.bak</c> beside it, once: when a copy with
+    /// this tag already exists, that copy is kept and returned (Created false), never replaced. Null when there is no document on
+    /// disk yet (nothing to roll back to). Throws when the copy cannot be written, so the caller does not go on without it.
+    /// Used before a write an older build cannot read (the Tile names migration, final review I3).</summary>
+    public async Task<(string? Path, bool Created)> BackupOnceAsync(string tag, DateTime localNow, CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrEmpty(tag) || tag.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new ArgumentException("Invalid backup tag.", nameof(tag));
+        await _owner.WaitAsync(cancellation).ConfigureAwait(false);
+        try {
+            return await Task.Run<(string?, bool)>(() => {
+                if (!File.Exists(_path)) return (null, false);
+                var directory = Path.GetDirectoryName(_path)!; var name = Path.GetFileName(_path);
+                var existing = Directory.EnumerateFiles(directory, name + "." + tag + "-*.bak").Order(StringComparer.Ordinal).FirstOrDefault();
+                if (existing is not null) return (existing, false);
+                var backup = Path.Combine(directory, $"{name}.{tag}-{localNow:yyyyMMddHHmmss}.bak");
+                File.Copy(_path, backup, false);   // never overwrites
+                return (backup, true);
+            }, cancellation).ConfigureAwait(false);
+        } finally { _owner.Release(); }
+    }
     private static byte[]? Read(string path)
     {
         if (!File.Exists(path)) return null;

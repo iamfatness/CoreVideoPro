@@ -45,6 +45,19 @@ inline std::optional<GraphicsSlot> parseGraphicsSlot(std::string_view value) {
   return std::nullopt;
 }
 
+// Whether two graphics in these slots can both be on Program at once (false)
+// or showing one hides the other (true). The one table, shared by Take
+// arbitration, the guarded layout refusal and (mirrored in the shell's
+// GraphicsSlots.Interact) the layout pre-check; both sides are judged against
+// contracts/graphics-slot-interactions.fixtures.json.
+inline bool graphicsSlotsInteract(GraphicsSlot a, GraphicsSlot b, bool sameTileGroup, bool lowerThirdSuspendsTileNames) {
+  if (a == GraphicsSlot::Free || b == GraphicsSlot::Free) return false;
+  if (a == b) return !(a == GraphicsSlot::TileNames && sameTileGroup);
+  const auto pair = [&](GraphicsSlot x, GraphicsSlot y) { return (a == x && b == y) || (a == y && b == x); };
+  if (pair(GraphicsSlot::LowerThird, GraphicsSlot::TileNames)) return lowerThirdSuspendsTileNames;
+  return pair(GraphicsSlot::FullScreen, GraphicsSlot::LowerThird) || pair(GraphicsSlot::FullScreen, GraphicsSlot::TileNames);
+}
+
 // Per-show slot behaviour. waitForExit=false is replaceTiming "overlap": the
 // new entrance starts when the occupant's exit starts.
 struct GraphicsSlotSettings {

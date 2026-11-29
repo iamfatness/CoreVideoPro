@@ -51,6 +51,13 @@ internal sealed class GraphicsThumbnailProbeFixture
     private Task<NativeGraphicsOperationResult> InvokeAsync(string action, string request, CancellationToken cancellation)
     {
         var body = JsonDocument.Parse(request).RootElement;
+        if (body.TryGetProperty("retainSubjects", out var retain))
+        {
+            // The prune-only form (final review I1): the fixture's core drops every subject the shell no longer shows.
+            var keep = retain.EnumerateArray().Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal);
+            lock (_gate) foreach (var stale in _keys.Keys.Where(k => !keep.Contains(k)).ToArray()) _keys.Remove(stale);
+            return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, Reason = GraphicsRowThumbnails.RetainedReason });
+        }
         var subject = body.GetProperty("subjectId").GetString()!;
         lock (_gate) _requests.Add(subject);
         if (action != GraphicsRowThumbnails.Action) return Task.FromResult(new NativeGraphicsOperationResult { Reason = "unsupported-graphics-action" });
