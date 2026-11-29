@@ -770,7 +770,7 @@ bool GraphicsInstances::apply(const Json& command) {
       if (triggerTarget == "cue") {
         if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) return finish(requestId, false, "source-identity-changed");
         if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) return finish(requestId, false, "cue-not-ready");
-        show(instance, true);
+        if (!show(instance, true)) return finish(requestId, false, instance.slotRefusal);
         clearCue(instance);  // Play In from Preview empties Preview; it does not ride the next Take.
         return finish(requestId, true, "cue-show-accepted");
       }
@@ -778,9 +778,10 @@ bool GraphicsInstances::apply(const Json& command) {
       if (!instance.draft->fieldsReady) return finish(requestId, false, "required-field-empty");
       if (instance.preparation == "failed") return finish(requestId, false, "graphics-preparation-failed");
       if (instance.readyRevision == instance.draft->number) {
-        if (instance.program != instance.draft) instance.firstDrawSubmittedFrame = 0;
-        show(instance);
-      } else instance.showPending = true;
+        // present() resets firstDrawSubmittedFrame for a new revision; a slot
+        // refusal leaves the current Program untouched.
+        if (!show(instance)) return finish(requestId, false, instance.slotRefusal);
+      } else { stampShowRequest(instance); instance.showPending = true; }
       return finish(requestId, true, "show-accepted");
     }
     if (action == "uncue") {
@@ -1079,7 +1080,7 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
     if (instance.draftResource != fact.preparedResource) changed = true;
     instance.draftResource = fact.preparedResource;
     if (instance.showPending) {
-      show(instance); changed = true;
+      show(instance, false, true); changed = true;
     } else if (instance.updatePending) {
       acceptPreparedUpdate(instance);
       changed = true;
@@ -1221,10 +1222,22 @@ void GraphicsInstances::startEntrance(Instance& instance, double now) {
   }
 }
 
-void GraphicsInstances::show(Instance& instance, bool fromCue) {
+void GraphicsInstances::stampShowRequest(Instance& instance) {
+  instance.showRequestSequence = ++showSequence_;
+  instance.showByAutomation = automationApplying_;
+  instance.slotRefusal.clear();
+}
+
+bool GraphicsInstances::show(Instance& instance, bool fromCue, bool adoptPending) {
+  if (!adoptPending) stampShowRequest(instance);
   auto revision = fromCue ? instance.cue : instance.draft;
   auto resource = fromCue ? instance.cueResource : instance.draftResource;
-  if (claimSlot(instance)) present(instance, std::move(revision), std::move(resource));
+  if (!claimSlot(instance, adoptPending)) {
+    instance.showPending = false;  // the refused intent is dropped, never retried later
+    return false;
+  }
+  present(instance, std::move(revision), std::move(resource));
+  return true;
 }
 
 GraphicsSlot GraphicsInstances::effectiveSlot(const Instance& instance) const {
@@ -1234,24 +1247,42 @@ GraphicsSlot GraphicsInstances::effectiveSlot(const Instance& instance) const {
 // Program presentation claims the slot: every other occupant (for Tile names,
 // only another group) is replaced with its own exit. Replace timing "overlap"
 // presents the incoming instance at once, as its occupant's exit starts.
-bool GraphicsInstances::claimSlot(Instance& incoming) {
+// Two refusals keep Program as it is (owner rulings, Task 1 review):
+// - newest intent wins: a pending Show adopted on ready never replaces a
+//   graphic that was shown after that pending Show was requested;
+// - an automation Show replaces only automation-owned occupants, never an
+//   operator's graphic.
+bool GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
   const auto slot = effectiveSlot(incoming);
   if (slot == GraphicsSlot::Free) return true;
+  std::vector<Instance*> occupants;
   for (auto& [id, other] : instances_) {
     if (id == incoming.id || other.occupied != slot) continue;
     if (slot == GraphicsSlot::TileNames && other.slotGroup == incoming.slotGroup) continue;
-    evict(other, incoming.id);
+    occupants.push_back(&other);
   }
+  for (const auto* occupant : occupants) {
+    if (adoptPending && occupant->presentedSequence > incoming.showRequestSequence) {
+      incoming.slotRefusal = "graphics-show-superseded-by-newer-graphic";
+      return false;
+    }
+    if (incoming.showByAutomation && !automation_.owns(occupant->id)) {
+      incoming.slotRefusal = "graphics-slot-held-by-operator-graphic";
+      return false;
+    }
+  }
+  const std::string via = incoming.showByAutomation ? "automation" : adoptPending ? "pending-show" : "operator";
+  for (auto* occupant : occupants) evict(*occupant, incoming.id, via);
   return true;
 }
 
-void GraphicsInstances::evict(Instance& occupant, const std::string& by) {
+void GraphicsInstances::evict(Instance& occupant, const std::string& by, const std::string& via) {
   occupant.replacedBy = by;
+  occupant.replacedVia = via;
   occupant.occupied.reset();
   lastReplaced_.push_back(occupant.id);
-  // A replacement is an operator decision: a rule never re-fights it (the
-  // commitLayoutTake precedent).
-  automation_.manual(occupant.id);
+  // No automation_.manual() here: a slot replace is not an operator override
+  // of the occupant, so its rule (if any) stays armed (owner ruling).
   if (occupant.visibility != "suspended") {
     startHide(occupant);
     // Publish the exit now (advanceAnimations may erase instances, so it is
@@ -1278,7 +1309,8 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
                                 std::shared_ptr<const GraphicsPreparedResource> resource) {
   const auto slot = effectiveSlot(instance);
   instance.occupied = slot == GraphicsSlot::Free ? std::nullopt : std::optional<GraphicsSlot>(slot);
-  instance.replacedBy.clear();
+  instance.presentedSequence = instance.showRequestSequence;
+  instance.replacedBy.clear(); instance.replacedVia.clear(); instance.slotRefusal.clear();
   if (instance.socialExpiresAtMs) instance.socialExpiresAtMs = monotonicMs_() + 15000;
   const bool starting = !instance.program;
   if (instance.program != revision) instance.firstDrawSubmittedFrame = 0;
@@ -1297,6 +1329,9 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
 }
 
 void GraphicsInstances::startHide(Instance& instance) {
+  // An exiting graphic no longer holds its slot: a Show during its exit does
+  // not replace it again (it finishes its own exit).
+  endProgramPresence(instance);
   instance.crawlBoundaryMs.reset();
   instance.showPending = instance.updatePending = false;
   if (!instance.program) return;
@@ -1337,8 +1372,7 @@ bool GraphicsInstances::commitLayoutTake(const std::string& owner,
   }
   for (const auto& cue : cues) {
     auto& instance = instances_.at(cue.instanceId);
-    show(instance, true);
-    clearCue(instance);
+    if (show(instance, true)) clearCue(instance);
   }
   advanceAnimations();
   publish();
@@ -1358,8 +1392,7 @@ void GraphicsInstances::promoteCuedForTake() {
     if (!instance.cued || !instance.rideTake || !instance.cue) continue;
     if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) continue;
     if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) continue;
-    show(instance, true);
-    clearCue(instance);
+    if (show(instance, true)) clearCue(instance);
     changed = true;
   }
   if (changed) publish();
@@ -1457,7 +1490,8 @@ void GraphicsInstances::publish() {
       {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
       {"occupiedSlot", instance.occupied ? std::string(graphicsSlotName(*instance.occupied)) : std::string{}},
       {"suspendedBy", suspendedIds(instance)},
-      {"replacedBy", instance.replacedBy}, {"slotWaitFor", instance.slotWaitFor},
+      {"replacedBy", instance.replacedBy}, {"replacedVia", instance.replacedVia}, {"slotRefusal", instance.slotRefusal},
+      {"slotWaitFor", instance.slotWaitFor},
       {"clock",instance.clockSample ? *instance.clockSample : Json{}},
       {"crawlPlayback", instance.programResource && instance.programResource->crawl ?
           (instance.crawlComplete ? "complete" : instance.crawlClock.paused() ? "paused" : "playing") : ""},

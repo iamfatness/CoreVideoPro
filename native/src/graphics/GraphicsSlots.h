@@ -8,6 +8,7 @@
 // shared with the Mac core.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -34,12 +35,12 @@ inline constexpr std::array<std::string_view, 11> kGraphicsSlotNames{
     "scoreboard",  "ticker",     "clock",     "full-screen", "free"};
 
 inline std::string_view graphicsSlotName(GraphicsSlot slot) {
-  const auto index = static_cast<size_t>(slot);
+  const auto index = static_cast<std::size_t>(slot);
   return index < kGraphicsSlotNames.size() ? kGraphicsSlotNames[index] : std::string_view{"free"};
 }
 
 inline std::optional<GraphicsSlot> parseGraphicsSlot(std::string_view value) {
-  for (size_t index = 0; index < kGraphicsSlotNames.size(); ++index)
+  for (std::size_t index = 0; index < kGraphicsSlotNames.size(); ++index)
     if (kGraphicsSlotNames[index] == value) return static_cast<GraphicsSlot>(index);
   return std::nullopt;
 }

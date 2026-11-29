@@ -104,7 +104,15 @@ class GraphicsInstances {
     // Program presence ends or the instance is replaced.
     std::optional<GraphicsSlot> occupied;
     std::set<std::string> suspendedBy;
-    std::string replacedBy;
+    // Who replaced this instance and how ("operator", "automation" or
+    // "pending-show"); slotRefusal is why this instance's last Show did not
+    // reach Program. All cleared when it is next presented.
+    std::string replacedBy, replacedVia, slotRefusal;
+    // Show intent ordering (newest intent wins) and origin. Stamped when a
+    // Show is requested (also when it is left pending); presentedSequence is
+    // the stamp of the Show that put the current Program revision up.
+    uint64_t showRequestSequence = 0, presentedSequence = 0;
+    bool showByAutomation = false;
     // Wait-for-exit replace timing (Task 3).
     std::string slotWaitFor;
     std::shared_ptr<const Revision> slotWaitRevision;
@@ -124,11 +132,15 @@ class GraphicsInstances {
   modules::CompositorRenderPlanLayer layer(const Instance&, const Revision&, int width, int height) const;
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);
   void publish();
-  void show(Instance& instance, bool fromCue = false);
+  // Returns false when the slot refuses this Show (reason in slotRefusal).
+  // adoptPending: a pending Show whose draft just became ready; it keeps the
+  // stamp and origin of the moment it was requested.
+  bool show(Instance& instance, bool fromCue = false, bool adoptPending = false);
+  void stampShowRequest(Instance&);
   GraphicsSlot effectiveSlot(const Instance&) const;
-  bool claimSlot(Instance& incoming);
+  bool claimSlot(Instance& incoming, bool adoptPending);
   void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>);
-  void evict(Instance& occupant, const std::string& by);
+  void evict(Instance& occupant, const std::string& by, const std::string& via);
   void endProgramPresence(Instance&);
   static void clearCue(Instance& instance);
   void startHide(Instance& instance);
@@ -154,6 +166,7 @@ class GraphicsInstances {
   // its result and operation record, cleared at the start of apply().
   std::vector<std::string> lastReplaced_, lastSuspended_;
   GraphicsSlotSettings slotSettings_;
+  uint64_t showSequence_ = 0;
   GraphicsTemplateRegistry templates_;
   std::shared_ptr<GraphicsTemplateDraft> authoringCompiler_;
   std::shared_ptr<const void> authoringPublication_;
