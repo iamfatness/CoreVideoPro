@@ -285,7 +285,7 @@ internal static class EditNavigationProbe
         string[] TextsOf(MenuFlyout f) => f.Items.Select(i => i switch { MenuFlyoutSubItem s => s.Text, MenuFlyoutItem m => m.Text, _ => "" }).ToArray();
         var pgmTexts = TextsOf(pgmFlyout);
         Require(pgmTexts.Length >= 6 && pgmTexts[0] == "Take" && pgmTexts[1] == "Fade to black" && pgmTexts[2] == "Edit current scene…"
-            && pgmTexts[3] == "Graphics on air ▸" && pgmTexts[^1] == "Sources in this scene ▸" && !pgmTexts.Any(t => t.Contains("Snapshot")),
+            && pgmTexts[3] == "Graphics on Program ▸" && pgmTexts[^1] == "Sources in this scene ▸" && !pgmTexts.Any(t => t.Contains("Snapshot")),
             "program-monitor-menu-lists-take-ftb-edit-scene-and-on-air: " + string.Join(" | ", pgmTexts));
         var onAirSub = (MenuFlyoutSubItem)pgmFlyout.Items[3];
         Require(onAirSub.IsEnabled && onAirSub.Items.OfType<MenuFlyoutSubItem>().Any(s => s.Text == "Edit row A ▸"), "program-monitor-menu-lists-take-ftb-edit-scene-and-on-air: on-air row missing");

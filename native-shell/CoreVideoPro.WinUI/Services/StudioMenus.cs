@@ -17,7 +17,7 @@ internal static class StudioMenus
         if (tile.Role is "pgm" or "pvw")
         {
             var program = tile.Role == "pgm";
-            ContextMenuRenderer.Render(e.Flyout, MonitorMenuBuilder.BuildItems(MonitorMenuActions.ContextFor(studio, program, e.PointInTile)), async item =>
+            ContextMenuRenderer.Render(e.Flyout, MonitorMenuBuilder.BuildItems(MonitorMenuActions.ContextFor(studio, program, e.PointInTile, e.TileAspect)), async item =>
             {
                 if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Edit) beforeEdit?.Invoke();
                 await ContextMenuDispatcher.InvokeAsync(studio, root, item, MonitorMenuActions.Handlers(studio, root));

@@ -22,7 +22,7 @@ public sealed class MonitorMenuBuilderTests
     {
         var alice = Source("zoom:p1", "Alice");
         var items = MonitorMenuBuilder.BuildItems(Ctx(onAir: OnAir("Lower third"), hit: alice, sources: [alice]));
-        Assert.Equal(["Take", "Fade to black", "Edit current scene…", "Graphics on air ▸", "", "Alice ▸", "Sources in this scene ▸"], items.Select(i => i.Text));
+        Assert.Equal(["Take", "Fade to black", "Edit current scene…", "Graphics on Program ▸", "", "Alice ▸", "Sources in this scene ▸"], items.Select(i => i.Text));
         Assert.DoesNotContain(items, i => i.Text.Contains("Snapshot"));
         Assert.Equal(["transport.take", "transport.ftb.toggle", "ui.edit.open"], items.Take(3).Select(i => i.ActionId));
         Assert.Equal(["edit://scene/scene-a"], items[2].Args);
@@ -32,7 +32,7 @@ public sealed class MonitorMenuBuilderTests
         Assert.True(MonitorMenuBuilder.BuildItems(Ctx(blackout: true))[1].IsChecked);
         var onAir = items[3].Children!.Single();
         Assert.Equal("Lower third ▸", onAir.Text);
-        Assert.Contains(onAir.Children!, i => i.Text == "Hide" && i.ActionId == "graphics.playOut" && i.Args![0] as string == "instance-Lower third");
+        Assert.Contains(onAir.Children!, i => i.Text == "Hide Lower third from Program" && i.ActionId == "graphics.playOut" && i.Args![0] as string == "instance-Lower third");
         Assert.Equal("Sources in this scene ▸", items[^1].Text);
         Assert.Equal("Alice ▸", items[^1].Children!.Single().Text);
     }
@@ -51,7 +51,7 @@ public sealed class MonitorMenuBuilderTests
         var alice = Source("zoom:p1", "Alice");
         var miss = MonitorMenuBuilder.BuildItems(Ctx(sources: [alice]));
         Assert.DoesNotContain(miss, i => i.Text == "Alice ▸" && i != miss[^1].Children!.Single());
-        Assert.Equal(["Take", "Fade to black", "Edit current scene…", "Graphics on air ▸", "", "Sources in this scene ▸"], miss.Select(i => i.Text));
+        Assert.Equal(["Take", "Fade to black", "Edit current scene…", "Graphics on Program ▸", "", "Sources in this scene ▸"], miss.Select(i => i.Text));
         var hit = MonitorMenuBuilder.BuildItems(Ctx(hit: alice, sources: [alice]));
         var hitItem = hit.Single(i => i.Text == "Alice ▸" && ReferenceEquals(i, hit[5]));
         Assert.Contains(hitItem.Children!, i => i.Text == "Edit source…");

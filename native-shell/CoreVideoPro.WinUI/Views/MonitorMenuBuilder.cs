@@ -10,12 +10,14 @@ public sealed record MonitorMenuContext(bool IsProgram, string SceneId, bool Bla
     IReadOnlyList<(string InstanceId, string Label, IReadOnlyList<GraphicsMenuItem> ChipItems)> OnAir,
     SourceMenuContext? HitSource, IReadOnlyList<SourceMenuContext> SceneSources);
 
-/// <summary>Builds the Program and Preview monitor menu: Take, Fade to black, Edit current scene…, Graphics on air ▸, the source under
+/// <summary>Builds the Program and Preview monitor menu: Take, Fade to black, Edit current scene…, Graphics on Program ▸, the source under
 /// the pointer and Sources in this scene ▸. Pure data. Take, Fade to black and Hide / Update inside Graphics on air are the Program
 /// changes and say so; Edit current scene… cues the scene to Preview for the Scene Builder, never Program. Snapshot is omitted by
 /// ruling: no still-capture path exists in the shell or the core (backlog: "Program snapshot").</summary>
 internal static class MonitorMenuBuilder
 {
+    /// <summary>The submenu lists Program's graphics on BOTH monitors, so it says Program and each Hide names what it hides.</summary>
+    public const string GraphicsOnProgramText = "Graphics on Program ▸";
     public const string TakeUnavailableReason = "Take unavailable", NothingOnAirReason = "Nothing on air", NoSourcesReason = "No sources";
 
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(MonitorMenuContext c)
@@ -26,13 +28,16 @@ internal static class MonitorMenuBuilder
             new("Fade to black", "transport.ftb.toggle", true, null, false) { IsChecked = c.Blackout },
             new("Edit current scene…", ContextMenuDispatcher.EditOpen, true, null, false)
                 { Args = [ContextMenuDispatcher.Link(EditTargetKind.Scene, c.SceneId)] },
-            Submenu("Graphics on air ▸", [.. c.OnAir.Select(a => new GraphicsMenuItem($"{a.Label} ▸", null, true, null, false) { Children = a.ChipItems })], NothingOnAirReason),
+            Submenu(GraphicsOnProgramText, [.. c.OnAir.Select(a => new GraphicsMenuItem($"{a.Label} ▸", null, true, null, false) { Children = [.. a.ChipItems.Select(i => LabelHide(i, a.Label))] })], NothingOnAirReason),
             new("", null, true, null, true),
         };
         if (c.HitSource is { } hit) items.Add(SourceSubmenu(hit));
         items.Add(Submenu("Sources in this scene ▸", [.. c.SceneSources.Select(SourceSubmenu)], NoSourcesReason));
         return items;
     }
+
+    private static GraphicsMenuItem LabelHide(GraphicsMenuItem item, string label) =>
+        item.ActionId == "graphics.playOut" ? item with { Text = $"Hide {label} from Program" } : item;
 
     private static GraphicsMenuItem SourceSubmenu(SourceMenuContext source) =>
         new($"{source.Name} ▸", null, true, null, false) { Children = SourceMenuBuilder.BuildItems(source) };

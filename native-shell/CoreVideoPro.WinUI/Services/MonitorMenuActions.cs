@@ -13,7 +13,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// thumbnails fill them (<see cref="SceneCanvasLayoutService.EnsureCanvasRects"/>).</summary>
 internal static class MonitorMenuActions
 {
-    public static MonitorMenuContext ContextFor(StudioViewModel studio, bool isProgram, Windows.Foundation.Point? pointInTile)
+    public static MonitorMenuContext ContextFor(StudioViewModel studio, bool isProgram, Windows.Foundation.Point? pointInTile, double tileAspect = 0)
     {
         var scene = isProgram ? studio.ProgramScene : studio.PreviewScene;
         var routes = (isProgram ? studio.ProgramSceneRoutes : studio.PreviewSceneRoutes).Select(r => r.Clone()).ToList();
@@ -27,7 +27,8 @@ internal static class MonitorMenuActions
         }).ToList();
         var sources = routes.Where(IsSourceRoute).OrderBy(r => r.ZIndex).Select(r => SourceContext(studio, r, scene.Id)).ToList();
         SourceMenuContext? hit = null;
-        if (pointInTile is { } p && SceneHitTest.RouteAt(routes, p.X, p.Y) is { } route && IsSourceRoute(route)) hit = SourceContext(studio, route, scene.Id);
+        if (pointInTile is { } p && SceneHitTest.ContentPoint(p.X, p.Y, tileAspect) is { } content
+            && SceneHitTest.UniqueRouteAt(routes.Where(IsSourceRoute).ToList(), content.X, content.Y) is { } route) hit = SourceContext(studio, route, scene.Id);
         return new MonitorMenuContext(isProgram, scene.Id, studio.ProgramBlackout, studio.CanTake, onAir, hit, sources);
     }
 

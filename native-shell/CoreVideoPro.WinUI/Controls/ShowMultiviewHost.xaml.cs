@@ -22,8 +22,10 @@ namespace CoreVideoPro.WinUI.Controls;
 /// active-speaker change. This avoids the per-tile CPU/swap-chain churn that fail-fasts the WinUI
 /// (CoreMessagingXP 0xc000027b).
 /// </summary>
-public sealed class TileContextMenuEventArgs(MultiviewTile tile, Windows.Foundation.Point pointInTile, MenuFlyout flyout) : EventArgs
+public sealed class TileContextMenuEventArgs(MultiviewTile tile, Windows.Foundation.Point pointInTile, MenuFlyout flyout, double tileAspect = 0) : EventArgs
 {
+    /// <summary>The tile's on-screen width / height (0 when not laid out). A pgm / pvw tile shows its scene aspect-fit inside this box.</summary>
+    public double TileAspect { get; } = tileAspect;
     public MultiviewTile Tile { get; } = tile;
     /// <summary>Where the menu was requested, normalised 0..1 within the tile (the Menu key passes the centre).</summary>
     public Windows.Foundation.Point PointInTile { get; } = pointInTile;
@@ -326,7 +328,7 @@ public sealed partial class ShowMultiviewHost : UserControl
     private void RaiseTileMenu(Button button, MenuFlyout flyout, Windows.Foundation.Point pointInTile)
     {
         if (button.Tag is not MultiviewTile tile || TileContextMenuRequested is null) { flyout.Items.Clear(); return; }
-        TileContextMenuRequested.Invoke(this, new TileContextMenuEventArgs(tile, pointInTile, flyout));
+        TileContextMenuRequested.Invoke(this, new TileContextMenuEventArgs(tile, pointInTile, flyout, button.ActualHeight > 0 ? button.ActualWidth / button.ActualHeight : 0));
     }
 
     /// <summary>Probe hook: raises the tile-menu event for overlay button <paramref name="index"/> (the tile centre, or
