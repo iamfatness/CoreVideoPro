@@ -103,6 +103,10 @@ class GraphicsInstances {
     // The slot this instance holds on Program: set by present(), cleared when
     // Program presence ends or the instance is replaced.
     std::optional<GraphicsSlot> occupied;
+    // Suspended (Task 2): the ids of the on-air graphics hiding this one (a
+    // Full screen over Lower third / Tile names, a Lower third over Tile
+    // names). A suspended instance keeps its Program revision, resource and
+    // slot, plays its exit, and replays its entrance when the set empties.
     std::set<std::string> suspendedBy;
     // Who replaced this instance and how ("operator", "automation" or
     // "pending-show"); slotRefusal is why this instance's last Show did not
@@ -141,6 +145,14 @@ class GraphicsInstances {
   bool claimSlot(Instance& incoming, bool adoptPending);
   void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>);
   void evict(Instance& occupant, const std::string& by, const std::string& via);
+  void suspend(Instance& target, const std::string& by);
+  void releaseSuspensionsBy(const std::string& id, const std::string& transferTo = {});
+  void restore(Instance&);
+  static std::string motionPhase(const Instance&, double now);
+  static double entranceDurationMs(const Revision&);
+  // Ends Program presence at once, without an exit (trigger clear, a
+  // suspended target's hide, a hidden suspended occupant replaced).
+  void clearProgram(Instance&);
   void endProgramPresence(Instance&);
   static void clearCue(Instance& instance);
   void startHide(Instance& instance);

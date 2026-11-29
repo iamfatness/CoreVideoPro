@@ -532,6 +532,7 @@ bool GraphicsInstances::apply(const Json& command) {
     // This compatibility slice supports an explicit all-graphics clear only.
     // Do not silently interpret a selective channel request as clearing all.
     if (body->getString("channel") != "all") return finish(requestId, false, "unsupported-channel");
+    for (auto& [_, instance] : instances_) instance.suspendedBy.clear();  // nothing restores during a clear
     for (auto& [_, instance] : instances_) {
       endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.showPending = instance.updatePending = false;
@@ -808,10 +809,10 @@ bool GraphicsInstances::apply(const Json& command) {
     if (action != "hide" && action != "clear") return finish(requestId, false, "invalid-trigger");
     instance.crawlBoundaryMs.reset();
     instance.showPending = instance.updatePending = false;
-    if (action == "clear") {
-      endProgramPresence(instance);
-      instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
-      instance.firstDrawSubmittedFrame = 0;
+    if (action == "clear" || (instance.program && !instance.suspendedBy.empty())) {
+      // A suspended graphic is already off screen: hiding it clears it without
+      // a second exit, and it is not restored when its suspender hides.
+      clearProgram(instance);
     } else {
       startHide(instance);
       advanceAnimations();
@@ -1147,13 +1148,17 @@ void GraphicsInstances::setProgramRevision(Instance& instance, const std::shared
     const double now = monotonicMs_();
     instance.timeline.clear();
     instance.layered.clear();
-    if (nextLayered) {
-      instance.layered.configure(0, 0);
-      instance.layered.show(now);
+    if (!instance.suspendedBy.empty()) {
+      instance.visibility = "hidden";
     } else {
-      instance.timeline.show({}, now);
+      if (nextLayered) {
+        instance.layered.configure(0, 0);
+        instance.layered.show(now);
+      } else {
+        instance.timeline.show({}, now);
+      }
+      instance.visibility = "on-air";
     }
-    instance.visibility = "on-air";
   }
   if (nextLayered) {
     const auto& summary = revision->definition->motionSummary();
@@ -1252,14 +1257,26 @@ GraphicsSlot GraphicsInstances::effectiveSlot(const Instance& instance) const {
 //   graphic that was shown after that pending Show was requested;
 // - an automation Show replaces only automation-owned occupants, never an
 //   operator's graphic.
+// Suspension (Task 2, spec 6.2):
+// 1. a Full screen suspends every Lower third and Tile names occupant;
+// 2. a Lower third suspends Tile names occupants (lowerThirdSuspendsTileNames);
+// 3. Tile names replace a Lower third occupant (the newest explicit Show is the
+//    one the operator sees; under the same per-show setting as rule 2);
+// 4. a Lower third or Tile names shown under a Full screen presents suspended
+//    and never becomes visible until the Full screen leaves.
+// A replaced suspender hands its suspensions to the incoming one (no flicker).
 bool GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
   const auto slot = effectiveSlot(incoming);
   if (slot == GraphicsSlot::Free) return true;
+  const bool overTileNames = slotSettings_.lowerThirdSuspendsTileNames;
   std::vector<Instance*> occupants;
   for (auto& [id, other] : instances_) {
-    if (id == incoming.id || other.occupied != slot) continue;
-    if (slot == GraphicsSlot::TileNames && other.slotGroup == incoming.slotGroup) continue;
-    occupants.push_back(&other);
+    if (id == incoming.id || !other.occupied) continue;
+    const bool sameSlot = *other.occupied == slot &&
+        !(slot == GraphicsSlot::TileNames && other.slotGroup == incoming.slotGroup);
+    const bool lowerThirdUnderTileNames = overTileNames && slot == GraphicsSlot::TileNames &&
+        *other.occupied == GraphicsSlot::LowerThird;
+    if (sameSlot || lowerThirdUnderTileNames) occupants.push_back(&other);
   }
   for (const auto* occupant : occupants) {
     if (adoptPending && occupant->presentedSequence > incoming.showRequestSequence) {
@@ -1272,7 +1289,26 @@ bool GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
     }
   }
   const std::string via = incoming.showByAutomation ? "automation" : adoptPending ? "pending-show" : "operator";
+  const bool suspender = slot == GraphicsSlot::FullScreen || (slot == GraphicsSlot::LowerThird && overTileNames);
+  if (suspender)
+    for (auto* occupant : occupants)
+      if (occupant->occupied == slot) releaseSuspensionsBy(occupant->id, incoming.id);
   for (auto* occupant : occupants) evict(*occupant, incoming.id, via);
+  if (suspender)
+    for (auto& [id, other] : instances_) {
+      if (id == incoming.id || !other.occupied) continue;
+      if (*other.occupied == GraphicsSlot::TileNames ||
+          (slot == GraphicsSlot::FullScreen && *other.occupied == GraphicsSlot::LowerThird))
+        suspend(other, incoming.id);
+    }
+  if (slot == GraphicsSlot::LowerThird || slot == GraphicsSlot::TileNames)
+    for (const auto& [id, other] : instances_)
+      if (id != incoming.id && other.occupied == GraphicsSlot::FullScreen) {
+        // Rule 4: present() sees the suspension and never starts the entrance.
+        incoming.suspendedBy.insert(id);
+        if (std::find(lastSuspended_.begin(), lastSuspended_.end(), incoming.id) == lastSuspended_.end())
+          lastSuspended_.push_back(incoming.id);
+      }
   return true;
 }
 
@@ -1283,26 +1319,87 @@ void GraphicsInstances::evict(Instance& occupant, const std::string& by, const s
   lastReplaced_.push_back(occupant.id);
   // No automation_.manual() here: a slot replace is not an operator override
   // of the occupant, so its rule (if any) stays armed (owner ruling).
-  if (occupant.visibility != "suspended") {
-    startHide(occupant);
-    // Publish the exit now (advanceAnimations may erase instances, so it is
-    // not run inside claimSlot's walk); hidden is retired by the next tick.
-    if (occupant.program) {
-      const auto now = monotonicMs_();
-      occupant.visibility = layered(*occupant.program) ? occupant.layered.visibility(now) : occupant.timeline.phase(now);
-    }
+  const auto now = monotonicMs_();
+  if (occupant.program && !occupant.suspendedBy.empty() && motionPhase(occupant, now) == "hidden") {
+    // A suspended occupant is already off screen: clear it without a second exit.
+    clearProgram(occupant);
     return;
   }
-  // A suspended occupant is already off screen: clear it without a second exit.
-  endProgramPresence(occupant);
-  occupant.crawlBoundaryMs.reset();
-  occupant.showPending = occupant.updatePending = false;
-  occupant.program.reset(); occupant.clockProgramPending.reset(); occupant.awaitingEntrance = false; occupant.programResource.reset();
-  occupant.timeline.clear(); occupant.layered.clear(); occupant.visibility = "hidden"; occupant.firstDrawSubmittedFrame = 0;
+  // Visible, or still playing its suspension exit: it finishes that exit and
+  // is not restored later.
+  occupant.suspendedBy.clear();
+  startHide(occupant);
+  // Publish the exit now (advanceAnimations may erase instances, so it is
+  // not run inside claimSlot's walk); hidden is retired by the next tick.
+  if (occupant.program) occupant.visibility = motionPhase(occupant, now);
 }
 
+void GraphicsInstances::suspend(Instance& target, const std::string& by) {
+  const bool wasShown = target.suspendedBy.empty();
+  target.suspendedBy.insert(by);
+  if (std::find(lastSuspended_.begin(), lastSuspended_.end(), target.id) == lastSuspended_.end())
+    lastSuspended_.push_back(target.id);
+  if (!wasShown || !target.program) return;
+  // Only the motion: a suspended graphic keeps its slot, its revision and the
+  // suspensions it holds itself (a suspended Lower third still hides Tile names).
+  const auto now = monotonicMs_();
+  if (target.awaitingEntrance) {
+    // Never composed yet: it never appears.
+    target.awaitingEntrance = false;
+    target.timeline.clear(); target.layered.clear();
+  } else if (layered(*target.program)) {
+    target.layered.hide(now);
+  } else {
+    target.timeline.hide(target.program->exit.scaled(target.program->speed), now);
+  }
+  target.visibility = motionPhase(target, now);
+}
+
+void GraphicsInstances::releaseSuspensionsBy(const std::string& id, const std::string& transferTo) {
+  for (auto& [otherId, other] : instances_) {
+    if (!other.suspendedBy.erase(id)) continue;
+    if (!transferTo.empty() && transferTo != otherId) { other.suspendedBy.insert(transferTo); continue; }
+    if (other.suspendedBy.empty() && other.program) restore(other);
+  }
+}
+
+void GraphicsInstances::restore(Instance& instance) {
+  // Restoring is part of the explicit action that removed the suspender; the
+  // graphic replays its own entrance. One whose Program revision was never
+  // drawn (shown under a Full screen, or updated while suspended) waits for
+  // composition first, like any first Show.
+  if (instance.firstDrawSubmittedFrame == 0 && entranceDurationMs(*instance.program) > 0) {
+    instance.timeline.clear(); instance.layered.clear();
+    instance.awaitingEntrance = true;
+    instance.visibility = "awaiting-composition";
+    return;
+  }
+  startEntrance(instance, monotonicMs_());
+}
+
+std::string GraphicsInstances::motionPhase(const Instance& instance, double now) {
+  return instance.program && layered(*instance.program) ? instance.layered.visibility(now) : instance.timeline.phase(now);
+}
+
+double GraphicsInstances::entranceDurationMs(const Revision& revision) {
+  return (layered(revision) ? motionTotal(revision.definition->motionSummary(), revision.entrance, true) :
+      (revision.entrance.type != "none" ? revision.entrance.durationMs : 0)) / revision.speed;
+}
+
+void GraphicsInstances::clearProgram(Instance& instance) {
+  endProgramPresence(instance);
+  instance.crawlBoundaryMs.reset();
+  instance.showPending = instance.updatePending = false;
+  instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance = false; instance.programResource.reset();
+  instance.timeline.clear(); instance.layered.clear(); instance.visibility = "hidden"; instance.firstDrawSubmittedFrame = 0;
+}
+
+// Every way Program presence ends releases the slot and the suspensions this
+// instance holds (restoring what only it was hiding) and drops its own.
 void GraphicsInstances::endProgramPresence(Instance& instance) {
   instance.occupied.reset();
+  instance.suspendedBy.clear();
+  releaseSuspensionsBy(instance.id);
 }
 
 void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revision> revision,
@@ -1320,18 +1417,30 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
   if(family=="lower-third" || family=="bug") managedFamilies_.insert(family);
   instance.programResource = std::move(resource);
   instance.crawlBoundaryMs.reset();
-  const double entranceMs = (layered(*revision) ? motionTotal(revision->definition->motionSummary(), revision->entrance, true) :
-      (revision->entrance.type != "none" ? revision->entrance.durationMs : 0)) / revision->speed;
-  if (starting && entranceMs > 0) instance.awaitingEntrance = true;
-  if (instance.awaitingEntrance) instance.visibility = "awaiting-composition";
-  else startEntrance(instance, monotonicMs_());
+  if (!instance.suspendedBy.empty()) {
+    // Shown under a Full screen (claimSlot rule 4): on Program, suspended, never
+    // visible. A graphic still playing its suspension exit finishes it.
+    const auto now = monotonicMs_();
+    instance.awaitingEntrance = false;
+    if (motionPhase(instance, now) != "exiting") { instance.timeline.clear(); instance.layered.clear(); }
+    instance.visibility = motionPhase(instance, now);
+  } else {
+    if (starting && entranceDurationMs(*revision) > 0) instance.awaitingEntrance = true;
+    if (instance.awaitingEntrance) instance.visibility = "awaiting-composition";
+    else startEntrance(instance, monotonicMs_());
+  }
   instance.showPending = instance.updatePending = false;
 }
 
 void GraphicsInstances::startHide(Instance& instance) {
   // An exiting graphic no longer holds its slot: a Show during its exit does
-  // not replace it again (it finishes its own exit).
-  endProgramPresence(instance);
+  // not replace it again (it finishes its own exit). Hiding ends its own
+  // suspension (a hidden suspended graphic is retired by the next tick). In
+  // overlap timing what it suspends is restored as its exit starts; in wait
+  // timing, when the exit ends (advanceAnimations -> endProgramPresence).
+  instance.occupied.reset();
+  instance.suspendedBy.clear();
+  if (!slotSettings_.waitForExit || !instance.program) releaseSuspensionsBy(instance.id);
   instance.crawlBoundaryMs.reset();
   instance.showPending = instance.updatePending = false;
   if (!instance.program) return;
@@ -1361,6 +1470,11 @@ bool GraphicsInstances::commitLayoutTake(const std::string& owner,
   if (cues.empty() || !unavailableLayoutCue(owner, cues).empty()) return false;
   lastReplaced_.clear(); lastSuspended_.clear();
   if (playOutOthers) {
+    const auto playsOut = [&](const std::string& id, const Instance& instance) {
+      return (instance.program || instance.showPending) &&
+          std::none_of(cues.begin(), cues.end(), [&](const auto& cue) { return cue.instanceId == id; });
+    };
+    for (auto& [id, instance] : instances_) if (playsOut(id, instance)) instance.suspendedBy.clear();
     for (auto& entry : instances_) {
       const auto& id = entry.first;
       auto& instance = entry.second;
@@ -1444,6 +1558,7 @@ bool GraphicsInstances::advanceAnimations() {
   for (auto it = instances_.begin(); it != instances_.end();) {
     auto& instance = (it++)->second;
     if (instance.socialExpiresAtMs && now >= *instance.socialExpiresAtMs) {
+      endProgramPresence(instance);
       const auto order = instance.rackOrder;
       instances_.erase(instance.id);
       for (auto& [_, other] : instances_) if (other.rackOrder > order) --other.rackOrder;
@@ -1455,7 +1570,7 @@ bool GraphicsInstances::advanceAnimations() {
     if (useLayers) instance.layered.settle(now);
     const auto phase = useLayers ? instance.layered.visibility(now) : instance.timeline.phase(now);
     if (phase != instance.visibility) { instance.visibility = phase; changed = true; }
-    if (phase == "hidden" && instance.program) {
+    if (phase == "hidden" && instance.program && instance.suspendedBy.empty()) {
       endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0; changed = true;
@@ -1514,7 +1629,9 @@ void GraphicsInstances::publish() {
       {"cueResource", resourceState(instance.cueResource)},
       {"preparation", instance.preparation}, {"cued", instance.cued}, {"rideTake", instance.rideTake}, {"showPending", instance.showPending},
       {"preparedResource", resourceState(instance.draftResource)}, {"programResource", resourceState(instance.programResource)},
-      {"visibility", instance.program ? (instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 ? "entering" : instance.visibility) : "hidden"},
+      {"visibility", !instance.program ? "hidden" :
+          !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
+          instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 ? "entering" : instance.visibility},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

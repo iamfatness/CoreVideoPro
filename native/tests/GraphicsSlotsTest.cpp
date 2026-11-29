@@ -424,3 +424,300 @@ TEST(GraphicsSlots, LeavingTileNamesDropsTheGroup) {
   EXPECT_FALSE(state.apply(requestFor("g", "graphics-instance-update", {{"target", "cue"}, {"slotGroup", "guests"}, {"expectedRevision", rev(state, "g")}})));
   EXPECT_EQ("invalid-slot-group", reason(state));
 }
+
+// ---- Suspended state (P2 Task 2, spec 6.2) ----
+namespace {
+bool hideFor(GraphicsInstances& state, const std::string& id) {
+  return state.apply(requestFor(id, "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", rev(state, id)}}));
+}
+std::string visibility(const GraphicsInstances& state, const std::string& id) {
+  return rowFor(state, id).getString("visibility");
+}
+Ids suspendedBy(const GraphicsInstances& state, const std::string& id) {
+  return ids(rowFor(state, id).get("suspendedBy"));
+}
+bool hasLayerFor(const GraphicsInstances& state, const std::string& id) {
+  corevideo::modules::CompositorRenderPlan plan;
+  state.append(plan, false);
+  for (const auto& layer : plan.layers) if (layer.graphicsInstanceId == id) return true;
+  return false;
+}
+}  // namespace
+
+TEST(GraphicsSlots, FullScreenSuspendsLowerThirdAndRestoresItWhenItHides) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  const double r = rowFor(state, "lt").getNumber("programRevision");
+  ASSERT_GT(r, 0.);
+  ASSERT_TRUE(showFor(state, "fs"));
+  EXPECT_EQ(Ids{"lt"}, ids(lastResult(state).get("suspendedInstanceIds")));
+  EXPECT_EQ(nullptr, lastResult(state).get("replacedInstanceIds"));
+  drawProgram(state);
+  EXPECT_EQ("exiting", visibility(state, "lt"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+  EXPECT_EQ(r, rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_EQ(Ids{"fs"}, suspendedBy(state, "lt"));
+  EXPECT_EQ(Ids{"lt"}, occupancy(state, "lower-third"));  // held, not removed
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+  EXPECT_EQ(r, rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_TRUE(hasLayerFor(state, "lt"));
+}
+
+TEST(GraphicsSlots, FullScreenSuspendsTileNamesGroup) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(createSlotted(state, "t2", "tile-names", false, "tn"));
+  ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "t1")); ASSERT_TRUE(showFor(state, "t2")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs"));
+  EXPECT_EQ((Ids{"t1", "t2"}), ids(lastResult(state).get("suspendedInstanceIds")));
+  drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("suspended", visibility(state, "t1"));
+  EXPECT_EQ("suspended", visibility(state, "t2"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("on-air", visibility(state, "t2"));
+}
+
+TEST(GraphicsSlots, ALowerThirdShownUnderAFullScreenStaysSuspended) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "fs", "full-screen")); ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "lt"));
+  EXPECT_EQ(Ids{"lt"}, ids(lastResult(state).get("suspendedInstanceIds")));
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+  EXPECT_EQ(Ids{"fs"}, suspendedBy(state, "lt"));
+  EXPECT_EQ(rev(state, "lt"), rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  EXPECT_TRUE(hasLayerFor(state, "fs"));
+  // It enters for the first time when the Full screen hides.
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_TRUE(hasLayerFor(state, "lt"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+}
+
+TEST(GraphicsSlots, ReplacingAFullScreenTransfersSuspensions) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "fs1", "full-screen")); ASSERT_TRUE(createSlotted(state, "fs2", "full-screen"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs1")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "lt"));
+  ASSERT_TRUE(showFor(state, "fs2"));
+  EXPECT_EQ(Ids{"fs1"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ(Ids{"fs2"}, suspendedBy(state, "lt"));
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));  // no flicker
+  now = 600; state.observe(ProgramFrame{});
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+}
+
+TEST(GraphicsSlots, LowerThirdSuspendsTileNamesByDefaultAndRestoresThem) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn")); ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(showFor(state, "t1")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "lt"));
+  EXPECT_EQ(Ids{"t1"}, ids(lastResult(state).get("suspendedInstanceIds")));
+  EXPECT_EQ(nullptr, lastResult(state).get("replacedInstanceIds"));
+  drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("suspended", visibility(state, "t1"));
+  EXPECT_EQ(Ids{"lt"}, suspendedBy(state, "t1"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "lt"));
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "t1"));
+}
+
+TEST(GraphicsSlots, LowerThirdUnderBothSuspendersRestoresOnlyWhenBothEnd) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "t1")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ((Ids{"fs", "lt"}), suspendedBy(state, "t1"));
+  ASSERT_EQ(Ids{"fs"}, suspendedBy(state, "lt"));
+  now = 500;
+  ASSERT_TRUE(hideFor(state, "lt"));  // suspended: the clear path
+  EXPECT_EQ("suspended", visibility(state, "t1"));
+  EXPECT_EQ(Ids{"fs"}, suspendedBy(state, "t1"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+}
+
+TEST(GraphicsSlots, ShowingTileNamesHidesTheLowerThird) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "t1"));
+  EXPECT_EQ(Ids{"lt"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ(nullptr, lastResult(state).get("suspendedInstanceIds"));
+  drawProgram(state);
+  EXPECT_EQ("exiting", visibility(state, "lt"));
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ(Ids{}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSlots, HidingASuspendedInstanceClearsItWithoutRestore) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "lt"));
+  ASSERT_TRUE(hideFor(state, "lt"));
+  EXPECT_EQ("hidden", reason(state));
+  EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+  EXPECT_EQ(Ids{}, occupancy(state, "lower-third"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+  EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  // Removing is allowed once it has left Program.
+  EXPECT_TRUE(state.apply(requestFor("lt", "graphics-instance-remove", {{"expectedRevision", rev(state, "lt")}})));
+}
+
+TEST(GraphicsSlots, ASuspendedInstanceCannotBeRemoved) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs"));
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "lt"));
+  EXPECT_FALSE(state.apply(requestFor("lt", "graphics-instance-remove", {{"expectedRevision", rev(state, "lt")}})));
+  EXPECT_EQ("instance-visible", reason(state));
+}
+
+TEST(GraphicsSlots, ProgramClearLeavesNoSuspensions) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "t1")); ASSERT_TRUE(showFor(state, "lt")); ASSERT_TRUE(showFor(state, "fs"));
+  drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "lt"));
+  ASSERT_TRUE(state.apply(requestFor("all", "graphics-program-clear", {{"channel", "all"}})));
+  for (const auto* id : {"t1", "lt", "fs"}) {
+    EXPECT_EQ(Ids{}, suspendedBy(state, id)) << id;
+    EXPECT_EQ("hidden", visibility(state, id)) << id;
+    EXPECT_EQ(0., rowFor(state, id).getNumber("programRevision")) << id;
+  }
+  for (const auto& [name, list] : state.snapshot().get("slots")->get("occupancy")->asObject())
+    EXPECT_EQ(Ids{}, ids(&list)) << name;
+  now = 1000; state.observe(ProgramFrame{});
+  EXPECT_FALSE(hasLayerFor(state, "lt")); EXPECT_FALSE(hasLayerFor(state, "t1"));
+}
+
+TEST(GraphicsSlots, SuspenderSourceRetiredRestoresTheSuspended) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  corevideo::modules::ZoomEngineParticipant guest;
+  guest.id = 44; guest.displayName = "Guest"; guest.hasVideo = true; guest.sourceGeneration = 1;
+  corevideo::modules::VideoFrame frame;
+  frame.participantId = "44"; frame.sourceGeneration = 1; frame.sourceEpoch = 1;
+  frame.width = frame.pixelWidth = 1; frame.height = frame.pixelHeight = 1; frame.pixelStride = 4;
+  frame.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 40, 60, 255});
+  state.observeSources({guest}, 7, {frame});
+  const Json binding = *state.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(state.apply(requestFor("fs", "graphics-instance-create", {
+      {"templateId", "compact-solid"}, {"templateVersion", 1}, {"scope", "global"}, {"slot", "full-screen"},
+      {"binding", binding}, {"fields", Json::Object{{"name", "Guest"}, {"title", ""}}}})));
+  readyFor(state, "fs", uint64_t(rev(state, "fs")));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "lt"));
+  state.observeSources({}, 2);
+  EXPECT_EQ(0., rowFor(state, "fs").getNumber("programRevision"));
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+}
+
+TEST(GraphicsSlots, ShowingTileNamesUnderAFullScreenEvictsTheSuspendedLowerThird) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_TRUE(showFor(state, "t1"));
+  EXPECT_EQ(Ids{"lt"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ(Ids{"t1"}, ids(lastResult(state).get("suspendedInstanceIds")));
+  EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_EQ("suspended", visibility(state, "t1"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  // Never drawn before: "entering" until the compositor reports its first draw.
+  EXPECT_EQ("entering", visibility(state, "t1"));
+  EXPECT_TRUE(hasLayerFor(state, "t1"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+}
+
+TEST(GraphicsSlots, LayoutTakePlayingOutAFullScreenDoesNotFlashTheSuspended) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(createSlotted(state, "bug", "corner-tr"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_TRUE(state.apply(requestFor("bug", "graphics-instance-cue", {{"cueOwner", "op-1"}, {"expectedRevision", rev(state, "bug")}})));
+  ASSERT_TRUE(state.commitLayoutTake("op-1", {{"bug", uint64_t(rev(state, "bug"))}}, true));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+}
+
+TEST(GraphicsSlots, ANeverDrawnSuspendedGraphicWaitsForCompositionWhenRestored) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(state.apply(requestFor("lt", "graphics-instance-create", {
+      {"templateId", "compact-solid"}, {"templateVersion", 1}, {"scope", "global"}, {"slot", "lower-third"},
+      {"fields", Json::Object{{"name", "lt"}}},
+      {"animations", Json::Object{
+          {"in", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 200}}},
+          {"out", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 200}}}}}})));
+  readyFor(state, "lt", uint64_t(rev(state, "lt")));
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "lt"));
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("awaiting-composition", visibility(state, "lt"));
+  ProgramFrame eligible;
+  eligible.graphicsFacts.push_back({"lt", uint64_t(rev(state, "lt")), "composition-eligible", ""});
+  state.observe(eligible);
+  EXPECT_EQ("entering", visibility(state, "lt"));
+}
