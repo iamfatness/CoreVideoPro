@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Shapes;
 
 namespace CoreVideoPro.WinUI.Controls;
 
-//// <summary>The graphics On Air strip (issue #1076): ON PROGRAM chips (Hide), cued chips
+/// <summary>The graphics On Air strip (issue #1076): ON PROGRAM chips (Hide), cued chips
 /// (Remove cue), the armed-automation chip (Disarm), Clear all and Clear cued. Bound
 /// ONLY to <see cref="StudioViewModel.GraphicsStrip"/>, which is native instance truth; a
 /// button press never changes a chip here, only the next native snapshot does.
@@ -20,7 +20,7 @@ namespace CoreVideoPro.WinUI.Controls;
 public sealed class GraphicsOnAirStripControl : UserControl
 {
     public static readonly DependencyProperty StudioProperty = DependencyProperty.Register(nameof(Studio), typeof(StudioViewModel),
-        typeof(GraphicsOnAirStripControl), new PropertyMetadata(null, (d, _) => ((GraphicsOnAirStripControl)d).Attach()));
+        typeof(GraphicsOnAirStripControl), new PropertyMetadata(null, (d, e) => ((GraphicsOnAirStripControl)d).OnStudioChanged(e.NewValue)));
     public static readonly DependencyProperty VerticalProperty = DependencyProperty.Register(nameof(Vertical), typeof(bool),
         typeof(GraphicsOnAirStripControl), new PropertyMetadata(false, (d, _) => ((GraphicsOnAirStripControl)d).ApplyOrientation()));
     public StudioViewModel? Studio { get => (StudioViewModel?)GetValue(StudioProperty); set => SetValue(StudioProperty, value); }
@@ -99,6 +99,11 @@ public sealed class GraphicsOnAirStripControl : UserControl
         panel.Children.Add(scroll); panel.Children.Add(empty);
         return panel;
     }
+
+    /// <summary>Studio cleared (StudioWorkspace.PrepareForShutdown sets the view model to null before Unloaded):
+    /// detach at once so no handler or timer outlives the shutdown path (winui-crash-class-0xc000027b.md).</summary>
+    private void OnStudioChanged(object? studio) { if (studio is null) Detach(); else Attach(); }
+    internal bool IsAttachedForProbe => _attached is not null;
 
     private void Attach()
     {
@@ -265,8 +270,10 @@ public sealed class GraphicsOnAirStripControl : UserControl
         }
     }
 
+    internal bool TickRunningForProbe => _tick is not null;
+
     /// <summary>The 1 Hz chip tick runs only while the vertical form is attached and has a time to show;
-    /// Detach (Unloaded, or the view model cleared at shutdown) stops it.</summary>
+    /// Detach (Unloaded, or Studio set to null by the view model clear at shutdown) stops it.</summary>
     private void UpdateTick()
     {
         var want = Vertical && _attached is not null && _timed.Count > 0;
@@ -301,7 +308,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private static TextBlock Muted(string text) => new() { Text = text, FontSize = 11, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
 }
 
-// <summary>Studio palette for code-built graphics controls: the app's theme resources
+/// <summary>Studio palette for code-built graphics controls: the app's theme resources
 /// (StudioTheme.xaml / App.xaml), never literal hex where a token exists.</summary>
 internal static class StudioBrushes
 {

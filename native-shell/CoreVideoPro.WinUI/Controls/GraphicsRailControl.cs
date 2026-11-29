@@ -24,7 +24,7 @@ namespace CoreVideoPro.WinUI.Controls;
 public sealed class GraphicsRailControl : UserControl
 {
     public static readonly DependencyProperty StudioProperty = DependencyProperty.Register(nameof(Studio), typeof(StudioViewModel),
-        typeof(GraphicsRailControl), new PropertyMetadata(null, (d, _) => ((GraphicsRailControl)d).Attach()));
+        typeof(GraphicsRailControl), new PropertyMetadata(null, (d, e) => ((GraphicsRailControl)d).OnStudioChanged(e.NewValue)));
     public StudioViewModel? Studio { get => (StudioViewModel?)GetValue(StudioProperty); set => SetValue(StudioProperty, value); }
 
     internal const double CollapsedWidth = 44;
@@ -114,6 +114,11 @@ public sealed class GraphicsRailControl : UserControl
     }
 
     // ---- lifecycle ------------------------------------------------------------------------
+    /// <summary>Studio cleared (StudioWorkspace.PrepareForShutdown sets the view model to null before Unloaded):
+    /// detach at once so no handler or timer outlives the shutdown path (winui-crash-class-0xc000027b.md).</summary>
+    private void OnStudioChanged(object? studio) { if (studio is null) Detach(); else Attach(); }
+    internal bool IsAttachedForProbe => _attached is not null;
+
     private void Attach()
     {
         if (Studio is null || !IsLoaded || ReferenceEquals(_attached, Studio)) return;
@@ -258,6 +263,10 @@ public sealed class GraphicsRailControl : UserControl
     internal string FooterTextForProbe => _footer.Text;
     internal string SelectedLayoutIdForProbe => _playout.SelectedLayoutId;
     internal ButtonBase CollapseButtonForProbe => _collapseButton;
+    /// <summary>The ON AIR section's 1 Hz tick is running.</summary>
+    internal bool TickRunningForProbe => _strip.TickRunningForProbe;
+    /// <summary>The rail, its ON AIR section and its playlist all hold a view model subscription.</summary>
+    internal bool AnyAttachedForProbe => IsAttachedForProbe || _strip.IsAttachedForProbe || _playout.IsAttachedForProbe;
 
     private static bool IsShown(FrameworkElement element, DependencyObject stop)
     {

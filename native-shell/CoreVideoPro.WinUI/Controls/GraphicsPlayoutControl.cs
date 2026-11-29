@@ -32,7 +32,7 @@ public enum GraphicsPlayoutMode
 public sealed partial class GraphicsPlayoutControl : UserControl
 {
     public static readonly DependencyProperty StudioProperty = DependencyProperty.Register(nameof(Studio), typeof(StudioViewModel),
-        typeof(GraphicsPlayoutControl), new PropertyMetadata(null, (d, _) => ((GraphicsPlayoutControl)d).Attach()));
+        typeof(GraphicsPlayoutControl), new PropertyMetadata(null, (d, e) => ((GraphicsPlayoutControl)d).OnStudioChanged(e.NewValue)));
     public static readonly DependencyProperty ModeProperty = DependencyProperty.Register(nameof(Mode), typeof(GraphicsPlayoutMode),
         typeof(GraphicsPlayoutControl), new PropertyMetadata(GraphicsPlayoutMode.Full, (d, _) => ((GraphicsPlayoutControl)d).ApplyMode()));
     /// <summary>Back-compat for XAML that still says Compact="True": maps to <see cref="GraphicsPlayoutMode.Rail"/>.</summary>
@@ -129,6 +129,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     }
 
     // ---- lifecycle -----------------------------------------------------------------------
+    /// <summary>Studio cleared (StudioWorkspace.PrepareForShutdown sets the view model to null before Unloaded):
+    /// detach at once so no handler or timer outlives the shutdown path (winui-crash-class-0xc000027b.md).</summary>
+    private void OnStudioChanged(object? studio) { if (studio is null) Detach(); else Attach(); }
+    internal bool IsAttachedForProbe => _attached is not null;
+
     private void Attach()
     {
         if (Studio is null || !IsLoaded || ReferenceEquals(_attached, Studio)) return;
@@ -249,7 +254,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         var layouts = playout.Layouts;
         var preview = studio.PreviewSceneId ?? "";
         var progressSignature = progress is null ? "" : JsonSerializer.Serialize(progress);
-        var signature = $"{busy}|{_selectedLayoutId}|{preview}|{rows.Count}|{studio.GraphicsLayoutTakePending}|{progressSignature}|" + string.Join('|', layouts.Select(l => $"{l.Id}:{l.Name}:{l.SceneId}:{string.Join(',', l.RowIds)}:{l.Hotkey}{(l.PlayOutOthers ? 1 : 0)}:{l.RowSettings.Count}:{LayoutSummary(studio, l, rows)}"));
+        var signature = $"{busy}|{_selectedLayoutId}|{playout.PreparedLayout?.Layout.Id}|{preview}|{rows.Count}|{studio.GraphicsLayoutTakePending}|{progressSignature}|" + string.Join('|', layouts.Select(l => $"{l.Id}:{l.Name}:{l.SceneId}:{string.Join(',', l.RowIds)}:{l.Hotkey}{(l.PlayOutOthers ? 1 : 0)}:{l.RowSettings.Count}:{LayoutSummary(studio, l, rows)}"));
         if (signature == _layoutsSignature) return;
         _layoutsSignature = signature; _layouts.Children.Clear();
         var header = new Grid { ColumnSpacing = 8 };
@@ -262,24 +267,30 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var note = new TextBlock { Text = "Appear once you have graphics.", FontSize = 11, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(note, 1); header.Children.Add(note); _layouts.Children.Add(header); return;
         }
-        var selected = playout.PreparedLayout?.Layout ?? layouts.FirstOrDefault(l => l.Id == _selectedLayoutId);
+        // What is outlined is what Cue and Take act on: the selected card wins over a prepared layout
+        // (review Task 4, Important 1). Acting on another layout cancels the prepared one first.
+        var choice = GraphicsLayoutSelection.Resolve(layouts, _selectedLayoutId, playout.PreparedLayout?.Layout);
+        var selected = choice.Target;
+        var replaces = choice.ReplacesPrepared ? $" Cancels the prepared {playout.PreparedLayout?.Layout.Name} first." : "";
         if (selected is not null)
         {
             // A card click only selects (spec 6.1); Cue is the explicit step that changes Preview.
             var cue = StudioBrushes.ChipButton(GraphicsOperateWords.Cue);
             cue.IsEnabled = !busy;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cue, "Cue shot layout " + selected.Name);
-            ToolTipService.SetToolTip(cue, $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both.");
-            cue.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.LayoutCue, selected.Id);
+            ToolTipService.SetToolTip(cue, $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces);
+            cue.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutCue, selected.Id);
             actions.Children.Add(cue);
         }
-        if (selected is not null && (selected.RowSettings.Count == 0 || playout.PreparedLayout is not null))
+        if (selected is not null && choice.TakeOffered)
         {
             var guarded = selected.RowSettings.Count > 0;
             var label = guarded ? GraphicsOperateWords.Take : GraphicsOperateWords.CueAndTake;
             var take = StudioBrushes.ChipButton(label);
             take.IsEnabled = !busy;
-            take.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.LayoutTake, selected.Id);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(take, label + " shot layout " + selected.Name);
+            if (replaces.Length > 0) ToolTipService.SetToolTip(take, label + " " + selected.Name + "." + replaces);
+            take.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutTake, selected.Id);
             actions.Children.Add(take);
         }
         if (progress is not null)
@@ -305,8 +316,25 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             return;
         }
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var layout in layouts) strip.Children.Add(LayoutButton(studio, layout, rows, layout.Id == _selectedLayoutId, layout.SceneId.Length > 0 && layout.SceneId == preview, busy));
+        foreach (var layout in layouts) strip.Children.Add(LayoutButton(studio, layout, rows, layout.Id == selected?.Id, layout.SceneId.Length > 0 && layout.SceneId == preview, busy));
         _layouts.Children.Add(new ScrollViewer { Content = strip, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto });
+    }
+
+    /// <summary>Cue or take <paramref name="layoutId"/>; a different prepared layout is cancelled first
+    /// (the core refuses a second prepared layout), so the button always acts on the outlined card.</summary>
+    private async Task ActOnLayoutAsync(string actionId, string layoutId)
+    {
+        if (_attached is not { } studio) return;
+        if (studio.GraphicsPlayout.PreparedLayout is { } prepared && prepared.Layout.Id != layoutId)
+        {
+            try
+            {
+                var cancelled = await studio.GraphicsPlayout.CancelLayoutAsync();
+                if (!cancelled.Accepted) { _status.Text = cancelled.Reason; return; }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; return; }
+        }
+        await Invoke(actionId, layoutId);
     }
 
     /// <summary>One layout button: name + hotkey badge, one-line "scene · rows" summary. Click = select

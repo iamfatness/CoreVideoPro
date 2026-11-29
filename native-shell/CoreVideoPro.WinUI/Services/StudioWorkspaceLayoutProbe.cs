@@ -214,7 +214,11 @@ internal static class StudioWorkspaceLayoutProbe
             new GraphicsPlaylistRow { Id = "rail-names", Kind = GraphicsPlaylistRow.Title, Name = "Panel names", Hotkey = "F5",
                 Variants = [new GraphicsPlaylistVariant { Id = "ada", Name = "Ada Lovelace", Title = "Analyst" }, new GraphicsPlaylistVariant { Id = "grace", Name = "Grace Hopper", Title = "Admiral" }] },
         };
-        var layouts = new[] { new ShotLayout { Id = "rail-open", Name = "Open", SceneId = otherScene, RowIds = ["rail-title"], Hotkey = ShotLayout.HotkeyPrefix + "1" } };
+        var layouts = new[]
+        {
+            new ShotLayout { Id = "rail-open", Name = "Open", SceneId = otherScene, RowIds = ["rail-title"], Hotkey = ShotLayout.HotkeyPrefix + "1" },
+            new ShotLayout { Id = "rail-two", Name = "Two-up", RowIds = ["rail-logo"], Hotkey = ShotLayout.HotkeyPrefix + "2" },
+        };
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) { failures.Add("rail: could not seed the isolated playlist: " + studio.GraphicsLibrary.Status); return; }
         var titleInstance = GraphicsPlayoutService.InstanceIdFor("rail-title", "");
         var logoInstance = GraphicsPlayoutService.InstanceIdFor("rail-logo", "");
@@ -268,6 +272,24 @@ internal static class StudioWorkspaceLayoutProbe
         }
         checks.Add("rail-layout-card-click-selects-without-cue: clicking a shot layout card selects it and offers Cue; Preview's scene is unchanged");
 
+        // rail-take-acts-on-the-selected-layout: selecting another card moves Cue and Cue and Take to it
+        // (the prepared-layout case is pinned by GraphicsLayoutSelectionTests; preparing needs a core).
+        var second = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
+            .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Two-up");
+        if (second is null) failures.Add("rail-take-acts-on-the-selected-layout: no 'Shot layout Two-up' card");
+        else
+        {
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(second).Invoke();
+            await Task.Delay(300); page.UpdateLayout();
+            var actionNames = Descendants(rail).OfType<ButtonBase>().Where(Visible).Select(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName).ToArray();
+            if (!actionNames.Contains("Cue shot layout Two-up") || !actionNames.Contains(GraphicsOperateWords.CueAndTake + " shot layout Two-up"))
+                failures.Add("rail-take-acts-on-the-selected-layout: Cue / Cue and Take do not target the selected Two-up card");
+            if (actionNames.Any(n => n is "Cue shot layout Open" || n == GraphicsOperateWords.CueAndTake + " shot layout Open"))
+                failures.Add("rail-take-acts-on-the-selected-layout: an action still targets the previously selected Open card");
+            if (studio.PreviewSceneId != previewBefore) failures.Add("rail-take-acts-on-the-selected-layout: selecting a second card cued it");
+        }
+        checks.Add("rail-take-acts-on-the-selected-layout: the outlined card is the one Cue and Cue and Take act on");
+
         // EDIT shows the selected row's quick fields.
         rail.SelectRowForProbe("rail-title");
         await Task.Delay(150); page.UpdateLayout();
@@ -299,6 +321,18 @@ internal static class StudioWorkspaceLayoutProbe
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) failures.Add("rail: could not restore the playlist");
         studio.GraphicsPlayout.Observe(State(3));
         await Task.Delay(150); page.UpdateLayout();
+
+        // rail-releases-view-model-when-cleared (review Task 4, Important 2): PrepareForShutdown clears the
+        // view model before Unloaded; the rail, ON AIR section and playlist must detach and the 1 Hz tick stop.
+        if (!rail.TickRunningForProbe) failures.Add("rail-releases-view-model-when-cleared: the ON AIR tick is not running with a graphic on air (precondition)");
+        page.ViewModel = null;
+        await Task.Delay(100); page.UpdateLayout();
+        if (rail.AnyAttachedForProbe) failures.Add("rail-releases-view-model-when-cleared: a rail control still holds the view model after it was cleared");
+        if (rail.TickRunningForProbe) failures.Add("rail-releases-view-model-when-cleared: the ON AIR 1 Hz tick survived the view model clear");
+        page.ViewModel = studio;
+        await Task.Delay(150); page.UpdateLayout();
+        if (!rail.AnyAttachedForProbe || !rail.TickRunningForProbe) failures.Add("rail-releases-view-model-when-cleared: the rail did not re-attach when the view model returned");
+        checks.Add("rail-releases-view-model-when-cleared: clearing the view model (the PrepareForShutdown path) detaches the rail, ON AIR and playlist and stops the 1 Hz tick; restoring it re-attaches");
 
         // rail-collapse-keeps-tally
         studio.ShowGraphicsPanel = false;

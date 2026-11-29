@@ -986,7 +986,7 @@ it, so a single Take changes the picture and the graphics together (that is what
 the core-side "cued graphics ride the Take" work exists for). The SHOT LAYOUTS
 row sits under the On Air strip in the Graphics tab and in the Studio rail. Click a
 layout to select it (it does not cue on first click, spec 6.1); the selected
-layout offers **Cue** and "Cue and Take" (or "Take" for a guarded layout); "Edit layouts" opens
+layout offers **Cue** and "Cue and Take" (or "Take" for a guarded layout once prepared). The outlined card is always what those buttons act on (`GraphicsLayoutSelection`); if a different layout is prepared, acting on the selected one cancels it first. "Edit layouts" opens
 the editor to name it, pick the scene, tick the playlist rows, set its Shift+F
 key and choose whether it plays out other graphics.
 
