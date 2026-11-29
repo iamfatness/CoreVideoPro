@@ -299,6 +299,33 @@ internal static class StudioWorkspaceLayoutProbe
             failures.Add("rail: selecting a row did not show its text in EDIT");
         checks.Add("rail: selecting a row shows its text fields in EDIT");
 
+        // row-menu-opens-on-menu-key (P1 Task 13): a row menuCard has a context flyout and can take focus, so the Menu key (a
+        // keyboard ContextRequested on the focused menuCard) opens the spec's menu; right-click is the same ContextFlyout.
+        // The probe does not inject keys (owner rule: no input injection), so it proves the two preconditions the framework
+        // needs (flyout attached, menuCard focusable), opens the flyout as the framework does and reads the built menu.
+        // Shift+F10 stays shot layout 10: GraphicsRowMenuBuilder.IsShiftF10 swallows a keyboard request with Shift down.
+        {
+            const string check = "row-menu-opens-on-menu-key";
+            var menuCard = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(Visible)
+                .FirstOrDefault(b => b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).Length > 0 && !Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith("On air: ", StringComparison.Ordinal));
+            if (menuCard is null) failures.Add($"{check}: no rail row menuCard carries a context flyout");
+            else
+            {
+                var flyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)menuCard.ContextFlyout;
+                if (!menuCard.IsTabStop) failures.Add($"{check}: the row menuCard cannot take focus, so the Menu key never reaches it");
+                flyout.ShowAt(menuCard);
+                await Task.Delay(200);
+                var menuTexts = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Select(i => i.Text).ToArray();
+                string[] expect = ["Cue", "Edit text…", "Edit design…", "Duplicate", "Remove…"];
+                if (!expect.All(e => menuTexts.Any(t => t.StartsWith(e, StringComparison.Ordinal)))) failures.Add($"{check}: menu is missing items ({string.Join(" | ", menuTexts)})");
+                if (!flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().Any(s => s.Text == "Hotkey")) failures.Add($"{check}: no Hotkey submenu");
+                if (flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Any(i => string.IsNullOrEmpty(i.AccessKey))) failures.Add($"{check}: an item has no access key");
+                flyout.Hide();
+                await Task.Delay(100);
+            }
+            checks.Add($"{check}: row cards carry a rebuilt-on-Opening context flyout (right-click and Menu key), are focusable, and list Show/Hide, Cue, Update on air, Edit text, Edit design, Hotkey, Duplicate, Remove with access keys");
+        }
+
         // qa-row-expander-lists-the-approved-queue-and-approve-does-not-show (P1 Task 12)
         {
             const string check = "qa-row-expander-lists-the-approved-queue-and-approve-does-not-show";

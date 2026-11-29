@@ -1,0 +1,98 @@
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.WinUI.Services;
+using CoreVideoPro.WinUI.Views;
+using Xunit;
+
+namespace CoreVideoPro.WinUI.Tests;
+
+/// <summary>P1 Task 13: the pure item model behind the row and chip context menus.</summary>
+public sealed class GraphicsRowMenuBuilderTests
+{
+    private static GraphicsPlaylistRow Title() => new() { Id = "t", Kind = GraphicsPlaylistRow.Title, Name = "Title", TemplateId = "lower-third", TemplateVersion = 1 };
+
+    private static IEnumerable<GraphicsMenuItem> Flatten(IEnumerable<GraphicsMenuItem> items) =>
+        items.SelectMany(i => new[] { i }.Concat(i.Children is null ? [] : Flatten(i.Children)));
+
+    [Fact]
+    public void RowMenuOrderMatchesTheSpec()
+    {
+        var items = GraphicsRowMenuBuilder.BuildItems(Title(), onProgram: false, onPreview: false, dirty: false);
+        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Hotkey", "", "Duplicate", "Remove…"], items.Select(i => i.Text));
+        Assert.True(items[6].Separator);
+        Assert.Equal("Hide", GraphicsRowMenuBuilder.BuildItems(Title(), true, false, false)[0].Text);
+        Assert.Equal(["Hide", "Update", "Edit text…", "Edit design…", "Stop auto-hide"], GraphicsRowMenuBuilder.BuildChipItems(Title(), true, true).Select(i => i.Text));
+    }
+
+    [Fact]
+    public void EveryTopLevelItemHasAnAccessKey()
+    {
+        Assert.All(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Where(i => !i.Separator), i => Assert.False(string.IsNullOrEmpty(i.AccessKey), i.Text));
+        Assert.All(GraphicsRowMenuBuilder.BuildChipItems(Title(), true, true), i => Assert.False(string.IsNullOrEmpty(i.AccessKey), i.Text));
+    }
+
+    [Fact]
+    public void RemoveIsDisabledWithReasonWhileOnProgram()
+    {
+        var remove = GraphicsRowMenuBuilder.BuildItems(Title(), onProgram: true, onPreview: false, dirty: false).Single(i => i.Text == "Remove…");
+        Assert.False(remove.Enabled);
+        Assert.Equal("On air: hide it first", remove.DisabledReason);
+        Assert.Contains("On air: hide it first", remove.DisplayText);
+        Assert.True(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Single(i => i.Text == "Remove…").Enabled);
+    }
+
+    [Fact]
+    public void UpdateOnAirIsEnabledOnlyWhenDirty()
+    {
+        Assert.True(GraphicsRowMenuBuilder.BuildItems(Title(), true, false, dirty: true).Single(i => i.Text == "Update on air").Enabled);
+        Assert.False(GraphicsRowMenuBuilder.BuildItems(Title(), true, false, dirty: false).Single(i => i.Text == "Update on air").Enabled);
+    }
+
+    [Fact]
+    public void RowsWithoutADesignOrPreviewDisableThoseItemsWithAReason()
+    {
+        var web = new GraphicsPlaylistRow { Id = "w", Kind = GraphicsPlaylistRow.WebPage, Name = "Web", BrowserSourceId = "b1" };
+        var caption = new GraphicsPlaylistRow { Id = "c", Kind = GraphicsPlaylistRow.Caption, Name = "Caption" };
+        var webItems = GraphicsRowMenuBuilder.BuildItems(web, false, false, false);
+        var captionItems = GraphicsRowMenuBuilder.BuildItems(caption, false, false, false);
+        Assert.False(webItems.Single(i => i.Text == "Edit design…").Enabled);
+        Assert.False(captionItems.Single(i => i.Text == "Edit design…").Enabled);
+        Assert.False(captionItems.Single(i => i.Text == "Cue").Enabled);
+        Assert.All(new[] { webItems.Single(i => i.Text == "Edit design…"), captionItems.Single(i => i.Text == "Cue") }, i => Assert.False(string.IsNullOrEmpty(i.DisabledReason)));
+    }
+
+    [Fact]
+    public void HotkeySubmenuAssignsF1ToF12AndNone()
+    {
+        var hotkey = GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Single(i => i.Text == "Hotkey");
+        Assert.Equal(13, hotkey.Children!.Count);
+        Assert.All(hotkey.Children, c => Assert.Equal(GraphicsPlayoutActions.HotkeySet, c.ActionId));
+        Assert.Equal(["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", ""], hotkey.Children.Select(c => c.Argument));
+    }
+
+    [Fact]
+    public void NoMenuItemChangesProgramUnlessItsLabelSaysShowHideOrUpdate()
+    {
+        // Allow-list: the only action ids a menu may use, and the labels the three that can change Program must start with.
+        var programChanging = new Dictionary<string, string[]>
+        {
+            [GraphicsPlayoutActions.RowToggle] = ["Show", "Hide"],
+            [GraphicsPlayoutActions.PlayOut] = ["Hide"],
+            [GraphicsPlayoutActions.RowUpdate] = ["Update"],
+        };
+        var harmless = new HashSet<string>
+        {
+            GraphicsPlayoutActions.ToPreview, GraphicsPlayoutActions.HotkeySet, GraphicsRowMenuBuilder.EditText, GraphicsRowMenuBuilder.EditDesign,
+            GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent
+        };
+        var all = new List<GraphicsMenuItem>();
+        foreach (var onProgram in new[] { false, true }) foreach (var onPreview in new[] { false, true }) foreach (var dirty in new[] { false, true })
+            all.AddRange(Flatten(GraphicsRowMenuBuilder.BuildItems(Title(), onProgram, onPreview, dirty)));
+        all.AddRange(Flatten(GraphicsRowMenuBuilder.BuildChipItems(Title(), true, true)));
+        all.AddRange(Flatten(GraphicsRowMenuBuilder.BuildChipItems(null, false, false)));
+        foreach (var item in all.Where(i => i.ActionId is not null))
+        {
+            if (programChanging.TryGetValue(item.ActionId!, out var labels)) Assert.Contains(labels, l => item.Text.StartsWith(l, StringComparison.Ordinal));
+            else Assert.Contains(item.ActionId!, harmless);
+        }
+    }
+}

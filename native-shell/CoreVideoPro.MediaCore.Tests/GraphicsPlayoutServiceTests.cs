@@ -620,6 +620,23 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         Assert.DoesNotContain(_delays, d => d >= TimeSpan.FromSeconds(1)); Assert.False(service.Strip.OnProgram.Single().AutoOutArmed);
     }
 
+    [Fact] public async Task StopAutoHideCancelsTheTimerAndKeepsTheGraphicOnProgram()
+    {
+        var (_, service) = await BuildWithDefaultPlaylist();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(8000)] = held;
+        var entry = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada")], (_, name) => (name + " Lovelace", "Guest"))!;
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        var instanceId = GraphicsPlayoutService.InstanceIdFor(entry);
+        Assert.True(Assert.Single(service.Strip.OnProgram).AutoOutArmed);
+        Assert.True(service.StopAutoHide(instanceId));
+        var item = Assert.Single(service.Strip.OnProgram);
+        Assert.False(item.AutoOutArmed); Assert.Null(item.AutoOutDeadlineUtc);
+        held.TrySetResult(); await Task.Delay(50);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide");
+        Assert.False(service.StopAutoHide(instanceId));
+    }
+
     [Fact] public async Task AFiredAutoHideThatIsRefusedLeavesNoDeadline()
     {
         var (_, service) = await BuildWithDefaultPlaylist();

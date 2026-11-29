@@ -543,6 +543,16 @@ public sealed partial class GraphicsPlayoutService
         _clock.Disarmed(instanceId);
         source!.Cancel(); source.Dispose();
     }
+    /// <summary>The chip menu's Stop auto-hide: cancels the instance's auto-out timer and refreshes the strip so the
+    /// countdown line goes away. The graphic stays on Program until the operator hides it. False when none was armed.</summary>
+    public bool StopAutoHide(string instanceId)
+    {
+        bool armed; lock (_autoOut) armed = _autoOut.ContainsKey(instanceId);
+        if (!armed) return false;
+        CancelAutoOut(instanceId);
+        if (_observedGraphics is { } state) Observe(state);
+        return true;
+    }
     private void CancelAllAutoOut()
     {
         CancellationTokenSource[] sources;

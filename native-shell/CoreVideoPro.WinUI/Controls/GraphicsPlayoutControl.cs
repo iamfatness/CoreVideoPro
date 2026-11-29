@@ -4,6 +4,7 @@ using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
+using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -614,7 +615,56 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             foreach (var guest in guests) body.Children.Add(GuestEntry(row, guest, guest.SourceId == subject));
         }
         card.Tapped += (_, _) => Select(row.Id);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, row.Name);
+        if (!IsManage) GraphicsRowMenuBuilder.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item));
         return card;
+    }
+
+    /// <summary>The right-click / Menu-key items for a row, from the live strip (a stale card never offers what is no longer true).</summary>
+    private IReadOnlyList<GraphicsMenuItem> RowMenuItems(string rowId)
+    {
+        if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
+        var strip = studio.GraphicsStrip;
+        return GraphicsRowMenuBuilder.BuildItems(row, strip.OnProgram.Any(i => i.RowId == rowId), strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId));
+    }
+
+    private async Task RunRowMenuAsync(string rowId, GraphicsMenuItem item)
+    {
+        if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return;
+        switch (item.ActionId)
+        {
+            case GraphicsRowMenuBuilder.EditText: Select(row.Id); break;
+            case GraphicsRowMenuBuilder.EditDesign: studio.OpenGraphicInDesign(row.Id); break;
+            case GraphicsRowMenuBuilder.Duplicate: await DuplicateRowAsync(row); break;
+            case GraphicsRowMenuBuilder.Remove: await RemoveRowAsync(row); break;
+            case GraphicsPlayoutActions.HotkeySet: await Invoke(GraphicsPlayoutActions.HotkeySet, row.Id, item.Argument ?? ""); break;
+            case GraphicsPlayoutActions.RowToggle or GraphicsPlayoutActions.RowUpdate or GraphicsPlayoutActions.ToPreview:
+                // Through the operator path: hiding several graphics of one row asks first (same as the hotkey).
+                try
+                {
+                    await _rowText.BeforeAirAsync();
+                    var result = await GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id);
+                    if (!result.Ok) _status.Text = result.Error ?? "Refused.";
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; }
+                Refresh();
+                break;
+        }
+    }
+
+    /// <summary>Duplicate: a copy right after the row, named "... copy", with no hotkey (a hotkey belongs to one row) and no feed.</summary>
+    private async Task DuplicateRowAsync(GraphicsPlaylistRow row)
+    {
+        if (_attached is not { } studio) return;
+        var rows = studio.GraphicsPlayout.Playlist.ToList();
+        var taken = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var stem = row.Id.Length > 40 ? row.Id[..40].TrimEnd('-') : row.Id; var n = 2; var id = stem + "-copy";
+        while (taken.Contains(id)) id = stem + "-copy-" + n++;
+        var name = row.Name.Length > 123 ? row.Name[..123] : row.Name;
+        var copy = row with { Id = id, Name = name + " copy", Hotkey = "", Feed = null };
+        rows.Insert(Math.Max(0, rows.FindIndex(r => r.Id == row.Id)) + 1, copy);
+        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows)) _status.Text = studio.GraphicsLibrary.Status;
+        Refresh();
     }
 
     private FrameworkElement GuestEntry(GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, bool isSubject)

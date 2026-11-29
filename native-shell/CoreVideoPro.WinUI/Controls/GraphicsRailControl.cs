@@ -90,6 +90,7 @@ public sealed class GraphicsRailControl : UserControl
         Content = _root;
 
         _strip.StatusReported += ShowStatus;
+        _strip.EditTextRequested += _playout.SelectRow;
         _playout.StatusReported += ShowStatus;
         _grip.PointerPressed += OnGripPressed;
         _grip.PointerMoved += OnGripMoved;

@@ -1,6 +1,7 @@
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
+using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -24,6 +25,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
 
     /// <summary>A refusal or status line; the rail shows it in its footer.</summary>
     internal event Action<string>? StatusReported;
+    /// <summary>The chip menu's Edit text: the host selects the row in the rail's EDIT section.</summary>
+    internal event Action<string>? EditTextRequested;
 
     private StudioViewModel? _attached;
     private readonly TextBlock _status = Muted("");
@@ -176,6 +179,27 @@ public sealed class GraphicsOnAirStripControl : UserControl
         Refresh();
     }
 
+    private IReadOnlyList<GraphicsMenuItem> ChipMenuItems(GraphicsStripItem item)
+    {
+        if (_attached is not { } studio) return [];
+        var playout = studio.GraphicsPlayout;
+        var live = studio.GraphicsStrip.OnProgram.FirstOrDefault(i => i.InstanceId == item.InstanceId) ?? item;
+        return GraphicsRowMenuBuilder.BuildChipItems(live.RowId.Length > 0 ? playout.Row(live.RowId) : null, IsDirty(playout, live), live.AutoOutArmed);
+    }
+
+    private async Task RunChipMenuAsync(GraphicsStripItem item, GraphicsMenuItem menuItem)
+    {
+        if (_attached is not { } studio) return;
+        switch (menuItem.ActionId)
+        {
+            case GraphicsPlayoutActions.PlayOut: await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); break;
+            case GraphicsPlayoutActions.RowUpdate: await UpdateRow(item.RowId); break;
+            case GraphicsRowMenuBuilder.EditText: EditTextRequested?.Invoke(item.RowId); break;
+            case GraphicsRowMenuBuilder.EditDesign: studio.OpenGraphicInDesign(item.RowId); break;
+            case GraphicsRowMenuBuilder.StopAutoHide: studio.GraphicsPlayout.StopAutoHide(item.InstanceId); Refresh(); break;
+        }
+    }
+
     private Border RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout)
     {
         var pending = playout.IsPending(item.InstanceId); var refusal = RefusalOf(playout, item);
@@ -241,6 +265,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         }
         Grid.SetColumn(buttons, 3); grid.Children.Add(buttons);
         chip.Child = grid;
+        if (onAir) GraphicsRowMenuBuilder.Attach(chip, () => ChipMenuItems(item), menuItem => RunChipMenuAsync(item, menuItem));
         ToolTipService.SetToolTip(lines, $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
         return chip;
     }
