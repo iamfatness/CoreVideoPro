@@ -592,6 +592,9 @@ bool GraphicsInstances::apply(const Json& command) {
     if (body->getString("channel") != "all") return finish(requestId, false, "unsupported-channel");
     for (auto& [_, instance] : instances_) instance.suspendedBy.clear();  // nothing restores during a clear
     for (auto& [_, instance] : instances_) {
+      // Scene ties (P3): Clear all is a manual Hide, so tied rows in their
+      // scenes stay down until Program next enters their set.
+      if (instance.ties.followScene && instance.ties.ties(programSceneId_)) instance.tieHiddenUntilEntry = true;
       endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
@@ -876,17 +879,14 @@ bool GraphicsInstances::apply(const Json& command) {
       return finish(requestId, true, "crawl-playback-accepted");
     }
     if (action != "hide" && action != "clear") return finish(requestId, false, "invalid-trigger");
-    instance.crawlBoundaryMs.reset();
-    instance.showPending = instance.updatePending = false;
-    if (action == "clear" || (instance.program && !instance.suspendedBy.empty() &&
-                              motionPhase(instance, monotonicMs_()) == "hidden")) {
-      // A suspended graphic is already off screen: hiding it clears it without
-      // a second exit, and it is not restored when its suspender hides.
+    // Scene ties (P3): an operator Hide of a tied row in its scenes holds it
+    // down until Program leaves its scene set and enters it again.
+    if (!automationApplying_ && instance.ties.followScene && instance.ties.ties(programSceneId_))
+      instance.tieHiddenUntilEntry = true;
+    if (action == "clear") {
       clearProgram(instance);
     } else {
-      // Visible, or still playing its suspension exit: startHide ends the
-      // suspension (never restored) and the running exit finishes on Program.
-      startHide(instance);
+      hideForScene(instance);
       advanceAnimations();
     }
     return finish(requestId, true, instance.program ? "hide-accepted" : "hidden");
@@ -974,15 +974,22 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     // Program rendering returns readiness; Preview never needs to mutate core.
     if (!preview && scope != ScopePass::Scene && instance.pendingCue != instance.draft && instance.cue != instance.draft &&
         instance.draft->fieldsReady && (!instance.draft->binding || sources_->contains(*instance.draft->binding)) &&
-        (instance.cued || instance.showPending || instance.updatePending)) {
+        (instance.cued || instance.showPending || instance.updatePending || instance.ties.followScene)) {
+      // A follow-scene row is prepared ahead of its entry (P3), so a cut into
+      // its scene presents it at once instead of a frame later.
       const auto candidate = layer(instance, *instance.draft, plan.width, plan.height);
       const int width = int(std::lround(double(candidate.rect.width) * plan.width)), height = int(std::lround(double(candidate.rect.height) * plan.height));
       if (!instance.draftResource || instance.draftResource->width != width || instance.draftResource->height != height)
         plan.graphicsPreparations.push_back(candidate);
     }
-    if ((scope == ScopePass::Scene && instance.scope != "scene") ||
-        (scope == ScopePass::Global && instance.scope != "global")) continue;
-    if (instance.scope == "scene" && !instance.ties.ties(plan.sceneId)) continue;
+    // Scene ties (P3, plan ruling 7): every instance composes downstream of the
+    // scene transition, in the Global pass; graphics play their own exit and
+    // entrance instead of riding the scene's fade. Program presence is decided
+    // by cuts (observeProgramScene), never by the plan's scene id, so editing
+    // ties never changes Program composition before the next cut.
+    if (scope == ScopePass::Scene) continue;
+    // Preview draws a scene-scoped cue only on a scene it is tied to.
+    if (preview && instance.ties.scoped() && !instance.ties.ties(plan.sceneId)) continue;
     if (instance.socialExpiresAtMs && (preview || now >= *instance.socialExpiresAtMs)) continue;
     const auto revision = preview ? instance.cue : instance.program;
     if (!revision) continue;
@@ -1302,6 +1309,7 @@ void GraphicsInstances::startEntrance(Instance& instance, double now) {
 void GraphicsInstances::stampShowRequest(Instance& instance) {
   instance.showRequestSequence = ++showSequence_;
   instance.showByAutomation = automationApplying_;
+  instance.showByScene = sceneEntryApplying_;  // a cut's tie entry (P3)
   instance.slotRefusal.clear();
 }
 
@@ -1314,6 +1322,21 @@ bool GraphicsInstances::show(Instance& instance, bool fromCue, bool adoptPending
     instance.showPending = false;  // the refused intent is dropped, never retried later
     return false;
   }
+  // Scene ties (P3). A Show presents: it ends a manual "hidden until entry"
+  // hold and the last cut's refusal. It presents held ("@scene", never
+  // visible) in two cases: an automation Show of a global row into one of its
+  // except scenes (an operator Show there shows it: the except rule fires on
+  // entry only), and a legacy scene-scoped Show while Program is elsewhere
+  // (today's meaning: visible only in its scene). Otherwise a Show drops any
+  // "@scene" hold.
+  instance.tieHiddenUntilEntry = false;
+  instance.tieRefusal.clear();
+  const auto& ties = instance.ties;
+  const bool heldByScene = programSceneId_ != "unloaded" &&
+      ((instance.showByAutomation && !ties.scoped() && ties.excepts(programSceneId_)) ||
+       (ties.scoped() && !ties.followScene && !ties.ties(programSceneId_)));
+  if (heldByScene) instance.suspendedBy.insert(std::string(kSceneHold));
+  else instance.suspendedBy.erase(std::string(kSceneHold));
   if (claim == SlotClaim::Wait) {
     // Wait timing: accepted, held off Program until the exit it waits on ends.
     instance.slotWaitRevision = std::move(revision);
@@ -1373,7 +1396,8 @@ GraphicsInstances::SlotClaim GraphicsInstances::claimSlot(Instance& incoming, bo
       return SlotClaim::Refused;
     }
   }
-  const std::string via = incoming.showByAutomation ? "automation" : adoptPending ? "pending-show" : "operator";
+  const std::string via = incoming.showByAutomation ? "automation" : incoming.showByScene ? "scene-tie" :
+      adoptPending ? "pending-show" : "operator";
   const bool suspender = slot == GraphicsSlot::FullScreen || (slot == GraphicsSlot::LowerThird && overTileNames);
   if (suspender)
     for (auto* occupant : occupants)
@@ -1873,9 +1897,11 @@ void GraphicsInstances::publish() {
       {"lowerThirdSuspendsTileNames", slotSettings_.lowerThirdSuspendsTileNames},
       {"configured", slotSettings_.configured}, {"revision", double(slotSettings_.revision)},
       {"occupancy", std::move(occupancy)}};
+  // Scene ties (P3): the settled on-air scene and the last cut (null until one).
+  Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"lastCut", lastCut_}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
-  snapshot_ = Json::Object{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)},
+  snapshot_ = Json::Object{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},
       {"resourceBudgetAtStatePublication", Json::Object{{"kind", "allocation-model"},{"residentResources",double(budget.residentResources)},{"residentHighWater",double(budget.residentHighWater)},{"residentLimit",double(budget.residentLimit)},
           {"cpuBytes", double(budget.cpuBytes)}, {"gpuBytes", double(budget.gpuBytes)},
           {"activePreparations", double(budget.activePreparations)}, {"cpuHighWater", double(budget.cpuHighWater)},

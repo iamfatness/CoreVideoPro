@@ -516,6 +516,11 @@ class MediaCore {
   // discarding a full session snapshot per command repeatedly takes module locks.
   void applyCommandMutation(const rpc::Json& command);
   void loadSceneGraph(const rpc::Json& command);
+  // Scene ties (P3): reports the on-air Program scene to the graphics funnel.
+  // During a cold-media hold the outgoing scene is still on air (unsettled).
+  // Called at the end of loadSceneGraph and on the render tick after the
+  // cold-media release, both under the core lock; a repeated id is a no-op.
+  void syncGraphicsProgramScene();
   void setParticipantTransform(const rpc::Json& command);
   void setOverlayAsset(const rpc::Json& command);
   void setColorGrade(const rpc::Json& command);

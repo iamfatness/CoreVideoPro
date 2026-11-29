@@ -357,8 +357,11 @@ substitute for clock progress.
 `placement` is optional and independent of legacy appearance: nine anchors,
 reference-pixel offsets at 1920x1080, scale 0.1–4. Null restores legacy placement.
 The private native monitor and accepted Cue/Program use the same resolved rect.
-Scene graphics enter each scene before the video transition; global graphics are
-composed once downstream, with captions last. Animated entrances wait for a native
+Every instance, scene-scoped or global, is composed once downstream of the scene
+transition (the Global pass), with captions last; graphics play their own exit and
+entrance instead of riding the scene's fade (P3 ruling 7). Program presence of
+scene-tied rows changes only on a cut (`GraphicsInstances::observeProgramScene`,
+`sceneTies.lastCut` in the graphics snapshot), never from the render plan's scene id. Animated entrances wait for a native
 `composition-eligible` observation. `currentlyComposed` means a draw was submitted
 for that revision on the latest observed Program frame, not receiver delivery.
 

@@ -125,6 +125,7 @@ add_library(corevideo_native
   src/core/DeliveryTrace.cpp
   src/core/LockHoldGuardrail.cpp
   src/graphics/GraphicsInstances.cpp
+  src/graphics/GraphicsInstancesSceneTies.cpp
   src/graphics/GraphicsInstanceThumbnails.cpp
   src/graphics/GraphicsTemplate.cpp
   src/graphics/GraphicsTemplateRegistry.cpp

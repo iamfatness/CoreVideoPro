@@ -2366,6 +2366,13 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
   syncStillMediaDesired();
   syncMediaTransportsDesired();
+  syncGraphicsProgramScene();
+}
+
+void MediaCore::syncGraphicsProgramScene() {
+  graphicsInstances_.observeProgramScene(
+      takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : sceneId_,
+      !takeTransition_.waitingForColdMedia);
 }
 
 void MediaCore::syncStillMediaDesired() {
@@ -5686,6 +5693,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       takeTransition_.coldMediaSourceIds.clear();
       syncStillMediaDesired();
       syncMediaTransportsDesired();
+      // The hold is over: the incoming scene is now on air (a scene-tie cut).
+      syncGraphicsProgramScene();
     }
   }
   // Observe the floor on the render tick, after source-bus ingest has proved

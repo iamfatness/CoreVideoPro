@@ -6,6 +6,7 @@
 
 // Scene-tied graphics (graphics operate P3). Task 1: the tie fields on
 // instance create and update, the snapshot and the automation scope check.
+// Task 2: the Program scene funnel.
 
 using corevideo::graphics::GraphicsInstances;
 using corevideo::modules::ProgramFrame;
@@ -248,4 +249,515 @@ TEST(GraphicsSceneTies, AutomationRuleSceneMustBeInTheInstanceSceneIds) {
   EXPECT_TRUE(configure("panel", 1)) << reason(state);
   EXPECT_FALSE(configure("intro", 2));
   EXPECT_EQ("graphics-automation-scope-or-family-conflict", reason(state));
+}
+
+// --- Task 2: the Program scene funnel (observeProgramScene -> planCut/applyCut) ---
+namespace {
+void cut(GraphicsInstances& state, const std::string& sceneId) { state.observeProgramScene(sceneId, true); }
+const Json* sceneTies(const GraphicsInstances& state) { return state.snapshot().get("sceneTies"); }
+const Json* lastCut(const GraphicsInstances& state) {
+  const auto* ties = sceneTies(state);
+  return ties ? ties->get("lastCut") : nullptr;
+}
+Ids cutList(const GraphicsInstances& state, const std::string& key) {
+  const auto* value = lastCut(state);
+  if (!value || !value->isObject()) return {"<no lastCut>"};
+  if (!value->get(key)) return {"<no " + key + ">"};
+  return ids(value->get(key));
+}
+std::string visibility(const GraphicsInstances& state, const std::string& id) {
+  return rowFor(state, id).getString("visibility");
+}
+bool trigger(GraphicsInstances& state, const std::string& id, const std::string& action) {
+  return state.apply(requestFor(id, "graphics-instance-trigger", {{"action", action}, {"expectedRevision", rev(state, id)}}));
+}
+// A 200 ms fade entrance is "entering" until it settles.
+Json::Object withFadeIn(Json::Object body) {
+  body["animations"] = Json::Object{
+      {"in", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 200}}},
+      {"out", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 200}}}};
+  return body;
+}
+bool createLegacyScene(GraphicsInstances& state, const std::string& id, const std::string& slot,
+                       const std::string& sceneId, bool fadeIn = false) {
+  auto body = baseBody(id, slot);
+  if (fadeIn) body = withFadeIn(std::move(body));
+  body["scope"] = "scene"; body["sceneId"] = sceneId;
+  return createWith(state, id, std::move(body));
+}
+bool hasLayer(const corevideo::modules::CompositorRenderPlan& plan, const std::string& id) {
+  for (const auto& layer : plan.layers) if (layer.layerId == "graphics:" + id) return true;
+  return false;
+}
+// Copied from GraphicsSlotsTest.cpp: two guests and one armed Automatic rule
+// per lower third (`a` on zoom:44, `b` on zoom:45).
+corevideo::modules::ZoomEngineParticipant participant(uint32_t id, const std::string& name) {
+  corevideo::modules::ZoomEngineParticipant value;
+  value.id = id; value.displayName = name; value.hasVideo = true; value.sourceGeneration = 1;
+  return value;
+}
+corevideo::modules::VideoFrame videoFrame(const std::string& participantId) {
+  corevideo::modules::VideoFrame frame;
+  frame.participantId = participantId; frame.sourceGeneration = 1; frame.sourceEpoch = 1;
+  frame.width = frame.pixelWidth = 1; frame.height = frame.pixelHeight = 1; frame.pixelStride = 4;
+  frame.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 40, 60, 255});
+  return frame;
+}
+void armTwoGuestRules(GraphicsInstances& state) {
+  state.observeSources({participant(44, "Ada"), participant(45, "Grace")}, 7, {videoFrame("44"), videoFrame("45")});
+  const Json config = Json::Object{{"rules", Json::Array{
+      Json::Object{{"id", "intro-a"}, {"instanceId", "a"}, {"sourceId", "zoom:44"}, {"dwellMs", 0}, {"durationMs", 0}},
+      Json::Object{{"id", "intro-b"}, {"instanceId", "b"}, {"sourceId", "zoom:45"}, {"dwellMs", 0}, {"durationMs", 0}}}}};
+  ASSERT_TRUE(state.apply(requestFor("a", "graphics-automation-configure", {{"configuration", config}, {"expectedAutomationRevision", 1}})));
+  ASSERT_TRUE(state.apply(requestFor("a", "graphics-automation-control", {{"action", "set-mode"}, {"mode", "automatic"}})));
+  const auto* automation = state.snapshot().get("automation");
+  ASSERT_TRUE(state.apply(requestFor("a", "graphics-automation-control", {{"action", "arm"}, {"mode", "automatic"},
+      {"expectedAutomationRevision", automation->getNumber("revision")}, {"expectedActivationRevision", automation->getNumber("activationRevision")}})));
+}
+void guestsDrawn(GraphicsInstances& state, std::initializer_list<const char*> participants) {
+  ProgramFrame frame; frame.frameNumber = 1; frame.gpuComposed = true;
+  for (const auto* id : participants) frame.graphicsFacts.push_back({std::string("source:") + id, 1, "source-draw-submitted", ""});
+  state.observe(frame);
+}
+void prepareCurrent(GraphicsInstances& state, const std::string& id) { readyFor(state, id, uint64_t(rev(state, id))); }
+}  // namespace
+
+TEST(GraphicsSceneTies, FirstSceneLoadIsNotACut) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "", {"intro"}));
+  cut(state, "intro");
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  ASSERT_NE(nullptr, sceneTies(state));
+  EXPECT_EQ("intro", sceneTies(state)->getString("programSceneId"));
+  ASSERT_NE(nullptr, lastCut(state));
+  EXPECT_TRUE(lastCut(state)->isNull());
+}
+
+TEST(GraphicsSceneTies, CutIntoATiedSceneShowsTheTiedRow) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  ASSERT_TRUE(lastCut(state) && lastCut(state)->isObject());
+  EXPECT_EQ("intro", lastCut(state)->getString("fromSceneId"));
+  EXPECT_EQ("interview", lastCut(state)->getString("toSceneId"));
+  EXPECT_EQ(1., lastCut(state)->getNumber("sequence"));
+  EXPECT_EQ("interview", sceneTies(state)->getString("programSceneId"));
+}
+
+TEST(GraphicsSceneTies, CutAwayHidesTheTiedRowWithItsOwnExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  cut(state, "intro");
+  EXPECT_EQ("exiting", visibility(state, "t"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "exited"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  now = 250; state.observe({});
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ(0., rowFor(state, "t").getNumber("programRevision"));
+}
+
+TEST(GraphicsSceneTies, CutBetweenScenesTheRowTiesKeepsItOnAirWithoutReplay) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview", "panel"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  const auto firstDraw = rowFor(state, "t").getNumber("firstDrawSubmittedFrame");
+  ASSERT_GT(firstDraw, 0.);
+  cut(state, "panel");
+  EXPECT_EQ("on-air", visibility(state, "t"));
+  EXPECT_EQ(firstDraw, rowFor(state, "t").getNumber("firstDrawSubmittedFrame"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{}, cutList(state, "exited"));
+}
+
+TEST(GraphicsSceneTies, ManualHideHoldsUntilTheNextEntryIntoTheSet) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview", "panel"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_TRUE(trigger(state, "t", "hide")) << reason(state);
+  EXPECT_EQ("hidden-until-entry", rowFor(state, "t").getString("tieHold"));
+  now = 250; state.observe({});
+  ASSERT_EQ("hidden", visibility(state, "t"));
+  cut(state, "panel");
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ("hidden-until-entry", rowFor(state, "t").getString("tieHold"));
+  cut(state, "closing");
+  EXPECT_EQ("", rowFor(state, "t").getString("tieHold"));
+  EXPECT_EQ(Ids{}, cutList(state, "exited"));  // not on air, so no exit
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+}
+
+TEST(GraphicsSceneTies, ProgramClearHoldsTiedRowsInTheirScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview", "panel"}));
+  ASSERT_TRUE(createTied(state, "other", "corner-tl", {"closing"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-program-clear", {{"channel", "all"}}))) << reason(state);
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ("hidden-until-entry", rowFor(state, "t").getString("tieHold"));
+  // A row whose scenes are not on Program is not held.
+  EXPECT_EQ("", rowFor(state, "other").getString("tieHold"));
+  cut(state, "panel");
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  cut(state, "intro");
+  EXPECT_EQ("", rowFor(state, "t").getString("tieHold"));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+}
+
+TEST(GraphicsSceneTies, GlobalRowHidesInItsExceptSceneAndReturnsOnExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "bug", "corner-tr", {"slides"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "bug")); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "bug"));
+  const auto r = rowFor(state, "bug").getNumber("programRevision");
+  ASSERT_GT(r, 0.);
+  cut(state, "slides");
+  EXPECT_EQ(Ids{"@scene"}, ids(rowFor(state, "bug").get("suspendedBy")));
+  EXPECT_EQ(Ids{"bug"}, cutList(state, "held"));
+  now = 250; state.observe({});
+  EXPECT_EQ("suspended", visibility(state, "bug"));
+  EXPECT_EQ(r, rowFor(state, "bug").getNumber("programRevision"));
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "bug"));
+  EXPECT_EQ(r, rowFor(state, "bug").getNumber("programRevision"));
+  EXPECT_EQ(Ids{"bug"}, cutList(state, "restored"));
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "bug").get("suspendedBy")));
+}
+
+TEST(GraphicsSceneTies, ManualHideInAnExceptSceneDoesNotReturn) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "bug", "corner-tr", {"slides"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "bug")); drawProgram(state);
+  cut(state, "slides");
+  now = 250; state.observe({});
+  ASSERT_EQ("suspended", visibility(state, "bug"));
+  ASSERT_TRUE(trigger(state, "bug", "hide")) << reason(state);
+  EXPECT_EQ("hidden", visibility(state, "bug"));
+  EXPECT_EQ(0., rowFor(state, "bug").getNumber("programRevision"));
+  cut(state, "interview");
+  EXPECT_EQ("hidden", visibility(state, "bug"));
+  EXPECT_EQ(Ids{}, cutList(state, "restored"));
+  EXPECT_EQ(0., rowFor(state, "bug").getNumber("programRevision"));
+}
+
+TEST(GraphicsSceneTies, OperatorShowInAnExceptSceneShows) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "bug", "corner-tr", {"slides"}));
+  ASSERT_TRUE(createGlobal(state, "logo", "corner-tl", {"slides"}));
+  cut(state, "intro"); cut(state, "slides");
+  // Never on air: the except rule fires on entry only, so an operator Show shows.
+  ASSERT_TRUE(showFor(state, "bug")) << reason(state);
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "bug"));
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "bug").get("suspendedBy")));
+  // Held by a cut into slides: an operator Show drops the hold and shows it.
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "logo")); drawProgram(state);
+  cut(state, "slides");
+  now = 250; state.observe({});
+  ASSERT_EQ("suspended", visibility(state, "logo"));
+  ASSERT_TRUE(showFor(state, "logo")) << reason(state);
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "logo"));
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "logo").get("suspendedBy")));
+}
+
+TEST(GraphicsSceneTies, LegacySceneScopeKeepsItsProgramAndReturnsWithAnEntrance) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview", true));
+  cut(state, "intro"); cut(state, "interview");
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));  // legacy scope never auto-shows
+  ASSERT_TRUE(showFor(state, "cue")) << reason(state);
+  ProgramFrame eligible; eligible.frameNumber = 1;
+  eligible.graphicsFacts.push_back({"cue", uint64_t(rowFor(state, "cue").getNumber("programRevision")), "composition-eligible", ""});
+  state.observe(eligible);
+  now = 250; state.observe({}); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "cue"));
+  const auto r = rowFor(state, "cue").getNumber("programRevision");
+  cut(state, "intro");
+  EXPECT_EQ(Ids{"cue"}, cutList(state, "held"));
+  EXPECT_EQ(Ids{"@scene"}, ids(rowFor(state, "cue").get("suspendedBy")));
+  now = 500; state.observe({});
+  EXPECT_EQ("suspended", visibility(state, "cue"));
+  EXPECT_EQ(r, rowFor(state, "cue").getNumber("programRevision"));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"cue"}, cutList(state, "restored"));
+  EXPECT_EQ("entering", visibility(state, "cue"));
+  now = 750; state.observe({});
+  EXPECT_EQ("on-air", visibility(state, "cue"));
+  EXPECT_EQ(r, rowFor(state, "cue").getNumber("programRevision"));
+}
+
+TEST(GraphicsSceneTies, LegacySceneScopeShownElsewhereStaysHeldUntilItsScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "cue")) << reason(state);
+  EXPECT_EQ(Ids{"@scene"}, ids(rowFor(state, "cue").get("suspendedBy")));
+  EXPECT_EQ("suspended", visibility(state, "cue"));
+  EXPECT_GT(rowFor(state, "cue").getNumber("programRevision"), 0.);
+  cut(state, "panel");
+  EXPECT_EQ("suspended", visibility(state, "cue"));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"cue"}, cutList(state, "restored"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "cue"));
+}
+
+TEST(GraphicsSceneTies, LegacySceneScopeNeverAutoShowsOnEntry) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+  cut(state, "intro"); cut(state, "interview");
+  EXPECT_EQ("hidden", visibility(state, "cue"));
+  EXPECT_EQ(0., rowFor(state, "cue").getNumber("programRevision"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+}
+
+TEST(GraphicsSceneTies, TiedLowerThirdEnteringReplacesTheOnAirLowerThird) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "a", "lower-third"));
+  ASSERT_TRUE(createTied(state, "t", "lower-third", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  cut(state, "interview");
+  EXPECT_EQ("t", rowFor(state, "a").getString("replacedBy"));
+  EXPECT_EQ("scene-tie", rowFor(state, "a").getString("replacedVia"));
+  EXPECT_EQ(Ids{"t"}, occupancy(state, "lower-third"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+}
+
+TEST(GraphicsSceneTies, TwoTiedLowerThirdsEnteringTheFirstInRackOrderWins) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t1", "lower-third", {"interview"}));
+  ASSERT_TRUE(createTied(state, "t2", "lower-third", {"interview"}));
+  ASSERT_EQ(0., rowFor(state, "t1").getNumber("rackOrder"));
+  ASSERT_EQ(1., rowFor(state, "t2").getNumber("rackOrder"));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("hidden", visibility(state, "t2"));
+  EXPECT_EQ("graphics-tie-slot-taken", rowFor(state, "t2").getString("tieRefusal"));
+  EXPECT_EQ(Ids{"t1"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t2"}, cutList(state, "yielded"));
+  EXPECT_EQ(Ids{"t1"}, occupancy(state, "lower-third"));
+  // Rack order decides, not the instance id: t2 first wins the next entry and
+  // its refusal clears.
+  cut(state, "intro");
+  now = 250; state.observe({});
+  ASSERT_TRUE(state.apply(requestFor("t2", "graphics-instance-update",
+      {{"target", "cue"}, {"rackOrder", 0}, {"expectedRevision", rev(state, "t2")}}))) << reason(state);
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t2"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t1"}, cutList(state, "yielded"));
+  EXPECT_EQ("", rowFor(state, "t2").getString("tieRefusal"));
+}
+
+TEST(GraphicsSceneTies, TiedLowerThirdEnteringUnderAFullScreenPresentsSuspended) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "fs", "full-screen"));
+  ASSERT_TRUE(createTied(state, "t", "lower-third", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"fs"}, ids(rowFor(state, "t").get("suspendedBy")));
+  EXPECT_EQ("suspended", visibility(state, "t"));
+  EXPECT_GT(rowFor(state, "t").getNumber("programRevision"), 0.);
+}
+
+TEST(GraphicsSceneTies, SuspendedTiedGraphicIsClearedNotExitedOnCutAway) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "fs", "full-screen"));
+  ASSERT_TRUE(createTied(state, "t", "lower-third", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  cut(state, "interview");
+  ASSERT_EQ("suspended", visibility(state, "t"));
+  cut(state, "intro");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "exited"));
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_EQ(0., rowFor(state, "t").getNumber("programRevision"));
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "t").get("suspendedBy")));
+  EXPECT_EQ("on-air", visibility(state, "fs"));
+}
+
+TEST(GraphicsSceneTies, EnteringTieBeatsAReturningGlobalInTheSameSlot) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "bug", "corner-tr", {"slides"}));
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "bug")); drawProgram(state);
+  cut(state, "slides");
+  now = 250; state.observe({});
+  ASSERT_EQ("suspended", visibility(state, "bug"));
+  cut(state, "interview");
+  EXPECT_EQ(0., rowFor(state, "bug").getNumber("programRevision"));
+  EXPECT_EQ(Ids{"bug"}, cutList(state, "cleared"));
+  EXPECT_EQ(Ids{}, cutList(state, "restored"));
+  EXPECT_EQ("", rowFor(state, "bug").getString("replacedBy"));  // cleared, never restored then evicted
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+  EXPECT_EQ(Ids{"t"}, occupancy(state, "corner-tr"));
+}
+
+TEST(GraphicsSceneTies, TiedDraftNotYetReadyEntersWhenPrepared) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto body = baseBody("t", "corner-tr");
+  body["scope"] = "scene"; body["sceneIds"] = strings({"interview"}); body["followScene"] = true;
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-create", std::move(body)))) << reason(state);
+  cut(state, "intro"); cut(state, "interview");
+  EXPECT_TRUE(rowFor(state, "t").get("showPending")->asBool());
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  readyFor(state, "t", uint64_t(rev(state, "t")));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+}
+
+TEST(GraphicsSceneTies, TiedRowWithAnEmptyRequiredFieldReportsTheShowRefusal) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto body = baseBody("t", "corner-tr");
+  body["fields"] = Json::Object{{"name", ""}};
+  body["scope"] = "scene"; body["sceneIds"] = strings({"interview"}); body["followScene"] = true;
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-create", std::move(body)))) << reason(state);
+  cut(state, "intro"); cut(state, "interview");
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_FALSE(rowFor(state, "t").get("showPending")->asBool());
+  EXPECT_EQ("required-field-empty", rowFor(state, "t").getString("tieRefusal"));
+  EXPECT_EQ(Ids{}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"t"}, cutList(state, "yielded"));
+}
+
+TEST(GraphicsSceneTies, TiedGraphicsComposeDownstreamOfTheSceneTransition) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "interview";
+  state.append(plan, false, {}, GraphicsInstances::ScopePass::Scene);
+  EXPECT_FALSE(hasLayer(plan, "t"));
+  state.append(plan, false, {}, GraphicsInstances::ScopePass::Global);
+  EXPECT_TRUE(hasLayer(plan, "t"));
+  // The plan's scene id no longer filters Program: the outgoing scene of a
+  // transition composes the same downstream graphics.
+  corevideo::modules::CompositorRenderPlan other; other.sceneId = "elsewhere";
+  state.append(other, false, {}, GraphicsInstances::ScopePass::Global);
+  EXPECT_TRUE(hasLayer(other, "t"));
+}
+
+TEST(GraphicsSceneTies, EditingTiesOnAnOnAirRowLeavesProgramCompositionUntilTheNextCut) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "a", "corner-tr"));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(tieUpdate(state, "a", {{"scope", "scene"}, {"sceneIds", strings({"interview"})}, {"followScene", true}}))
+      << reason(state);
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "intro";
+  state.append(plan, false, {}, GraphicsInstances::ScopePass::Global);
+  EXPECT_TRUE(hasLayer(plan, "a"));
+  EXPECT_EQ("on-air", visibility(state, "a"));
+  cut(state, "panel");
+  EXPECT_EQ(Ids{"a"}, cutList(state, "exited"));
+  now = 250; state.observe({});
+  corevideo::modules::CompositorRenderPlan after; after.sceneId = "panel";
+  state.append(after, false, {}, GraphicsInstances::ScopePass::Global);
+  EXPECT_FALSE(hasLayer(after, "a"));
+}
+
+TEST(GraphicsSceneTies, PreviewDrawsOnlyCuesTiedToThePreviewScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-cue", {{"expectedRevision", rev(state, "t")}}))) << reason(state);
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "intro";
+  state.append(plan, true);
+  EXPECT_FALSE(hasLayer(plan, "t"));
+  plan.sceneId = "interview";
+  state.append(plan, true);
+  EXPECT_TRUE(hasLayer(plan, "t"));
+}
+
+TEST(GraphicsSceneTies, UnsettledAndRepeatedObservationsAreNotCuts) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  state.observeProgramScene("interview", false);
+  ASSERT_NE(nullptr, sceneTies(state));
+  EXPECT_EQ("intro", sceneTies(state)->getString("programSceneId"));
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  cut(state, "intro");
+  ASSERT_NE(nullptr, lastCut(state));
+  EXPECT_TRUE(lastCut(state)->isNull());
+  cut(state, "interview");
+  EXPECT_EQ(1., lastCut(state)->getNumber("sequence"));
+  cut(state, "interview");
+  EXPECT_EQ(1., lastCut(state)->getNumber("sequence"));
+}
+
+TEST(GraphicsSceneTies, AutomationCannotEvictAnEnteredTie) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "a", "lower-third")); ASSERT_TRUE(createGlobal(state, "b", "lower-third"));
+  ASSERT_TRUE(createTied(state, "t", "lower-third", {"interview"}));
+  cut(state, "intro"); cut(state, "interview"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  armTwoGuestRules(state);
+  guestsDrawn(state, {"44"});
+  prepareCurrent(state, "a");
+  EXPECT_EQ(0., rowFor(state, "a").getNumber("programRevision"));
+  EXPECT_EQ("graphics-slot-held-by-operator-graphic", rowFor(state, "a").getString("slotRefusal"));
+  EXPECT_EQ(Ids{"t"}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSceneTies, AutomationShowInAnExceptScenePresentsHeld) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "a", "lower-third", {"slides"})); ASSERT_TRUE(createGlobal(state, "b", "lower-third"));
+  cut(state, "intro"); cut(state, "slides");
+  armTwoGuestRules(state);
+  guestsDrawn(state, {"44"});
+  prepareCurrent(state, "a");
+  EXPECT_GT(rowFor(state, "a").getNumber("programRevision"), 0.);
+  EXPECT_EQ(Ids{"@scene"}, ids(rowFor(state, "a").get("suspendedBy")));
+  EXPECT_EQ("suspended", visibility(state, "a"));
+  // Leaving the except scene returns it.
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"a"}, cutList(state, "restored"));
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "a").get("suspendedBy")));
 }

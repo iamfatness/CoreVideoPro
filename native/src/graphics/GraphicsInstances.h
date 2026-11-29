@@ -63,6 +63,11 @@ class GraphicsInstances {
   // A guarded layout Take with a conflict is refused whole.
   std::string layoutSlotConflict(const std::vector<LayoutCue>& cues) const;
   bool commitLayoutTake(const std::string& owner, const std::vector<LayoutCue>& cues, bool playOutOthers);
+  // Scene ties (P3): the one Program scene funnel. MediaCore calls this on every
+  // scene load and when a cold-media hold ends. A cut is a change of the settled
+  // on-air id; the first id after "unloaded", a repeated id and an unsettled
+  // observation are not cuts (GraphicsInstancesSceneTies.cpp).
+  void observeProgramScene(const std::string& onAirSceneId, bool settled);
   // Private monitor input, not an instance mutation, cue or Program revision.
   std::optional<modules::CompositorOverlayContent> authoringPreview(const rpc::Json& draft, bool* busy = nullptr);
   // Compile time of the last adopted private authoring revision (Designer timing).
@@ -214,6 +219,24 @@ class GraphicsInstances {
   bool updateClocks();
   bool updateAuthoring();
   bool applyAutomation(const modules::ProgramFrame&);
+  // Scene ties (P3, GraphicsInstancesSceneTies.cpp). planCut decides, applyCut
+  // applies. `refused` maps an entry candidate that did not enter to its reason.
+  struct CutPlan {
+    std::vector<std::string> enter, exit, hold, release, clear;
+    std::map<std::string, std::string> refused;
+  };
+  CutPlan planCut(const std::string& from, const std::string& to, const std::set<std::string>& riders, bool suppress) const;
+  void applyCut(const std::string& from, const std::string& to);
+  // The trigger-hide branch: a suspended graphic already off screen is cleared,
+  // anything else plays its own exit. Cancels a pending Show.
+  void hideForScene(Instance&);
+  // Drops the "@scene" hold and restores the graphic when nothing else hides it.
+  void releaseSceneHold(Instance&);
+  static bool sceneHeld(const Instance& instance) { return instance.suspendedBy.count(std::string(kSceneHold)) != 0; }
+  std::string programSceneId_ = "unloaded";
+  uint64_t cutSequence_ = 0;
+  rpc::Json lastCut_;
+  bool sceneEntryApplying_ = false;
   GraphicsAutomation automation_;
   bool automationApplying_=false;
   uint64_t automationSequence_=0;

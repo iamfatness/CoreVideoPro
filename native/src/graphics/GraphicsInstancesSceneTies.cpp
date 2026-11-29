@@ -1,0 +1,182 @@
+#include "graphics/GraphicsInstances.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+// Scene-tied graphics (graphics operate P3, spec section 3): the one Program
+// scene funnel. Every Program scene change reaches the core as a scene load
+// (Take, Auto, OHG cut, Magic Scene, multiview solo, scene.*, layout Takes);
+// MediaCore reports the settled on-air id here and a changed id is a cut.
+// Standard library only: shared with the Mac core.
+
+namespace corevideo::graphics {
+using rpc::Json;
+
+namespace {
+Json idList(const std::vector<std::string>& values) {
+  Json::Array out;
+  for (const auto& value : values) out.emplace_back(value);
+  return out;
+}
+}  // namespace
+
+void GraphicsInstances::observeProgramScene(const std::string& onAirSceneId, bool settled) {
+  // A cold-media hold keeps the outgoing scene on air: nothing changes yet.
+  if (!settled) return;
+  // A scene load without a scene id is not a scene: never a cut, never a reset.
+  if (onAirSceneId.empty() || onAirSceneId == "unloaded") return;
+  // A repeated sync of the on-air scene is not a cut (Task 3 drops riders here).
+  if (onAirSceneId == programSceneId_) return;
+  const auto from = programSceneId_;
+  programSceneId_ = onAirSceneId;
+  // Startup or core respawn: the first scene is not a cut, so nothing auto-shows.
+  if (from == "unloaded") { publish(); return; }
+  ++cutSequence_;
+  applyCut(from, onAirSceneId);
+  publish();
+}
+
+// One decision function. Per instance (riders skip every rule here; they meet
+// the entering ties only in the slot arbitration, Task 3):
+// - follow tie, `to` not tied: present -> exit;
+// - follow tie, `to` tied: present -> stays (no replay); held down by a manual
+//   Hide while Program stays inside its set -> stays hidden; else an entry
+//   candidate;
+// - legacy scope ("scene", no follow) on Program: held outside its scenes,
+//   released inside them; it never auto-shows;
+// - global on Program: held in its except scenes, released elsewhere.
+// Candidates enter in rack order; one that interacts with an earlier accepted
+// entry is refused. A held graphic whose return would interact with an entry
+// is cleared instead of restored (never restored then evicted).
+GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, const std::string& to,
+                                                      const std::set<std::string>& riders, bool suppress) const {
+  (void)suppress;  // PlayOutOthers suppression arrives with Task 3.
+  CutPlan plan;
+  std::vector<const Instance*> candidates, returning;
+  const auto entryRefusal = [&](const Instance& instance) -> std::string {
+    const auto& draft = *instance.draft;
+    if (draft.binding && !sources_->contains(*draft.binding)) return "source-identity-changed";
+    if (!draft.fieldsReady) return "required-field-empty";
+    if (instance.preparation == "failed") return "graphics-preparation-failed";
+    return {};
+  };
+  for (const auto* item : orderedInstances()) {
+    const auto& instance = *item;
+    if (riders.count(instance.id)) continue;
+    const auto& ties = instance.ties;
+    if (ties.followScene) {
+      const bool present = instance.program || instance.showPending || !instance.slotWaitFor.empty();
+      if (!ties.ties(to)) {
+        if (present) plan.exit.push_back(instance.id);
+        continue;
+      }
+      if (present || (instance.tieHiddenUntilEntry && ties.ties(from))) continue;
+      if (auto refusal = entryRefusal(instance); !refusal.empty()) {
+        plan.refused[instance.id] = std::move(refusal);
+        continue;
+      }
+      candidates.push_back(item);
+      continue;
+    }
+    if (!instance.program) continue;
+    const bool belongs = ties.scoped() ? ties.ties(to) : !ties.excepts(to);
+    const bool held = sceneHeld(instance);
+    if (!belongs && !held) plan.hold.push_back(instance.id);
+    else if (belongs && held) returning.push_back(item);
+  }
+  std::vector<const Instance*> accepted;
+  const auto interactsWithEntry = [&](const Instance& instance) {
+    return std::any_of(accepted.begin(), accepted.end(), [&](const Instance* entry) { return slotsInteract(*entry, instance); });
+  };
+  for (const auto* candidate : candidates) {
+    if (interactsWithEntry(*candidate)) {
+      plan.refused[candidate->id] = "graphics-tie-slot-taken";
+      continue;
+    }
+    accepted.push_back(candidate);
+    plan.enter.push_back(candidate->id);
+  }
+  for (const auto* held : returning) (interactsWithEntry(*held) ? plan.clear : plan.release).push_back(held->id);
+  return plan;
+}
+
+void GraphicsInstances::applyCut(const std::string& from, const std::string& to) {
+  lastReplaced_.clear(); lastSuspended_.clear();
+  const auto plan = planCut(from, to, {}, false);
+  // Leaving a row's scene set ends its manual hold: the next entry shows it.
+  for (auto& [_, instance] : instances_)
+    if (instance.ties.followScene && !instance.ties.ties(to)) instance.tieHiddenUntilEntry = false;
+  for (const auto& id : plan.exit) hideForScene(instances_.at(id));
+  for (const auto& id : plan.hold) suspend(instances_.at(id), std::string(kSceneHold));
+  for (const auto& id : plan.clear) {
+    auto& instance = instances_.at(id);
+    instance.suspendedBy.erase(std::string(kSceneHold));
+    clearProgram(instance);
+  }
+  for (const auto& id : plan.release) releaseSceneHold(instances_.at(id));
+  std::set<std::string> yielded;
+  for (const auto& [id, refusal] : plan.refused) {
+    instances_.at(id).tieRefusal = refusal;
+    yielded.insert(id);
+  }
+  std::vector<std::string> entered;
+  // Entries are operator intent (stampShowRequest: showByScene, never
+  // showByAutomation), so automation can never evict an entered tie.
+  struct EntryScope {
+    bool& flag;
+    explicit EntryScope(bool& value) : flag(value) { flag = true; }
+    ~EntryScope() { flag = false; }
+  };
+  {
+    EntryScope scope(sceneEntryApplying_);
+    for (const auto& id : plan.enter) {
+      auto& instance = instances_.at(id);
+      instance.tieHiddenUntilEntry = false;
+      if (instance.readyRevision == instance.draft->number) {
+        if (show(instance)) {
+          entered.push_back(id);
+        } else {
+          instance.tieRefusal = instance.slotRefusal;
+          yielded.insert(id);
+        }
+      } else {
+        // Not prepared yet: enters when its draft is ready (observe -> show).
+        stampShowRequest(instance);
+        instance.showPending = true;
+        instance.tieRefusal.clear();
+        entered.push_back(id);
+      }
+    }
+  }
+  advanceAnimations();
+  std::vector<std::string> yieldedInRackOrder;
+  for (const auto* instance : orderedInstances())
+    if (yielded.count(instance->id)) yieldedInRackOrder.push_back(instance->id);
+  lastCut_ = Json::Object{{"sequence", double(cutSequence_)}, {"fromSceneId", from}, {"toSceneId", to},
+      {"entered", idList(entered)}, {"exited", idList(plan.exit)}, {"held", idList(plan.hold)},
+      {"restored", idList(plan.release)}, {"cleared", idList(plan.clear)}, {"yielded", idList(yieldedInRackOrder)}};
+  lastReplaced_.clear(); lastSuspended_.clear();  // a cut is not a command result
+}
+
+void GraphicsInstances::hideForScene(Instance& instance) {
+  instance.crawlBoundaryMs.reset();
+  instance.showPending = instance.updatePending = false;
+  if (instance.program && !instance.suspendedBy.empty() && motionPhase(instance, monotonicMs_()) == "hidden") {
+    // A suspended graphic is already off screen: clear it without a second
+    // exit; it is not restored when its suspender hides.
+    clearProgram(instance);
+  } else {
+    // Visible, or still playing its suspension exit: startHide ends the
+    // suspension (never restored) and the running exit finishes on Program.
+    startHide(instance);
+  }
+}
+
+void GraphicsInstances::releaseSceneHold(Instance& instance) {
+  instance.suspendedBy.erase(std::string(kSceneHold));
+  if (instance.suspendedBy.empty() && instance.program) restore(instance);
+}
+}  // namespace corevideo::graphics

@@ -10941,3 +10941,90 @@ TEST(MediaCoreCommand, GuardedShotLayoutWithTwoLowerThirdsIsRefusedWholeAsASlotC
   core.renderDisplayTick();
   EXPECT_TRUE(observed->visible.empty());
 }
+
+// Scene ties (P3 Task 2): every load-scene-graph with a new scene id is a cut,
+// with or without begin-take-transition. The core enters and exits tied rows.
+namespace {
+class SceneTieCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "scene-tie-test"; }
+  bool supportsGraphicsInstances() const override { return true; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+    for (const auto& layer : plan.graphicsPreparations) {
+      auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+      resource->native = std::make_shared<int>(1);
+      frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+    }
+    visible.clear();
+    for (const auto& layer : plan.layers)
+      if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+    return frame;
+  }
+  std::set<std::string> visible;
+};
+std::vector<std::string> sceneTieIds(const corevideo::rpc::Json* array) {
+  std::vector<std::string> out;
+  if (array && array->isArray()) for (const auto& item : array->asArray()) out.push_back(item.asString());
+  return out;
+}
+}  // namespace
+
+TEST(MediaCoreCommand, SceneLoadWithANewSceneIdIsACutForSceneTies) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<SceneTieCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto created = core.applyCommand(Json::Object{{"type", "graphics-instance-create"}, {"graphics", Json::Object{
+      {"instanceId", "t"}, {"coreEpoch", epoch}, {"schemaVersion", 1}, {"clientId", "scene-tie-test"}, {"requestId", "create-t"},
+      {"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true},
+      {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Tied"}}},
+      {"slot", "corner-tr"},
+      {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}}}});
+  ASSERT_TRUE(created.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  core.renderDisplayTick();  // a hidden follow-scene row is prepared ahead of its entry
+  EXPECT_TRUE(observed->visible.empty());
+  const auto cut = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  const auto* ties = cut.get("graphics")->get("sceneTies");
+  ASSERT_NE(nullptr, ties);
+  EXPECT_EQ("interview", ties->getString("programSceneId"));
+  ASSERT_TRUE(ties->get("lastCut") && ties->get("lastCut")->isObject());
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(ties->get("lastCut")->get("entered")));
+  EXPECT_EQ("intro", ties->get("lastCut")->getString("fromSceneId"));
+  core.renderDisplayTick();
+  EXPECT_EQ(1u, observed->visible.count("t"));
+  // Cutting away exits it (an instant exit retires it on the next tick).
+  core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  core.renderDisplayTick();
+  core.renderDisplayTick();
+  EXPECT_EQ(0u, observed->visible.count("t"));
+}
+
+TEST(MediaCoreCommand, RepeatedSceneSyncIsNotACut) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  modules.compositor = std::make_unique<SceneTieCompositor>();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto first = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  const auto* firstTies = first.get("graphics")->get("sceneTies");
+  ASSERT_NE(nullptr, firstTies);
+  const auto* firstCut = firstTies->get("lastCut");
+  ASSERT_TRUE(firstCut && firstCut->isObject());
+  const auto sequence = firstCut->getNumber("sequence");
+  const auto again = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  core.renderDisplayTick();
+  EXPECT_EQ(sequence, again.get("graphics")->get("sceneTies")->get("lastCut")->getNumber("sequence"));
+}

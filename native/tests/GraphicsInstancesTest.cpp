@@ -287,13 +287,15 @@ TEST(GraphicsInstances, SameFieldsAreNoOpAndInvalidPatchIsAtomic) {
 }
 
 TEST(GraphicsInstances, SceneAndSourceScopesPreventPreviousGuestLabelOnNewScene) {
-  GraphicsInstances state{"test-core"};
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
   const auto frames = sourceFrames();
   state.observeSources({guest()}, 7, frames);
   ASSERT_TRUE(state.apply(request("graphics-instance-create", {
       {"templateId", "broadcast"}, {"templateVersion", 1}, {"scope", "scene"}, {"sceneId", "interview"},
       {"binding", binding(state)}, {"fields", Json::Object{{"name", "A"}}}})));
   ready(state, 1);
+  state.observeProgramScene("interview", true);
   ASSERT_TRUE(state.apply(request("graphics-instance-trigger", {{"action", "show"}})));
   CompositorRenderPlan plan;
   plan.sceneId = "interview";
@@ -304,9 +306,13 @@ TEST(GraphicsInstances, SceneAndSourceScopesPreventPreviousGuestLabelOnNewScene)
   plan.layers.push_back(source);
   state.append(plan, false, frames);
   ASSERT_EQ(2u, plan.layers.size());
-  plan.sceneId = "elsewhere"; plan.layers.resize(1);
+  // Program presence is decided by cuts (P3): a cut away holds the scene cue.
+  state.observeProgramScene("elsewhere", true);
+  now += 1000; state.observe({});
+  plan.layers.resize(1);
   state.append(plan, false, frames);
   EXPECT_EQ(1u, plan.layers.size());
+  EXPECT_EQ("suspended", row(state).getString("visibility"));
 }
 
 TEST(GraphicsInstances, PreparationFailureKeepsPreviousValidProgramRevision) {
@@ -808,8 +814,7 @@ TEST(GraphicsInstances, EntranceWaitsForEligibleCompositionAndReportsLatestDrawS
   ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","centered-title"},{"templateVersion",1},{"scope","scene"},{"sceneId","interview"}})));
   ready(state,1); ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
   now=60000; state.observe({}); EXPECT_EQ("awaiting-composition",row(state).getString("visibility"));
-  CompositorRenderPlan plan; plan.sceneId="other"; state.append(plan,false); EXPECT_TRUE(plan.layers.empty());
-  plan.sceneId="interview"; state.append(plan,false); ASSERT_EQ(1u,plan.layers.size());
+  CompositorRenderPlan plan; plan.sceneId="interview"; state.append(plan,false); ASSERT_EQ(1u,plan.layers.size());
   EXPECT_TRUE(plan.layers[0].graphicsAwaitingEntrance);
   EXPECT_NEAR(.125,plan.layers[0].rect.x,.00001); EXPECT_NEAR(396./1080,plan.layers[0].rect.y,.00001);
   ProgramFrame eligible; eligible.frameNumber=10; eligible.graphicsFacts.push_back({"featured",1,"composition-eligible",""}); state.observe(eligible);
