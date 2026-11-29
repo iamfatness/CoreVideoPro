@@ -1064,6 +1064,62 @@ stage a lower third with the next scene and have both land together. A graphic o
 (X); a graphic on Program offers Hide. The F-key toggles Show/Hide (never Cue); Ctrl+F cues. The ON AIR section shows which is
 which from core truth. Edited text never goes to Program by a Show-or-Cue accident: Program changes only on Show, Take or Update.
 
+## Slots
+
+A slot is a place on screen that holds one graphic at a time. Showing a graphic claims its slot and the core replaces whoever
+held it, so a second Lower third no longer stacks under the first (owner ruling, graphics operate P2). The rules live in the
+core only (`GraphicsSlots.h`, `GraphicsInstances`); the shell sends `slot` / `stack` and shows what the core reports.
+Full wire rules: [`volt-native-instances.md`](volt-native-instances.md) ("Slots").
+
+| Slot | Short label | Default for | Holds |
+|---|---|---|---|
+| `lower-third` | LT | Guest rows, Q&A and Headline rows, lower-third family (no crawl), title anchored lower | one |
+| `tile-names` | TN | Tile names row (P4 shows it) | one group |
+| `corner-tl`, `corner-tr`, `corner-bl`, `corner-br` | TL, TR, BL, BR | bug family and small images, by anchor (default top right) | one each |
+| `scoreboard` | SB | none by default; pick it on a row | one |
+| `ticker` | TK | lower-third family with a crawl | one |
+| `clock` | CLK | clock and countdown families | one |
+| `full-screen` | FS | Sponsor card, title or image covering half the frame or more | one |
+| `free` | none | Web page, Caption, any other family, no template | any number |
+
+Defaults come from `GraphicsSlotDefaults` (row kind, then template family, crawl, placement anchor, area). The operator can
+override a row's slot in Manage (slot column) or the row menu (Slot ▸). **Stack instead** makes a row behave as `free`:
+it neither replaces nor is replaced.
+
+- **Full screen and Lower third suspend.** A Full screen Show suspends every Lower third and Tile names occupant; they keep
+  their slot, play their exit, show as held chips ("hidden under <suspender>"), and replay their entrance when the Full screen
+  leaves. A Lower third suspends Tile names while "Lower third hides tile names" is on (default); a Tile names Show replaces a
+  Lower third under the same setting. A Lower third or Tile names shown under an on-air Full screen presents suspended.
+- **Replace timing** (show setting "When replacing"): `overlap` (default) starts the new entrance as the old exit starts;
+  `wait` holds the new entrance (visibility `waiting-for-slot`, chip "waiting for <graphic> to leave") until the blocking exit
+  has finished. Hide or Clear on a waiting graphic cancels it.
+- **Take arbitration.** An ordinary Take shows eligible cues newest first by the order Cue was accepted; a cue rides unless it
+  interacts with a newer riding cue. The losers stay cued for a later Take. A Rehearsal cue never rides.
+- **Layout conflicts.** A guarded Shot Layout Take whose own cues interact is refused whole (`layout-slot-conflict:<id>`); the
+  shell also refuses two layout rows sharing a capacity-one slot before any side effect.
+- **What the API reports.** `graphics.playIn`, `graphics.row.toggle` and `graphics.layout.take` answer
+  `data = {"replaced":[...],"suspended":[...]}`. Control and OSC rows carry `Held` (`graphics/row/<id>/held`); Companion has
+  `graphicsRowHeld`. Held graphics are in `Strip.Held`, never in `OnProgram`, so tally, LT-on-air and ControlState do not count them.
+- **Operator view.** Each rail row shows its slot badge and, before every Show, a hint from the core's own occupancy
+  ("will replace <graphic>", "hides <graphic> until it ends", "stays hidden under <graphic>"). Shell details are under
+  "Shell slots" and "Slots in the operator surfaces" in "One truth for Preview and Program".
+
+## Tile names row (stub until P4)
+
+The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) exists so layouts and slot settings can refer to it. In P2 it is
+a stub: Show, Cue, To Preview, F-key and `graphics.row.toggle` are refused with `GraphicsTileNamesStub.NotYet` and create no
+instance; a layout whose only graphic is Tile names is refused or disabled with the same reason. A one-time, logged migration
+moves layouts with a Guest row on a scene that routes two or more people onto the Tile names row. P4 replaces the refusals with
+the per-tile Show. See "Tile names stub and layout Guest rows (P2 Task 8)" below.
+
+## Row thumbnails
+
+Rail and Manage rows show a 64x36 picture of what Show would draw. The core renders it (`graphics-template-thumbnail`, at most
+160x90 PNG, 64 KiB, cached by Program's content hash, budget-charged, 8 queued) and the shell asks over its own gateway lane,
+so a thumbnail can be late or refused but never makes an operator command refuse. A refused or missing picture is an honest
+empty box (WEB / CC / TILES labels for rows with no template render), never a stale picture of other content. Wire and shell
+detail are in the "Row thumbnails (core, P2)" and "Row thumbnails (shell, P2)" bullets under "One truth for Preview and Program".
+
 ## Shot Layouts
 
 A shot layout is one button that cues a scene and the graphics that belong with
@@ -1415,6 +1471,8 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
 - Apply a saved row's pinned version and motion to the cue copy before Show. Keep the previous Program revision until the new
   cue is ready.
 - Keep the private Play preview request and its clock out of the Program render plan and instance state.
+- Slot rules (replace, suspend, wait, Take arbitration, layout conflicts) live in the core only. The shell sends `slot` / `stack` and
+  predicts hints from core state; it never evicts, suspends or reorders graphics itself, and a held graphic is never counted on air.
 - Instance capacity is eight per bus: entries are created lazily on Show / Cue and hidden ones are removed; a 10-guest roster
   never pre-creates.
 - Outputs drill: unaffected (it reads `graphics.coreEpoch` only); never rename an action id, the Companion manifest is

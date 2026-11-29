@@ -74,7 +74,7 @@ main window** (coordinator ruling 2026-11-28, final review I2):
 
 | Surface | Items | Builder |
 |---|---|---|
-| Graphics row card (rail and Graphics → Manage) | Show/Hide (direction-guarded), Cue, Update on air, Edit text…, Edit design…, Hotkey ▸, Duplicate (disabled for Web page and Caption), Remove… (confirms; disabled on air) | `GraphicsRowMenuBuilder`: the same items and guards in both forms. In Manage, Edit text… selects the row for the inspector |
+| Graphics row card (rail and Graphics → Manage) | Show/Hide (direction-guarded), Cue, Update on air, Edit text…, Edit design…, Hotkey ▸, Slot ▸ (Automatic, each slot but Tile names, Stack instead; `graphics.playlist.slot.set`), Duplicate (disabled for Web page and Caption), Remove… (confirms; disabled on air) | `GraphicsRowMenuBuilder`: the same items and guards in both forms. In Manage, Edit text… selects the row for the inspector |
 | On-air chip | Hide, Update, Edit text…, Edit design…, Stop auto-hide | `GraphicsRowMenuBuilder.BuildChipItems` |
 | Shot layout card (rail and Manage) | Cue, Cue and Take, Edit layout…, Remove… | `ShotLayoutMenuBuilder` (shares `GraphicsLayoutCueGuard` with the card buttons) |
 | Overlay layer; Audio Add insert / Add processing | layer actions; insert and VST lists | `OverlayLayerMenuBuilder`, `AudioPage` |

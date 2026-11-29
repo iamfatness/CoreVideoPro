@@ -62,6 +62,9 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 
 ### Added
 
+- **Graphics slots.** A graphic now claims a place on screen: showing a second Lower third replaces the first, a bug and a clock coexist, and a full-screen card (the Sponsor row) hides the Lower third and restores it when it leaves. Each row has a default slot by kind (override in Manage or the row menu, or Stack instead), the rail says "will replace ..." before every Show, and hidden graphics show as held chips. Two show settings choose overlap or wait when replacing and whether a Lower third hides Tile names. Held rows are reported to Companion and OSC.
+- **Row thumbnails.** Rail and Manage rows show a small picture rendered by the core from the row's template and text.
+- **Tile names row (stub).** The row exists but cannot be shown until the per-tile Show lands; layouts with several people on one scene move to it once.
 - **Studio graphics rail.** Graphics now run from a rail on the right of Studio: ON AIR (what is live and cued, with time on
   air and "hides in Ns"), SHOW GRAPHICS, SHOT LAYOUTS and a quick EDIT. It opens expanded at 380 px, resizes from its left edge
   (300 to 560 px) and collapses to a 44 px column that still shows what is on air (red) and cued (green). The Graphics tab is now
