@@ -305,7 +305,8 @@ internal static class StudioWorkspaceLayoutProbe
         // keyboard ContextRequested on the focused menuCard) opens the spec's menu; right-click is the same ContextFlyout.
         // The probe does not inject keys (owner rule: no input injection), so it proves the two preconditions the framework
         // needs (flyout attached, menuCard focusable), opens the flyout as the framework does and reads the built menu.
-        // Shift+F10 stays shot layout 10: GraphicsRowMenuBuilder.IsShiftF10 swallows a keyboard request with Shift down.
+        // Shift+F10 stays shot layout 10: ContextMenuRenderer.Attach (ContextMenuKeys.IsShiftKeyboardRequest) swallows a keyboard request with Shift down.
+        // P6 Task 7: the flyout is built by ContextMenuRenderer, so the check also proves disabled items carry their reason as help text.
         {
             const string check = "row-menu-opens-on-menu-key";
             var menuCard = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(Visible)
@@ -322,6 +323,14 @@ internal static class StudioWorkspaceLayoutProbe
                 if (!expect.All(e => menuTexts.Any(t => t.StartsWith(e, StringComparison.Ordinal)))) failures.Add($"{check}: menu is missing items ({string.Join(" | ", menuTexts)})");
                 if (!flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().Any(s => s.Text == "Hotkey")) failures.Add($"{check}: no Hotkey submenu");
                 if (flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Any(i => string.IsNullOrEmpty(i.AccessKey))) failures.Add($"{check}: an item has no access key");
+                var built = flyout.Items.Where(i => i is not Microsoft.UI.Xaml.Controls.MenuFlyoutSeparator).ToArray();
+                if (built.Select(i => i.AccessKey).Distinct(StringComparer.OrdinalIgnoreCase).Count() != built.Length) failures.Add($"{check}: two items share an access key");
+                foreach (var disabled in built.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Where(i => !i.IsEnabled))
+                {
+                    var help = Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(disabled);
+                    if (string.IsNullOrEmpty(help) || !disabled.Text.EndsWith(" — " + help, StringComparison.Ordinal)) failures.Add($"{check}: disabled '{disabled.Text}' does not carry its reason inline and as help text");
+                }
+                if (flyout.Items.Any(i => i.KeyboardAccelerators.Count > 0)) failures.Add($"{check}: a menu item has a keyboard accelerator");
                 flyout.Hide();
                 await Task.Delay(100);
             }

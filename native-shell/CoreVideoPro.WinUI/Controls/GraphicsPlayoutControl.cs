@@ -662,7 +662,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         }
         card.Tapped += (_, _) => Select(row.Id);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, row.Name);
-        if (!IsManage) GraphicsRowMenuBuilder.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item));
+        if (!IsManage) ContextMenuRenderer.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item, card));
         return view;
     }
 
@@ -671,39 +671,38 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
-        return GraphicsRowMenuBuilder.BuildItems(row, strip.OnProgram.Any(i => i.RowId == rowId), strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId));
+        return GraphicsRowMenuBuilder.BuildItems(row, strip.OnProgram.Any(i => i.RowId == rowId), strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
+            studio.GraphicsDesignForRow(row)?.DesignId);
     }
 
-    private async Task RunRowMenuAsync(string rowId, GraphicsMenuItem item)
+    /// <summary>Runs a row menu item through the shared <see cref="ContextMenuDispatcher"/>. Edit text, the builder fallback of Edit
+    /// design, Duplicate and Remove are this rail's local handlers; Show / Hide / Cue / Update on air / Hotkey go to their control
+    /// actions through the operator path (hiding several graphics of one row asks first, same as the hotkey).</summary>
+    private async Task RunRowMenuAsync(string rowId, GraphicsMenuItem item, FrameworkElement owner)
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return;
-        switch (item.ActionId)
+        var local = new Dictionary<string, Func<IReadOnlyList<object?>, Task>>(StringComparer.Ordinal)
         {
-            case GraphicsRowMenuBuilder.EditText: Select(row.Id); break;
-            case GraphicsRowMenuBuilder.EditDesign: studio.OpenGraphicInDesign(row.Id); break;
-            case GraphicsRowMenuBuilder.Duplicate: await DuplicateRowAsync(row); break;
-            case GraphicsRowMenuBuilder.Remove: await RemoveRowAsync(row); break;
-            case GraphicsPlayoutActions.HotkeySet: await Invoke(GraphicsPlayoutActions.HotkeySet, row.Id, item.Argument ?? ""); break;
-            case GraphicsPlayoutActions.RowToggle or GraphicsPlayoutActions.RowUpdate or GraphicsPlayoutActions.ToPreview:
-                // Through the operator path: hiding several graphics of one row asks first (same as the hotkey).
-                try
-                {
-                    if (item.ActionId == GraphicsPlayoutActions.RowToggle)
-                    {
-                        // The label was drawn when the menu opened; the row may have changed since. Never invert it.
-                        var onAir = studio.GraphicsStrip.OnProgram.Where(i => i.RowId == row.Id).Select(i => i.SourceId).ToArray();
-                        if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), item.Argument))
-                        { _status.Text = item.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; Refresh(); return; }
-                    }
-                    await _rowText.BeforeAirAsync();
-                    var result = await (item.ActionId == GraphicsPlayoutActions.RowToggle
-                        ? GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id, "", item.Argument)
-                        : GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, item.ActionId, row.Id));
-                    if (!result.Ok) _status.Text = result.Error ?? "Refused.";
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; }
-                Refresh();
-                break;
+            [GraphicsRowMenuBuilder.EditText] = _ => { Select(row.Id); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.EditDesign] = _ => { studio.OpenGraphicInDesign(row.Id); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.Duplicate] = _ => DuplicateRowAsync(row),
+            [GraphicsRowMenuBuilder.Remove] = _ => RemoveRowAsync(row),
+        };
+        await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeRowActionAsync, text => _status.Text = text, owner);
+        if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Playout) Refresh();
+
+        async Task<bool> BeforeRowActionAsync(GraphicsMenuItem chosen)
+        {
+            if (ContextMenuDispatcher.RouteOf(chosen.ActionId) != ContextMenuRoute.Playout) return true;
+            if (chosen.ActionId == GraphicsPlayoutActions.RowToggle)
+            {
+                // The label was drawn when the menu opened; the row may have changed since. Never invert it.
+                var onAir = studio.GraphicsStrip.OnProgram.Where(i => i.RowId == row.Id).Select(i => i.SourceId).ToArray();
+                if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), chosen.Argument))
+                { _status.Text = chosen.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; return false; }
+            }
+            await _rowText.BeforeAirAsync(); // Flush edits before Show, Cue, Update or a hotkey save reads the row.
+            return true;
         }
     }
 
