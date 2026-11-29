@@ -718,6 +718,120 @@ internal static class StudioWorkspaceLayoutProbe
         if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(EffectivelyEnabled)) failures.Add("rail-greys-out-while-core-reconnecting: the rail stayed disabled after the core came back");
         checks.Add("rail-greys-out-while-core-reconnecting: while the core is Recovering every rail action is disabled, the footer names the reason and every row stays listed; a healthy core re-enables it");
 
+        // ---- P2 slots on the rail (Task 7): slot badge, will-replace hint, held chip, and keyed in-place refresh ----
+        {
+            var slotRows = new[]
+            {
+                new GraphicsPlaylistRow { Id = "slots-guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", FollowSources = true },
+                new GraphicsPlaylistRow { Id = "slots-headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Slot = GraphicsSlots.LowerThird,
+                    Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["title"] = JsonSerializer.SerializeToElement("Slots land today") } },
+                new GraphicsPlaylistRow { Id = "slots-sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card" },
+                new GraphicsPlaylistRow { Id = "slots-plain", Kind = GraphicsPlaylistRow.Title, Name = "Plain note",
+                    Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["title"] = JsonSerializer.SerializeToElement("No slot") } },
+            };
+            if (!await studio.GraphicsLibrary.SavePlaylistAsync(slotRows, [])) failures.Add("rail slots: could not seed the slot playlist: " + studio.GraphicsLibrary.Status);
+            var guestId = GraphicsPlayoutService.InstanceIdFor("slots-guest", "zoom:ada");
+            var sponsorId = GraphicsPlayoutService.InstanceIdFor("slots-sponsor", "");
+            NativeGraphicsState Slots(long revision, bool held) => new()
+            {
+                CoreEpoch = "rail-probe",
+                Slots = new NativeGraphicsSlots
+                {
+                    Configured = true,
+                    Occupancy = new Dictionary<string, IReadOnlyList<string>>
+                    {
+                        [GraphicsSlots.LowerThird] = [guestId],
+                        [GraphicsSlots.FullScreen] = held ? [sponsorId] : [],
+                    },
+                },
+                Instances =
+                [
+                    new NativeGraphicsInstance { InstanceId = guestId, Label = "Guest name", TemplateId = "probe", SourceId = "zoom:ada", Fields = new NativeGraphicsFields { Name = "Ada" },
+                        Revision = revision, ProgramRevision = revision, Visibility = held ? "suspended" : "visible", Slot = GraphicsSlots.LowerThird, OccupiedSlot = GraphicsSlots.LowerThird,
+                        SuspendedBy = held ? [sponsorId] : [] },
+                    .. held ? new[] { new NativeGraphicsInstance { InstanceId = sponsorId, Label = "Sponsor card", TemplateId = "probe", Revision = 1, ProgramRevision = 1, Visibility = "visible",
+                        Slot = GraphicsSlots.FullScreen, OccupiedSlot = GraphicsSlots.FullScreen } } : [],
+                ],
+            };
+            var slotPlayout = Descendants(rail).OfType<Controls.GraphicsPlayoutControl>().Single();
+            studio.GraphicsPlayout.Observe(Slots(1, held: false));
+            rail.SelectRowForProbe("slots-headline");
+            await Task.Delay(200); page.UpdateLayout();
+            FrameworkElement? Card(string rowId) => Descendants(rail).OfType<FrameworkElement>().FirstOrDefault(e => e is Microsoft.UI.Xaml.Controls.Border && e.Tag is string t && t == rowId);
+            Microsoft.UI.Xaml.Controls.TextBlock[] Texts(DependencyObject root, string tag) => Descendants(root).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Tag as string == tag).ToArray();
+            string[] BadgesOf(string rowId) => Card(rowId) is { } card ? Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag as string == "slot-badge" && Visible(b))
+                .SelectMany(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).Select(t => t.Text).ToArray() : [];
+
+            // rail-slot-badge-present
+            {
+                const string check = "rail-slot-badge-present";
+                var guestBadges = BadgesOf("slots-guest"); var headlineBadges = BadgesOf("slots-headline"); var sponsorBadges = BadgesOf("slots-sponsor"); var plainBadges = BadgesOf("slots-plain");
+                if (!guestBadges.SequenceEqual(["LT"])) failures.Add($"{check}: the Guest row shows [{string.Join(", ", guestBadges)}], expected LT");
+                if (!headlineBadges.SequenceEqual(["LT"])) failures.Add($"{check}: the row with the Lower third slot shows [{string.Join(", ", headlineBadges)}], expected LT");
+                if (!sponsorBadges.SequenceEqual(["FS"])) failures.Add($"{check}: the Sponsor card row shows [{string.Join(", ", sponsorBadges)}], expected FS");
+                if (plainBadges.Length != 0) failures.Add($"{check}: a Free row shows a badge [{string.Join(", ", plainBadges)}]");
+                checks.Add($"{check}: the rail shows LT on the Guest row, FS on the Sponsor card and no badge on a Free row");
+            }
+            // rail-hint-says-will-replace-guest-name
+            {
+                const string check = "rail-hint-says-will-replace-guest-name";
+                var hints = Texts(rail, "slot-hint").Where(Visible).Select(t => t.Text).ToArray();
+                if (!hints.Contains(GraphicsOperateWords.WillReplace("Guest name · Ada"))) failures.Add($"{check}: no hint reads 'will replace Guest name · Ada' (visible hints: [{string.Join(" | ", hints)}])");
+                if (Card("slots-headline") is { } headline && !Texts(headline, "slot-hint").Any(t => Visible(t) && t.Text == "will replace Guest name · Ada")) failures.Add($"{check}: the hint is not under the Headline row");
+                if (Card("slots-plain") is { } plain && Texts(plain, "slot-hint").Any(Visible)) failures.Add($"{check}: a Free row shows a hint");
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-slots-will-replace-hint.png"));
+                checks.Add($"{check}: with the Guest lower third on air, the Headline row (Lower third slot) reads 'will replace Guest name · Ada'; a Free row has no hint");
+            }
+            // rail-hint-refresh-does-not-rebuild-rows: ten strip ticks that change the strip keep every row card and hint element.
+            {
+                const string check = "rail-hint-refresh-does-not-rebuild-rows";
+                var ids = new[] { "slots-guest", "slots-headline", "slots-sponsor", "slots-plain" };
+                var before = ids.Select(Card).ToArray();
+                var hintBefore = Card("slots-headline") is { } c0 ? Texts(c0, "slot-hint").Single() : null;
+                var builds = slotPlayout.CardBuildsForProbe;
+                for (var tick = 0; tick < 10; tick++)
+                {
+                    studio.GraphicsPlayout.Observe(Slots(2 + tick, held: false));
+                    await Task.Delay(40); page.UpdateLayout();
+                }
+                var after = ids.Select(Card).ToArray();
+                for (var i = 0; i < ids.Length; i++)
+                    if (before[i] is null || !ReferenceEquals(before[i], after[i])) failures.Add($"{check}: the {ids[i]} row container was replaced by a strip tick");
+                if (slotPlayout.CardBuildsForProbe != builds) failures.Add($"{check}: ten strip ticks rebuilt {slotPlayout.CardBuildsForProbe - builds} row card(s)");
+                var hintAfter = Card("slots-headline") is { } c1 ? Texts(c1, "slot-hint").SingleOrDefault() : null;
+                if (hintBefore is null || !ReferenceEquals(hintBefore, hintAfter) || hintAfter.Text != "will replace Guest name · Ada") failures.Add($"{check}: the hint element changed or lost its words across the ticks");
+                checks.Add($"{check}: ten strip ticks keep every row container and the hint element (no card rebuilt), and the hint still reads the same");
+            }
+            // rail-held-chip-says-hidden-under-sponsor-card
+            {
+                const string check = "rail-held-chip-says-hidden-under-sponsor-card";
+                studio.GraphicsPlayout.Observe(Slots(20, held: true));
+                await Task.Delay(200); page.UpdateLayout();
+                if (!studio.GraphicsStrip.Held.Select(i => i.InstanceId).SequenceEqual([guestId])) failures.Add($"{check}: the strip does not hold the Guest graphic (held: [{string.Join(", ", studio.GraphicsStrip.Held.Select(i => i.InstanceId))}])");
+                var chip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == guestId && Visible(b));
+                if (chip is null) failures.Add($"{check}: no held chip for the Guest graphic in the rail");
+                else
+                {
+                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    if (!words.Contains(GraphicsOperateWords.HiddenUnder("Sponsor card"))) failures.Add($"{check}: the held chip reads [{string.Join(" | ", words)}], expected 'hidden under Sponsor card'");
+                    if (!words.Contains(GraphicsOperateWords.Held)) failures.Add($"{check}: the held chip's clock does not read 'held' (it reads [{string.Join(" | ", words)}])");
+                    if (!Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
+                    if (ReferenceEquals(chip.BorderBrush, Controls.StudioBrushes.Air)) failures.Add($"{check}: the held chip wears the on-air red");
+                    if (chip.Opacity >= 1) failures.Add($"{check}: the held chip is not dimmed");
+                    var order = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag is string t && (t == guestId || t == sponsorId) && b.Opacity > 0 && Visible(b)
+                        && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8).Select(b => (string)b.Tag!).ToArray();
+                    if (!order.SequenceEqual([sponsorId, guestId])) failures.Add($"{check}: the ON AIR chips read [{string.Join(", ", order)}], expected the on-air Sponsor card before the held Guest");
+                }
+                var airTexts = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                if (!airTexts.Any(t => t.StartsWith("1 on air", StringComparison.Ordinal) && t.Contains("1 held", StringComparison.Ordinal))) failures.Add($"{check}: the ON AIR count does not say '1 on air · 1 held' (found [{string.Join(" | ", airTexts.Where(t => t.Contains("on air", StringComparison.Ordinal)))}])");
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-slots-held-chip.png"));
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-slots-held-1600x900.png"));
+                checks.Add($"{check}: a lower third suspended under the Sponsor card keeps a dimmed chip after the on-air Sponsor chip that reads 'held' and 'hidden under Sponsor card', keeps Hide, and the ON AIR count says '1 on air · 1 held'");
+            }
+            studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
+            await Task.Delay(150); page.UpdateLayout();
+        }
+
         // Empty playlist: every section header stays; the empty state offers Add.
         if (!await studio.GraphicsLibrary.SavePlaylistAsync([], [])) failures.Add("rail: could not clear the probe playlist");
         studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });

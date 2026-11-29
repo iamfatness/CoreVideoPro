@@ -17,8 +17,8 @@ public sealed class GraphicsRowMenuBuilderTests
     public void RowMenuOrderMatchesTheSpec()
     {
         var items = GraphicsRowMenuBuilder.BuildItems(Title(), onProgram: false, onPreview: false, dirty: false);
-        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Hotkey", "", "Duplicate", "Remove…"], items.Select(i => i.Text));
-        Assert.True(items[6].Separator);
+        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Slot", "Hotkey", "", "Duplicate", "Remove…"], items.Select(i => i.Text));
+        Assert.True(items[7].Separator);
         Assert.Equal("Hide", GraphicsRowMenuBuilder.BuildItems(Title(), true, false, false)[0].Text);
         Assert.Equal(["Hide", "Update", "Edit text…", "Edit design…", "Stop auto-hide"], GraphicsRowMenuBuilder.BuildChipItems(Title(), true, true).Select(i => i.Text));
     }
@@ -97,7 +97,8 @@ public sealed class GraphicsRowMenuBuilderTests
         var harmless = new HashSet<string>
         {
             GraphicsPlayoutActions.ToPreview, GraphicsPlayoutActions.HotkeySet, GraphicsRowMenuBuilder.EditText, GraphicsRowMenuBuilder.EditDesign,
-            GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent
+            GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent,
+            GraphicsRowMenuBuilder.SlotParent, GraphicsPlayoutActions.SlotSet
         };
         var all = new List<GraphicsMenuItem>();
         foreach (var onProgram in new[] { false, true }) foreach (var onPreview in new[] { false, true }) foreach (var dirty in new[] { false, true })
@@ -111,6 +112,68 @@ public sealed class GraphicsRowMenuBuilderTests
         }
     }
 
+    private static GraphicsPlaylistRow Guest() => new() { Id = "g", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" };
+
+    [Fact]
+    public void SlotSubmenuListsAutomaticEverySlotAndStackInstead()
+    {
+        var slot = GraphicsRowMenuBuilder.BuildItems(Guest(), false, false, false, null, GraphicsSlots.LowerThird).Single(i => i.Text == "Slot");
+        Assert.True(slot.Enabled);
+        var children = slot.Children!;
+        // Automatic names the family default; then every slot label except Tile names (its rows are fixed); a separator; Stack instead.
+        var expected = new List<string> { "Automatic (Lower third)" };
+        expected.AddRange(GraphicsSlots.All.Where(s => s != GraphicsSlots.TileNames).Select(GraphicsSlots.Label));
+        Assert.Equal(expected, children.Where(c => !c.Separator && c.Text != "Stack instead").Select(c => c.Text));
+        Assert.DoesNotContain(children, c => c.Text == GraphicsSlots.Label(GraphicsSlots.TileNames));
+        var separator = children.ToList().FindIndex(c => c.Separator);
+        Assert.Equal(children.Count - 2, separator);
+        Assert.Equal("Stack instead", children[^1].Text);
+        Assert.All(children.Where(c => !c.Separator), c => Assert.Equal(GraphicsPlayoutActions.SlotSet, c.ActionId));
+        // Arguments are rowId, slot ("" = automatic), stack.
+        Assert.Equal(new object?[] { "g", "", false }, children[0].Args);
+        Assert.Equal(new object?[] { "g", GraphicsSlots.CornerTopLeft, false }, children.Single(c => c.Text == "Corner bug · top left").Args);
+        Assert.Equal(new object?[] { "g", "", true }, children[^1].Args);
+    }
+
+    [Fact]
+    public void SlotSubmenuChecksTheCurrentChoiceAndStack()
+    {
+        IReadOnlyList<GraphicsMenuItem> Children(GraphicsPlaylistRow row, string effective) =>
+            GraphicsRowMenuBuilder.BuildItems(row, false, false, false, null, effective).Single(i => i.Text == "Slot").Children!;
+        var automatic = Children(Guest(), GraphicsSlots.LowerThird);
+        Assert.Equal(["Automatic (Lower third)"], automatic.Where(c => c.IsChecked == true).Select(c => c.Text));
+        Assert.False(automatic[^1].IsChecked);
+        var chosen = Children(Guest() with { Slot = GraphicsSlots.Ticker, Stack = true }, GraphicsSlots.Free);
+        Assert.Equal(["Ticker", "Stack instead"], chosen.Where(c => c.IsChecked == true).Select(c => c.Text));
+        // Stack keeps the chosen slot in the arguments: toggling it must not lose the choice.
+        Assert.Equal(new object?[] { "g", GraphicsSlots.Ticker, false }, chosen[^1].Args);
+        Assert.Equal(new object?[] { "g", GraphicsSlots.Clock, true }, chosen.Single(c => c.Text == "Clock").Args);
+        // "Automatic" under Stack has no slot to name.
+        Assert.Equal("Automatic", Children(Guest() with { Stack = true }, GraphicsSlots.Free)[0].Text);
+    }
+
+    [Fact]
+    public void SlotItemsNeverChangeProgram()
+    {
+        // The slot action only saves the row's choice: not one of P1's Program-changing ids, and the safety rule finds no violation.
+        Assert.DoesNotContain(GraphicsPlayoutActions.SlotSet, ContextMenuSafety.ProgramChangingIds);
+        var items = GraphicsRowMenuBuilder.BuildItems(Guest(), true, true, true, null, GraphicsSlots.LowerThird);
+        Assert.Empty(ContextMenuSafety.Violations(items));
+        Assert.All(Flatten(items).Where(i => i.ActionId == GraphicsPlayoutActions.SlotSet), i => Assert.DoesNotContain(new[] { "Show", "Hide", "Take", "Update" }, w => i.Text.StartsWith(w, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void RowsThatClaimNoSlotDisableTheSubmenuWithAReason()
+    {
+        foreach (var row in new[] { new GraphicsPlaylistRow { Id = "w", Kind = GraphicsPlaylistRow.WebPage, Name = "Web", BrowserSourceId = "b1" },
+                     new GraphicsPlaylistRow { Id = "c", Kind = GraphicsPlaylistRow.Caption, Name = "Caption" } })
+        {
+            var slot = GraphicsRowMenuBuilder.BuildItems(row, false, false, false, null, GraphicsSlots.Free).Single(i => i.Text == "Slot");
+            Assert.False(slot.Enabled);
+            Assert.False(string.IsNullOrEmpty(slot.DisabledReason));
+        }
+    }
+
     [Fact]
     public void EveryItemIncludingTheHotkeySubmenuHasAnAccessKey()
     {
@@ -118,6 +181,10 @@ public sealed class GraphicsRowMenuBuilderTests
         Assert.All(all, i => Assert.False(string.IsNullOrEmpty(i.AccessKey), i.Text));
         var hotkey = all.Single(i => i.Text == "Hotkey").Children!;
         Assert.Equal(hotkey.Count, hotkey.Select(c => c.AccessKey).Distinct().Count());
+        var slotKeys = GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false, null, GraphicsSlots.Free).Single(i => i.Text == "Slot").Children!.Where(c => !c.Separator).Select(c => c.AccessKey).ToArray();
+        Assert.Equal(slotKeys.Length, slotKeys.Distinct().Count());
+        Assert.Equal(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Where(i => !i.Separator).Select(i => i.AccessKey).Distinct().Count(),
+            GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Count(i => !i.Separator));
     }
 
     [Fact]

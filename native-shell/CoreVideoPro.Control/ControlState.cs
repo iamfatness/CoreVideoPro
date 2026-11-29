@@ -37,8 +37,9 @@ public sealed record ControlGraphicsStrip
 /// graphics.playIn/toPreview/playOut rowId), kind (guest|title|logo|liveBug|sponsor), name,
 /// hotkey ("" or F1..F12), the auto Play Out delay (0 = stays on), whether an instance of the row is on
 /// Program or Preview, whether Update on air has edits to carry (UpdatePending), and the slot its next Show claims
-/// (graphics operate P2: the row's choice or family default; "free" for Stack instead or no slot).</summary>
-public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string Name, string Hotkey, int PlayOutAfterMs, bool OnProgram = false, bool OnPreview = false, bool UpdatePending = false, string Slot = "free");
+/// (graphics operate P2: the row's choice or family default; "free" for Stack instead or no slot), and whether an instance of the row is
+/// held off air (suspended under a Full screen, or waiting for a slot: never OnProgram).</summary>
+public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string Name, string Hotkey, int PlayOutAfterMs, bool OnProgram = false, bool OnPreview = false, bool UpdatePending = false, string Slot = "free", bool Held = false);
 
 /// <summary>One shot layout (#1076 slice 2), enough for a surface to render a button: id (the
 /// graphics.layout.cue/take layoutId), name, the scene it cues ("" = no scene change) and its

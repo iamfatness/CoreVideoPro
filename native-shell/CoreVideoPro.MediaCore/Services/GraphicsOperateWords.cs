@@ -49,6 +49,12 @@ public static class GraphicsOperateWords
     public const string StackInstead = "Stack instead";
     /// <summary>A held chip's air clock (shell-observed): shown instead of time on air.</summary>
     public const string Held = "held";
+    /// <summary>Manage show settings (P2): the replace-timing picker's label and choices, and the Lower third / Tile names switch.</summary>
+    public const string WhenReplacing = "When replacing";
+    public static string ReplaceTimingLabel(string timing) => timing == Models.GraphicsSlots.Wait ? "Wait for exit" : "Overlap (wipe through)";
+    public const string LowerThirdHidesTileNames = "Lower third hides tile names";
+    /// <summary>The Manage slot column's label for a row that never claims a slot (a Web page or the Caption row).</summary>
+    public const string SlotFreeFixed = "Free";
     /// <summary>The slot picker's automatic choice, naming the family default it resolves to.</summary>
     public static string Automatic(string slotLabel) => $"Automatic ({slotLabel})";
 }

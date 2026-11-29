@@ -94,6 +94,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
         Grid.SetColumn(headerActions, 1); _header.Children.Add(headerActions);
         ToolTipService.SetToolTip(_add, "Add a graphic. An empty playlist installs the default five rows; otherwise this opens Design.");
+        BuildSlotSettings();
         _status.Foreground = StudioBrushes.Muted;
         _status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => StatusReported?.Invoke(_status.Text));
         ApplyMode();
@@ -124,7 +125,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             var left = new Grid { RowSpacing = 8 };
             left.RowDefinitions.Add(new() { Height = GridLength.Auto }); left.RowDefinitions.Add(new() { Height = GridLength.Auto });
             left.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); left.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            left.Children.Add(_header);
+            // Manage puts the show's slot settings under the header (P2).
+            var headerHost = new StackPanel { Spacing = 8 };
+            headerHost.Children.Add(_header);
+            if (IsManage) headerHost.Children.Add(_slotSettings);
+            left.Children.Add(headerHost);
             // Shot layouts sit under the Preview/Program strip, above the playlist.
             Grid.SetRow(_layouts, 1); left.Children.Add(_layouts);
             var scroll = new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -135,7 +140,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                 Child = new ScrollViewer { Content = _inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
             Grid.SetColumn(inspectorPanel, 1); root.Children.Add(inspectorPanel);
             _socialReview.Visibility = Visibility.Visible; _addWeb.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed; _addCaption.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
-            _releaseForm = () => { left.Children.Clear(); scroll.Content = null; ((ScrollViewer)inspectorPanel.Child).Content = null; };
+            _releaseForm = () => { headerHost.Children.Clear(); left.Children.Clear(); scroll.Content = null; ((ScrollViewer)inspectorPanel.Child).Content = null; };
             Content = root;
         }
         _listSignature = ""; _layoutsSignature = ""; _inspectorSignature = ""; Refresh();
@@ -299,7 +304,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
         RefreshList(studio, rows, entries, subject, libraryBusy);
-        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); ApplyDirtyMarks(playout);
+        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); ApplyDirtyMarks(playout); SyncSlotSettings(studio);
     }
 
     /// <summary>The EDIT tooltip (P1 Task 6): Preview follows an edit at once; Program waits for Update.</summary>
@@ -649,10 +654,25 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         view.Focusables["card"] = card;
         var body = new StackPanel { Spacing = 6 }; card.Child = body;
         var head = new Grid { ColumnSpacing = 10 };
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) head.ColumnDefinitions.Add(new() { Width = width });
+        // Manage adds a slot column (P2) before the buttons; the buttons are always the last column.
+        foreach (var width in IsManage ? new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto }
+                     : new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) head.ColumnDefinitions.Add(new() { Width = width });
+        var buttonColumn = IsManage ? 4 : 3;
         head.Children.Add(StudioBrushes.HotkeyBadge(row.Hotkey));
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = row.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis });
+        var nameBlock = new TextBlock { Text = row.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (IsRail)
+        {
+            // The slot badge sits right of the name (P2); the refresh gives it text and shows it, so a Free row has none.
+            var nameLine = new Grid { ColumnSpacing = 6 };
+            nameLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); nameLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            nameLine.Children.Add(nameBlock);
+            var (badge, badgeText) = SlotBadge();
+            view.Badge = badge; view.BadgeText = badgeText;
+            Grid.SetColumn(badge, 1); nameLine.Children.Add(badge);
+            text.Children.Add(nameLine);
+        }
+        else text.Children.Add(nameBlock);
         var line = IsRail && CurrentText(row) is { Length: > 0 } current ? current : Caption(row);
         text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         card.Tag = row.Id;
@@ -661,14 +681,22 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption };
             view.Instances.Add(instance);
             if (!IsManage) { instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(instance.Dot, 2); head.Children.Add(instance.Dot); }
-            FrameworkElement actions = IsManage ? ManageButtons(row, view) : ActionButtons(view, instance); Grid.SetColumn(actions, 3); head.Children.Add(actions);
+            FrameworkElement actions = IsManage ? ManageButtons(row, view) : ActionButtons(view, instance); Grid.SetColumn(actions, buttonColumn); head.Children.Add(actions);
+            if (IsRail) instance.Entry = GraphicsPlayoutService.EntryFor(row);
         } else {
             var unit = row.HasVariants ? "name" : "guest";
             var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(count, 2); head.Children.Add(count);
-            if (IsManage) { var manage = ManageButtons(row, view); Grid.SetColumn(manage, 3); head.Children.Add(manage); }
+            if (IsManage) { var manage = ManageButtons(row, view); Grid.SetColumn(manage, buttonColumn); head.Children.Add(manage); }
         }
+        if (IsManage) { var slotColumn = SlotColumn(view, row); Grid.SetColumn(slotColumn, 3); head.Children.Add(slotColumn); }
         body.Children.Add(head);
+        // A row's hint (rail): what its Show would replace or hide. A Guest or names row puts one under each guest line instead.
+        if (IsRail && !multi && view.Instances.Count == 1)
+        {
+            view.Instances[0].Hint = HintLine(new Thickness(46, 0, 0, 0));
+            body.Children.Add(view.Instances[0].Hint!);
+        }
         // The refusal line is always present and written in place (collapsed while there is none).
         view.Refusal = new TextBlock { Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0), Visibility = Visibility.Collapsed };
         body.Children.Add(view.Refusal);
@@ -708,7 +736,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
         return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.RowUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
-            studio.GraphicsDesignForRow(row)?.DesignId);
+            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row));
     }
 
     /// <summary>Runs a row menu item through the shared <see cref="ContextMenuDispatcher"/>. Edit text, the builder fallback of Edit
@@ -774,6 +802,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (isSubject) name.Children.Add(StudioBrushes.Badge("on program"));
         text.Children.Add(name);
         if (entry.Title.Length > 0) text.Children.Add(new TextBlock { Text = entry.Title, FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (IsRail) { instance.Entry = entry; instance.Hint = HintLine(new Thickness(0)); text.Children.Add(instance.Hint); }
         Grid.SetColumn(text, 1); line.Children.Add(text);
         if (!IsManage) { var actions = ActionButtons(view, instance); Grid.SetColumn(actions, 2); line.Children.Add(actions); }
         line.Tapped += (_, e) => { Select(key); e.Handled = true; };

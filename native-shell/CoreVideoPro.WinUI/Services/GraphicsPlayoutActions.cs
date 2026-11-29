@@ -16,7 +16,7 @@ public static class GraphicsPlayoutActions
     public const string PlaylistClock = "graphics.playlist.clock";
     public const string PlayIn = "graphics.playIn", ToPreview = "graphics.toPreview", PlayOut = "graphics.playOut",
         PreviewRemove = "graphics.preview.remove", PlayOutAll = "graphics.playOutAll", PreviewClear = "graphics.preview.clear",
-        PlaylistDefault = "graphics.playlist.default", HotkeySet = "graphics.playlist.hotkey.set",
+        PlaylistDefault = "graphics.playlist.default", HotkeySet = "graphics.playlist.hotkey.set", SlotSet = "graphics.playlist.slot.set", SlotSettingsSet = "graphics.slots.settings.set",
         LayoutCue = "graphics.layout.cue", LayoutTake = "graphics.layout.take", LayoutSet = "graphics.layout.set", LayoutRemove = "graphics.layout.remove",
         RowToggle = "graphics.row.toggle", RowUpdate = "graphics.row.update", PaletteUpdateOnAir = "graphics.palette.updateOnAir",
         LayoutCancel = "graphics.layout.cancel", DataPublish = "graphics.data.publish";
@@ -147,6 +147,20 @@ public static class GraphicsPlayoutActions
                 if (playout.Row(rowId) is null) return ControlInvokeResult.Fail(NoEntry(rowId));
                 var rows = playout.Playlist.Select(r => r.Id == rowId ? r with { Hotkey = key } : key.Length > 0 && r.Hotkey == key ? r with { Hotkey = "" } : r).ToArray();
                 return await studio.GraphicsLibrary.SavePlaylistAsync(rows) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
+            }
+            case SlotSet: // P2: saves the row's slot choice and Stack instead; Program is unchanged (hosts without a registered surface)
+            {
+                var rowId = Str(args, 0); var slot = Str(args, 1).Trim(); var stack = args.Count > 2 && args[2] is bool stacked && stacked;
+                if (slot.Length > 0 && (!GraphicsSlots.All.Contains(slot, StringComparer.Ordinal) || slot == GraphicsSlots.TileNames)) return ControlInvokeResult.Fail($"'{slot}' is not a slot a row can choose.");
+                if (playout.Row(rowId) is null) return ControlInvokeResult.Fail(NoEntry(rowId));
+                return await studio.GraphicsLibrary.SaveRowSlotAsync(rowId, slot.Length == 0 ? null : slot, stack) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
+            }
+            case SlotSettingsSet: // P2: saves the show's slot settings, then sends them to the core
+            {
+                var settings = new GraphicsSlotSettings { ReplaceTiming = Str(args, 0).Trim(), LowerThirdSuspendsTileNames = args.Count > 1 && args[1] is bool suspends && suspends };
+                if (!settings.IsValid) return ControlInvokeResult.Fail("replaceTiming must be overlap or wait.");
+                if (!await studio.GraphicsLibrary.SaveSlotSettingsAsync(settings)) return ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
+                return Map(await playout.ConfigureSlotsAsync(settings));
             }
             case "scene.select": // P6 Task 11: the Scene menu's Cue to Preview on a host without a registered surface (layout probes)
             {

@@ -35,16 +35,19 @@ public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enable
 internal static class GraphicsRowMenuBuilder
 {
     public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Remove = "local.remove",
-        StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey";
+        StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot";
     public const string OnAirReason = "On air: hide it first";
     /// <summary>Why Duplicate is disabled on a Web page or Caption row: one row drives one key or the caption track (P1 final review I1).</summary>
     public const string OneRowReason = GraphicsPlaylistRow.OneRowDrivesThisGraphic;
     public static readonly IReadOnlyList<string> HotkeyChoices = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
 
-    /// <summary>The row menu, in spec order: Show or Hide, Cue, Update on air, Edit text, Edit design, Hotkey, separator, Duplicate, Remove.
+    /// <summary>The row menu, in spec order: Show or Hide, Cue, Update on air, Edit text, Edit design, Slot, Hotkey, separator, Duplicate, Remove.
+    /// <paramref name="effectiveSlot"/> is the slot the row's next Show claims (<c>GraphicsPlayoutService.EffectiveSlot</c>): it names the family
+    /// default in "Automatic (...)" while the row is on Automatic. Slot only saves the choice, so it can never change Program.
     /// <paramref name="designId"/> is the row's saved design (<c>StudioViewModel.GraphicsDesignForRow</c>): Edit design… then jumps to it
     /// through <c>ui.edit.open</c>, so Back works; without one it keeps P1's builder fallback.</summary>
-    public static IReadOnlyList<GraphicsMenuItem> BuildItems(GraphicsPlaylistRow row, bool onProgram, bool onPreview, bool dirty, string? designId = null)
+    public static IReadOnlyList<GraphicsMenuItem> BuildItems(GraphicsPlaylistRow row, bool onProgram, bool onPreview, bool dirty, string? designId = null,
+        string effectiveSlot = GraphicsSlots.Free)
     {
         object?[] target = [row.Id];
         var cue = (row.Kind == GraphicsPlaylistRow.Caption ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "a caption has no Preview")
@@ -65,6 +68,7 @@ internal static class GraphicsRowMenuBuilder
             update,
             On("Edit text…", EditText, "T") with { Args = target },
             DesignItem(row, designId),
+            SlotItem(row, effectiveSlot),
             new GraphicsMenuItem("Hotkey", HotkeyParent, true, null, false, "K", null, hotkeys),
             new GraphicsMenuItem("", null, true, null, true),
             (row.IsNonInstance ? Off("Duplicate", Duplicate, "P", OneRowReason) : On("Duplicate", Duplicate, "P")) with { Args = target },
@@ -94,6 +98,27 @@ internal static class GraphicsRowMenuBuilder
             row is null ? Off("Edit design…", EditDesign, "D", "not a playlist row") : DesignItem(row, designId),
             (autoHideArmed ? On("Stop auto-hide", StopAutoHide, "A") : Off("Stop auto-hide", StopAutoHide, "A", "no auto-hide is set")) with { Args = [instanceId] }
         ];
+    }
+
+    /// <summary>"Slot ▸": Automatic (naming the family default), every slot a row can choose (Tile names rows are fixed, so it is not
+    /// offered), a separator, then Stack instead. Checks show the saved choice; each item carries (rowId, slot, stack), so choosing a
+    /// slot keeps Stack instead and toggling Stack keeps the slot.</summary>
+    private static GraphicsMenuItem SlotItem(GraphicsPlaylistRow row, string effectiveSlot)
+    {
+        if (row.IsNonInstance)
+            return Off("Slot", SlotParent, "L", row.Kind == GraphicsPlaylistRow.Caption ? "a caption claims no slot" : "a web page claims no slot");
+        var automatic = row.Slot is null && !row.Stack ? GraphicsOperateWords.Automatic(GraphicsSlots.Label(effectiveSlot)) : "Automatic";
+        var keys = "1234567890";
+        var items = new List<GraphicsMenuItem> { Choice(automatic, "A", row.Slot is null, [row.Id, "", row.Stack]) };
+        var number = 0;
+        foreach (var slot in GraphicsSlots.All.Where(s => s != GraphicsSlots.TileNames))
+            items.Add(Choice(GraphicsSlots.Label(slot), keys[number++ % keys.Length].ToString(), row.Slot == slot, [row.Id, slot, row.Stack]));
+        items.Add(new GraphicsMenuItem("", null, true, null, true));
+        items.Add(Choice(GraphicsOperateWords.StackInstead, "S", row.Stack, [row.Id, row.Slot ?? "", !row.Stack]));
+        return new GraphicsMenuItem("Slot", SlotParent, true, null, false, "L", null, items);
+
+        static GraphicsMenuItem Choice(string text, string key, bool isChecked, object?[] args) =>
+            new(text, GraphicsPlayoutActions.SlotSet, true, null, false, key, null, Args: args, IsChecked: isChecked);
     }
 
     private static GraphicsMenuItem DesignItem(GraphicsPlaylistRow row, string? designId) => row.IsNonInstance

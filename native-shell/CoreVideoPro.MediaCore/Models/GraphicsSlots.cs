@@ -31,6 +31,22 @@ public static class GraphicsSlots
         Free => "Free",
         _ => slot,
     };
+
+    /// <summary>The badge text the rail shows beside a row name ("LT", "CLK"); "" for Free and unknown values (no badge).</summary>
+    public static string ShortLabel(string slot) => slot switch
+    {
+        LowerThird => "LT",
+        TileNames => "TN",
+        CornerTopLeft => "TL",
+        CornerTopRight => "TR",
+        CornerBottomLeft => "BL",
+        CornerBottomRight => "BR",
+        Scoreboard => "SB",
+        Ticker => "TK",
+        Clock => "CLK",
+        FullScreen => "FS",
+        _ => "",
+    };
 }
 
 /// <summary>Per-show slot settings, saved in the show document. Defaults match the core's.</summary>

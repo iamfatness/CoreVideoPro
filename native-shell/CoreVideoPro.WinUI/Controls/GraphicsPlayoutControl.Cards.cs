@@ -2,6 +2,7 @@ using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
+using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -29,6 +30,9 @@ public sealed partial class GraphicsPlayoutControl
         public Grid? Line { get; set; }
         public string LineKey { get; init; } = "";
         public AirState? Shown { get; set; }
+        /// <summary>The rail's one-line "will replace ..." hint under this instance (P2); written in place, collapsed when empty.</summary>
+        public TextBlock? Hint { get; set; }
+        public GraphicsPlaylistEntry? Entry { get; set; }
     }
 
     private sealed class RowView
@@ -42,6 +46,15 @@ public sealed partial class GraphicsPlayoutControl
         public Button? ManageRemove { get; set; }
         public TextBlock? ClockReadout { get; set; }
         public List<Button> ClockChips { get; } = [];
+        /// <summary>The rail's slot badge ("LT"); null outside the rail. Written in place from the row's effective slot.</summary>
+        public Border? Badge { get; set; }
+        public TextBlock? BadgeText { get; set; }
+        /// <summary>Manage's slot picker and Stack instead (P2); null outside Manage and on rows that claim no slot. A refresh writes them
+        /// in place under <see cref="Syncing"/>, so it never rebuilds the picker under focus or echoes a save.</summary>
+        public ComboBox? SlotBox { get; set; }
+        public CheckBox? StackBox { get; set; }
+        public string AutomaticShown { get; set; } = "";
+        public bool Syncing { get; set; }
         /// <summary>Focusable parts by a role that is stable across a rebuild, so focus can follow a rebuilt card.</summary>
         public Dictionary<string, UIElement> Focusables { get; } = new(StringComparer.Ordinal);
     }
@@ -148,6 +161,8 @@ public sealed partial class GraphicsPlayoutControl
         var refusal = playout.Refusal(row.Id) ?? "";
         if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
         view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (IsRail) UpdateSlotHints(view, row, playout);
+        if (view.SlotBox is not null) SyncSlotControls(view, row, playout);
         if (view.ManageRemove is { } remove)
         {
             var onAir = RowIsAir(row.Id);
@@ -163,6 +178,132 @@ public sealed partial class GraphicsPlayoutControl
             var enabled = instance is not null && !playout.IsPending(id);
             foreach (var chip in view.ClockChips) chip.IsEnabled = enabled;
         }
+    }
+
+    // ---- P2 slots: the rail badge and hint, Manage's slot column ---------------------------------------------------
+    /// <summary>The slot choices a row picker offers after Automatic: every slot but Tile names (those rows are fixed), Free last.</summary>
+    private static readonly string[] SlotChoices = [.. GraphicsSlots.All.Where(slot => slot != GraphicsSlots.TileNames)];
+    private const string TileNamesKind = "tileNames";
+
+    /// <summary>Writes the rail's slot badge and each instance's hint. Text and visibility are set only when they changed, so a strip
+    /// tick (every on-air change, once a second while times run) relayouts nothing (P2 spec: no relayout on a strip tick).</summary>
+    private void UpdateSlotHints(RowView view, GraphicsPlaylistRow row, GraphicsPlayoutService playout)
+    {
+        if (view.Badge is { } badge && view.BadgeText is { } badgeText)
+        {
+            var effective = playout.EffectiveSlot(row);
+            var shortLabel = GraphicsSlots.ShortLabel(effective);
+            if (badgeText.Text != shortLabel)
+            {
+                badgeText.Text = shortLabel;
+                ToolTipService.SetToolTip(badge, shortLabel.Length == 0 ? null : "Slot: " + GraphicsSlots.Label(effective) + ". A new graphic in this slot replaces the old one.");
+            }
+            var wanted = shortLabel.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (badge.Visibility != wanted) badge.Visibility = wanted;
+        }
+        foreach (var instance in view.Instances)
+        {
+            if (instance.Hint is not { } hint || instance.Entry is not { } entry) continue;
+            var words = playout.HintOf(entry);
+            if (hint.Text != words) { hint.Text = words; ToolTipService.SetToolTip(hint, words.Length == 0 ? null : words); }
+            var wanted = words.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (hint.Visibility != wanted) hint.Visibility = wanted;
+        }
+    }
+
+    /// <summary>The rail's slot badge: the short slot label beside the row name (none for Free). Collapsed until the refresh gives it text.</summary>
+    private static (Border Badge, TextBlock Text) SlotBadge()
+    {
+        var text = new TextBlock { FontSize = 9, FontFamily = StudioBrushes.Mono, CharacterSpacing = 120, Foreground = StudioBrushes.Muted };
+        var badge = new Border { Tag = "slot-badge", Background = StudioBrushes.Field, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Child = text };
+        return (badge, text);
+    }
+
+    /// <summary>One-line hint under a row or guest line (rail only): "will replace ...", "hides ... until it ends", "stays hidden under ...".</summary>
+    private static TextBlock HintLine(Thickness margin) => new() { Tag = "slot-hint", FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis,
+        Margin = margin, Visibility = Visibility.Collapsed };
+
+    /// <summary>Manage's slot column for <paramref name="row"/>: a picker (Automatic naming the family default, then every slot but Tile names)
+    /// and a Stack instead check box; a fixed disabled "Free" for a Web page or Caption row and "Tile names" for a Tile names row.</summary>
+    private FrameworkElement SlotColumn(RowView view, GraphicsPlaylistRow row)
+    {
+        if (row.IsNonInstance || row.Kind == TileNamesKind)
+        {
+            var fixedLabel = row.Kind == TileNamesKind ? GraphicsSlots.Label(GraphicsSlots.TileNames) : GraphicsOperateWords.SlotFreeFixed;
+            var fixedText = new TextBlock { Text = fixedLabel, FontSize = 11, Foreground = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center, Tag = "slot-fixed" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(fixedText, "Slot " + row.Name + ": " + fixedLabel);
+            ToolTipService.SetToolTip(fixedText, row.Kind == TileNamesKind ? "Tile names rows always use the Tile names slot." : "This row claims no slot.");
+            return fixedText;
+        }
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var box = new ComboBox { MinWidth = 190, FontSize = 12, Tag = "slot-picker", VerticalAlignment = VerticalAlignment.Center };
+        view.AutomaticShown = GraphicsOperateWords.Automatic(GraphicsSlots.Label(_attached?.GraphicsPlayout.DefaultSlot(row) ?? GraphicsSlots.Free));
+        box.Items.Add(view.AutomaticShown);
+        foreach (var slot in SlotChoices) box.Items.Add(GraphicsSlots.Label(slot));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "Slot " + row.Name);
+        ToolTipService.SetToolTip(box, "The slot this graphic claims on Program. Showing another graphic in the same slot replaces this one. Saved now; Program is unchanged.");
+        var stack = new CheckBox { Content = GraphicsOperateWords.StackInstead, FontSize = 12, MinWidth = 0, Tag = "slot-stack", VerticalAlignment = VerticalAlignment.Center };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(stack, GraphicsOperateWords.StackInstead + " " + row.Name);
+        ToolTipService.SetToolTip(stack, "Show this graphic on top of whatever is in its slot instead of replacing it.");
+        view.SlotBox = box; view.StackBox = stack;
+        view.Focusables["slot"] = box; view.Focusables["stack"] = stack;
+        box.SelectionChanged += (_, _) =>
+        {
+            if (view.Syncing || box.SelectedIndex < 0) return;
+            var choice = box.SelectedIndex == 0 ? null : SlotChoices[box.SelectedIndex - 1];
+            _ = ContextMenuDispatcher.RunGuardedAsync(() => SaveRowSlotAsync(row.Id, saved => (choice, saved.Stack)), text => _status.Text = text);
+        };
+        stack.Click += (_, _) =>
+        {
+            if (view.Syncing) return;
+            var wanted = stack.IsChecked == true;
+            _ = ContextMenuDispatcher.RunGuardedAsync(() => SaveRowSlotAsync(row.Id, saved => (saved.Slot, wanted)), text => _status.Text = text);
+        };
+        panel.Children.Add(box); panel.Children.Add(stack);
+        return panel;
+    }
+
+    /// <summary>One slot or settings save at a time: a choice made while the previous one is still saving is applied on top of it, never
+    /// from the stale row the operator saw (a Stack click right after a slot pick keeps both).</summary>
+    private readonly SemaphoreSlim _slotSaves = new(1, 1);
+    /// <summary>Slot and settings saves started and not finished. While any is, a refresh leaves the pickers alone: writing the saved
+    /// values back would undo a choice that is still waiting its turn.</summary>
+    private int _slotSavesPending;
+
+    /// <summary>Saves the row's slot choice and Stack instead, from <paramref name="choose"/> applied to the row as saved now (null slot =
+    /// Automatic). Program and Preview are unchanged.</summary>
+    private async Task SaveRowSlotAsync(string rowId, Func<GraphicsPlaylistRow, (string? Slot, bool Stack)> choose)
+    {
+        _slotSavesPending++;
+        await _slotSaves.WaitAsync();
+        try
+        {
+            if (_attached is not { } studio) return;
+            await studio.GraphicsLibrary.LoadAsync();
+            if (studio.GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is not { } row) { _status.Text = "That playlist row no longer exists."; return; }
+            var (slot, stack) = choose(row);
+            if (!await studio.GraphicsLibrary.SaveRowSlotAsync(rowId, slot, stack)) _status.Text = studio.GraphicsLibrary.Status;
+        }
+        finally { _slotSaves.Release(); _slotSavesPending--; }
+        Refresh(); // a refusal puts the pickers back on what is saved
+    }
+
+    /// <summary>Writes the saved slot, Stack instead and the family default's name into the picker. Under <see cref="RowView.Syncing"/>:
+    /// the writes raise SelectionChanged events that must not save again.</summary>
+    private void SyncSlotControls(RowView view, GraphicsPlaylistRow row, GraphicsPlayoutService playout)
+    {
+        if (view.SlotBox is not { } box || view.StackBox is not { } stack || _slotSavesPending > 0) return;
+        view.Syncing = true;
+        try
+        {
+            var automatic = GraphicsOperateWords.Automatic(GraphicsSlots.Label(playout.DefaultSlot(row)));
+            if (view.AutomaticShown != automatic) { box.Items[0] = automatic; view.AutomaticShown = automatic; box.SelectedIndex = -1; }
+            var index = row.Slot is null ? 0 : Math.Max(0, Array.IndexOf(SlotChoices, row.Slot)) + 1;
+            if (box.SelectedIndex != index) box.SelectedIndex = index;
+            if (stack.IsChecked != row.Stack) stack.IsChecked = row.Stack;
+        }
+        finally { view.Syncing = false; }
     }
 
     /// <summary>The row's Cue, Show/Hide and Remove cue (✕) buttons, built once. <see cref="ApplyButtons"/> shows the right ones:

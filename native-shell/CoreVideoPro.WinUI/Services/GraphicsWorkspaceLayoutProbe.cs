@@ -1069,6 +1069,54 @@ internal static class GraphicsWorkspaceLayoutProbe
         Require(RemoveButton().IsEnabled, "Remove stayed disabled after the row left Program");
         checks.Add("remove-asks-first-and-is-refused-while-on-air: Remove opens a confirmation naming the row, Cancel keeps the row, and while the row is on Program Remove is disabled with \"On air: hide it first\"");
         checks.Add("manage-mode-has-no-show-buttons: Manage lists the rows with move up, move down and remove and the full inspector, and offers no Show, Hide, Cue, Take, Clear all or transport button");
+        // ---- P2 Task 7: Manage's slot column and show settings ----
+        {
+            var picker = playout.SlotPickerForProbe("probe-strap");
+            Require(picker is not null && picker.ActualHeight > 0, "Manage has no slot picker on the Guest row");
+            // manage-slot-column-shows-family-default
+            Require(picker!.SelectedItem as string == "Automatic (Lower third)", $"The Guest row's slot column reads '{picker.SelectedItem}', expected 'Automatic (Lower third)'");
+            var expectedItems = new List<string> { "Automatic (Lower third)" };
+            expectedItems.AddRange(GraphicsSlots.All.Where(slot => slot != GraphicsSlots.TileNames).Select(GraphicsSlots.Label));
+            Require(picker.Items.Cast<string>().SequenceEqual(expectedItems), "The slot picker lists [" + string.Join(", ", picker.Items.Cast<string>()) + "], expected Automatic then every slot but Tile names");
+            Require(playout.StackBoxForProbe("probe-strap") is { ActualHeight: > 0 } stackBox && stackBox.Content as string == GraphicsOperateWords.StackInstead && stackBox.IsChecked != true, "The Guest row has no unchecked 'Stack instead' box");
+            Require(playout.ReplaceTimingForProbe is { ActualHeight: > 0 } timing && timing.Items.Cast<string>().SequenceEqual(["Overlap (wipe through)", "Wait for exit"]) && timing.SelectedIndex == 0,
+                "Manage's 'When replacing' picker is missing or does not read Overlap (wipe through) / Wait for exit");
+            Require(playout.LowerThirdHidesTileNamesForProbe is { ActualHeight: > 0 } hides && hides.Content as string == "Lower third hides tile names" && hides.IsChecked == true,
+                "Manage's 'Lower third hides tile names' box is missing or not checked by default");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-slots.png"));
+            checks.Add("manage-slot-column-shows-family-default: the Guest row's slot column reads 'Automatic (Lower third)' and lists every slot but Tile names, with Stack instead; the header carries When replacing and Lower third hides tile names");
+
+            // manage-slot-change-leaves-program-unchanged
+            string ProgramFacts() => string.Join("|", studio.GraphicsStrip.OnProgram.Concat(studio.GraphicsStrip.OnPreview).Concat(studio.GraphicsStrip.Held).Select(i => $"{i.InstanceId}:{i.Revision}:{i.Visibility}")) + "#" + studio.GraphicsStrip.OnProgram.Count;
+            var programBefore = ProgramFacts(); var cardBefore = playout.RowCardForProbe("probe-strap");
+            picker.SelectedIndex = expectedItems.IndexOf("Ticker");
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap").Slot == GraphicsSlots.Ticker, () => $"Choosing Ticker did not save the row's slot (status '{studio.GraphicsLibrary.Status}')");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(picker.SelectedItem as string == "Ticker" && ReferenceEquals(playout.SlotPickerForProbe("probe-strap"), picker), "The slot picker was rebuilt or lost the Ticker choice after the save");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.StackBoxForProbe("probe-strap")!).Toggle();
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap").Stack, "Checking Stack instead did not save");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap").Slot == GraphicsSlots.Ticker, "Stack instead lost the row's slot choice");
+            Require(ProgramFacts() == programBefore, "A slot change moved Program or Preview: '" + programBefore + "' -> '" + ProgramFacts() + "'");
+            Require(ReferenceEquals(playout.RowCardForProbe("probe-strap"), cardBefore), "A slot change rebuilt the row card");
+            // The show settings save the document; the core refuses offline, which must say so and leave the saved choice alone.
+            playout.ReplaceTimingForProbe.SelectedIndex = 1;
+            await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings?.ReplaceTiming == GraphicsSlots.Wait, () => $"Choosing Wait for exit did not save the show settings (status '{studio.GraphicsLibrary.Status}')");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.LowerThirdHidesTileNamesForProbe).Toggle();
+            await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Wait, LowerThirdSuspendsTileNames: false }, "Clearing 'Lower third hides tile names' did not save");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(ProgramFacts() == programBefore, "Changing the show's slot settings moved Program or Preview");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-slots-changed.png"));
+            // Put the saved choices back.
+            // Quick successive choices must all land (saves are serialized): put everything back without waiting between them.
+            playout.ReplaceTimingForProbe.SelectedIndex = 0;
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.LowerThirdHidesTileNamesForProbe).Toggle();
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.StackBoxForProbe("probe-strap")!).Toggle();
+            picker.SelectedIndex = 0;
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap") is { Slot: null, Stack: false } && studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Overlap, LowerThirdSuspendsTileNames: true },
+                "The probe could not put the slot choices back");
+            checks.Add("manage-slot-change-leaves-program-unchanged: choosing a slot, Stack instead, When replacing and Lower third hides tile names saves them in the show; the picker and row card are not rebuilt and Program and Preview are exactly as before");
+        }
         TextBox? Location() => Descendants(playout).OfType<TextBox>().SingleOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Row variable location");
         await Eventually(() => Location() is { ActualHeight: > 0 }, "Operate's row inspector has no box for the design's location variable");
         var box = Location()!;

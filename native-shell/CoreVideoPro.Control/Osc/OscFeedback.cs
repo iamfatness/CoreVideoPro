@@ -59,6 +59,7 @@ public static class OscFeedback
             messages.Add(Flag($"graphics/row/{row.Id}/onProgram", strip.OnProgram.Any(i => i.RowId == row.Id)));
             messages.Add(Flag($"graphics/row/{row.Id}/onPreview", strip.OnPreview.Any(i => i.RowId == row.Id)));
             messages.Add(Flag($"graphics/row/{row.Id}/updatePending", row.UpdatePending));
+            messages.Add(Flag($"graphics/row/{row.Id}/held", row.Held));
             messages.Add(Str($"graphics/row/{row.Id}/hotkey", row.Hotkey));
             messages.Add(Str($"graphics/row/{row.Id}/name", row.Name));
         }

@@ -927,7 +927,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     private IReadOnlyList<ControlGraphicsPlaylistRow> ControlPlaylist() =>
         _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs,
             _vm.GraphicsStrip.OnProgram.Any(i => i.RowId == r.Id), _vm.GraphicsStrip.OnPreview.Any(i => i.RowId == r.Id), _vm.GraphicsPlayout.RowDirtyOnAir(r.Id),
-            _vm.GraphicsPlayout.EffectiveSlot(r))).ToArray();
+            _vm.GraphicsPlayout.EffectiveSlot(r), _vm.GraphicsStrip.Held.Any(i => i.RowId == r.Id))).ToArray();
 
     private string PlaylistJson() => JsonSerializer.Serialize(new
     {

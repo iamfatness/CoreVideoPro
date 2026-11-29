@@ -4,12 +4,15 @@ import { combineRgb, type CompanionFeedbackDefinitions, type CompanionPresetDefi
 export const TALLY_RED = combineRgb(0xe5, 0x43, 0x3f)
 export const TALLY_GREEN = combineRgb(0x22, 0xc8, 0x6e)
 export const TALLY_AMBER = combineRgb(0xe8, 0xa4, 0x1f)
+// Held (graphics operate P2): off air, suspended under a Full screen or waiting for a slot. The app dims a held chip
+// (StudioDimBrush #5C656B), and amber is already Update pending, so held takes the app's dim grey.
+export const TALLY_HELD = combineRgb(0x5c, 0x65, 0x6b)
 
 const white = combineRgb(255, 255, 255)
 const black = combineRgb(0, 0, 0)
 const dark = combineRgb(40, 40, 40)
 
-type RowFlag = 'onProgram' | 'onPreview' | 'updatePending'
+type RowFlag = 'onProgram' | 'onPreview' | 'updatePending' | 'held'
 
 interface GfxRow {
 	id: string
@@ -18,6 +21,7 @@ interface GfxRow {
 	onProgram: boolean
 	onPreview: boolean
 	updatePending: boolean
+	held: boolean
 }
 interface GfxLayout {
 	id: string
@@ -42,6 +46,7 @@ export function graphicsRows(state: Record<string, unknown>): GfxRow[] {
 		onProgram: r.onProgram === true,
 		onPreview: r.onPreview === true,
 		updatePending: r.updatePending === true,
+		held: r.held === true,
 	}))
 }
 
@@ -70,7 +75,8 @@ export function buildGraphicsPresets(state: Record<string, unknown>): CompanionP
 			style: { text: label(n, row.hotkey), size: '14', color: white, bgcolor: dark },
 			steps: [{ down: [{ actionId: 'graphics.row.toggle', options: { rowId: row.id } }], up: [] }],
 			feedbacks: [
-				// Later feedback wins in Companion: Program (red) goes last so it beats Preview (green).
+				// Later feedback wins in Companion: Program (red) goes last so it beats Preview (green), and both beat held (grey).
+				{ feedbackId: `graphicsRowHeld${row.id}`, options: {}, style: { bgcolor: TALLY_HELD, color: white } },
 				{ feedbackId: `graphicsRowOnPreview${row.id}`, options: {}, style: { bgcolor: TALLY_GREEN, color: black } },
 				{ feedbackId: `graphicsRowOnProgram${row.id}`, options: {}, style: { bgcolor: TALLY_RED, color: white } },
 			],
@@ -134,6 +140,7 @@ export function buildGraphicsFeedbacks(
 		add(`graphicsRowOnProgram${row.id}`, `Graphic on Program: ${n}`, TALLY_RED, 'onProgram')
 		add(`graphicsRowOnPreview${row.id}`, `Graphic on Preview: ${n}`, TALLY_GREEN, 'onPreview')
 		add(`graphicsRowUpdatePending${row.id}`, `Graphic update pending: ${n}`, TALLY_AMBER, 'updatePending')
+		add(`graphicsRowHeld${row.id}`, `Graphic held off air: ${n}`, TALLY_HELD, 'held')
 	}
 	return defs
 }
@@ -143,5 +150,6 @@ export function graphicsFeedbackIds(state: Record<string, unknown>): string[] {
 		`graphicsRowOnProgram${r.id}`,
 		`graphicsRowOnPreview${r.id}`,
 		`graphicsRowUpdatePending${r.id}`,
+		`graphicsRowHeld${r.id}`,
 	])
 }

@@ -52,6 +52,10 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The slot <paramref name="row"/>'s next Show claims: its choice or family default; "free" when it stacks.</summary>
     public string EffectiveSlot(GraphicsPlaylistRow row) => GraphicsSlotDefaults.Effective(row, RowTemplate(row, _observedGraphics ?? _observe()));
 
+    /// <summary>The slot <paramref name="row"/> claims when "Automatic" is chosen (its family default), whatever Stack instead says;
+    /// Manage's "Automatic (Lower third)" label.</summary>
+    public string DefaultSlot(GraphicsPlaylistRow row) => GraphicsSlotDefaults.For(row, RowTemplate(row, _observedGraphics ?? _observe()));
+
     // ---- configure -------------------------------------------------------------------
     /// <summary>The newest configure sent: its epoch, its settings key and its task. An identical request in the same epoch
     /// reuses it (in flight or accepted), so a save that already reconfigured the core is not sent twice.</summary>

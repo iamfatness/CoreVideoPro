@@ -1,3 +1,4 @@
+using GraphicsPlaylistEntry = CoreVideoPro.MediaCore.Models.GraphicsPlaylistEntry;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
@@ -49,6 +50,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
         public Button? Update { get; set; }
         public TextBlock? Since { get; set; }
         public TextBlock? Hides { get; set; }
+        /// <summary>A cued chip's "will replace ..." hint (P2), written in place by the refresh; null on other chips.</summary>
+        public TextBlock? Hint { get; set; }
+        public GraphicsPlaylistEntry? HintEntry { get; set; }
     }
     private readonly Dictionary<string, ChipView> _chipViews = new(StringComparer.Ordinal);
 
@@ -150,10 +154,12 @@ public sealed class GraphicsOnAirStripControl : UserControl
     {
         var strip = studio.GraphicsStrip;
         var playout = studio.GraphicsPlayout;
-        _verticalClearAll.IsEnabled = strip.OnProgram.Count > 0 && !strip.OnProgram.Any(i => playout.IsPending(i.InstanceId));
+        _verticalClearAll.IsEnabled = strip.OnProgram.Count + strip.Held.Count > 0 && !strip.OnProgram.Concat(strip.Held).Any(i => playout.IsPending(i.InstanceId));
         if (studio.GraphicsPlayoutStatus.Length > 0 && studio.GraphicsPlayoutStatus != _status.Text) Report(studio.GraphicsPlayoutStatus);
         var onAir = strip.OnProgram.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
-        var cued = strip.OnPreview.Where(i => strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
+        // Held chips (P2) follow the on-air ones: off air, but still the operator's to Hide. They count as presented, not as cued.
+        var held = strip.Held.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
+        var cued = strip.OnPreview.Where(i => strip.OnProgram.All(p => p.InstanceId != i.InstanceId) && strip.Held.All(h => h.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
         // A chip's key is its structure. Times are not in it: the tick rewrites them in place. Whether a time exists (and the
         // armed deadline itself) is, so a newly armed auto-hide adds its line. Pending and refusals are written in place.
         if (_signature.Length == 0) { _chipViews.Clear(); _armedKey = ""; }
@@ -161,10 +167,10 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as UIElement;
         var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused));
         var desired = new List<ChipView>();
-        foreach (var (item, air, text) in onAir.Concat(cued))
+        foreach (var (item, air, text) in onAir.Concat(held).Concat(cued))
         {
             var dirty = air && IsDirty(playout, item);
-            var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}";
+            var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}:{item.Held}:{item.HeldBy}";
             desired.Add(_chipViews.TryGetValue(item.InstanceId, out var view) && view.Key == key ? view : RailChip(item, air, text, playout, key));
         }
         _chipViews.Clear(); foreach (var view in desired) _chipViews[view.Item.InstanceId] = view;
@@ -183,6 +189,14 @@ public sealed class GraphicsOnAirStripControl : UserControl
             var pending = playout.IsPending(view.Item.InstanceId);
             foreach (var button in view.Gated) Gate(button, pending);
             if (view.Update is { } update) Gate(update, playout.IsRowPending(view.Item.RowId));
+            if (view.Hint is { } hint && view.HintEntry is { } entry)
+            {
+                // Set only when the words changed: a strip tick never relayouts the chip.
+                var words = playout.HintOf(entry);
+                if (hint.Text != words) { hint.Text = words; ToolTipService.SetToolTip(hint, words.Length == 0 ? null : words); }
+                var want = words.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                if (hint.Visibility != want) hint.Visibility = want;
+            }
             var refusal = RefusalOf(playout, view.Item);
             if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
             view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -194,8 +208,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
             if (_chipViews.ContainsValue(focusedChip)) focused.Focus(FocusState.Programmatic);
             else if (desired.FirstOrDefault()?.Gated.FirstOrDefault(b => b.IsEnabled) is { } next) next.Focus(FocusState.Programmatic);
         }
-        _verticalEmpty.Visibility = onAir.Length + cued.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        var count = onAir.Length == 0 && cued.Length == 0 ? "" : $"{onAir.Length} on air" + (cued.Length > 0 ? $" · {cued.Length} cued" : "");
+        _verticalEmpty.Visibility = onAir.Length + held.Length + cued.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var count = onAir.Length + held.Length + cued.Length == 0 ? "" : $"{onAir.Length} on air" + (held.Length > 0 ? $" · {held.Length} held" : "") + (cued.Length > 0 ? $" · {cued.Length} cued" : "");
         if (_verticalCount.Text != count) _verticalCount.Text = count;
         var armedKey = strip.AutomationArmed ? strip.AutomationMode + "|" + string.Join(",", strip.Auto.Select(a => a.Label)) : "";
         if (armedKey != _armedKey)
@@ -276,10 +290,13 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key)
     {
         ChipBuildsForProbe++;
-        var accent = onAir ? StudioBrushes.Air : StudioBrushes.Preview;
+        var held = item.Held.Length > 0;
+        // Held (P2): waiting for a slot is pending (amber, not on air); suspended is dim. Never the red of Program.
+        var accent = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Dim) : onAir ? StudioBrushes.Air : StudioBrushes.Preview;
         var chip = new Border { Tag = item.InstanceId, Background = StudioBrushes.SurfaceRaised, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 6, 6, 6) };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, (onAir ? "On air: " : "Cued: ") + item.Label);
+        if (held) chip.Opacity = 0.75;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, (held ? "Held: " : onAir ? "On air: " : "Cued: ") + item.Label);
         var grid = new Grid { ColumnSpacing = 8 };
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) grid.ColumnDefinitions.Add(new() { Width = width });
         grid.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
@@ -290,9 +307,22 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (item.Owner != "playlist") detail.Add(item.Owner);
         if (item.CuePending) detail.Add("preparing");
         if (detail.Count > 0) lines.Children.Add(new TextBlock { Text = string.Join(" · ", detail), FontSize = 11, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (held)
+        {
+            var why = item.Held == "waiting" ? (item.HeldBy.Length > 0 ? GraphicsOperateWords.WaitingFor(item.HeldBy) : "waiting for a slot")
+                : item.HeldBy.Length > 0 ? GraphicsOperateWords.HiddenUnder(item.HeldBy) : "hidden";
+            lines.Children.Add(new TextBlock { Text = why, Tag = "held-reason", FontSize = 11, Foreground = item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        }
         var refusalLine = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal", Visibility = Visibility.Collapsed };
         lines.Children.Add(refusalLine);
         var view = new ChipView { Key = key, Chip = chip, Item = item, Refusal = refusalLine };
+        if (!onAir && item.Owner == "playlist" && item.RowId.Length > 0)
+        {
+            // A cued chip says what its Show would replace or hide (P2); the refresh writes the words in place.
+            view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
+            view.HintEntry = new GraphicsPlaylistEntry(item.RowId, item.SourceId, item.Label, "");
+            lines.Children.Add(view.Hint);
+        }
         Grid.SetColumn(lines, 1); grid.Children.Add(lines);
         if (onAir)
         {

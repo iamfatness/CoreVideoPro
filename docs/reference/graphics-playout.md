@@ -1184,6 +1184,20 @@ makes the Take carry them:
   `invalid-slot-settings` is retried on the next snapshot after a backoff (1 s doubling to 30 s), with "Retrying" in
   the playout status. `OutcomeOf` / `HintOf` predict a
   Show from core occupancy and the strip: "will replace …", "hides … until it ends", "stays hidden under …".
+- **Slots in the operator surfaces (P2 Task 7).** The rail shows a short slot badge beside each row name (`GraphicsSlots.ShortLabel`:
+  LT, TN, TL, TR, BL, BR, SB, TK, CLK, FS; none for Free, from `EffectiveSlot`, so Stack instead hides it) and, under the row (or under
+  each guest line), a one-line hint from `HintOf(entry)`; a cued ON AIR chip shows the same hint. Badge and hint are written in place by
+  the refresh (`Text` and `Visibility` only when they changed), so a strip tick rebuilds no row card
+  (`rail-hint-refresh-does-not-rebuild-rows`). Held chips follow the on-air chips in ON AIR: dimmed, the clock reads "held", and a second line
+  reads "hidden under <suspender>" or, waiting for a slot, "waiting for <graphic> to leave" in amber (pending, never the red of Program);
+  each keeps Hide, Update on air and the chip menu, and the count reads "1 on air · 1 held". Graphics → Manage adds a slot column per row
+  (picker: "Automatic (<family default>)" then every slot but Tile names, plus a "Stack instead" check box; a Web page or Caption row shows a
+  disabled "Free", a Tile names row a disabled "Tile names") and, under the header, "When replacing" (Overlap (wipe through) / Wait for
+  exit) and "Lower third hides tile names". Both save the show (`SaveRowSlotAsync` / `SaveSlotSettingsAsync`) and the settings then go to
+  the core (`ConfigureSlotsAsync`); Program and Preview never change. Saves run one at a time and a refresh leaves the pickers alone
+  while any is pending. The row menu has Slot ▸ (Automatic, each slot, Stack instead; `graphics.playlist.slot.set`, a harmless action, so no
+  Program label rule applies). Companion/OSC: `ControlGraphicsPlaylistRow.Held`, OSC `graphics/row/<id>/held`, feedback
+  `graphicsRowHeld<id>` in the app's dim grey `#5C656B` (listed before Preview and Program on the toggle preset, so green and red win).
 - `graphics-instance-trigger action=show target=cue` (Show from Preview) also
   clears the cue. `action=uncue` (Remove) clears exactly that instance's cue and
   touches nothing on Program.
@@ -1342,9 +1356,9 @@ to one row or layout and moves when reassigned.
 
 The module builds per-row presets from the control state (`companion-module-corevideopro/src/graphicsPresets.ts`): for each row
 a toggle button (`graphics.row.toggle`), CUE and UPDATE buttons, plus CLEAR ALL and one button per shot layout. Tally colours
-match the app: red `#E5433F` = on Program, green `#22C86E` = on Preview, amber `#E8A41F` = update pending. Program is the last
+match the app: red `#E5433F` = on Program, green `#22C86E` = on Preview, amber `#E8A41F` = update pending, grey `#5C656B` = held off air (P2). Program is the last
 feedback on the toggle button, so red wins over green when both apply. Feedback ids are `graphicsRowOnProgram<id>`,
-`graphicsRowOnPreview<id>` and `graphicsRowUpdatePending<id>`; presets rebuild only when row ids, names or hotkeys change.
+`graphicsRowOnPreview<id>`, `graphicsRowUpdatePending<id>` and `graphicsRowHeld<id>`; presets rebuild only when row ids, names or hotkeys change.
 Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
 
 ## Rules to keep
