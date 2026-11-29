@@ -1,7 +1,7 @@
 import { combineRgb, type CompanionFeedbackDefinitions, type CompanionPresetDefinitions } from '@companion-module/base'
 
-// Tally colours match the app: StudioAirBrush red, StudioLiveBrush #22C86E, StudioProgramBrush #E8A41F.
-export const TALLY_RED = combineRgb(0xd8, 0x32, 0x32)
+// Tally colours match the app: StudioAirBrush red #E5433F, StudioLiveBrush #22C86E, StudioProgramBrush #E8A41F.
+export const TALLY_RED = combineRgb(0xe5, 0x43, 0x3f)
 export const TALLY_GREEN = combineRgb(0x22, 0xc8, 0x6e)
 export const TALLY_AMBER = combineRgb(0xe8, 0xa4, 0x1f)
 
@@ -70,8 +70,9 @@ export function buildGraphicsPresets(state: Record<string, unknown>): CompanionP
 			style: { text: label(n, row.hotkey), size: '14', color: white, bgcolor: dark },
 			steps: [{ down: [{ actionId: 'graphics.row.toggle', options: { rowId: row.id } }], up: [] }],
 			feedbacks: [
-				{ feedbackId: `graphicsRowOnProgram${row.id}`, options: {}, style: { bgcolor: TALLY_RED, color: white } },
+				// Later feedback wins in Companion: Program (red) goes last so it beats Preview (green).
 				{ feedbackId: `graphicsRowOnPreview${row.id}`, options: {}, style: { bgcolor: TALLY_GREEN, color: black } },
+				{ feedbackId: `graphicsRowOnProgram${row.id}`, options: {}, style: { bgcolor: TALLY_RED, color: white } },
 			],
 		}
 		presets[`gfx-${row.id}-cue`] = {

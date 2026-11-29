@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildGraphicsFeedbacks, buildGraphicsPresets, graphicsSignature } from './graphicsPresets.js'
+import { buildGraphicsFeedbacks, buildGraphicsPresets, graphicsSignature, TALLY_RED } from './graphicsPresets.js'
 
 const row = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
 	id, name, hotkey: 'F1', onProgram: false, onPreview: false, updatePending: false, ...extra,
@@ -14,7 +14,10 @@ describe('graphics presets', () => {
 		const p = buildGraphicsPresets(base()) as Record<string, any>
 		expect(Object.keys(p)).toHaveLength(2 * 3 + 1 + 1)
 		expect(p['gfx-a-toggle'].steps[0].down[0]).toEqual({ actionId: 'graphics.row.toggle', options: { rowId: 'a' } })
-		expect(p['gfx-a-toggle'].feedbacks.map((f: any) => f.feedbackId)).toEqual(['graphicsRowOnPrograma', 'graphicsRowOnPreviewa'])
+		expect(p['gfx-a-toggle'].feedbacks.map((f: any) => f.feedbackId)).toEqual(['graphicsRowOnPreviewa', 'graphicsRowOnPrograma'])
+		// Program (red) is last so it wins when a row is both on air and cued.
+		const fbs = p['gfx-a-toggle'].feedbacks
+		expect(fbs[fbs.length - 1].style.bgcolor).toBe(TALLY_RED)
 		expect(p['gfx-a-toggle'].style.text).toContain('F1')
 		expect(p['gfx-a-cue'].steps[0].down[0].actionId).toBe('graphics.toPreview')
 		expect(p['gfx-a-update'].steps[0].down[0].actionId).toBe('graphics.row.update')
