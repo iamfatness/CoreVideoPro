@@ -55,4 +55,29 @@ public sealed class GraphicsLayoutSelectionTests
         var s = GraphicsLayoutSelection.Resolve([A], "gone", A);
         Assert.Same(A, s.Target);
     }
+
+    [Fact]
+    public void ReplacingALayoutWhoseTakeIsPendingIsBlocked()
+    {
+        // Re-review round 1, Important 1: cancel-first must not run while A's guarded Take awaits the core.
+        var pending = GraphicsLayoutSelection.Resolve([A, B], "b", A, takePending: true);
+        Assert.True(pending.ReplacesPrepared);
+        Assert.True(pending.Blocked);
+        Assert.False(GraphicsLayoutSelection.Resolve([A, B], "b", A, takePending: false).Blocked);
+        // Taking the prepared layout itself is never blocked by its own pending Take.
+        Assert.False(GraphicsLayoutSelection.Resolve([A, B], "a", A, takePending: true).Blocked);
+    }
+
+    [Fact]
+    public void ALayoutPreparedElsewhereBecomesTheSelection()
+    {
+        // Re-review round 1, Important 2: a Shift+F hotkey (or API) prepares A while B is selected.
+        Assert.Equal("a", GraphicsLayoutSelection.FollowPrepared("b", lastPreparedId: "", preparedId: "a"));
+        // Once followed, the operator may select another card; the same prepared layout does not pull it back.
+        Assert.Equal("b", GraphicsLayoutSelection.FollowPrepared("b", lastPreparedId: "a", preparedId: "a"));
+        // Nothing prepared, or the prepare released: the selection stands.
+        Assert.Equal("b", GraphicsLayoutSelection.FollowPrepared("b", lastPreparedId: "a", preparedId: null));
+        // A different layout prepared later is followed again.
+        Assert.Equal("c", GraphicsLayoutSelection.FollowPrepared("b", lastPreparedId: "a", preparedId: "c"));
+    }
 }

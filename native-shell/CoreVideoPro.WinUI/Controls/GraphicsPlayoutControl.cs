@@ -58,7 +58,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private readonly Grid _header = new() { ColumnSpacing = 8 };
     private readonly StackPanel _list = new() { Spacing = 8 };
     private readonly StackPanel _layouts = new() { Spacing = 6 };
-    private string _layoutsSignature = "", _selectedLayoutId = "";
+    private string _layoutsSignature = "", _selectedLayoutId = "", _lastPreparedLayoutId = "";
     private readonly StackPanel _inspector = new() { Spacing = 10 };
     private readonly TextBlock _status = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Button _add;
@@ -254,7 +254,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         var layouts = playout.Layouts;
         var preview = studio.PreviewSceneId ?? "";
         var progressSignature = progress is null ? "" : JsonSerializer.Serialize(progress);
-        var signature = $"{busy}|{_selectedLayoutId}|{playout.PreparedLayout?.Layout.Id}|{preview}|{rows.Count}|{studio.GraphicsLayoutTakePending}|{progressSignature}|" + string.Join('|', layouts.Select(l => $"{l.Id}:{l.Name}:{l.SceneId}:{string.Join(',', l.RowIds)}:{l.Hotkey}{(l.PlayOutOthers ? 1 : 0)}:{l.RowSettings.Count}:{LayoutSummary(studio, l, rows)}"));
+        // A layout prepared by any path (Shift+F hotkey, API, Companion, automation) becomes the selection, so the
+        // outline and Cue/Take follow what the next Take airs (re-review round 1, Important 2).
+        var preparedId = playout.PreparedLayout?.Layout.Id;
+        _selectedLayoutId = GraphicsLayoutSelection.FollowPrepared(_selectedLayoutId, _lastPreparedLayoutId, preparedId);
+        _lastPreparedLayoutId = preparedId ?? "";
+        var signature = $"{busy}|{_selectedLayoutId}|{preparedId}|{preview}|{rows.Count}|{studio.GraphicsLayoutTakePending}|{progressSignature}|" + string.Join('|', layouts.Select(l => $"{l.Id}:{l.Name}:{l.SceneId}:{string.Join(',', l.RowIds)}:{l.Hotkey}{(l.PlayOutOthers ? 1 : 0)}:{l.RowSettings.Count}:{LayoutSummary(studio, l, rows)}"));
         if (signature == _layoutsSignature) return;
         _layoutsSignature = signature; _layouts.Children.Clear();
         var header = new Grid { ColumnSpacing = 8 };
@@ -269,16 +274,16 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         }
         // What is outlined is what Cue and Take act on: the selected card wins over a prepared layout
         // (review Task 4, Important 1). Acting on another layout cancels the prepared one first.
-        var choice = GraphicsLayoutSelection.Resolve(layouts, _selectedLayoutId, playout.PreparedLayout?.Layout);
+        var choice = GraphicsLayoutSelection.Resolve(layouts, _selectedLayoutId, playout.PreparedLayout?.Layout, studio.GraphicsLayoutTakePending);
         var selected = choice.Target;
         var replaces = choice.ReplacesPrepared ? $" Cancels the prepared {playout.PreparedLayout?.Layout.Name} first." : "";
         if (selected is not null)
         {
             // A card click only selects (spec 6.1); Cue is the explicit step that changes Preview.
             var cue = StudioBrushes.ChipButton(GraphicsOperateWords.Cue);
-            cue.IsEnabled = !busy;
+            cue.IsEnabled = !busy && !choice.Blocked;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cue, "Cue shot layout " + selected.Name);
-            ToolTipService.SetToolTip(cue, $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces);
+            ToolTipService.SetToolTip(cue, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces);
             cue.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutCue, selected.Id);
             actions.Children.Add(cue);
         }
@@ -287,9 +292,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var guarded = selected.RowSettings.Count > 0;
             var label = guarded ? GraphicsOperateWords.Take : GraphicsOperateWords.CueAndTake;
             var take = StudioBrushes.ChipButton(label);
-            take.IsEnabled = !busy;
+            take.IsEnabled = !busy && !choice.Blocked;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(take, label + " shot layout " + selected.Name);
-            if (replaces.Length > 0) ToolTipService.SetToolTip(take, label + " " + selected.Name + "." + replaces);
+            if (replaces.Length > 0) ToolTipService.SetToolTip(take, choice.Blocked ? GraphicsLayoutSelection.BlockedReason : label + " " + selected.Name + "." + replaces);
             take.Click += async (_, _) => await ActOnLayoutAsync(GraphicsPlayoutActions.LayoutTake, selected.Id);
             actions.Children.Add(take);
         }
@@ -327,6 +332,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         if (_attached is not { } studio) return;
         if (studio.GraphicsPlayout.PreparedLayout is { } prepared && prepared.Layout.Id != layoutId)
         {
+            // Re-checked at click time: never cancel a prepared layout whose guarded Take awaits the core.
+            if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return; }
             try
             {
                 var cancelled = await studio.GraphicsPlayout.CancelLayoutAsync();
