@@ -9,6 +9,7 @@
 #include "graphics/GraphicsClock.h"
 #include "graphics/GraphicsAutomation.h"
 #include "graphics/GraphicsSlots.h"
+#include "graphics/GraphicsSceneTies.h"
 #include <functional>
 #include <map>
 #include <deque>
@@ -88,7 +89,15 @@ class GraphicsInstances {
     bool fieldsReady = false;
   };
   struct Instance {
-    std::string id, templateId, scope, sceneId, label;
+    std::string id, templateId, scope, label;
+    // Scene ties (P3): "only in" sceneIds (+ followScene) for scope "scene",
+    // "all except" exceptSceneIds for scope "global".
+    GraphicsSceneTies ties;
+    // Operator Hide while in its scenes: held down until Program next enters
+    // the set (Task 2). tieRefusal: why the last cut did not enter it.
+    bool tieHiddenUntilEntry = false;
+    std::string tieRefusal;
+    bool showByScene = false;
     int rackOrder=0;
     std::shared_ptr<const Revision> draft, cue, pendingCue, program, clockProgramPending;
     std::shared_ptr<GraphicsClockController> clock;

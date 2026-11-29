@@ -400,8 +400,8 @@ bool GraphicsInstances::apply(const Json& command) {
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
-      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
-      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
+      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
+      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene"}},
       {"graphics-instance-cue", {"rideTake", "cueOwner"}}, {"graphics-instance-trigger", {"action", "target", "cueOwner"}},
       {"graphics-clock-control", {"action","configuration","expectedClockRevision"}},
       {"graphics-instance-remove", {}}, {"graphics-program-clear", {"channel"}},
@@ -426,6 +426,10 @@ bool GraphicsInstances::apply(const Json& command) {
     else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
     else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-slot-group");}
     else if(key=="replaceTiming") {if(!value.isString() || (value.asString()!="overlap" && value.asString()!="wait")) return finish(requestId,false,"invalid-slot-settings");}
+    // Scene ties (P3): lists are arrays and followScene a bool; contents are
+    // checked by readGraphicsSceneTies.
+    else if(key=="sceneIds" || key=="exceptSceneIds") {if(!value.isArray()) return finish(requestId,false,"invalid-scope");}
+    else if(key=="followScene") {if(!value.isBool()) return finish(requestId,false,"invalid-scope");}
     else if(key=="lowerThirdSuspendsTileNames") {if(!value.isBool()) return finish(requestId,false,"invalid-slot-settings");}
     else if (key == "cueOwner") {
       if (!value.isString() || !validId(value.asString()))
@@ -536,7 +540,7 @@ bool GraphicsInstances::apply(const Json& command) {
       if(target==instances_.end()) return finish(requestId,false,"graphics-automation-target-missing");
       const auto& instance=target->second;
       const auto family=instance.draft->definition?instance.draft->definition->document().getString("family"):"lower-third";
-      if(family!="lower-third" || (instance.scope=="scene" && instance.sceneId!=rule.sceneId)) return finish(requestId,false,"graphics-automation-scope-or-family-conflict");
+      if(family!="lower-third" || (instance.ties.scoped() && !instance.ties.ties(rule.sceneId))) return finish(requestId,false,"graphics-automation-scope-or-family-conflict");
     }
     for(const auto& [_,value]:texts.asObject()) {
       auto binding=GraphicsSourceCatalog::read(*value.get("binding"));
@@ -630,11 +634,8 @@ bool GraphicsInstances::apply(const Json& command) {
       return finish(requestId, false, refusal);
     Instance instance;
     instance.id = id; instance.templateId = templateId;instance.label=templateId;instance.rackOrder=int(instances_.size());
-    instance.scope = body->getString("scope"); instance.sceneId = body->getString("sceneId");
-    if ((instance.scope != "global" && instance.scope != "scene") ||
-        (instance.scope == "scene" && (instance.sceneId.empty() || instance.sceneId.size() > 256)) ||
-        (instance.scope == "global" && !instance.sceneId.empty()))
-      return finish(requestId, false, "invalid-scope");
+    if (const auto refusal = readGraphicsSceneTies(*body, instance.scope, instance.ties); !refusal.empty())
+      return finish(requestId, false, refusal);
     // Slots (P2): absent slot = free, absent stack = false. slotGroup names a
     // Tile names group and is meaningless anywhere else.
     if (const auto* slot = body->get("slot")) instance.slot = *parseGraphicsSlot(slot->asString());
@@ -682,6 +683,18 @@ bool GraphicsInstances::apply(const Json& command) {
     return finish(requestId, false, "layout-cue-requires-guarded-take");
   const auto expectedIdentity = triggerTarget == "cue" ? instance.cue : instance.draft;
   if (expected != static_cast<double>(expectedIdentity->number)) return finish(requestId, false, "revision-conflict");
+  if(type=="graphics-instance-update" && (body->get("scope") || body->get("sceneId") || body->get("sceneIds") ||
+                                          body->get("exceptSceneIds") || body->get("followScene"))) {
+    // Scene tie metadata (P3): sent alone, fully replaces every tie field, never
+    // bumps the revision and never touches Program, suspensions or occupancy.
+    // Ties apply from the next cut. Checked before the rack and slot branches.
+    static const std::set<std::string> metadataKeys{"schemaVersion","requestId","clientId","coreEpoch","instanceId","expectedRevision","target",
+                                                    "scope","sceneId","sceneIds","exceptSceneIds","followScene"};
+    for(const auto& [key,_]:body->asObject()) if(!metadataKeys.count(key)) return finish(requestId,false,"graphics-scene-tie-must-be-separate");
+    if(body->getString("target")!="cue") return finish(requestId,false,"graphics-scene-tie-must-be-separate");
+    if(const auto refusal=readGraphicsSceneTies(*body,instance.scope,instance.ties);!refusal.empty()) return finish(requestId,false,refusal);
+    return finish(requestId,true,"graphics-scene-tie-updated");
+  }
   const bool slotMetadata=type=="graphics-instance-update" && (body->get("slot") || body->get("stack") || body->get("slotGroup"));
   if(type=="graphics-instance-update" && !slotMetadata && (body->get("label") || body->get("rackOrder"))) {
     static const std::set<std::string> metadataKeys{"schemaVersion","requestId","clientId","coreEpoch","instanceId","expectedRevision","target","label","rackOrder"};
@@ -969,7 +982,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     if ((scope == ScopePass::Scene && instance.scope != "scene") ||
         (scope == ScopePass::Global && instance.scope != "global")) continue;
-    if (instance.scope == "scene" && instance.sceneId != plan.sceneId) continue;
+    if (instance.scope == "scene" && !instance.ties.ties(plan.sceneId)) continue;
     if (instance.socialExpiresAtMs && (preview || now >= *instance.socialExpiresAtMs)) continue;
     const auto revision = preview ? instance.cue : instance.program;
     if (!revision) continue;
@@ -1772,6 +1785,9 @@ bool GraphicsInstances::hasCue() const {
 }
 
 void GraphicsInstances::publish() {
+  const auto sortedIds = [](const std::set<std::string>& values) {
+    Json::Array ids; for (const auto& id : values) ids.emplace_back(id); return ids;  // std::set: sorted
+  };
   const auto suspendedIds = [](const Instance& instance) {
     Json::Array ids; for (const auto& id : instance.suspendedBy) ids.emplace_back(id); return ids;  // std::set: sorted
   };
@@ -1789,7 +1805,12 @@ void GraphicsInstances::publish() {
       {"preparationObservation", contracts::toJson(contracts::GraphicsPreparationFact{identity, instance.preparation, instance.warning})},
       {"firstCompositionObservation", firstComposition},
       {"label",instance.label},{"rackOrder",instance.rackOrder},{"instanceId", instance.id}, {"templateId", instance.templateId}, {"templateVersion", instance.draft->definition ? instance.draft->definition->version() : 1},
-      {"scope", instance.scope}, {"sceneId", instance.sceneId},
+      {"scope", instance.scope},
+      // Scene ties (P3). sceneId: the single tied id, else "" (compatibility).
+      {"sceneId", instance.ties.sceneIds.size() == 1 ? *instance.ties.sceneIds.begin() : std::string{}},
+      {"sceneIds", sortedIds(instance.ties.sceneIds)}, {"exceptSceneIds", sortedIds(instance.ties.exceptSceneIds)},
+      {"followScene", instance.ties.followScene},
+      {"tieHold", instance.tieHiddenUntilEntry ? "hidden-until-entry" : ""}, {"tieRefusal", instance.tieRefusal},
       {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
       {"occupiedSlot", instance.occupied ? std::string(graphicsSlotName(*instance.occupied)) : std::string{}},
       {"suspendedBy", suspendedIds(instance)},
