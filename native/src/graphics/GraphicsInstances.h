@@ -8,10 +8,13 @@
 #include "graphics/GraphicsPlacement.h"
 #include "graphics/GraphicsClock.h"
 #include "graphics/GraphicsAutomation.h"
+#include "graphics/GraphicsSlots.h"
 #include <functional>
 #include <map>
 #include <deque>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 
 namespace corevideo::graphics {
@@ -93,6 +96,19 @@ class GraphicsInstances {
     std::optional<double> crawlBoundaryMs, socialExpiresAtMs;
     bool crawlComplete = false;
     std::string visibility = "hidden";
+    // Slots (P2, spec 6.2). Absent slot = Free; stack = behaves as Free.
+    GraphicsSlot slot = GraphicsSlot::Free;
+    bool stack = false;
+    std::string slotGroup;
+    // The slot this instance holds on Program: set by present(), cleared when
+    // Program presence ends or the instance is replaced.
+    std::optional<GraphicsSlot> occupied;
+    std::set<std::string> suspendedBy;
+    std::string replacedBy;
+    // Wait-for-exit replace timing (Task 3).
+    std::string slotWaitFor;
+    std::shared_ptr<const Revision> slotWaitRevision;
+    std::shared_ptr<const GraphicsPreparedResource> slotWaitResource;
   };
   static bool validId(const std::string& value);
   std::vector<const Instance*> orderedInstances() const;
@@ -109,6 +125,11 @@ class GraphicsInstances {
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);
   void publish();
   void show(Instance& instance, bool fromCue = false);
+  GraphicsSlot effectiveSlot(const Instance&) const;
+  bool claimSlot(Instance& incoming);
+  void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>);
+  void evict(Instance& occupant, const std::string& by);
+  void endProgramPresence(Instance&);
   static void clearCue(Instance& instance);
   void startHide(Instance& instance);
   bool updateTemplates();
@@ -129,6 +150,10 @@ class GraphicsInstances {
   std::optional<GraphicsSourceCatalog> sources_;
   uint64_t revisionClock_ = 0;
   rpc::Json lastResult_;
+  // Instances replaced / suspended by the command being applied; reported on
+  // its result and operation record, cleared at the start of apply().
+  std::vector<std::string> lastReplaced_, lastSuspended_;
+  GraphicsSlotSettings slotSettings_;
   GraphicsTemplateRegistry templates_;
   std::shared_ptr<GraphicsTemplateDraft> authoringCompiler_;
   std::shared_ptr<const void> authoringPublication_;

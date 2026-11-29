@@ -346,6 +346,13 @@ bool GraphicsInstances::finish(const std::string& id, bool accepted, const std::
     result["currentRevision"] = double(found->second.draft->number);
     lastResult_ = std::move(result);
   }
+  if (!lastReplaced_.empty() || !lastSuspended_.empty()) {
+    auto result = lastResult_.asObject();
+    const auto list = [](const std::vector<std::string>& ids) { Json::Array out; for (const auto& id : ids) out.emplace_back(id); return out; };
+    if (!lastReplaced_.empty()) result["replacedInstanceIds"] = list(lastReplaced_);
+    if (!lastSuspended_.empty()) result["suspendedInstanceIds"] = list(lastSuspended_);
+    lastResult_ = std::move(result);
+  }
   if (!pendingFingerprint_.empty()) {
     operations_.push_back({pendingClient_, id, std::move(pendingFingerprint_), lastResult_,monotonicMs_()});
     if (operations_.size() > 256) operations_.pop_front();
@@ -359,6 +366,7 @@ bool GraphicsInstances::apply(const Json& command) {
   updateClocks();
   advanceAnimations();
   pendingFingerprint_.clear(); pendingClient_.clear(); pendingInstance_.clear();
+  lastReplaced_.clear(); lastSuspended_.clear();
   const auto type = command.getString("type");
   const auto* body = command.get("graphics");
   if (!body || !body->isObject()) return finish("", false, "missing-graphics-request");
@@ -372,8 +380,8 @@ bool GraphicsInstances::apply(const Json& command) {
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
-      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image"}},
-      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image"}},
+      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
+      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
       {"graphics-instance-cue", {"rideTake", "cueOwner"}}, {"graphics-instance-trigger", {"action", "target", "cueOwner"}},
       {"graphics-clock-control", {"action","configuration","expectedClockRevision"}},
       {"graphics-instance-remove", {}}, {"graphics-program-clear", {"channel"}},
@@ -387,6 +395,9 @@ bool GraphicsInstances::apply(const Json& command) {
     if (!common.count(key) && !allowed->second.count(key)) return finish(requestId, false, "unsupported-request-field");
     if(key=="includeThumbnails") {if(!value.isBool()) return finish(requestId,false,"invalid-thumbnail-demand");}
     else if(key=="rideTake") {if(!value.isBool()) return finish(requestId,false,"invalid-ride-take");}
+    else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
+    else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
+    else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-slot-group");}
     else if (key == "cueOwner") {
       if (!value.isString() || !validId(value.asString()))
         return finish(requestId, false, "invalid-cue-owner");
@@ -494,7 +505,7 @@ bool GraphicsInstances::apply(const Json& command) {
     if(accepted && (action=="disarm" || action=="hold" || action=="set-mode" || action=="hide-automatic")) {
       for(const auto& id:owned) {
         auto& instance=instances_.at(id);instance.showPending=instance.updatePending=false;
-        if(action=="hide-automatic") {instance.timeline.clear(); instance.layered.clear();instance.program.reset();instance.programResource.reset();instance.currentlyComposed=false;instance.visibility="hidden";}
+        if(action=="hide-automatic") {endProgramPresence(instance);instance.timeline.clear(); instance.layered.clear();instance.program.reset();instance.programResource.reset();instance.currentlyComposed=false;instance.visibility="hidden";}
       }
       if(action=="hide-automatic") automation_.clear();
     }
@@ -508,7 +519,7 @@ bool GraphicsInstances::apply(const Json& command) {
       for(auto& [_,instance]:instances_) {
         const auto definition=instance.draft->definition;
         if((definition?definition->document().getString("family"):"lower-third")!=family) continue;
-        instance.program.reset();instance.clockProgramPending.reset();instance.programResource.reset();instance.timeline.clear(); instance.layered.clear();
+        endProgramPresence(instance);instance.program.reset();instance.clockProgramPending.reset();instance.programResource.reset();instance.timeline.clear(); instance.layered.clear();
         instance.awaitingEntrance=instance.showPending=instance.updatePending=instance.currentlyComposed=false;instance.visibility="hidden";instance.firstDrawSubmittedFrame=0;
       }
       if(family=="lower-third") automation_.clear();
@@ -522,6 +533,7 @@ bool GraphicsInstances::apply(const Json& command) {
     // Do not silently interpret a selective channel request as clearing all.
     if (body->getString("channel") != "all") return finish(requestId, false, "unsupported-channel");
     for (auto& [_, instance] : instances_) {
+      endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
       instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
@@ -559,6 +571,12 @@ bool GraphicsInstances::apply(const Json& command) {
         (instance.scope == "scene" && (instance.sceneId.empty() || instance.sceneId.size() > 256)) ||
         (instance.scope == "global" && !instance.sceneId.empty()))
       return finish(requestId, false, "invalid-scope");
+    // Slots (P2): absent slot = free, absent stack = false. slotGroup names a
+    // Tile names group and is meaningless anywhere else.
+    if (const auto* slot = body->get("slot")) instance.slot = *parseGraphicsSlot(slot->asString());
+    if (const auto* stack = body->get("stack")) instance.stack = stack->asBool();
+    instance.slotGroup = body->getString("slotGroup");
+    if (!instance.slotGroup.empty() && instance.slot != GraphicsSlot::TileNames) return finish(requestId, false, "invalid-slot-group");
     Revision revision;
     revision.number = revisionClock_ + 1;
     revision.appearance=defaultAppearance(templateId);
@@ -608,7 +626,8 @@ bool GraphicsInstances::apply(const Json& command) {
     return finish(requestId, false, "layout-cue-requires-guarded-take");
   const auto expectedIdentity = triggerTarget == "cue" ? instance.cue : instance.draft;
   if (expected != static_cast<double>(expectedIdentity->number)) return finish(requestId, false, "revision-conflict");
-  if(type=="graphics-instance-update" && (body->get("label") || body->get("rackOrder"))) {
+  const bool slotMetadata=type=="graphics-instance-update" && (body->get("slot") || body->get("stack") || body->get("slotGroup"));
+  if(type=="graphics-instance-update" && !slotMetadata && (body->get("label") || body->get("rackOrder"))) {
     static const std::set<std::string> metadataKeys{"schemaVersion","requestId","clientId","coreEpoch","instanceId","expectedRevision","target","label","rackOrder"};
     for(const auto& [key,_]:body->asObject()) if(!metadataKeys.count(key)) return finish(requestId,false,"graphics-rack-metadata-must-be-separate");
     const auto label=body->getString("label",instance.label);const auto order=body->getNumber("rackOrder",instance.rackOrder);
@@ -619,6 +638,21 @@ bool GraphicsInstances::apply(const Json& command) {
       else if(previous>order && other.rackOrder>=order && other.rackOrder<previous) ++other.rackOrder;
     }
     instance.label=label;instance.rackOrder=int(order);return finish(requestId,true,"graphics-rack-metadata-updated");
+  }
+  if(slotMetadata) {
+    // Slot metadata (P2): never bumps the revision and never touches Program.
+    // An on-air instance keeps the slot it occupies until its next Show.
+    static const std::set<std::string> metadataKeys{"schemaVersion","requestId","clientId","coreEpoch","instanceId","expectedRevision","target","slot","stack","slotGroup"};
+    for(const auto& [key,_]:body->asObject()) if(!metadataKeys.count(key)) return finish(requestId,false,"graphics-slot-metadata-must-be-separate");
+    if(body->getString("target")!="cue") return finish(requestId,false,"graphics-slot-metadata-must-be-separate");
+    const auto* slotValue=body->get("slot");
+    const auto slot=slotValue?*parseGraphicsSlot(slotValue->asString()):instance.slot;
+    // Leaving Tile names drops the group unless one is sent (and refused).
+    const auto group=body->get("slotGroup")?body->getString("slotGroup"):slot==GraphicsSlot::TileNames?instance.slotGroup:std::string{};
+    if(!group.empty() && slot!=GraphicsSlot::TileNames) return finish(requestId,false,"invalid-slot-group");
+    instance.slot=slot;instance.slotGroup=group;
+    if(const auto* stack=body->get("stack")) instance.stack=stack->asBool();
+    return finish(requestId,true,"graphics-slot-metadata-updated");
   }
   if(!automationApplying_ && (type=="graphics-instance-update" || type=="graphics-instance-cue" || type=="graphics-instance-trigger" || type=="graphics-instance-remove")) {
     if(automation_.owns(id)) instance.showPending=instance.updatePending=false;
@@ -774,6 +808,7 @@ bool GraphicsInstances::apply(const Json& command) {
     instance.crawlBoundaryMs.reset();
     instance.showPending = instance.updatePending = false;
     if (action == "clear") {
+      endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
       instance.firstDrawSubmittedFrame = 0;
     } else {
@@ -960,6 +995,7 @@ void GraphicsInstances::observeSources(const std::vector<modules::ZoomEnginePart
       // Retire an obsolete subject before composing the changed video. A prior
       // explicit update to a valid replacement remains an explicit reveal intent.
       instance.showPending = instance.showPending || (instance.updatePending && draftValid);
+      endProgramPresence(instance);
       instance.updatePending = false; instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.timeline.clear(); instance.layered.clear();
       instance.visibility = "hidden"; instance.firstDrawSubmittedFrame = 0;
     }
@@ -1186,7 +1222,63 @@ void GraphicsInstances::startEntrance(Instance& instance, double now) {
 }
 
 void GraphicsInstances::show(Instance& instance, bool fromCue) {
-  const auto revision = fromCue ? instance.cue : instance.draft;
+  auto revision = fromCue ? instance.cue : instance.draft;
+  auto resource = fromCue ? instance.cueResource : instance.draftResource;
+  if (claimSlot(instance)) present(instance, std::move(revision), std::move(resource));
+}
+
+GraphicsSlot GraphicsInstances::effectiveSlot(const Instance& instance) const {
+  return instance.stack ? GraphicsSlot::Free : instance.slot;
+}
+
+// Program presentation claims the slot: every other occupant (for Tile names,
+// only another group) is replaced with its own exit. Replace timing "overlap"
+// presents the incoming instance at once, as its occupant's exit starts.
+bool GraphicsInstances::claimSlot(Instance& incoming) {
+  const auto slot = effectiveSlot(incoming);
+  if (slot == GraphicsSlot::Free) return true;
+  for (auto& [id, other] : instances_) {
+    if (id == incoming.id || other.occupied != slot) continue;
+    if (slot == GraphicsSlot::TileNames && other.slotGroup == incoming.slotGroup) continue;
+    evict(other, incoming.id);
+  }
+  return true;
+}
+
+void GraphicsInstances::evict(Instance& occupant, const std::string& by) {
+  occupant.replacedBy = by;
+  occupant.occupied.reset();
+  lastReplaced_.push_back(occupant.id);
+  // A replacement is an operator decision: a rule never re-fights it (the
+  // commitLayoutTake precedent).
+  automation_.manual(occupant.id);
+  if (occupant.visibility != "suspended") {
+    startHide(occupant);
+    // Publish the exit now (advanceAnimations may erase instances, so it is
+    // not run inside claimSlot's walk); hidden is retired by the next tick.
+    if (occupant.program) {
+      const auto now = monotonicMs_();
+      occupant.visibility = layered(*occupant.program) ? occupant.layered.visibility(now) : occupant.timeline.phase(now);
+    }
+    return;
+  }
+  // A suspended occupant is already off screen: clear it without a second exit.
+  endProgramPresence(occupant);
+  occupant.crawlBoundaryMs.reset();
+  occupant.showPending = occupant.updatePending = false;
+  occupant.program.reset(); occupant.clockProgramPending.reset(); occupant.awaitingEntrance = false; occupant.programResource.reset();
+  occupant.timeline.clear(); occupant.layered.clear(); occupant.visibility = "hidden"; occupant.firstDrawSubmittedFrame = 0;
+}
+
+void GraphicsInstances::endProgramPresence(Instance& instance) {
+  instance.occupied.reset();
+}
+
+void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revision> revision,
+                                std::shared_ptr<const GraphicsPreparedResource> resource) {
+  const auto slot = effectiveSlot(instance);
+  instance.occupied = slot == GraphicsSlot::Free ? std::nullopt : std::optional<GraphicsSlot>(slot);
+  instance.replacedBy.clear();
   if (instance.socialExpiresAtMs) instance.socialExpiresAtMs = monotonicMs_() + 15000;
   const bool starting = !instance.program;
   if (instance.program != revision) instance.firstDrawSubmittedFrame = 0;
@@ -1194,7 +1286,7 @@ void GraphicsInstances::show(Instance& instance, bool fromCue) {
   setProgramRevision(instance, revision);
   const auto family=revision->definition?revision->definition->document().getString("family"):"lower-third";
   if(family=="lower-third" || family=="bug") managedFamilies_.insert(family);
-  instance.programResource = fromCue ? instance.cueResource : instance.draftResource;
+  instance.programResource = std::move(resource);
   instance.crawlBoundaryMs.reset();
   const double entranceMs = (layered(*revision) ? motionTotal(revision->definition->motionSummary(), revision->entrance, true) :
       (revision->entrance.type != "none" ? revision->entrance.durationMs : 0)) / revision->speed;
@@ -1232,6 +1324,7 @@ std::string GraphicsInstances::unavailableLayoutCue(const std::string& owner,
 bool GraphicsInstances::commitLayoutTake(const std::string& owner,
     const std::vector<LayoutCue>& cues, bool playOutOthers) {
   if (cues.empty() || !unavailableLayoutCue(owner, cues).empty()) return false;
+  lastReplaced_.clear(); lastSuspended_.clear();
   if (playOutOthers) {
     for (auto& entry : instances_) {
       const auto& id = entry.first;
@@ -1259,6 +1352,7 @@ void GraphicsInstances::clearCue(Instance& instance) {
 }
 
 void GraphicsInstances::promoteCuedForTake() {
+  lastReplaced_.clear(); lastSuspended_.clear();
   bool changed = false;
   for (auto& [_, instance] : instances_) {
     if (!instance.cued || !instance.rideTake || !instance.cue) continue;
@@ -1303,6 +1397,7 @@ bool GraphicsInstances::updateClocks() {
     }
     if(instance.program && instance.program->templateFields.getString("time")!=text) instance.clockProgramPending=revise(instance.program);
     if(sample->getString("finishAction")=="hide") {
+      endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.programResource.reset(); instance.timeline.clear(); instance.layered.clear();
       instance.awaitingEntrance=false; instance.visibility="hidden"; instance.showPending=instance.updatePending=false;
     }
@@ -1328,6 +1423,7 @@ bool GraphicsInstances::advanceAnimations() {
     const auto phase = useLayers ? instance.layered.visibility(now) : instance.timeline.phase(now);
     if (phase != instance.visibility) { instance.visibility = phase; changed = true; }
     if (phase == "hidden" && instance.program) {
+      endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0; changed = true;
     }
@@ -1340,6 +1436,9 @@ bool GraphicsInstances::hasCue() const {
 }
 
 void GraphicsInstances::publish() {
+  const auto suspendedIds = [](const Instance& instance) {
+    Json::Array ids; for (const auto& id : instance.suspendedBy) ids.emplace_back(id); return ids;  // std::set: sorted
+  };
   Json::Array rows;
   for (const auto* item : orderedInstances()) {
     const auto& instance=*item;
@@ -1355,6 +1454,10 @@ void GraphicsInstances::publish() {
       {"firstCompositionObservation", firstComposition},
       {"label",instance.label},{"rackOrder",instance.rackOrder},{"instanceId", instance.id}, {"templateId", instance.templateId}, {"templateVersion", instance.draft->definition ? instance.draft->definition->version() : 1},
       {"scope", instance.scope}, {"sceneId", instance.sceneId},
+      {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
+      {"occupiedSlot", instance.occupied ? std::string(graphicsSlotName(*instance.occupied)) : std::string{}},
+      {"suspendedBy", suspendedIds(instance)},
+      {"replacedBy", instance.replacedBy}, {"slotWaitFor", instance.slotWaitFor},
       {"clock",instance.clockSample ? *instance.clockSample : Json{}},
       {"crawlPlayback", instance.programResource && instance.programResource->crawl ?
           (instance.crawlComplete ? "complete" : instance.crawlClock.paused() ? "paused" : "playing") : ""},
@@ -1397,9 +1500,22 @@ void GraphicsInstances::publish() {
       {"programStyle", instance.program ? styleState(instance.program->appearance) : Json{}},
       {"programPalette", instance.program ? instance.program->palette : Json{}}});
   }
+  Json::Object occupancy;
+  const auto ordered = orderedInstances();
+  for (size_t index = 0; index < kGraphicsSlotNames.size(); ++index) {
+    const auto slot = static_cast<GraphicsSlot>(index);
+    if (slot == GraphicsSlot::Free) continue;
+    Json::Array ids;
+    for (const auto* item : ordered) if (item->occupied == slot) ids.emplace_back(item->id);
+    occupancy[std::string(kGraphicsSlotNames[index])] = std::move(ids);
+  }
+  Json slots = Json::Object{{"replaceTiming", slotSettings_.waitForExit ? "wait" : "overlap"},
+      {"lowerThirdSuspendsTileNames", slotSettings_.lowerThirdSuspendsTileNames},
+      {"configured", slotSettings_.configured}, {"revision", double(slotSettings_.revision)},
+      {"occupancy", std::move(occupancy)}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
-  snapshot_ = Json::Object{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)},
+  snapshot_ = Json::Object{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)},
       {"resourceBudgetAtStatePublication", Json::Object{{"kind", "allocation-model"},{"residentResources",double(budget.residentResources)},{"residentHighWater",double(budget.residentHighWater)},{"residentLimit",double(budget.residentLimit)},
           {"cpuBytes", double(budget.cpuBytes)}, {"gpuBytes", double(budget.gpuBytes)},
           {"activePreparations", double(budget.activePreparations)}, {"cpuHighWater", double(budget.cpuHighWater)},
