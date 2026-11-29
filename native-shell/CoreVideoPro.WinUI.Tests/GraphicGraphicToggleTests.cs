@@ -38,4 +38,14 @@ public sealed class GraphicGraphicToggleTests
         Assert.Equal("rowId is required.", StudioControlSurface.RowToggleRefusal(Lookup, "")!.Error);
         Assert.Null(StudioControlSurface.RowToggleRefusal(Lookup, "headline"));
     }
+
+    [Fact]
+    public void StudioAssignIsRetiredAndSaysWhatToDoInstead()
+    {
+        Assert.Equal("Studio look assignment was retired in 1.3. Add the design to Show graphics instead.", StudioControlSurface.StudioLookAssignmentRetired);
+        Assert.Contains("graphics.studio.assign", StudioControlSurface.SupportedActionIds);
+        var action = ControlActionRegistry.Actions.Single(a => a.Id == "graphics.studio.assign");
+        Assert.Contains("Retired in 1.3", action.Description, StringComparison.Ordinal);
+        Assert.Contains(StudioControlSurface.StudioLookAssignmentRetired, action.Description, StringComparison.Ordinal);
+    }
 }

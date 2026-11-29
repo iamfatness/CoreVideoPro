@@ -1170,7 +1170,10 @@ makes the Take carry them:
 - The workspace's Studio-look assignment UI (Use in Studio, Studio look caption,
   follow-source checkbox, Remove Studio assignment) is gone; its guidance reads
   "Add it to Show graphics, then Show it from the rail in Studio." A stored
-  assignment is ignored.
+  assignment is ignored. `graphics.studio.assign` keeps its id but always refuses
+  with "Studio look assignment was retired in 1.3. Add the design to Show
+  graphics instead." `GraphicsStarterWorkflow.AddAsync` (Save graphics) never
+  assigns; its success message points to the Studio rail.
 - The Graphics page's "Existing overlay controls" drawer (Live keyer, legacy
   lower-third designer, Brand kit) is gone. Until Task 11 turns them into Web
   page and Caption rows, **Browser overlays** (DSK) and **Captions** keep their

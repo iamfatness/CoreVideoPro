@@ -36,7 +36,7 @@ public sealed partial class GraphicsWorkspaceControl
         _starterHome.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var welcome = new StackPanel { Spacing = 6 };
         welcome.Children.Add(new TextBlock { Text = "1. Choose a show look", FontSize = 26 });
-        welcome.Children.Add(Copy("Choose a look → personalize its colors and logo → Use this look in Studio. Nothing goes on air while you experiment."));
+        welcome.Children.Add(Copy("Choose a look → personalize its colors and logo → Save graphics, then Show them from the rail in Studio. Nothing goes on air while you experiment."));
         _starterHome.Children.Add(welcome);
         for (var i = 0; i < 2; i++) { _starterCards.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); _starterCards.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); }
         Grid.SetRow(_starterCards, 1); _starterHome.Children.Add(_starterCards);
@@ -133,7 +133,7 @@ public sealed partial class GraphicsWorkspaceControl
         _starterAdding = true; RefreshStarterChrome();
         try {
             if(library is null){_starterFeedback.Text="The Graphics document is unavailable. Your private edits were kept.";return;}
-            var result=await GraphicsStarterWorkflow.AddAsync(session,library,_starterDrafts,false,true);
+            var result=await GraphicsStarterWorkflow.AddAsync(session,library,_starterDrafts);
             _starterNotice.Text=_starterFeedback.Text=result.Message;
             if(result.Added)_activeStarter=null;
         } catch(Exception ex) when(ex is not OutOfMemoryException) {

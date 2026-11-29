@@ -348,7 +348,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.studio.assign", title: "Assign lower third to Studio", description: "Pin the current private lower-third draft for the next Studio Show.", params: [
+            action: ControlAction(id: "graphics.studio.assign", title: "Assign lower third to Studio", description: "Retired in 1.3: always refused (\"Studio look assignment was retired in 1.3. Add the design to Show graphics instead.\"). Lower thirds play from the Graphics playlist's Guest row.", params: [
                 ControlParam(name: "followProgramSource", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),

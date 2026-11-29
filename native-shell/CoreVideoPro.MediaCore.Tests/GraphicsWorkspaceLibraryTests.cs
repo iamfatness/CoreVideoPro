@@ -121,11 +121,42 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         var library=new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(DocumentPath),session);
         Assert.True(await library.AssignStudioLowerThirdAsync(true));
         var previous=library.Document.StudioLowerThird;
-        var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state),true,true);
-        Assert.True(result.Added);Assert.False(result.Saved);Assert.False(result.StudioAssigned);
+        var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state));
+        Assert.True(result.Added);Assert.False(result.Saved);
+        Assert.DoesNotContain("Studio look", result.Message, StringComparison.Ordinal);
         Assert.Equal(previous,library.Document.StudioLowerThird);
         Assert.Equal(7,state.Instances.Single(i=>i.InstanceId=="featured").ProgramRevision);
         Assert.All(commands,c=>Assert.Contains(c,new[] {"graphics.instance.create","graphics.instance.update"}));
+    }
+    // P1 Task 10 fix round 2: Studio look assignment was retired; a successful Save graphics says where graphics go next.
+    [Fact]
+    public async Task StarterSaveSuccessPointsToTheRailNotUseInStudio()
+    {
+        var state=State with {Templates=new[] {"compact-solid","centered-title","corner-logo","clock-panel"}.Select(id=>new NativeGraphicsTemplate {
+            TemplateId=id,TemplateVersion=1,Runtime=id=="compact-solid"?"compatibility":"declarative",ManifestHash=new('c',64),
+            Definition=id=="compact-solid"?null:JsonSerializer.SerializeToElement(new {schemaVersion=1,templateId=id,templateVersion=1}),
+            Family=id=="compact-solid"?"lower-third":id=="centered-title"?"title":id=="corner-logo"?"bug":"clock"
+        }).ToArray()};
+        var session=new GraphicsWorkspaceSession((action,json,_)=>{
+            var body=JsonDocument.Parse(json).RootElement;var id=body.GetProperty("instanceId").GetString()!;
+            if(action=="graphics.instance.create")state=state with {Instances=[..state.Instances,new() {
+                InstanceId=id,Revision=1,TemplateId=body.GetProperty("templateId").GetString()!,TemplateVersion=1,
+                Fields=JsonSerializer.Deserialize<NativeGraphicsFields>(body.GetProperty("fields"),new JsonSerializerOptions(JsonSerializerDefaults.Web))!,
+                Animations=JsonSerializer.Deserialize<NativeGraphicsAnimations>(body.GetProperty("animations"),new JsonSerializerOptions(JsonSerializerDefaults.Web))!,
+                Style=new(),Scope="global"
+            }]};
+            else if(body.TryGetProperty("label",out var label)) state=state with {Instances=state.Instances.Select(i=>i.InstanceId==id?i with {Label=label.GetString()!}:i).ToArray()};
+            return Task.FromResult(new NativeGraphicsOperationResult {Accepted=true,InstanceId=id,CurrentRevision=1});
+        },()=>state);
+        session.Observe(state);
+        var library=new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(DocumentPath),session);
+        var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state));
+        Assert.True(result.Saved,result.Message);
+        Assert.Equal(GraphicsStarterWorkflow.SavedMessage,result.Message);
+        Assert.DoesNotContain("Use in Studio",result.Message,StringComparison.Ordinal);
+        Assert.DoesNotContain("Studio look",result.Message,StringComparison.Ordinal);
+        Assert.Contains("rail in Studio",result.Message,StringComparison.Ordinal);
+        Assert.Null(library.Document.StudioLowerThird);
     }
     public void Dispose() { if (Directory.Exists(_directory)) Directory.Delete(_directory, true); }
 }

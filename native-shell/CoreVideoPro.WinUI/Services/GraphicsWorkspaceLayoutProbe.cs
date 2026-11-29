@@ -150,6 +150,7 @@ internal static class GraphicsWorkspaceLayoutProbe
                 Require(card.ActualHeight>100 && point.Y>=0 && point.Y+card.ActualHeight<=workspace.ActualHeight+1,"Show template card is clipped: "+name);
             }
             await ReviewImageWriter.SaveAsync(page,Path.Combine(directory,"graphics-show-templates-1080.png"));
+            RequireNoStudioLookUi(workspace, "on the show-template home");
             Invoke(Button(workspace,"Interview"));await Task.Delay(100);page.UpdateLayout();
             Require(studio.GraphicsWorkspace.Selected is null && studio.GraphicsWorkspace.Preview?.Fields.GetProperty("name").GetString()=="Alex Rivera","Show template did not provide private sample content");
             Require(studio.GraphicsWorkspace.State?.Instances.Count==0 && studio.GraphicsLibrary.Document.StudioLowerThird is null,"Trying a template mutated the show or Studio assignment");
@@ -285,6 +286,10 @@ internal static class GraphicsWorkspaceLayoutProbe
             checks.Add("no-studio-look-assignment-ui: no Use in Studio, Studio look caption, follow-source checkbox or Remove Studio assignment anywhere in the workspace; guidance says to add to Show graphics and Show from the Studio rail; Go to Studio still navigates");
             // graphics.graphic.toggle is graphics.row.toggle under its old id (P1 Task 10 review).
             var playInUnknown = await control.InvokeAsync("graphics.playIn", new object?[] { "nope" });
+            var assign = await control.InvokeAsync("graphics.studio.assign", new object?[] { true });
+            Require(!assign.Ok && assign.Error == StudioControlSurface.StudioLookAssignmentRetired && studio.GraphicsLibrary.Document.StudioLowerThird is null,
+                $"graphics.studio.assign did not refuse with the retired reason (ok={assign.Ok}, error='{assign.Error}')");
+            checks.Add("graphics.studio.assign refuses with the retired reason and assigns nothing");
             var graphicUnknown = await control.InvokeAsync("graphics.graphic.toggle", new object?[] { "nope" });
             Require(!graphicUnknown.Ok && graphicUnknown.Error == playInUnknown.Error && graphicUnknown.Error == "Playlist row 'nope' does not exist.",
                 $"graphics.graphic.toggle did not refuse an unknown id like graphics.playIn (got '{graphicUnknown.Error}', playIn '{playInUnknown.Error}')");
@@ -298,11 +303,15 @@ internal static class GraphicsWorkspaceLayoutProbe
     }
     private static void RequireNoStudioLookUi(DependencyObject root, string where)
     {
-        string[] banned = ["Use in Studio", "Use this look in Studio", "Remove Studio assignment", "Use the Program source name and title in Studio"];
-        var buttons = Descendants(root).OfType<ContentControl>().Select(b => b.Content as string).Where(c => c is not null).ToArray();
-        var texts = Descendants(root).OfType<TextBlock>().Select(t => t.Text).ToArray();
-        foreach (var word in banned) Require(!buttons.Contains(word) && !texts.Contains(word), $"'{word}' is still offered {where}");
-        Require(!texts.Any(t => t.StartsWith("Studio look:", StringComparison.Ordinal) || t.Contains("LT in", StringComparison.Ordinal)), $"A Studio look caption or 'LT in' guidance is still shown {where}");
+        // Substring match over every visible text (TextBlocks, button/checkbox content, tooltips) under root.
+        string[] banned = ["Use in Studio", "Use this look in Studio", "Studio look", "Remove Studio assignment", "Use the Program source name and title in Studio", "LT in"];
+        static bool Shown(FrameworkElement e) { for (DependencyObject? d = e; d is not null; d = VisualTreeHelper.GetParent(d)) if (d is UIElement { Visibility: Visibility.Collapsed }) return false; return true; }
+        var texts = Descendants(root).OfType<FrameworkElement>().Where(Shown).SelectMany(e => new[] {
+            (e as TextBlock)?.Text, (e as ContentControl)?.Content as string, ToolTipService.GetToolTip(e) as string }).Where(t => !string.IsNullOrEmpty(t)).Select(t => t!).ToArray();
+        foreach (var word in banned) {
+            var hit = texts.FirstOrDefault(t => t.Contains(word, StringComparison.Ordinal));
+            Require(hit is null, $"'{word}' is still shown {where}: \"{hit}\"");
+        }
     }
     private static async Task CheckPopulatedBuilderAsync(OverlaysPage page, StudioViewModel studio,
         NativeGraphicsTemplate template, List<string> checks, string directory)

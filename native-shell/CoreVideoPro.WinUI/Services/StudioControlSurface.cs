@@ -427,7 +427,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     ? ControlInvokeResult.Success : ControlInvokeResult.Fail(workspace.Status);
             }
             case "graphics.studio.assign":
-                return await _vm.AssignGraphicsLookToStudioAsync(Bool(args,0)) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.CommandStatus);
+                // P1 Task 10: a Studio look no longer does anything on air, so the id stays but never reports success.
+                return ControlInvokeResult.Fail(StudioLookAssignmentRetired);
             case "graphics.cue.select":
                 if (_vm.GraphicsWorkspace.Busy || _vm.GraphicsWorkspace.State?.Instances.Any(i=>i.InstanceId==Str(args,0)) != true)
                     return ControlInvokeResult.Fail("The cue is unavailable or busy.");
@@ -821,6 +822,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     /// <summary>The refusal every graphics row action gives for an unknown rowId (the graphics.playIn text).</summary>
     /// <summary>P1 Task 10 review: graphics.graphic.toggle keeps its id and parameter but is graphics.row.toggle (its id
     /// argument is a playlist row id). The retired overlay list is no longer reachable from the control API.</summary>
+    /// <summary>graphics.studio.assign keeps its id but refuses: a Studio look no longer reaches air (P1 Task 10).</summary>
+    public const string StudioLookAssignmentRetired = "Studio look assignment was retired in 1.3. Add the design to Show graphics instead.";
     internal static string RouteActionId(string actionId) => actionId == "graphics.graphic.toggle" ? "graphics.row.toggle" : actionId;
     /// <summary>The row toggle's refusal for a row id that is not in the playlist: the same text graphics.playIn gives.</summary>
     internal static ControlInvokeResult? RowToggleRefusal(Func<string, GraphicsPlaylistRow?> row, string rowId) => row(rowId) is null ? RowNotFound(rowId) : null;
