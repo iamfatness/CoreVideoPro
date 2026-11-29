@@ -1,3 +1,4 @@
+using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Views;
 using Xunit;
 
@@ -51,5 +52,16 @@ public sealed class ShotLayoutMenuBuilderTests
             Assert.All(items.Where(i => !i.Enabled && !i.Separator), i => Assert.False(string.IsNullOrEmpty(i.DisabledReason)));
         }
         Assert.Equal("Cue and Take", ShotLayoutMenuBuilder.BuildItems(new("a", false, false))[1].Text);
+    }
+
+    [Fact] public void ATileNamesOnlyLayoutDisablesCueAndCueAndTakeWithItsReason()
+    {
+        var items = ShotLayoutMenuBuilder.BuildItems(new("names", false, false, BlockedReason: GraphicsTileNamesStub.NotYet));
+        foreach (var text in new[] { "Cue", "Cue and Take" })
+        {
+            var item = items.Single(i => i.Text == text);
+            Assert.False(item.Enabled); Assert.Equal(GraphicsTileNamesStub.NotYet, item.DisabledReason);
+        }
+        Assert.True(items.Single(i => i.Text == "Edit layout…").Enabled);
     }
 }

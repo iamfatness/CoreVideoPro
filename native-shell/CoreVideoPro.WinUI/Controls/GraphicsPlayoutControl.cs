@@ -483,7 +483,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (_attached is not { } studio || studio.GraphicsPlayout.Layouts.All(l => l.Id != layoutId)) return [];
         var prepared = studio.GraphicsPlayout.PreparedLayout?.Layout;
         return ShotLayoutMenuBuilder.BuildItems(new(layoutId, prepared?.Id == layoutId, studio.GraphicsLayoutTakePending,
-            BlockedByPending: studio.GraphicsLayoutTakePending && prepared is not null && prepared.Id != layoutId));
+            BlockedByPending: studio.GraphicsLayoutTakePending && prepared is not null && prepared.Id != layoutId,
+            BlockedReason: studio.GraphicsPlayout.LayoutBlockedReason(studio.GraphicsPlayout.Layout(layoutId)!)));
     }
 
     /// <summary>Runs a layout menu item through the shared dispatcher. Cue and Cue and Take select the card, then take the same path
