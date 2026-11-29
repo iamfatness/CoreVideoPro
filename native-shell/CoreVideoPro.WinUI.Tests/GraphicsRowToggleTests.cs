@@ -61,4 +61,22 @@ public sealed class GraphicsRowToggleTests
         var plan = GraphicsRowToggle.Plan(new GraphicsPlaylistRow { Id = "t", Kind = GraphicsPlaylistRow.Title, Name = "T" }, [], "", null);
         Assert.False(plan.Hide); Assert.Equal("", plan.ShowSourceId);
     }
+
+    private static GraphicsPlaylistRow GuestRow() => new() { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" };
+
+    [Fact]
+    public void TogglingANamedGuestNotOnProgramShowsItAndLeavesOthers()
+    {
+        var plan = GraphicsRowToggle.Plan(GuestRow(), ["zoom:1"], "zoom:2", null);
+        Assert.False(plan.Hide);
+        Assert.Equal("zoom:2", plan.ShowSourceId);
+    }
+
+    [Fact]
+    public void TogglingANamedGuestOnProgramHidesOnlyIt()
+    {
+        var plan = GraphicsRowToggle.Plan(GuestRow(), ["zoom:1", "zoom:2"], "zoom:1", null);
+        Assert.True(plan.Hide);
+        Assert.Equal("zoom:1", plan.HideSourceId);
+    }
 }

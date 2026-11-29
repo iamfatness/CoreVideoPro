@@ -16,9 +16,11 @@ public static class GraphicsRowToggle
     /// <param name="lastShownVariant">The names-list line this shell last showed for the row, or null.</param>
     public static Decision Plan(GraphicsPlaylistRow row, IReadOnlyCollection<string> onProgramSourceIds, string sourceId, string? lastShownVariant)
     {
-        if (onProgramSourceIds.Count > 0)
-            return new(true, sourceId.Length > 0 && onProgramSourceIds.Contains(sourceId) ? sourceId : "", "");
-        if (row.HasVariants && sourceId.Length == 0)
+        // A named source toggles THAT instance only: hide it if it is on Program, else show it and leave the others alone.
+        if (sourceId.Length > 0)
+            return onProgramSourceIds.Contains(sourceId) ? new(true, sourceId, "") : new(false, "", sourceId);
+        if (onProgramSourceIds.Count > 0) return new(true, "", "");
+        if (row.HasVariants)
         {
             var next = GraphicsPlayoutService.NextVariant(row, lastShownVariant is null ? [] : [lastShownVariant]);
             return new(false, "", next?.SourceId ?? "");
