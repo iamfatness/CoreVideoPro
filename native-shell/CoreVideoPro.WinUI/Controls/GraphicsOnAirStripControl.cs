@@ -32,11 +32,11 @@ public sealed class GraphicsOnAirStripControl : UserControl
         root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        root.Children.Add(Section("ON AIR", StudioBrushes.Air, _program, _programEmpty));
-        var preview = Section("CUED", StudioBrushes.Program, _preview, _previewEmpty); Grid.SetColumn(preview, 1); root.Children.Add(preview);
+        root.Children.Add(Section(GraphicsOperateWords.OnAirHeader, StudioBrushes.Air, _program, _programEmpty));
+        var preview = Section("CUED", StudioBrushes.Preview, _preview, _previewEmpty); Grid.SetColumn(preview, 1); root.Children.Add(preview);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(_auto);
-        _playOutAll = StudioBrushes.GhostButton("Clear all"); _playOutAll.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlayOutAll);
+        _playOutAll = StudioBrushes.GhostButton(GraphicsOperateWords.ClearAll); _playOutAll.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlayOutAll);
         _clearPreview = StudioBrushes.GhostButton("Clear cued"); _clearPreview.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PreviewClear);
         ToolTipService.SetToolTip(_playOutAll, "Hide every graphic on Program (F12 with Shift)");
         ToolTipService.SetToolTip(_clearPreview, "Clear every cued graphic; nothing rides the next Take");
@@ -90,14 +90,14 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (signature == _signature) return;
         _signature = signature;
         _program.Children.Clear(); _preview.Children.Clear(); _auto.Children.Clear();
-        foreach (var item in strip.OnProgram) _program.Children.Add(Chip(item, StudioBrushes.Air, "Hide", () => Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId), busy));
-        foreach (var item in strip.OnPreview) _preview.Children.Add(Chip(item, StudioBrushes.Program, "Clear cue", () => Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId), busy));
+        foreach (var item in strip.OnProgram) _program.Children.Add(Chip(item, StudioBrushes.Air, GraphicsOperateWords.Hide, () => Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId), busy));
+        foreach (var item in strip.OnPreview) _preview.Children.Add(Chip(item, StudioBrushes.Preview, GraphicsOperateWords.RemoveCue, () => Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId), busy));
         _programEmpty.Visibility = strip.OnProgram.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         _previewEmpty.Visibility = strip.OnPreview.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (strip.AutomationArmed) {
-            var chip = ChipShell(StudioBrushes.Program);
+            var chip = ChipShell(StudioBrushes.Pending);
             var body = (StackPanel)chip.Child;
-            body.Children.Add(new TextBlock { Text = "Armed · " + strip.AutomationMode, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Program, VerticalAlignment = VerticalAlignment.Center });
+            body.Children.Add(new TextBlock { Text = "Armed · " + strip.AutomationMode, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center });
             var disarm = StudioBrushes.ChipButton("Disarm"); disarm.IsEnabled = !busy;
             disarm.Click += async (_, _) => { if (_attached is { } s) { var ok = await s.GraphicsWorkspace.AutomationControlAsync("disarm"); if (!ok) _status.Text = s.GraphicsWorkspace.Status; } };
             body.Children.Add(disarm);
@@ -137,7 +137,8 @@ internal static class StudioBrushes
     public static Brush Field => Lookup("StudioFieldBrush", 0x0E, 0x11, 0x12);
     public static Brush Border => Lookup("StudioBorderBrush", 0x30, 0x3B, 0x46);
     public static Brush Accent => Lookup("StudioAccentBrush", 0x22, 0xC8, 0x6E);
-    public static Brush Program => Lookup("StudioProgramBrush", 0xE8, 0xA4, 0x1F);
+    public static Brush Preview => Lookup("StudioLiveBrush", 0x22, 0xC8, 0x6E);   // cued / Preview (green)
+    public static Brush Pending => Lookup("StudioProgramBrush", 0xE8, 0xA4, 0x1F); // armed, staged or waiting (amber)
     public static Brush Air => Lookup("StudioAirBrush", 0xE5, 0x43, 0x3F);
     public static Brush Text => Lookup("StudioTextBrush", 0xE9, 0xED, 0xEF);
     public static Brush Muted => Lookup("StudioMutedBrush", 0x8B, 0x94, 0x9B);

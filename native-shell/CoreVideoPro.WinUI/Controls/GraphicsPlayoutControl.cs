@@ -61,7 +61,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         left.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); left.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        header.Children.Add(new TextBlock { Text = "PLAYLIST", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(new TextBlock { Text = GraphicsOperateWords.ShowGraphicsHeader, FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center });
         _add = StudioBrushes.GhostButton("＋ Add graphic"); _add.Click += async (_, _) => await AddGraphicAsync();
         _socialReview.Click += async (_, _) => await OpenSocialReviewAsync();
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -168,7 +168,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         if (strip.OnProgram.Any(i => i.InstanceId == instanceId)) return AirState.Program;
         return strip.OnPreview.Any(i => i.InstanceId == instanceId) ? AirState.Preview : AirState.Off;
     }
-    private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Preview => StudioBrushes.Program, _ => StudioBrushes.Dim };
+    private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Preview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
     private static string Caption(GraphicsPlaylistRow row) => row.Kind switch {
         GraphicsPlaylistRow.Guest => row.FollowSources ? "Guest · names from Sources" : "Guest",
         GraphicsPlaylistRow.Title => row.HasVariants ? $"Names list · {row.Variants.Count} · hotkey steps through" : "Title", GraphicsPlaylistRow.Logo => "Logo", GraphicsPlaylistRow.LiveBug => "Live bug",
@@ -219,7 +219,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        header.Children.Add(new TextBlock { Text = "SHOT LAYOUTS", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(new TextBlock { Text = GraphicsOperateWords.ShotLayoutsHeader, FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center });
         if (rows.Count == 0) {
             // First open: the layouts appear once the default playlist exists (its presets install with it).
             var note = new TextBlock { Text = "Appear once you have graphics.", FontSize = 11, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
@@ -229,7 +229,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         if (selected is not null && (selected.RowSettings.Count == 0 || playout.PreparedLayout is not null))
         {
             var guarded = selected.RowSettings.Count > 0;
-            var label = studio.GraphicsLayoutTakePending ? "Check Take" : guarded ? "Take" : "Cue and Take";
+            var label = guarded ? GraphicsOperateWords.Take : GraphicsOperateWords.CueAndTake;
             var take = StudioBrushes.ChipButton(label);
             take.IsEnabled = !busy;
             take.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.LayoutTake, selected.Id);
@@ -317,7 +317,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var scene = new ComboBox { Header = "Scene to Preview", ItemsSource = scenes.Select(s => s.Name).Prepend("No scene change").ToArray(), HorizontalAlignment = HorizontalAlignment.Stretch,
                 SelectedIndex = existing is null ? 0 : Math.Max(0, Array.FindIndex(scenes, s => s.Id == existing.SceneId) + 1) };
             if (existing is { SceneId.Length: > 0 } && scenes.All(s => s.Id != existing.SceneId))
-                form.Children.Add(new TextBlock { Text = $"Scene '{existing.SceneId}' is no longer in this show; this layout is refused until you pick another.", FontSize = 11, Foreground = StudioBrushes.Program, TextWrapping = TextWrapping.Wrap });
+                form.Children.Add(new TextBlock { Text = $"Scene '{existing.SceneId}' is no longer in this show; this layout is refused until you pick another.", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
             var details = new Grid { ColumnSpacing = 8 };
             details.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             details.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -339,7 +339,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var others = new ToggleSwitch { Header = "Other graphics", IsOn = existing?.PlayOutOthers == true, OnContent = "Play out Program graphics not in this layout", OffContent = "Leave other Program graphics alone" };
             form.Children.Add(others);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var error = new TextBlock { Foreground = StudioBrushes.Program, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+            var error = new TextBlock { Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
             void ShowError(string message)
             {
                 error.Text = message;
@@ -491,18 +491,18 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         object?[] target = sourceId.Length == 0 ? [rowId] : [rowId, sourceId];
         Button Add(Button button, string actionId, params object?[] args) { button.IsEnabled = !busy; button.Click += async (_, e) => await Invoke(actionId, args); panel.Children.Add(button); return button; }
         if (compact) {
-            if (state == AirState.Program) Add(StudioBrushes.ChipButton("Hide"), GraphicsPlayoutActions.PlayOut, instanceId);
-            else Add(StudioBrushes.ChipButton("Show"), GraphicsPlayoutActions.PlayIn, target);
+            if (state == AirState.Program) Add(StudioBrushes.ChipButton(GraphicsOperateWords.Hide), GraphicsPlayoutActions.PlayOut, instanceId);
+            else Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
             return panel;
         }
         switch (state) {
-            case AirState.Program: Add(StudioBrushes.ChipButton("Hide"), GraphicsPlayoutActions.PlayOut, instanceId); break;
+            case AirState.Program: Add(StudioBrushes.ChipButton(GraphicsOperateWords.Hide), GraphicsPlayoutActions.PlayOut, instanceId); break;
             case AirState.Preview:
-                Add(StudioBrushes.ChipButton("Show"), GraphicsPlayoutActions.PlayIn, target);
-                Add(StudioBrushes.ChipButton("Clear cue"), GraphicsPlayoutActions.PreviewRemove, instanceId); break;
+                Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
+                Add(StudioBrushes.ChipButton(GraphicsOperateWords.RemoveCue), GraphicsPlayoutActions.PreviewRemove, instanceId); break;
             default:
-                Add(StudioBrushes.ChipButton("Cue"), GraphicsPlayoutActions.ToPreview, target);
-                var playIn = Add(StudioBrushes.ChipButton("Show"), GraphicsPlayoutActions.PlayIn, target);
+                Add(StudioBrushes.ChipButton(GraphicsOperateWords.Cue), GraphicsPlayoutActions.ToPreview, target);
+                var playIn = Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
                 playIn.Background = StudioBrushes.Accent; playIn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x06, 0x17, 0x0D)); playIn.BorderThickness = new Thickness(0);
                 break;
         }
@@ -586,7 +586,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         _ = _rowText.Flush(); // text typed in a box about to be removed still lands on its row
         _inspectorSignature = signature; _inspector.Children.Clear(); _fieldBoxes.Clear(); _loading = true;
         try {
-            _inspector.Children.Add(new TextBlock { Text = "INSPECTOR", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted });
+            _inspector.Children.Add(new TextBlock { Text = GraphicsOperateWords.EditHeader, FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted });
             if (row is null) { _inspector.Children.Add(new TextBlock { Text = "Select a row or a guest to edit its name, title line and timing.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap }); return; }
             var id = row.Id;
             _inspector.Children.Add(new TextBlock { Text = entry is null ? row.Name : entry.Label, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
@@ -680,7 +680,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             design.Click += (_, _) => _attached?.OpenGraphicInDesign(id);
             _inspector.Children.Add(design);
             if (row.TemplateId.Length == 0 && row.Image is null)
-                _inspector.Children.Add(new TextBlock { Text = "This row has no graphic yet. Open it in Design and import a full-canvas image to give it one.", FontSize = 11, Foreground = StudioBrushes.Program, TextWrapping = TextWrapping.Wrap });
+                _inspector.Children.Add(new TextBlock { Text = "This row has no graphic yet. Open it in Design and import a full-canvas image to give it one.", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
         } finally { _loading = false; }
     }
 }
