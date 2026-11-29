@@ -165,6 +165,25 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
   return result.overlay;
 }
 
+std::string GraphicsInstances::seedRevision(const std::string& templateId, double version, Revision& revision) const {
+  // One seed for graphics-instance-create and graphics-template-thumbnail (P2):
+  // a row thumbnail's key must equal the content hash Program gives that row.
+  if (version < 1 || version > std::numeric_limits<int>::max()) return "template-version-not-installed";
+  const bool compatibility = templateId == "compact-solid" || templateId == "minimal-accent" || templateId == "broadcast";
+  const auto definition = templatesPublication_->definitions.find({templateId, int(version)});
+  if (!compatibility && definition == templatesPublication_->definitions.end()) return "template-version-not-installed";
+  if (compatibility && version != 1) return "template-version-not-installed";
+  revision.appearance = defaultAppearance(templateId);
+  if (!compatibility) {
+    revision.definition = definition->second; revision.templateFields = revision.definition->defaultFields();
+    revision.placement = revision.definition->defaultPlacement(); revision.appearance.backgroundOpacity = 1;
+    if (const auto* animations = revision.definition->document().get("animations"))
+      for (const auto& [phase, value] : animations->asObject())
+        GraphicsTransition::read(value, phase == "in" ? revision.entrance : revision.exit);
+  }
+  return {};
+}
+
 bool GraphicsInstances::readAnimations(const Json& animations, Revision& revision) {
   if (!animations.isObject() || animations.asObject().size() > 4) return false;
   for (const auto& [key, value] : animations.asObject()) {
@@ -461,21 +480,10 @@ bool GraphicsInstances::apply(const Json& command) {
     // package worker. No instance, no revision clock, no Program state.
     if (!body->get("subjectId")) return finish(requestId, false, "invalid-thumbnail-subject");
     const auto templateId = body->getString("templateId");
-    const auto version = body->getNumber("templateVersion", 0);
-    if (version < 1 || version > std::numeric_limits<int>::max()) return finish(requestId, false, "template-version-not-installed");
-    const bool compatibility = templateId == "compact-solid" || templateId == "minimal-accent" || templateId == "broadcast";
-    auto definition = templatesPublication_->definitions.find({templateId, int(version)});
-    if (!compatibility && definition == templatesPublication_->definitions.end()) return finish(requestId, false, "template-version-not-installed");
-    if (compatibility && version != 1) return finish(requestId, false, "template-version-not-installed");
-    // The same Revision graphics-instance-create builds, so the key is Program's content hash.
+    // The same seed graphics-instance-create uses, so the key is Program's content hash.
     Revision revision;
-    revision.appearance = defaultAppearance(templateId);
-    if (!compatibility) {
-      revision.definition = definition->second; revision.templateFields = revision.definition->defaultFields(); revision.placement = revision.definition->defaultPlacement(); revision.appearance.backgroundOpacity = 1;
-      if (const auto* animations = revision.definition->document().get("animations"))
-        for (const auto& [phase, value] : animations->asObject())
-          GraphicsTransition::read(value, phase == "in" ? revision.entrance : revision.exit);
-    }
+    if (const auto refusal = seedRevision(templateId, body->getNumber("templateVersion", 0), revision); !refusal.empty())
+      return finish(requestId, false, refusal);
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     hashRevision(templateId, revision);
     static constexpr char hex[] = "0123456789abcdef";
@@ -605,12 +613,9 @@ bool GraphicsInstances::apply(const Json& command) {
     if (found != instances_.end()) return finish(requestId, false, "instance-already-exists");
     if (instances_.size() >= 8) return finish(requestId, false, "instance-capacity");
     const auto templateId = body->getString("templateId");
-    const auto version = body->getNumber("templateVersion", 0);
-    if (version < 1 || version > std::numeric_limits<int>::max()) return finish(requestId, false, "template-version-not-installed");
-    const bool compatibility = templateId == "compact-solid" || templateId == "minimal-accent" || templateId == "broadcast";
-    auto definition = templatesPublication_->definitions.find({templateId, int(version)});
-    if (!compatibility && definition == templatesPublication_->definitions.end()) return finish(requestId, false, "template-version-not-installed");
-    if (compatibility && version != 1) return finish(requestId, false, "template-version-not-installed");
+    Revision revision;
+    if (const auto refusal = seedRevision(templateId, body->getNumber("templateVersion", 0), revision); !refusal.empty())
+      return finish(requestId, false, refusal);
     Instance instance;
     instance.id = id; instance.templateId = templateId;instance.label=templateId;instance.rackOrder=int(instances_.size());
     instance.scope = body->getString("scope"); instance.sceneId = body->getString("sceneId");
@@ -624,15 +629,7 @@ bool GraphicsInstances::apply(const Json& command) {
     if (const auto* stack = body->get("stack")) instance.stack = stack->asBool();
     instance.slotGroup = body->getString("slotGroup");
     if (!instance.slotGroup.empty() && instance.slot != GraphicsSlot::TileNames) return finish(requestId, false, "invalid-slot-group");
-    Revision revision;
     revision.number = revisionClock_ + 1;
-    revision.appearance=defaultAppearance(templateId);
-    if (!compatibility) {
-      revision.definition = definition->second; revision.templateFields = revision.definition->defaultFields(); revision.placement = revision.definition->defaultPlacement(); revision.placement = revision.definition->defaultPlacement(); revision.appearance.backgroundOpacity = 1;
-      if (const auto* animations = revision.definition->document().get("animations"))
-        for (const auto& [phase, value] : animations->asObject())
-          GraphicsTransition::read(value, phase == "in" ? revision.entrance : revision.exit);
-    }
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     if (revision.binding && !sources_->contains(*revision.binding)) return finish(requestId, false, "source-identity-changed");
     if(!nodeCapacity(id,revision)) return finish(requestId,false,"graphics-bus-node-capacity");

@@ -156,6 +156,9 @@ class GraphicsInstances {
   static void startEntrance(Instance&, double now);
   void acceptPreparedUpdate(Instance&);
   bool readRevision(const rpc::Json& request, Revision& revision);
+  // Template resolution + default Revision shared by instance-create and
+  // template-thumbnail. Returns the refusal reason, or "" on success.
+  std::string seedRevision(const std::string& templateId, double version, Revision& revision) const;
   static void hashRevision(const std::string& templateId, Revision& revision);
   modules::CompositorRenderPlanLayer layer(const Instance&, const Revision&, int width, int height) const;
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);

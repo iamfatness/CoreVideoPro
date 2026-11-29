@@ -1,8 +1,12 @@
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsSlots.h"
+#include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
 
+#include <algorithm>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 using corevideo::graphics::GraphicsInstances;
@@ -1400,4 +1404,76 @@ TEST(GraphicsSlots, ThumbnailCommandKeyFollowsFieldsAndNeedsNoInstance) {
       {"subjectId", "Row With Spaces"}, {"templateId", "compact-solid"}, {"templateVersion", 1}};
   EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-template-thumbnail"}, {"graphics", std::move(bad)}}));
   EXPECT_EQ("invalid-thumbnail-subject", reason(state));
+}
+
+namespace {
+std::string thumbnailKeyFor(GraphicsInstances& state, const std::string& subject, Json::Object row) {
+  static int sequence = 0;
+  row["schemaVersion"] = 1; row["requestId"] = "thumb-key-" + std::to_string(++sequence);
+  row["clientId"] = "test-client"; row["coreEpoch"] = "test-core"; row["subjectId"] = subject;
+  if (!state.apply(Json::Object{{"type", "graphics-template-thumbnail"}, {"graphics", std::move(row)}})) return "refused:" + reason(state);
+  return lastResult(state).getString("thumbnailKey");
+}
+// The content hash Program draws an instance with, as lowercase hex.
+std::string programHashFor(GraphicsInstances& state, const std::string& id) {
+  readyFor(state, id, uint64_t(rev(state, id)));
+  if (!showFor(state, id)) return "show-refused:" + reason(state);
+  corevideo::modules::CompositorRenderPlan plan;
+  state.append(plan, false);
+  for (const auto& layer : plan.layers) if (layer.graphicsInstanceId == id) {
+    std::string hex; static constexpr char digits[] = "0123456789abcdef";
+    for (auto byte : layer.overlay.graphicsContentHash) { hex += digits[byte >> 4]; hex += digits[byte & 15]; }
+    return hex;
+  }
+  return "no-layer";
+}
+}  // namespace
+
+TEST(GraphicsSlots, ThumbnailKeyIsTheContentHashProgramDrawsForTheSameRow) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  const Json::Object row{{"templateId", "minimal-accent"}, {"templateVersion", 1},
+      {"fields", Json::Object{{"name", "Ada Lovelace"}, {"title", "Analyst"}}},
+      {"style", Json::Object{{"accentColor", "#FF8800"}}}};
+  const auto key = thumbnailKeyFor(state, "row-ada", row);
+  auto create = row; create["scope"] = "global";
+  ASSERT_TRUE(state.apply(requestFor("ada", "graphics-instance-create", std::move(create)))) << reason(state);
+  EXPECT_EQ(key, programHashFor(state, "ada"));
+}
+
+TEST(GraphicsSlots, ThumbnailOfAnInstalledTemplateMatchesProgramAndRenders) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  // An operator-installed (not built-in) version: centered-title v2.
+  const auto& curated = corevideo::graphics::GraphicsTemplate::curated();
+  const auto found = std::find_if(curated.begin(), curated.end(), [](const auto& d) { return d->id() == "centered-title"; });
+  ASSERT_NE(curated.end(), found);
+  auto document = (*found)->document().asObject(); document["templateVersion"] = 2;
+  ASSERT_TRUE(state.apply(requestFor("", "graphics-template-install", {{"manifest", Json(std::move(document)).stringify()}}))) << reason(state);
+  const auto listed = [&] {
+    for (const auto& item : state.snapshot().get("templates")->asArray())
+      if (item.getString("templateId") == "centered-title" && item.getNumber("templateVersion") == 2) return true;
+    return false;
+  };
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!listed() && std::chrono::steady_clock::now() < until) { state.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+  ASSERT_TRUE(listed());
+  const Json::Object row{{"templateId", "centered-title"}, {"templateVersion", 2},
+      {"fields", Json::Object{{"heading", "Opening night"}}}, {"palette", Json::Object{{"brand.primary", "#0B1F3AFF"}}}};
+  const auto key = thumbnailKeyFor(state, "row-opening", row);
+  EXPECT_EQ(64u, key.size()) << key;
+  // The worker renders it (or names the backend unsupported on stub builds).
+  std::string state_;
+  until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (std::chrono::steady_clock::now() < until) {
+    state.observe({});
+    for (const auto& item : state.snapshot().get("thumbnails")->asArray())
+      if (item.getString("subjectId") == "row-opening" && item.getString("key") == key) state_ = item.getString("state");
+    if (!state_.empty() && state_ != "pending") break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(state_ == "ready" || state_ == "unsupported") << state_;
+  auto create = row; create["scope"] = "global";
+  ASSERT_TRUE(state.apply(requestFor("opening", "graphics-instance-create", std::move(create)))) << reason(state);
+  EXPECT_EQ(key, programHashFor(state, "opening"));
 }

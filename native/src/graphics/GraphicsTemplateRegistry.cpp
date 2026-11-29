@@ -3,6 +3,7 @@
 #include "graphics/GraphicsThumbnail.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 
 namespace corevideo::graphics {
@@ -38,17 +39,27 @@ bool GraphicsTemplateRegistry::requestThumbnails(const Json& palette) {
   if(thumbnailsRequested_ && !recolour) return true;
   thumbnailsRequested_=thumbnailsPending_=true;
   if (recolour) publishLocked();
-  if(!worker_.joinable()) worker_=std::thread([this]{run();});wake_.notify_one();return true;
+  startWorkerLocked();wake_.notify_one();return true;
+}
+void GraphicsTemplateRegistry::startWorkerLocked() {
+  if (worker_.joinable()) return;
+  worker_ = std::thread([this] { run(); });
+  workerRunning_.store(true, std::memory_order_release);
 }
 std::string GraphicsTemplateRegistry::requestInstanceThumbnail(GraphicsInstanceThumbnails::Job job) {
-  std::unique_lock lock(mutex_, std::try_to_lock);
-  if (!lock.owns_lock() || stopping_) return "template-library-busy";
-  // Lock order: registry mutex, then the thumbnails mutex (inside submit).
+  if (!workerRunning_.load(std::memory_order_acquire)) {
+    // First request only: the worker thread is created under the mutex.
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || stopping_) return "template-library-busy";
+    startWorkerLocked();
+  }
+  // No registry mutex: the cache is thread-safe and below the registry in lock order.
   const auto result = instanceThumbnails_.submit(std::move(job));
   if (result == "thumbnail-queue-full") return result;
-  // The worker publishes the pending/cached entry; the caller never builds a publication.
-  instanceThumbnailsDirty_ = true;
-  if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  // The worker publishes the pending/cached entry; the caller never builds a
+  // publication. A notify lost while the worker holds the mutex is covered by
+  // the worker's bounded wait.
+  instanceThumbnailsDirty_.store(true, std::memory_order_release);
   wake_.notify_one();
   return result;
 }
@@ -60,7 +71,7 @@ bool GraphicsTemplateRegistry::loadBuiltInPacks(const std::string& dir) {
   job->state = "queued"; job->builtInPacks = dir;
   // Not an operator install: never in history_/templateInstalls, never refused as busy.
   jobs_.push_back(job);
-  if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  startWorkerLocked();
   wake_.notify_one();
   return true;
 }
@@ -110,7 +121,7 @@ std::string GraphicsTemplateRegistry::admit(std::shared_ptr<Job> job) {
     history_.pop_front();
   }
   history_.push_back(job); jobs_.push_back(job);
-  if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  startWorkerLocked();
   wake_.notify_one();
   return "template-install-queued";
 }
@@ -198,9 +209,16 @@ void GraphicsTemplateRegistry::run() {
     std::map<std::pair<std::string,int>,std::shared_ptr<const GraphicsTemplate>> thumbnailWork;
     Json thumbnailPalette; uint64_t thumbnailRevision = 0;
     {
-      std::unique_lock lock(mutex_); wake_.wait(lock, [&] { return stopping_ || !jobs_.empty() || thumbnailsPending_ || instanceThumbnailsDirty_ || instanceThumbnails_.hasWork(); });
+      std::unique_lock lock(mutex_);
+      const auto ready = [&] {
+        return stopping_ || !jobs_.empty() || thumbnailsPending_ ||
+            instanceThumbnailsDirty_.load(std::memory_order_acquire) || instanceThumbnails_.hasWork();
+      };
+      // Row thumbnails are admitted without this mutex, so their notify can
+      // race the predicate; a bounded wait re-checks within 100 ms.
+      while (!ready()) wake_.wait_for(lock, std::chrono::milliseconds(100));
       if (stopping_) return;
-      if (instanceThumbnailsDirty_) { instanceThumbnailsDirty_ = false; publishLocked(); }
+      if (instanceThumbnailsDirty_.exchange(false, std::memory_order_acq_rel)) publishLocked();
       if(thumbnailsPending_) {
         thumbnailsPending_=false;
         thumbnailPalette=thumbnailPalette_; thumbnailRevision=thumbnailPaletteRevision_;

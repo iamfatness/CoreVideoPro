@@ -159,10 +159,9 @@ TEST(GraphicsInstanceThumbnails, PackageWorkerRendersAQueuedRowOffTheCaller) {
   corevideo::graphics::GraphicsTemplateRegistry registry;
   GraphicsInstanceThumbnails::Job job = jobFor("row-ada", "compat-key");
   job.appearance = corevideo::graphics::defaultAppearance("compact-solid");
-  std::string result;
-  for (int attempt = 0; attempt < 100 && (result.empty() || result == "template-library-busy"); ++attempt)
-    result = registry.requestInstanceThumbnail(job);
-  ASSERT_EQ("thumbnail-queued", result);
+  // Admission never needs the registry mutex, so no retry is needed, even back to back.
+  ASSERT_EQ("thumbnail-queued", registry.requestInstanceThumbnail(job));
+  ASSERT_EQ("thumbnail-queued", registry.requestInstanceThumbnail(job));
   Json row;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
   while (std::chrono::steady_clock::now() < deadline) {
