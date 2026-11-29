@@ -18,7 +18,7 @@
          shell (WindowsPackageType=None) can report its real version to the D4
          update check; packaged runs read the package identity instead. -->
     <Version>$(ApplicationDisplayVersion)</Version>
-    <ApplicationVersion>10100</ApplicationVersion>
+    <ApplicationVersion>10200</ApplicationVersion>
     <EnableMsixTooling>true</EnableMsixTooling>
     <AppxPackageSigningEnabled Condition="'$(WindowsPackageType)' == 'MSIX'">false</AppxPackageSigningEnabled>
     <GenerateAppxPackageOnBuild Condition="'$(WindowsPackageType)' == 'MSIX'">true</GenerateAppxPackageOnBuild>
