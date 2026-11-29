@@ -490,6 +490,7 @@ public sealed partial class GraphicsPlayoutService
         try { await _delay(TimeSpan.FromMilliseconds(afterMs), source.Token); }
         catch (OperationCanceledException) { return; }
         lock (_autoOut) { if (!_autoOut.TryGetValue(instanceId, out var current) || !ReferenceEquals(current, source)) return; _autoOut.Remove(instanceId); }
+        _clock.Disarmed(instanceId); // the timer fired: no countdown remains, even if the hide is refused
         source.Dispose();
         if (_observe() is not { } state || state.CoreEpoch != epoch) return;
         if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance || !(instance.ProgramRevision > 0 || instance.ShowPending)) { Observe(state); return; }

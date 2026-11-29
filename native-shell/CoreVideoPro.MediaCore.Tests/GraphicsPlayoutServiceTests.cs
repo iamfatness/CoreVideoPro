@@ -13,7 +13,7 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
     private readonly List<TimeSpan> _delays = [];
     private readonly Dictionary<TimeSpan, TaskCompletionSource> _heldDelays = [];
     private int _cuePendingPolls;
-    private bool _showDoesNotLand;
+    private bool _showDoesNotLand, _refuseHide;
     private string? _holdCueInstance;
     private string? _lostCueReply;
     private readonly TaskCompletionSource _heldCueReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,6 +86,7 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
                 if (id == _lostCueReply) throw new InvalidOperationException("Cue response was lost.");
                 break;
             case "graphics.instance.trigger":
+                if (_refuseHide && input.GetProperty("action").GetString() == "hide") return Task.FromResult(new NativeGraphicsOperationResult { Reason = "hide-refused" });
                 _state = input.GetProperty("action").GetString() switch {
                     "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, ProgramTemplateVersion = i.TemplateVersion, Visibility = "visible", CueRevision = 0, Cued = false }) },
                     "hide" => _state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden" }) },
@@ -616,6 +617,25 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         _delays.Clear();
         Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(library.Document.Playlist[1]))).Accepted);
         Assert.DoesNotContain(_delays, d => d >= TimeSpan.FromSeconds(1)); Assert.False(service.Strip.OnProgram.Single().AutoOutArmed);
+    }
+
+    [Fact] public async Task AFiredAutoHideThatIsRefusedLeavesNoDeadline()
+    {
+        var (_, service) = await BuildWithDefaultPlaylist();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(8000)] = held;
+        var entry = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada")], (_, name) => (name + " Lovelace", "Guest"))!;
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        var armed = Assert.Single(service.Strip.OnProgram);
+        Assert.True(armed.AutoOutArmed); Assert.NotNull(armed.AutoOutDeadlineUtc);
+        _refuseHide = true;
+        held.SetResult();
+        var limit = DateTime.UtcNow.AddSeconds(5);
+        while (!Commands.Any(c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide") && DateTime.UtcNow < limit) await Task.Delay(5);
+        await Task.Delay(50);
+        service.Observe(_state);
+        var item = Assert.Single(service.Strip.OnProgram);
+        Assert.False(item.AutoOutArmed); Assert.Null(item.AutoOutDeadlineUtc);
     }
 
     [Fact] public async Task GuestEntriesEnumerateEveryBoundSlotIncludingCapture()
