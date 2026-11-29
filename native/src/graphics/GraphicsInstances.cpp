@@ -809,11 +809,14 @@ bool GraphicsInstances::apply(const Json& command) {
     if (action != "hide" && action != "clear") return finish(requestId, false, "invalid-trigger");
     instance.crawlBoundaryMs.reset();
     instance.showPending = instance.updatePending = false;
-    if (action == "clear" || (instance.program && !instance.suspendedBy.empty())) {
+    if (action == "clear" || (instance.program && !instance.suspendedBy.empty() &&
+                              motionPhase(instance, monotonicMs_()) == "hidden")) {
       // A suspended graphic is already off screen: hiding it clears it without
       // a second exit, and it is not restored when its suspender hides.
       clearProgram(instance);
     } else {
+      // Visible, or still playing its suspension exit: startHide ends the
+      // suspension (never restored) and the running exit finishes on Program.
       startHide(instance);
       advanceAnimations();
     }

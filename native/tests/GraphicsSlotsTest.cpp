@@ -602,6 +602,34 @@ TEST(GraphicsSlots, HidingASuspendedInstanceClearsItWithoutRestore) {
   EXPECT_TRUE(state.apply(requestFor("lt", "graphics-instance-remove", {{"expectedRevision", rev(state, "lt")}})));
 }
 
+TEST(GraphicsSlots, HideDuringSuspensionExitFinishesTheExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 100;  // halfway through lt's 200 ms suspension exit
+  state.observe(ProgramFrame{});
+  ASSERT_EQ("exiting", visibility(state, "lt"));
+  ASSERT_TRUE(hideFor(state, "lt"));
+  EXPECT_EQ("hide-accepted", reason(state));
+  // The exit is not cut: lt is still drawn, still exiting, no longer suspended.
+  EXPECT_EQ("exiting", visibility(state, "lt"));
+  EXPECT_GT(rowFor(state, "lt").getNumber("programRevision"), 0.);
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+  EXPECT_EQ(Ids{}, occupancy(state, "lower-third"));
+  EXPECT_TRUE(hasLayerFor(state, "lt"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+  EXPECT_EQ(0., rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  // Not restored when the Full screen hides.
+  now = 1000;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("hidden", visibility(state, "lt"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+}
+
 TEST(GraphicsSlots, ASuspendedInstanceCannotBeRemoved) {
   double now = 0;
   GraphicsInstances state{"test-core", [&] { return now; }};
