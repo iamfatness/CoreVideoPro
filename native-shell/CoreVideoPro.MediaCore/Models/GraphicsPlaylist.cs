@@ -12,7 +12,11 @@ namespace CoreVideoPro.MediaCore.Models;
 public sealed record GraphicsPlaylistRow
 {
     public const string Guest = "guest", Title = "title", Logo = "logo", LiveBug = "liveBug", Sponsor = "sponsor";
-    public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor];
+    /// <summary>P1 Task 11: the two rows that are not native graphics instances. A Web page row shows a browser source as the
+    /// downstream key (a scene route layer); a Caption row pushes a caption cue. Neither has a template or a Preview stage.</summary>
+    public const string WebPage = "webPage", Caption = "caption";
+    public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption];
+    public const string CaptionTextField = "text", CaptionSpeakerField = "speaker";
     public static readonly IReadOnlyList<int> PlayOutAfterChoices = [0, 8000, 15000];
     private static readonly Regex HotkeyPattern = new("^F([1-9]|1[0-2])$", RegexOptions.CultureInvariant);
 
@@ -25,6 +29,10 @@ public sealed record GraphicsPlaylistRow
     public int PlayOutAfterMs { get; init; }
     /// <summary>Exact template pin. Empty for a placeholder row (sponsor card before an image is chosen).</summary>
     public string TemplateId { get; init; } = "";
+    /// <summary>WebPage rows only: the browser source (capture device id) this row keys over Program. Null on every other kind,
+    /// and omitted from the document then, so a document written before Task 11 loads and saves unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BrowserSourceId { get; init; }
     public int TemplateVersion { get; init; }
     public IReadOnlyDictionary<string, JsonElement> Fields { get; init; } = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
     public LowerThirdAppearance Style { get; init; } = new();
@@ -59,6 +67,14 @@ public sealed record GraphicsPlaylistRow
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, string>? BrandOverrides { get; init; }
     [JsonIgnore] public bool HasVariants => Variants.Count > 0;
+    /// <summary>True for a Web page or Caption row: shown and hidden outside the native graphics instance path.</summary>
+    [JsonIgnore] public bool IsNonInstance => Kind is WebPage or Caption;
+    public static bool ValidBrowserSourceId(string? value) => value is { Length: > 0 and <= 128 } && value.All(c => !char.IsControl(c) && !char.IsWhiteSpace(c));
+    /// <summary>The kind-specific rules: a Web page needs its browser source; a Web page or Caption row has no template, no
+    /// image, no names list, no data binding, no auto Play Out; no other kind carries a browser source.</summary>
+    private bool ValidKindShape() => Kind == WebPage ? ValidBrowserSourceId(BrowserSourceId) && NoGraphicParts()
+        : BrowserSourceId is null && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
+    private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
     public static bool ValidVariants(IReadOnlyList<GraphicsPlaylistVariant>? variants) => variants is not null && variants.Count <= 64 &&
         variants.All(v => v is { IsValid: true }) && variants.Select(v => v.Id).Distinct(StringComparer.Ordinal).Count() == variants.Count;
 
@@ -82,7 +98,7 @@ public sealed record GraphicsPlaylistRow
         Fields is not null && Fields.Count <= 32 && Fields.Keys.All(k => k.Length is > 0 and <= 64) && Style is { IsValid: true } &&
         (ImagePath is null || (ImagePath.Length <= 2048 && !ImagePath.Contains('\0'))) && ValidMotion(Motion) && ValidSpeed(MotionSpeed) && ValidVariants(Variants) && (Placement is null || Placement.IsValid) && (Clock is null || Clock.IsValid) &&
         (Image is null || (Image.TemplateId.Length is > 0 and <= 64 && Image.TemplateVersion >= 1 && Image.AssetId.Length is > 0 and <= 64)) &&
-        GraphicsPalette.ValidOverrides(BrandOverrides);
+        GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape();
 }
 
 /// <summary>One line of a row's names list. <see cref="Id"/> is stable across edits so an

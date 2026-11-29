@@ -147,8 +147,12 @@ public sealed class OperatorUiTelemetryPlacementTests
         foreach (var retired in new[] { "ExistingOverlayDrawer", "LegacyDesignerExpander", "LowerThirdDesignerControl", "RebuildProgramLowerThirdCommand",
                      "LowerThirdTimingPresetOptions", "Brand kit", "Live keyer", "AddGraphicCommand", "ToggleProgramLowerThirdCommand" })
             Assert.DoesNotContain(retired, overlays, StringComparison.Ordinal);
-        Assert.Contains("ViewModel.AddBrowserOverlayFromUrlCommand", overlays, StringComparison.Ordinal);
-        Assert.Contains("ViewModel.Overlays.CaptionTranscript", overlays, StringComparison.Ordinal);
+        // P1 Task 11: Browser overlays and Captions are rows. The interim expander is gone; Add overlay from URL lives in the
+        // Web page flyout of the playlist control and the caption cue list in the Caption row's inspector.
+        Assert.DoesNotContain("InterimOverlaysExpander", overlays, StringComparison.Ordinal);
+        var playlist = ReadView(Path.Combine("..", "Controls", "GraphicsPlayoutControl.NonInstance.cs"));
+        Assert.Contains("AddBrowserOverlayFromUrlCommand", playlist, StringComparison.Ordinal);
+        Assert.Contains("Overlays.CaptionTranscript", playlist, StringComparison.Ordinal);
 
         var studio = ReadView("StudioWorkspace.xaml");
         Assert.Contains("ViewModel.ToggleProgramLowerThirdCommand", studio, StringComparison.Ordinal);

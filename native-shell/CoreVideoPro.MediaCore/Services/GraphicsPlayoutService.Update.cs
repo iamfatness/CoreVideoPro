@@ -31,12 +31,12 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>True when this playlist instance is on Program, its row has edits not on air and an
     /// Update can carry them (no design change waiting, no Update still preparing).</summary>
-    public bool InstanceDirtyOnAir(string instanceId) => Observed() is { } state &&
+    public bool InstanceDirtyOnAir(string instanceId) => RowOf(instanceId) is { IsNonInstance: true } plain ? CaptionDirtyOnAir(plain.Id) : Observed() is { } state &&
         state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is { } instance && RowOf(instanceId) is not null && Dirty(instance, state);
 
     /// <summary>True when any on-Program instance of the row has edits (text since its airing, or a
     /// stale palette) that Update can put on air.</summary>
-    public bool RowDirtyOnAir(string rowId) => Observed() is { } state && OnAirOf(state, rowId).Any(i => Dirty(i, state));
+    public bool RowDirtyOnAir(string rowId) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyOnAir(rowId) : Observed() is { } state && OnAirOf(state, rowId).Any(i => Dirty(i, state));
 
     /// <summary>True when an on-Program instance of the row has edits that Update cannot carry because
     /// the draft's design differs from Program's: Show it again instead.</summary>
@@ -44,7 +44,7 @@ public sealed partial class GraphicsPlayoutService
         OnAirOf(state, rowId).Any(i => DesignDiffers(i) && ContentDirty(i, state));
 
     /// <summary>The row's field ids edited since the airing on Program (the amber field outline).</summary>
-    public IReadOnlyList<string> DirtyFieldsOnAir(string rowId) => Observed() is { } state
+    public IReadOnlyList<string> DirtyFieldsOnAir(string rowId) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyFields(rowId) : Observed() is { } state
         ? OnAirOf(state, rowId).SelectMany(i => DirtyFields(i, state)).Distinct(StringComparer.Ordinal).ToArray() : [];
 
     /// <summary>After a row edit: every ordinary cue of the row (not a Shot Layout's guarded cue) is
@@ -86,6 +86,7 @@ public sealed partial class GraphicsPlayoutService
     /// it was and show on the row.</summary>
     public Task<NativeGraphicsOperationResult> UpdateRowOnAirAsync(string rowId, CancellationToken cancellation = default)
     {
+        if (Row(rowId) is { IsNonInstance: true } plain) return Run(() => Task.FromResult(UpdateCaption(plain)), InstanceIdFor(rowId, ""));
         var onAirIds = _observe()?.Instances.Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Id == rowId).Select(i => i.InstanceId).ToArray() ?? [];
         return Run(async () => {
             await _library.LoadAsync();

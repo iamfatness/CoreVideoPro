@@ -658,12 +658,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if (_vm.GraphicsPlayout.Row(Str(args, 0)) is null) return RowNotFound(Str(args, 0));
                 return Graphics(await _vm.GraphicsPlayout.PublishDataAsync(Str(args, 0)).ConfigureAwait(true));
             case "graphics.caption.set":
-                _vm.CaptionText = Str(args, 0);
-                if (args.Count > 1 && args[1] is string speaker)
-                {
-                    _vm.CaptionSpeaker = speaker;
-                }
-                return ControlInvokeResult.Success;
+                // P1 Task 11: sets the Caption row's text (and speaker); when that row is on air it updates at once.
+                return Graphics(await _vm.GraphicsPlayout.SetCaptionAsync(Str(args, 0), args.Count > 1 && args[1] is string speaker ? speaker : null).ConfigureAwait(true));
 
             // ---- Audio --------------------------------------------------------------
             case "audio.zoomMode.set":

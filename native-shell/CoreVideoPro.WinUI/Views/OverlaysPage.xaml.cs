@@ -87,38 +87,5 @@ public sealed partial class OverlaysPage : UserControl
         }
     }
 
-    // P1 Task 10 (#1166): the "Existing overlay controls" drawer (Live keyer, legacy lower-third designer, Brand kit)
-    // was retired. Browser overlays and Captions sit in the Manage-mode expander until Task 11 makes them rows.
-
-    private void OnAddBrowserOverlayClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.AddBrowserOverlayCommand.Execute(browserId);
-        }
-    }
-
-    private void OnReloadBrowserOverlayClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.ReloadBrowserOverlayCommand.Execute(browserId);
-        }
-    }
-
-    private void OnToggleBrowserOverlayOnAirClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.ToggleBrowserOverlayOnAirCommand.Execute(browserId);
-        }
-    }
-
-    private void OnToggleBrowserOverlayPreviewClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.ToggleBrowserOverlayPreviewCommand.Execute(browserId);
-        }
-    }
+    // P1 Task 11: Browser overlays (DSK) and Captions are Web page and Caption rows in Graphics, Manage (GraphicsPlayoutControl).
 }

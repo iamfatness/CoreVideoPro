@@ -236,6 +236,7 @@ public sealed partial class GraphicsPlayoutService
         var entries = new List<GraphicsPlaylistEntry>();
         foreach (var rowId in layout.RowIds) {
             if (Row(rowId) is not { } row) return Refuse($"{layout.Name}: playlist row '{rowId}' no longer exists. Edit the layout.");
+            if (row.IsNonInstance) return Refuse($"{layout.Name}: {row.Name} is a {(row.Kind == GraphicsPlaylistRow.WebPage ? "Web page" : "Caption")} row. {NoPreviewStage} Take it from its own Show button.");
             if (row.Kind != GraphicsPlaylistRow.Guest) { entries.Add(EntryFor(row)); continue; }
             var guests = (sceneGuests ?? []).Where(e => e.RowId == row.Id).ToArray();
             if (guests.Length > 0) entries.AddRange(guests);
@@ -286,8 +287,9 @@ public sealed partial class GraphicsPlayoutService
         if (state is null) return;
         if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); }
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
-        _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId));
-        var rows = Playlist; var rules = state.Automation?.Configuration.Rules ?? [];
+        var rows = Playlist;
+        var nonInstance = NonInstanceOnAirRows(rows).ToArray();
+        _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId).Concat(nonInstance.Select(r => InstanceIdFor(r.Id, "")))); var rules = state.Automation?.Configuration.Rules ?? [];
         HashSet<string> armed; lock (_autoOut) armed = [.. _autoOut.Keys];
         GraphicsStripItem Item(NativeGraphicsInstance i)
         {
@@ -304,7 +306,7 @@ public sealed partial class GraphicsPlayoutService
         }
         var next = new GraphicsStripState {
             CoreEpoch = state.CoreEpoch,
-            OnProgram = state.Instances.Where(IsOnProgram).Select(Item).ToArray(),
+            OnProgram = state.Instances.Where(IsOnProgram).Select(Item).Concat(nonInstance.Select(NonInstanceItem)).ToArray(),
             OnPreview = state.Instances.Where(i => IsOnPreview(i) &&
                 !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(Item).ToArray(),
             Auto = state.Instances.Where(i => !i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && rules.Any(r => r.Enabled && r.InstanceId == i.InstanceId)).Select(Item).ToArray(),
@@ -322,7 +324,8 @@ public sealed partial class GraphicsPlayoutService
     // ---- operations -------------------------------------------------------------------
     public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation), InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
-    public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(async () => {
+    public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
+        Row(entry.RowId) is { IsNonInstance: true } plain ? ShowNonInstanceAsync(plain) : Run(async () => {
         var cued = await Cue(entry, cancellation);
         if (!cued.Accepted) return cued;
         // A names list is one lower third with many lines: showing a line replaces the row's
@@ -340,13 +343,16 @@ public sealed partial class GraphicsPlayoutService
     public Task<NativeGraphicsOperationResult> PlayOutAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Hide(instanceId, cancellation), instanceId);
     public Task<NativeGraphicsOperationResult> RemoveFromPreviewAsync(string instanceId, CancellationToken cancellation = default) => Run(() => Uncue(instanceId, cancellation), instanceId);
     public Task<NativeGraphicsOperationResult> PlayOutAllAsync(CancellationToken cancellation = default) => Run(async () => {
-        var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = "Nothing is on Program." };
+        // Web page and Caption rows first: they are outside the native instances Clear all otherwise walks.
+        var hiddenPlain = 0;
+        foreach (var plain in NonInstanceOnAirRows(Playlist).ToArray()) { HideNonInstance(plain); hiddenPlain++; }
+        var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = hiddenPlain > 0 ? "All graphics hidden." : "Nothing is on Program." };
         foreach (var instance in state.Instances.Where(i => IsOnProgram(i) || i.ShowPending).ToArray()) {
             result = await Hide(instance.InstanceId, cancellation);
             if (!result.Accepted) return result;
         }
         return result.Accepted ? result with { Reason = "All graphics hidden." } : result;
-    }, OnProgramIds());
+    }, [.. OnProgramIds() ?? [], .. NonInstanceOnAirRows(Playlist).Select(r => InstanceIdFor(r.Id, ""))]);
     public Task<NativeGraphicsOperationResult> ClearPreviewAsync(CancellationToken cancellation = default) => Run(async () => {
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = "Preview is already clear." };
         foreach (var instance in state.Instances.Where(i => IsOnPreview(i) &&
@@ -362,6 +368,7 @@ public sealed partial class GraphicsPlayoutService
     {
         await _library.LoadAsync();
         if ((resolved?.Row ?? Row(entry.RowId)) is not { } row) return Refuse("That playlist row no longer exists.");
+        if (row.IsNonInstance) return Refuse($"{row.Name}: {NoPreviewStage}");
         var state = Available(); var epoch = _epoch = state.CoreEpoch;
         var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
         if (templateId.Length == 0) return Refuse($"{row.Name} has no graphic yet. Choose an image or template for it first.");
@@ -488,6 +495,7 @@ public sealed partial class GraphicsPlayoutService
     private async Task<NativeGraphicsOperationResult> Hide(string instanceId, CancellationToken cancellation)
     {
         CancelAutoOut(instanceId);
+        if (RowOf(instanceId) is { IsNonInstance: true } plain) return HideNonInstance(plain);
         var state = Available(); _epoch = state.CoreEpoch;
         if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance) return Refuse("That graphic no longer exists.");
         if (!(instance.ProgramRevision > 0 || instance.ShowPending)) return Refuse("That graphic is not on Program.");

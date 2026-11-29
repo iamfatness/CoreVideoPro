@@ -29,7 +29,11 @@ public sealed partial class StudioViewModel
     private GraphicsPlayoutService CreateGraphicsPlayout()
     {
         // Guest plates are dirty against the Sources text projected here (Task 6: name changes wait for Update).
-        var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics) { AirEntries = () => GuestEntries };
+        var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics) {
+            AirEntries = () => GuestEntries,
+            // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
+            BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this)
+        };
         service.Changed += (_, _) => {
             OnPropertyChanged(nameof(GraphicsPlayoutStatus)); OnPropertyChanged(nameof(GraphicsPlayoutBusy));
             RefreshGuestEntries(service);
@@ -106,5 +110,30 @@ public sealed partial class StudioViewModel
         if (signature == _guestEntriesSignature) return;
         _guestEntriesSignature = signature; GuestEntries = entries;
         OnPropertyChanged(nameof(GuestEntries));
+    }
+
+    private sealed class BrowserOverlayAirAdapter(StudioViewModel owner) : IBrowserOverlayAir
+    {
+        public void SetOnAir(string browserSourceId, bool onAir) => owner.ApplyBrowserOverlayOnAir(browserSourceId, onAir);
+        public bool IsOnAir(string browserSourceId) => owner.IsBrowserOverlayOnAir(browserSourceId);
+    }
+
+    /// <summary>Pushes a Caption row through <see cref="CaptionText"/> (which the production sync sends as push-caption-cue).
+    /// Clear only clears the text this adapter pushed: a question the OHG engine put in the caption since is not the row's.</summary>
+    private sealed class CaptionAirAdapter(StudioViewModel owner) : ICaptionAir
+    {
+        private string? _pushed;
+        public void Push(string text, string? speaker)
+        {
+            owner.CaptionText = text; owner.CaptionSpeaker = speaker ?? string.Empty; _pushed = text;
+        }
+        public void Clear()
+        {
+            if (_pushed is not null && string.Equals(owner.CaptionText, _pushed, StringComparison.Ordinal))
+            {
+                owner.CaptionText = string.Empty; owner.CaptionSpeaker = string.Empty;
+            }
+            _pushed = null;
+        }
     }
 }

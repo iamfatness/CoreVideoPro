@@ -66,6 +66,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private readonly TextBlock _status = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Button _add;
     private readonly Button _socialReview = StudioBrushes.GhostButton("Social review…");
+    private readonly Button _addWeb = StudioBrushes.GhostButton("＋ Web page"), _addCaption = StudioBrushes.GhostButton("＋ Caption");
     private string _selectedKey = "", _listSignature = "", _inspectorSignature = "";
     private bool _loading;
     /// <summary>Row variable text typed but not yet saved, and saves still running (re-review m1): Show, Cue and Take wait for them.</summary>
@@ -84,7 +85,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         _add = StudioBrushes.GhostButton("＋ Add graphic"); _add.Click += async (_, _) => await AddGraphicAsync();
         _socialReview.Click += async (_, _) => await OpenSocialReviewAsync();
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
+        _addCaption.Click += async (_, _) => await AddCaptionRowAsync();
+        ToolTipService.SetToolTip(_addCaption, "Add the Caption row: text pushed to the caption track. One per show.");
+        ToolTipService.SetToolTip(_addWeb, "Add a web page (a browser source) as a downstream key you can Show and Hide like any other row.");
+        _addWeb.Flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+        ((Flyout)_addWeb.Flyout).Opening += (_, _) => ((Flyout)_addWeb.Flyout).Content = BuildWebPageFlyout();
+        headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
         Grid.SetColumn(headerActions, 1); _header.Children.Add(headerActions);
         ToolTipService.SetToolTip(_add, "Add a graphic. An empty playlist installs the default five rows; otherwise this opens Design.");
         _status.Foreground = StudioBrushes.Muted;
@@ -104,7 +110,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var stack = new StackPanel { Spacing = 16 };
             stack.Children.Add(_header); stack.Children.Add(_list); stack.Children.Add(_layouts);
             stack.Children.Add(new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 0), Child = _inspector });
-            _socialReview.Visibility = Visibility.Collapsed;
+            _socialReview.Visibility = Visibility.Collapsed; _addWeb.Visibility = Visibility.Collapsed; _addCaption.Visibility = Visibility.Collapsed;
             var inspectorHost = (Border)stack.Children[3];
             _releaseForm = () => { stack.Children.Clear(); inspectorHost.Child = null; };
             Content = stack;
@@ -127,7 +133,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             var inspectorPanel = new Border { Background = StudioBrushes.Panel, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12),
                 Child = new ScrollViewer { Content = _inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
             Grid.SetColumn(inspectorPanel, 1); root.Children.Add(inspectorPanel);
-            _socialReview.Visibility = Visibility.Visible;
+            _socialReview.Visibility = Visibility.Visible; _addWeb.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed; _addCaption.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
             _releaseForm = () => { left.Children.Clear(); scroll.Content = null; ((ScrollViewer)inspectorPanel.Child).Content = null; };
             Content = root;
         }
@@ -223,7 +229,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private static string Caption(GraphicsPlaylistRow row) => row.Kind switch {
         GraphicsPlaylistRow.Guest => row.FollowSources ? "Guest · names from Sources" : "Guest",
         GraphicsPlaylistRow.Title => row.HasVariants ? $"Names list · {row.Variants.Count} · hotkey steps through" : "Title", GraphicsPlaylistRow.Logo => "Logo", GraphicsPlaylistRow.LiveBug => "Live bug",
-        GraphicsPlaylistRow.Sponsor => row.TemplateId.Length == 0 && row.Image is null ? "Sponsor card · no image yet" : "Sponsor card", _ => row.Kind };
+        GraphicsPlaylistRow.Sponsor => row.TemplateId.Length == 0 && row.Image is null ? "Sponsor card · no image yet" : "Sponsor card",
+        GraphicsPlaylistRow.WebPage => "Web page · downstream key", GraphicsPlaylistRow.Caption => "Caption", _ => row.Kind };
 
     /// <summary>True while any instance of the row is on Program or Preview (Manage refuses to remove it then).</summary>
     private bool RowIsAir(string rowId)
@@ -239,6 +246,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         var rows = studio.GraphicsPlayout.Playlist; var entries = studio.GuestEntries; var libraryBusy = studio.GraphicsLibrary.Busy;
         if (studio.GraphicsPlayoutStatus.Length > 0) _status.Text = studio.GraphicsPlayoutStatus;
         _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
+        _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
@@ -573,7 +581,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         if (!multi) {
             var entry = GraphicsPlayoutService.EntryFor(row); var state = StateOf(GraphicsPlayoutService.InstanceIdFor(entry));
             if (!IsManage) { var dot = new Ellipse { Width = 9, Height = 9, Fill = DotBrush(state), VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(dot, 2); head.Children.Add(dot); }
-            FrameworkElement actions = IsManage ? ManageButtons(row) : ActionButtons(row.Id, "", state); Grid.SetColumn(actions, 3); head.Children.Add(actions);
+            FrameworkElement actions = IsManage ? ManageButtons(row) : ActionButtons(row.Id, "", state, noCue: row.IsNonInstance); Grid.SetColumn(actions, 3); head.Children.Add(actions);
         } else {
             var unit = row.HasVariants ? "name" : "guest";
             var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
@@ -629,7 +637,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
 
     /// <summary>Cue + Show when off, Show + Remove cue when cued, Hide when on Program. The rail
     /// labels Remove cue as ✕ (named "Remove cue" for assistive tech and the tooltip).</summary>
-    private StackPanel ActionButtons(string rowId, string sourceId, AirState state)
+    private StackPanel ActionButtons(string rowId, string sourceId, AirState state, bool noCue = false)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         var instanceId = GraphicsPlayoutService.InstanceIdFor(rowId, sourceId);
@@ -644,7 +652,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                 var remove = Add(StudioBrushes.ChipButton(IsRail ? "✕" : GraphicsOperateWords.RemoveCue), GraphicsPlayoutActions.PreviewRemove, instanceId);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue); ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue); break;
             default:
-                Add(StudioBrushes.ChipButton(GraphicsOperateWords.Cue), GraphicsPlayoutActions.ToPreview, target);
+                if (!noCue) Add(StudioBrushes.ChipButton(GraphicsOperateWords.Cue), GraphicsPlayoutActions.ToPreview, target); // Web page and Caption rows have no Preview stage
                 var playIn = Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
                 playIn.Background = StudioBrushes.Accent; playIn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x06, 0x17, 0x0D)); playIn.BorderThickness = new Thickness(0);
                 break;
@@ -700,7 +708,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     internal string SelectedLayoutId => _selectedLayoutId;
 
     /// <summary>The row's current text (its title, subtitle or label field), "" when it has none.</summary>
-    private static string CurrentText(GraphicsPlaylistRow row) => row.Kind != GraphicsPlaylistRow.Guest && TitleFieldKey(row) is { } key ? FieldText(row, key) : "";
+    private static string CurrentText(GraphicsPlaylistRow row) => row.Kind == GraphicsPlaylistRow.Caption ? GraphicsPlayoutService.CaptionOf(row).Text
+        : row.Kind != GraphicsPlaylistRow.Guest && TitleFieldKey(row) is { } key ? FieldText(row, key) : "";
 
     // ---- empty state ---------------------------------------------------------------------
     private FrameworkElement EmptyState(bool libraryBusy)
@@ -747,7 +756,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         var mappedFields = row is not null && _attached is { } studio
             ? GraphicsRowFields.TemplateFieldsOf(row, studio.GraphicsWorkspace.State, studio.GraphicsLibrary.Document.Templates).Where(GraphicsMappedValues.Eligible).ToArray()
             : [];
-        var signature = row is null ? "no-row" : $"{row.Id}:{row.Kind}:{row.TemplateId}:{row.TemplateVersion}:{row.Name}:{row.Hotkey}:{row.PlayOutAfterMs}:{row.FollowSources}:{row.HasVariants}:{TitleFieldKey(row)}:{(TitleFieldKey(row) is { } k ? FieldText(row, k) : "")}:{entry?.SourceId}:{entry?.Label}:{entry?.Title}:" +
+        var signature = row is null ? "no-row" : $"{row.Id}:{row.Kind}:{row.TemplateId}:{row.TemplateVersion}:{row.Name}:{row.Hotkey}:{row.PlayOutAfterMs}:{row.FollowSources}:{row.HasVariants}:{row.BrowserSourceId}:{TitleFieldKey(row)}:{(TitleFieldKey(row) is { } k ? FieldText(row, k) : "")}:{entry?.SourceId}:{entry?.Label}:{entry?.Title}:" +
             string.Join('\u001f', typeable.Select(f => $"{f.Id}={f.Label}={f.MaxLength}"));
         if (row is not null && mappedFields.Length > 0)
             signature += string.Join('|', columns.Select(c => $"{c.Id}:{c.Label}")) +
@@ -811,6 +820,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                 ToolTipService.SetToolTip(title, EditsTip);
                 _dirtyTargets.Add((id, key, title)); _inspector.Children.Add(title);
             }
+            if (row.IsNonInstance) AddNonInstanceFields(row, id);
             // Extra variables of the row's template (a design's location, say): typed here, kept on the row,
             // sent on Show. A Guest row following Sources still gets them: playout overlays only name/title.
             foreach (var field in typeable) {
@@ -869,9 +879,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             if (row.DataBinding is { } dataBinding && _library is { } library)
                 _inspector.Children.Add(DataActions(row, dataBinding, library));
 
+            if (!row.IsNonInstance) {
             var playOut = new ComboBox { Header = "Hides after", ItemsSource = PlayOutChoices.Select(c => c.Label).ToArray(), SelectedIndex = Math.Max(0, Array.FindIndex(PlayOutChoices, c => c.Ms == row.PlayOutAfterMs)), HorizontalAlignment = HorizontalAlignment.Stretch };
             playOut.SelectionChanged += (_, _) => { if (!_loading && playOut.SelectedIndex >= 0 && PlayOutChoices[playOut.SelectedIndex].Ms != row.PlayOutAfterMs) _ = SaveRowAsync(id, r => r with { PlayOutAfterMs = PlayOutChoices[playOut.SelectedIndex].Ms }); };
             _inspector.Children.Add(playOut);
+            }
 
             var hotkey = new ComboBox { Header = "Hotkey", ItemsSource = HotkeyChoices, SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyChoices, row.Hotkey)), HorizontalAlignment = HorizontalAlignment.Stretch };
             hotkey.SelectionChanged += async (_, _) => { if (_loading || hotkey.SelectedIndex < 0) return; var next = hotkey.SelectedIndex == 0 ? "" : HotkeyChoices[hotkey.SelectedIndex]; if (next != row.Hotkey) await Invoke(GraphicsPlayoutActions.HotkeySet, id, next); };
@@ -885,6 +897,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             }
             _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Shift+F12 plays everything out.", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
+            if (row.IsNonInstance) return; // no template: nothing to open in Design
             var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
             ToolTipService.SetToolTip(design, "Switch to Design to change the look. Program and Preview are unchanged.");
             design.Click += (_, _) => _attached?.OpenGraphicInDesign(id);

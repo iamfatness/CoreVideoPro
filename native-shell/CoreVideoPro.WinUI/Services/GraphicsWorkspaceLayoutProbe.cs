@@ -33,15 +33,21 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(studio.IsGraphicsManageMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single() is { Visibility: Visibility.Visible, Mode: GraphicsPlayoutMode.Manage }, "Graphics did not open in Manage mode");
             Require(!Descendants(page).OfType<GraphicsOnAirStripControl>().Any(), "The On Air strip is still on the Graphics tab");
             Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "Design workspace is visible in Manage mode");
-            // P1 Task 10: until Task 11, Browser overlays (DSK) and Captions keep their controls in a Manage-mode expander.
-            var interim = Descendants(page).OfType<Expander>().Single(e => e.Name == "InterimOverlaysExpander");
-            Require(interim.Visibility == Visibility.Visible, "Browser overlays and captions are not reachable in Manage mode");
-            interim.IsExpanded = true; await Task.Delay(150); page.UpdateLayout();
-            var interimTexts = Descendants(interim).OfType<TextBlock>().Select(t => t.Text).ToArray();
-            Require(interimTexts.Contains("Browser overlays") && interimTexts.Contains("Captions") && Descendants(interim).OfType<Button>().Any(b => b.Content as string == "Add overlay"),
-                $"The Manage-mode expander lost the Browser overlays or Captions controls ([{string.Join(", ", interimTexts.Take(12))}])");
-            interim.IsExpanded = false; await Task.Delay(80);
-            checks.Add("browser-overlays-and-captions-in-manage: the DSK (Add overlay) and caption cue controls are reachable from Graphics, Manage until Task 11 makes them rows");
+            // P1 Task 11: Browser overlays (DSK) and Captions are Web page and Caption rows; the interim expander is gone.
+            Require(!Descendants(page).OfType<Expander>().Any(e => e.Name == "InterimOverlaysExpander"), "The interim Browser overlays and captions expander is still on the Graphics tab");
+            var manageControl = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
+            var webButton = Button(page, "＋ Web page"); var captionButton = Button(page, "＋ Caption");
+            Require(webButton.Visibility == Visibility.Visible && captionButton.Visibility == Visibility.Visible, "Manage lost the Add web page / Add caption controls");
+            Require(webButton.Flyout is Flyout, "The Add web page button has no flyout (Add overlay from URL lives there)");
+            var rowsBeforeCaption = studio.GraphicsPlayout.Playlist.ToArray();
+            await Task.Delay(100); // the library finished loading; Add is disabled while it saves
+            Invoke(captionButton); await Eventually(() => studio.GraphicsPlayout.Playlist.Any(r => r.Kind == GraphicsPlaylistRow.Caption)); await Task.Delay(120); page.UpdateLayout();
+            var captionRow = studio.GraphicsPlayout.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.Caption);
+            Require(Descendants(manageControl).OfType<TextBlock>().Any(t => t.Text == "Caption") && Descendants(manageControl).OfType<TextBox>().Any(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Caption text"),
+                "The Caption row or its Caption text field did not appear in Manage");
+            Require(!captionButton.IsEnabled, "A second Caption row can be added");
+            await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeCaption); await Task.Delay(120);
+            checks.Add($"web-page-and-caption-rows-in-manage: the interim expander is gone; Manage adds a Web page (flyout with Add from URL) or the Caption row ('{captionRow.Id}' shows Caption text and Speaker) and only one Caption row can exist");
             // legacy-playout-mode-restores-as-manage: a profile saved before Task 5 holds "playout".
             studio.GraphicsMode = StudioViewModel.GraphicsModeDesign; studio.RestoreGraphicsMode("playout");
             Require(studio.GraphicsMode == StudioViewModel.GraphicsModeManage && studio.IsGraphicsManageMode && !studio.IsGraphicsDesignMode, $"A saved \"playout\" mode did not restore as Manage (got '{studio.GraphicsMode}')");

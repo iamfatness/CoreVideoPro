@@ -14095,6 +14095,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         AddOverlayLayer($"full-canvas|capture:{browserId}");
     }
 
+    /// <summary>DSK in / out. P1 Task 11: the toggle goes through the browser source's Web page row (created on first use), so
+    /// the rail, the F-key, the control API and this button share one path and one applied state
+    /// (<see cref="ApplyBrowserOverlayOnAir"/>, via <see cref="IBrowserOverlayAir"/>).</summary>
     [RelayCommand]
     private void ToggleBrowserOverlayOnAir(string? browserId)
     {
@@ -14106,12 +14109,54 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        _ = ToggleBrowserOverlayRowAsync(browser);
+    }
+
+    private async Task ToggleBrowserOverlayRowAsync(CaptureDevice browser)
+    {
+        try
+        {
+            var playout = GraphicsPlayout;
+            if (await playout.EnsureWebRowAsync(browser.Id, browser.Name).ConfigureAwait(true) is not { } row)
+            {
+                CommandStatus = $"{browser.Name} could not be added to the Graphics playlist: {GraphicsLibrary.Status}";
+                return;
+            }
+            var result = playout.NonInstanceOnAir(row)
+                ? await playout.PlayOutAsync(GraphicsPlayoutService.InstanceIdFor(row.Id, "")).ConfigureAwait(true)
+                : await playout.PlayInAsync(GraphicsPlayoutService.EntryFor(row)).ConfigureAwait(true);
+            if (!result.Accepted)
+            {
+                CommandStatus = result.Reason;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            CommandStatus = $"Browser overlay failed: {ex.Message}";
+            LaunchLog.Write($"overlay: browser key toggle failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The one place the DSK key goes on or off Program (the Web page row's <see cref="IBrowserOverlayAir"/>).
+    /// <c>_onAirBrowserOverlayIds</c> is what <c>BuildProductionSyncContext</c> sends to the core. One key at a time:
+    /// putting a page on air takes the previous one off. Throws when the browser source is gone.</summary>
+    internal void ApplyBrowserOverlayOnAir(string browserId, bool showing)
+    {
+        if (BrowserCaptureDevices.FirstOrDefault(device =>
+                string.Equals(device.Id, browserId, StringComparison.Ordinal)) is not { } browser)
+        {
+            throw new InvalidOperationException("Browser overlay is no longer available");
+        }
+
         _primaryBrowserOverlayId = browser.Id;
-        var showing = !_onAirBrowserOverlayIds.Contains(browser.Id);
-        _onAirBrowserOverlayIds.Clear();
         if (showing)
         {
+            _onAirBrowserOverlayIds.Clear();
             _onAirBrowserOverlayIds.Add(browser.Id);
+        }
+        else
+        {
+            _onAirBrowserOverlayIds.Remove(browser.Id);
         }
 
         foreach (var device in BrowserCaptureDevices)
@@ -14124,6 +14169,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         SyncBrowserOverlayKeyChange("browser-overlay-program-key");
     }
+
+    internal bool IsBrowserOverlayOnAir(string browserId) => _onAirBrowserOverlayIds.Contains(browserId);
 
     [RelayCommand]
     private void ToggleBrowserOverlayPreview(string? browserId)
@@ -14200,6 +14247,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(StudioBrowserOverlayPreviewStatus));
         OnPropertyChanged(nameof(StudioBrowserOverlayStatus));
         OnPropertyChanged(nameof(StudioBrowserOverlayToolTip));
+        _graphicsPlayout?.RefreshNonInstance(); // the Web page row's strip chip reads the same applied state
     }
 
     [RelayCommand]
@@ -14260,6 +14308,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
         NotifyBrowserOverlayControlStateChanged();
         SyncBrowserOverlayKeyChange("browser-overlay-added-to-preview");
+        // P1 Task 11: the new page also becomes a Web page row (Show / Hide, F-key and the rail's ON AIR chip).
+        await GraphicsPlayout.EnsureWebRowAsync(added.Id, added.Name).ConfigureAwait(true);
         CommandStatus = $"{added.Name} staged on DSK Preview - use DSK in when ready";
     }
 

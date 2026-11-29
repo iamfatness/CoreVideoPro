@@ -155,6 +155,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (item.SourceId.Length > 0)
             return (studio.GuestEntries.FirstOrDefault(e => e.RowId == row.Id && e.SourceId == item.SourceId)
                 ?? GraphicsPlayoutService.VariantEntries(row).FirstOrDefault(e => e.SourceId == item.SourceId))?.Title ?? "";
+        if (row.Kind == CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow.Caption) return GraphicsPlayoutService.CaptionOf(row).Text;
         return new[] { "title", "subtitle", "label" }.Where(row.Fields.ContainsKey).Select(k => GraphicsRowFields.Text(row, k)).FirstOrDefault(t => t.Length > 0) ?? "";
     }
 
@@ -164,7 +165,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     /// <summary>The chip's amber Update state: a playlist instance on Program whose row has edits not on air
     /// (<see cref="GraphicsPlayoutService.InstanceDirtyOnAir"/>, native truth).</summary>
     private static bool IsDirty(GraphicsPlayoutService playout, GraphicsStripItem item) =>
-        item.Owner == "playlist" && item.RowId.Length > 0 && playout.InstanceDirtyOnAir(item.InstanceId);
+        item.Owner is "playlist" or GraphicsPlayoutService.WebOwner or GraphicsPlayoutService.CaptionOwner && item.RowId.Length > 0 && playout.InstanceDirtyOnAir(item.InstanceId);
 
     /// <summary>Update: the row's edits go to Program without replaying the entrance. A refusal shows on the row.</summary>
     private async Task UpdateRow(string rowId)
