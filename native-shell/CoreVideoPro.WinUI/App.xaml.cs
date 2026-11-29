@@ -174,6 +174,12 @@ public partial class App : Application
         }
     }
 
+    /// <summary>Brings the main window forward (an Edit… jump from the multiview pop-out lands there). No-op when it is closed.</summary>
+    internal static void BringMainWindowToForeground()
+    {
+        if (_window is { } window) BringMainWindowToForeground(window);
+    }
+
     private static void BringMainWindowToForeground(Window window)
     {
         var hwnd = WindowNative.GetWindowHandle(window);

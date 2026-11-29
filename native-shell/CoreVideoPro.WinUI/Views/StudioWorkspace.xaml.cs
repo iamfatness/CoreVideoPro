@@ -134,6 +134,12 @@ public sealed partial class StudioWorkspace : UserControl
             && b.Content is Grid);
     }
 
+    private void OnMultiviewTileMenu(object? sender, Controls.TileContextMenuEventArgs e)
+    {
+        if (ViewModel is { } studio) Services.StudioMenus.OnMultiviewTileMenu(studio, XamlRoot, e);
+        else e.Flyout.Items.Clear();
+    }
+
     private void OnNdiOutputTileClicked(object sender, RoutedEventArgs args) =>
         NdiOutputControls.ToggleFromTile(ViewModel, sender);
 

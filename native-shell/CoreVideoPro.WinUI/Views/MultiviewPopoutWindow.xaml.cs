@@ -56,6 +56,10 @@ public sealed partial class MultiviewPopoutWindow : Window
         }
     }
 
+    /// <summary>Tile menu in the pop-out: same builder and handlers as the Studio wall. An Edit… jump brings the main window forward first.</summary>
+    private void OnMultiviewTileMenu(object? sender, Controls.TileContextMenuEventArgs e) =>
+        StudioMenus.OnMultiviewTileMenu(ViewModel, Content?.XamlRoot, e, App.BringMainWindowToForeground);
+
     private void OnPopInClicked(object sender, RoutedEventArgs e) => ViewModel.PopInMultiviewCommand.Execute(null);
 
     private void ApplyChromeAndSize()

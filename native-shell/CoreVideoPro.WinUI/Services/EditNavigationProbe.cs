@@ -223,6 +223,47 @@ internal static class EditNavigationProbe
         var rowFocused = await Settles(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == row2 || Ancestors(f).Contains(row2)));
         Require(rowFocused, "escape-returns-focus-to-the-row: focus is " + Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot)?.GetType().Name);
         checks.Add("escape-returns-focus-to-the-row");
+
+        // ---- Multiview tile menu (P6 task 10) ----
+        studio.EditNavigation.Back();
+        studio.ActiveTab = StudioTab.Studio;
+        await Task.Delay(400);
+        var tileHost = Descendants(stage).OfType<ShowMultiviewHost>().First();
+        var originalRects = tileHost.TileRects;
+        tileHost.TileRects = new MultiviewTile[]
+        {
+            new() { SourceId = "zoom:synthetic-a", Slot = 0, Role = "source", Label = "Alice", X = 0, Y = 0, W = .33, H = 1 },
+            new() { SourceId = "capture:synthetic-camera", Slot = 1, Role = "source", Label = "Camera", X = .33, Y = 0, W = .33, H = 1 },
+            new() { SourceId = "", Slot = 2, Role = "source", Label = "Clip", X = .66, Y = 0, W = .34, H = 1 },
+        };
+        await Task.Delay(300);
+        var tileFlyout = tileHost.OpenTileMenuForProbe(2);
+        Require(tileFlyout.Items.OfType<MenuFlyoutItem>().Any(i => i.Text.StartsWith("Send to Preview", StringComparison.Ordinal)),
+            "multiview-tile-edit-source: tile menu was not built");
+        Require(tileFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0), "multiview-tile-menu: an item has a KeyboardAccelerator");
+        var tileProgram = studio.ActiveSceneId;
+        var tileButton = Descendants(tileHost).OfType<Button>().First(b => b.Tag is MultiviewTile t && t.Slot == 2);
+        tileFlyout.ShowAt(tileButton);
+        await Eventually(() => tileFlyout.IsOpen);
+        await Task.Delay(300);
+        await Screenshot(window, Path.Combine(directory, "p6-tile-menu.png"));
+        var tileEdit = tileFlyout.Items.OfType<MenuFlyoutItem>().First(i => i.Text.StartsWith("Edit source", StringComparison.Ordinal));
+        new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(tileEdit).Invoke();
+        var tileWorkspace = Descendants(stage).OfType<SourcesWorkspaceControl>().FirstOrDefault();
+        await Eventually(() => studio.ActiveTab == StudioTab.Inputs
+            && Descendants(stage).OfType<SourcesWorkspaceControl>().FirstOrDefault() is { } w && w.IsLoaded && w.State.InspectorOpen
+            && w.State.SelectedInput?.SlotNumber == 3);
+        Require(studio.ActiveSceneId == tileProgram, "multiview-tile-edit-source: Program changed");
+        checks.Add("multiview-tile-edit-source-opens-sources-with-row-selected");
+
+        Require(studio.EditNavigation.CanGoBack, "multiview-tile-menu-then-back-restores-studio: no Back after the jump");
+        studio.EditNavigation.Back();
+        await Eventually(() => studio.ActiveTab == StudioTab.Studio);
+        await Task.Delay(300);
+        Require(studio.ActiveSceneId == tileProgram, "multiview-tile-menu-then-back-restores-studio: Program changed");
+        Require(Descendants(stage).OfType<ShowMultiviewHost>().Any(h => h.IsLoaded && h.ActualWidth > 0), "multiview-tile-menu-then-back-restores-studio: wall not visible");
+        checks.Add("multiview-tile-menu-then-back-restores-studio");
+        tileHost.TileRects = originalRects;
         window.Content = new Grid();
     }
 

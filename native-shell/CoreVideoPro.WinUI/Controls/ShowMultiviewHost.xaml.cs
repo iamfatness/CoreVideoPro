@@ -22,6 +22,14 @@ namespace CoreVideoPro.WinUI.Controls;
 /// active-speaker change. This avoids the per-tile CPU/swap-chain churn that fail-fasts the WinUI
 /// (CoreMessagingXP 0xc000027b).
 /// </summary>
+public sealed class TileContextMenuEventArgs(MultiviewTile tile, Windows.Foundation.Point pointInTile, MenuFlyout flyout) : EventArgs
+{
+    public MultiviewTile Tile { get; } = tile;
+    /// <summary>Where the menu was requested, normalised 0..1 within the tile (the Menu key passes the centre).</summary>
+    public Windows.Foundation.Point PointInTile { get; } = pointInTile;
+    public MenuFlyout Flyout { get; } = flyout;
+}
+
 public sealed partial class ShowMultiviewHost : UserControl
 {
     private static readonly Color TallyProgramColor = Color.FromArgb(255, 235, 64, 52);   // red
@@ -290,9 +298,44 @@ public sealed partial class ShowMultiviewHost : UserControl
             Source = this,
             Path = new PropertyPath(nameof(TileClickCommand))
         });
+        // The tile menu: one flyout per pooled button, created once (never per rebuild). Right-click records the pointer
+        // position for its Opening; the Menu key has no pointer, so it gets the tile centre.
+        var flyout = new MenuFlyout();
+        var pointInTile = TileCentre;
+        button.ContextRequested += (_, e) =>
+        {
+            if (Views.ContextMenuKeys.IsShiftKeyboardRequest(button, e)) { e.Handled = true; return; }
+            pointInTile = e.TryGetPosition(button, out var p) && button.ActualWidth > 0 && button.ActualHeight > 0
+                ? new Windows.Foundation.Point(Math.Clamp(p.X / button.ActualWidth, 0, 1), Math.Clamp(p.Y / button.ActualHeight, 0, 1))
+                : TileCentre;
+        };
+        flyout.Opening += (_, _) => RaiseTileMenu(button, flyout, pointInTile);
+        flyout.Closed += (_, _) => pointInTile = TileCentre;
+        button.ContextFlyout = flyout;
         _overlayButtons.Add(button);
         ClickOverlay.Children.Add(button);
         return button;
+    }
+
+    private static readonly Windows.Foundation.Point TileCentre = new(0.5, 0.5);
+
+    /// <summary>Raised when a tile's context menu is about to open. The handler fills <see cref="TileContextMenuEventArgs.Flyout"/>
+    /// (and leaves it empty for a tile with no menu, which then does not open).</summary>
+    public event EventHandler<TileContextMenuEventArgs>? TileContextMenuRequested;
+
+    private void RaiseTileMenu(Button button, MenuFlyout flyout, Windows.Foundation.Point pointInTile)
+    {
+        if (button.Tag is not MultiviewTile tile || TileContextMenuRequested is null) { flyout.Items.Clear(); return; }
+        TileContextMenuRequested.Invoke(this, new TileContextMenuEventArgs(tile, pointInTile, flyout));
+    }
+
+    /// <summary>Probe hook: raises the tile-menu event for overlay button <paramref name="index"/> (tile centre) and returns its flyout.</summary>
+    internal MenuFlyout OpenTileMenuForProbe(int index)
+    {
+        var button = _overlayButtons[index];
+        var flyout = (MenuFlyout)button.ContextFlyout;
+        RaiseTileMenu(button, flyout, TileCentre);
+        return flyout;
     }
 
     // Per-tile broadcast decorations (tally border, name label bar, audio meter), POOLED:
