@@ -63,3 +63,21 @@ evidence. Read the fresh screenshots before claiming visual qualification.
 RenderTargetBitmap does not qualify SwapChainPanel video, protected content or
 native Program delivery. The native pixel/output probes own those paths. A
 readable UI PNG is not evidence of a live preview frame or installed behavior.
+
+## Studio graphics rail (P1)
+
+The rail (`GraphicsRailControl`, column 3) defaults to 380 px, 60 px wider than
+the compact panel it replaced. At 1360 px and below the multiviewer header's
+labelled buttons no longer fit and the Graphics rail toggle was clipped. When
+the labelled row does not fit, `StudioWorkspace.OnDirectorHeaderSizeChanged`
+drops the button text and keeps icon, tooltip and automation name.
+
+`--verify-studio-layout` checks the rail with a seeded playlist, a shot layout
+and a fabricated native graphics state (no core): `rail-visible-on-cold-launch`
+(380 px on a fresh profile), `rail-section-order`, the ON AIR chips,
+`rail-layout-card-click-selects-without-cue`, `rail-fits-at-1280x720-and-3840x2160`
+(rail actions inside the rail, no horizontal scroll, multiviewer header buttons
+inside their bar, also at every footer size), `rail-removed-row-keeps-on-air-chip-with-hide`,
+`rail-collapse-keeps-tally` (44 px with the on-air tally) and
+`rail-greys-out-while-core-reconnecting`. Review images land in `rail/`
+(populated, collapsed, empty, core reconnecting, 1280x720, 3840x2160).

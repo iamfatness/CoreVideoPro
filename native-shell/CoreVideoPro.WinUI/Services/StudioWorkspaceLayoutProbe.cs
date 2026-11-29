@@ -38,6 +38,12 @@ internal static class StudioWorkspaceLayoutProbe
             if (Math.Abs(page.XamlRoot.RasterizationScale-1)>0.001) throw new InvalidOperationException("Studio fit qualification requires 100% scaling; observed " + page.XamlRoot.RasterizationScale);
             var failures = new List<string>();
             var metrics = new List<object>();
+            // rail-visible-on-cold-launch: a fresh profile opens Studio with the rail expanded at its 380 px default.
+            page.UpdateLayout();
+            var coldRail = Descendants(page).OfType<Controls.GraphicsRailControl>().FirstOrDefault();
+            if (coldRail is null || !Visible(coldRail) || coldRail.IsCollapsedForProbe || Math.Abs(coldRail.ActualWidth - 380) > 1)
+                failures.Add($"rail-visible-on-cold-launch: the graphics rail is not visible at 380 px on a fresh profile (found {(coldRail is null ? "no rail" : $"{coldRail.ActualWidth:F0} px, collapsed={coldRail.IsCollapsedForProbe}, visible={Visible(coldRail)}")})");
+            checks.Add("rail-visible-on-cold-launch: the Studio graphics rail is expanded at 380 px on a fresh profile");
             foreach (var (width, height) in new[] { (1904, 1000), (1600, 900), (1424, 860), (1360, 768) })
             {
                 page.Width = width; page.Height = height;
@@ -82,6 +88,7 @@ internal static class StudioWorkspaceLayoutProbe
                         failures.Add($"{width}x{height}: {name} falls outside Studio ({point.X:F0},{point.Y:F0},{control.ActualWidth:F0},{control.ActualHeight:F0})");
                 }
                 CheckMultiviewMessagePriority(page, failures, $"{width}x{height}");
+                CheckDirectorHeader(page, failures, $"{width}x{height}");
                 checks.Add($"Multiview assignment, preparation, renderer failure and available-picture states are mutually exclusive at {width}x{height}");
                 foreach (var entry in savedHealth) ((Microsoft.UI.Xaml.Controls.TextBlock)page.FindName(entry.Key)).Text = entry.Value;
                 studio.ProgramBlackoutLabel = "Fade to Black";
@@ -174,12 +181,217 @@ internal static class StudioWorkspaceLayoutProbe
                 if(((FrameworkElement)page.FindName("ProductionFooter")).Visibility!=Visibility.Visible) failures.Add("Returning to Studio did not restore production controls");
                 checks.Add($"Graphics private workspace fits inside the complete {width}x{height} shell; returning to Studio restores its production controls");
             }
+            await CheckGraphicsRailAsync(page, studio, checks, failures, directory);
             await ParticipantListLifetimeProbe.CheckAsync(window, page, studio, checks, failures);
             await File.WriteAllTextAsync(Path.Combine(directory, "geometry.json"), JsonSerializer.Serialize(new { metrics, failures }, new JsonSerializerOptions { WriteIndented = true }));
             if (failures.Count > 0) throw new InvalidOperationException(string.Join("; ", failures));
         }
         finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", previous); }
     }
+    // ---- Studio graphics rail (P1, spec 6.1) ------------------------------------------------
+    // Seeds an isolated playlist, shot layout and a fabricated native graphics state (no core);
+    // every check reads the compiled rail. Restores an empty playlist, an expanded rail and a
+    // healthy core before returning.
+    private static async Task CheckGraphicsRailAsync(StudioWorkspace page, StudioViewModel studio, List<string> checks, List<string> failures, string directory)
+    {
+        var evidence = Path.Combine(directory, "rail");
+        Directory.CreateDirectory(evidence);
+        studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Studio;
+        studio.ShowGraphicsPanel = true;
+        page.Width = 1600; page.Height = 900;
+        await Task.Delay(150); page.UpdateLayout();
+        var rail = Descendants(page).OfType<Controls.GraphicsRailControl>().FirstOrDefault();
+        if (rail is null) { failures.Add("rail: StudioWorkspace has no GraphicsRailControl; every rail-* check failed"); return; }
+        string[] expectedHeaders = [GraphicsOperateWords.OnAirHeader, GraphicsOperateWords.ShowGraphicsHeader, GraphicsOperateWords.ShotLayoutsHeader, GraphicsOperateWords.EditHeader];
+        var otherScene = studio.Scenes.FirstOrDefault(s => s.Id != studio.PreviewSceneId && s.Id != studio.ActiveSceneId)?.Id ?? "";
+        var rows = new[]
+        {
+            new GraphicsPlaylistRow { Id = "rail-title", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Hotkey = "F1",
+                Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["title"] = JsonSerializer.SerializeToElement("Rail lands in Studio today") } },
+            new GraphicsPlaylistRow { Id = "rail-guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest", Hotkey = "F2", FollowSources = true },
+            new GraphicsPlaylistRow { Id = "rail-logo", Kind = GraphicsPlaylistRow.Logo, Name = "Logo", Hotkey = "F3" },
+            new GraphicsPlaylistRow { Id = "rail-clock", Kind = GraphicsPlaylistRow.Title, Name = "Countdown", Hotkey = "F4", Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 300 } },
+            new GraphicsPlaylistRow { Id = "rail-names", Kind = GraphicsPlaylistRow.Title, Name = "Panel names", Hotkey = "F5",
+                Variants = [new GraphicsPlaylistVariant { Id = "ada", Name = "Ada Lovelace", Title = "Analyst" }, new GraphicsPlaylistVariant { Id = "grace", Name = "Grace Hopper", Title = "Admiral" }] },
+        };
+        var layouts = new[] { new ShotLayout { Id = "rail-open", Name = "Open", SceneId = otherScene, RowIds = ["rail-title"], Hotkey = ShotLayout.HotkeyPrefix + "1" } };
+        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) { failures.Add("rail: could not seed the isolated playlist: " + studio.GraphicsLibrary.Status); return; }
+        var titleInstance = GraphicsPlayoutService.InstanceIdFor("rail-title", "");
+        var logoInstance = GraphicsPlayoutService.InstanceIdFor("rail-logo", "");
+        NativeGraphicsState State(long revision) => new()
+        {
+            CoreEpoch = "rail-probe",
+            Instances =
+            [
+                new NativeGraphicsInstance { InstanceId = titleInstance, Label = "Headline", TemplateId = "probe", Revision = revision, ProgramRevision = revision, Visibility = "visible" },
+                new NativeGraphicsInstance { InstanceId = logoInstance, Label = "Logo", TemplateId = "probe", Revision = 1, CueRevision = 1, Visibility = "hidden" },
+            ]
+        };
+        studio.GraphicsPlayout.Observe(State(1));
+        await Task.Delay(150); page.UpdateLayout();
+
+        // rail-section-order
+        var headers = rail.SectionHeadersForProbe;
+        if (!headers.SequenceEqual(expectedHeaders)) failures.Add($"rail-section-order: headers are [{string.Join(", ", headers)}], expected [{string.Join(", ", expectedHeaders)}]");
+        checks.Add("rail-section-order: the rail's section headers read ON AIR, SHOW GRAPHICS, SHOT LAYOUTS, EDIT top to bottom");
+        var texts = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+        foreach (var banned in new[] { "CUED", "Clear cued", "Play In", "Play Out", "To Preview", "Check Take" })
+            if (texts.Contains(banned)) failures.Add($"rail: retired wording '{banned}' is visible in the rail");
+        var chips = Descendants(rail).OfType<FrameworkElement>().Where(e => e.Tag is string tag && (tag == titleInstance || tag == logoInstance)).Where(Visible).ToArray();
+        string[] ChipButtons(string instanceId) => chips.Where(c => (string)c.Tag == instanceId).SelectMany(c => Descendants(c).OfType<ButtonBase>()).Where(Visible).Select(b => b.Content?.ToString() ?? "").ToArray();
+        if (!ChipButtons(titleInstance).Contains(GraphicsOperateWords.Hide)) failures.Add("rail: the on-air chip has no Hide");
+        var cuedButtons = ChipButtons(logoInstance);
+        if (!cuedButtons.Contains(GraphicsOperateWords.Show) || !cuedButtons.Any(c => c.Contains('✕'))) failures.Add($"rail: the cued chip shows [{string.Join(", ", cuedButtons)}], expected Show and ✕ (Remove cue)");
+        if (!texts.Any(t => System.Text.RegularExpressions.Regex.IsMatch(t, @"^\d+:\d\d$"))) failures.Add("rail: the on-air chip shows no m:ss time on air");
+        if (!texts.Contains("Rail lands in Studio today")) failures.Add("rail: the on-air chip and row do not show the row's current text");
+        foreach (var name in new[] { "Headline", "Guest", "Logo", "Countdown", "Panel names" })
+            if (!texts.Contains(name)) failures.Add($"rail: row '{name}' is not listed");
+        foreach (var transport in new[] { "Start", "Pause", "Resume", "Reset" })
+            if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == transport)) failures.Add($"rail: the countdown row lost its {transport} transport");
+        checks.Add("rail: on-air chip (Hide, m:ss, current text) and cued chip (Show, ✕) render from the native strip; every row, the countdown transport and no retired wording are listed");
+        await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-populated.png"));
+        await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-populated-1600x900.png"));
+
+        // rail-layout-card-click-selects-without-cue
+        var card = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
+            .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Open");
+        var previewBefore = studio.PreviewSceneId;
+        if (card is null) failures.Add("rail-layout-card-click-selects-without-cue: no 'Shot layout Open' card in the rail");
+        else
+        {
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(card).Invoke();
+            await Task.Delay(300); page.UpdateLayout();
+            if (studio.PreviewSceneId != previewBefore) failures.Add($"rail-layout-card-click-selects-without-cue: a card click cued (Preview {previewBefore} -> {studio.PreviewSceneId})");
+            if (rail.SelectedLayoutIdForProbe != "rail-open") failures.Add("rail-layout-card-click-selects-without-cue: the card click did not select the layout");
+            if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Cue && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Cue shot layout Open"))
+                failures.Add("rail-layout-card-click-selects-without-cue: the selected layout offers no Cue button");
+        }
+        checks.Add("rail-layout-card-click-selects-without-cue: clicking a shot layout card selects it and offers Cue; Preview's scene is unchanged");
+
+        // EDIT shows the selected row's quick fields.
+        rail.SelectRowForProbe("rail-title");
+        await Task.Delay(150); page.UpdateLayout();
+        if (!Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBox>().Where(Visible).Any(t => t.Text == "Rail lands in Studio today"))
+            failures.Add("rail: selecting a row did not show its text in EDIT");
+        checks.Add("rail: selecting a row shows its text fields in EDIT");
+
+        // rail-fits-at-1280x720-and-3840x2160
+        foreach (var (width, height) in new[] { (1280, 720), (3840, 2160) })
+        {
+            page.Width = width; page.Height = height;
+            await Task.Delay(150); page.UpdateLayout();
+            CheckRailFits(page, rail, failures, $"{width}x{height}");
+            CheckDirectorHeader(page, failures, $"{width}x{height}");
+            if (width <= 1920) await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"studio-rail-{width}x{height}.png"));
+            else await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, $"rail-{width}x{height}.png"));
+        }
+        checks.Add("rail-fits-at-1280x720-and-3840x2160: the expanded rail and every visible rail action stay inside the rail and the Studio page, with no horizontal scrolling; the multiviewer header (with the Graphics rail toggle) stays inside its bar");
+        page.Width = 1600; page.Height = 900;
+
+        // rail-removed-row-keeps-on-air-chip-with-hide (Review Focus 3)
+        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows.Where(r => r.Id != "rail-title").ToArray())) failures.Add("rail: could not remove the on-air row");
+        studio.GraphicsPlayout.Observe(State(2));
+        await Task.Delay(150); page.UpdateLayout();
+        var orphan = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
+        if (orphan is null || !Descendants(orphan).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Hide))
+            failures.Add("rail-removed-row-keeps-on-air-chip-with-hide: removing the row lost its ON AIR chip or its Hide");
+        checks.Add("rail-removed-row-keeps-on-air-chip-with-hide: a row removed while on air keeps its ON AIR chip with Hide (nothing orphans on Program)");
+        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) failures.Add("rail: could not restore the playlist");
+        studio.GraphicsPlayout.Observe(State(3));
+        await Task.Delay(150); page.UpdateLayout();
+
+        // rail-collapse-keeps-tally
+        studio.ShowGraphicsPanel = false;
+        await Task.Delay(150); page.UpdateLayout();
+        var tally = rail.TallyForProbe;
+        if (!rail.IsCollapsedForProbe || Math.Abs(rail.ActualWidth - 44) > 1) failures.Add($"rail-collapse-keeps-tally: collapsed rail is {rail.ActualWidth:F0} px (collapsed={rail.IsCollapsedForProbe}), expected 44");
+        if (!tally.Contains(titleInstance)) failures.Add($"rail-collapse-keeps-tally: the collapsed column lists [{string.Join(", ", tally)}], not the on-air {titleInstance}");
+        foreach (var (width, height) in new[] { (1280, 720), (3840, 2160) })
+        {
+            page.Width = width; page.Height = height;
+            await Task.Delay(100); page.UpdateLayout();
+            var p = rail.TransformToVisual(page).TransformPoint(new(0, 0));
+            if (p.X < -1 || p.X + rail.ActualWidth > width + 1 || p.Y + rail.ActualHeight > height + 1) failures.Add($"rail-collapse-keeps-tally: the collapsed column leaves Studio at {width}x{height}");
+        }
+        page.Width = 1600; page.Height = 900;
+        await Task.Delay(100); page.UpdateLayout();
+        await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-collapsed.png"));
+        await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-collapsed-1600x900.png"));
+        studio.ShowGraphicsPanel = true;
+        await Task.Delay(150); page.UpdateLayout();
+        if (rail.IsCollapsedForProbe || Math.Abs(rail.ActualWidth - studio.GraphicsRailWidth) > 1) failures.Add("rail-collapse-keeps-tally: expanding again did not restore the rail width");
+        checks.Add("rail-collapse-keeps-tally: collapsing leaves a 44 px column that still lists the on-air graphics; expanding restores the width");
+
+        // rail-greys-out-while-core-reconnecting (Review Focus 1)
+        studio.ObserveGraphicsRailHealth(new MediaCoreHealth { Recovering = true, RestartCount = 1 });
+        await Task.Delay(150); page.UpdateLayout();
+        var reason = GraphicsRailText.BlockedReason(true, false, 1);
+        var enabled = Descendants(rail).OfType<ButtonBase>().Where(Visible).Where(b => !ReferenceEquals(b, rail.CollapseButtonForProbe)).Where(EffectivelyEnabled)
+            .Select(b => b.Content?.ToString() ?? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b)).ToArray();
+        if (enabled.Length > 0) failures.Add($"rail-greys-out-while-core-reconnecting: still clickable while the core reconnects: {string.Join(", ", enabled)}");
+        if (rail.FooterTextForProbe != reason) failures.Add($"rail-greys-out-while-core-reconnecting: footer reads '{rail.FooterTextForProbe}', expected '{reason}'");
+        var greyTexts = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+        foreach (var name in new[] { "Headline", "Guest", "Logo", "Countdown", "Panel names" })
+            if (!greyTexts.Contains(name)) failures.Add($"rail-greys-out-while-core-reconnecting: row '{name}' disappeared");
+        await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-core-reconnecting.png"));
+        studio.ObserveGraphicsRailHealth(new MediaCoreHealth());
+        await Task.Delay(150); page.UpdateLayout();
+        if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(EffectivelyEnabled)) failures.Add("rail-greys-out-while-core-reconnecting: the rail stayed disabled after the core came back");
+        checks.Add("rail-greys-out-while-core-reconnecting: while the core is Recovering every rail action is disabled, the footer names the reason and every row stays listed; a healthy core re-enables it");
+
+        // Empty playlist: every section header stays; the empty state offers Add.
+        if (!await studio.GraphicsLibrary.SavePlaylistAsync([], [])) failures.Add("rail: could not clear the probe playlist");
+        studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
+        await Task.Delay(150); page.UpdateLayout();
+        if (!rail.SectionHeadersForProbe.SequenceEqual(expectedHeaders)) failures.Add($"rail: the empty rail headers are [{string.Join(", ", rail.SectionHeadersForProbe)}]");
+        await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-empty.png"));
+        checks.Add("rail: an empty playlist keeps all four section headers and shows the add-graphics empty state");
+    }
+
+    private static void CheckRailFits(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, string size)
+    {
+        var r = rail.TransformToVisual(page).TransformPoint(new(0, 0));
+        if (r.X < -1 || r.Y < -1 || r.X + rail.ActualWidth > page.ActualWidth + 1 || r.Y + rail.ActualHeight > page.ActualHeight + 1)
+            failures.Add($"rail-fits {size}: the rail ({r.X:F0},{r.Y:F0},{rail.ActualWidth:F0}x{rail.ActualHeight:F0}) leaves Studio");
+        foreach (var scroll in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().Where(Visible).Where(s => s.Tag as string == "rail-scroll"))
+            if (scroll.ScrollableWidth > 1) failures.Add($"rail-fits {size}: the rail scrolls horizontally ({scroll.ScrollableWidth:F0} px)");
+        foreach (var control in Descendants(rail).OfType<ButtonBase>().Where(Visible).Where(e => e.ActualWidth > 0 && e.ActualHeight > 0))
+        {
+            if (IsInsideHorizontalScroller(control, rail)) continue; // the shot-layout strip scrolls sideways by design
+            var p = control.TransformToVisual(rail).TransformPoint(new(0, 0));
+            if (p.X < -1 || p.X + control.ActualWidth > rail.ActualWidth + 1)
+                failures.Add($"rail-fits {size}: '{control.Content ?? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control)}' is clipped at x={p.X:F0}..{p.X + control.ActualWidth:F0} of {rail.ActualWidth:F0}");
+        }
+    }
+
+    /// <summary>The multiviewer header (incl. the Graphics rail toggle) must stay inside its bar beside the rail.</summary>
+    private static void CheckDirectorHeader(FrameworkElement page, List<string> failures, string size)
+    {
+        var header = (FrameworkElement)page.FindName("DirectorHeader");
+        var h = header.TransformToVisual(page).TransformPoint(new(0, 0));
+        foreach (var button in Descendants(header).OfType<ButtonBase>().Where(Visible).Where(b => b.ActualWidth > 0))
+        {
+            var p = button.TransformToVisual(page).TransformPoint(new(0, 0));
+            if (p.X < h.X - 1 || p.X + button.ActualWidth > h.X + header.ActualWidth + 1)
+                failures.Add($"{size}: multiviewer header button '{Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button)}' is clipped ({p.X:F0}..{p.X + button.ActualWidth:F0} of header {h.X:F0}..{h.X + header.ActualWidth:F0})");
+        }
+    }
+
+    private static bool IsInsideHorizontalScroller(DependencyObject element, DependencyObject stop)
+    {
+        for (var p = VisualTreeHelper.GetParent(element); p is not null && !ReferenceEquals(p, stop); p = VisualTreeHelper.GetParent(p))
+            if (p is Microsoft.UI.Xaml.Controls.ScrollViewer { HorizontalScrollMode: not Microsoft.UI.Xaml.Controls.ScrollMode.Disabled, HorizontalScrollBarVisibility: not Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled }) return true;
+        return false;
+    }
+
+    /// <summary>Enabled as the operator experiences it: the control and every Control above it are enabled.</summary>
+    private static bool EffectivelyEnabled(ButtonBase button)
+    {
+        for (DependencyObject? p = button; p is not null; p = VisualTreeHelper.GetParent(p))
+            if (p is Microsoft.UI.Xaml.Controls.Control { IsEnabled: false }) return false;
+        return true;
+    }
+
     private static void CheckMultiviewMessagePriority(FrameworkElement page, List<string> failures, string size)
     {
         var host = Descendants(page).OfType<Controls.ShowMultiviewHost>().Single();

@@ -10288,6 +10288,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             OnPropertyChanged(nameof(NativeCoreRuntimeStatus));
             OnPropertyChanged(nameof(NativeAudioRuntimeStatus));
+            // A handshake profile means the core is back; the respawn path raises no healthy HealthChanged.
+            ObserveGraphicsRailCoreReady();
             if (_bridge.Supervisor.HostedReadOnly) return;
             ScheduleMultiviewerConfigResend();
             ReannounceCaptureShmToNewCore();
@@ -10391,6 +10393,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void ApplyBridgeHealthChanged(MediaCoreHealth health)
     {
+        ObserveGraphicsRailHealth(health);
         if (health.Stopped || health.Recovering)
         {
             // A stopped or respawning core sends no more snapshots; its NDI senders are gone.

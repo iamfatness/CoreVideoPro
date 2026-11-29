@@ -85,11 +85,42 @@ public sealed partial class StudioWorkspace : UserControl
     private void OnNdiTextBoxKeyDown(object sender, KeyRoutedEventArgs args) =>
         NdiOutputControls.CommitTextOnEnter(ViewModel, sender, args);
 
-    private void OnHideGraphicsPanelClicked(object sender, RoutedEventArgs args)
+    // ==== Multiviewer header fit (P1 graphics rail) ====
+    // The 380 px rail narrows the multiviewer column; at 1360 px and below the header's labelled
+    // buttons no longer fit and the Graphics rail toggle was clipped. When the labelled row does not
+    // fit, the buttons drop their text and keep icon, tooltip and automation name.
+    private List<TextBlock>? _directorHeaderLabels;
+    private double _directorHeaderFullWidth;
+
+    private void OnDirectorHeaderSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (ViewModel is not null)
+        if (DirectorHeader.Child is not Grid grid) return;
+        if (_directorHeaderLabels is null)
         {
-            ViewModel.ShowGraphicsPanel = false;
+            var found = DescendantsOf(grid).OfType<TextBlock>().Where(t => t.Tag as string == "DirectorHeaderLabel").ToList();
+            if (found.Count == 0) return; // button templates not applied yet; the next size change finds them
+            _directorHeaderLabels = found;
+        }
+        var labelled = _directorHeaderLabels[0].Visibility == Visibility.Visible;
+        if (labelled || _directorHeaderFullWidth <= 0)
+        {
+            foreach (var label in _directorHeaderLabels) label.Visibility = Visibility.Visible;
+            grid.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            // The live-inputs summary (the star column) trims, so it only needs a short stub of room.
+            var summary = grid.Children.OfType<TextBlock>().FirstOrDefault(t => Grid.GetColumn(t) == 2);
+            var summarySlack = summary is null ? 0 : Math.Max(0, summary.DesiredSize.Width - 80);
+            _directorHeaderFullWidth = grid.DesiredSize.Width - summarySlack + DirectorHeader.Padding.Left + DirectorHeader.Padding.Right + DirectorHeader.BorderThickness.Left + DirectorHeader.BorderThickness.Right;
+        }
+        var fits = args.NewSize.Width >= _directorHeaderFullWidth;
+        foreach (var label in _directorHeaderLabels) label.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static IEnumerable<DependencyObject> DescendantsOf(DependencyObject root)
+    {
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i); yield return child;
+            foreach (var descendant in DescendantsOf(child)) yield return descendant;
         }
     }
 

@@ -29,13 +29,32 @@ Three verbs, one list, nothing hidden:
   rides the next Take. **Hide** takes it off Program. **Clear cue** takes it off
   Preview. Hide always sits beside the thing it removes, in the row and in
   the strip.
-- **The On Air strip** at the top of the Graphics tab and above the Studio
-  console: ON PROGRAM chips (each with Hide), ON PREVIEW chips (each with
-  Remove), an "auto" badge on graphics the native automation put up, an armed
-  rule chip with Disarm, plus Clear all and Clear cued. The strip is built
-  only from what the core is compositing (`NativeGraphicsState.Instances`:
-  Program = `ProgramRevision > 0` and visibility not hidden or building-out,
-  Preview = `CueRevision > 0`), never from button state.
+- **The On Air strip** at the top of the Graphics tab: ON PROGRAM chips (each
+  with Hide), ON PREVIEW chips (each with Remove), an "auto" badge on graphics
+  the native automation put up, an armed rule chip with Disarm, plus Clear all
+  and Clear cued. The strip is built only from what the core is compositing
+  (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and
+  visibility not hidden or building-out, Preview = `CueRevision > 0`), never
+  from button state.
+- **The Studio graphics rail** (P1, spec 6.1; `GraphicsRailControl`) docks on
+  the right of Studio and replaced the 320 px compact panel and the strip above
+  the multiviewer. One scroller, four sections: ON AIR (the strip in its
+  `Vertical` form: one chip per instance, on air first; an on-air chip shows its
+  label, current text, time on air as m:ss and "hides in Ns" when an auto-hide
+  is armed, with Hide; a cued chip shows Show and ✕ = Remove cue), SHOW
+  GRAPHICS, SHOT LAYOUTS and EDIT (`GraphicsPlayoutControl` with
+  `Mode="Rail"`; `Compact="True"` still maps to Rail). Rows keep Cue + Show/Hide,
+  the countdown transport and the Guest / names-list lines; no thumbnails in P1.
+  Expanded by default at 380 px, resizable by its left edge (300..560,
+  `GraphicsRailLayout.ClampWidth`, persisted on release), and collapsible (its
+  chevron or the multiviewer header's Graphics toggle) to a 44 px column that
+  still shows a tally dot per on-air (red) and cued (green) graphic. While the
+  core is reconnecting (`StudioViewModel.GraphicsRailBlockedReason`, from bridge
+  health; cleared by the next core handshake profile) every rail control is
+  disabled, the rows stay listed and the footer names the reason. The footer
+  otherwise shows the latest refusal or status. Time on air and the countdown
+  are shell-observed (`GraphicsAirClock`, `GraphicsRailText`); a 1 Hz tick
+  rewrites only those strings, never the chip list.
 - **Operate | Design.** The tab header toggle. Design is the existing graphics
   workspace (template library, starters, automation drawer, style designer),
   unchanged. Nothing is on air that the strip does not show.
@@ -965,8 +984,9 @@ Program offers Hide. The strip shows which is which from core truth.
 A shot layout is one button that cues a scene and the graphics that belong with
 it, so a single Take changes the picture and the graphics together (that is what
 the core-side "cued graphics ride the Take" work exists for). The SHOT LAYOUTS
-row sits under the On Air strip in the Graphics tab (full form only). Click a
-layout to cue it; the selected layout offers "Cue and Take"; "Edit layouts" opens
+row sits under the On Air strip in the Graphics tab and in the Studio rail. Click a
+layout to select it (it does not cue on first click, spec 6.1); the selected
+layout offers **Cue** and "Cue and Take" (or "Take" for a guarded layout); "Edit layouts" opens
 the editor to name it, pick the scene, tick the playlist rows, set its Shift+F
 key and choose whether it plays out other graphics.
 
@@ -1108,7 +1128,7 @@ makes the Take carry them:
 | Control API and state | `CoreVideoPro.Control/ControlActionRegistry.cs`, `ControlState.cs` (`GraphicsStrip`, `GraphicsPlaylist`, `GraphicsLayouts`, `LowerThirdOnAir`), `WinUI/Services/StudioControlSurface.cs` |
 | Design surfaces | `Controls/GraphicsBuilderControl.cs` (builder, Your designs, Open in Designer, Cues & automation), `Controls/GraphicsDesignerControl*.cs` (Designer), `Controls/GraphicsWorkspaceControl*.cs` (Cues & automation), `Services/GraphicsDesignSurfaces.cs` (one surface at a time); decisions in MediaCore `GraphicsBuilder`, `GraphicsDesignWorkflow`, `GraphicsDesignerModel`, `GraphicsSnap`, `GraphicsPreviewSamples` |
 | Motion | `GraphicsDesignerControl.Motion*.cs`, `GraphicsTemplateEditor.Motion.cs`, `GraphicsMotionModel.cs`; native units, phase clock and atlas layout in `GraphicsMotion.*`, drawn by the Windows D3D11 compositor |
-| UI | `Controls/GraphicsOnAirStripControl.cs`, `Controls/GraphicsPlayoutControl.cs` (full and `Compact`), `Views/OverlaysPage.xaml` (toggle), `Views/StudioWorkspace.xaml` (strip + compact playlist), `Services/GraphicsHotkeyRouter.cs` |
+| UI | `Controls/GraphicsOnAirStripControl.cs`, `Controls/GraphicsPlayoutControl.cs` (`Mode` Full / Rail / Manage), `Controls/GraphicsRailControl.cs` (Studio rail), `Views/OverlaysPage.xaml` (toggle), `Views/StudioWorkspace.xaml` (rail), `Services/GraphicsHotkeyRouter.cs` |
 | Core | `native/src/graphics/GraphicsInstances.*` (`rideTake`, `promoteCuedForTake`, `uncue`), `native/src/core/MediaCore.cpp` (`beginTakeTransition`) |
 | Show palette | `MediaCore/Models/GraphicsPalette.cs` (model, resolve, migration), `GraphicsWorkspaceLibrary.Palette.cs` (app default, save), `GraphicsPlayoutService.Palette.cs` (re-cue, Update on air), `WinUI/Controls/GraphicsPaletteControl.cs`; core `graphicsBrand` in `native/src/graphics/GraphicsCompatibility.h`; Mac `GraphicsPalette.swift` |
 

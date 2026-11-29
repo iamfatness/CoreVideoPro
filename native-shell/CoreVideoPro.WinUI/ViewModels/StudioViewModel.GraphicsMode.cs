@@ -56,6 +56,19 @@ public sealed partial class StudioViewModel
         set { if (SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(value))) SaveProductionOutputPreferences(); }
     }
 
+    private string _graphicsRailBlockedReason = "";
+
+    /// <summary>Why every Studio graphics rail control is disabled ("" when the core is healthy). Spec 6.1:
+    /// while the core is reconnecting the rail greys out with the reason and nothing is clickable.</summary>
+    public string GraphicsRailBlockedReason => _graphicsRailBlockedReason;
+
+    /// <summary>Fed from the bridge health (UI thread) and by the layout probe.</summary>
+    internal void ObserveGraphicsRailHealth(MediaCoreHealth health) =>
+        SetProperty(ref _graphicsRailBlockedReason, GraphicsRailText.BlockedReason(health.Recovering, health.Stopped, health.RestartCount), nameof(GraphicsRailBlockedReason));
+
+    /// <summary>A core handshake completed (fresh profile): nothing blocks the rail any more.</summary>
+    internal void ObserveGraphicsRailCoreReady() => SetProperty(ref _graphicsRailBlockedReason, "", nameof(GraphicsRailBlockedReason));
+
     /// <summary>Restore the rail from saved preferences without writing them back.</summary>
     internal void RestoreGraphicsRail(bool? show, double? width)
     {
