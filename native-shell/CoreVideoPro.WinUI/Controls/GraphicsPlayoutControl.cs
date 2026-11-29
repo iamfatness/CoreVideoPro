@@ -71,6 +71,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     /// <summary>Row variable text typed but not yet saved, and saves still running (re-review m1): Show, Cue and Take wait for them.</summary>
     private readonly GraphicsRowTextCommits _rowText = new();
     private readonly List<(string RowId, string Key, TextBox Box)> _fieldBoxes = [];
+    /// <summary>Every EDIT text box by field key (title line included), for the amber "edits not on air" outline.</summary>
+    private readonly List<(string RowId, string Key, TextBox Box)> _dirtyTargets = [];
+    private TextBlock? _editsNote;
     /// <summary>The core's default cap for a string variable with no maxLength (native GraphicsTemplate.cpp).</summary>
     private const int CoreStringLimit = 512;
 
@@ -194,7 +197,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     {
         if (_attached is not { } studio) return;
         var rows = studio.GraphicsPlayout.Playlist.Select(r => r.Id == rowId ? update(r) : r).ToArray();
-        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows)) _status.Text = studio.GraphicsLibrary.Status;
+        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows)) { _status.Text = studio.GraphicsLibrary.Status; Refresh(); return; }
+        // An edit shows on Preview now (a cued copy of this row is updated and re-cued); Program waits for Update (Task 6).
+        var refreshed = await studio.GraphicsPlayout.RefreshRowCueAsync(rowId);
+        if (!refreshed.Accepted) _status.Text = refreshed.Reason;
         Refresh();
     }
     private static GraphicsPlaylistRow WithField(GraphicsPlaylistRow row, string key, string value) => GraphicsRowFields.WithText(row, key, value);
@@ -244,7 +250,34 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             if (rows.Count == 0) _list.Children.Add(EmptyState(libraryBusy));
             foreach (var row in rows) _list.Children.Add(RowCard(row, entries.Where(e => e.RowId == row.Id).ToArray(), subject));
         }
-        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries);
+        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); ApplyDirtyMarks(playout);
+    }
+
+    /// <summary>The EDIT tooltip (P1 Task 6): Preview follows an edit at once; Program waits for Update.</summary>
+    internal const string EditsTip = "Edits show on Preview now; press Update to put them on air.";
+
+    /// <summary>Amber "edits not on air" (spec 6.1 EDIT): the header note while the selected row has edits that
+    /// are not on Program, and an amber outline on each field whose Program value differs. Read from native truth
+    /// on every refresh, so it never rebuilds the boxes being typed in.</summary>
+    private void ApplyDirtyMarks(GraphicsPlayoutService playout)
+    {
+        var rowId = _selectedKey.Split('|')[0];
+        var dirty = rowId.Length > 0 && playout.RowDirtyOnAir(rowId);
+        if (_editsNote is { } note) note.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        var fields = dirty ? playout.DirtyFieldsOnAir(rowId) : [];
+        foreach (var (boxRow, key, box) in _dirtyTargets)
+        {
+            if (boxRow == rowId && fields.Contains(key))
+            {
+                box.BorderBrush = StudioBrushes.Pending;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(box, GraphicsOperateWords.EditsNotOnAir);
+            }
+            else
+            {
+                box.ClearValue(Microsoft.UI.Xaml.Controls.Control.BorderBrushProperty);
+                box.ClearValue(Microsoft.UI.Xaml.Automation.AutomationProperties.HelpTextProperty);
+            }
+        }
     }
 
     // ---- shot layouts (#1076 slice 2) ---------------------------------------------------
@@ -733,9 +766,16 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             return;
         }
         _ = _rowText.Flush(); // text typed in a box about to be removed still lands on its row
-        _inspectorSignature = signature; _inspector.Children.Clear(); _fieldBoxes.Clear(); _loading = true;
+        _inspectorSignature = signature; _inspector.Children.Clear(); _fieldBoxes.Clear(); _dirtyTargets.Clear(); _editsNote = null; _loading = true;
         try {
-            _inspector.Children.Add(GraphicsOnAirStripControl.SectionHeader(GraphicsOperateWords.EditHeader, StudioBrushes.Muted));
+            var editHeader = new Grid { ColumnSpacing = 8 };
+            editHeader.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); editHeader.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            editHeader.Children.Add(GraphicsOnAirStripControl.SectionHeader(GraphicsOperateWords.EditHeader, StudioBrushes.Muted));
+            _editsNote = new TextBlock { Text = GraphicsOperateWords.EditsNotOnAir, Tag = "edits-not-on-air", FontSize = 11, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
+            ToolTipService.SetToolTip(_editsNote, "Program still shows the old text. Press Update on the ON AIR chip to put the edits on air.");
+            Grid.SetColumn(_editsNote, 1); editHeader.Children.Add(_editsNote);
+            _inspector.Children.Add(editHeader);
             if (row is null) { _inspector.Children.Add(new TextBlock { Text = "Select a row or a guest to edit its text, timing and hotkey.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap }); return; }
             var id = row.Id;
             _inspector.Children.Add(new TextBlock { Text = entry is null ? row.Name : entry.Label, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
@@ -753,14 +793,16 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             }
 
             if (row.Kind == GraphicsPlaylistRow.Guest && row.FollowSources) {
-                _inspector.Children.Add(new TextBox { Header = "Title line", Text = entry?.Title ?? "", IsReadOnly = true, PlaceholderText = "From the Sources page" });
+                var sourced = new TextBox { Header = "Title line", Text = entry?.Title ?? "", IsReadOnly = true, PlaceholderText = "From the Sources page" };
+                _dirtyTargets.Add((id, "title", sourced)); _inspector.Children.Add(sourced);
                 var edit = StudioBrushes.GhostButton("Edit names in Sources →"); edit.HorizontalAlignment = HorizontalAlignment.Stretch;
                 edit.Click += (_, _) => { if (_attached is { } s) s.ActiveTab = StudioTab.Sources; }; _inspector.Children.Add(edit);
             } else if (TitleFieldKey(row) is { } key) {
                 var title = new TextBox { Header = "Title line", Text = FieldText(row, key), MaxLength = 512 };
                 void CommitTitle() { if (!_loading && title.Text != FieldText(row, key)) _ = SaveRowAsync(id, r => WithField(r, key, title.Text)); }
                 title.LostFocus += (_, _) => CommitTitle(); title.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) CommitTitle(); };
-                _inspector.Children.Add(title);
+                ToolTipService.SetToolTip(title, EditsTip);
+                _dirtyTargets.Add((id, key, title)); _inspector.Children.Add(title);
             }
             // Extra variables of the row's template (a design's location, say): typed here, kept on the row,
             // sent on Show. A Guest row following Sources still gets them: playout overlays only name/title.
@@ -768,13 +810,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                 var key = field.Id;
                 var box = new TextBox { Header = field.Label, Text = FieldText(row, key), MaxLength = field.MaxLength is int cap and > 0 ? Math.Min(cap, 4096) : CoreStringLimit, PlaceholderText = "Typed for this row" };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "Row variable " + key);
-                ToolTipService.SetToolTip(box, $"The {key} variable of this graphic. It goes on air with the next Show.");
+                ToolTipService.SetToolTip(box, $"The {key} variable of this graphic. {EditsTip}");
                 // Commits only on Enter or LostFocus; while typing, the text is pending so Show / Cue / Take can commit it first.
                 Task Save() => _attached?.GraphicsPlayout.Row(id) is { } current && box.Text != FieldText(current, key) ? SaveRowAsync(id, r => WithField(r, key, box.Text)) : Task.CompletedTask;
                 void CommitField() { if (!_loading) _ = _rowText.Commit(Save); }
                 box.TextChanged += (_, _) => { if (!_loading && box.FocusState != FocusState.Unfocused) _rowText.Track(id + "|" + key, Save); };
                 box.LostFocus += (_, _) => CommitField(); box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) CommitField(); };
-                _fieldBoxes.Add((id, key, box));
+                _fieldBoxes.Add((id, key, box)); _dirtyTargets.Add((id, key, box));
                 _inspector.Children.Add(box);
             }
 

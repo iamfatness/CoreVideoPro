@@ -61,6 +61,20 @@ Three verbs, one list, nothing hidden:
   the row is on Program or cued) beside the full inspector, Add graphic, Social review and Edit layouts. It has no Show, Hide,
   Cue, Take or transport button; the Studio rail runs the show. The rail's EDIT is quick fields only (the row's text
   variables, Hides after, Hotkey, live data actions for data rows, and a "More in Manage" link).
+- **Per-row Update on air** (P1 Task 6, `GraphicsPlayoutService.Update.cs`). Saving a row edit re-cues any ordinary cue
+  of that row (`RefreshRowCueAsync`; Shot Layout cues are left alone), so Preview shows the edit at once; Program never
+  changes on save. `RowDirtyOnAir` / `InstanceDirtyOnAir` / `DirtyFieldsOnAir` compare each on-Program instance's native
+  `programFields` (and `programPalette`) with the fields `Ensure` would send now (`RowFields` = `GraphicsLayoutResolver.CueFields`;
+  Guest text comes from `AirEntries`, the shell's projected Sources entries, so a Sources rename waits for Update too).
+  Dirty is read from native state on every call, never cached, so a core restart (no instances) clears it. The ON AIR chip
+  of a dirty instance shows an amber **Update**; EDIT shows "edits not on air" and outlines each differing field amber.
+  `UpdateRowOnAirAsync(rowId)` sends `graphics.instance.update {instanceId, expectedRevision: Revision, target:"program",
+  fields, palette}` for every dirty on-Program instance (one per Guest source) and nothing else: no trigger, so the
+  entrance never replays, and a waiting cue (`Revision != ProgramRevision`) is not shown, uncued or re-cued. A core refusal
+  (`required-field-empty`, `revision-conflict`) leaves Program as it was and shows on the row through `Refusal(rowId)`.
+  Caveat: the core builds the Program copy from the current draft, so a draft that also carries a newer design version or
+  motion (cued but not shown) takes those to Program with the text. A Shot Layout's per-row field overrides on air read
+  as dirty against the row's own fields; Update replaces them with the row's text.
 - **Per-row busy, refusals, confirmation.** Row buttons gate on `GraphicsPlayoutService.IsPending(instanceId)`, not the global
   `Busy` (kept for compatibility), so one slow row never greys out the others; the core still runs operations one at a time
   behind one gate. A refused operation records the core's reason verbatim for 6 s (`Refusal(rowId)`, `NewestRefusal()`,

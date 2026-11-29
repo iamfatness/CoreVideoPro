@@ -297,6 +297,48 @@ internal static class StudioWorkspaceLayoutProbe
             failures.Add("rail: selecting a row did not show its text in EDIT");
         checks.Add("rail: selecting a row shows its text fields in EDIT");
 
+        static Windows.UI.Color? ColorOf(Brush? brush) => (brush as SolidColorBrush)?.Color;
+        // rail-update-amber-on-dirty (Task 6): Program still shows older text than the row, so the ON AIR chip offers an
+        // amber Update, EDIT shows "edits not on air" and the differing field is outlined amber. Read from native state.
+        {
+            var templated = rows.Select(r => r.Id == "rail-title" ? r with { TemplateId = "probe-title", TemplateVersion = 1 } : r).ToArray();
+            if (!await studio.GraphicsLibrary.SavePlaylistAsync(templated, layouts)) failures.Add("rail-update-amber-on-dirty: could not seed the templated row: " + studio.GraphicsLibrary.Status);
+            var dirtyState = State(5) with
+            {
+                Templates = [new NativeGraphicsTemplate { TemplateId = "probe-title", TemplateVersion = 1, Name = "Probe title", Family = "title", Runtime = "declarative",
+                    Fields = [new NativeGraphicsTemplateField { Id = "title", Type = "string", Default = JsonSerializer.SerializeToElement("") }] }],
+                Instances = State(5).Instances.Select(i => i.InstanceId == titleInstance ? i with { ProgramFields = new NativeGraphicsFields { Title = "Old headline" } } : i).ToArray()
+            };
+            studio.GraphicsPlayout.Observe(dirtyState);
+            rail.SelectRowForProbe("rail-title");
+            await Task.Delay(200); page.UpdateLayout();
+            var titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
+            var update = titleChip is null ? null : Descendants(titleChip).OfType<ButtonBase>().Where(Visible).FirstOrDefault(b => b.Content as string == GraphicsOperateWords.Update);
+            if (update is null) failures.Add("rail-update-amber-on-dirty: the on-air chip of a row with edits not on air has no Update button");
+            else if (ColorOf(update.Background) is not { } fill || fill != ColorOf(Controls.StudioBrushes.Pending))
+                failures.Add("rail-update-amber-on-dirty: the Update button is not amber");
+            if (!Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == GraphicsOperateWords.EditsNotOnAir))
+                failures.Add("rail-update-amber-on-dirty: EDIT does not show 'edits not on air'");
+            var field = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBox>().Where(Visible).FirstOrDefault(t => t.Text == "Rail lands in Studio today");
+            if (field is null || ColorOf(field.BorderBrush) is not { } outline || outline != ColorOf(Controls.StudioBrushes.Pending))
+                failures.Add("rail-update-amber-on-dirty: the edited title field is not outlined amber");
+            await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-update-dirty.png"));
+            // Program catches up (as after an accepted Update: the row's text and the show palette): the amber state clears.
+            studio.GraphicsPlayout.Observe(dirtyState with { Instances = dirtyState.Instances.Select(i => i.InstanceId == titleInstance
+                ? i with { Revision = 6, ProgramRevision = 6, ProgramFields = new NativeGraphicsFields { Title = "Rail lands in Studio today" },
+                    ProgramPalette = studio.GraphicsPlayout.DesiredPalette(i) is { } palette ? JsonSerializer.SerializeToElement(palette) : null } : i).ToArray() });
+            await Task.Delay(200); page.UpdateLayout();
+            titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
+            if (titleChip is null || Descendants(titleChip).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Update))
+                failures.Add("rail-update-amber-on-dirty: Update stayed on the chip after Program matched the row");
+            if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == GraphicsOperateWords.EditsNotOnAir))
+                failures.Add("rail-update-amber-on-dirty: 'edits not on air' stayed after Program matched the row");
+            checks.Add("rail-update-amber-on-dirty: a row whose Program text is older than its fields shows an amber Update on its ON AIR chip, 'edits not on air' in EDIT and an amber field outline; all clear once Program matches");
+            if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) failures.Add("rail-update-amber-on-dirty: could not restore the playlist");
+            studio.GraphicsPlayout.Observe(State(1));
+            await Task.Delay(150); page.UpdateLayout();
+        }
+
         // clear-all-asks-first (Task 5): Clear all from the button and from the operator (hotkey) path asks first; Cancel leaves Program alone.
         {
             string[] OnAirIds() => studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).OrderBy(id => id, StringComparer.Ordinal).ToArray();

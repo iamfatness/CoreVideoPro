@@ -28,7 +28,8 @@ public sealed partial class StudioViewModel
 
     private GraphicsPlayoutService CreateGraphicsPlayout()
     {
-        var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics);
+        // Guest plates are dirty against the Sources text projected here (Task 6: name changes wait for Update).
+        var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics) { AirEntries = () => GuestEntries };
         service.Changed += (_, _) => {
             OnPropertyChanged(nameof(GraphicsPlayoutStatus)); OnPropertyChanged(nameof(GraphicsPlayoutBusy));
             RefreshGuestEntries(service);

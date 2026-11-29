@@ -378,7 +378,7 @@ public sealed partial class GraphicsPlayoutService
         if (pin is not null && pin.ManifestHash != installed.ManifestHash) return Refuse($"{row.Name}: the installed template differs from its saved pin. Program is unchanged.");
         state = Current(epoch);
         var declarative = installed.Runtime == "declarative";
-        var values = resolved?.Row.Fields ?? GraphicsLayoutResolver.CueFields(row, entry, declarative, installed.Fields, _library.Document.SourceColumns);
+        var values = resolved?.Row.Fields ?? RowFields(row, entry, installed);
         var identity = entry.SourceId.Length == 0 ? null : state.Sources.FirstOrDefault(s => s.VideoOn && s.Identity?.SourceId == entry.SourceId)?.Identity;
         if (resolved is not null && resolved.Identity != identity)
             return Refuse($"{row.Name}: the selected source changed during preparation.");
@@ -404,7 +404,8 @@ public sealed partial class GraphicsPlayoutService
             return created with { Reason = "Ready." };
         }
         await ConfigureClock(row, existing, cancellation);
-        // Only the cue copy is refreshed; a Program copy changes on the next Show, never here.
+        // Only the cue copy is refreshed. Program changes only on the next Show or on an explicit
+        // Update on air (UpdateRowOnAirAsync, target=program, no replayed entrance), never here.
         var designChanged = existing.TemplateVersion != version || existing.Animations != motion;
         var paletteChanged = declarative && !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(existing.Palette), palette);
         if (!designChanged && !paletteChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity))
@@ -572,9 +573,12 @@ public sealed partial class GraphicsPlayoutService
     }
     private static bool SameFields(NativeGraphicsFields existing, IReadOnlyDictionary<string, JsonElement> values)
     {
-        var current = JsonSerializer.SerializeToElement(existing, Json).EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal);
+        var current = FieldMap(existing);
         return values.All(pair => current.TryGetValue(pair.Key, out var value) && JsonElement.DeepEquals(value, pair.Value));
     }
+    /// <summary>Native fields as wire key -> value (name, title and every template field).</summary>
+    private static Dictionary<string, JsonElement> FieldMap(NativeGraphicsFields fields) =>
+        JsonSerializer.SerializeToElement(fields, Json).EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal);
     private static NativeGraphicsOperationResult Refuse(string reason) => new() { Reason = reason };
 }
 

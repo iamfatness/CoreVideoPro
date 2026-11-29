@@ -22,8 +22,7 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>Playlist graphics on Program whose Program revision was drawn with a different
     /// palette than the one they would get now. Native truth only (<c>programPalette</c>).</summary>
     public IReadOnlyList<NativeGraphicsInstance> PaletteStaleOnAir(NativeGraphicsState? state = null) =>
-        (state ?? _observe())?.Instances.Where(i => IsOnProgram(i) && DesiredPalette(i) is { } want &&
-            !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(i.ProgramPalette), want)).ToArray() ?? [];
+        (state ?? _observe())?.Instances.Where(PaletteStale).ToArray() ?? [];
 
     /// <summary>Re-cue every ordinary playlist cue whose cue revision has an older palette, so
     /// Preview shows the new colours now. Layout-owned cues are guarded by their Take and are left

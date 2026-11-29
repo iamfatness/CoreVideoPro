@@ -14,7 +14,7 @@ namespace CoreVideoPro.WinUI.Controls;
 /// changes a chip here, only the next native snapshot does. The old horizontal strip left the Graphics
 /// tab with Task 5 (Manage has no Show / Hide / Cue; ON AIR lives here). One full-width chip per
 /// instance, on air first. An on-air chip shows its label, current text, time on air (m:ss) and
-/// "hides in Ns" when an auto-hide is armed, plus Hide; a cued chip shows Show and ✕ (Remove cue).
+/// "hides in Ns" when an auto-hide is armed, an amber Update when its row has edits not on air, plus Hide; a cued chip shows Show and ✕ (Remove cue).
 /// A 1 Hz tick rewrites only the two time strings, never the chip list (stutter anti-goal).</summary>
 public sealed class GraphicsOnAirStripControl : UserControl
 {
@@ -136,7 +136,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         // Times are not in the signature: the tick rewrites them in place. Whether a time exists (and the
         // armed deadline itself) is, so a newly armed auto-hide adds its line.
         var signature = $"v|{strip.AutomationArmed}:{strip.AutomationMode}|" + string.Join('|', onAir.Concat(cued).Select(c =>
-            $"{c.OnAir}:{c.Item.InstanceId}:{c.Item.Label}:{c.Text}:{c.Item.Owner}:{c.Item.RowId}:{c.Item.SourceId}:{c.Item.CuePending}:{c.Item.OnAirSinceUtc?.Ticks}:{c.Item.AutoOutDeadlineUtc?.Ticks}:{playout.IsPending(c.Item.InstanceId)}:{RefusalOf(playout, c.Item)}"));
+            $"{c.OnAir}:{c.Item.InstanceId}:{c.Item.Label}:{c.Text}:{c.Item.Owner}:{c.Item.RowId}:{c.Item.SourceId}:{c.Item.CuePending}:{c.Item.OnAirSinceUtc?.Ticks}:{c.Item.AutoOutDeadlineUtc?.Ticks}:{playout.IsPending(c.Item.InstanceId)}:{RefusalOf(playout, c.Item)}:{c.OnAir && IsDirty(playout, c.Item)}:{playout.IsRowPending(c.Item.RowId)}"));
         if (signature == _signature) return;
         _signature = signature;
         _chips.Children.Clear(); _verticalAuto.Children.Clear(); _timed.Clear();
@@ -160,6 +160,20 @@ public sealed class GraphicsOnAirStripControl : UserControl
 
     /// <summary>The inline refusal for a chip's row (or its own instance for a Design instance), "" when none.</summary>
     private static string RefusalOf(GraphicsPlayoutService playout, GraphicsStripItem item) => playout.Refusal(playout.RowOf(item.InstanceId)?.Id ?? item.InstanceId) ?? "";
+
+    /// <summary>The chip's amber Update state: a playlist instance on Program whose row has edits not on air
+    /// (<see cref="GraphicsPlayoutService.InstanceDirtyOnAir"/>, native truth).</summary>
+    private static bool IsDirty(GraphicsPlayoutService playout, GraphicsStripItem item) =>
+        item.Owner == "playlist" && item.RowId.Length > 0 && playout.InstanceDirtyOnAir(item.InstanceId);
+
+    /// <summary>Update: the row's edits go to Program without replaying the entrance. A refusal shows on the row.</summary>
+    private async Task UpdateRow(string rowId)
+    {
+        if (_attached is not { } studio) return;
+        var result = await studio.GraphicsPlayout.UpdateRowOnAirAsync(rowId);
+        if (!result.Accepted) Report(result.Reason);
+        Refresh();
+    }
 
     private Border RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout)
     {
@@ -193,7 +207,16 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         if (onAir)
         {
-            // Task 6 hook: the amber Update button (unpublished row edits) goes here, before Hide.
+            if (IsDirty(playout, item))
+            {
+                var update = StudioBrushes.ChipButton(GraphicsOperateWords.Update); update.IsEnabled = !playout.IsRowPending(item.RowId);
+                update.Background = StudioBrushes.Pending; update.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1A, 0x12, 0x02)); update.BorderThickness = new Thickness(0);
+                update.Tag = "update";
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(update, GraphicsOperateWords.Update + " " + item.Label);
+                ToolTipService.SetToolTip(update, "This row has edits not on air. Update puts them on Program without replaying the entrance.");
+                update.Click += async (_, _) => await UpdateRow(item.RowId);
+                buttons.Children.Add(update);
+            }
             var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); hide.IsEnabled = !pending;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + item.Label);
             hide.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId);
