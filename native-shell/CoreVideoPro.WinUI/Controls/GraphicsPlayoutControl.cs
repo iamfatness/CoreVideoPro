@@ -251,14 +251,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
-        var signature = $"{Mode}|{libraryBusy}|{_selectedKey}|{subject}|{playout.NextQuestion?.Text}{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}|{studio.OhgShow is not null}|" +
-            string.Join('|', rows.Select(r => $"{r.Id}:{r.Kind}:{r.Feed}:{r.Name}:{r.Hotkey}:{r.PlayOutAfterMs}:{r.FollowSources}:{r.TemplateId}:{StateOf(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{CurrentText(r)}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(r.Id, ""))}:{playout.Refusal(r.Id)}:{RowIsAir(r.Id)}")) + "|" +
-            string.Join('|', entries.Select(e => $"{e.RowId}:{e.SourceId}:{e.Label}:{e.Title}:{StateOf(GraphicsPlayoutService.InstanceIdFor(e))}:{playout.IsPending(GraphicsPlayoutService.InstanceIdFor(e))}"));
-        if (signature != _listSignature) {
-            _listSignature = signature; _list.Children.Clear();
-            if (rows.Count == 0) _list.Children.Add(EmptyState(libraryBusy));
-            foreach (var row in rows) _list.Children.Add(RowCard(row, entries.Where(e => e.RowId == row.Id).ToArray(), subject));
-        }
+        RefreshList(studio, rows, entries, subject, libraryBusy);
         RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); ApplyDirtyMarks(playout);
     }
 
@@ -565,11 +558,15 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         return candidate;
     }
 
-    private FrameworkElement RowCard(GraphicsPlaylistRow row, IReadOnlyList<GraphicsPlaylistEntry> guests, string subject)
+    /// <summary>Builds one row card (structure only). <see cref="UpdateRowView"/> then writes its state.</summary>
+    private RowView RowCard(GraphicsPlaylistRow row, IReadOnlyList<GraphicsPlaylistEntry> guests, string key)
     {
+        CardBuildsForProbe++;
+        var subject = _attached?.GraphicsProgramSubjectSourceId ?? "";
         var multi = row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants;
-        var selected = _selectedKey == row.Id || (multi && _selectedKey.StartsWith(row.Id + "|", StringComparison.Ordinal));
-        var card = new Border { Background = StudioBrushes.Panel, BorderBrush = selected ? StudioBrushes.Text : StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 8) };
+        var card = new Border { Background = StudioBrushes.Panel, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 8) };
+        var view = new RowView { Key = key, RowId = row.Id, Card = card, Multi = multi };
+        view.Focusables["card"] = card;
         var body = new StackPanel { Spacing = 6 }; card.Child = body;
         var head = new Grid { ColumnSpacing = 10 };
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) head.ColumnDefinitions.Add(new() { Width = width });
@@ -580,44 +577,46 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(text, 1); head.Children.Add(text);
         if (!multi) {
-            var entry = GraphicsPlayoutService.EntryFor(row); var state = StateOf(GraphicsPlayoutService.InstanceIdFor(entry));
-            if (!IsManage) { var dot = new Ellipse { Width = 9, Height = 9, Fill = DotBrush(state), VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(dot, 2); head.Children.Add(dot); }
-            FrameworkElement actions = IsManage ? ManageButtons(row) : ActionButtons(row.Id, "", state, noCue: row.Kind == GraphicsPlaylistRow.Caption); Grid.SetColumn(actions, 3); head.Children.Add(actions);
+            var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption };
+            view.Instances.Add(instance);
+            if (!IsManage) { instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(instance.Dot, 2); head.Children.Add(instance.Dot); }
+            FrameworkElement actions = IsManage ? ManageButtons(row, view) : ActionButtons(view, instance); Grid.SetColumn(actions, 3); head.Children.Add(actions);
         } else {
             var unit = row.HasVariants ? "name" : "guest";
             var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(count, 2); head.Children.Add(count);
-            if (IsManage) { var manage = ManageButtons(row); Grid.SetColumn(manage, 3); head.Children.Add(manage); }
+            if (IsManage) { var manage = ManageButtons(row, view); Grid.SetColumn(manage, 3); head.Children.Add(manage); }
         }
         body.Children.Add(head);
-        if (_attached?.GraphicsPlayout.Refusal(row.Id) is { } refusal)
-            body.Children.Add(new TextBlock { Text = refusal, Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0) });
+        // The refusal line is always present and written in place (collapsed while there is none).
+        view.Refusal = new TextBlock { Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0), Visibility = Visibility.Collapsed };
+        body.Children.Add(view.Refusal);
         // P1 Task 12: the Q&A question row carries its approval queue in the rail. It never shows a question by itself.
         if (IsRail && row.Feed == GraphicsPlaylistRow.QuestionFeed && _attached is not null) body.Children.Add(QuestionQueue(row));
         if (row.Clock is { Mode: "countdown" } && !IsManage) {
             // Countdown transport in every form (the old compact panel dropped it). The rail puts the readout
             // above the buttons so the row fits its width.
-            var instance = _attached?.GraphicsWorkspace.State?.Instances.FirstOrDefault(i => i.InstanceId == GraphicsPlayoutService.InstanceIdFor(row.Id, ""));
+            // The readout text and the chips' enabled state are written in place by UpdateRowView.
             var transport = new StackPanel { Orientation = IsRail ? Orientation.Vertical : Orientation.Horizontal, Spacing = 6, Margin = new Thickness(46, 0, 0, 0) };
-            var readout = instance?.Clock is { } clock ? $"{clock.Text} · {clock.State}" : $"{TimeSpan.FromSeconds(row.Clock.DurationSeconds):m\\:ss} · not cued";
-            transport.Children.Add(new TextBlock { Text = readout, FontSize = 11, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center });
+            view.ClockReadout = new TextBlock { FontSize = 11, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
+            transport.Children.Add(view.ClockReadout);
             var buttons = IsRail ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 } : transport;
             foreach (var (label, action) in new[] { ("Start", "start"), ("Pause", "pause"), ("Resume", "resume"), ("Reset", "reset") }) {
-                var chip = StudioBrushes.ChipButton(label); chip.IsEnabled = instance is not null && _attached?.GraphicsPlayout.IsPending(GraphicsPlayoutService.InstanceIdFor(row.Id, "")) != true;
+                var chip = StudioBrushes.ChipButton(label); chip.IsEnabled = false;
                 chip.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlaylistClock, row.Id, action);
-                buttons.Children.Add(chip);
+                buttons.Children.Add(chip); view.ClockChips.Add(chip); view.Focusables["clock:" + action] = chip;
             }
             if (IsRail) transport.Children.Add(buttons);
             body.Children.Add(transport);
         }
         if (multi) {
             if (guests.Count == 0 && row.Kind == GraphicsPlaylistRow.Guest) body.Children.Add(new TextBlock { Text = "No sources in the show yet. Assign a source on the Sources page and it appears here.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0) });
-            foreach (var guest in guests) body.Children.Add(GuestEntry(row, guest, guest.SourceId == subject));
+            foreach (var guest in guests) body.Children.Add(GuestEntry(view, row, guest, guest.SourceId == subject));
         }
         card.Tapped += (_, _) => Select(row.Id);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, row.Name);
         if (!IsManage) GraphicsRowMenuBuilder.Attach(card, () => RowMenuItems(row.Id), item => RunRowMenuAsync(row.Id, item));
-        return card;
+        return view;
     }
 
     /// <summary>The right-click / Menu-key items for a row, from the live strip (a stale card never offers what is no longer true).</summary>
@@ -665,6 +664,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     private async Task DuplicateRowAsync(GraphicsPlaylistRow row)
     {
         if (_attached is not { } studio) return;
+        // A Web page or Caption row is the only thing that can drive its graphic (P1 final review I1).
+        if (row.IsNonInstance) { _status.Text = $"{row.Name}: {GraphicsPlaylistRow.OneRowDrivesThisGraphic}."; return; }
         var rows = studio.GraphicsPlayout.Playlist.ToList();
         var taken = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         var stem = row.Id.Length > 40 ? row.Id[..40].TrimEnd('-') : row.Id; var n = 2; var id = stem + "-copy";
@@ -676,13 +677,15 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         Refresh();
     }
 
-    private FrameworkElement GuestEntry(GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, bool isSubject)
+    private FrameworkElement GuestEntry(RowView view, GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, bool isSubject)
     {
-        var key = row.Id + "|" + entry.SourceId; var state = StateOf(GraphicsPlayoutService.InstanceIdFor(entry));
-        var line = new Grid { ColumnSpacing = 10, Margin = new Thickness(46, 0, 0, 0), Padding = new Thickness(8, 5, 8, 5), CornerRadius = new CornerRadius(6),
-            Background = _selectedKey == key ? StudioBrushes.SurfaceRaised : new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var key = row.Id + "|" + entry.SourceId;
+        var line = new Grid { ColumnSpacing = 10, Margin = new Thickness(46, 0, 0, 0), Padding = new Thickness(8, 5, 8, 5), CornerRadius = new CornerRadius(6), Background = Transparent };
+        var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(entry), Target = [row.Id, entry.SourceId], Line = line, LineKey = key };
+        view.Instances.Add(instance);
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) line.ColumnDefinitions.Add(new() { Width = width });
-        line.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = DotBrush(state), VerticalAlignment = VerticalAlignment.Center });
+        instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center };
+        line.Children.Add(instance.Dot);
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
         var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         name.Children.Add(new TextBlock { Text = entry.Label.Length > 0 ? entry.Label : entry.SourceId, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -690,39 +693,14 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         text.Children.Add(name);
         if (entry.Title.Length > 0) text.Children.Add(new TextBlock { Text = entry.Title, FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(text, 1); line.Children.Add(text);
-        if (!IsManage) { var actions = ActionButtons(row.Id, entry.SourceId, state); Grid.SetColumn(actions, 2); line.Children.Add(actions); }
+        if (!IsManage) { var actions = ActionButtons(view, instance); Grid.SetColumn(actions, 2); line.Children.Add(actions); }
         line.Tapped += (_, e) => { Select(key); e.Handled = true; };
         ToolTipService.SetToolTip(line, entry.SourceId);
         return line;
     }
 
-    /// <summary>Cue + Show when off, Show + Remove cue when cued, Hide when on Program. The rail
-    /// labels Remove cue as ✕ (named "Remove cue" for assistive tech and the tooltip).</summary>
-    private StackPanel ActionButtons(string rowId, string sourceId, AirState state, bool noCue = false)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var instanceId = GraphicsPlayoutService.InstanceIdFor(rowId, sourceId);
-        object?[] target = sourceId.Length == 0 ? [rowId] : [rowId, sourceId];
-        // Per instance: another row's pending operation never greys this row out (the core still runs them one at a time).
-        var busy = _attached?.GraphicsPlayout.IsPending(instanceId) == true;
-        Button Add(Button button, string actionId, params object?[] args) { button.IsEnabled = !busy; button.Click += async (_, e) => await Invoke(actionId, args); panel.Children.Add(button); return button; }
-        switch (state) {
-            case AirState.Program: Add(StudioBrushes.ChipButton(GraphicsOperateWords.Hide), GraphicsPlayoutActions.PlayOut, instanceId); break;
-            case AirState.Preview:
-                Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
-                var remove = Add(StudioBrushes.ChipButton(IsRail ? "✕" : GraphicsOperateWords.RemoveCue), GraphicsPlayoutActions.PreviewRemove, instanceId);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue); ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue); break;
-            default:
-                if (!noCue) Add(StudioBrushes.ChipButton(GraphicsOperateWords.Cue), GraphicsPlayoutActions.ToPreview, target); // a Caption row has no Preview stage
-                var playIn = Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
-                playIn.Background = StudioBrushes.Accent; playIn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x06, 0x17, 0x0D)); playIn.BorderThickness = new Thickness(0);
-                break;
-        }
-        return panel;
-    }
-
     /// <summary>Manage's row buttons: move up, move down, remove. No Show / Hide / Cue here; the Studio rail runs the show.</summary>
-    private StackPanel ManageButtons(GraphicsPlaylistRow row)
+    private StackPanel ManageButtons(GraphicsPlaylistRow row, RowView view)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         var rows = _attached?.GraphicsPlayout.Playlist ?? [];
@@ -736,7 +714,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         Make("▲", GraphicsOperateWords.MoveUp, index > 0, GraphicsOperateWords.MoveUp, () => MoveRowAsync(row.Id, -1));
         Make("▼", GraphicsOperateWords.MoveDown, index >= 0 && index < rows.Count - 1, GraphicsOperateWords.MoveDown, () => MoveRowAsync(row.Id, +1));
         var onAir = RowIsAir(row.Id);
-        Make("✕", GraphicsOperateWords.RemoveGraphic, !onAir, onAir ? "On air: hide it first" : GraphicsOperateWords.RemoveGraphic, () => RemoveRowAsync(row));
+        view.ManageRemove = Make("✕", GraphicsOperateWords.RemoveGraphic, !onAir, onAir ? "On air: hide it first" : GraphicsOperateWords.RemoveGraphic, () => RemoveRowAsync(row));
+        foreach (var child in panel.Children.OfType<Button>()) view.Focusables["manage:" + Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(child)] = child;
         return panel;
     }
     private async Task MoveRowAsync(string rowId, int delta)
@@ -753,8 +732,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     {
         if (_attached is not { } studio) return;
         if (RowIsAir(row.Id)) { _status.Text = $"On air: hide it first. {row.Name} is on Program or cued."; return; }
-        if (XamlRoot is not { } root || !await GraphicsConfirm.ConfirmAsync(root, $"Remove {row.Name}?",
-                $"This deletes the \"{row.Name}\" row with its text, names list, source mappings and hotkey. It cannot be undone.", GraphicsOperateWords.RemoveGraphic.Replace(" graphic", ""))) return;
+        if (XamlRoot is not { } root) return;
+        var answer = await GraphicsConfirm.AskAsync(root, $"Remove {row.Name}?",
+            $"This deletes the \"{row.Name}\" row with its text, names list, source mappings and hotkey. It cannot be undone.", GraphicsOperateWords.RemoveGraphic.Replace(" graphic", ""));
+        if (answer == GraphicsConfirmAnswer.Blocked) { _status.Text = GraphicsConfirm.BlockedReason("remove " + row.Name); return; }
+        if (answer != GraphicsConfirmAnswer.Confirmed) return;
         if (RowIsAir(row.Id)) { _status.Text = $"On air: hide it first. {row.Name} is on Program or cued."; return; } // went to air while the dialog was open
         var rows = studio.GraphicsPlayout.Playlist.Where(r => r.Id != row.Id).ToArray();
         if (_selectedKey == row.Id || _selectedKey.StartsWith(row.Id + "|", StringComparison.Ordinal)) _selectedKey = "";
@@ -762,7 +744,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         Refresh();
     }
 
-    private void Select(string key) { if (_selectedKey == key) return; _selectedKey = key; _listSignature = ""; Refresh(); }
+    // Selection is written into the existing cards (UpdateRowView): no card is rebuilt under focus.
+    private void Select(string key) { if (_selectedKey == key) return; _selectedKey = key; Refresh(); }
     /// <summary>Select a row (or <c>row|source</c> entry) as a tap on its card would; used by the layout probe.</summary>
     internal void SelectRow(string key) => Select(key);
     /// <summary>The selected shot layout id ("" when none); used by the layout probe.</summary>

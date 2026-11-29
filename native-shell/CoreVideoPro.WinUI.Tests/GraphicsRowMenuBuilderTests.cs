@@ -61,6 +61,21 @@ public sealed class GraphicsRowMenuBuilderTests
     }
 
     [Fact]
+    public void DuplicateIsDisabledWithReasonForWebPageAndCaptionRows()
+    {
+        // P1 final review I1: one row drives one browser key or the caption track.
+        var web = new GraphicsPlaylistRow { Id = "w", Kind = GraphicsPlaylistRow.WebPage, Name = "Web", BrowserSourceId = "b1" };
+        var caption = new GraphicsPlaylistRow { Id = "c", Kind = GraphicsPlaylistRow.Caption, Name = "Caption" };
+        foreach (var row in new[] { web, caption })
+        {
+            var duplicate = GraphicsRowMenuBuilder.BuildItems(row, false, false, false).Single(i => i.Text == "Duplicate");
+            Assert.False(duplicate.Enabled);
+            Assert.Equal("Only one row can drive this graphic", duplicate.DisabledReason);
+        }
+        Assert.True(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Single(i => i.Text == "Duplicate").Enabled);
+    }
+
+    [Fact]
     public void HotkeySubmenuAssignsF1ToF12AndNone()
     {
         var hotkey = GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Single(i => i.Text == "Hotkey");

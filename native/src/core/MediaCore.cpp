@@ -3549,6 +3549,14 @@ void MediaCore::syncCaptureAudioSources(const rpc::Json& command) {
 
 void MediaCore::pushCaptionCue(const rpc::Json& command) {
   captionWarnings_.clear();
+  // P1 (Caption row Hide): an explicit clear takes the caption off Program. Empty text without
+  // clear stays a refused no-op, so a malformed push can never blank a caption by accident.
+  if (const auto* clear = command.get("clear"); clear && clear->asBool()) {
+    captionText_.clear();
+    captionSpeaker_.clear();
+    captionAtMs_ = 0;
+    return;
+  }
   const std::string text = command.getString("text");
   if (text.empty()) {
     captionWarnings_.push_back("Caption cue ignored because text was empty.");

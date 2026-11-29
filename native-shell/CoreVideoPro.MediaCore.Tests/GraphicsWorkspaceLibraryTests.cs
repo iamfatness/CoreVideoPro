@@ -99,7 +99,7 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         Assert.False(await library.RestoreAutomationRulesAsync(rules=>new() {Rules=rules}));Assert.Single(commands);
     }
     [Fact]
-    public async Task StarterWorkflowDoesNotReplaceTheStudioLookWhenSavingTheSetFails()
+    public async Task StarterWorkflowLeavesProgramAloneWhenSavingTheSetFails()
     {
         // Deliberately omit the declarative definitions: adoption succeeds but
         // persistence must refuse the missing pin before assigning anything.
@@ -119,12 +119,10 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         },()=>state);
         session.Observe(state);session.Select("featured");
         var library=new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(DocumentPath),session);
-        Assert.True(await library.AssignStudioLowerThirdAsync(true));
-        var previous=library.Document.StudioLowerThird;
         var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state));
         Assert.True(result.Added);Assert.False(result.Saved);
         Assert.DoesNotContain("Studio look", result.Message, StringComparison.Ordinal);
-        Assert.Equal(previous,library.Document.StudioLowerThird);
+        Assert.Null(library.Document.StudioLowerThird); // the retired Studio-look assignment is never written
         Assert.Equal(7,state.Instances.Single(i=>i.InstanceId=="featured").ProgramRevision);
         Assert.All(commands,c=>Assert.Contains(c,new[] {"graphics.instance.create","graphics.instance.update"}));
     }

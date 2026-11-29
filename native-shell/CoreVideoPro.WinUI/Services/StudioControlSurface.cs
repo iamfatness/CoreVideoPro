@@ -639,6 +639,16 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var rowId = Str(args, 0); var sourceId = Str(args, 1);
                 if (RowToggleRefusal(_vm.GraphicsPlayout.Row, rowId) is { } missing) return missing;
                 var row = _vm.GraphicsPlayout.Row(rowId)!;
+                // P1 final review I2: a toggle while this row's Show is still pending means Hide once it settles, never a
+                // second Show (the strip has not caught up yet). A named source toggles only its own instance.
+                var pendingShows = _vm.GraphicsPlayout.ShowsPending(rowId);
+                if (GraphicsRowToggle.UsesSource(row) && sourceId.Length > 0)
+                    pendingShows = pendingShows.Where(id => id == GraphicsPlayoutService.InstanceIdFor(rowId, sourceId)).ToArray();
+                if (pendingShows.Count > 0)
+                {
+                    if (args.Count > 2 && Str(args, 2) == GraphicsRowToggle.DirectionShow) return ControlInvokeResult.Success; // a stale Show item never hides
+                    return Graphics(await _vm.GraphicsPlayout.HideAfterShowAsync(rowId, pendingShows).ConfigureAwait(true));
+                }
                 var onAir = _vm.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).ToArray();
                 if (row.HasVariants && onAir.Select(i => i.SourceId).LastOrDefault(s => s.Length > 0) is { } visible) _lastShownVariant[rowId] = visible;
                 _lastShownVariant.TryGetValue(rowId, out var last);

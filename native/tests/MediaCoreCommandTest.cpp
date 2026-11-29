@@ -1648,6 +1648,31 @@ TEST(MediaCoreCommand, CaptionTrackCarriesNoInventedLatencyOrConfidence) {
   EXPECT_EQ(cue->get("confidence"), nullptr);
 }
 
+TEST(MediaCoreCommand, CaptionCueClearTakesCaptionOffProgram) {
+  // P1 final review C1: a Caption row's Hide must remove overlay:caption. Empty text alone stays
+  // a refused no-op; only an explicit clear blanks the track.
+  corevideo::core::MediaCore mediaCore(corevideo::modules::createStubModules());
+  auto state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "push-caption-cue"}, {"text", "Q3 results"}, {"speaker", "ADA"}},
+  });
+  ASSERT_NE(state.get("captionTrack")->get("currentCue"), nullptr);
+
+  state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "push-caption-cue"}, {"text", ""}},
+  });
+  ASSERT_NE(state.get("captionTrack")->get("currentCue"), nullptr);
+  EXPECT_EQ(state.get("captionTrack")->get("currentCue")->getString("text"), "Q3 results");
+
+  state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "push-caption-cue"}, {"clear", true}},
+  });
+  const auto* captions = state.get("captionTrack");
+  ASSERT_NE(captions, nullptr);
+  EXPECT_EQ(captions->get("currentCue"), nullptr);
+  EXPECT_EQ(captions->getString("status"), "idle");
+  EXPECT_TRUE(captions->get("enabled")->asBool());
+}
+
 TEST(MediaCoreCommand, CaptionCueRastersStyledLowerBand) {
   corevideo::core::MediaCore mediaCore;
   (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{

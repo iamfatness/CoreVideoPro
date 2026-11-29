@@ -31,7 +31,8 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
   everything on Program. "Play In / To Preview / Play Out" is not operator wording; those are control-API ids only (below).
   Hide always sits beside the thing it removes, in the row and in the ON AIR section.
 - **Colours** (`StudioBrushes`): red `#E5433F` (`StudioAirBrush`) = on Program, green `#22C86E` = cued / on Preview, amber
-  `#E8A41F` = pending Update. Green never marks selection (selection is a neutral outline).
+  `#E8A41F` = pending Update. Green never marks selection (selection is a neutral outline), and the Show button is a neutral
+  button, never green, red or amber (green next to a cued dot would read as cued).
 - **The Studio graphics rail** (`GraphicsRailControl`, spec 6.1) docks on the right of Studio and replaced the 320 px compact
   panel and the strip above the multiviewer. One scroller, four sections:
   - **ON AIR** (`GraphicsOnAirStripControl`, vertical form): "N on air - N cued" and Clear all...; one chip per core
@@ -41,7 +42,12 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and visibility not hidden or building-out, Preview =
     `CueRevision > 0`), never from button state.
   - **SHOW GRAPHICS**: the rows (`GraphicsPlayoutControl Mode="Rail"`) with Cue + Show/Hide (a cued row offers Show and X),
-    the countdown transport and the Guest / names-list lines; no thumbnails in P1.
+    the countdown transport and the Guest / names-list lines; no thumbnails in P1. Row cards and ON AIR chips are keyed
+    (`GraphicsPlayoutControl.Cards.cs`, `GraphicsOnAirStripControl.ChipView`): a card or chip is rebuilt only when its structure
+    changes (rows added, removed or reordered; kind, name, hotkey, text, timing, guests). Air state, pending, refusals and
+    selection are written into the existing elements, and Show becomes Hide on the same button, so keyboard focus survives a
+    live state refresh. A pending button holding focus stays focusable but inert (dimmed, status "Still changing"); other
+    pending buttons are disabled. Probe check: `rail-focus-survives-state-refresh`.
   - **SHOT LAYOUTS**: Cue and Cue and Take above the layout cards; a card click selects without cueing.
   - **EDIT**: quick fields for the selected row (its text variables, Hides after, Hotkey, live data actions for data rows,
     "edits not on air" outlines) and **More in Manage**.
@@ -1285,6 +1291,13 @@ Shift+F12 is unbound. **Every Shift+F1..F12 press is marked handled** (even when
 **Shift+F10 into a context menu**: Shift+F10 is shot layout 10 and is never a menu key (`GraphicsRowMenuBuilder.IsShiftF10`).
 Confirmation lives only in the operator path (`GraphicsPlayoutActions.InvokeFromOperatorAsync`): Clear all, and an F-key hide
 that would hide more than one instance of a row (a Guest row with several names on air), ask first with Cancel as default.
+When another dialog is open the question can't be asked: Clear all is then refused with "Close the open dialog to clear all."
+on the rail footer and the command status, never a silent no-op (`GraphicsConfirm.AskAsync` answers `Blocked`; probe check
+`clear-all-blocked-says-so`).
+**Hide after show.** A toggle (F-key, Companion, control API, row menu) that arrives while the same row's Show is still pending
+means Hide once that Show settles, never a second Show (`GraphicsPlayoutService.ShowsPending` / `HideAfterShowAsync`, called by
+`graphics.row.toggle`). A third press while that hide is queued is refused on the row ("still changing"). A plain row ignores a
+stray `sourceId` (`GraphicsRowToggle.UsesSource`), so it still hides.
 Control-API calls never confirm. Assign keys from EDIT or Manage (rows) or the Edit layouts flyout (layouts); one key belongs
 to one row or layout and moves when reassigned.
 
@@ -1473,7 +1486,14 @@ Browser overlays (DSK) and the caption cue are playlist rows, not native graphic
 `BuildProductionSyncContext` sends as the DSK key; one key at a time) and `ICaptionAir` (`CaptionText` -> `push-caption-cue`). Strip
 chips use owner `web` / `caption` and the id `playlist-<rowId>`, so Hide, the row toggle and Clear all need no special case. A Web page row has a
 Preview stage (Cue stages the DSK key on Preview, Remove cue clears it, Show consumes it); a Caption row has none (Cue refuses). A Shot Layout containing either is refused. A Caption edit typed into the row while on air waits
-for Update; `graphics.caption.set` updates the on-air caption at once. Hide only clears a caption the row pushed. DSK in/out in the
+for Update; `graphics.caption.set` updates the on-air caption at once. Hide only clears a caption the row pushed, and it clears
+it for real: empty `CaptionText` makes the production sync send `push-caption-cue {"clear": true}` (the core ignores an empty
+push), the adapter syncs at once, and the live-production patch no longer copies the core's caption back into `CaptionText`.
+The Caption row's on-air state is the core's caption track (`ICaptionAir.ProgramText`, the snapshot's `captionTrack.currentCue`):
+the chip appears once the core shows the row's text and stays, after Hide, until the core reports the caption gone; a caption
+another writer replaced is no longer the row's. One row drives one graphic: Duplicate is disabled on Web page and Caption rows
+("Only one row can drive this graphic") and a playlist save with two Web page rows on one browser source, or two Caption rows,
+is refused. DSK in/out in the
 `ToggleBrowserOverlayOnAir` / `ToggleBrowserOverlayPreview` (and the control API) create the Web page row on first use and run through it. Adding a page from a URL adds the row and stages nothing.
 
 ## Q&A and Headline rows
@@ -1504,4 +1524,4 @@ The OHG question no longer touches the caption track. Host side: [ohg-show-engin
 
 ## Context menus
 
-Right-click or the Menu key on a rail row card or an on-air chip opens a menu. Shift+F10 never does: it is shot layout 10, and `GraphicsRowMenuBuilder.IsShiftF10` swallows a keyboard context request with Shift down. `GraphicsRowMenuBuilder.BuildItems` (row) and `BuildChipItems` (chip) return plain `GraphicsMenuItem` data (text, action id, enabled, reason, separator, access key, submenu), which P6 reuses for app-wide menus; `Populate` and `Attach` turn it into a `MenuFlyout` rebuilt on every Opening. WinUI shows no tooltip on a disabled item, so the reason is part of its text ("Remove… — On air: hide it first"). Row: Show or Hide, Cue, Update on air (only when dirty), Edit text… (selects the row in EDIT), Edit design… (opens the Designer for a design row, the builder otherwise; disabled for Web page and Caption), Hotkey (F1-F12, None), Duplicate, Remove…. Chip: Hide, Update, Edit text…, Edit design…, Stop auto-hide (`GraphicsPlayoutService.StopAutoHide`: cancels the row's auto-out timer, the graphic stays on Program). Only Show, Hide and Update change Program. The probe check is `row-menu-opens-on-menu-key`; it does not inject keys.
+Right-click or the Menu key on a rail row card or an on-air chip opens a menu. Shift+F10 never does: it is shot layout 10, and `GraphicsRowMenuBuilder.IsShiftF10` swallows a keyboard context request with Shift down. `GraphicsRowMenuBuilder.BuildItems` (row) and `BuildChipItems` (chip) return plain `GraphicsMenuItem` data (text, action id, enabled, reason, separator, access key, submenu), which P6 reuses for app-wide menus; `Populate` and `Attach` turn it into a `MenuFlyout` rebuilt on every Opening. WinUI shows no tooltip on a disabled item, so the reason is part of its text ("Remove… — On air: hide it first"). Row: Show or Hide, Cue, Update on air (only when dirty), Edit text… (selects the row in EDIT), Edit design… (opens the Designer for a design row, the builder otherwise; disabled for Web page and Caption), Hotkey (F1-F12, None), Duplicate (disabled for Web page and Caption: "Only one row can drive this graphic"), Remove…. Chip: Hide, Update, Edit text…, Edit design…, Stop auto-hide (`GraphicsPlayoutService.StopAutoHide`: cancels the row's auto-out timer, the graphic stays on Program). Only Show, Hide and Update change Program. The probe check is `row-menu-opens-on-menu-key`; it does not inject keys.

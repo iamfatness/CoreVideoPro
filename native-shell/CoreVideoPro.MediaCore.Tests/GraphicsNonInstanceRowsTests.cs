@@ -31,11 +31,17 @@ public sealed class GraphicsNonInstanceRowsTests : IDisposable
         }
         public bool IsOnAir(string id) => Live.Contains(id);
     }
+    /// <summary>Stands in for the caption path and the core's caption track. Not <see cref="Delayed"/>: the core adopts a push
+    /// or clear at once. Delayed: <see cref="Core"/> changes only when the test says the core reported it.</summary>
     private sealed class FakeCaptionAir : ICaptionAir
     {
         public readonly List<string> Calls = [];
-        public void Push(string text, string? speaker) => Calls.Add($"push:{text}|{speaker}");
-        public void Clear() => Calls.Add("clear");
+        public bool Delayed;
+        public string Core = "";
+        private string? _pushed;
+        public void Push(string text, string? speaker) { Calls.Add($"push:{text}|{speaker}"); _pushed = text; if (!Delayed) Core = text; }
+        public void Clear() { Calls.Add("clear"); if (!Delayed && Core == _pushed) Core = ""; _pushed = null; }
+        public string ProgramText => Core;
     }
 
     private static readonly NativeGraphicsOperationResult Declined = new() { Reason = "not used" };
@@ -101,6 +107,69 @@ public sealed class GraphicsNonInstanceRowsTests : IDisposable
         Assert.True(hidden.Accepted, hidden.Reason);
         Assert.Equal(["push:Welcome|Ada", "clear"], captions.Calls);
         Assert.Empty(service.Strip.OnProgram);
+    }
+
+    [Fact]
+    public async Task CaptionChipFollowsTheCoresCaptionTrackNotLocalIntent()
+    {
+        // P1 final review C1: the strip says on air only while the core shows the row's text, and says hidden only once the
+        // core reports the caption gone.
+        var (service, _, _, captions) = await Build(Caption("Q3 results"));
+        captions.Delayed = true;
+        var shown = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.Row("caption")!));
+        Assert.True(shown.Accepted, shown.Reason);
+        Assert.Empty(service.Strip.OnProgram); // pushed, not yet reported by the core
+        captions.Core = "Q3 results"; service.RefreshNonInstance();
+        Assert.Equal("caption", Assert.Single(service.Strip.OnProgram).Owner);
+
+        var hidden = await service.PlayOutAsync("playlist-caption");
+        Assert.True(hidden.Accepted, hidden.Reason);
+        Assert.Equal("clear", captions.Calls[^1]);
+        Assert.Single(service.Strip.OnProgram); // the band is still on Program until the core drops it
+        Assert.Contains("coming off", hidden.Reason);
+        Assert.False((await service.PlayOutAsync("playlist-caption")).Accepted); // already hiding: no second clear
+        Assert.Single(captions.Calls, c => c == "clear");
+
+        captions.Core = ""; service.RefreshNonInstance();
+        Assert.Empty(service.Strip.OnProgram);
+        Assert.False((await service.PlayOutAsync("playlist-caption")).Accepted);
+    }
+
+    [Fact]
+    public async Task HideRightAfterShowClearsTheCaptionBeforeTheCoreReportsIt()
+    {
+        var (service, _, _, captions) = await Build(Caption("Q3 results"));
+        captions.Delayed = true;
+        await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.Row("caption")!));
+        var hidden = await service.PlayOutAsync("playlist-caption");
+        Assert.True(hidden.Accepted, hidden.Reason);
+        Assert.Equal(["push:Q3 results|", "clear"], captions.Calls);
+        Assert.Empty(service.Strip.OnProgram);
+    }
+
+    [Fact]
+    public async Task ACaptionAnotherWriterReplacedIsNotTheRowsAndIsNotCleared()
+    {
+        var (service, _, _, captions) = await Build(Caption("Q3 results"));
+        await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.Row("caption")!));
+        Assert.Single(service.Strip.OnProgram);
+        captions.Core = "Automation caption"; service.RefreshNonInstance();
+        Assert.Empty(service.Strip.OnProgram);
+        Assert.False((await service.PlayOutAsync("playlist-caption")).Accepted);
+        Assert.DoesNotContain("clear", captions.Calls);
+        Assert.Equal("Automation caption", captions.Core);
+    }
+
+    [Fact]
+    public async Task CaptionUpdateKeepsTheChipWhileTheCoreAdoptsTheNewText()
+    {
+        var (service, _, _, captions) = await Build(Caption("First"));
+        await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.Row("caption")!));
+        captions.Delayed = true;
+        Assert.True((await service.SetCaptionAsync("Second", null)).Accepted);
+        Assert.Single(service.Strip.OnProgram); // core still shows "First", the row's confirmed text
+        captions.Core = "Second"; service.RefreshNonInstance();
+        Assert.Single(service.Strip.OnProgram);
     }
 
     [Fact]
@@ -220,6 +289,19 @@ public sealed class GraphicsNonInstanceRowsTests : IDisposable
         // Anything staged is visible as a cued chip carrying its row, so the rail has a control for it.
         await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row));
         Assert.Equal(row.Id, Assert.Single(service.Strip.OnPreview).RowId);
+    }
+
+    [Fact]
+    public async Task APlaylistWithTwoRowsDrivingOneGraphicIsRefused()
+    {
+        // P1 final review I1: the API, import and a stale Duplicate can't create a second driver either.
+        var (_, library, _, _) = await Build(Web(), Caption());
+        Assert.False(await library.SavePlaylistAsync([Web(), Web("page-copy")]));
+        Assert.Contains("Only one row can drive this graphic", library.Status);
+        Assert.False(await library.SavePlaylistAsync([Caption(), Caption() with { Id = "caption-copy" }]));
+        Assert.Contains("Only one row can drive this graphic", library.Status);
+        Assert.Equal(["page", "caption"], library.Document.Playlist.Select(r => r.Id)); // previous playlist retained
+        Assert.True(await library.SavePlaylistAsync([Web(), Web("page-2", "browser:2"), Caption()]), library.Status);
     }
 
     [Fact]

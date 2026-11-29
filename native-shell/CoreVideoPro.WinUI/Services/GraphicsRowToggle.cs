@@ -20,6 +20,9 @@ public static class GraphicsRowToggle
 
     public const string DirectionShow = "show", DirectionHide = "hide";
 
+    /// <summary>True for rows with one instance per source: a Guest row (per roster source) or a names list (per line).</summary>
+    public static bool UsesSource(GraphicsPlaylistRow row) => row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants;
+
     /// <summary>True when a caller that asked for <paramref name="direction"/> (a menu item labelled Show or Hide) would get the
     /// opposite of it from <paramref name="plan"/>, because the row changed state since the label was drawn. Such a request must
     /// do nothing: a Show never hides and a Hide never shows. A null or unknown direction never contradicts (the control API).</summary>
@@ -31,6 +34,8 @@ public static class GraphicsRowToggle
     /// <param name="lastShownVariant">The names-list line this shell last showed for the row, or null.</param>
     public static Decision Plan(GraphicsPlaylistRow row, IReadOnlyCollection<string> onProgramSourceIds, string sourceId, string? lastShownVariant)
     {
+        // A plain row has one instance: a stray sourceId must not turn a Hide into a replayed Show (T8 deferred minor).
+        if (!UsesSource(row)) sourceId = "";
         // A named source toggles THAT instance only: hide it if it is on Program, else show it and leave the others alone.
         if (sourceId.Length > 0)
             return onProgramSourceIds.Contains(sourceId) ? new(true, sourceId, "") : new(false, "", sourceId);

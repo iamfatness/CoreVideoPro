@@ -18,18 +18,22 @@ public interface IBrowserOverlayAir
 }
 
 /// <summary>How a Caption row reaches Program: the existing <c>push-caption-cue</c> path. <see cref="Clear"/> must only
-/// clear what <see cref="Push"/> put there (a caption Magic Scene automation or a core live-production patch wrote since is
-/// not the row's to clear).</summary>
+/// clear what <see cref="Push"/> put there (a caption another writer, e.g. a Magic Scene automation, put there since is
+/// not the row's to clear) and must take it off Program for real (an explicit core clear, not an empty push the core
+/// ignores). <see cref="ProgramText"/> is the core's reported caption cue text ("" when none): the Caption row's on-air
+/// truth, never the shell's own memory (P1 final review C1).</summary>
 public interface ICaptionAir
 {
     void Push(string text, string? speaker);
     void Clear();
+    string ProgramText { get; }
 }
 
 /// <summary>Web page and Caption rows (P1 Task 11): rows that are shown and hidden without a native graphics instance.
 /// They share the playlist, hotkeys, row toggle and the rail's ON AIR section with every other row. Strip chips carry
 /// owner "web" / "caption" and the row's instance id (<c>playlist-&lt;rowId&gt;</c>), so Hide, the row toggle, Clear all and
-/// the pending/refusal plumbing need no special case. Neither has a Preview stage.</summary>
+/// the pending/refusal plumbing need no special case. A Web page row stages the downstream key on Preview; a Caption row
+/// has no Preview stage.</summary>
 public sealed partial class GraphicsPlayoutService
 {
     public const string WebOwner = "web", CaptionOwner = "caption";
@@ -38,7 +42,11 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>Why a Shot Layout refuses a Web page or Caption row.</summary>
     public const string NoLayoutStage = "Shot Layouts carry graphics only. Show a Web page or Caption row from its own button.";
 
-    private readonly Dictionary<string, (string Text, string Speaker)> _captionAired = new(StringComparer.Ordinal);
+    /// <summary>The Caption row's ownership record: what the row pushed (Text/Speaker), the newest of its texts the core was
+    /// seen showing (Confirmed), and whether a Hide is waiting for the core to drop it (Hiding). The row is on air only while
+    /// the core shows Text or Confirmed (Confirmed covers the moment between an Update's push and the core adopting it).</summary>
+    private sealed record CaptionAiring(string Text, string Speaker, string? Confirmed, bool Hiding);
+    private readonly Dictionary<string, CaptionAiring> _captionAired = new(StringComparer.Ordinal);
 
     /// <summary>The Web page row's key path. Null in hosts that have none (the row then refuses Show).</summary>
     public IBrowserOverlayAir? BrowserAir { get; set; }
@@ -53,10 +61,35 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True while the row is on air: the browser key for a Web page row, the caption this row pushed for a Caption row.</summary>
     public bool NonInstanceOnAir(GraphicsPlaylistRow row) => row.Kind switch {
         GraphicsPlaylistRow.WebPage => row.BrowserSourceId is { Length: > 0 } id && BrowserAir?.IsOnAir(id) == true,
-        GraphicsPlaylistRow.Caption => CaptionAiredOf(row.Id) is not null,
+        GraphicsPlaylistRow.Caption => CaptionAiringOf(row.Id) is { } airing && CaptionShows(airing),
         _ => false
     };
-    private (string Text, string Speaker)? CaptionAiredOf(string rowId) { lock (_captionAired) return _captionAired.TryGetValue(rowId, out var aired) ? aired : null; }
+    private CaptionAiring? CaptionAiringOf(string rowId) { lock (_captionAired) return _captionAired.TryGetValue(rowId, out var aired) ? aired : null; }
+    private (string Text, string Speaker)? CaptionAiredOf(string rowId) => CaptionAiringOf(rowId) is { Hiding: false } a ? (a.Text, a.Speaker) : null;
+    private string CoreCaption() => (CaptionAir?.ProgramText ?? "").Trim();
+    private bool CaptionShows(CaptionAiring airing) => Shows(CoreCaption(), airing);
+    private static bool Shows(string core, CaptionAiring airing) => core.Length > 0 && (core == airing.Text.Trim() || core == airing.Confirmed?.Trim());
+    /// <summary>A row Hide / Clear all may act on: a Web page on air, or a Caption row that pushed text and is not already
+    /// hiding (including a Show the core has not reported yet, so a quick Hide after Show still clears it).</summary>
+    private bool NonInstanceHideable(GraphicsPlaylistRow row) => row.Kind == GraphicsPlaylistRow.Caption
+        ? CaptionAiringOf(row.Id) is { Hiding: false } : NonInstanceOnAir(row);
+    private IEnumerable<GraphicsPlaylistRow> NonInstanceHideableRows(IReadOnlyList<GraphicsPlaylistRow> rows) => rows.Where(r => r.IsNonInstance && NonInstanceHideable(r));
+
+    /// <summary>Folds the core's caption text into the Caption rows' ownership records (every Observe): a text the core shows
+    /// is confirmed; a hiding row is forgotten once the core no longer shows it; a confirmed row whose text another writer
+    /// replaced or cleared is off air and forgets it too.</summary>
+    private void ObserveCaptions()
+    {
+        if (CaptionAir is null) return;
+        var core = CoreCaption();
+        lock (_captionAired)
+            foreach (var (rowId, airing) in _captionAired.ToArray()) {
+                var shows = Shows(core, airing);
+                if (airing.Hiding) { if (!shows) _captionAired.Remove(rowId); }
+                else if (core.Length > 0 && core == airing.Text.Trim()) { if (airing.Confirmed != airing.Text) _captionAired[rowId] = airing with { Confirmed = airing.Text }; }
+                else if (!shows && airing.Confirmed is not null) _captionAired.Remove(rowId);
+            }
+    }
 
     /// <summary>The host's applied state changed behind playout's back (a browser source was removed, the key was taken
     /// off elsewhere): rebuild the strip from it.</summary>
@@ -107,22 +140,30 @@ public sealed partial class GraphicsPlayoutService
         var (text, speaker) = CaptionOf(row);
         if (text.Trim().Length == 0) return Refuse($"{row.Name} has no text yet. Type the caption first.");
         captions.Push(text, speaker.Length == 0 ? null : speaker);
-        lock (_captionAired) _captionAired[row.Id] = (text, speaker);
+        lock (_captionAired) _captionAired[row.Id] = new(text, speaker, _captionAired.TryGetValue(row.Id, out var prior) && !prior.Hiding ? prior.Confirmed : null, false);
         return new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} is on air." };
     }
 
     private NativeGraphicsOperationResult HideNonInstance(GraphicsPlaylistRow row)
     {
         var id = InstanceIdFor(row.Id, "");
-        if (!NonInstanceOnAir(row)) return Refuse("That graphic is not on Program.");
-        if (row.Kind == GraphicsPlaylistRow.WebPage) BrowserAir!.SetOnAir(row.BrowserSourceId!, false);
-        else
+        if (!NonInstanceHideable(row))
+            return Refuse(CaptionAiringOf(row.Id) is { Hiding: true } ? $"{row.Name} is already coming off Program." : "That graphic is not on Program.");
+        if (row.Kind == GraphicsPlaylistRow.WebPage)
         {
-            // Only a caption this row put on air is cleared; _captionAired is that ownership record.
-            CaptionAir?.Clear();
-            lock (_captionAired) _captionAired.Remove(row.Id);
+            BrowserAir!.SetOnAir(row.BrowserSourceId!, false);
+            return new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} hidden." };
         }
-        return new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} hidden." };
+        // Only a caption this row put on air is cleared; _captionAired is that ownership record. The clear is a real core
+        // clear (push-caption-cue clear=true), and the chip stays until the core reports the caption gone, so no surface
+        // says hidden while the band is still on Program.
+        CaptionAir?.Clear();
+        bool still;
+        lock (_captionAired) {
+            still = _captionAired.TryGetValue(row.Id, out var airing) && CaptionShows(airing);
+            if (still) _captionAired[row.Id] = airing! with { Hiding = true }; else _captionAired.Remove(row.Id);
+        }
+        return new() { Accepted = true, InstanceId = id, Reason = still ? $"{row.Name} is coming off Program." : $"{row.Name} hidden." };
     }
 
     // ---- Update on air (Caption) -------------------------------------------------------------
@@ -142,13 +183,13 @@ public sealed partial class GraphicsPlayoutService
     private NativeGraphicsOperationResult UpdateCaption(GraphicsPlaylistRow row)
     {
         if (row.Kind != GraphicsPlaylistRow.Caption) return Refuse($"{row.Name} is a web page: it has no text to update.");
-        if (!NonInstanceOnAir(row)) return Refuse($"{row.Name} is not on air. Show it instead.");
+        if (CaptionAiredOf(row.Id) is null) return Refuse($"{row.Name} is not on air. Show it instead.");
         var (text, speaker) = CaptionOf(row);
         if (text.Trim().Length == 0) return Refuse($"{row.Name} kept its text on air: the new text is empty. Hide it instead.");
         if (CaptionAir is not { } captions) return Refuse($"{row.Name}: the caption path is not available in this host.");
         if (CaptionAiredOf(row.Id) == (text, speaker)) return new() { Accepted = true, Reason = $"{row.Name} on air already shows its edits." };
         captions.Push(text, speaker.Length == 0 ? null : speaker);
-        lock (_captionAired) _captionAired[row.Id] = (text, speaker);
+        lock (_captionAired) _captionAired[row.Id] = new(text, speaker, _captionAired.TryGetValue(row.Id, out var prior) ? prior.Confirmed : null, false);
         return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} updated on air." };
     }
 
@@ -169,7 +210,7 @@ public sealed partial class GraphicsPlayoutService
         if (index >= 0) rows[index] = row; else rows.Add(row);
         if (!row.IsValid) return Refuse("That caption is not valid (text is limited to 4096 characters).");
         if (!await _library.SavePlaylistAsync(rows, cancellation: cancellation)) return Refuse(_library.Status);
-        return await Run(() => Task.FromResult(!NonInstanceOnAir(row) ? new NativeGraphicsOperationResult { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} text set." }
+        return await Run(() => Task.FromResult(!NonInstanceHideable(row) ? new NativeGraphicsOperationResult { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} text set." }
             : (text ?? "").Trim().Length == 0 ? HideNonInstance(row) : UpdateCaption(row)), InstanceIdFor(row.Id, ""));
     }
 

@@ -17,6 +17,9 @@ public sealed record GraphicsPlaylistRow
     public const string WebPage = "webPage", Caption = "caption";
     public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption];
     public const string CaptionTextField = "text", CaptionSpeakerField = "speaker";
+    /// <summary>Why a second row cannot drive a Web page's browser source or the caption track (P1 final review I1): Duplicate
+    /// is disabled with this reason, and a playlist save carrying such a pair is refused.</summary>
+    public const string OneRowDrivesThisGraphic = "Only one row can drive this graphic";
     /// <summary>P1 Task 12: the two show-engine feeds a Title row can carry. The OHG engine supplies the row's text and a
     /// visibility request; the row (the operator) owns what is on air.</summary>
     public const string QuestionFeed = "ohg.question", HeadlineFeed = "ohg.headline";

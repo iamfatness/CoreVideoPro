@@ -108,7 +108,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
-        if (e.PropertyName is nameof(StudioViewModel.ActiveSceneId) or nameof(StudioViewModel.StudioAssignedLowerThirdLabel) or nameof(StudioViewModel.StudioLowerThirdBusy)) Refresh();
+        if (e.PropertyName is nameof(StudioViewModel.ActiveSceneId)) Refresh();
     }
     public void SuspendPreview() { _previewSuspended = true; UpdatePreviewLease(); }
     public void ResumePreview() { _previewSuspended = false; UpdatePreviewLease(); }

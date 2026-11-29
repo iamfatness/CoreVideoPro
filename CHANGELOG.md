@@ -82,6 +82,10 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
   waiting.
 - Graphics no longer grey out together while one is busy, refusals show on the row that was refused, and Remove asks first.
 - `graphics.graphic.toggle` now toggles a playlist row by its id.
+- Hiding a Caption row takes the caption off Program (the core now accepts an explicit caption clear), and the row reads on air
+  only while the core shows its text. Duplicate is not offered on Web page and Caption rows: one row drives one graphic.
+- A second F-key, Companion or API press while a graphic is still coming up hides it once it lands, instead of replaying the
+  entrance. Keyboard focus stays on the rail button you pressed while the rail updates.
 
 ### Removed
 
