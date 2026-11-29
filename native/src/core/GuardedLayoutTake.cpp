@@ -128,6 +128,10 @@ std::string MediaCore::validateGuardedLayout(const GuardedLayoutTake& take) cons
     return "layout-scene-changed";
   if (const auto instance = graphicsInstances_.unavailableLayoutCue(take.operationId, take.cues); !instance.empty())
     return "layout-cue-unavailable:" + instance;
+  // Slots (P2): two cues in one capacity-1 slot would replace each other in
+  // the same Take, so the whole layout is refused rather than half shown.
+  if (const auto instance = graphicsInstances_.layoutSlotConflict(take.cues); !instance.empty())
+    return "layout-slot-conflict:" + instance;
   return {};
 }
 

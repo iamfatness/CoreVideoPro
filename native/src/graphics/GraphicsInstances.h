@@ -43,9 +43,16 @@ class GraphicsInstances {
   bool hasCue() const;
   // Take: every cued instance whose cue is ready and opted in (rideTake) goes
   // to Program from its cue and leaves Preview. Rehearsal cues stay put.
+  // Slots (P2): per non-free effective slot only the most recently cued
+  // eligible instance is shown (for tile-names, that cue's whole group); the
+  // other cues in that slot stay cued on Preview, untouched.
   void promoteCuedForTake();
   struct LayoutCue { std::string instanceId; uint64_t revision; };
   std::string unavailableLayoutCue(const std::string& owner, const std::vector<LayoutCue>& cues) const;
+  // The second instance id of the first pair of cues that share a capacity-1
+  // effective slot (for tile-names, a pair with different groups), else "".
+  // A guarded layout Take with a conflict is refused whole.
+  std::string layoutSlotConflict(const std::vector<LayoutCue>& cues) const;
   bool commitLayoutTake(const std::string& owner, const std::vector<LayoutCue>& cues, bool playOutOthers);
   // Private monitor input, not an instance mutation, cue or Program revision.
   std::optional<modules::CompositorOverlayContent> authoringPreview(const rpc::Json& draft, bool* busy = nullptr);
@@ -88,6 +95,10 @@ class GraphicsInstances {
     bool awaitingEntrance = false, currentlyComposed = false;
     uint64_t readyRevision = 0;
     uint64_t cueRequestedRevision = 0;
+    // Cue order (P2 Task 4): stamped on every accepted Cue. Revisions are
+    // stamped at edit time, so re-cueing an older graphic would not make it
+    // newer; the Take picks the highest cueSequence per slot.
+    uint64_t cueSequence = 0;
     int64_t firstDrawSubmittedFrame = 0;
     std::string preparation = "unprepared", warning;
     GraphicsTimeline timeline;
@@ -197,6 +208,7 @@ class GraphicsInstances {
   std::vector<std::string> lastReplaced_, lastSuspended_;
   GraphicsSlotSettings slotSettings_;
   uint64_t showSequence_ = 0;
+  uint64_t cueSequence_ = 0;
   GraphicsTemplateRegistry templates_;
   std::shared_ptr<GraphicsTemplateDraft> authoringCompiler_;
   std::shared_ptr<const void> authoringPublication_;

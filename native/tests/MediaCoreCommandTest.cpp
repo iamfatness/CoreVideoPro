@@ -10876,3 +10876,68 @@ TEST(MediaCore, AdvertisesGpuDirectStreamEncode) {
   }
 #endif
 }
+
+TEST(MediaCoreCommand, GuardedShotLayoutWithTwoLowerThirdsIsRefusedWholeAsASlotConflict) {
+  using Json = corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  class PreparingCompositor final : public ICompositor {
+   public:
+    std::string rendererName() const override { return "layout-slot-test"; }
+    bool supportsGraphicsInstances() const override { return true; }
+    ProgramFrame render(const CompositorRenderPlan& plan, const std::vector<VideoFrame>&) override {
+      ProgramFrame frame;
+      frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+      for (const auto& layer : plan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      visible.clear();
+      for (const auto& layer : plan.layers)
+        if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+      return frame;
+    }
+    std::set<std::string> visible;
+  };
+  auto modules = createStubModules();
+  auto compositor = std::make_unique<PreparingCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto preview = initial.get("previewScene")->getNumber("revision");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, const std::string& id, Json::Object body) {
+    body["instanceId"] = id; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "layout-slot-test"; body["requestId"] = "request-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  Json::Array cues;
+  for (const auto* id : {"first", "second"}) {
+    const auto created = send("graphics-instance-create", id, {{"scope", "global"}, {"templateId", "compact-solid"},
+        {"templateVersion", 1}, {"fields", Json::Object{{"name", id}}}, {"slot", "lower-third"},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+    ASSERT_GT(revision, 0.0);
+    const auto queued = send("graphics-instance-cue", id, {{"expectedRevision", revision}, {"cueOwner", "layout-slots"}});
+    ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+    cues.push_back(Json::Object{{"instanceId", id}, {"cueRevision", revision}});
+  }
+  for (int tick = 0; tick < 4; ++tick) core.renderDisplayTick();
+  const auto taken = core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-slots"}, {"mode", "cut"},
+          {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+              {"playOutOthers", false}, {"cues", cues}}}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}}});
+  EXPECT_EQ("outgoing", taken.getString("sceneId"));
+  const auto* receipts = taken.get("graphics")->get("layoutTakeReceipts");
+  ASSERT_NE(receipts, nullptr);
+  EXPECT_EQ("refused", receipts->asArray().back().getString("disposition"));
+  EXPECT_EQ("layout-slot-conflict:second", receipts->asArray().back().getString("reason"));
+  core.renderDisplayTick();
+  EXPECT_TRUE(observed->visible.empty());
+}
