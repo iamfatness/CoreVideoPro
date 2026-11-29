@@ -40,6 +40,18 @@ bool GraphicsTemplateRegistry::requestThumbnails(const Json& palette) {
   if (recolour) publishLocked();
   if(!worker_.joinable()) worker_=std::thread([this]{run();});wake_.notify_one();return true;
 }
+std::string GraphicsTemplateRegistry::requestInstanceThumbnail(GraphicsInstanceThumbnails::Job job) {
+  std::unique_lock lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock() || stopping_) return "template-library-busy";
+  // Lock order: registry mutex, then the thumbnails mutex (inside submit).
+  const auto result = instanceThumbnails_.submit(std::move(job));
+  if (result == "thumbnail-queue-full") return result;
+  // The worker publishes the pending/cached entry; the caller never builds a publication.
+  instanceThumbnailsDirty_ = true;
+  if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  wake_.notify_one();
+  return result;
+}
 bool GraphicsTemplateRegistry::loadBuiltInPacks(const std::string& dir) {
   if (dir.empty() || dir.size() > 2048 || dir.find('\0') != std::string::npos) return false;
   std::lock_guard lock(mutex_);
@@ -130,6 +142,7 @@ void GraphicsTemplateRegistry::publishLocked() {
   }
   publication->definitions = definitions_; publication->catalog = std::move(catalog); publication->installs = std::move(installs);
   publication->packs = packs_;
+  publication->instanceThumbnails = instanceThumbnails_.snapshot();
   publication->thumbnailPalette = Json::Object{{"revision", double(thumbnailPaletteRevision_)}, {"palette", thumbnailPalette_}};
   publication->encodedAssetBytes = assetBytes_; publication->documentBytes = documentBytes_;
   std::atomic_store(&publication_, std::shared_ptr<const Publication>(std::move(publication)));
@@ -185,14 +198,15 @@ void GraphicsTemplateRegistry::run() {
     std::map<std::pair<std::string,int>,std::shared_ptr<const GraphicsTemplate>> thumbnailWork;
     Json thumbnailPalette; uint64_t thumbnailRevision = 0;
     {
-      std::unique_lock lock(mutex_); wake_.wait(lock, [&] { return stopping_ || !jobs_.empty() || thumbnailsPending_; });
+      std::unique_lock lock(mutex_); wake_.wait(lock, [&] { return stopping_ || !jobs_.empty() || thumbnailsPending_ || instanceThumbnailsDirty_ || instanceThumbnails_.hasWork(); });
       if (stopping_) return;
+      if (instanceThumbnailsDirty_) { instanceThumbnailsDirty_ = false; publishLocked(); }
       if(thumbnailsPending_) {
         thumbnailsPending_=false;
         thumbnailPalette=thumbnailPalette_; thumbnailRevision=thumbnailPaletteRevision_;
         for(const auto& preset:{"compact-solid","minimal-accent","broadcast"}) if(!thumbnails_.contains({preset,1})) thumbnailWork[{preset,1}]={};
         for(const auto& item:definitions_) if(!thumbnails_.contains(item.first)) thumbnailWork.emplace(item);
-      } else {job = jobs_.front(); jobs_.pop_front(); job->state = "validating"; publishLocked();}
+      } else if (!jobs_.empty()) {job = jobs_.front(); jobs_.pop_front(); job->state = "validating"; publishLocked();}
     }
     if(!job) {
       for(const auto& [key,definition]:thumbnailWork) {
@@ -202,6 +216,15 @@ void GraphicsTemplateRegistry::run() {
         // A newer palette arrived mid-pass: drop this render; the pending pass redraws in it.
         if(definition && thumbnailRevision!=thumbnailPaletteRevision_) break;
         thumbnails_[key]=std::move(result);publishLocked();
+      }
+      // Row thumbnails (P2) after library thumbnails: render off every lock,
+      // then complete and publish. Install jobs wait at most one render each.
+      while (auto work = instanceThumbnails_.takeWork()) {
+        const auto png = renderGraphicsInstanceThumbnail(work->input, work->appearance, work->name, work->title,
+            GraphicsInstanceThumbnails::kMaxWidth, GraphicsInstanceThumbnails::kMaxHeight);
+        std::lock_guard lock(mutex_); if (stopping_) return;
+        instanceThumbnails_.complete(work->key, png); publishLocked();
+        if (!jobs_.empty() || thumbnailsPending_) break;
       }
       continue;
     }

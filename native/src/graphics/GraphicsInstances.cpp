@@ -346,6 +346,7 @@ bool GraphicsInstances::finish(const std::string& id, bool accepted, const std::
     result["currentRevision"] = double(found->second.draft->number);
     lastResult_ = std::move(result);
   }
+  if (!pendingThumbnailKey_.empty()) { auto result = lastResult_.asObject(); result["thumbnailKey"] = pendingThumbnailKey_; lastResult_ = std::move(result); }
   if (!lastReplaced_.empty() || !lastSuspended_.empty()) {
     auto result = lastResult_.asObject();
     const auto list = [](const std::vector<std::string>& ids) { Json::Array out; for (const auto& id : ids) out.emplace_back(id); return out; };
@@ -365,7 +366,7 @@ bool GraphicsInstances::apply(const Json& command) {
   updateTemplates();
   updateClocks();
   advanceAnimations();
-  pendingFingerprint_.clear(); pendingClient_.clear(); pendingInstance_.clear();
+  pendingFingerprint_.clear(); pendingClient_.clear(); pendingInstance_.clear(); pendingThumbnailKey_.clear();
   lastReplaced_.clear(); lastSuspended_.clear();
   const auto type = command.getString("type");
   const auto* body = command.get("graphics");
@@ -377,10 +378,6 @@ bool GraphicsInstances::apply(const Json& command) {
   pendingClient_ = body->getString("clientId");
   pendingInstance_ = body->getString("instanceId");
   if (!validId(pendingClient_)) return finish(requestId, false, "invalid-client-id");
-  // The request manifest admits graphics-template-thumbnail ahead of its
-  // implementation (P2 Task 9); until then it is refused by name, never as an
-  // unknown command.
-  if (type == "graphics-template-thumbnail") return finish(requestId, false, "graphics-template-thumbnail-not-built");
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
@@ -393,12 +390,14 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-authority-set", {"family", "authority"}},
       {"graphics-template-install", {"manifest", "packageRoot", "packRoot"}}, {"graphics-template-list", {"includeThumbnails", "palette"}},
       {"graphics-template-remove", {"templateId", "templateVersion"}},
+      {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image"}},
       {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}}};
   const auto allowed = actionKeys.find(type);
   if (allowed == actionKeys.end()) return finish(requestId, false, "unsupported-graphics-command");
   for (const auto& [key, value] : body->asObject()) {
     if (!common.count(key) && !allowed->second.count(key)) return finish(requestId, false, "unsupported-request-field");
-    if(key=="includeThumbnails") {if(!value.isBool()) return finish(requestId,false,"invalid-thumbnail-demand");}
+    if(key=="subjectId") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-thumbnail-subject");}
+    else if(key=="includeThumbnails") {if(!value.isBool()) return finish(requestId,false,"invalid-thumbnail-demand");}
     else if(key=="rideTake") {if(!value.isBool()) return finish(requestId,false,"invalid-ride-take");}
     else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
     else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
@@ -456,6 +455,34 @@ bool GraphicsInstances::apply(const Json& command) {
     const auto* palette=body->get("palette");
     if(const auto* demand=body->get("includeThumbnails");demand && demand->asBool() && !templates_.requestThumbnails(palette?*palette:Json{})) return finish(requestId,false,"template-library-busy");
     return finish(requestId, true, "template-catalog-observed");
+  }
+  if (type == "graphics-template-thumbnail") {
+    // Row thumbnails (P2): a row's template + fields rendered off Program by the
+    // package worker. No instance, no revision clock, no Program state.
+    if (!body->get("subjectId")) return finish(requestId, false, "invalid-thumbnail-subject");
+    const auto templateId = body->getString("templateId");
+    const auto version = body->getNumber("templateVersion", 0);
+    if (version < 1 || version > std::numeric_limits<int>::max()) return finish(requestId, false, "template-version-not-installed");
+    const bool compatibility = templateId == "compact-solid" || templateId == "minimal-accent" || templateId == "broadcast";
+    auto definition = templatesPublication_->definitions.find({templateId, int(version)});
+    if (!compatibility && definition == templatesPublication_->definitions.end()) return finish(requestId, false, "template-version-not-installed");
+    if (compatibility && version != 1) return finish(requestId, false, "template-version-not-installed");
+    // The same Revision graphics-instance-create builds, so the key is Program's content hash.
+    Revision revision;
+    revision.appearance = defaultAppearance(templateId);
+    if (!compatibility) {
+      revision.definition = definition->second; revision.templateFields = revision.definition->defaultFields(); revision.placement = revision.definition->defaultPlacement(); revision.appearance.backgroundOpacity = 1;
+      if (const auto* animations = revision.definition->document().get("animations"))
+        for (const auto& [phase, value] : animations->asObject())
+          GraphicsTransition::read(value, phase == "in" ? revision.entrance : revision.exit);
+    }
+    if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
+    hashRevision(templateId, revision);
+    static constexpr char hex[] = "0123456789abcdef";
+    for (const auto byte : revision.contentHash) { pendingThumbnailKey_ += hex[byte >> 4]; pendingThumbnailKey_ += hex[byte & 15]; }
+    const auto result = templates_.requestInstanceThumbnail({pendingThumbnailKey_, body->getString("subjectId"), revision.templateInput,
+        revision.appearance, revision.name, revision.title});
+    return finish(requestId, result == "thumbnail-queued" || result == "thumbnail-cached", result);
   }
   if (type == "graphics-template-install" && body->get("packRoot")) {
     // A style pack (graphics styles 6.2): one queued install of every template
@@ -1832,7 +1859,7 @@ void GraphicsInstances::publish() {
           {"refused", double(budget.refused)}, {"cpuLimit", double(budget.cpuLimit)},
           {"gpuLimit", double(budget.gpuLimit)}, {"preparationLimit", double(budget.preparationLimit)}}},
       {"templates", templatesPublication_->catalog}, {"templateInstalls", templatesPublication_->installs},
-      {"templatePacks", templatesPublication_->packs}, {"templateThumbnailPalette", templatesPublication_->thumbnailPalette},
+      {"templatePacks", templatesPublication_->packs}, {"thumbnails", templatesPublication_->instanceThumbnails}, {"templateThumbnailPalette", templatesPublication_->thumbnailPalette},
       {"encodedTemplateAssetBytes", double(templatesPublication_->encodedAssetBytes)}, {"encodedTemplateAssetLimit", 128 * 1024 * 1024},
       {"sources", sources_->rows()}, {"sourceBindingStatus", sources_->status()}, {"lastResult", lastResult_}};
 }

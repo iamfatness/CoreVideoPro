@@ -1,4 +1,5 @@
 #pragma once
+#include "graphics/GraphicsInstanceThumbnails.h"
 #include "graphics/GraphicsTemplate.h"
 #include <condition_variable>
 #include <deque>
@@ -19,6 +20,8 @@ class GraphicsTemplateRegistry {
     // Built-in style packs: [{id, name, genre, version, state, detail?, templates[]}]
     // and the palette the declarative thumbnails render under: {revision, palette}.
     rpc::Json packs, thumbnailPalette;
+    // Row thumbnails (P2): GraphicsInstanceThumbnails::snapshot(), newest first, at most 16.
+    rpc::Json instanceThumbnails = rpc::Json::Array{};
     std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions;
     uint64_t encodedAssetBytes = 0;
     uint64_t documentBytes = 0;
@@ -44,6 +47,11 @@ class GraphicsTemplateRegistry {
   // thumbnailPalette.revision; each declarative thumbnail names the revision
   // it was rendered under, so a stale card is never shown as current.
   bool requestThumbnails(const rpc::Json& palette = {});
+  // Row thumbnails (P2): admits one render of a row's resolved template input.
+  // Never waits: contention is "template-library-busy". Otherwise the
+  // GraphicsInstanceThumbnails::submit result; this worker renders queued jobs
+  // after any library thumbnails and publishes them in instanceThumbnails.
+  std::string requestInstanceThumbnail(GraphicsInstanceThumbnails::Job job);
   // Frees an unused imported version's slot and document bytes. The caller
   // (the instance owner) decides in-use first; the registry refuses built-ins
   // and unknown versions. Contention is retryable, never waited on.
@@ -69,6 +77,8 @@ class GraphicsTemplateRegistry {
   std::map<std::pair<std::string, int>, std::string> origins_;
   uint64_t assetBytes_ = 0;
   bool thumbnailsRequested_=false,thumbnailsPending_=false;
+  GraphicsInstanceThumbnails instanceThumbnails_;
+  bool instanceThumbnailsDirty_ = false;
   rpc::Json thumbnailPalette_;
   uint64_t thumbnailPaletteRevision_ = 0;
   // Built-in pack templates (key -> {id, name, genre}) and per-pack status rows.

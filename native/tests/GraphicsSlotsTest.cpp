@@ -1371,3 +1371,33 @@ TEST(GraphicsSlots, GuardedLayoutWithLowerThirdAndTileNamesIsRefusedWhole) {
   EXPECT_EQ(0., rowFor(state, "t1").getNumber("programRevision"));
   EXPECT_TRUE(cued(state, "lt")); EXPECT_TRUE(cued(state, "t1"));
 }
+
+TEST(GraphicsSlots, ThumbnailCommandKeyFollowsFieldsAndNeedsNoInstance) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  static int sequence = 0;
+  const auto thumbnail = [&](const std::string& name) {
+    Json::Object body{{"schemaVersion", 1}, {"requestId", "thumb-request-" + std::to_string(++sequence)},
+        {"clientId", "test-client"}, {"coreEpoch", "test-core"}, {"subjectId", name == "Ada" ? "row-ada" : "row-bo"},
+        {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", name}}}};
+    EXPECT_TRUE(state.apply(Json::Object{{"type", "graphics-template-thumbnail"}, {"graphics", std::move(body)}})) << reason(state);
+    return lastResult(state).getString("thumbnailKey");
+  };
+  const auto isHex64 = [](const std::string& key) {
+    return key.size() == 64 && key.find_first_not_of("0123456789abcdef") == std::string::npos;
+  };
+  const auto ada = thumbnail("Ada");
+  const auto bo = thumbnail("Bo");
+  EXPECT_TRUE(isHex64(ada)) << ada;
+  EXPECT_TRUE(isHex64(bo)) << bo;
+  EXPECT_NE(ada, bo);
+  EXPECT_TRUE(state.snapshot().get("instances")->asArray().empty());
+  EXPECT_EQ(ada, thumbnail("Ada"));
+  ASSERT_NE(nullptr, state.snapshot().get("thumbnails"));
+  EXPECT_TRUE(state.snapshot().get("thumbnails")->isArray());
+  // A bad subject is refused by name.
+  Json::Object bad{{"schemaVersion", 1}, {"requestId", "thumb-bad"}, {"clientId", "test-client"}, {"coreEpoch", "test-core"},
+      {"subjectId", "Row With Spaces"}, {"templateId", "compact-solid"}, {"templateVersion", 1}};
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-template-thumbnail"}, {"graphics", std::move(bad)}}));
+  EXPECT_EQ("invalid-thumbnail-subject", reason(state));
+}

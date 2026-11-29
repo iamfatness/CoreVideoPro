@@ -205,6 +205,7 @@ class GraphicsInstances {
   struct Operation { std::string clientId, requestId, fingerprint; rpc::Json result; double admittedMs=0; };
   std::deque<Operation> operations_;
   std::string epoch_, pendingClient_, pendingFingerprint_, pendingInstance_;
+  std::string pendingThumbnailKey_;  // graphics-template-thumbnail result (P2)
   std::set<std::string> managedFamilies_;
   std::optional<GraphicsSourceCatalog> sources_;
   uint64_t revisionClock_ = 0;

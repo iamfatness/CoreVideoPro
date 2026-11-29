@@ -378,6 +378,24 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   dropped. `GraphicsBuilder.ThumbnailCurrent` decides whether a card is current;
   until it is, the card keeps the old image dimmed and says "Recolouring in your
   show palette…". Compatibility presets ignore the palette.
+- **Row thumbnails (core, P2).** `graphics-template-thumbnail {subjectId,
+  templateId, templateVersion, fields?, style?, palette?, image?}` needs no
+  instance. It resolves the template and refuses exactly like
+  `graphics-instance-create`, plus `invalid-thumbnail-subject`. It builds the
+  same `Revision` and returns `thumbnailKey`, the lowercase hex of Program's
+  `contentHash`. `GraphicsInstanceThumbnails` (passive, thread-safe) queues the
+  render (at most 8 outstanding, otherwise `thumbnail-queue-full`) or answers
+  `thumbnail-cached`. The template registry's package worker renders the job
+  after library thumbnails, off every lock and never on the render thread or
+  under coreMutex (`renderGraphicsInstanceThumbnail`, 160×90 max, the library
+  thumbnail's raster path). The snapshot's `graphics.thumbnails` lists at most
+  16 subjects, newest first: `{subjectId, key, state: pending | ready |
+  unavailable | unsupported | budget-refused, reason, backend, width, height,
+  pngBase64}`. The cache holds 32 entries (LRU, never evicting a published
+  subject's entry while another can go). Each PNG is capped at 64 KiB
+  (`thumbnail-too-large`) and charged to the graphics budget with `tryRetain`;
+  a refusal caches nothing. Lock order: registry mutex, then thumbnails mutex.
+  Library thumbnails stay 320×180 via `graphicsThumbnailSize`.
 - **Colours by role.** A pack look shows one `CvColorField` per palette colour
   role it draws with (`GraphicsBuilder.ColourRoles`: its `brandTokens` plus every
   `{"token": ...}` in its layers, labelled Plate, Second plate, Accent, Surface,
