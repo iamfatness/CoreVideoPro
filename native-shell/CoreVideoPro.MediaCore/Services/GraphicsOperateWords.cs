@@ -33,6 +33,8 @@ public static class GraphicsOperateWords
     public const string Take = "Take";
 
     public const string EditsNotOnAir = "edits not on air";
+    /// <summary>Update refused (and EDIT's note) when the row's design changed since it went on air: Update swaps text only.</summary>
+    public const string DesignChangedShowAgain = "Design changed: Show again to put it on air";
 
     /// <summary>The note shown when a staged change would replace <paramref name="label"/> (P2 copy).</summary>
     public static string WillReplace(string label) => $"will replace {label}";

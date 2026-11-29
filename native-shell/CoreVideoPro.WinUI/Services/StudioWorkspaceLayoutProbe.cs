@@ -307,7 +307,9 @@ internal static class StudioWorkspaceLayoutProbe
             {
                 Templates = [new NativeGraphicsTemplate { TemplateId = "probe-title", TemplateVersion = 1, Name = "Probe title", Family = "title", Runtime = "declarative",
                     Fields = [new NativeGraphicsTemplateField { Id = "title", Type = "string", Default = JsonSerializer.SerializeToElement("") }] }],
-                Instances = State(5).Instances.Select(i => i.InstanceId == titleInstance ? i with { ProgramFields = new NativeGraphicsFields { Title = "Old headline" } } : i).ToArray()
+                // Program carries the draft's design (as after a Show), so only the text differs.
+                Instances = State(5).Instances.Select(i => i.InstanceId == titleInstance ? i with { TemplateVersion = 1, ProgramTemplateVersion = 1, ProgramAnimations = i.Animations,
+                    ProgramStyle = i.Style, ProgramFields = new NativeGraphicsFields { Title = "Old headline" } } : i).ToArray()
             };
             studio.GraphicsPlayout.Observe(dirtyState);
             rail.SelectRowForProbe("rail-title");
@@ -323,9 +325,18 @@ internal static class StudioWorkspaceLayoutProbe
             if (field is null || ColorOf(field.BorderBrush) is not { } outline || outline != ColorOf(Controls.StudioBrushes.Pending))
                 failures.Add("rail-update-amber-on-dirty: the edited title field is not outlined amber");
             await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-update-dirty.png"));
+            // A design change waits in the draft (newer template version): Update would carry it to air without an
+            // entrance, so the chip offers no Update and EDIT says to Show again (review fix 1).
+            studio.GraphicsPlayout.Observe(dirtyState with { Instances = dirtyState.Instances.Select(i => i.InstanceId == titleInstance ? i with { TemplateVersion = 2, Revision = 6 } : i).ToArray() });
+            await Task.Delay(200); page.UpdateLayout();
+            titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
+            if (titleChip is null || Descendants(titleChip).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Update))
+                failures.Add("rail-update-amber-on-dirty: a chip whose draft design differs from Program still offers Update");
+            if (!Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == GraphicsOperateWords.DesignChangedShowAgain))
+                failures.Add("rail-update-amber-on-dirty: EDIT does not say the design changed and needs a Show");
             // Program catches up (as after an accepted Update: the row's text and the show palette): the amber state clears.
             studio.GraphicsPlayout.Observe(dirtyState with { Instances = dirtyState.Instances.Select(i => i.InstanceId == titleInstance
-                ? i with { Revision = 6, ProgramRevision = 6, ProgramFields = new NativeGraphicsFields { Title = "Rail lands in Studio today" },
+                ? i with { Revision = 7, ProgramRevision = 7, ProgramFields = new NativeGraphicsFields { Title = "Rail lands in Studio today" },
                     ProgramPalette = studio.GraphicsPlayout.DesiredPalette(i) is { } palette ? JsonSerializer.SerializeToElement(palette) : null } : i).ToArray() });
             await Task.Delay(200); page.UpdateLayout();
             titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
@@ -333,7 +344,7 @@ internal static class StudioWorkspaceLayoutProbe
                 failures.Add("rail-update-amber-on-dirty: Update stayed on the chip after Program matched the row");
             if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == GraphicsOperateWords.EditsNotOnAir))
                 failures.Add("rail-update-amber-on-dirty: 'edits not on air' stayed after Program matched the row");
-            checks.Add("rail-update-amber-on-dirty: a row whose Program text is older than its fields shows an amber Update on its ON AIR chip, 'edits not on air' in EDIT and an amber field outline; all clear once Program matches");
+            checks.Add("rail-update-amber-on-dirty: a row whose Program text is older than its fields shows an amber Update on its ON AIR chip, 'edits not on air' in EDIT and an amber field outline; a draft design change offers no Update and says to Show again; all clear once Program matches");
             if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) failures.Add("rail-update-amber-on-dirty: could not restore the playlist");
             studio.GraphicsPlayout.Observe(State(1));
             await Task.Delay(150); page.UpdateLayout();

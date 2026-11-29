@@ -16,6 +16,7 @@ public sealed class GraphicsRowUpdateTests : IDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private string? _refuseProgramUpdate;
+    private bool _programUpdatePrepares; // the core accepted a program update but has not adopted it yet
     private IReadOnlyList<GraphicsPlaylistEntry> _guests = [];
 
     private static SourceInstanceIdentity Identity(string sourceId) => new() { SourceId = sourceId, InstanceId = sourceId + "-gen-1", ProcessEpoch = "zoom-a", Generation = 1 };
@@ -44,24 +45,41 @@ public sealed class GraphicsRowUpdateTests : IDisposable
             case "graphics.instance.update":
                 var program = input.GetProperty("target").GetString() == "program";
                 if (program && _refuseProgramUpdate is { } refusal) return Task.FromResult(new NativeGraphicsOperationResult { InstanceId = id, Reason = refusal });
-                revision = _state.Instances.Single(i => i.InstanceId == id).Revision + 1;
-                // The core keeps the cue revision as it was: only the draft (and, for target=program, Program) move.
-                _state = _state with { Instances = Map(i => i with { Revision = revision, Palette = Palette(i), Fields = Fields(i),
-                    ProgramRevision = program ? revision : i.ProgramRevision, ProgramFields = program ? Fields(i) : i.ProgramFields,
-                    ProgramPalette = program ? Palette(i) : i.ProgramPalette }) };
+                var current = _state.Instances.Single(i => i.InstanceId == id);
+                var same = JsonSerializer.Serialize(Fields(current), Json) == JsonSerializer.Serialize(current.Fields, Json) &&
+                    JsonSerializer.Serialize(Palette(current)) == JsonSerializer.Serialize(current.Palette) &&
+                    !input.TryGetProperty("templateVersion", out var sentVersion) && !input.TryGetProperty("animations", out var sentMotion);
+                // Like the core (GraphicsInstances.cpp:689-694): same values make no new revision; a program target then promotes the draft.
+                revision = same ? current.Revision : current.Revision + 1;
+                var adopt = program && !_programUpdatePrepares;
+                // The core keeps the cue revision as it was; Program is built from the whole draft.
+                _state = _state with { Instances = Map(i => {
+                    var d = i with { Revision = revision, Palette = Palette(i), Fields = Fields(i),
+                        TemplateVersion = input.TryGetProperty("templateVersion", out var v) ? v.GetInt32() : i.TemplateVersion };
+                    return adopt ? ToProgram(d, revision, d.Fields, d.Palette) : d; }) };
                 break;
             case "graphics.instance.cue":
-                _state = _state with { Instances = Map(i => i with { CueRevision = input.GetProperty("expectedRevision").GetInt64(), Cued = true, CueFields = i.Fields, CuePalette = i.Palette }) };
+                _state = _state with { Instances = Map(i => i with { CueRevision = input.GetProperty("expectedRevision").GetInt64(), Cued = true, CueFields = i.Fields, CuePalette = i.Palette,
+                    CueOwner = input.TryGetProperty("cueOwner", out var owner) ? owner.GetString()! : "", RideTake = !input.TryGetProperty("rideTake", out var ride) || ride.GetBoolean() }) };
                 break;
             case "graphics.instance.trigger":
                 _state = input.GetProperty("action").GetString() switch {
-                    "show" => _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, ProgramFields = i.CueFields, ProgramPalette = i.CuePalette, Visibility = "visible", CueRevision = 0, Cued = false, CueFields = null, CuePalette = null }) },
+                    "show" => _state with { Instances = Map(i => ToProgram(i, i.CueRevision, i.CueFields, i.CuePalette) with { CueRevision = 0, Cued = false, CueFields = null, CuePalette = null }) },
+                    "uncue" => _state with { Instances = Map(i => i with { CueRevision = 0, Cued = false, CueFields = null, CueOwner = "" }) },
                     "hide" => _state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden" }) },
                     _ => _state };
                 break;
         }
         return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "accepted" });
     }
+
+    /// <summary>Program adopts a revision with the draft's design, as the core does.</summary>
+    private static NativeGraphicsInstance ToProgram(NativeGraphicsInstance i, long revision, NativeGraphicsFields? fields, JsonElement? palette) => i with {
+        ProgramRevision = revision, ProgramFields = fields, ProgramPalette = palette, Visibility = "visible",
+        ProgramTemplateVersion = i.TemplateVersion, ProgramAnimations = i.Animations, ProgramStyle = i.Style, ProgramPlacement = i.Placement, ProgramImage = i.Image };
+    /// <summary>Takes the waiting cue (a guarded Shot Layout Take), as the core does.</summary>
+    private void TakeCue(string id) => _state = _state with { Instances = _state.Instances.Select(i => i.InstanceId == id
+        ? ToProgram(i, i.CueRevision, i.CueFields, i.CuePalette) with { CueRevision = 0, Cued = false, CueFields = null, CueOwner = "" } : i).ToArray() };
 
     private static readonly GraphicsPlaylistRow TitleRow = new() { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Show title", TemplateId = "centered-title", TemplateVersion = 1,
         Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Hello") } };
@@ -144,6 +162,7 @@ public sealed class GraphicsRowUpdateTests : IDisposable
         var fields = new NativeGraphicsFields { AdditionalFields = new() { ["heading"] = JsonSerializer.SerializeToElement("Hello again") } };
         _state = _state with { Instances = [new() { InstanceId = "playlist-title", TemplateId = "centered-title", TemplateVersion = 1, Visibility = "visible", Cued = true,
             Revision = 7, ProgramRevision = 5, CueRevision = 7, Fields = fields, CueFields = fields,
+            ProgramTemplateVersion = 1, ProgramAnimations = new(), ProgramStyle = new(),
             ProgramFields = new NativeGraphicsFields { AdditionalFields = new() { ["heading"] = JsonSerializer.SerializeToElement("Hello") } } }] };
         service.Observe(_state);
         Assert.True(service.RowDirtyOnAir("title"));
@@ -233,5 +252,115 @@ public sealed class GraphicsRowUpdateTests : IDisposable
         Assert.NotNull(service.Refusal("title"));
         Assert.Equal("Hello", Heading(Instance().ProgramFields));
         Assert.True(service.RowDirtyOnAir("title"));
+    }
+
+    // ---- fix round 1 ---------------------------------------------------------------------------
+    [Fact] public async Task UpdateIsRefusedWhenTheDesignDiffersFromProgram()
+    {
+        var (library, service) = await Playout();
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(TitleRow))).Accepted);
+        Assert.True(await Edit(library, "Hello again"), library.Status);
+        // A cued design change (a newer template version, as Ensure sends it) sits in the draft.
+        _state = _state with { Instances = _state.Instances.Select(i => i with { TemplateVersion = 2 }).ToArray() };
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir("title"));          // no amber Update
+        Assert.False(service.InstanceDirtyOnAir("playlist-title"));
+        Assert.True(service.RowDesignChangedOnAir("title"));
+        _commands.Clear();
+        var result = await service.UpdateRowOnAirAsync("title");
+        Assert.False(result.Accepted);
+        Assert.Contains(GraphicsOperateWords.DesignChangedShowAgain, result.Reason);
+        Assert.False(AnyProgramTarget);
+        Assert.Empty(_commands);
+        Assert.Contains(GraphicsOperateWords.DesignChangedShowAgain, service.Refusal("title"));
+        Assert.Equal("Hello", Heading(Instance().ProgramFields));
+        // Motion, style and placement differences refuse the same way.
+        var aired = Instance() with { TemplateVersion = 1 };
+        foreach (var draft in new[] {
+            aired with { Animations = aired.Animations with { In = new() { Type = "slide", DurationMs = 400 } } },
+            aired with { Style = aired.Style with { AccentColor = "#E63946" } },
+            aired with { Placement = new() { Anchor = "upper-right" } } }) {
+            _state = _state with { Instances = [draft] };
+            service.Observe(_state);
+            Assert.False(service.RowDirtyOnAir("title"));
+            Assert.True(service.RowDesignChangedOnAir("title"));
+            Assert.False((await service.UpdateRowOnAirAsync("title")).Accepted);
+            Assert.False(AnyProgramTarget);
+        }
+        // Control: the same instance with no design change is an ordinary dirty row.
+        _state = _state with { Instances = [aired] };
+        service.Observe(_state);
+        Assert.True(service.RowDirtyOnAir("title"));
+        Assert.False(service.RowDesignChangedOnAir("title"));
+    }
+
+    [Fact] public async Task ALayoutAiringWithOverridesIsNotDirtyUntilTheRowIsEdited()
+    {
+        var (library, service) = await Playout();
+        var layout = new ShotLayout { Id = "open", Name = "Open", RowIds = ["title"],
+            RowSettings = new Dictionary<string, ShotLayoutRowSettings> { ["title"] = new() { Overrides = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Tonight only") } } } };
+        Assert.True(await library.SaveShotLayoutsAsync([layout]), library.Status);
+        var cued = await service.CueLayoutAsync("open", (_, _) => Task.FromResult(true), null);
+        Assert.True(cued.Accepted, cued.Reason);
+        TakeCue("playlist-title"); // the guarded Take airs the layout's override
+        service.Observe(_state);
+        Assert.Equal("Tonight only", Heading(Instance().ProgramFields));
+        Assert.False(service.RowDirtyOnAir("title"));          // nobody edited the row: no amber
+        Assert.Empty(service.DirtyFieldsOnAir("title"));
+        _commands.Clear();
+        Assert.True((await service.UpdateRowOnAirAsync("title")).Accepted);
+        Assert.Empty(_commands);                               // Update has nothing to put on air
+        // The operator edits the row after the Take: now it is an edit not on air.
+        Assert.True(await Edit(library, "Hello again"), library.Status);
+        Assert.True(service.RowDirtyOnAir("title"));
+        Assert.Equal(["heading"], service.DirtyFieldsOnAir("title"));
+        Assert.True(await Edit(library, "Hello"), library.Status); // back to the row text it aired with
+        Assert.False(service.RowDirtyOnAir("title"));
+    }
+
+    [Fact] public async Task RowSaveNeverReconfiguresAnOnProgramClock()
+    {
+        var clockRow = TitleRow with { Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 300 } };
+        var (library, service) = await Playout(clockRow);
+        var entry = GraphicsPlayoutService.EntryFor(clockRow);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        Assert.True((await service.ToPreviewAsync(entry)).Accepted);
+        Assert.NotEmpty(Bodies("graphics.clock.control"));    // precondition: Cue / Show do configure the clock
+        _commands.Clear();
+        Assert.True(await library.SavePlaylistAsync([library.Document.Playlist.Single() with {
+            Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 600 },
+            Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Hello again") } }]), library.Status);
+        var refreshed = await service.RefreshRowCueAsync("title");
+        Assert.True(refreshed.Accepted, refreshed.Reason);
+        Assert.Single(Bodies("graphics.instance.cue"));        // Preview got the text
+        Assert.Empty(Bodies("graphics.clock.control"));        // the shared clock on Program did not change
+        Assert.False(AnyProgramTarget);
+    }
+
+    [Fact] public async Task RowSaveDoesNotCancelAPreparingUpdate()
+    {
+        var (library, service) = await Playout();
+        var entry = GraphicsPlayoutService.EntryFor(TitleRow);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        Assert.True((await service.ToPreviewAsync(entry)).Accepted);
+        Assert.True(await Edit(library, "Hello again"), library.Status);
+        Assert.True((await service.RefreshRowCueAsync("title")).Accepted);
+        _programUpdatePrepares = true;
+        var updated = await service.UpdateRowOnAirAsync("title");
+        Assert.True(updated.Accepted, updated.Reason);
+        Assert.Equal("Hello", Heading(Instance().ProgramFields)); // still preparing
+        Assert.False(service.RowDirtyOnAir("title"));          // accepted and preparing: no second amber Update
+        _commands.Clear();
+        Assert.True(await Edit(library, "Hello once more"), library.Status);
+        var refreshed = await service.RefreshRowCueAsync("title");
+        Assert.True(refreshed.Accepted, refreshed.Reason);
+        Assert.Empty(_commands);                               // no cue-target update that would cancel the pending Update
+        // Program adopts the Update: the newer edit is now dirty and the next save refreshes Preview again.
+        _state = _state with { Instances = _state.Instances.Select(i => ToProgram(i, i.Revision, i.Fields, i.Palette)).ToArray() };
+        service.Observe(_state);
+        Assert.Equal("Hello again", Heading(Instance().ProgramFields));
+        Assert.True(service.RowDirtyOnAir("title"));
+        Assert.True((await service.RefreshRowCueAsync("title")).Accepted);
+        Assert.Equal("cue", Bodies("graphics.instance.update").Single().GetProperty("target").GetString());
     }
 }

@@ -285,6 +285,7 @@ public sealed partial class GraphicsPlayoutService
         _observedGraphics = state;
         if (state is null) return;
         if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); }
+        if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
         _clock.Observe(state.Instances.Where(IsOnProgram).Select(i => i.InstanceId));
         var rows = Playlist; var rules = state.Automation?.Configuration.Rules ?? [];
         HashSet<string> armed; lock (_autoOut) armed = [.. _autoOut.Keys];
@@ -357,7 +358,7 @@ public sealed partial class GraphicsPlayoutService
     }, _observe()?.Instances.Where(i => IsOnPreview(i)).Select(i => i.InstanceId).ToArray());
 
     private async Task<NativeGraphicsOperationResult> Ensure(GraphicsPlaylistEntry entry, CancellationToken cancellation,
-        GraphicsLayoutResolver.ResolvedRow? resolved = null)
+        GraphicsLayoutResolver.ResolvedRow? resolved = null, bool configureClock = true)
     {
         await _library.LoadAsync();
         if ((resolved?.Row ?? Row(entry.RowId)) is not { } row) return Refuse("That playlist row no longer exists.");
@@ -378,7 +379,10 @@ public sealed partial class GraphicsPlayoutService
         if (pin is not null && pin.ManifestHash != installed.ManifestHash) return Refuse($"{row.Name}: the installed template differs from its saved pin. Program is unchanged.");
         state = Current(epoch);
         var declarative = installed.Runtime == "declarative";
-        var values = resolved?.Row.Fields ?? RowFields(row, entry, installed);
+        // The row's own resolved fields are the operator-edit baseline of this revision (Update.cs RecordAired);
+        // a Shot Layout's overrides are what is sent, never the baseline.
+        var rowFields = RowFields(Row(entry.RowId) ?? row, entry, installed);
+        var values = resolved?.Row.Fields ?? rowFields;
         var identity = entry.SourceId.Length == 0 ? null : state.Sources.FirstOrDefault(s => s.VideoOn && s.Identity?.SourceId == entry.SourceId)?.Identity;
         if (resolved is not null && resolved.Identity != identity)
             return Refuse($"{row.Name}: the selected source changed during preparation.");
@@ -400,16 +404,19 @@ public sealed partial class GraphicsPlayoutService
             var created = await Send("graphics.instance.create", body, cancellation);
             if (!created.Accepted) return created;
             if (created.CurrentRevision < 1 || created.InstanceId != id) return Refuse("The native create result has no matching revision identity.");
-            await ConfigureClock(row, Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? new() { InstanceId = id, Revision = created.CurrentRevision }, cancellation);
+            RecordAired(epoch, id, created.CurrentRevision, rowFields);
+            if (configureClock) await ConfigureClock(row, Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? new() { InstanceId = id, Revision = created.CurrentRevision }, cancellation);
             return created with { Reason = "Ready." };
         }
-        await ConfigureClock(row, existing, cancellation);
+        if (configureClock) await ConfigureClock(row, existing, cancellation);
         // Only the cue copy is refreshed. Program changes only on the next Show or on an explicit
         // Update on air (UpdateRowOnAirAsync, target=program, no replayed entrance), never here.
         var designChanged = existing.TemplateVersion != version || existing.Animations != motion;
         var paletteChanged = declarative && !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(existing.Palette), palette);
-        if (!designChanged && !paletteChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity))
+        if (!designChanged && !paletteChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity)) {
+            RecordAired(epoch, id, existing.Revision, rowFields);
             return new() { Accepted = true, InstanceId = id, CurrentRevision = existing.Revision, Reason = "Ready." };
+        }
         var update = new Dictionary<string, object?> { ["instanceId"] = id, ["expectedRevision"] = existing.Revision, ["target"] = "cue", ["fields"] = fields };
         if (designChanged) {
             update["templateVersion"] = version;
@@ -420,7 +427,9 @@ public sealed partial class GraphicsPlayoutService
         var updated = await Send("graphics.instance.update", update, cancellation);
         if (!updated.Accepted) return updated;
         var revision = updated.CurrentRevision > 0 ? updated.CurrentRevision : Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id)?.Revision ?? 0;
-        return revision < 1 ? Refuse("The native update result has no revision.") : updated with { InstanceId = id, CurrentRevision = revision, Reason = "Ready." };
+        if (revision < 1) return Refuse("The native update result has no revision.");
+        RecordAired(epoch, id, revision, rowFields);
+        return updated with { InstanceId = id, CurrentRevision = revision, Reason = "Ready." };
     }
 
     /// <summary>Apply the row's clock settings to its instance when they differ from what the

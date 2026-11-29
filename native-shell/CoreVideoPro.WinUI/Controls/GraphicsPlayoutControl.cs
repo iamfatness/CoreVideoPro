@@ -263,8 +263,15 @@ public sealed partial class GraphicsPlayoutControl : UserControl
     {
         var rowId = _selectedKey.Split('|')[0];
         var dirty = rowId.Length > 0 && playout.RowDirtyOnAir(rowId);
-        if (_editsNote is { } note) note.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
-        var fields = dirty ? playout.DirtyFieldsOnAir(rowId) : [];
+        // A design change since airing cannot go out on Update (it needs a Show, with its entrance): say so instead.
+        var designChanged = !dirty && rowId.Length > 0 && playout.RowDesignChangedOnAir(rowId);
+        if (_editsNote is { } note)
+        {
+            var text = designChanged ? GraphicsOperateWords.DesignChangedShowAgain : GraphicsOperateWords.EditsNotOnAir;
+            if (note.Text != text) note.Text = text;
+            note.Visibility = dirty || designChanged ? Visibility.Visible : Visibility.Collapsed;
+        }
+        var fields = dirty || designChanged ? playout.DirtyFieldsOnAir(rowId) : [];
         foreach (var (boxRow, key, box) in _dirtyTargets)
         {
             if (boxRow == rowId && fields.Contains(key))

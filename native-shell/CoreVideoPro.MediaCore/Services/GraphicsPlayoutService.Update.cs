@@ -8,9 +8,15 @@ namespace CoreVideoPro.MediaCore.Services;
 /// the operator presses Update (<see cref="UpdateRowOnAirAsync"/>). Update is the palette
 /// Update-on-air contract with fields added: <c>graphics.instance.update target=program</c>, which
 /// swaps the content without a trigger, so the entrance never replays and a waiting cue is left
-/// exactly as it was. Dirty state is derived from native truth on every read (the on-Program
-/// instance's <c>programFields</c>/<c>programPalette</c> in the last observed snapshot against the fields
-/// <see cref="Ensure"/> would send now), so no flag is stored and a core restart (new epoch, no instances) clears it.</summary>
+/// exactly as it was.
+/// <para>Dirty means "the operator changed the row's text since this airing", not "row text differs
+/// from Program": each draft revision this service sends records the row-resolved fields at that
+/// moment (<see cref="RecordAired"/>), so a Shot Layout airing with typed overrides is clean until the
+/// row itself is edited. Without a record for the Program revision (an airing this shell did not
+/// send) the native <c>programFields</c> are the baseline. Records are dropped on a core epoch change.</para>
+/// <para>The core builds the Program copy from the whole draft, so Update is refused (and no amber
+/// Update is offered) while the draft's design (template version, motion, style, placement, image)
+/// differs from Program's: that change needs a Show, with its entrance.</para></summary>
 public sealed partial class GraphicsPlayoutService
 {
     /// <summary>The resolved Guest entries (Sources text per roster slot) the shell projects; the
@@ -18,22 +24,33 @@ public sealed partial class GraphicsPlayoutService
     /// known, so Guest plates never read as dirty.</summary>
     public Func<IReadOnlyList<GraphicsPlaylistEntry>>? AirEntries { get; set; }
 
-    /// <summary>True when this playlist instance is on Program and its Program copy differs from the
-    /// row's current fields or palette.</summary>
+    private readonly Dictionary<string, Dictionary<long, Dictionary<string, JsonElement>>> _aired = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _programUpdates = new(StringComparer.Ordinal);
+    private string _airedEpoch = "";
+    private const int AiredRevisionsKept = 6;
+
+    /// <summary>True when this playlist instance is on Program, its row has edits not on air and an
+    /// Update can carry them (no design change waiting, no Update still preparing).</summary>
     public bool InstanceDirtyOnAir(string instanceId) => Observed() is { } state &&
         state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is { } instance && RowOf(instanceId) is not null && Dirty(instance, state);
 
-    /// <summary>True when any on-Program instance of the row has Program fields that differ from the
-    /// row's resolved fields, or a stale palette (<see cref="PaletteStaleOnAir"/>).</summary>
+    /// <summary>True when any on-Program instance of the row has edits (text since its airing, or a
+    /// stale palette) that Update can put on air.</summary>
     public bool RowDirtyOnAir(string rowId) => Observed() is { } state && OnAirOf(state, rowId).Any(i => Dirty(i, state));
 
-    /// <summary>The row's field ids whose Program value differs from the edited value (the amber
-    /// field outline); empty when nothing is on air or nothing differs.</summary>
+    /// <summary>True when an on-Program instance of the row has edits that Update cannot carry because
+    /// the draft's design differs from Program's: Show it again instead.</summary>
+    public bool RowDesignChangedOnAir(string rowId) => Observed() is { } state &&
+        OnAirOf(state, rowId).Any(i => DesignDiffers(i) && ContentDirty(i, state));
+
+    /// <summary>The row's field ids edited since the airing on Program (the amber field outline).</summary>
     public IReadOnlyList<string> DirtyFieldsOnAir(string rowId) => Observed() is { } state
         ? OnAirOf(state, rowId).SelectMany(i => DirtyFields(i, state)).Distinct(StringComparer.Ordinal).ToArray() : [];
 
     /// <summary>After a row edit: every ordinary cue of the row (not a Shot Layout's guarded cue) is
-    /// updated and re-cued, so Preview shows the edit now. Program is never touched here.</summary>
+    /// updated and re-cued, so Preview shows the edit now. Program is never touched: an instance with a
+    /// Show or an operator Update still pending is skipped (a cue-target update would cancel it in the
+    /// core), and the shared clock of an instance on Program is not reconfigured.</summary>
     public Task<NativeGraphicsOperationResult> RefreshRowCueAsync(string rowId, CancellationToken cancellation = default)
     {
         var ids = _observe()?.Instances.Where(i => IsOnPreview(i) && i.CueOwner.Length == 0 && RowOf(i.InstanceId)?.Id == rowId).Select(i => i.InstanceId).ToArray() ?? [];
@@ -41,28 +58,32 @@ public sealed partial class GraphicsPlayoutService
         return Run(async () => {
             await _library.LoadAsync();
             if (Row(rowId) is not { } row) return Refuse("That playlist row no longer exists.");
-            var refreshed = 0;
+            var refreshed = 0; var held = 0;
             foreach (var id in ids) {
                 var state = Available();
                 if (state.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } instance || !IsOnPreview(instance) || instance.CueOwner.Length > 0 ||
                     EntryOf(row, id) is not { } entry) continue;
-                var ensured = await Ensure(entry, cancellation);
+                if (instance.ShowPending || UpdatePreparing(instance)) { held++; continue; }
+                var ensured = await Ensure(entry, cancellation, configureClock: !IsOnProgram(instance));
                 if (!ensured.Accepted) return ensured with { Reason = $"{row.Name}: Preview kept its text: {ensured.Reason}" };
                 if (ensured.CurrentRevision == instance.CueRevision) continue;
                 var cued = await Send("graphics.instance.cue", new() { ["instanceId"] = id, ["expectedRevision"] = ensured.CurrentRevision, ["rideTake"] = instance.RideTake }, cancellation);
                 if (!cued.Accepted) return cued with { Reason = $"{row.Name}: Preview kept its text: {cued.Reason}" };
                 refreshed++;
             }
-            return new NativeGraphicsOperationResult { Accepted = true, Reason = refreshed == 0 ? "Nothing cued needed the edit." : $"{row.Name}: the edit is on Preview." };
+            var reason = refreshed == 0 ? "Nothing cued needed the edit." : $"{row.Name}: the edit is on Preview.";
+            if (held > 0) reason += " A Show or Update is still finishing; the edit reaches Preview on the next Cue.";
+            return new NativeGraphicsOperationResult { Accepted = true, Reason = reason };
         }, ids);
     }
 
     /// <summary>Update on air for one row: every dirty on-Program instance of the row (a Guest row has
     /// one per source) gets <c>graphics.instance.update {instanceId, expectedRevision, target:"program",
     /// fields, palette}</c> with the row's resolved fields and palette. No trigger is sent, so the
-    /// entrance does not replay; a waiting cue (Revision != ProgramRevision) is not shown, uncued or
-    /// re-cued. Instances already showing the edits are not sent. A core refusal (for example
-    /// required-field-empty) leaves Program as it was and shows on the row.</summary>
+    /// entrance does not replay; a waiting cue is not shown, uncued or re-cued. Instances already
+    /// showing the edits are not sent. An instance whose draft design differs from Program's is refused
+    /// ("Design changed: Show again to put it on air"); so is any core refusal. Refusals leave Program as
+    /// it was and show on the row.</summary>
     public Task<NativeGraphicsOperationResult> UpdateRowOnAirAsync(string rowId, CancellationToken cancellation = default)
     {
         var onAirIds = _observe()?.Instances.Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Id == rowId).Select(i => i.InstanceId).ToArray() ?? [];
@@ -72,19 +93,63 @@ public sealed partial class GraphicsPlayoutService
             var state = Available(); _epoch = state.CoreEpoch;
             var onAir = OnAirOf(state, rowId).ToArray();
             if (onAir.Length == 0) return Refuse($"{row.Name} is not on air. Show it instead.");
-            var updated = 0;
+            var updated = 0; var designChanged = new List<string>();
             foreach (var instance in onAir) {
-                if (!Dirty(instance, state)) continue;
+                if (!ContentDirty(instance, state) || UpdatePreparing(instance)) continue;
+                if (DesignDiffers(instance)) { designChanged.Add(Label(row, instance)); continue; }
+                var values = WantedFields(row, instance, state);
                 var body = new Dictionary<string, object?> { ["instanceId"] = instance.InstanceId, ["expectedRevision"] = instance.Revision, ["target"] = "program" };
-                if (WantedFields(row, instance, state) is { } values) body["fields"] = JsonSerializer.SerializeToElement(values, Json);
+                if (values is not null) body["fields"] = JsonSerializer.SerializeToElement(values, Json);
                 if (DesiredPalette(instance) is { } palette) body["palette"] = palette;
                 var result = await Send("graphics.instance.update", body, cancellation);
                 if (!result.Accepted)
                     return result with { Reason = (updated > 0 ? $"Updated {updated} on air; " : "") + $"{Label(row, instance)} kept its text on air: {Explain(result.Reason)}" };
+                var revision = result.CurrentRevision > 0 ? result.CurrentRevision
+                    : _observe()?.Instances.FirstOrDefault(i => i.InstanceId == instance.InstanceId)?.Revision ?? instance.Revision;
+                if (values is not null) RecordAired(state.CoreEpoch, instance.InstanceId, revision, values);
+                lock (_programUpdates) _programUpdates[instance.InstanceId] = revision;
                 updated++;
             }
+            if (designChanged.Count > 0)
+                return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + $"{string.Join(", ", designChanged)}: {GraphicsOperateWords.DesignChangedShowAgain}.");
             return new NativeGraphicsOperationResult { Accepted = true, Reason = updated == 0 ? $"{row.Name} on air already shows its edits." : $"{row.Name} updated on air." };
         }, onAirIds.Length > 0 ? onAirIds : [InstanceIdFor(rowId, "")]);
+    }
+
+    // ---- aired baselines ---------------------------------------------------------------------
+    /// <summary>Records the row-resolved fields (never a Shot Layout's overrides) for a draft revision
+    /// this service sent, so a later airing of that revision has an operator-edit baseline.</summary>
+    private void RecordAired(string epoch, string instanceId, long revision, IReadOnlyDictionary<string, JsonElement> rowFields)
+    {
+        if (revision < 1) return;
+        lock (_aired) {
+            if (_airedEpoch != epoch) { _aired.Clear(); _airedEpoch = epoch; }
+            if (!_aired.TryGetValue(instanceId, out var revisions)) _aired[instanceId] = revisions = [];
+            revisions[revision] = rowFields.ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal);
+            foreach (var old in revisions.Keys.OrderByDescending(r => r).Skip(AiredRevisionsKept).ToArray()) revisions.Remove(old);
+        }
+    }
+
+    private Dictionary<string, JsonElement>? AiredBaseline(string epoch, string instanceId, long revision)
+    {
+        lock (_aired) return _airedEpoch == epoch && _aired.TryGetValue(instanceId, out var revisions) && revisions.TryGetValue(revision, out var fields) ? fields : null;
+    }
+
+    /// <summary>A new core epoch drops every baseline and pending-Update mark (called from Observe).</summary>
+    private void ResetAiredOnEpoch(string epoch)
+    {
+        lock (_aired) { if (_airedEpoch == epoch) return; _aired.Clear(); _airedEpoch = epoch; }
+        lock (_programUpdates) _programUpdates.Clear();
+    }
+
+    /// <summary>An accepted Update whose revision Program has not adopted yet (still preparing).</summary>
+    private bool UpdatePreparing(NativeGraphicsInstance instance)
+    {
+        lock (_programUpdates) {
+            if (!_programUpdates.TryGetValue(instance.InstanceId, out var revision)) return false;
+            if (instance.ProgramRevision >= revision || instance.ProgramRevision == 0) { _programUpdates.Remove(instance.InstanceId); return false; }
+            return true;
+        }
     }
 
     // ---- resolution (the same fields Ensure sends) ------------------------------------------
@@ -111,18 +176,28 @@ public sealed partial class GraphicsPlayoutService
         return EntryOf(row, instance.InstanceId) is { } entry ? RowFields(row, entry, installed) : null;
     }
 
+    /// <summary>Field ids whose current row value differs from the baseline of the airing on Program:
+    /// the row-resolved fields recorded when that revision was sent, else the native Program fields.</summary>
     private IReadOnlyList<string> DirtyFields(NativeGraphicsInstance instance, NativeGraphicsState state)
     {
-        if (!IsOnProgram(instance) || instance.ProgramFields is not { } program || RowOf(instance.InstanceId) is not { } row ||
-            WantedFields(row, instance, state) is not { } wanted) return [];
-        var current = FieldMap(program);
-        return wanted.Where(pair => !(current.TryGetValue(pair.Key, out var value) && JsonElement.DeepEquals(value, pair.Value))).Select(pair => pair.Key).ToArray();
+        if (!IsOnProgram(instance) || RowOf(instance.InstanceId) is not { } row || WantedFields(row, instance, state) is not { } wanted) return [];
+        var baseline = AiredBaseline(state.CoreEpoch, instance.InstanceId, instance.ProgramRevision) ?? (instance.ProgramFields is { } program ? FieldMap(program) : null);
+        if (baseline is null) return [];
+        return wanted.Where(pair => !(baseline.TryGetValue(pair.Key, out var value) && JsonElement.DeepEquals(value, pair.Value))).Select(pair => pair.Key).ToArray();
     }
 
     private bool PaletteStale(NativeGraphicsInstance instance) => IsOnProgram(instance) && DesiredPalette(instance) is { } want &&
         !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(instance.ProgramPalette), want);
 
-    private bool Dirty(NativeGraphicsInstance instance, NativeGraphicsState state) => DirtyFields(instance, state).Count > 0 || PaletteStale(instance);
+    /// <summary>The draft's design differs from Program's (template version, motion, style, placement,
+    /// image): a Program update would carry it to air without its entrance, so Update refuses.</summary>
+    private static bool DesignDiffers(NativeGraphicsInstance i) =>
+        i.TemplateVersion != i.ProgramTemplateVersion || i.ProgramAnimations is null || i.Animations != i.ProgramAnimations ||
+        i.ProgramStyle is null || i.Style != i.ProgramStyle || i.Placement != i.ProgramPlacement || i.Image != i.ProgramImage;
+
+    private bool ContentDirty(NativeGraphicsInstance instance, NativeGraphicsState state) => DirtyFields(instance, state).Count > 0 || PaletteStale(instance);
+    private bool Dirty(NativeGraphicsInstance instance, NativeGraphicsState state) =>
+        ContentDirty(instance, state) && !DesignDiffers(instance) && !UpdatePreparing(instance);
 
     private IEnumerable<NativeGraphicsInstance> OnAirOf(NativeGraphicsState state, string rowId) =>
         state.Instances.Where(i => IsOnProgram(i) && RowOf(i.InstanceId)?.Id == rowId);
