@@ -21,32 +21,29 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// <summary>A transient refusal (library worker starting, command lane busy, render queue full) is retried this many times in a row.</summary>
     public const int TransientTries = 3;
     private static readonly TimeSpan[] TransientBackoff = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1)];
-    private static readonly TimeSpan TransientRetryAfter = TimeSpan.FromSeconds(5), RefusedRetryAfter = TimeSpan.FromMinutes(2);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly string[] TransientReasons = ["template-library-busy", "graphics-command-overloaded", "thumbnail-queue-full"];
+    private static readonly string[] TransientReasons = ["template-library-busy", "graphics-command-overloaded", "thumbnail-queue-full", GraphicsCommandGateway.ThumbnailYielded];
 
     private readonly GraphicsWorkspaceLibrary _library;
     private readonly Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> _invoke;
     private readonly Func<NativeGraphicsState?> _observe;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
-    private readonly Func<DateTimeOffset> _utcNow;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
     // All guarded by _gate.
     private IReadOnlyList<GraphicsPlaylistRow> _rows = [];
     private readonly Dictionary<string, string> _accepted = new(StringComparer.Ordinal);      // subject -> body the core accepted
     private readonly Dictionary<string, string> _acceptedKey = new(StringComparer.Ordinal);   // subject -> thumbnail key it answered
-    private readonly Dictionary<string, (string Body, DateTimeOffset RetryAt)> _failed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _failed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Key, byte[]? Bytes)> _decoded = new(StringComparer.Ordinal);
     private Task _loop = Task.CompletedTask;
     private bool _loopRunning, _dirty, _needState;
     private string _epoch = "";
     private int _templateCount = -1;
-    private DateTimeOffset _nextRetry = DateTimeOffset.MaxValue;
 
     public GraphicsRowThumbnails(GraphicsWorkspaceLibrary library, Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> invoke,
-        Func<NativeGraphicsState?> observe, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTimeOffset>? utcNow = null)
-        => (_library, _invoke, _observe, _delay, _utcNow) = (library, invoke, observe, delay ?? Task.Delay, utcNow ?? (() => DateTimeOffset.UtcNow));
+        Func<NativeGraphicsState?> observe, Func<TimeSpan, CancellationToken, Task>? delay = null)
+        => (_library, _invoke, _observe, _delay) = (library, invoke, observe, delay ?? Task.Delay);
 
     /// <summary>The Guest row's routed entries (the first of its own is the one thumbnailed). Set once by the shell.</summary>
     public Func<IReadOnlyList<GraphicsPlaylistEntry>>? GuestEntries { get; set; }
@@ -109,10 +106,10 @@ public sealed class GraphicsRowThumbnails : IDisposable
         {
             var again = _needState;
             if (state.CoreEpoch != _epoch) {
-                _epoch = state.CoreEpoch; _accepted.Clear(); _failed.Clear(); _nextRetry = DateTimeOffset.MaxValue; again = true;
+                _epoch = state.CoreEpoch; _accepted.Clear(); _failed.Clear(); again = true;
             }
-            if (state.Templates.Count != _templateCount) { _templateCount = state.Templates.Count; _failed.Clear(); _nextRetry = DateTimeOffset.MaxValue; again = true; }
-            if (_nextRetry <= _utcNow()) again = true;
+            // A template install can make a row renderable (RequestFor was null for it); a refused body is not re-asked for that.
+            if (state.Templates.Count != _templateCount) { _templateCount = state.Templates.Count; again = true; }
             if (again && _rows.Count > 0) { _needState = false; Schedule(); }
             changed = Reconcile(state);
         }
@@ -200,7 +197,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
             lock (_gate)
             {
                 if (_accepted.TryGetValue(subject, out var last) && last == body) continue;
-                if (_failed.TryGetValue(subject, out var failure) && failure.Body == body && failure.RetryAt > _utcNow()) continue;
+                if (_failed.TryGetValue(subject, out var failure) && failure == body) continue;   // refused: not asked again until the content changes
             }
             await SendAsync(row.Id, subject, body, request, state.CoreEpoch, cancellation).ConfigureAwait(false);
         }
@@ -229,9 +226,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
             else {
             // Refused: the old picture no longer shows this row's content, so it goes, and this body is not asked again soon.
             refused = result.Accepted ? "thumbnail-key-missing" : result.Reason;
-            var transient = TransientReasons.Contains(refused, StringComparer.Ordinal);
-            var retryAt = _utcNow() + (transient ? TransientRetryAfter : RefusedRetryAfter);
-            _failed[subject] = (body, retryAt); if (retryAt < _nextRetry) _nextRetry = retryAt;
+            _failed[subject] = body;
             _accepted.Remove(subject); _acceptedKey.Remove(subject);
             announce = _decoded.Remove(subject, out var had) && had.Bytes is not null;
             }
@@ -251,6 +246,13 @@ public sealed class GraphicsRowThumbnails : IDisposable
         {
             if (_decoded.TryGetValue(subject, out var done) && done.Key == key) continue;
             var entry = state.Thumbnails.FirstOrDefault(t => t.SubjectId == subject && t.Key == key);
+            if (entry is { State: not ("ready" or "pending") })
+            {
+                // The core accepted this content but could not render it (budget-refused, unavailable, unsupported): the old picture is not
+                // this content, so it goes and the placeholder shows. Announced once: the decoded entry is what is removed.
+                if (_decoded.Remove(subject, out var stale) && stale.Bytes is not null) changed.Add(subject["row-".Length..]);
+                continue;
+            }
             if (entry is not { State: "ready" }) continue;   // pending, or a stale key: no picture yet
             var bytes = GraphicsThumbnailBytes.Decode(entry.ToThumbnail());
             _decoded[subject] = (key, bytes);

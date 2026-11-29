@@ -103,6 +103,34 @@ public sealed class GraphicsCommandGatewayTests
         Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"style\":{\"fontFamily\":\"Segoe UI\"}"), advertised, out _, out _, out _));
     }
 
+    // Row thumbnails are cosmetic: an operator command is never refused or delayed by one, and a thumbnail yields to an operator.
+    [Fact]
+    public async Task OperatorCommandIsNotRefusedWhileAThumbnailIsInFlightAndThumbnailsYield()
+    {
+        var advertised = Observed with { Templates = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative", Fields = [new() { Id = "name", Type = "string" }] }] };
+        var thumbnailHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thumbnailStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = advertised }, async (commands, _) => {
+            if (commands[0].Type == "graphics-template-thumbnail") { thumbnailStarted.TrySetResult(); await thumbnailHeld.Task; }
+            else { operatorStarted.TrySetResult(); await operatorHeld.Task; }
+            return Ack(commands[0], reason: "ok") with { Graphics = advertised with { LastResult = new() { RequestId = commands[0].ExtensionData!["graphics"].GetProperty("requestId").GetString()!, Accepted = true, Reason = "ok" } } };
+        });
+        string Thumb(string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"graphics-thumbnails\",\"coreEpoch\":\"test-core\",\"subjectId\":\"row-a\",\"templateId\":\"corporate-lower-third\",\"templateVersion\":1}";
+        var thumbnail = gateway.InvokeAsync("graphics.template.thumbnail", Thumb("thumb-one"));
+        await thumbnailStarted.Task;
+        // A second thumbnail while one is in flight yields (transient), it never queues behind it.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.InvokeAsync("graphics.template.thumbnail", Thumb("thumb-two"))).Reason);
+        // The operator's Show is admitted at once, not "overloaded".
+        var operatorShow = gateway.InvokeAsync("graphics.instance.trigger", Request("\"action\":\"show\"", "operator-show"));
+        await operatorStarted.Task;
+        Assert.False(operatorShow.IsCompleted);
+        // And while the operator command is in flight a thumbnail is not sent at all.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.InvokeAsync("graphics.template.thumbnail", Thumb("thumb-three"))).Reason);
+        thumbnailHeld.SetResult(); operatorHeld.SetResult();
+        Assert.True((await operatorShow).Accepted);
+        Assert.True((await thumbnail).Accepted);
+    }
+
     [Fact]
     public void ImportsAreBoundedOpaqueNativeWorkAndInstalledVersionsUseTypedFields()
     {

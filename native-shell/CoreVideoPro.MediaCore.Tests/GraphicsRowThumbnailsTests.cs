@@ -15,7 +15,6 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
     private readonly Queue<NativeGraphicsOperationResult> _replies = new();
     private readonly List<TimeSpan> _delays = [];
     private NativeGraphicsState _state = StateOf("core-a");
-    private DateTimeOffset _now = new(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
 
     private static NativeGraphicsTemplate Template(string id, string runtime, params string[] fields) => new() {
         TemplateId = id, TemplateVersion = 1, Name = id, Family = "lower-third", Runtime = runtime, ManifestHash = id,
@@ -48,8 +47,7 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Reason = "declined" }), () => _state); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
         Assert.True(await library.SavePlaylistAsync(rows), library.Status);
-        // Long (backoff) delays never complete; debounce and transient backoff do, so a refusal cannot spin the loop.
-        return new GraphicsRowThumbnails(library, Invoke, () => _state, (span, ct) => { lock (_delays) _delays.Add(span); return span >= TimeSpan.FromSeconds(30) ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask; }, () => _now);
+        return new GraphicsRowThumbnails(library, Invoke, () => _state, (span, ct) => { lock (_delays) _delays.Add(span); return Task.CompletedTask; });
     }
 
     private static string KeyOfBody(JsonElement input) => Hash(string.Join('|', new[] { "templateId", "templateVersion", "fields", "style", "palette", "image" }.Select(k => input.TryGetProperty(k, out var v) ? v.GetRawText() : "")));
@@ -259,13 +257,10 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var changedAgain = Title with { Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Smaller") } };
         thumbnails.Request([changedAgain]); await thumbnails.WhenIdleAsync();
         Assert.Equal(3, Sent.Length);
-        // After the long backoff the refused body may be asked once more.
-        _replies.Enqueue(new() { Accepted = false, Reason = "thumbnail-budget-refused" });
-        thumbnails.Request([edited]); await thumbnails.WhenIdleAsync();
-        Assert.Equal(4, Sent.Length);
-        _now += TimeSpan.FromMinutes(3);
-        thumbnails.Observe(_state); await thumbnails.WhenIdleAsync();
-        Assert.Equal(5, Sent.Length);
+        // No timer re-asks it either: any number of later snapshots, however long after, leave it alone.
+        for (var i = 0; i < 20; i++) thumbnails.Observe(_state);
+        await thumbnails.WhenIdleAsync();
+        Assert.Equal(3, Sent.Length);
     }
 
     [Fact]
@@ -275,14 +270,44 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         for (var i = 0; i < 8; i++) _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
         Assert.Equal(GraphicsRowThumbnails.TransientTries, Sent.Length);
-        // Still busy: remembered as refused for now; further requests of the same body do not retry it.
+        // Still busy after the bounded tries: given up until the row's content changes, however many snapshots pass.
         thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        for (var i = 0; i < 20; i++) thumbnails.Observe(_state);
+        await thumbnails.WhenIdleAsync();
         Assert.Equal(GraphicsRowThumbnails.TransientTries, Sent.Length);
         // A busy worker that comes up on the second try is accepted.
         var second = Title with { Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Second") } };
         _replies.Clear(); _replies.Enqueue(new() { Accepted = false, Reason = "template-library-busy" });
         thumbnails.Request([second]); await thumbnails.WhenIdleAsync();
         Assert.Equal(GraphicsRowThumbnails.TransientTries + 2, Sent.Length);
+    }
+
+    // The core accepted the new content but its render failed: the old content's picture must not stay.
+    [Theory]
+    [InlineData("budget-refused")]
+    [InlineData("unavailable")]
+    [InlineData("unsupported")]
+    public async Task AFailedRenderOfTheCurrentContentClearsTheOldPictureOnce(string failedState)
+    {
+        var thumbnails = await Build(Title);
+        var raised = new List<string>(); thumbnails.ThumbnailChanged += raised.Add;
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        thumbnails.Observe(_state with { Thumbnails = [Ready("row-title", KeyOfBody(Sent[0].Body))] });
+        Assert.NotNull(thumbnails.Bytes("title")); raised.Clear();
+
+        var edited = Title with { Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Heavier") } };
+        thumbnails.Request([edited]); await thumbnails.WhenIdleAsync();
+        var key = KeyOfBody(Sent[1].Body);
+        // Pending: the old picture stays (smooth), nothing raised.
+        thumbnails.Observe(_state with { Thumbnails = [new() { SubjectId = "row-title", Key = key, State = "pending" }] });
+        Assert.Empty(raised);
+        var failed = _state with { Thumbnails = [new() { SubjectId = "row-title", Key = key, State = failedState, Reason = "no" }] };
+        thumbnails.Observe(failed);
+        Assert.Equal(["title"], raised);
+        Assert.Null(thumbnails.Bytes("title")); Assert.Null(thumbnails.KeyOf("title"));
+        thumbnails.Observe(failed); thumbnails.Observe(failed);
+        Assert.Equal(["title"], raised);
+        Assert.Equal(2, Sent.Length);   // and the failed key is not re-asked
     }
 
     [Fact]

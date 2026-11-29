@@ -13,8 +13,11 @@ public sealed class GraphicsCommandGateway
     private readonly Func<NativeMediaCoreStateSnapshot?> _observe;
     private readonly Func<IReadOnlyList<NativeMediaCoreCommand>, CancellationToken, Task<NativeMediaCoreStateSnapshot>> _send;
     private readonly IGraphicsPackageReader? _packages;
-    private int _sending;
+    private int _sending, _sendingThumbnail;
     /// <summary>graphics.authority.set keeps its id but only selects "instances" (P1 Task 10, #1166).</summary>
+    public const string ThumbnailAction = "graphics.template.thumbnail";
+    /// <summary>A thumbnail was not sent because an operator command (or another thumbnail) was in flight. Transient: the caller retries a bounded number of times.</summary>
+    public const string ThumbnailYielded = "thumbnail-yielded";
     public const string LegacyAuthorityRetired = "The legacy lower third was retired in 1.3.";
 
     public GraphicsCommandGateway(IMediaCoreBridge bridge)
@@ -62,7 +65,15 @@ public sealed class GraphicsCommandGateway
                 body["packageRoot"] = JsonSerializer.SerializeToElement(input.PackageRoot);
                 if (!GraphicsCommandRequest.TryBuild(action, JsonSerializer.Serialize(body), observed, out command, out requestId, out error)) return Refuse(requestId, error);
             }
-        if (Interlocked.CompareExchange(ref _sending, 1, 0) != 0) return Refuse(requestId, "graphics-command-overloaded");
+        // Row thumbnails (cosmetic) have their own lane and YIELD: an operator command never sees the thumbnail flag, so it is never
+        // refused because of one, and a thumbnail is not sent while an operator command is in flight.
+        var thumbnail = action == ThumbnailAction;
+        if (thumbnail)
+        {
+            if (Volatile.Read(ref _sending) != 0) return Refuse(requestId, ThumbnailYielded);
+            if (Interlocked.CompareExchange(ref _sendingThumbnail, 1, 0) != 0) return Refuse(requestId, ThumbnailYielded);
+        }
+        else if (Interlocked.CompareExchange(ref _sending, 1, 0) != 0) return Refuse(requestId, "graphics-command-overloaded");
         try
         {
             var response = await _send([command!], cancellationToken).ConfigureAwait(false);
@@ -72,7 +83,7 @@ public sealed class GraphicsCommandGateway
             return result;
         }
         catch (MediaCoreCommandOverloadedException) { return Refuse(requestId, "graphics-command-overloaded"); }
-        finally { Volatile.Write(ref _sending, 0); }
+        finally { Volatile.Write(ref thumbnail ? ref _sendingThumbnail : ref _sending, 0); }
     }
 
     private static NativeGraphicsOperationResult Refuse(string requestId, string reason) =>
