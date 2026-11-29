@@ -749,3 +749,284 @@ TEST(GraphicsSlots, ANeverDrawnSuspendedGraphicWaitsForCompositionWhenRestored) 
   state.observe(eligible);
   EXPECT_EQ("entering", visibility(state, "lt"));
 }
+
+// ---- Per-show slot settings and wait timing (P2 Task 3) ----
+namespace {
+bool configureSlots(GraphicsInstances& state, Json::Object settings) {
+  return state.apply(requestFor("slots", "graphics-slots-configure", std::move(settings)));
+}
+const Json& slotSettings(const GraphicsInstances& state) { return *state.snapshot().get("slots"); }
+// A lower third whose exit is "none": it leaves Program the moment it hides.
+bool createWithoutExit(GraphicsInstances& state, const std::string& id, const std::string& slot) {
+  if (!state.apply(requestFor(id, "graphics-instance-create", {
+          {"templateId", "compact-solid"}, {"templateVersion", 1}, {"scope", "global"}, {"slot", slot},
+          {"fields", Json::Object{{"name", id}}},
+          {"animations", Json::Object{
+              {"in", Json::Object{{"type", "none"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 0}}},
+              {"out", Json::Object{{"type", "none"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 0}}}}}})))
+    return false;
+  readyFor(state, id, uint64_t(rev(state, id)));
+  return true;
+}
+}  // namespace
+
+TEST(GraphicsSlots, ConfigureRequiresBothKeysAndPublishesSettings) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  EXPECT_EQ("overlap", slotSettings(state).getString("replaceTiming"));
+  EXPECT_TRUE(slotSettings(state).get("lowerThirdSuspendsTileNames")->asBool());
+  EXPECT_FALSE(slotSettings(state).get("configured")->asBool());
+  EXPECT_EQ(0., slotSettings(state).getNumber("revision", -1));
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  EXPECT_EQ("graphics-slots-configured", reason(state));
+  EXPECT_EQ("wait", slotSettings(state).getString("replaceTiming"));
+  EXPECT_TRUE(slotSettings(state).get("configured")->asBool());
+  EXPECT_EQ(1., slotSettings(state).getNumber("revision"));
+  EXPECT_FALSE(configureSlots(state, {{"replaceTiming", "overlap"}}));
+  EXPECT_EQ("invalid-slot-settings", reason(state));
+  EXPECT_FALSE(configureSlots(state, {{"lowerThirdSuspendsTileNames", false}}));
+  EXPECT_EQ("invalid-slot-settings", reason(state));
+  EXPECT_FALSE(configureSlots(state, {{"replaceTiming", "later"}, {"lowerThirdSuspendsTileNames", true}}));
+  EXPECT_EQ("invalid-slot-settings", reason(state));
+  EXPECT_FALSE(configureSlots(state, {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", "no"}}));
+  EXPECT_EQ("invalid-slot-settings", reason(state));
+  EXPECT_FALSE(configureSlots(state, {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", true}, {"extra", 1}}));
+  EXPECT_EQ("unsupported-request-field", reason(state));
+  // Refusals change nothing.
+  EXPECT_EQ("wait", slotSettings(state).getString("replaceTiming"));
+  EXPECT_TRUE(slotSettings(state).get("lowerThirdSuspendsTileNames")->asBool());
+  EXPECT_EQ(1., slotSettings(state).getNumber("revision"));
+}
+
+TEST(GraphicsSlots, ConfigureChangesNothingOnProgram) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  const auto program = rowFor(state, "a").getNumber("programRevision");
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", false}}));
+  EXPECT_EQ("on-air", rowFor(state, "a").getString("visibility"));
+  EXPECT_EQ(program, rowFor(state, "a").getNumber("programRevision"));
+  EXPECT_EQ(Ids{"a"}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSlots, WaitTimingStartsTheEntranceOnlyAfterTheOccupantsExitEnds) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "b"));
+  EXPECT_EQ(Ids{"a"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ("waiting-for-slot", rowFor(state, "b").getString("visibility"));
+  EXPECT_EQ(0., rowFor(state, "b").getNumber("programRevision"));
+  EXPECT_EQ("a", rowFor(state, "b").getString("slotWaitFor"));
+  EXPECT_EQ("exiting", rowFor(state, "a").getString("visibility"));
+  EXPECT_FALSE(hasLayerFor(state, "b"));
+  now = 100; state.observe(ProgramFrame{});
+  EXPECT_EQ("waiting-for-slot", rowFor(state, "b").getString("visibility"));
+  EXPECT_FALSE(hasLayerFor(state, "b"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ(rev(state, "b"), rowFor(state, "b").getNumber("programRevision"));
+  EXPECT_EQ("", rowFor(state, "b").getString("slotWaitFor"));
+  EXPECT_EQ("hidden", rowFor(state, "a").getString("visibility"));
+  drawProgram(state);  // the first draw turns "entering" into "on-air"
+  EXPECT_EQ("on-air", rowFor(state, "b").getString("visibility"));
+  EXPECT_TRUE(hasLayerFor(state, "b"));
+  EXPECT_EQ(Ids{"b"}, occupancy(state, "lower-third"));
+}
+
+TEST(GraphicsSlots, WaitWithAnOccupantExitOfNoneShowsAtOnce) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createWithoutExit(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "b"));
+  EXPECT_EQ(Ids{"a"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ("", rowFor(state, "b").getString("slotWaitFor"));
+  EXPECT_EQ(rev(state, "b"), rowFor(state, "b").getNumber("programRevision"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", rowFor(state, "b").getString("visibility"));
+}
+
+TEST(GraphicsSlots, WaitWithASuspendedOccupantShowsAtOnce) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "a"));
+  ASSERT_TRUE(showFor(state, "b"));
+  EXPECT_EQ("", rowFor(state, "b").getString("slotWaitFor"));
+  EXPECT_EQ(rev(state, "b"), rowFor(state, "b").getNumber("programRevision"));
+  EXPECT_EQ("suspended", visibility(state, "b"));  // under the Full screen
+}
+
+TEST(GraphicsSlots, WaitAlsoWaitsForAGraphicHiddenJustBefore) {
+  // An exiting graphic no longer holds its slot, but wait timing still waits
+  // for its exit to finish.
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(hideFor(state, "a"));
+  now = 50;
+  ASSERT_TRUE(showFor(state, "b"));
+  EXPECT_EQ(nullptr, lastResult(state).get("replacedInstanceIds"));
+  EXPECT_EQ("waiting-for-slot", visibility(state, "b"));
+  EXPECT_EQ("a", rowFor(state, "b").getString("slotWaitFor"));
+  now = 150; state.observe(ProgramFrame{});
+  EXPECT_EQ("waiting-for-slot", visibility(state, "b"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ(rev(state, "b"), rowFor(state, "b").getNumber("programRevision"));
+}
+
+TEST(GraphicsSlots, WaitPicksTheOccupantWhoseExitEndsLast) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn"));
+  // a exits first (hidden at 0, ends at 200); b is shown at 50 and replaced by
+  // t1 at 100, so b's exit ends last (300) and t1 waits for b.
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(hideFor(state, "a"));
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", true}}));
+  now = 50;
+  ASSERT_TRUE(showFor(state, "b")); drawProgram(state);
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  now = 100;
+  ASSERT_TRUE(showFor(state, "t1"));
+  EXPECT_EQ(Ids{"b"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ("b", rowFor(state, "t1").getString("slotWaitFor"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("hidden", visibility(state, "a"));
+  EXPECT_EQ("waiting-for-slot", visibility(state, "t1"));
+  now = 310; state.observe(ProgramFrame{});
+  EXPECT_EQ(rev(state, "t1"), rowFor(state, "t1").getNumber("programRevision"));
+}
+
+TEST(GraphicsSlots, ANewerShowReplacesAWaitingGraphic) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(createSlotted(state, "c", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "b"));
+  ASSERT_EQ("waiting-for-slot", visibility(state, "b"));
+  now = 50;
+  ASSERT_TRUE(showFor(state, "c"));
+  EXPECT_EQ(Ids{"b"}, ids(lastResult(state).get("replacedInstanceIds")));
+  EXPECT_EQ("hidden", visibility(state, "b"));
+  EXPECT_EQ("", rowFor(state, "b").getString("slotWaitFor"));
+  EXPECT_EQ("a", rowFor(state, "c").getString("slotWaitFor"));
+  EXPECT_EQ(Ids{"c"}, occupancy(state, "lower-third"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ(0., rowFor(state, "b").getNumber("programRevision"));
+  EXPECT_EQ(rev(state, "c"), rowFor(state, "c").getNumber("programRevision"));
+  EXPECT_FALSE(hasLayerFor(state, "b"));
+}
+
+TEST(GraphicsSlots, HideWhileWaitingCancelsTheWait) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "b"));
+  ASSERT_EQ("waiting-for-slot", visibility(state, "b"));
+  EXPECT_FALSE(state.apply(requestFor("b", "graphics-instance-remove", {{"expectedRevision", rev(state, "b")}})));
+  EXPECT_EQ("instance-visible", reason(state));
+  ASSERT_TRUE(hideFor(state, "b"));
+  EXPECT_EQ("hidden", reason(state));
+  EXPECT_EQ("hidden", visibility(state, "b"));
+  EXPECT_EQ("", rowFor(state, "b").getString("slotWaitFor"));
+  EXPECT_EQ(Ids{}, occupancy(state, "lower-third"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("hidden", visibility(state, "b"));
+  EXPECT_EQ(0., rowFor(state, "b").getNumber("programRevision"));
+  EXPECT_FALSE(hasLayerFor(state, "b"));
+  EXPECT_TRUE(state.apply(requestFor("b", "graphics-instance-remove", {{"expectedRevision", rev(state, "b")}})));
+}
+
+TEST(GraphicsSlots, ClearWhileWaitingCancelsTheWait) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "a", "lower-third")); ASSERT_TRUE(createSlotted(state, "b", "lower-third"));
+  ASSERT_TRUE(showFor(state, "a")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "b"));
+  ASSERT_TRUE(state.apply(requestFor("b", "graphics-instance-trigger", {{"action", "clear"}, {"expectedRevision", rev(state, "b")}})));
+  EXPECT_EQ("hidden", reason(state));
+  EXPECT_EQ("", rowFor(state, "b").getString("slotWaitFor"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("hidden", visibility(state, "b"));
+  EXPECT_EQ(0., rowFor(state, "b").getNumber("programRevision"));
+}
+
+TEST(GraphicsSlots, LowerThirdOverTileNamesCanBeSwitchedOffPerShow) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", false}}));
+  ASSERT_TRUE(createSlotted(state, "t1", "tile-names", false, "tn")); ASSERT_TRUE(createSlotted(state, "lt", "lower-third"));
+  ASSERT_TRUE(showFor(state, "t1")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "lt"));
+  EXPECT_EQ(nullptr, lastResult(state).get("suspendedInstanceIds"));
+  EXPECT_EQ(nullptr, lastResult(state).get("replacedInstanceIds"));
+  drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+  // Both directions: Tile names shown over the Lower third leave it on air too.
+  ASSERT_TRUE(hideFor(state, "t1"));
+  now = 500; state.observe(ProgramFrame{});
+  ASSERT_TRUE(showFor(state, "t1"));
+  EXPECT_EQ(nullptr, lastResult(state).get("replacedInstanceIds"));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t1"));
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+}
+
+TEST(GraphicsSlots, WaitTimingRestoresSuspendedOnlyAfterTheFullScreenExitEnds) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "lt")); drawProgram(state);
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  now = 250; state.observe(ProgramFrame{});
+  ASSERT_EQ("suspended", visibility(state, "lt"));
+  const double fsHide = 1000;
+  now = fsHide;
+  ASSERT_TRUE(hideFor(state, "fs"));
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+  now = fsHide + 100; state.observe(ProgramFrame{});
+  EXPECT_EQ("suspended", visibility(state, "lt"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  now = fsHide + 250; state.observe(ProgramFrame{});
+  EXPECT_EQ("on-air", visibility(state, "lt"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+}
+
+TEST(GraphicsSlots, WaitTimingHoldsALowerThirdShownWhileTheFullScreenExits) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(configureSlots(state, {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}}));
+  ASSERT_TRUE(createSlotted(state, "lt", "lower-third")); ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
+  ASSERT_TRUE(showFor(state, "fs")); drawProgram(state);
+  ASSERT_TRUE(hideFor(state, "fs"));
+  now = 50;
+  ASSERT_TRUE(showFor(state, "lt"));
+  EXPECT_EQ("fs", rowFor(state, "lt").getString("slotWaitFor"));
+  EXPECT_FALSE(hasLayerFor(state, "lt"));
+  now = 250; state.observe(ProgramFrame{});
+  EXPECT_EQ(rev(state, "lt"), rowFor(state, "lt").getNumber("programRevision"));
+  EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
+  EXPECT_TRUE(hasLayerFor(state, "lt"));
+}

@@ -117,10 +117,17 @@ class GraphicsInstances {
     // the stamp of the Show that put the current Program revision up.
     uint64_t showRequestSequence = 0, presentedSequence = 0;
     bool showByAutomation = false;
-    // Wait-for-exit replace timing (Task 3).
+    // Wait-for-exit replace timing (Task 3). A waiting instance holds its slot
+    // (occupied) but is not on Program; slotWaitFor names the graphic whose
+    // exit ends last, and the stashed revision/resource are presented when
+    // that exit reaches hidden (advanceAnimations -> completeSlotWaits).
     std::string slotWaitFor;
     std::shared_ptr<const Revision> slotWaitRevision;
     std::shared_ptr<const GraphicsPreparedResource> slotWaitResource;
+    // The slot this instance left when its exit started (an exiting graphic
+    // no longer occupies its slot). Wait timing waits on it; cleared when
+    // Program presence ends or the instance is presented again.
+    std::optional<GraphicsSlot> exitingFrom;
   };
   static bool validId(const std::string& value);
   std::vector<const Instance*> orderedInstances() const;
@@ -142,7 +149,13 @@ class GraphicsInstances {
   bool show(Instance& instance, bool fromCue = false, bool adoptPending = false);
   void stampShowRequest(Instance&);
   GraphicsSlot effectiveSlot(const Instance&) const;
-  bool claimSlot(Instance& incoming, bool adoptPending);
+  enum class SlotClaim { Refused, Present, Wait };
+  SlotClaim claimSlot(Instance& incoming, bool adoptPending);
+  // Wait timing: whether `exiting`'s running exit holds back an entrance in `slot`.
+  bool holdsEntrance(const Instance& exiting, GraphicsSlot slot, const Instance& incoming, double now) const;
+  static double exitEndsAtMs(const Instance&, double now);
+  static void cancelSlotWait(Instance&);
+  bool completeSlotWaits();
   void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>);
   void evict(Instance& occupant, const std::string& by, const std::string& via);
   void suspend(Instance& target, const std::string& by);

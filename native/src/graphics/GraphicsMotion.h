@@ -169,6 +169,8 @@ class GraphicsLayerClock {
   std::string visibility(double nowMs) const;
   GraphicsMotionState state(double nowMs) const;
   bool settle(double nowMs);
+  // When a running exit (or a reversing entrance) reaches hidden, wall-clock ms.
+  double exitEndsAtMs(double nowMs) const;
  private:
   enum class Mode { Hidden, In, OnAir, Out };
   Mode mode_ = Mode::Hidden;

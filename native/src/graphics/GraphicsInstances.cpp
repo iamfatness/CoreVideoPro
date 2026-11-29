@@ -377,6 +377,10 @@ bool GraphicsInstances::apply(const Json& command) {
   pendingClient_ = body->getString("clientId");
   pendingInstance_ = body->getString("instanceId");
   if (!validId(pendingClient_)) return finish(requestId, false, "invalid-client-id");
+  // The request manifest admits graphics-template-thumbnail ahead of its
+  // implementation (P2 Task 9); until then it is refused by name, never as an
+  // unknown command.
+  if (type == "graphics-template-thumbnail") return finish(requestId, false, "graphics-template-thumbnail-not-built");
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
@@ -388,7 +392,8 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-automation-configure", {"configuration", "expectedAutomationRevision"}}, {"graphics-automation-control", {"action", "mode", "expectedAutomationRevision", "expectedActivationRevision"}},
       {"graphics-authority-set", {"family", "authority"}},
       {"graphics-template-install", {"manifest", "packageRoot", "packRoot"}}, {"graphics-template-list", {"includeThumbnails", "palette"}},
-      {"graphics-template-remove", {"templateId", "templateVersion"}}};
+      {"graphics-template-remove", {"templateId", "templateVersion"}},
+      {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}}};
   const auto allowed = actionKeys.find(type);
   if (allowed == actionKeys.end()) return finish(requestId, false, "unsupported-graphics-command");
   for (const auto& [key, value] : body->asObject()) {
@@ -398,6 +403,8 @@ bool GraphicsInstances::apply(const Json& command) {
     else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
     else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
     else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-slot-group");}
+    else if(key=="replaceTiming") {if(!value.isString() || (value.asString()!="overlap" && value.asString()!="wait")) return finish(requestId,false,"invalid-slot-settings");}
+    else if(key=="lowerThirdSuspendsTileNames") {if(!value.isBool()) return finish(requestId,false,"invalid-slot-settings");}
     else if (key == "cueOwner") {
       if (!value.isString() || !validId(value.asString()))
         return finish(requestId, false, "invalid-cue-owner");
@@ -540,6 +547,18 @@ bool GraphicsInstances::apply(const Json& command) {
       instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
     }
     return finish(requestId, true, "cleared");
+  }
+  if (type == "graphics-slots-configure") {
+    // Per-show slot settings (P2): both keys required. Nothing on Program
+    // changes; a new setting applies from the next slot claim.
+    const auto* timing = body->get("replaceTiming");
+    const auto* suspends = body->get("lowerThirdSuspendsTileNames");
+    if (!timing || !suspends) return finish(requestId, false, "invalid-slot-settings");
+    slotSettings_.waitForExit = timing->asString() == "wait";
+    slotSettings_.lowerThirdSuspendsTileNames = suspends->asBool();
+    slotSettings_.configured = true;
+    ++slotSettings_.revision;
+    return finish(requestId, true, "graphics-slots-configured");
   }
   const auto id = body->getString("instanceId");
   if (!validId(id)) return finish(requestId, false, "invalid-instance-id");
@@ -823,7 +842,7 @@ bool GraphicsInstances::apply(const Json& command) {
     return finish(requestId, true, instance.program ? "hide-accepted" : "hidden");
   }
   if (type == "graphics-instance-remove") {
-    if (instance.program || instance.showPending) return finish(requestId, false, "instance-visible");
+    if (instance.program || instance.showPending || !instance.slotWaitFor.empty()) return finish(requestId, false, "instance-visible");
     const auto removedOrder=found->second.rackOrder;instances_.erase(found);
     for(auto& [_,other]:instances_) if(other.rackOrder>removedOrder) --other.rackOrder;
     return finish(requestId, true, "removed");
@@ -1240,9 +1259,17 @@ bool GraphicsInstances::show(Instance& instance, bool fromCue, bool adoptPending
   if (!adoptPending) stampShowRequest(instance);
   auto revision = fromCue ? instance.cue : instance.draft;
   auto resource = fromCue ? instance.cueResource : instance.draftResource;
-  if (!claimSlot(instance, adoptPending)) {
+  const auto claim = claimSlot(instance, adoptPending);
+  if (claim == SlotClaim::Refused) {
     instance.showPending = false;  // the refused intent is dropped, never retried later
     return false;
+  }
+  if (claim == SlotClaim::Wait) {
+    // Wait timing: accepted, held off Program until the exit it waits on ends.
+    instance.slotWaitRevision = std::move(revision);
+    instance.slotWaitResource = std::move(resource);
+    instance.showPending = instance.updatePending = false;
+    return true;
   }
   present(instance, std::move(revision), std::move(resource));
   return true;
@@ -1268,9 +1295,14 @@ GraphicsSlot GraphicsInstances::effectiveSlot(const Instance& instance) const {
 // 4. a Lower third or Tile names shown under a Full screen presents suspended
 //    and never becomes visible until the Full screen leaves.
 // A replaced suspender hands its suspensions to the incoming one (no flicker).
-bool GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
+// Replace timing "wait" (Task 3) runs every rule above at claim time, then
+// holds the incoming entrance (SlotClaim::Wait, holding the slot) while any
+// exit that blocks it is running: an evicted occupant's, or one that started
+// earlier and so no longer occupies the slot (holdsEntrance). An exit of
+// "none" or an already-suspended occupant blocks nothing.
+GraphicsInstances::SlotClaim GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
   const auto slot = effectiveSlot(incoming);
-  if (slot == GraphicsSlot::Free) return true;
+  if (slot == GraphicsSlot::Free) return SlotClaim::Present;
   const bool overTileNames = slotSettings_.lowerThirdSuspendsTileNames;
   std::vector<Instance*> occupants;
   for (auto& [id, other] : instances_) {
@@ -1284,11 +1316,11 @@ bool GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
   for (const auto* occupant : occupants) {
     if (adoptPending && occupant->presentedSequence > incoming.showRequestSequence) {
       incoming.slotRefusal = "graphics-show-superseded-by-newer-graphic";
-      return false;
+      return SlotClaim::Refused;
     }
     if (incoming.showByAutomation && !automation_.owns(occupant->id)) {
       incoming.slotRefusal = "graphics-slot-held-by-operator-graphic";
-      return false;
+      return SlotClaim::Refused;
     }
   }
   const std::string via = incoming.showByAutomation ? "automation" : adoptPending ? "pending-show" : "operator";
@@ -1312,12 +1344,72 @@ bool GraphicsInstances::claimSlot(Instance& incoming, bool adoptPending) {
         if (std::find(lastSuspended_.begin(), lastSuspended_.end(), incoming.id) == lastSuspended_.end())
           lastSuspended_.push_back(incoming.id);
       }
-  return true;
+  if (slotSettings_.waitForExit) {
+    const auto now = monotonicMs_();
+    const Instance* last = nullptr;
+    double lastEnd = 0;
+    for (const auto& [id, other] : instances_) {
+      if (id == incoming.id || !holdsEntrance(other, slot, incoming, now)) continue;
+      const double end = exitEndsAtMs(other, now);
+      if (!last || end > lastEnd) { last = &other; lastEnd = end; }
+    }
+    if (last) {
+      incoming.slotWaitFor = last->id;
+      incoming.occupied = slot;  // a later Show in this slot replaces the waiting one
+      incoming.presentedSequence = incoming.showRequestSequence;
+      incoming.replacedBy.clear(); incoming.replacedVia.clear(); incoming.slotRefusal.clear();
+      return SlotClaim::Wait;
+    }
+  }
+  return SlotClaim::Present;
+}
+
+bool GraphicsInstances::holdsEntrance(const Instance& exiting, GraphicsSlot slot, const Instance& incoming, double now) const {
+  if (!exiting.exitingFrom || !exiting.program || motionPhase(exiting, now) != "exiting") return false;
+  const auto from = *exiting.exitingFrom;
+  if (from == slot) return !(slot == GraphicsSlot::TileNames && exiting.slotGroup == incoming.slotGroup);
+  if (slot == GraphicsSlot::TileNames && from == GraphicsSlot::LowerThird) return slotSettings_.lowerThirdSuspendsTileNames;
+  // A Full screen's exit holds what it suspends (its restores also wait for it).
+  return (slot == GraphicsSlot::LowerThird || slot == GraphicsSlot::TileNames) && from == GraphicsSlot::FullScreen;
+}
+
+double GraphicsInstances::exitEndsAtMs(const Instance& instance, double now) {
+  return layered(*instance.program) ? instance.layered.exitEndsAtMs(now) : instance.timeline.endsAtMs();
+}
+
+void GraphicsInstances::cancelSlotWait(Instance& instance) {
+  instance.slotWaitFor.clear();
+  instance.slotWaitRevision.reset();
+  instance.slotWaitResource.reset();
+}
+
+// Presents every waiting instance whose awaited exit has ended (or whose
+// awaited graphic left Program another way or entered again).
+bool GraphicsInstances::completeSlotWaits() {
+  bool changed = false;
+  const auto now = monotonicMs_();
+  for (auto& [_, instance] : instances_) {
+    if (instance.slotWaitFor.empty()) continue;
+    const auto awaited = instances_.find(instance.slotWaitFor);
+    if (awaited != instances_.end() && awaited->second.program && motionPhase(awaited->second, now) == "exiting") continue;
+    auto revision = std::move(instance.slotWaitRevision);
+    auto resource = std::move(instance.slotWaitResource);
+    cancelSlotWait(instance);
+    changed = true;
+    if (!revision || (revision->binding && !sources_->contains(*revision->binding))) {
+      instance.slotRefusal = "source-identity-changed";
+      if (!instance.program) endProgramPresence(instance);
+      continue;
+    }
+    present(instance, std::move(revision), std::move(resource));
+  }
+  return changed;
 }
 
 void GraphicsInstances::evict(Instance& occupant, const std::string& by, const std::string& via) {
   occupant.replacedBy = by;
   occupant.replacedVia = via;
+  const auto from = occupant.occupied;
   occupant.occupied.reset();
   lastReplaced_.push_back(occupant.id);
   // No automation_.manual() here: a slot replace is not an operator override
@@ -1331,7 +1423,8 @@ void GraphicsInstances::evict(Instance& occupant, const std::string& by, const s
   // Visible, or still playing its suspension exit: it finishes that exit and
   // is not restored later.
   occupant.suspendedBy.clear();
-  startHide(occupant);
+  startHide(occupant);  // also cancels a slot wait (a waiting occupant shows nothing)
+  if (occupant.program) occupant.exitingFrom = from;
   // Publish the exit now (advanceAnimations may erase instances, so it is
   // not run inside claimSlot's walk); hidden is retired by the next tick.
   if (occupant.program) occupant.visibility = motionPhase(occupant, now);
@@ -1401,6 +1494,8 @@ void GraphicsInstances::clearProgram(Instance& instance) {
 // instance holds (restoring what only it was hiding) and drops its own.
 void GraphicsInstances::endProgramPresence(Instance& instance) {
   instance.occupied.reset();
+  instance.exitingFrom.reset();
+  cancelSlotWait(instance);
   instance.suspendedBy.clear();
   releaseSuspensionsBy(instance.id);
 }
@@ -1409,6 +1504,8 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
                                 std::shared_ptr<const GraphicsPreparedResource> resource) {
   const auto slot = effectiveSlot(instance);
   instance.occupied = slot == GraphicsSlot::Free ? std::nullopt : std::optional<GraphicsSlot>(slot);
+  instance.exitingFrom.reset();
+  cancelSlotWait(instance);
   instance.presentedSequence = instance.showRequestSequence;
   instance.replacedBy.clear(); instance.replacedVia.clear(); instance.slotRefusal.clear();
   if (instance.socialExpiresAtMs) instance.socialExpiresAtMs = monotonicMs_() + 15000;
@@ -1441,6 +1538,9 @@ void GraphicsInstances::startHide(Instance& instance) {
   // suspension (a hidden suspended graphic is retired by the next tick). In
   // overlap timing what it suspends is restored as its exit starts; in wait
   // timing, when the exit ends (advanceAnimations -> endProgramPresence).
+  // A pending slot wait is cancelled: the waiting Show never appears.
+  if (instance.occupied && instance.program) instance.exitingFrom = instance.occupied;
+  cancelSlotWait(instance);
   instance.occupied.reset();
   instance.suspendedBy.clear();
   if (!slotSettings_.waitForExit || !instance.program) releaseSuspensionsBy(instance.id);
@@ -1474,14 +1574,14 @@ bool GraphicsInstances::commitLayoutTake(const std::string& owner,
   lastReplaced_.clear(); lastSuspended_.clear();
   if (playOutOthers) {
     const auto playsOut = [&](const std::string& id, const Instance& instance) {
-      return (instance.program || instance.showPending) &&
+      return (instance.program || instance.showPending || !instance.slotWaitFor.empty()) &&
           std::none_of(cues.begin(), cues.end(), [&](const auto& cue) { return cue.instanceId == id; });
     };
     for (auto& [id, instance] : instances_) if (playsOut(id, instance)) instance.suspendedBy.clear();
     for (auto& entry : instances_) {
       const auto& id = entry.first;
       auto& instance = entry.second;
-      if ((!instance.program && !instance.showPending) ||
+      if ((!instance.program && !instance.showPending && instance.slotWaitFor.empty()) ||
           std::any_of(cues.begin(), cues.end(), [&](const auto& cue) { return cue.instanceId == id; })) continue;
       startHide(instance);
       automation_.manual(id);
@@ -1579,7 +1679,7 @@ bool GraphicsInstances::advanceAnimations() {
       instance.firstDrawSubmittedFrame = 0; changed = true;
     }
   }
-  return changed;
+  return completeSlotWaits() || changed;
 }
 
 bool GraphicsInstances::hasCue() const {
@@ -1632,7 +1732,7 @@ void GraphicsInstances::publish() {
       {"cueResource", resourceState(instance.cueResource)},
       {"preparation", instance.preparation}, {"cued", instance.cued}, {"rideTake", instance.rideTake}, {"showPending", instance.showPending},
       {"preparedResource", resourceState(instance.draftResource)}, {"programResource", resourceState(instance.programResource)},
-      {"visibility", !instance.program ? "hidden" :
+      {"visibility", !instance.program ? (instance.slotWaitFor.empty() ? "hidden" : "waiting-for-slot") :
           !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
           instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 ? "entering" : instance.visibility},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
