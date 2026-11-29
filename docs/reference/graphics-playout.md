@@ -1162,6 +1162,15 @@ makes the Take carry them:
   is gone. `ControlState.LowerThirdOnAir` is `GraphicsLowerThirdOnAir` only.
   `automation.lowerThirds.set` always drives the native automation rules, whose
   cues and shows appear in the strip as "auto".
+- `graphics.graphic.toggle` keeps its id and `graphicId` parameter but is
+  `graphics.row.toggle`: the id is a playlist row id
+  (`StudioControlSurface.RouteActionId`), and an unknown id is refused with
+  graphics.playIn's "Playlist row '<id>' does not exist.". The retired overlay
+  list is not reachable from the control API.
+- The workspace's Studio-look assignment UI (Use in Studio, Studio look caption,
+  follow-source checkbox, Remove Studio assignment) is gone; its guidance reads
+  "Add it to Show graphics, then Show it from the rail in Studio." A stored
+  assignment is ignored.
 - The Graphics page's "Existing overlay controls" drawer (Live keyer, legacy
   lower-third designer, Brand kit) is gone. Until Task 11 turns them into Web
   page and Caption rows, **Browser overlays** (DSK) and **Captions** keep their

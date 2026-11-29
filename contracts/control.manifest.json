@@ -748,7 +748,7 @@
     {
       "Id": "graphics.graphic.toggle",
       "Title": "Toggle graphic",
-      "Description": "Toggle a graphic/overlay by id.",
+      "Description": "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.",
       "OscAddress": "/cvp/graphics/graphic/toggle",
       "Params": [
         {

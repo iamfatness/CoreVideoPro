@@ -177,7 +177,7 @@ public static class ControlActionRegistry
                     new ControlParam("text", s, true),
                     new ControlParam("speaker", s, false)
                 }),
-            new("graphics.graphic.toggle", "Toggle graphic", "Toggle a graphic/overlay by id.",
+            new("graphics.graphic.toggle", "Toggle graphic", "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.",
                 new[] { new ControlParam("graphicId", s, true) }),
             new("graphics.automation.configure", "Configure graphics rules", "Save scoped native graphics rules without arming them.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
             new("graphics.automation.control", "Control graphics automation", "Select mode, arm/disarm, hold, resume or hide automatic graphics.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),

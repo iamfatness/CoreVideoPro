@@ -153,7 +153,8 @@ internal static class GraphicsWorkspaceLayoutProbe
             Invoke(Button(workspace,"Interview"));await Task.Delay(100);page.UpdateLayout();
             Require(studio.GraphicsWorkspace.Selected is null && studio.GraphicsWorkspace.Preview?.Fields.GetProperty("name").GetString()=="Alex Rivera","Show template did not provide private sample content");
             Require(studio.GraphicsWorkspace.State?.Instances.Count==0 && studio.GraphicsLibrary.Document.StudioLowerThird is null,"Trying a template mutated the show or Studio assignment");
-            Require(Button(workspace,"Save graphics only").ActualHeight>0 && Button(workspace,"Use this look in Studio").IsEnabled,"The direct sample-to-Studio action is unavailable");
+            Require(Button(workspace,"Save graphics").ActualHeight>0,"Save graphics is unavailable while trying a show template");
+            RequireNoStudioLookUi(workspace, "while trying a show template");
             var sampleList=Descendants(workspace).OfType<ListView>().Single(l=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(l)=="Show template sample graphics");
             sampleList.SelectedIndex=1;
             var heading = Descendants(workspace).OfType<TextBox>().Single(t=>t.Text=="In conversation");
@@ -177,15 +178,13 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(studio.GraphicsWorkspace.Draft?.Fields.GetProperty("heading").GetString()=="My weekly show","Edited welcome title was lost while recoloring or choosing another graphic");
             sampleList.SelectedIndex=0;
             Require(studio.GraphicsWorkspace.Draft?.Fields.GetProperty("name").GetString()=="My guest","Switching sample graphics lost private edits");
-            var sourceText = Descendants(workspace).OfType<CheckBox>().Single(c => c.Content as string == "Use the Program source name and title in Studio");
-            sourceText.IsChecked = false;
-            Require(Descendants(workspace).OfType<TextBlock>().Any(t => t.Text.Contains("including the sample name")), "Fixed sample text has no Studio warning");
-            sourceText.IsChecked = true;
+            // P1 Task 10 review: the Studio follow-source checkbox is gone with the Studio-look assignment; the Sources shortcut stays.
+            Require(!Descendants(workspace).OfType<CheckBox>().Any(c => c.Content as string == "Use the Program source name and title in Studio"), "The retired Studio follow-source checkbox is still offered");
             Invoke(Button(workspace,"Edit source names in Sources →"));
             Require(studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Sources, "Guest text shortcut did not navigate to existing Sources");
             Require(studio.GraphicsWorkspace.Draft?.Fields.GetProperty("name").GetString()=="My guest", "Guest text handoff lost the private sample draft");
             studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Overlays;
-            checks.Add("Studio text choice explains sample versus Program guest text; Sources handoff retains private draft and never assigns or shows it");
+            checks.Add("No Studio follow-source choice; the Sources handoff retains the private draft and never assigns or shows it");
             await ReviewImageWriter.SaveAsync(page,Path.Combine(directory,"graphics-try-interview-1080.png"));
             checks.Add("Four visible show-template starters; Interview opens populated private samples; branding and per-graphic edits survive navigation without creating native instances or assigning Studio");
             Invoke(Button(workspace,"Show templates"));Invoke(Button(workspace,"Browse individual graphics"));await Task.Delay(80);
@@ -218,7 +217,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             var canvas = Descendants(workspace).OfType<GraphicsAuthoringCanvas>().Single();
             await ReviewImageWriter.SaveAsync(page,Path.Combine(directory,"graphics-942-initial-1080.png"));
             Require(canvas.ActualWidth > 700 && canvas.ActualHeight > 350, $"Native canvas was crowded out: {canvas.ActualWidth} x {canvas.ActualHeight}; workspace {workspace.ActualWidth} x {workspace.ActualHeight}");
-            foreach (var title in new[] {"Cue to Preview","Show on Program","Hide","Update on air","Cancel draft","Clear graphics","Use in Studio"}) {
+            foreach (var title in new[] {"Cue to Preview","Show on Program","Hide","Update on air","Cancel draft","Clear graphics"}) {
                 var button=Button(workspace,title); var point=button.TransformToVisual(workspace).TransformPoint(new(0,0));
                 Require(button.ActualHeight>0 && point.Y>=0 && point.Y+button.ActualHeight<=workspace.ActualHeight+1 && point.X+button.ActualWidth<=workspace.ActualWidth+1, $"{title} is clipped or below the workspace");
             }
@@ -275,20 +274,35 @@ internal static class GraphicsWorkspaceLayoutProbe
                 $"Toggle with nothing on air did not ask the Guest row to Show for the Program subject (ok={toggled.Ok}, error='{toggled.Error}')");
             checks.Add("graphics.authority.set refuses legacy with the retired reason; graphics.lowerThird.set/toggle drive only the Guest row and never light the legacy key");
             Require(await studio.GraphicsLibrary.SavePlaylistAsync(previousPlaylist), "Could not restore isolated probe playlist");
-            Invoke(Button(workspace,"Use in Studio"));
-            await Eventually(()=>studio.GraphicsLibrary.Document.StudioLowerThird is not null && !studio.GraphicsLibrary.Busy);
-            Require(studio.StudioAssignedLowerThirdLabel=="Guest introduction","Assigned look label did not update after explicit assignment");
-            studio.GraphicsWorkspace.Select("fixture-2");
-            Require(studio.StudioAssignedLowerThirdLabel=="Guest introduction","Browsing changed the assigned look label");
+            // no-studio-look-assignment-ui (P1 Task 10 review): an assigned look had no effect on air, so its UI is gone and the
+            // guidance points to the Studio rail. Checked on a selected lower-third cue, in the Manage drawer and in Help.
+            RequireNoStudioLookUi(workspace, "on a selected lower-third cue");
+            Require(Descendants(workspace).OfType<TextBlock>().Any(t=>t.Text=="Add it to Show graphics, then Show it from the rail in Studio."),"The workspace guidance does not point to the Studio rail");
+            Invoke(Button(workspace,"Manage")); await Task.Delay(80); RequireNoStudioLookUi(workspace, "in the Manage drawer"); Invoke(Button(workspace,"Close"));
+            Require(studio.GraphicsLibrary.Document.StudioLowerThird is null,"Workspace navigation assigned a Studio look");
             Invoke(Button(workspace,"Go to Studio"));
             Require(studio.ActiveTab==CoreVideoPro.WinUI.Models.StudioTab.Studio,"Go to Studio did not select the existing Studio workspace");
-            checks.Add("Use in Studio saves the selected look and updates the bound Studio label; later cue selection preserves assignment");
+            checks.Add("no-studio-look-assignment-ui: no Use in Studio, Studio look caption, follow-source checkbox or Remove Studio assignment anywhere in the workspace; guidance says to add to Show graphics and Show from the Studio rail; Go to Studio still navigates");
+            // graphics.graphic.toggle is graphics.row.toggle under its old id (P1 Task 10 review).
+            var playInUnknown = await control.InvokeAsync("graphics.playIn", new object?[] { "nope" });
+            var graphicUnknown = await control.InvokeAsync("graphics.graphic.toggle", new object?[] { "nope" });
+            Require(!graphicUnknown.Ok && graphicUnknown.Error == playInUnknown.Error && graphicUnknown.Error == "Playlist row 'nope' does not exist.",
+                $"graphics.graphic.toggle did not refuse an unknown id like graphics.playIn (got '{graphicUnknown.Error}', playIn '{playInUnknown.Error}')");
+            checks.Add("graphics.graphic.toggle refuses an unknown id with graphics.playIn's row-not-found text");
             var unavailable = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { true });
             Require(!unavailable.Ok && unavailable.Error == GraphicsPlayoutService.NoGuestRowReason, $"API Show without a Guest row fell through to an assigned look or legacy cue, or falsely reported success (error='{unavailable.Error}')");
-            checks.Add("An assigned Studio look is not a lower-third path: API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
+            checks.Add("API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
             await CheckBusyTextBindingAsync(window, checks);
             await CheckAutomationEditingAsync(window, studio, checks);
         } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); }
+    }
+    private static void RequireNoStudioLookUi(DependencyObject root, string where)
+    {
+        string[] banned = ["Use in Studio", "Use this look in Studio", "Remove Studio assignment", "Use the Program source name and title in Studio"];
+        var buttons = Descendants(root).OfType<ContentControl>().Select(b => b.Content as string).Where(c => c is not null).ToArray();
+        var texts = Descendants(root).OfType<TextBlock>().Select(t => t.Text).ToArray();
+        foreach (var word in banned) Require(!buttons.Contains(word) && !texts.Contains(word), $"'{word}' is still offered {where}");
+        Require(!texts.Any(t => t.StartsWith("Studio look:", StringComparison.Ordinal) || t.Contains("LT in", StringComparison.Ordinal)), $"A Studio look caption or 'LT in' guidance is still shown {where}");
     }
     private static async Task CheckPopulatedBuilderAsync(OverlaysPage page, StudioViewModel studio,
         NativeGraphicsTemplate template, List<string> checks, string directory)

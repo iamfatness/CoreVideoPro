@@ -221,7 +221,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     // Runs ON the UI thread. Maps a stable action id onto the concrete VM command/property.
     private async Task<ControlInvokeResult> DispatchAsync(string actionId, IReadOnlyList<object?> args)
     {
-        switch (actionId)
+        switch (RouteActionId(actionId))
         {
             case "settings.programBuffer.set":
                 return ApplyProgramBufferRequest(args.Count > 0 ? args[0] : null, _vm.SaveProgramBufferFrames);
@@ -628,7 +628,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.row.toggle":
             {
                 var rowId = Str(args, 0); var sourceId = Str(args, 1);
-                if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return RowNotFound(rowId);
+                if (RowToggleRefusal(_vm.GraphicsPlayout.Row, rowId) is { } missing) return missing;
+                var row = _vm.GraphicsPlayout.Row(rowId)!;
                 var onAir = _vm.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).ToArray();
                 if (row.HasVariants && onAir.Select(i => i.SourceId).LastOrDefault(s => s.Length > 0) is { } visible) _lastShownVariant[rowId] = visible;
                 _lastShownVariant.TryGetValue(rowId, out var last);
@@ -661,9 +662,6 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 {
                     _vm.CaptionSpeaker = speaker;
                 }
-                return ControlInvokeResult.Success;
-            case "graphics.graphic.toggle":
-                await _vm.ToggleGraphicCommand.ExecuteAsync(Str(args, 0)).ConfigureAwait(true);
                 return ControlInvokeResult.Success;
 
             // ---- Audio --------------------------------------------------------------
@@ -821,6 +819,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     }, PlayoutJson);
 
     /// <summary>The refusal every graphics row action gives for an unknown rowId (the graphics.playIn text).</summary>
+    /// <summary>P1 Task 10 review: graphics.graphic.toggle keeps its id and parameter but is graphics.row.toggle (its id
+    /// argument is a playlist row id). The retired overlay list is no longer reachable from the control API.</summary>
+    internal static string RouteActionId(string actionId) => actionId == "graphics.graphic.toggle" ? "graphics.row.toggle" : actionId;
+    /// <summary>The row toggle's refusal for a row id that is not in the playlist: the same text graphics.playIn gives.</summary>
+    internal static ControlInvokeResult? RowToggleRefusal(Func<string, GraphicsPlaylistRow?> row, string rowId) => row(rowId) is null ? RowNotFound(rowId) : null;
     private static ControlInvokeResult RowNotFound(string rowId) => ControlInvokeResult.Fail(rowId.Length == 0 ? "rowId is required." : $"Playlist row '{rowId}' does not exist.");
 
     /// <summary>The names-list line graphics.row.toggle last showed per row, so the toggle after a Hide shows the next line.</summary>

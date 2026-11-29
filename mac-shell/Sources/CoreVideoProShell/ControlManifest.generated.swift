@@ -264,7 +264,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.graphic.toggle", title: "Toggle graphic", description: "Toggle a graphic/overlay by id.", params: [
+            action: ControlAction(id: "graphics.graphic.toggle", title: "Toggle graphic", description: "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.", params: [
                 ControlParam(name: "graphicId", type: .string, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
