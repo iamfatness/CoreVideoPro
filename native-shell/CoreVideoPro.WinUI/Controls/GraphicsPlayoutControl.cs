@@ -466,7 +466,53 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Shot layout " + layout.Name);
         ToolTipService.SetToolTip(button, $"Select {layout.Name}: {LayoutSummary(studio, layout, rows)}. Cue stages it; Cue and Take airs the picture and the graphics together.");
         button.Click += (_, _) => { if (_selectedLayoutId == layout.Id) return; _selectedLayoutId = layout.Id; _layoutsSignature = ""; Refresh(); };
+        ContextMenuRenderer.Attach(button, () => LayoutMenuItems(layout.Id), item => RunLayoutMenuAsync(layout.Id, item, button));
         return button;
+    }
+
+    /// <summary>The right-click / Menu-key items for a layout card, from the live state (Cued = the prepared layout).</summary>
+    private IReadOnlyList<GraphicsMenuItem> LayoutMenuItems(string layoutId)
+    {
+        if (_attached is not { } studio || studio.GraphicsPlayout.Layouts.All(l => l.Id != layoutId)) return [];
+        return ShotLayoutMenuBuilder.BuildItems(new(layoutId, studio.GraphicsPlayout.PreparedLayout?.Layout.Id == layoutId, studio.GraphicsLayoutTakePending));
+    }
+
+    /// <summary>Runs a layout menu item through the shared dispatcher. Cue and Cue and Take select the card, then take the same path
+    /// as the buttons (<see cref="ActOnLayoutAsync"/>'s guards: refused while a guarded Take is pending, a different prepared layout is
+    /// cancelled first); Edit layout… opens the editor on that layout.</summary>
+    private async Task RunLayoutMenuAsync(string layoutId, GraphicsMenuItem item, FrameworkElement owner)
+    {
+        if (_attached is not { } studio) return;
+        var local = new Dictionary<string, Func<IReadOnlyList<object?>, Task>>(StringComparer.Ordinal)
+        {
+            [ShotLayoutMenuBuilder.Edit] = _ => OpenLayoutEditorAsync(owner, studio, studio.GraphicsPlayout.Playlist.ToList(), layoutId),
+        };
+        await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeLayoutActionAsync, text => _status.Text = text, owner);
+        if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Playout) Refresh();
+
+        async Task<bool> BeforeLayoutActionAsync(GraphicsMenuItem chosen)
+        {
+            if (chosen.ActionId == GraphicsPlayoutActions.LayoutRemove)
+            {
+                if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return false; }
+                if (studio.GraphicsPlayout.PreparedLayout?.Layout.Id == layoutId) { _status.Text = ShotLayoutMenuBuilder.CuedReason; return false; }
+                if (_selectedLayoutId == layoutId) _selectedLayoutId = "";
+                return true;
+            }
+            if (chosen.ActionId is not (GraphicsPlayoutActions.LayoutCue or GraphicsPlayoutActions.LayoutTake)) return true;
+            _selectedLayoutId = layoutId; _layoutsSignature = "";
+            if (studio.GraphicsPlayout.PreparedLayout is { } prepared && prepared.Layout.Id != layoutId)
+            {
+                if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return false; }
+                try
+                {
+                    var cancelled = await studio.GraphicsPlayout.CancelLayoutAsync();
+                    if (!cancelled.Accepted) { _status.Text = cancelled.Reason; return false; }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; return false; }
+            }
+            return true;
+        }
     }
 
     /// <summary>Edit layouts dialog: choose a layout (or New), name it, pick the scene, tick the
@@ -474,9 +520,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     /// graphics.layout.set, Remove through graphics.layout.remove.</summary>
     private bool _layoutEditorOpen;
 
-    private async Task OpenLayoutEditorAsync(Button anchor, StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows)
+    private async Task OpenLayoutEditorAsync(FrameworkElement anchor, StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows, string? layoutId = null)
     {
         if (_layoutEditorOpen) return;
+        if (layoutId is not null) _selectedLayoutId = layoutId;
         var dialog = new ContentDialog { XamlRoot = anchor.XamlRoot, Title = "Edit Shot Layout", CloseButtonText = "Close" };
         var panel = new StackPanel { Spacing = 10 };
         var footer = new StackPanel { Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
@@ -582,13 +629,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         panel.Children.Add(picker); panel.Children.Add(form);
         Build();
         _layoutEditorOpen = true;
-        anchor.IsEnabled = false;
+        if (anchor is Microsoft.UI.Xaml.Controls.Control anchorControl) anchorControl.IsEnabled = false;
         try { await dialog.ShowAsync(); }
         catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { _status.Text = ex.Message; }
         finally
         {
             _layoutEditorOpen = false;
-            anchor.IsEnabled = !studio.GraphicsLibrary.Busy;
+            if (anchor is Microsoft.UI.Xaml.Controls.Control anchorControl2) anchorControl2.IsEnabled = !studio.GraphicsLibrary.Busy;
             Refresh();
         }
     }

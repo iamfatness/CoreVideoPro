@@ -294,6 +294,53 @@ internal static class StudioWorkspaceLayoutProbe
         }
         checks.Add("rail-take-acts-on-the-selected-layout: the outlined card is the one Cue and Cue and Take act on");
 
+        // shot-layout-edit-opens-the-editor-on-that-layout (P6 Task 14): a card's menu carries Cue, Cue and Take, Edit layout…, Remove…;
+        // Edit layout… opens the editor dialog with its picker on that layout.
+        {
+            const string check = "shot-layout-edit-opens-the-editor-on-that-layout";
+            var layoutList = studio.GraphicsPlayout.Layouts.ToList();
+            var expectIndex = layoutList.FindIndex(l => l.Id == "rail-two");
+            var cardNow = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
+                .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Two-up");
+            if (cardNow is null || cardNow.ContextFlyout is not Microsoft.UI.Xaml.Controls.MenuFlyout cardFlyout || expectIndex < 0) failures.Add($"{check}: no Two-up card with a context flyout (index {expectIndex})");
+            else
+            {
+                // The Open card is the selection, so the editor would default to it: Edit layout… on Two-up must override that.
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
+                    .First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Open")).Invoke();
+                await Task.Delay(300); page.UpdateLayout();
+                cardNow = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible).First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Two-up");
+                cardFlyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)cardNow.ContextFlyout;
+                cardFlyout.ShowAt(cardNow);
+                await Task.Delay(200);
+                var layoutMenu = cardFlyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().ToArray();
+                string[] layoutExpect = ["Cue", "Cue and Take", "Edit layout…", "Remove…"];
+                if (!layoutExpect.Select((e, i) => layoutMenu.Length > i && layoutMenu[i].Text.StartsWith(e, StringComparison.Ordinal)).All(ok => ok)) failures.Add($"{check}: layout menu reads [{string.Join(" | ", layoutMenu.Select(i => i.Text))}]");
+                var editItem = layoutMenu.FirstOrDefault(i => i.Text == "Edit layout…");
+                if (editItem is not null) new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(editItem).Invoke();
+                Microsoft.UI.Xaml.Controls.ContentDialog? FindEditor() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen)
+                    .Select(popup => popup.Child).Where(child => child is not null).SelectMany(child => Descendants(child).Prepend(child)).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>()
+                    .FirstOrDefault(d => d.Title as string == "Edit Shot Layout");
+                var editorWatch = Stopwatch.StartNew();
+                while (FindEditor() is not { IsLoaded: true } && editorWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                var editor = FindEditor();
+                if (editor is null) failures.Add($"{check}: Edit layout… did not open the editor dialog");
+                else
+                {
+                    editor.UpdateLayout();
+                    var picker = Descendants(editor).OfType<Microsoft.UI.Xaml.Controls.ComboBox>().FirstOrDefault(c => c.Header as string == "Layout");
+                    if (picker is null) failures.Add($"{check}: the editor has no layout picker");
+                    else if (picker.SelectedIndex != expectIndex) failures.Add($"{check}: the picker is on index {picker.SelectedIndex}, expected {expectIndex} (Two-up)");
+                    editor.Hide();
+                    editorWatch.Restart();
+                    while (FindEditor() is not null && editorWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                }
+                cardFlyout.Hide();
+                await Task.Delay(150); page.UpdateLayout();
+            }
+            checks.Add($"{check}: a shot layout card's menu lists Cue, Cue and Take, Edit layout…, Remove…, and Edit layout… on Two-up opens the editor dialog with its picker on that layout while Open is selected");
+        }
+
         // EDIT shows the selected row's quick fields.
         rail.SelectRowForProbe("rail-title");
         await Task.Delay(150); page.UpdateLayout();
