@@ -131,6 +131,28 @@ internal static class EditNavigationProbe
         await Screenshot(window, Path.Combine(directory, "p6-edit-audio.png"));
         checks.Add("edit-audio-opens-audio-with-channel-selected");
 
+        // Audio strip menu (P6 task 13): every item has an access key; Edit processing… reveals the channel in place.
+        studio.AudioParticipantRows.Add(new AudioParticipantRow { Id = "synthetic-b", Name = "Bob test source" });
+        await Eventually(() => repeater.TryGetElement(studio.AudioParticipantRows.Count - 1) is Button);
+        var stripButton = Descendants(audio).OfType<Button>().First(b => b.Tag as string == "synthetic-a" && b.ContextFlyout is MenuFlyout);
+        var stripFlyout = (MenuFlyout)stripButton.ContextFlyout;
+        stripFlyout.ShowAt(stripButton);
+        await Eventually(() => stripFlyout.IsOpen && stripFlyout.Items.Count == 4);
+        Require(stripFlyout.Items.All(i => i.AccessKey.Length == 1 && i.KeyboardAccelerators.Count == 0)
+            && stripFlyout.Items[0] is MenuFlyoutItem { Text: "Edit processing…" } && stripFlyout.Items[3] is MenuFlyoutSubItem sub && sub.Items.All(i => i.AccessKey.Length == 1),
+            "audio-strip-menu-has-access-keys-on-every-item: " + string.Join(" | ", stripFlyout.Items.Select(i => i.AccessKey)));
+        checks.Add("audio-strip-menu-has-access-keys-on-every-item");
+
+        studio.SelectParticipantCommand.Execute("synthetic-b");
+        await Eventually(() => studio.SelectedParticipantId == "synthetic-b");
+        var stripProgram = studio.ActiveSceneId;
+        var stripReturn = studio.EditNavigation.ReturnPoint;
+        new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer((MenuFlyoutItem)stripFlyout.Items[0]).Invoke();
+        await Eventually(() => studio.SelectedParticipantId == "synthetic-a");
+        Require(studio.ActiveTab == StudioTab.Audio && studio.ActiveSceneId == stripProgram, "audio-strip-edit-processing-reveals-the-channel: tab " + studio.ActiveTab);
+        Require(ReferenceEquals(studio.EditNavigation.ReturnPoint, stripReturn), "audio-strip-edit-processing-reveals-the-channel: captured a new return point on the Audio tab");
+        checks.Add("audio-strip-edit-processing-reveals-the-channel");
+
         // Unknown design: refused, nothing changes. (A real design needs a core: unit-tested through the host adapter, owner-checked, unverified here.)
         studio.EditNavigation.Back();
         studio.ActiveTab = StudioTab.Studio;

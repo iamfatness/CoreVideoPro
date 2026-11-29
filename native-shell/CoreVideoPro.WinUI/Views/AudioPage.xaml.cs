@@ -14,14 +14,27 @@ public sealed partial class AudioPage : UserControl, IEditRevealSurface
     public AudioPage()
     {
         InitializeComponent();
-        Loaded += (_, _) =>
-        {
-            // The pop-out mixer hosts a second AudioPage (ShowPopOutButton false); only the tab's page is the surface.
-            if (!ShowPopOutButton || ViewModel is null) return;
-            _editNavigation?.Unregister(this);
-            _editNavigation = ViewModel.EditNavigation; _editNavigation.Register(this);
-        };
-        Unloaded += (_, _) => { _editNavigation?.Unregister(this); _editNavigation = null; };
+        Loaded += (_, _) => { _loaded = true; RegisterForReveal(); };
+        Unloaded += (_, _) => { _loaded = false; _editNavigation?.Unregister(this); _editNavigation = null; };
+    }
+
+    private bool _loaded;
+
+    // The pop-out mixer hosts a second AudioPage (ShowPopOutButton false); only the tab's page is the surface. Runs at Loaded and
+    // whenever ViewModel is set afterwards, so a page whose ViewModel arrives after Loaded still becomes a reveal surface.
+    private void RegisterForReveal()
+    {
+        if (!_loaded || !ShowPopOutButton || ViewModel is null) return;
+        _editNavigation?.Unregister(this);
+        _editNavigation = ViewModel.EditNavigation; _editNavigation.Register(this);
+    }
+
+    private static void OnViewModelChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) => ((AudioPage)d).RegisterForReveal();
+
+    private void OnStripMenuOpening(object? sender, object e)
+    {
+        if (sender is not MenuFlyout flyout) return;
+        AudioStripMenuActions.Render(ViewModel, XamlRoot, flyout, (flyout.Target as FrameworkElement)?.Tag as string, null);
     }
 
     public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.Audio;
@@ -96,7 +109,7 @@ public sealed partial class AudioPage : UserControl, IEditRevealSurface
             nameof(ViewModel),
             typeof(StudioViewModel),
             typeof(AudioPage),
-            new PropertyMetadata(null));
+            new PropertyMetadata(null, OnViewModelChanged));
 
     // B5: false when this console is HOSTED IN the pop-out mixer window
     // (hides the recursive "Pop out mixer" affordance).
