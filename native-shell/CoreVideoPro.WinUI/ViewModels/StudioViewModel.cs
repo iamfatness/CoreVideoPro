@@ -14172,6 +14172,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     internal bool IsBrowserOverlayOnAir(string browserId) => _onAirBrowserOverlayIds.Contains(browserId);
 
+    /// <summary>DSK Preview stage. P1 Task 11: reachable only through the browser source's Web page row (the row's Cue and
+    /// Remove cue), so the stage always has a visible control. Creates the row on first use.</summary>
     [RelayCommand]
     private void ToggleBrowserOverlayPreview(string? browserId)
     {
@@ -14183,12 +14185,53 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        _ = ToggleBrowserOverlayPreviewRowAsync(browser);
+    }
+
+    private async Task ToggleBrowserOverlayPreviewRowAsync(CaptureDevice browser)
+    {
+        try
+        {
+            var playout = GraphicsPlayout;
+            if (await playout.EnsureWebRowAsync(browser.Id, browser.Name).ConfigureAwait(true) is not { } row)
+            {
+                CommandStatus = $"{browser.Name} could not be added to the Graphics playlist: {GraphicsLibrary.Status}";
+                return;
+            }
+            var result = playout.NonInstanceInPreview(row)
+                ? await playout.RemoveFromPreviewAsync(GraphicsPlayoutService.InstanceIdFor(row.Id, "")).ConfigureAwait(true)
+                : await playout.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row)).ConfigureAwait(true);
+            if (!result.Accepted)
+            {
+                CommandStatus = result.Reason;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            CommandStatus = $"Browser overlay failed: {ex.Message}";
+            LaunchLog.Write($"overlay: browser DSK preview toggle failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The one place the DSK stage goes on or off Preview (the Web page row's <see cref="IBrowserOverlayAir"/>).
+    /// One page staged at a time. Throws when the browser source is gone.</summary>
+    internal void ApplyBrowserOverlayPreview(string browserId, bool staging)
+    {
+        if (BrowserCaptureDevices.FirstOrDefault(device =>
+                string.Equals(device.Id, browserId, StringComparison.Ordinal)) is not { } browser)
+        {
+            throw new InvalidOperationException("Browser overlay is no longer available");
+        }
+
         _primaryBrowserOverlayId = browser.Id;
-        var staging = !_previewBrowserOverlayIds.Contains(browser.Id);
-        _previewBrowserOverlayIds.Clear();
         if (staging)
         {
+            _previewBrowserOverlayIds.Clear();
             _previewBrowserOverlayIds.Add(browser.Id);
+        }
+        else
+        {
+            _previewBrowserOverlayIds.Remove(browser.Id);
         }
 
         foreach (var device in BrowserCaptureDevices)
@@ -14201,6 +14244,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         SyncBrowserOverlayKeyChange("browser-overlay-preview-key");
     }
+
+    internal bool IsBrowserOverlayInPreview(string browserId) => _previewBrowserOverlayIds.Contains(browserId);
 
     private void SyncBrowserOverlayKeyChange(string reason)
     {
@@ -14293,24 +14338,18 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             if (!CommandStatus.Contains("FAILED", StringComparison.OrdinalIgnoreCase) &&
                 !CommandStatus.StartsWith("Enter a URL", StringComparison.OrdinalIgnoreCase))
             {
-                CommandStatus = "Browser source started, but CoreVideo could not attach its Preview layer.";
+                CommandStatus = "Browser source started, but CoreVideo could not add it to the Graphics playlist.";
             }
-            LaunchLog.Write("overlay: browser source catalog timeout; Preview layer not attached");
+            LaunchLog.Write("overlay: browser source catalog timeout; Web page row not added");
             return;
         }
 
+        // P1 Task 11: the page becomes a Web page row and is NOT staged anywhere. Cue or Show are the row's buttons.
         _primaryBrowserOverlayId = added.Id;
-        _previewBrowserOverlayIds.Clear();
-        _previewBrowserOverlayIds.Add(added.Id);
-        foreach (var device in BrowserCaptureDevices)
-        {
-            device.IsBrowserOverlayInPreview = _previewBrowserOverlayIds.Contains(device.Id);
-        }
-        NotifyBrowserOverlayControlStateChanged();
-        SyncBrowserOverlayKeyChange("browser-overlay-added-to-preview");
-        // P1 Task 11: the new page also becomes a Web page row (Show / Hide, F-key and the rail's ON AIR chip).
-        await GraphicsPlayout.EnsureWebRowAsync(added.Id, added.Name).ConfigureAwait(true);
-        CommandStatus = $"{added.Name} staged on DSK Preview - use DSK in when ready";
+        var addedRow = await GraphicsPlayout.EnsureWebRowAsync(added.Id, added.Name).ConfigureAwait(true);
+        CommandStatus = addedRow is null
+            ? $"{added.Name} was added as a browser source, but not to the Graphics playlist: {GraphicsLibrary.Status}"
+            : $"{added.Name} added as a Web page row. Show it from the rail, or Cue it first.";
     }
 
     public static string NormalizeBrowserOverlayUrl(string? value)

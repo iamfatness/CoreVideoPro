@@ -1435,7 +1435,7 @@ Browser overlays (DSK) and the caption cue are playlist rows, not native graphic
 `webPage` rows carry a `browserSourceId` (additive; omitted from the document on every other kind) and `caption` rows keep their
 `text` / `speaker` in `Fields`. Show / Hide go through `IBrowserOverlayAir` (StudioViewModel's `_onAirBrowserOverlayIds`, which
 `BuildProductionSyncContext` sends as the DSK key; one key at a time) and `ICaptionAir` (`CaptionText` -> `push-caption-cue`). Strip
-chips use owner `web` / `caption` and the id `playlist-<rowId>`, so Hide, the row toggle and Clear all need no special case. Neither
-kind has a Preview stage (Cue refuses; a Shot Layout containing one is refused). A Caption edit typed into the row while on air waits
+chips use owner `web` / `caption` and the id `playlist-<rowId>`, so Hide, the row toggle and Clear all need no special case. A Web page row has a
+Preview stage (Cue stages the DSK key on Preview, Remove cue clears it, Show consumes it); a Caption row has none (Cue refuses). A Shot Layout containing either is refused. A Caption edit typed into the row while on air waits
 for Update; `graphics.caption.set` updates the on-air caption at once. Hide only clears a caption the row pushed. DSK in/out in the
-Studio footer and `ToggleBrowserOverlayOnAir` create the Web page row on first use and run through it.
+`ToggleBrowserOverlayOnAir` / `ToggleBrowserOverlayPreview` (and the control API) create the Web page row on first use and run through it. Adding a page from a URL adds the row and stages nothing.

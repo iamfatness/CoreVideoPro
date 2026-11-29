@@ -581,7 +581,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
         if (!multi) {
             var entry = GraphicsPlayoutService.EntryFor(row); var state = StateOf(GraphicsPlayoutService.InstanceIdFor(entry));
             if (!IsManage) { var dot = new Ellipse { Width = 9, Height = 9, Fill = DotBrush(state), VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(dot, 2); head.Children.Add(dot); }
-            FrameworkElement actions = IsManage ? ManageButtons(row) : ActionButtons(row.Id, "", state, noCue: row.IsNonInstance); Grid.SetColumn(actions, 3); head.Children.Add(actions);
+            FrameworkElement actions = IsManage ? ManageButtons(row) : ActionButtons(row.Id, "", state, noCue: row.Kind == GraphicsPlaylistRow.Caption); Grid.SetColumn(actions, 3); head.Children.Add(actions);
         } else {
             var unit = row.HasVariants ? "name" : "guest";
             var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
@@ -652,7 +652,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                 var remove = Add(StudioBrushes.ChipButton(IsRail ? "✕" : GraphicsOperateWords.RemoveCue), GraphicsPlayoutActions.PreviewRemove, instanceId);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue); ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue); break;
             default:
-                if (!noCue) Add(StudioBrushes.ChipButton(GraphicsOperateWords.Cue), GraphicsPlayoutActions.ToPreview, target); // Web page and Caption rows have no Preview stage
+                if (!noCue) Add(StudioBrushes.ChipButton(GraphicsOperateWords.Cue), GraphicsPlayoutActions.ToPreview, target); // a Caption row has no Preview stage
                 var playIn = Add(StudioBrushes.ChipButton(GraphicsOperateWords.Show), GraphicsPlayoutActions.PlayIn, target);
                 playIn.Background = StudioBrushes.Accent; playIn.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x06, 0x17, 0x0D)); playIn.BorderThickness = new Thickness(0);
                 break;

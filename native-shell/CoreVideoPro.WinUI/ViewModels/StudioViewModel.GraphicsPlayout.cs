@@ -116,6 +116,8 @@ public sealed partial class StudioViewModel
     {
         public void SetOnAir(string browserSourceId, bool onAir) => owner.ApplyBrowserOverlayOnAir(browserSourceId, onAir);
         public bool IsOnAir(string browserSourceId) => owner.IsBrowserOverlayOnAir(browserSourceId);
+        public void SetPreview(string browserSourceId, bool inPreview) => owner.ApplyBrowserOverlayPreview(browserSourceId, inPreview);
+        public bool IsPreview(string browserSourceId) => owner.IsBrowserOverlayInPreview(browserSourceId);
     }
 
     /// <summary>Pushes a Caption row through <see cref="CaptionText"/> (which the production sync sends as push-caption-cue).

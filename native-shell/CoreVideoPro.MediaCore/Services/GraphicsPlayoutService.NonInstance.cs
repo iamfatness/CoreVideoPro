@@ -12,6 +12,9 @@ public interface IBrowserOverlayAir
 {
     void SetOnAir(string browserSourceId, bool onAir);
     bool IsOnAir(string browserSourceId);
+    /// <summary>The row's Cue / Remove cue: stage the page as the downstream key on Preview (one at a time), or clear it.</summary>
+    void SetPreview(string browserSourceId, bool inPreview);
+    bool IsPreview(string browserSourceId);
 }
 
 /// <summary>How a Caption row reaches Program: the existing <c>push-caption-cue</c> path. <see cref="Clear"/> must only
@@ -29,8 +32,10 @@ public interface ICaptionAir
 public sealed partial class GraphicsPlayoutService
 {
     public const string WebOwner = "web", CaptionOwner = "caption";
-    /// <summary>Why a Web page or Caption row refuses Cue / To Preview.</summary>
-    public const string NoPreviewStage = "Web page and Caption rows have no Preview stage. Show puts them on air.";
+    /// <summary>Why a Caption row refuses Cue / To Preview (a Web page row stages the downstream key on Preview).</summary>
+    public const string NoPreviewStage = "Caption rows have no Preview stage. Show puts them on air.";
+    /// <summary>Why a Shot Layout refuses a Web page or Caption row.</summary>
+    public const string NoLayoutStage = "Shot Layouts carry graphics only. Show a Web page or Caption row from its own button.";
 
     private readonly Dictionary<string, (string Text, string Speaker)> _captionAired = new(StringComparer.Ordinal);
 
@@ -56,6 +61,24 @@ public sealed partial class GraphicsPlayoutService
     /// off elsewhere): rebuild the strip from it.</summary>
     public void RefreshNonInstance() => Observe(_observe());
 
+    /// <summary>True while the Web page row's page is staged on Preview.</summary>
+    public bool NonInstanceInPreview(GraphicsPlaylistRow row) =>
+        row.Kind == GraphicsPlaylistRow.WebPage && row.BrowserSourceId is { Length: > 0 } id && BrowserAir?.IsPreview(id) == true;
+    private IEnumerable<GraphicsPlaylistRow> NonInstancePreviewRows(IReadOnlyList<GraphicsPlaylistRow> rows) => rows.Where(NonInstanceInPreview);
+
+    private Task<NativeGraphicsOperationResult> CueNonInstanceAsync(GraphicsPlaylistRow row, bool cue) => Run(() => Task.FromResult(CueNonInstance(row, cue)), InstanceIdFor(row.Id, ""));
+
+    private NativeGraphicsOperationResult CueNonInstance(GraphicsPlaylistRow row, bool cue)
+    {
+        var id = InstanceIdFor(row.Id, "");
+        if (row.Kind != GraphicsPlaylistRow.WebPage) return Refuse($"{row.Name}: {NoPreviewStage}");
+        if (BrowserAir is not { } air) return Refuse($"{row.Name}: the browser overlay path is not available in this host.");
+        if (!cue && !air.IsPreview(row.BrowserSourceId!)) return Refuse("That graphic is not on Preview.");
+        air.SetPreview(row.BrowserSourceId!, cue);
+        return air.IsPreview(row.BrowserSourceId!) == cue ? new() { Accepted = true, InstanceId = id, Reason = cue ? $"{row.Name} is on Preview." : $"{row.Name} removed from Preview." }
+            : Refuse($"{row.Name}: Preview did not change.");
+    }
+
     private IEnumerable<GraphicsPlaylistRow> NonInstanceOnAirRows(IReadOnlyList<GraphicsPlaylistRow> rows) => rows.Where(r => r.IsNonInstance && NonInstanceOnAir(r));
 
     private GraphicsStripItem NonInstanceItem(GraphicsPlaylistRow row)
@@ -75,6 +98,7 @@ public sealed partial class GraphicsPlayoutService
         {
             if (BrowserAir is not { } air) return Refuse($"{row.Name}: the browser overlay path is not available in this host.");
             air.SetOnAir(row.BrowserSourceId!, true);
+            air.SetPreview(row.BrowserSourceId!, false); // shown from Preview: the cue is consumed, as for every other row
             return air.IsOnAir(row.BrowserSourceId!) ? new() { Accepted = true, InstanceId = id, Reason = $"{row.Name} is on air." }
                 : Refuse($"{row.Name}: the page could not be put on air.");
         }

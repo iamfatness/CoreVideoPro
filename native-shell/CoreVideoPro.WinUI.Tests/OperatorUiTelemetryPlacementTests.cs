@@ -160,6 +160,17 @@ public sealed class OperatorUiTelemetryPlacementTests
             Assert.DoesNotContain(retired, studio, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void BrowserOverlayStagingIsReachableOnlyThroughTheWebPageRow()
+    {
+        // P1 Task 11 fix: adding a page from a URL stages nothing, and the preview set is only written by the row's adapter path.
+        var vm = ReadView(Path.Combine("..", "ViewModels", "StudioViewModel.cs"));
+        var add = vm[vm.IndexOf("private async Task AddBrowserOverlayFromUrlAsync()", StringComparison.Ordinal)..vm.IndexOf("public static string NormalizeBrowserOverlayUrl", StringComparison.Ordinal)];
+        Assert.DoesNotContain("_previewBrowserOverlayIds", add, StringComparison.Ordinal);
+        Assert.DoesNotContain("use DSK in", vm, StringComparison.Ordinal);
+        Assert.Equal(1, vm.Split("_previewBrowserOverlayIds.Add(", StringSplitOptions.None).Length - 1);
+    }
+
     private static string ReadView(string fileName)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory);

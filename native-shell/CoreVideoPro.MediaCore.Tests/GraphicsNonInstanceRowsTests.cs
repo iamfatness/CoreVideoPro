@@ -16,7 +16,13 @@ public sealed class GraphicsNonInstanceRowsTests : IDisposable
     private sealed class FakeBrowserAir : IBrowserOverlayAir
     {
         public readonly List<(string Id, bool OnAir)> Calls = [];
-        public readonly HashSet<string> Known = ["browser:1", "browser:2"], Live = [];
+        public readonly HashSet<string> Known = ["browser:1", "browser:2"], Live = [], Staged = [];
+        public void SetPreview(string id, bool inPreview)
+        {
+            if (!Known.Contains(id)) throw new InvalidOperationException("The browser source is no longer available.");
+            if (inPreview) { Staged.Clear(); Staged.Add(id); } else Staged.Remove(id);
+        }
+        public bool IsPreview(string id) => Staged.Contains(id);
         public void SetOnAir(string id, bool onAir)
         {
             Calls.Add((id, onAir));
@@ -159,14 +165,61 @@ public sealed class GraphicsNonInstanceRowsTests : IDisposable
     }
 
     [Fact]
-    public async Task WebAndCaptionRowsHaveNoPreviewStage()
+    public async Task CaptionRowsHaveNoPreviewStage()
     {
         var (service, _, _, _) = await Build(Web(), Caption());
-        foreach (var id in new[] { "page", "caption" }) {
-            var cued = await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(service.Row(id)!));
-            Assert.False(cued.Accepted);
-            Assert.Contains("no Preview stage", cued.Reason);
-        }
+        var cued = await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(service.Row("caption")!));
+        Assert.False(cued.Accepted);
+        Assert.Contains("no Preview stage", cued.Reason);
+    }
+
+    [Fact]
+    public async Task WebPageRowCueStagesPreviewAndRemoveCueClearsIt()
+    {
+        var (service, _, web, _) = await Build(Web());
+        var cued = await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(service.Row("page")!));
+        Assert.True(cued.Accepted, cued.Reason);
+        Assert.Contains("browser:1", web.Staged);
+        var chip = Assert.Single(service.Strip.OnPreview);
+        Assert.Equal(("web", "page", "playlist-page"), (chip.Owner, chip.RowId, chip.InstanceId));
+        Assert.Empty(service.Strip.OnProgram);
+        // The chip's Remove cue (instance id) clears the stage.
+        var removed = await service.RemoveFromPreviewAsync(chip.InstanceId);
+        Assert.True(removed.Accepted, removed.Reason);
+        Assert.Empty(web.Staged);
+        Assert.Empty(service.Strip.OnPreview);
+        // Removing a cue that is not there is a refusal, not a silent success.
+        Assert.False((await service.RemoveFromPreviewAsync("playlist-page")).Accepted);
+        // Show from Preview consumes the cue and puts the page on air.
+        await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(service.Row("page")!));
+        var shown = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.Row("page")!));
+        Assert.True(shown.Accepted, shown.Reason);
+        Assert.Empty(web.Staged); Assert.Contains("browser:1", web.Live);
+        Assert.Empty(service.Strip.OnPreview); Assert.Single(service.Strip.OnProgram);
+        // Clear preview takes any staged page off too.
+        await service.PlayOutAllAsync();
+        await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(service.Row("page")!));
+        var cleared = await service.ClearPreviewAsync();
+        Assert.True(cleared.Accepted, cleared.Reason);
+        Assert.Empty(web.Staged);
+    }
+
+    [Fact]
+    public async Task AddingAPageFromAUrlLeavesNothingStagedWithoutAControl()
+    {
+        // The overlay-from-URL path adds the row (EnsureWebRowAsync) and stages nothing: the page is in no Preview or
+        // Program set, and the row is the control that stages or shows it.
+        var (service, _, web, _) = await Build();
+        var row = await service.EnsureWebRowAsync("browser:2", "Scoreboard");
+        Assert.NotNull(row);
+        Assert.Empty(web.Staged); Assert.Empty(web.Live);
+        Assert.Empty(service.Strip.OnPreview); Assert.Empty(service.Strip.OnProgram);
+        Assert.Equal(row!.Id, Assert.Single(service.Playlist, r => r.Kind == GraphicsPlaylistRow.WebPage).Id);
+        // Adding it again returns the same row instead of a second one.
+        Assert.Equal(row.Id, (await service.EnsureWebRowAsync("browser:2", "Scoreboard"))!.Id);
+        // Anything staged is visible as a cued chip carrying its row, so the rail has a control for it.
+        await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.Equal(row.Id, Assert.Single(service.Strip.OnPreview).RowId);
     }
 
     [Fact]
