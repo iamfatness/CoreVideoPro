@@ -31,12 +31,22 @@ public sealed class ShotLayoutMenuBuilderTests
     }
 
     [Fact]
+    public void CueAndCueAndTakeDisabledWithTheRailReasonWhileAnotherLayoutsTakeIsPending()
+    {
+        var items = ShotLayoutMenuBuilder.BuildItems(new("b", false, true, BlockedByPending: true));
+        Assert.All(items.Take(2), i => { Assert.False(i.Enabled); Assert.Equal(CoreVideoPro.MediaCore.Services.GraphicsLayoutSelection.BlockedReason, i.DisabledReason); Assert.Contains(i.DisabledReason!, i.DisplayText); });
+        Assert.True(items[2].Enabled);
+        // The pending layout's own card is not blocked.
+        Assert.All(ShotLayoutMenuBuilder.BuildItems(new("a", true, true)).Take(2), i => Assert.True(i.Enabled));
+    }
+
+    [Fact]
     public void NoSafetyViolations()
     {
         bool[] flags = [false, true];
-        foreach (var cued in flags) foreach (var taking in flags)
+        foreach (var cued in flags) foreach (var taking in flags) foreach (var blocked in flags)
         {
-            var items = ShotLayoutMenuBuilder.BuildItems(new("a", cued, taking));
+            var items = ShotLayoutMenuBuilder.BuildItems(new("a", cued, taking, blocked));
             Assert.Empty(ContextMenuSafety.Violations(items));
             Assert.All(items.Where(i => !i.Enabled && !i.Separator), i => Assert.False(string.IsNullOrEmpty(i.DisabledReason)));
         }

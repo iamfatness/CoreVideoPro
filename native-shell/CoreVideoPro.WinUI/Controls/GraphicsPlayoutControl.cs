@@ -433,17 +433,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private async Task ActOnLayoutAsync(string actionId, string layoutId)
     {
         if (_attached is not { } studio) return;
-        if (studio.GraphicsPlayout.PreparedLayout is { } prepared && prepared.Layout.Id != layoutId)
-        {
-            // Re-checked at click time: never cancel a prepared layout whose guarded Take awaits the core.
-            if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return; }
-            try
-            {
-                var cancelled = await studio.GraphicsPlayout.CancelLayoutAsync();
-                if (!cancelled.Accepted) { _status.Text = cancelled.Reason; return; }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; return; }
-        }
+        if (await GraphicsLayoutCueGuard.CancelOtherPreparedAsync(layoutId, studio.GraphicsPlayout.PreparedLayout?.Layout, studio.GraphicsLayoutTakePending,
+                () => studio.GraphicsPlayout.CancelLayoutAsync()) is { } refusal) { _status.Text = refusal; return; }
         await Invoke(actionId, layoutId);
     }
 
@@ -474,7 +465,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private IReadOnlyList<GraphicsMenuItem> LayoutMenuItems(string layoutId)
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Layouts.All(l => l.Id != layoutId)) return [];
-        return ShotLayoutMenuBuilder.BuildItems(new(layoutId, studio.GraphicsPlayout.PreparedLayout?.Layout.Id == layoutId, studio.GraphicsLayoutTakePending));
+        var prepared = studio.GraphicsPlayout.PreparedLayout?.Layout;
+        return ShotLayoutMenuBuilder.BuildItems(new(layoutId, prepared?.Id == layoutId, studio.GraphicsLayoutTakePending,
+            BlockedByPending: studio.GraphicsLayoutTakePending && prepared is not null && prepared.Id != layoutId));
     }
 
     /// <summary>Runs a layout menu item through the shared dispatcher. Cue and Cue and Take select the card, then take the same path
@@ -488,6 +481,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             [ShotLayoutMenuBuilder.Edit] = _ => OpenLayoutEditorAsync(owner, studio, studio.GraphicsPlayout.Playlist.ToList(), layoutId),
         };
         await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeLayoutActionAsync, text => _status.Text = text, owner);
+        // Clear the selection only once the remove went through.
+        if (item.ActionId == GraphicsPlayoutActions.LayoutRemove && studio.GraphicsPlayout.Layouts.All(l => l.Id != layoutId) && _selectedLayoutId == layoutId) _selectedLayoutId = "";
         if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Playout) Refresh();
 
         async Task<bool> BeforeLayoutActionAsync(GraphicsMenuItem chosen)
@@ -496,21 +491,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             {
                 if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return false; }
                 if (studio.GraphicsPlayout.PreparedLayout?.Layout.Id == layoutId) { _status.Text = ShotLayoutMenuBuilder.CuedReason; return false; }
-                if (_selectedLayoutId == layoutId) _selectedLayoutId = "";
                 return true;
             }
             if (chosen.ActionId is not (GraphicsPlayoutActions.LayoutCue or GraphicsPlayoutActions.LayoutTake)) return true;
             _selectedLayoutId = layoutId; _layoutsSignature = "";
-            if (studio.GraphicsPlayout.PreparedLayout is { } prepared && prepared.Layout.Id != layoutId)
-            {
-                if (studio.GraphicsLayoutTakePending) { _status.Text = GraphicsLayoutSelection.BlockedReason; return false; }
-                try
-                {
-                    var cancelled = await studio.GraphicsPlayout.CancelLayoutAsync();
-                    if (!cancelled.Accepted) { _status.Text = cancelled.Reason; return false; }
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _status.Text = ex.Message; return false; }
-            }
+            if (await GraphicsLayoutCueGuard.CancelOtherPreparedAsync(layoutId, studio.GraphicsPlayout.PreparedLayout?.Layout, studio.GraphicsLayoutTakePending,
+                    () => studio.GraphicsPlayout.CancelLayoutAsync()) is { } refusal) { _status.Text = refusal; return false; }
             return true;
         }
     }
