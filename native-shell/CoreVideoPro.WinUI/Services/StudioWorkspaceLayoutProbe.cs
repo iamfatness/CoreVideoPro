@@ -818,6 +818,11 @@ internal static class StudioWorkspaceLayoutProbe
                     if (!Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
                     if (ReferenceEquals(chip.BorderBrush, Controls.StudioBrushes.Air)) failures.Add($"{check}: the held chip wears the on-air red");
                     if (chip.Opacity >= 1) failures.Add($"{check}: the held chip is not dimmed");
+                    // Held is off air: no part of the chip (border, dot, clock, text) may wear the on-air red.
+                    foreach (var text in Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible))
+                        if (text.Foreground is SolidColorBrush fg && Controls.StudioBrushes.Air is SolidColorBrush air && fg.Color == air.Color) failures.Add($"{check}: held chip text '{text.Text}' is drawn in on-air red");
+                    foreach (var dot in Descendants(chip).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>())
+                        if (dot.Fill is SolidColorBrush fill && Controls.StudioBrushes.Air is SolidColorBrush air2 && fill.Color == air2.Color) failures.Add($"{check}: the held chip's dot is on-air red");
                     var order = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag is string t && (t == guestId || t == sponsorId) && b.Opacity > 0 && Visible(b)
                         && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8).Select(b => (string)b.Tag!).ToArray();
                     if (!order.SequenceEqual([sponsorId, guestId])) failures.Add($"{check}: the ON AIR chips read [{string.Join(", ", order)}], expected the on-air Sponsor card before the held Guest");

@@ -327,9 +327,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (onAir)
         {
             var times = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-            var since = new TextBlock { FontSize = 11, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Air, HorizontalAlignment = HorizontalAlignment.Right };
+            var since = new TextBlock { FontSize = 11, FontFamily = StudioBrushes.Mono, Foreground = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted) : StudioBrushes.Air, HorizontalAlignment = HorizontalAlignment.Right };
             var hides = new TextBlock { FontSize = 10, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
-            ToolTipService.SetToolTip(since, "Time on air, as this app observed it");
+            ToolTipService.SetToolTip(since, held ? "Held off air: not on Program right now" : "Time on air, as this app observed it");
             times.Children.Add(since); times.Children.Add(hides);
             view.Since = since; view.Hides = hides;
             Grid.SetColumn(times, 2); grid.Children.Add(times);
