@@ -537,7 +537,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
             }
             footer.Children.Add(error);
             footer.Children.Add(buttons);
-            form.Children.Add(new TextBlock { Text = "Shift+F1..F11 cue a layout; Shift+F12 plays everything out. Cue selects the scene to Preview and stages the graphics; Take carries both.", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+            form.Children.Add(new TextBlock { Text = "Shift+F1..F11 cue a layout; Ctrl+Shift+F12 clears all (it asks first when something is on Program). Cue selects the scene to Preview and stages the graphics; Take carries both.", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
         }
         picker.SelectionChanged += (_, _) => Build();
         panel.Children.Add(picker); panel.Children.Add(form);
@@ -956,7 +956,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl
                 _inspector.Children.Add(more);
                 return;
             }
-            _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Shift+F12 plays everything out.", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+            _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Ctrl+Shift+F12 clears all (it asks first when something is on Program).", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
             if (row.IsNonInstance) return; // no template: nothing to open in Design
             var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
