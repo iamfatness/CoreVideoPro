@@ -61,3 +61,21 @@ public sealed class GraphicsSceneTieRulesTests
         Assert.Empty(GraphicsSceneTieRules.Conflicts(rows, _ => GraphicsSlots.Free, true));
     }
 }
+
+public sealed class GraphicsAutomationTieScopeTests
+{
+    [Fact]
+    public void MultiSceneTargetRefusesApplyWithTheReasonAndSingleSceneAndGlobalAreUnchanged()
+    {
+        const string reason = "Automation isn't available for a graphic tied to more than one scene yet. Tie it to one scene, or to All scenes.";
+        var multi = new NativeGraphicsInstance { Scope = "scene", FollowScene = true, SceneIds = ["a", "b"] };
+        Assert.Equal(reason, GraphicsAutomationEditGuard.ApplyRefusal(multi));
+        var single = new NativeGraphicsInstance { Scope = "scene", SceneIds = ["a"] };
+        Assert.Null(GraphicsAutomationEditGuard.ApplyRefusal(single)); Assert.Equal("a", GraphicsAutomationEditGuard.RuleSceneId(single));
+        var legacy = new NativeGraphicsInstance { Scope = "scene", SceneId = "solo" };
+        Assert.Null(GraphicsAutomationEditGuard.ApplyRefusal(legacy)); Assert.Equal("solo", GraphicsAutomationEditGuard.RuleSceneId(legacy));
+        var global = new NativeGraphicsInstance { Scope = "global", ExceptSceneIds = ["x", "y"] };
+        Assert.Null(GraphicsAutomationEditGuard.ApplyRefusal(global)); Assert.Equal("", GraphicsAutomationEditGuard.RuleSceneId(global));
+        Assert.Null(GraphicsAutomationEditGuard.ApplyRefusal(null));
+    }
+}

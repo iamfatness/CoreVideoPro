@@ -108,10 +108,11 @@ public sealed class GraphicsAutomationControl : UserControl
     {
         if(_ruleEdits.Conflict || _session.State is not { } state || Target.Length==0) return false;
         var target=state.Instances.First(i=>i.InstanceId==Target);
+        if(GraphicsAutomationEditGuard.ApplyRefusal(target) is { } refusal) {_status.Text=refusal;return false;}
         var rules=(state.Automation?.Configuration.Rules ?? []).Where(r=>r.InstanceId!=Target).ToList();
         if(rules.Count>=8) {_status.Text="Eight rules are already configured.";return false;}
         var old=state.Automation?.Configuration.Rules.FirstOrDefault(r=>r.InstanceId==Target);
-        rules.Add(new() {Id=old?.Id ?? "rule-"+Guid.NewGuid().ToString("N"),InstanceId=Target,SceneId=target.Scope=="scene" && target.TiedSceneIds.Count==1?target.TiedSceneIds[0]:"",SourceId=_source.SelectedIndex>=0 && _source.SelectedIndex<_sources.Count?_sources[_source.SelectedIndex]:"",Enabled=_enabled.IsChecked==true,SuppressScreenShare=_share.IsChecked==true,DwellMs=_dwell.Value*1000,DurationMs=_duration.Value*1000,CooldownMs=_cooldown.Value*1000});
+        rules.Add(new() {Id=old?.Id ?? "rule-"+Guid.NewGuid().ToString("N"),InstanceId=Target,SceneId=GraphicsAutomationEditGuard.RuleSceneId(target),SourceId=_source.SelectedIndex>=0 && _source.SelectedIndex<_sources.Count?_sources[_source.SelectedIndex]:"",Enabled=_enabled.IsChecked==true,SuppressScreenShare=_share.IsChecked==true,DwellMs=_dwell.Value*1000,DurationMs=_duration.Value*1000,CooldownMs=_cooldown.Value*1000});
         var accepted=await _session.ConfigureAutomationAsync(_studio.GraphicsAutomationConfiguration(rules));
         if(accepted)_ruleEdits.Reload();return accepted;
     }
@@ -140,14 +141,15 @@ public sealed class GraphicsAutomationControl : UserControl
         var hasTarget=_session.State?.Instances.Any(i=>i.InstanceId==Target)==true;
         foreach(var button in _cueButtons)button.IsEnabled=available&&hasTarget;
         _applyMode.IsEnabled=available&&!_modeEdits.Conflict&&_modeEdits.Dirty;
-        _applyRule.IsEnabled=available&&hasTarget&&!_ruleEdits.Conflict;
+        var applyRefusal=GraphicsAutomationEditGuard.ApplyRefusal(_session.State?.Instances.FirstOrDefault(i=>i.InstanceId==Target));
+        _applyRule.IsEnabled=available&&hasTarget&&!_ruleEdits.Conflict&&applyRefusal is null;
         _removeRule.IsEnabled=available&&!_ruleEdits.Dirty&&automation?.Configuration.Rules.Any(r=>r.InstanceId==Target)==true;
         _restore.IsEnabled=available&&!_ruleEdits.Dirty&&!_modeEdits.Dirty;
         _saveRules.IsEnabled=available&&!_ruleEdits.Dirty&&!_modeEdits.Dirty;
         _arm.IsEnabled=available&&!_ruleEdits.Dirty&&!_modeEdits.Dirty&&(automation?.Mode is "automatic" or "rehearsal")&&automation.Configuration.Rules.Any(r=>r.Enabled);
         _cueSuggestion.IsEnabled=available&&automation?.Suggestions.Any(s=>s.InstanceId==Target)==true;
         foreach(var input in new Microsoft.UI.Xaml.Controls.Control[] {_mode,_target,_source,_enabled,_share,_dwell,_duration,_cooldown})input.IsEnabled=available;
-        _editNotice.Text=_ruleEdits.Conflict||_modeEdits.Conflict?"Settings changed elsewhere or the core reconnected. Your edits are kept; discard and reload before applying.":_ruleEdits.Dirty||_modeEdits.Dirty?"Unsaved edits here have no live effect. Apply sends them to the core; Save rule configuration keeps applied rules for later.":"Showing the core's current settings. Restored rules stay unarmed.";
+        _editNotice.Text=applyRefusal is not null?applyRefusal:_ruleEdits.Conflict||_modeEdits.Conflict?"Settings changed elsewhere or the core reconnected. Your edits are kept; discard and reload before applying.":_ruleEdits.Dirty||_modeEdits.Dirty?"Unsaved edits here have no live effect. Apply sends them to the core; Save rule configuration keeps applied rules for later.":"Showing the core's current settings. Restored rules stay unarmed.";
     }
     public void Refresh()
     {
