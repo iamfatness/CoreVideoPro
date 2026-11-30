@@ -43,7 +43,23 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
     private (string Action, JsonElement Body)[] Commands { get { lock (_commands) return [.. _commands]; } }
     private void Clear() { lock (_commands) _commands.Clear(); }
 
+    /// <summary>I4: a create of these instance ids lands at once but its reply waits for <c>Release</c>.</summary>
+    private readonly Dictionary<string, (TaskCompletionSource Reached, TaskCompletionSource Release)> _heldCreates = new(StringComparer.Ordinal);
+    private (TaskCompletionSource Reached, TaskCompletionSource Release) HoldCreate(string instanceId) =>
+        _heldCreates[instanceId] = (new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
+
     private Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken cancellation)
+    {
+        var reply = InvokeNow(action, body);
+        var id = JsonDocument.Parse(body).RootElement.TryGetProperty("instanceId", out var rawId) ? rawId.GetString()! : "";
+        if (action == "graphics.instance.create" && _heldCreates.TryGetValue(id, out var hold)) {
+            hold.Reached.TrySetResult();
+            return hold.Release.Task.ContinueWith(_ => reply.Result, TaskScheduler.Default);
+        }
+        return reply;
+    }
+
+    private Task<NativeGraphicsOperationResult> InvokeNow(string action, string body)
     {
         var input = JsonDocument.Parse(body).RootElement.Clone(); lock (_commands) _commands.Add((action, input));
         var id = input.TryGetProperty("instanceId", out var rawId) ? rawId.GetString()! : "";
@@ -770,5 +786,47 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         var before = ContentUpdates();
         for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
         Assert.Equal(before, ContentUpdates());
+    }
+
+    /// <summary>Programme final review I4: the arm takes the playout gate one step at a time, so an operator press issued during a long arm
+    /// runs between two arm steps instead of waiting for the whole loop.</summary>
+    [Fact] public async Task AnOperatorPressDuringALongArmRunsBetweenArmStepsNotAfterTheWholeArm()
+    {
+        _capacity = 32;
+        var a = Title("a", Only("interview")); var b = Title("b", Only("interview")); var logo = Logo();
+        var (_, service) = await Build(a, b, logo);
+        var holdA = HoldCreate(IdOf(a)); var holdB = HoldCreate(IdOf(b));
+        var arm = service.ArmTiedRowsAsync();
+        await holdA.Reached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var press = service.EnsureInstanceAsync(GraphicsPlayoutService.EntryFor(logo));
+        holdA.Release.SetResult();
+        // The arm's next step (row b) is held, so the arm cannot finish; the press must still complete.
+        var pressed = await press.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(pressed.Accepted, pressed.Reason);
+        Assert.False(arm.IsCompleted);
+        holdB.Release.SetResult();
+        var armed = await arm.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(armed.Accepted, armed.Reason);
+        Assert.Contains(_state.Instances, i => i.InstanceId == IdOf(b));
+    }
+
+    /// <summary>I4: repeated arm requests while one runs are coalesced: they share one further pass, never one pass each.</summary>
+    [Fact] public async Task ArmRequestsDuringARunningArmAreCoalescedIntoOneMorePass()
+    {
+        _capacity = 32;
+        var a = Title("a", Only("interview"));
+        var (library, service) = await Build(a);
+        var holdA = HoldCreate(IdOf(a));
+        var first = service.ArmTiedRowsAsync();
+        await holdA.Reached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var b = Title("b", Only("interview"));
+        Assert.True(await library.SavePlaylistAsync([a, b]), library.Status);
+        var more = Enumerable.Range(0, 5).Select(_ => service.ArmTiedRowsAsync()).ToArray();
+        holdA.Release.SetResult();
+        var results = await Task.WhenAll([first, .. more]).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(results, r => Assert.True(r.Accepted, r.Reason));
+        // The coalesced pass armed the row saved during the first pass, and every caller got that outcome.
+        Assert.Equal(1, Commands.Count(c => c.Action == "graphics.instance.create" && c.Body.GetProperty("instanceId").GetString() == IdOf(b)));
+        Assert.Equal(1, Commands.Count(c => c.Action == "graphics.instance.create" && c.Body.GetProperty("instanceId").GetString() == IdOf(a)));
     }
 }

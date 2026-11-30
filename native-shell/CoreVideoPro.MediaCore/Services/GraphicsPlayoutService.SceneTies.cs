@@ -154,27 +154,78 @@ public sealed partial class GraphicsPlayoutService
     /// toward the core's 32-instance cap); an existing instance whose ties differ gets the tie metadata alone. Never cues, triggers or shows
     /// anything, and never touches Program. A core that respawned is empty under a new epoch and is armed again. A row the core refuses for
     /// capacity is "not armed" (a lasting note on the row) until a later arm succeeds; the arm is retried when the core's instance count drops.
-    /// A caller that finds the ties already armed gets the outcome of that arm, so a refusal is never reported as success.</summary>
-    public async Task<NativeGraphicsOperationResult> ArmTiedRowsAsync(CancellationToken cancellation = default)
+    /// A caller that finds the ties already armed gets the outcome of that arm, so a refusal is never reported as success.
+    /// Programme final review I4: the arm takes the playout gate one instance step at a time (like the tile sync's <c>Step</c>), so an
+    /// operator press waiting on the gate runs between two steps instead of after the whole arm. Requests are coalesced: one arm runs at a
+    /// time, and a request that arrives while it runs makes it pass once more (with the newest rows and ties) and shares that outcome.</summary>
+    public Task<NativeGraphicsOperationResult> ArmTiedRowsAsync(CancellationToken cancellation = default)
+    {
+        TaskCompletionSource<NativeGraphicsOperationResult> started;
+        lock (_armGate)
+        {
+            if (_armRunning is { } running) { _armAgain = true; return running.Task; }
+            _armRunning = started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _armAgain = false;
+        }
+        _ = ArmLoopAsync(started, cancellation);
+        return started.Task;
+    }
+
+    /// <summary>The single in-flight arm (I4 coalescing) and whether another request arrived while it ran.</summary>
+    private TaskCompletionSource<NativeGraphicsOperationResult>? _armRunning;
+    private bool _armAgain;
+
+    private async Task ArmLoopAsync(TaskCompletionSource<NativeGraphicsOperationResult> done, CancellationToken cancellation)
+    {
+        NativeGraphicsOperationResult result;
+        try
+        {
+            while (true)
+            {
+                result = await ArmOnceAsync(cancellation);
+                lock (_armGate)
+                {
+                    if (!_armAgain) { _armRunning = null; break; }
+                    _armAgain = false;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_armGate) _armRunning = null;
+            done.TrySetException(ex);
+            return;
+        }
+        done.TrySetResult(result);
+    }
+
+    /// <summary>One arm step under the playout gate, in <paramref name="epoch"/> (a changed core ends the arm: the next epoch arms again).</summary>
+    private async Task<T> ArmStep<T>(string epoch, Func<NativeGraphicsState, Task<T>> work, CancellationToken cancellation)
+    {
+        await _gate.WaitAsync(cancellation);
+        try { var state = Current(epoch); _epoch = epoch; return await work(state); }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<NativeGraphicsOperationResult> ArmOnceAsync(CancellationToken cancellation)
     {
         if (_observe() is not { CoreEpoch.Length: > 0 } observed) return Refuse("Native Graphics is unavailable.");
         await _library.LoadAsync();
         var epoch = observed.CoreEpoch;
-        // Behind the playout gate, so a caller that arrives while the same ties are being armed waits for that result.
-        await _gate.WaitAsync(cancellation);
         var noop = false; string key = "";
         try
         {
-            var state = Available(); _epoch = state.CoreEpoch;
-            if (state.CoreEpoch != epoch) throw new InvalidOperationException("Native core changed. Graphics playout cancelled; no automatic replay.");
-            key = ArmKey(state);
+            key = ArmKey(Current(epoch));
+            var tiesAtStart = TiesKey(Playlist);
             lock (_armGate) { if (_armedKey == key) noop = true; }
             if (noop) return _lastArm;
             NativeGraphicsOperationResult first = new() { Accepted = true, Reason = "Tied graphics are armed. Program is unchanged." };
             var retry = false; // anything but the core's capacity answer may be transient: the next change tries again
             lock (_armGate) _armFailures.Clear();
-            foreach (var row in Playlist.ToArray())
+            // Each step re-reads the row and the core: an operator press may have run in between.
+            foreach (var rowId in Playlist.Select(r => r.Id).ToArray())
             {
+                if (Row(rowId) is not { } row) continue;
                 var armsHidden = row.SceneTies is { Mode: GraphicsSceneTies.Only } && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null;
                 // P4: a tied Tile names row is armed as hidden plates, one per current person who can have one, each carrying the row's ties
                 // (Ensure sends them on create). An "Only in" row is always in use (final review I2: a direct cut into a tied scene must find
@@ -182,93 +233,102 @@ public sealed partial class GraphicsPlayoutService
                 var tileRow = IsTileNamesRow(row);
                 if (tileRow && armsHidden && RowInUse(row, PlatesInCore(Current(epoch), row.Id)))
                 {
-                    var free = CoreInstanceCap - Current(epoch).Instances.Count;
                     foreach (var plate in PlatesOf(row.Id).ToArray())
                     {
                         var plateId = InstanceIdFor(row.Id, plate.SourceId);
-                        if (Current(epoch).Instances.Any(i => i.InstanceId == plateId) || NotStageable(Current(epoch), plate, plateId, ref free) is not null) continue;
-                        var ensuredPlate = await Ensure(GraphicsTileNames.Entry(row, plate), cancellation);
-                        if (!ensuredPlate.Accepted) { var capacity = NoteArmFailure(row, ensuredPlate); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensuredPlate; break; }
+                        var ensuredPlate = await ArmStep<NativeGraphicsOperationResult?>(epoch, async state =>
+                        {
+                            var free = CoreInstanceCap - state.Instances.Count;
+                            if (state.Instances.Any(i => i.InstanceId == plateId) || NotStageable(state, plate, plateId, ref free) is not null) return null;
+                            return await Ensure(GraphicsTileNames.Entry(row, plate), cancellation);
+                        }, cancellation);
+                        if (ensuredPlate is { Accepted: false }) { var capacity = NoteArmFailure(row, ensuredPlate); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensuredPlate; break; }
                     }
                 }
-                var instances = Current(epoch).Instances.Where(i => RowOf(i.InstanceId)?.Id == row.Id).ToArray();
-                if (instances.Length == 0)
+                var instanceIds = Current(epoch).Instances.Where(i => RowOf(i.InstanceId)?.Id == row.Id).Select(i => i.InstanceId).ToArray();
+                if (instanceIds.Length == 0)
                 {
                     if (!armsHidden || tileRow) continue;
-                    var ensured = await Ensure(EntryFor(row), cancellation);
+                    var ensured = await ArmStep(epoch, state =>
+                        state.Instances.Any(i => RowOf(i.InstanceId)?.Id == row.Id) ? Task.FromResult(new NativeGraphicsOperationResult { Accepted = true }) : Ensure(EntryFor(row), cancellation), cancellation);
                     if (!ensured.Accepted) { var capacity = NoteArmFailure(row, ensured); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensured; }
                     else lock (_armGate) _armedContent[epoch + "|" + InstanceIdFor(EntryFor(row))] = ContentKey(row);
                     continue;
                 }
                 var order = RailOrder(row.Id);
                 var content = armsHidden ? ContentKey(row) : "";
-                foreach (var instance in instances)
+                foreach (var instanceId in instanceIds)
                 {
                     // Final review C2: the armed hidden instance of an "Only in" row is what the next cut enters, so it takes the row's current
                     // fields, palette and design (Ensure: a cue-target update of its draft) while nothing has it on Program or Preview. An
                     // instance on air or cued is left alone: Program changes only through Show or Update on air, Preview through Cue.
                     // P3 residual: a skipped instance whose draft predates the row's content is remembered, so it is refreshed once it is
                     // undrawn again (an edit typed while the row was on air without Update on air must not re-enter with the old text).
-                    NativeGraphicsOperationResult result;
-                    var contentKey = epoch + "|" + instance.InstanceId;
-                    if (armsHidden && ArmedOffAir(instance))
+                    // I4: the instance is re-read inside the step, so a press that cued or showed it in between is respected.
+                    var result = await ArmStep<NativeGraphicsOperationResult?>(epoch, async state =>
                     {
-                        bool stale, refusedBefore;
-                        lock (_armGate) { stale = _staleOnAir.Contains(instance.InstanceId); refusedBefore = stale && RefreshAlreadyRefused(instance.InstanceId, epoch, content); }
-                        if (refusedBefore) continue;  // tried once for this content and epoch; its note stays on the row
-                        result = await Ensure(ArmEntry(row, instance), cancellation);
-                        bool noteChanged;
-                        lock (_armGate)
+                        if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance) return null; // removed meanwhile
+                        var contentKey = epoch + "|" + instance.InstanceId;
+                        if (armsHidden && ArmedOffAir(instance))
                         {
-                            if (result.Accepted)
+                            bool stale, refusedBefore;
+                            lock (_armGate) { stale = _staleOnAir.Contains(instance.InstanceId); refusedBefore = stale && RefreshAlreadyRefused(instance.InstanceId, epoch, content); }
+                            if (refusedBefore) return null;  // tried once for this content and epoch; its note stays on the row
+                            var refreshed = await Ensure(ArmEntry(row, instance), cancellation);
+                            bool noteChanged;
+                            lock (_armGate)
                             {
-                                _armedContent[contentKey] = content; _staleOnAir.Remove(instance.InstanceId);
-                                noteChanged = _refreshRefused.Remove(instance.InstanceId);
+                                if (refreshed.Accepted)
+                                {
+                                    _armedContent[contentKey] = content; _staleOnAir.Remove(instance.InstanceId);
+                                    noteChanged = _refreshRefused.Remove(instance.InstanceId);
+                                }
+                                else
+                                {
+                                    noteChanged = stale;
+                                    if (stale) _refreshRefused[instance.InstanceId] = (epoch + "|" + content, row.Id, refreshed.Reason);
+                                }
                             }
-                            else
-                            {
-                                noteChanged = stale;
-                                if (stale) _refreshRefused[instance.InstanceId] = (epoch + "|" + content, row.Id, result.Reason);
-                            }
+                            if (noteChanged) RefusalChanged?.Invoke(row.Id);
+                            return refreshed;
                         }
-                        if (noteChanged) RefusalChanged?.Invoke(row.Id);
-                    }
-                    else
-                    {
                         if (armsHidden) lock (_armGate) { if (_armedContent.GetValueOrDefault(contentKey) != content) _staleOnAir.Add(instance.InstanceId); }
-                        if (!GraphicsSceneTieRules.SameWire(row, instance, order)) result = await SyncTies(row, instance, epoch, cancellation);
-                        else continue;
-                    }
-                    if (!result.Accepted) { retry |= !NoteArmFailure(row, result); if (first.Accepted) first = result; }
+                        return GraphicsSceneTieRules.SameWire(row, instance, order) ? null : await SyncTies(row, instance, epoch, cancellation);
+                    }, cancellation);
+                    if (result is { Accepted: false }) { retry |= !NoteArmFailure(row, result); if (first.Accepted) first = result; }
                 }
             }
-            ClearArmed(Current(epoch));
-            var clearedNotes = new List<string>();
-            lock (_armGate)
+            return await ArmStep(epoch, state =>
             {
-                // Stale entries of rows no longer armable (untied, deleted, no longer "Only in", a names list or Guest) or of another epoch
-                // need no refresh: their stale mark and any refused-refresh note end.
-                var live = Current(epoch).Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only } armable &&
-                    GraphicsSceneTieRules.Refusal(armable, GraphicsSceneTies.Only) is null).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
-                _staleOnAir.RemoveWhere(id => !live.Contains(id));
-                foreach (var (id, refused) in _refreshRefused.Where(r => !_staleOnAir.Contains(r.Key) || !r.Value.Key.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray())
+                ClearArmed(state);
+                var clearedNotes = new List<string>();
+                lock (_armGate)
                 {
-                    _refreshRefused.Remove(id);
-                    clearedNotes.Add(refused.RowId);
+                    // Stale entries of rows no longer armable (untied, deleted, no longer "Only in", a names list or Guest) or of another epoch
+                    // need no refresh: their stale mark and any refused-refresh note end.
+                    var live = state.Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only } armable &&
+                        GraphicsSceneTieRules.Refusal(armable, GraphicsSceneTies.Only) is null).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
+                    _staleOnAir.RemoveWhere(id => !live.Contains(id));
+                    foreach (var (id, refused) in _refreshRefused.Where(r => !_staleOnAir.Contains(r.Key) || !r.Value.Key.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray())
+                    {
+                        _refreshRefused.Remove(id);
+                        clearedNotes.Add(refused.RowId);
+                    }
+                    foreach (var old in _armedContent.Keys.Where(k => !k.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray()) _armedContent.Remove(old);
+                    _staleAskedKey = "";
+                    _lastArm = first;
+                    // A skipped stale instance keeps the arm open: the key is not recorded as done until it has been refreshed. Nor is it when
+                    // the rows or ties changed while this pass ran (it armed the earlier ones): the next request arms the new ones.
+                    _armedKey = retry || _staleOnAir.Count > 0 || TiesKey(Playlist) != tiesAtStart ? "" : ArmKey(state);
+                    _armedCount = state.Instances.Count;
                 }
-                foreach (var old in _armedContent.Keys.Where(k => !k.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray()) _armedContent.Remove(old);
-                _staleAskedKey = "";
-                _lastArm = first;
-                // A skipped stale instance keeps the arm open: the key is not recorded as done until it has been refreshed.
-                _armedKey = retry || _staleOnAir.Count > 0 ? "" : ArmKey(Current(epoch));
-                _armedCount = Current(epoch).Instances.Count;
-            }
-            foreach (var rowId in clearedNotes.Distinct(StringComparer.Ordinal)) RefusalChanged?.Invoke(rowId);
-            return first;
+                foreach (var rowId in clearedNotes.Distinct(StringComparer.Ordinal)) RefusalChanged?.Invoke(rowId);
+                return Task.FromResult(first);
+            }, cancellation);
         }
         catch (InvalidOperationException ex) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse(ex.Message); }
         catch (OperationCanceledException) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse("Graphics playout cancelled. Retry explicitly when ready."); }
-        finally { _gate.Release(); if (!noop) Observe(_observe()); }
+        finally { if (!noop) Observe(_observe()); }
     }
 
     /// <summary>The entry that refreshes <paramref name="instance"/> of <paramref name="row"/>: a Tile names plate's own person, else the row's.</summary>
