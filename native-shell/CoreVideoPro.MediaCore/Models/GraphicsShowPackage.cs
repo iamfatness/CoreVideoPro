@@ -56,10 +56,10 @@ public sealed record GraphicsShowManifest
     public IReadOnlyList<GraphicsShowFontRef> Fonts { get; init; } = [];
 }
 
-/// <summary>A feed as it travels. Never carries a credential, and is never enabled. When <see cref="AddressLeftOut"/> is
+/// <summary>A feed as it travels. Never carries a credential, and is never enabled. <see cref="HadSignIn"/> only records that the source feed had a stored sign-in (never the sign-in itself), so import can say "Authorize {Feed} on this PC." When <see cref="AddressLeftOut"/> is
 /// true the address is not in the package (<see cref="Endpoint"/> is null): the feed arrives disabled with "address needed".</summary>
 public sealed record GraphicsShowPackageFeed(string Id, string Name, string Format, string? Endpoint, string KeyColumn, bool AddressLeftOut,
-    int PollSeconds = 15)
+    int PollSeconds = 15, bool HadSignIn = false)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphicsFeedMapping? Mapping { get; init; }

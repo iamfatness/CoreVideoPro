@@ -4,13 +4,10 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-/// <summary>The show the file is imported into. <see cref="Scenes"/> maps target scene id to live name. <see cref="CachedAssets"/> (optional)
+/// <summary>The show the file is imported into. <see cref="Scenes"/> maps target scene id to live name. <see cref="CachedAssets"/> (required: the service must supply it)
 /// lists the package paths (<c>assets/&lt;sha&gt;.&lt;ext&gt;</c>) already in the graphics image folder, so the 256-file cache limit can be judged in planning.</summary>
 public sealed record GraphicsShowImportTarget(GraphicsShowDocument Document, IReadOnlyList<NativeGraphicsTemplate> Catalog,
-    IReadOnlyDictionary<string, string> Scenes, Func<string> Hex6)
-{
-    public IReadOnlyCollection<string>? CachedAssets { get; init; }
-}
+    IReadOnlyDictionary<string, string> Scenes, Func<string> Hex6, IReadOnlyCollection<string> CachedAssets);
 
 /// <summary>What the operator chose. Item values add|replace|skip; <see cref="Palette"/> and <see cref="SlotSettings"/> replace|keep;
 /// scene values a target scene id or "drop". Null or missing means the default.</summary>
@@ -134,6 +131,7 @@ public static class GraphicsShowImportPlanner
                 if (unit.Feed is { } feed)
                 {
                     feeds.Add(feed.ToDefinition(1) with { Id = unit.NewId });
+                    if (feed.HadSignIn) _notes.Add(GraphicsShowFileWords.AuthorizeFeed(feed.Name));
                     if (feed.AddressLeftOut || feed.Endpoint is null) _notes.Add($"{feed.Name}: {GraphicsShowFileWords.AddressNeeded}.");
                 }
             }
@@ -155,10 +153,10 @@ public static class GraphicsShowImportPlanner
             Limit(columns.Count, GraphicsSourceColumn.MaxColumns, "Sources columns");
 
             var staged = assetPaths.Where(_package.AssetHashes.ContainsKey).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
-            var cached = _target.CachedAssets ?? [];
+            var cached = _target.CachedAssets ?? throw new ArgumentException("CachedAssets is required: the 256-file cache limit cannot be judged without it.");
             var fresh = staged.Count(path => !cached.Contains(path, StringComparer.Ordinal));
             var existing = cached.Distinct(StringComparer.Ordinal).Count();
-            if (fresh > 0 && existing + fresh > AssetCacheLimit) Block(GraphicsShowFileWords.CacheWouldOverflow(existing, fresh, AssetCacheLimit));
+            if (fresh > 0 && existing + fresh > AssetCacheLimit) Block(GraphicsShowFileWords.CacheFull(existing + fresh));
 
             GraphicsShowDocument? result = null;
             if (_blocking.Count == 0)
@@ -388,6 +386,7 @@ public static class GraphicsShowImportPlanner
             // Target rows pinned to a replaced design move to its new version first; matching then sees them as they will be.
             var rowList = _doc.Playlist.Select(r => Repin(r, repin)).ToList();
             var baseline = rowList.ToList();
+            var replacedRows = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var original in content.Rows)
             {
@@ -414,6 +413,7 @@ public static class GraphicsShowImportPlanner
                     : GraphicsShowPackageHash.ItemHash(row, "id") == GraphicsShowPackageHash.ItemHash(match with { ImagePath = null }, "id") ? "same-content" : "same-name";
                 var allowed = AllowedFor(status);
                 var choice = Choose(key, status == "same-content" ? Skip : Add, allowed);
+                if (choice == Replace && !replacedRows.Add(match!.Id)) { choice = Add; notes.Add(GraphicsShowFileWords.ReplacedAlready(row.Name)); }
                 var resultName = row.Name;
                 if (choice == Skip) rowMap[original.Id] = match?.Id;
                 else
@@ -428,7 +428,7 @@ public static class GraphicsShowImportPlanner
                         id = UniqueId(row.Id, candidate => rowList.Any(r => r.Id == candidate));
                     }
                     row = row with { Id = id, Name = resultName };
-                    if (row.Hotkey.Length > 0 && others.FirstOrDefault(r => r.Hotkey == row.Hotkey) is { } holder)
+                    if (row.Hotkey.Length > 0 && others.FirstOrDefault(r => string.Equals(r.Hotkey, row.Hotkey, StringComparison.OrdinalIgnoreCase)) is { } holder)
                     {
                         notes.Add(GraphicsShowFileWords.NoHotkey(resultName, row.Hotkey, holder.Name));
                         row = row with { Hotkey = "" };
@@ -497,6 +497,7 @@ public static class GraphicsShowImportPlanner
         {
             var layouts = _doc.ShotLayouts.ToList();
             var baseline = layouts.ToList();
+            var replacedLayouts = new HashSet<string>(StringComparer.Ordinal);
             foreach (var original in content.ShotLayouts)
             {
                 var key = $"layout:{original.Id}";
@@ -527,6 +528,7 @@ public static class GraphicsShowImportPlanner
                 var status = match is null ? "new" : GraphicsShowPackageHash.ItemHash(layout, "id") == GraphicsShowPackageHash.ItemHash(match, "id") ? "same-content" : "same-name";
                 var allowed = AllowedFor(status);
                 var choice2 = Choose(key, status == "same-content" ? Skip : Add, allowed);
+                if (choice2 == Replace && !replacedLayouts.Add(match!.Id)) { choice2 = Add; notes.Add(GraphicsShowFileWords.ReplacedAlready(layout.Name)); }
                 var resultName = layout.Name;
                 if (choice2 != Skip)
                 {
@@ -539,7 +541,7 @@ public static class GraphicsShowImportPlanner
                         id = UniqueId(layout.Id, candidate => layouts.Any(l => l.Id == candidate));
                     }
                     layout = layout with { Id = id, Name = resultName };
-                    if (layout.Hotkey.Length > 0 && layouts.FirstOrDefault(l => l.Hotkey == layout.Hotkey && (replacing is null || l.Id != replacing.Id)) is { } holder)
+                    if (layout.Hotkey.Length > 0 && layouts.FirstOrDefault(l => string.Equals(l.Hotkey, layout.Hotkey, StringComparison.OrdinalIgnoreCase) && (replacing is null || l.Id != replacing.Id)) is { } holder)
                     {
                         notes.Add(GraphicsShowFileWords.NoHotkey(resultName, layout.Hotkey, holder.Name));
                         layout = layout with { Hotkey = "" };

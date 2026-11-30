@@ -211,6 +211,7 @@ public sealed class GraphicsShowPackageReaderTests : IDisposable
         Assert.True(news.AddressNeeded); Assert.False(news.Enabled); Assert.Equal("", news.Endpoint); Assert.True(news.Valid());
         var scores = package.Content.Feeds.Single(f => f.Id == "scores").ToDefinition();
         Assert.Null(scores.CredentialReference); Assert.False(scores.Enabled); Assert.True(scores.Valid());
+        Assert.True(package.Content.Feeds.Single(f => f.Id == "scores").HadSignIn); Assert.False(package.Content.Feeds.Single(f => f.Id == "news").HadSignIn);
 
         // Staged assets resolve every assets[] file the definition names, .jpeg included.
         var assetRoot = P("session-assets");
@@ -838,5 +839,16 @@ public sealed class GraphicsShowPackageReaderTests : IDisposable
         var package = await GraphicsShowPackageReader.ReadAsync(hostile);
         Assert.DoesNotContain(Guid32, Ser(package.Content));
         Assert.All(package.Content.Feeds, f => Assert.Null(f.ToDefinition().CredentialReference));
+    }
+
+    [Fact]
+    public async Task UnexpectedFaultInTheShowStepsIsKeptAsInnerException()
+    {
+        var (path, _) = await GoodAsync("fault.cvpgraphics");
+        var counter = new GraphicsShowPackageReader.ReadCounter { Fault = () => throw new InvalidOperationException("reader bug 1234") };
+        var error = await Assert.ThrowsAsync<GraphicsShowPackageException>(() => GraphicsShowPackageReader.ReadAsync(path, counter));
+        var inner = Assert.IsType<InvalidOperationException>(error.InnerException);
+        Assert.Equal("reader bug 1234", inner.Message);
+        Assert.NotNull(inner.StackTrace);
     }
 }

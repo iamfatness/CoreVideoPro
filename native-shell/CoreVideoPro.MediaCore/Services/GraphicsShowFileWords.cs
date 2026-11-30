@@ -32,8 +32,7 @@ public static class GraphicsShowFileWords
     public static string TooMany(int count, string things, int max) => $"This import would give the show {count} {things}; a show holds {max}. Skip {count - max}.";
     public static string CacheFull(int files) => $"The graphics image folder is full ({files} files). Remove unused designs, then import again.";
     public static string Different(string id, int version) => $"A different template {id} v{version} is installed here.";
-    public static string CacheWouldOverflow(int existing, int adding, int max) =>
-        $"This import needs {adding} new images, but the graphics image folder already holds {existing} of {max} files. Remove unused designs, then import again.";
+    public static string ReplacedAlready(string name) => $"{name}: another incoming item already replaces the same one here, so this one was added as a copy.";
     public static string LayoutLostRow(string layout, string row) => $"{layout}: {row} is not imported, so the layout no longer shows it.";
     public static string TieDropped(string row) => $"{row} lost its last scene tie and now shows in all scenes (manual).";
     public static string LayoutSceneDropped(string layout) => $"{layout} no longer changes scene.";

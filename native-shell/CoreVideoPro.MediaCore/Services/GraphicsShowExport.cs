@@ -168,7 +168,7 @@ public static class GraphicsShowExport
             var leaveOut = options.LeaveOutAddress is not null && options.LeaveOutAddress.TryGetValue(feed.Id, out var chosen)
                 ? chosen : GraphicsShowFeedAddresses.ShouldLeaveOut(feed.Endpoint);
             feedAddresses.Add(new(feed.Id, feed.Name, feed.Endpoint, leaveOut));
-            feeds.Add(new(feed.Id, feed.Name, feed.Format, leaveOut ? null : feed.Endpoint, feed.KeyColumn, leaveOut, feed.PollSeconds) { Mapping = feed.Mapping });
+            feeds.Add(new(feed.Id, feed.Name, feed.Format, leaveOut ? null : feed.Endpoint, feed.KeyColumn, leaveOut, feed.PollSeconds, feed.CredentialReference is not null) { Mapping = feed.Mapping });
             notes.Add(leaveOut ? GraphicsShowFileWords.FeedAddressLeftOut(feed.Name)
                 : GraphicsShowFileWords.FeedAddressIncluded(feed.Name, GraphicsShowFeedAddresses.Host(feed.Endpoint)));
             if (feed.CredentialReference is not null) notes.Add(GraphicsShowFileWords.AuthorizeFeedOnOtherPc(feed.Name));

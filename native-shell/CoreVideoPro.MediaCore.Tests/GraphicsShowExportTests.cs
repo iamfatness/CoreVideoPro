@@ -133,6 +133,8 @@ public sealed class GraphicsShowExportTests
         Assert.DoesNotContain(Guid32, serialized);
         Assert.DoesNotContain("credentialReference", serialized, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Authorize Scores on the other PC.", plan.Notes);
+        Assert.True(Assert.Single(plan.Content.Feeds).HadSignIn);
+        Assert.Contains("hadSignIn", serialized);
         Assert.Contains("Scores: the address api.example.com is included; its sign-in is not.", plan.Notes);
         Assert.Single(plan.Content.DataSources);
     }

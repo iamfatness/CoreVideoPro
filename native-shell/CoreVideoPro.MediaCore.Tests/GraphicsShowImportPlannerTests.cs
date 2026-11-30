@@ -42,7 +42,7 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
 
     private GraphicsShowImportTarget Target(GraphicsShowDocument? doc = null, IReadOnlyList<NativeGraphicsTemplate>? catalog = null,
         params (string Id, string Name)[] scenes) => new(doc ?? new GraphicsShowDocument(), catalog ?? [CenteredTitle, PackTitle],
-        scenes.ToDictionary(s => s.Id, s => s.Name), () => (++_hex).ToString("x6"));
+        scenes.ToDictionary(s => s.Id, s => s.Name), () => (++_hex).ToString("x6"), []);
 
     private static GraphicsPlaylistRow Row(string id, string name, string template = "centered-title", int version = 1) =>
         new() { Id = id, Name = name, TemplateId = template, TemplateVersion = version };
@@ -363,6 +363,46 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task TwoIncomingRowsWithOneNameDoNotBothReplaceOneTargetRow()
+    {
+        var package = await Pkg(new GraphicsShowDocument { Playlist = [Row("p1", "Guest") with { PlayOutAfterMs = 8000 }, Row("p2", "guest") with { PlayOutAfterMs = 15000 }] });
+        var target = new GraphicsShowDocument { Playlist = [Row("mine", "Guest")] };
+        var choices = new GraphicsShowImportChoices { Items = new Dictionary<string, string> { ["row:p1"] = "replace", ["row:p2"] = "replace" } };
+        var plan = GraphicsShowImportPlanner.Plan(package, Target(target), choices);
+        Assert.Equal("replace", Item(plan, "row:p1").Choice);
+        Assert.Equal(("add", "guest (2)"), (Item(plan, "row:p2").Choice, Item(plan, "row:p2").ResultName));
+        Assert.Contains(GraphicsShowFileWords.ReplacedAlready("guest"), plan.Notes);
+        var result = Apply(plan);
+        Assert.Equal(2, result.Playlist.Count);
+        Assert.Equal(8000, result.Playlist.Single(r => r.Id == "mine").PlayOutAfterMs);
+    }
+
+    [Fact]
+    public async Task HotkeyMatchingIgnoresCase()
+    {
+        var package = await Pkg(new GraphicsShowDocument { Playlist = [Row("n", "New") with { Hotkey = "F3" }] });
+        var target = new GraphicsShowDocument { Playlist = [Row("o", "Other") with { Hotkey = "f3" }] };
+        var plan = GraphicsShowImportPlanner.Plan(package, Target(target), null);
+        Assert.Contains(GraphicsShowFileWords.NoHotkey("New", "F3", "Other"), plan.Notes);
+    }
+
+    [Fact]
+    public async Task ImportedFeedThatHadASignInGetsAnAuthorizeNote()
+    {
+        var feed = new GraphicsFeedDefinition("scores", "Scores", "custom-json", "https://api.example.com/scores", "id", true, 15, 3) { CredentialReference = "0123456789abcdef0123456789abcdef" };
+        var source = new GraphicsShowDocument
+        {
+            Playlist = [Row("d", "Delta") with { DataBinding = new GraphicsDataBinding("scores", "id", ["a"], null, 5, 1) }],
+            DataSources = [new GraphicsDataSource("scores", "Scores", 1, DateTimeOffset.UnixEpoch, Data("a"))], Feeds = [feed],
+        };
+        var plan = GraphicsShowImportPlanner.Plan(await Pkg(source), Target(), null);
+        Assert.Contains(GraphicsShowFileWords.AuthorizeFeed("Scores"), plan.Notes);
+        var imported = Assert.Single(Apply(plan).Feeds);
+        Assert.Null(imported.CredentialReference);
+        Assert.False(imported.Enabled);
+    }
+
+    [Fact]
     public async Task ChoiceNamingAMissingSceneBlocks()
     {
         var source = new GraphicsShowDocument { ShotLayouts = [new ShotLayout { Id = "l", Name = "Wide shot", SceneId = "scene-w" }] };
@@ -415,7 +455,7 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
 
         var full = Target() with { CachedAssets = Enumerable.Range(0, 256).Select(i => "assets/" + new string('0', 60) + i.ToString("x4") + ".png").ToList() };
         var blocked = GraphicsShowImportPlanner.Plan(package, full, null);
-        Assert.Contains(GraphicsShowFileWords.CacheWouldOverflow(256, 1, 256), blocked.Blocking);
+        Assert.Contains(GraphicsShowFileWords.CacheFull(257), blocked.Blocking);
         Assert.Null(blocked.Result);
 
         var room = Target() with { CachedAssets = Enumerable.Range(0, 10).Select(i => "assets/" + new string('0', 60) + i.ToString("x4") + ".png").ToList() };
@@ -484,18 +524,5 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
         Assert.Equal(target.Brand!.Value.GetRawText(), result.Brand!.Value.GetRawText());
         Assert.Equal(target.SourceOverrides!.Value.GetRawText(), result.SourceOverrides!.Value.GetRawText());
         Assert.Null(result.StudioLowerThird);
-    }
-
-    [Fact]
-    public async Task UnexpectedReaderFaultKeepsTheInnerExceptionAndIsNotCalledBadFile()
-    {
-        var plan = GraphicsShowExport.Select(new GraphicsShowDocument { Playlist = [Row("a", "A")] }, new GraphicsShowExportOptions("Test show", null), ExportContext());
-        var path = Path.Combine(_dir, "fault.cvpgraphics");
-        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
-        var counter = new GraphicsShowPackageReader.ReadCounter { Fault = () => throw new InvalidOperationException("reader bug 1234") };
-        var error = await Assert.ThrowsAsync<GraphicsShowPackageException>(() => GraphicsShowPackageReader.ReadAsync(path, counter));
-        var inner = Assert.IsType<InvalidOperationException>(error.InnerException);
-        Assert.Equal("reader bug 1234", inner.Message);
-        Assert.NotNull(inner.StackTrace);
     }
 }
