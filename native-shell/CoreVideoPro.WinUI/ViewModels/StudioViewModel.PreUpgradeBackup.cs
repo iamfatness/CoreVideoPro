@@ -14,6 +14,8 @@ public sealed partial class StudioViewModel
 
     private void BackUpBeforeTheFirst130Launch()
     {
+        // A verification run (--verify-* probes, no interactive services) never writes beside the owner's files or sets the flag.
+        if (!_startupBootstrap.StartInteractiveServices) { _preUpgradeBackup = new(true, [], null); return; }
         try
         {
             var graphics = GraphicsDocumentPath;

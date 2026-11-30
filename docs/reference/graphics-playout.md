@@ -2037,7 +2037,8 @@ compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for th
   replacing an earlier copy) and writes the one-time flag `graphics\pre-1.3.0-backup.json`. Paths go to launch.log
   (`upgrade: pre-1.3.0 backup:`); the first Tile names / Name each tile notice names them (`WithPreUpgradeBackupNote`). If a copy fails,
   the P1 legacy-overlay, P2 Tile names and P4 Name each tile migrations wait (`PreUpgradeBackupReady`) and the next launch retries.
-  Web page and Caption rows created this session are not blocked by a failed copy (logged; residual).
+  Web page and Caption rows created this session are not blocked by a failed copy (logged; residual). A verification run
+  (`--verify-*` probes: `StartInteractiveServices` false) skips the copy and the flag, so a probe never marks the owner's profile done.
 - **Capacity (I3).** `GraphicsPlayoutService.Capacity.cs`. An operator Cue or Show (`Ensure(releaseIdle: true)`: `Cue`,
   `EnsureInstanceAsync`) refused with `instance-capacity` releases ONE releasable row graphic (`Releasable`: hidden, not presented,
   armed, held, cued, pending, tie-held or tie-preview; no automation rule; not tied to the Program or Preview scene; not a plate of a
