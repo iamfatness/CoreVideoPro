@@ -229,7 +229,8 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         await service.ArmTiedRowsAsync();
         Assert.Equal(GraphicsOperateWords.NotArmed, service.Refusal("title"));
         Assert.Contains("title", raised);
-        Assert.Equal("Not armed: the core holds 8 graphics. Remove one or untie a row.", GraphicsOperateWords.NotArmed);
+        Assert.Equal("Not armed: the core holds 32 graphics. Remove one or untie a row.", GraphicsOperateWords.NotArmed);
+        Assert.Contains($"holds {GraphicsOperateWords.CoreGraphicsCapacity} graphics", GraphicsOperateWords.NotArmed);
     }
 
     [Fact] public async Task ArmSyncsExistingInstancesWithoutCueingOrShowing()

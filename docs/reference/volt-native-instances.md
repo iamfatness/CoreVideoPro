@@ -251,11 +251,18 @@ and a 128-entry live/retiring limit (64 before P4); referenced results cannot di
 accounting through eviction. Lookup hits update eviction recency. Failed results
 are sticky until content/device keys change. These are enforced allocation
 model bounds, not measurements of driver overhead or fleet performance.
-The count accommodates independent Program, accepted Cue, pending Cue and
-private resources for eight instances plus bounded GPU retirement (P4 raised the
-instance cap to 32 and the shared `GraphicsResourceBudget` resident count to 96). A 16-entry
-limit would pin eight Program plus eight Cue resources and prevent any private
-edit from preparing even when the byte budget has ample room.
+The count accommodates the 96 resident revisions of 32 instances (Program,
+accepted Cue and a private draft or pending Cue each; `GraphicsResourceBudget`
+holds 96 residents) plus bounded GPU retirement. At 64, 32 Program plus 32 Cue
+resources pinned every entry and a private edit stayed "preparing" forever
+(P4 Task 1). Entries are keyed by pixel size as well as content, so one
+resident revision can hold more than one entry.
+
+One D3D11 pass leases every image it reads (video sources, graphics and name
+line rasters) until its GPU reads complete (`D3DVideoReadLeases`). That list
+has no count limit since P4: the old 32-image limit silently dropped the top
+graphics once a 16-up GPU wall plus 17 graphics passed it. Metal retains pass
+textures through the command buffer and never had such a limit.
 
 All D3D11 raster owners additionally share `GraphicsResourceBudget` in the
 native process: 128 MiB modeled CPU pixel allocations, 256 MiB GPU textures,

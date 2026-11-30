@@ -24,7 +24,7 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The saved row's own non-capacity arm failure, named, for the ties.set reply; null when it armed (or is only capacity-unarmed).</summary>
     public (string Name, string Reason)? SavedRowArmFailure(string rowId) => ArmFailure(rowId) is { } reason ? (Row(rowId)?.Name ?? rowId, reason) : null;
 
-    /// <summary>The lasting "Not armed" note of a tied row the core could not take (its 8-instance cap), or null once it is armed.</summary>
+    /// <summary>The lasting "Not armed" note of a tied row the core could not take (its <see cref="GraphicsOperateWords.CoreGraphicsCapacity"/>-instance cap), or null once it is armed.</summary>
     public string? NotArmedReason(string rowId)
     {
         lock (_armGate)
@@ -150,7 +150,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>Make the core carry every row's ties, once per (core epoch, ties). An "only in" row with no instance gets a HIDDEN one (it counts
-    /// toward the core's 8-instance cap); an existing instance whose ties differ gets the tie metadata alone. Never cues, triggers or shows
+    /// toward the core's 32-instance cap); an existing instance whose ties differ gets the tie metadata alone. Never cues, triggers or shows
     /// anything, and never touches Program. A core that respawned is empty under a new epoch and is armed again. A row the core refuses for
     /// capacity is "not armed" (a lasting note on the row) until a later arm succeeds; the arm is retried when the core's instance count drops.
     /// A caller that finds the ties already armed gets the outcome of that arm, so a refusal is never reported as success.</summary>
@@ -269,7 +269,7 @@ public sealed partial class GraphicsPlayoutService
         foreach (var id in cleared) RefusalChanged?.Invoke(id);
     }
 
-    /// <summary>The core's 8-instance cap becomes the row's lasting "Not armed" note; any other refusal shows the core's own words for
+    /// <summary>The core's 32-instance cap becomes the row's lasting "Not armed" note; any other refusal shows the core's own words for
     /// <see cref="RefusalVisible"/>. True when it was the capacity answer.</summary>
     private bool NoteArmFailure(GraphicsPlaylistRow row, NativeGraphicsOperationResult result)
     {

@@ -1581,7 +1581,8 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
   group fits beside 16 ordinary graphics). The same header caps distinct resident revision content keys at 96 (`kMaxRevisionKeys`,
   3 per instance) and total template nodes at 1024 (`kMaxTemplateNodes`); `GraphicsResourceBudget` holds 96 residents and the GPU
   limit stays 256 MiB, so a preparation that does not fit is refused with its capacity reason, never admitted over the limit. Every
-  graphics reply carries the full snapshot: 32 rows measured at P4 Task 1 (see that task report). Entries are created lazily on
+  graphics reply carries the full snapshot: at 32 compact-solid rows it measured about 102 KB and
+  about 0.8 ms per stringify (8 rows: about 41 KB, 0.4 ms; P4 Task 1). Entries are created lazily on
   Show / Cue and hidden ones are removed; a 10-guest roster never pre-creates.
 - Tie decisions live in the core only: one funnel (`observeProgramScene`, fed from `loadSceneGraph` on every cut path) and one
   decision function (`planCut`). The shell never enters, exits or holds a tied graphic and never infers a cut; it saves ties

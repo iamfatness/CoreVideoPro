@@ -25,6 +25,7 @@
 #include <d3d11.h>
 #include "compositor/ComPtrLite.h"
 #include "compositor/CompositorOverlayRaster.h"
+#include "modules/D3DVideoFrame.h"
 #else
 #include "compositor/CoreTextThumbnail.h"
 #endif
@@ -1326,6 +1327,107 @@ TEST(GraphicsCompositionPixel, ThirtyTwoProgramAndCueInstancesRefuseExcessRevisi
   EXPECT_LE(budget.preparationHighWater, 2u);
   // Offscreen 320x180 composition/identity coverage, not full-output delivery acceptance.
 }
+
+#if COREVIDEO_WITH_D3D11
+// P4 Task 1 review (Critical): one Program pass holds GPU read leases for every
+// video image AND every graphics raster it draws. A 16-up wall of GPU video
+// plus 17 graphics is 33 images; no layer may silently drop. The same frame
+// composed with CPU video (no video leases) must be byte-identical, which
+// proves every graphic drew, in the same order, over the same video.
+TEST(GraphicsCompositionPixel, SixteenGpuVideoTilesAndSeventeenGraphicsAllDrawInOrder) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  const char* gpuRaw = std::getenv("COREVIDEO_GPU_CAPTURE"); const std::string gpuPrevious = gpuRaw ? gpuRaw : "";
+  const char* monitorRaw = std::getenv("COREVIDEO_ISOLATE_MONITORS"); const std::string monitorPrevious = monitorRaw ? monitorRaw : "";
+  _putenv_s("COREVIDEO_GPU_CAPTURE", "1"); _putenv_s("COREVIDEO_ISOLATE_MONITORS", "0");
+  auto compositor = createD3D11Compositor();
+  _putenv_s("COREVIDEO_GPU_CAPTURE", gpuPrevious.c_str()); _putenv_s("COREVIDEO_ISOLATE_MONITORS", monitorPrevious.c_str());
+  ASSERT_NE(compositor, nullptr);
+  ComPtrLite<ID3D11Device> producer; ComPtrLite<ID3D11DeviceContext> context;
+  ASSERT_TRUE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+      nullptr, 0, D3D11_SDK_VERSION, producer.put(), nullptr, context.put())));
+  constexpr int kTiles = 16, kGraphics = 17, kSize = 64;
+  // Sixteen sources, each its own colour, as GPU-only images and as CPU BGRA.
+  std::vector<std::unique_ptr<D3DVideoFramePool>> pools;
+  std::vector<VideoFrame> gpuFrames, cpuFrames;
+  CompositorRenderPlan plan; plan.width = 320; plan.height = 180;
+  for (int tile = 0; tile < kTiles; ++tile) {
+    const auto id = "tile-" + std::to_string(tile);
+    auto bytes = std::make_shared<std::vector<uint8_t>>(size_t(kSize) * kSize * 4);
+    for (size_t i = 0; i < bytes->size(); i += 4) {
+      (*bytes)[i] = uint8_t(20 + tile * 13); (*bytes)[i + 1] = uint8_t(200 - tile * 11); (*bytes)[i + 2] = uint8_t(60 + tile * 7); (*bytes)[i + 3] = 255;
+    }
+    pools.push_back(std::make_unique<D3DVideoFramePool>());
+    ASSERT_TRUE(pools.back()->initialize(producer.get(), kSize, kSize, uint64_t(tile + 1)));
+    const int slot = pools.back()->beginUpload(context.get(), bytes->data(), bytes->size(), kSize * 4);
+    ASSERT_GE(slot, 0); context->Flush();
+    VideoFrame frame;
+    frame.participantId = id; frame.sourceEpoch = 1; frame.frameId = 1; frame.captureTimestamp100ns = 1000;
+    frame.width = frame.naturalWidth = kSize; frame.height = frame.naturalHeight = kSize;
+    const auto readyBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!(frame.gpuPixels = pools.back()->completed(context.get(), slot)) && std::chrono::steady_clock::now() < readyBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_NE(frame.gpuPixels, nullptr);
+    gpuFrames.push_back(frame);
+    VideoFrame cpu = frame; cpu.gpuPixels.reset(); cpu.frameId = 2;
+    cpu.pixels = bytes; cpu.pixelWidth = cpu.pixelHeight = kSize; cpu.pixelStride = kSize * 4;
+    cpuFrames.push_back(cpu);
+    CompositorRenderPlanLayer layer;
+    layer.kind = "participant-video"; layer.participantId = id; layer.sourceId = id; layer.layerId = "video:" + id;
+    layer.rect = {float(tile % 4) / 4.f, float(tile / 4) / 4.f, .25f, .25f}; layer.borderStyle = "none";
+    plan.layers.push_back(layer);
+  }
+  // Seventeen graphics on a staircase: each overlaps the next, so order shows.
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  int operation = 0;
+  const auto command = [&](const std::string& type, int index, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "staircase-" + std::to_string(++operation);
+    payload["clientId"] = "pass-lease-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = "g-" + std::to_string(index);
+    payload["expectedRevision"] = index + 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  for (int index = 0; index < kGraphics; ++index) {
+    ASSERT_TRUE(command("graphics-instance-create", index, {{"templateId", "compact-solid"}, {"templateVersion", 1}, {"scope", "global"},
+        {"fields", Json::Object{{"name", "Graphic " + std::to_string(index + 1)}}},
+        {"placement", Json::Object{{"anchor", "upper-left"}, {"x", 16 + index * 100}, {"y", 16 + index * 58}, {"scale", .5}}}}));
+    ASSERT_TRUE(command("graphics-instance-trigger", index, {{"action", "show"}}));
+  }
+  const auto rows = [&]() -> const Json::Array& { return graphics.snapshot().get("instances")->asArray(); };
+  std::vector<std::string> drawn;
+  const auto render = [&](const std::vector<VideoFrame>& frames) {
+    auto composed = plan; graphics.append(composed, false);
+    auto frame = compositor->render(composed, frames);
+    drawn.clear();
+    for (const auto& fact : frame.graphicsFacts) if (fact.state == "draw-submitted") drawn.push_back(fact.instanceId);
+    graphics.observe(frame);
+    return frame.preview.bgra;
+  };
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < limit && !std::all_of(rows().begin(), rows().end(), [](const auto& row) {
+    return row.getNumber("firstDrawSubmittedFrame") > 0; })) {
+    render(gpuFrames); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  for (const auto& row : rows()) EXPECT_GT(row.getNumber("firstDrawSubmittedFrame"), 0) << row.getString("instanceId");
+  const auto before = compositor->sourceTexStats();
+  const auto gpu = render(gpuFrames);
+  const auto after = compositor->sourceTexStats();
+  ASSERT_FALSE(gpu.empty());
+  EXPECT_EQ(size_t(kGraphics), drawn.size());
+  EXPECT_EQ(after.cachedUploads, before.cachedUploads);    // all 16 videos came from GPU leases
+  EXPECT_EQ(after.scratchUploads, before.scratchUploads);
+  EXPECT_GE(after.cacheHits - before.cacheHits, uint64_t(kTiles));
+  const auto cpu = render(cpuFrames);
+  EXPECT_EQ(size_t(kGraphics), drawn.size());
+  EXPECT_TRUE(gpu == cpu) << "GPU video + 17 graphics differs from CPU video + 17 graphics";
+  // Every graphic contributes: hiding the top one changes Program.
+  ASSERT_TRUE(command("graphics-instance-trigger", kGraphics - 1, {{"action", "hide"}}));
+  std::vector<uint8_t> hidden;
+  const auto hideBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do { hidden = render(gpuFrames); } while (drawn.size() != size_t(kGraphics - 1) && std::chrono::steady_clock::now() < hideBy);
+  for (int settle = 0; settle < 30; ++settle) hidden = render(gpuFrames);
+  EXPECT_FALSE(hidden == gpu);
+}
+#endif
 
 TEST(GraphicsCompositionPixel, CrawlUsesPreparedTextAndClipsBothDirections) {
   using namespace corevideo;
