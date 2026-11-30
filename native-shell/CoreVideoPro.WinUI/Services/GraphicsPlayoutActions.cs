@@ -38,7 +38,7 @@ public static class GraphicsPlayoutActions
         }
         if (actionId == RowToggle && args.Length > 0 && args[0] is string rowId && studio.GraphicsPlayout.Row(rowId) is { } row)
         {
-            var rowOnAir = studio.GraphicsPlayout.RowUp(rowId).Select(i => i.SourceId).ToArray();
+            var rowOnAir = studio.GraphicsPlayout.ToggleUp(rowId).Select(i => i.SourceId).ToArray(); // armed Tile names count as up
             // A menu's Show or Hide carries its labelled direction as a third argument; a row that changed state while the menu
             // was open does nothing (no confirmation either).
             if (args.Length > 2 && GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, rowOnAir, args[1] as string ?? "", null), args[2] as string)) return ControlInvokeResult.Success;

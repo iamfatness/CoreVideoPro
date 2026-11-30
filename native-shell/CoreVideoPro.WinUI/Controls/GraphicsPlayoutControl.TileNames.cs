@@ -7,8 +7,8 @@ using Microsoft.UI.Xaml.Controls;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>Graphics operate P2 Task 8: the Tile names row stub's Manage controls (Add, template picker) and the dismissible notice that
-/// lists the shot layouts the one-time migration changed. The row does nothing on air until P4: its Show is refused with
-/// <see cref="GraphicsTileNamesStub.NotYet"/>, inline on the row.</summary>
+/// lists the shot layouts the one-time migration changed. Show on the row is the group Show (P4); with nobody named it is refused
+/// with <see cref="GraphicsPlayoutService.NobodyNamedReason"/>, inline on the row.</summary>
 public sealed partial class GraphicsPlayoutControl
 {
     private readonly Border _migrationNotice = new() { Tag = "tile-names-migration-notice", Visibility = Visibility.Collapsed, Background = StudioBrushes.Field,

@@ -178,7 +178,7 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The fields <see cref="Ensure"/> sends for a row entry on this installed template:
     /// row values, Guest / names-list bindings and Sources-column mappings, filtered to the template.</summary>
     private Dictionary<string, JsonElement> RowFields(GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, NativeGraphicsTemplate installed) =>
-        GraphicsLayoutResolver.CueFields(row, entry, installed.Runtime == "declarative", installed.Fields, _library.Document.SourceColumns);
+        GraphicsLayoutResolver.CueFields(IsTileNamesRow(row) ? row with { FollowSources = true } : row, entry, installed.Runtime == "declarative", installed.Fields, _library.Document.SourceColumns);
 
     /// <summary>The playable entry behind one of a row's instances: a names-list line, a Guest entry
     /// from <see cref="AirEntries"/>, or the row itself; null when it cannot be resolved now.</summary>
@@ -187,6 +187,9 @@ public sealed partial class GraphicsPlayoutService
         if (row.HasVariants) return VariantEntries(row).FirstOrDefault(e => InstanceIdFor(e) == instanceId);
         if (row.Kind == GraphicsPlaylistRow.Guest)
             return (AirEntries?.Invoke() ?? []).FirstOrDefault(e => e.RowId == row.Id && InstanceIdFor(e) == instanceId);
+        // P4: a Tile names plate is the resolver's plate for that person (the shell's own, so a rename is dirty against what Program shows).
+        if (IsTileNamesRow(row))
+            return PlatesOf(row.Id).Where(p => InstanceIdFor(row.Id, p.SourceId) == instanceId).Select(p => GraphicsTileNames.Entry(row, p)).FirstOrDefault();
         var single = EntryFor(row);
         return InstanceIdFor(single) == instanceId ? single : null;
     }
@@ -198,7 +201,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     private Dictionary<string, JsonElement>? WantedFields(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state) =>
-        Installed(row, state) is { } installed && EntryOf(row, instance.InstanceId) is { } entry ? RowFields(row, entry, installed) : null;
+        Installed(row, instance, state) is { } installed && EntryOf(row, instance.InstanceId) is { } entry ? RowFields(row, entry, installed) : null;
 
     /// <summary>The fields an Update sends: Program's value for every template field (name and title for a
     /// compatibility look), with only the keys the operator edited since this airing (<see cref="DirtyFields"/>)
@@ -207,7 +210,7 @@ public sealed partial class GraphicsPlayoutService
     private Dictionary<string, JsonElement>? ProgramUpdateFields(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state,
         IReadOnlyDictionary<string, JsonElement> wanted)
     {
-        if (instance.ProgramFields is not { } programFields || Installed(row, state) is not { } installed) return null;
+        if (instance.ProgramFields is not { } programFields || Installed(row, instance, state) is not { } installed) return null;
         var aired = FieldMap(programFields);
         var edited = DirtyFields(instance, state).ToHashSet(StringComparer.Ordinal);
         IEnumerable<string> keys = installed.Runtime == "declarative" ? installed.Fields.Select(f => f.Id) : ["name", "title"];

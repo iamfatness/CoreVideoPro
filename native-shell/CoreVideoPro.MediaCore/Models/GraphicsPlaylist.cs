@@ -16,7 +16,7 @@ public sealed record GraphicsPlaylistRow
     /// downstream key (a scene route layer); a Caption row pushes a caption cue. Neither has a template or a Preview stage.</summary>
     public const string WebPage = "webPage", Caption = "caption";
     /// <summary>The Tile names row: one group graphic, one plate per named person (P4). P2 shipped it as a stub
-    /// (<see cref="GraphicsTileNamesStub"/>, still the Show path until the P4 playout lands); the row carries style, slot, scene ties and
+    /// (<see cref="GraphicsPlayoutService.ShowTileNamesAsync"/>: one plate per person, group Show and Hide); the row carries style, slot, scene ties and
     /// <see cref="HiddenSourceIds"/>. <see cref="GraphicsTileNames"/> decides who gets a plate.</summary>
     public const string TileNames = "tileNames";
     /// <summary>P4 ruling 13: persisted per-person exclusion ("Hide tile name"), valid on a Tile names row only.</summary>

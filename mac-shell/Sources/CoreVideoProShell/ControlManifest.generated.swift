@@ -294,6 +294,11 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.group.trigger", title: "Show or hide a graphics slot group", description: "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show or hide)"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.create", title: "Create graphic instance", description: "Create a hidden native graphic; admission is separate from preparation.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
             ]),

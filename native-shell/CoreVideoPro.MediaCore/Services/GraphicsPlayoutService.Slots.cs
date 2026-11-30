@@ -34,7 +34,7 @@ public sealed partial class GraphicsPlayoutService
         if (instance.TemplateId == GraphicsSocialPlayout.TemplateId) return "YouTube chat";
         if (RowOf(instance.InstanceId, rows) is not { } row)
             return instance.Label.Length > 0 ? instance.Label : instance.Fields.Name.Length > 0 ? instance.Fields.Name : instance.TemplateId;
-        return (row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants) && instance.Fields.Name.Length > 0 ? row.Name + " · " + instance.Fields.Name : row.Name;
+        return (row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants || row.Kind == GraphicsPlaylistRow.TileNames) && instance.Fields.Name.Length > 0 ? row.Name + " · " + instance.Fields.Name : row.Name;
     }
 
     /// <summary>The installed template a row plays (its image package or its template), or null.</summary>

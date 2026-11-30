@@ -34,6 +34,8 @@ public sealed record GraphicsStripState
     public IReadOnlyList<GraphicsStripItem> OnPreview { get; init; } = [];
     /// <summary>P2: graphics the core holds off air (suspended, or waiting for a slot). Never on Program for tally.</summary>
     public IReadOnlyList<GraphicsStripItem> Held { get; init; } = [];
+    /// <summary>P4 (ruling 5): tile plates whose group is up but whose tile is not drawn (a one-up, no multi-up scene). Not on Program: never tally.</summary>
+    public IReadOnlyList<GraphicsStripItem> Armed { get; init; } = [];
     /// <summary>Instances a native automation rule targets (the "armed rule" chips), whether or not on air.</summary>
     public IReadOnlyList<GraphicsStripItem> Auto { get; init; } = [];
     public string AutomationMode { get; init; } = "manual";
@@ -75,7 +77,7 @@ public sealed partial class GraphicsPlayoutService
         (_library, _invoke, _observe, _slotsEnabled) = (library, invoke, observe, slotsEnabled);
         _delay = delay ?? Task.Delay; _utcNow = utcNow ?? (() => DateTime.UtcNow);
         _clock = new GraphicsAirClock(_utcNow);
-        library.Changed += (_, _) => { Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty); };
+        library.Changed += (_, _) => { RecomputeTilePlates(); Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty); };
     }
 
     public event EventHandler? Changed;
@@ -126,8 +128,8 @@ public sealed partial class GraphicsPlayoutService
     public static string InstanceIdFor(string rowId, string sourceId) => sourceId.Length == 0 ? InstancePrefix + rowId
         : InstancePrefix + rowId + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sourceId)))[..12].ToLowerInvariant();
     public static string InstanceIdFor(GraphicsPlaylistEntry entry) => InstanceIdFor(entry.RowId, entry.SourceId);
-    /// <summary>On Program for tally: a Program revision that is not hidden, leaving, or held by a slot rule (P2).</summary>
-    public static bool IsOnProgram(NativeGraphicsInstance instance) => instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "building-out") && HeldState(instance).Length == 0;
+    /// <summary>On Program for tally: a Program revision that is not hidden, leaving, or held by a slot rule (P2). A tile plate also needs its tile drawn (P4: armed is not on Program).</summary>
+    public static bool IsOnProgram(NativeGraphicsInstance instance) => instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "building-out") && HeldState(instance).Length == 0 && (instance.Tile is null || instance.Tile.Drawn);
     /// <summary>P2: "suspended" (suspendedBy non-empty, including its ~200 ms "exiting" phase, or visibility "suspended"),
     /// "waiting" (visibility "waiting-for-slot"), else "". A held graphic is off air but can still be hidden.</summary>
     public static string HeldState(NativeGraphicsInstance instance) =>
@@ -282,14 +284,14 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>A layout whose only effect would be the Tile names stub: no scene, nothing played out, and every row a Tile names row.
     /// Cue and Cue and Take refuse it whole (no plain Take, no status that claims graphics were hidden).</summary>
     private static bool TileNamesOnly(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Count > 0 && rows.All(GraphicsTileNamesStub.Is);
+        layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Count > 0 && rows.All(IsTileNamesRow);
 
     /// <summary>The reason Cue and Take on <paramref name="layout"/> are unavailable (the rail disables them with it), or null:
     /// a Tile names-only layout, or two rows whose slots interact (only one of them could be on air after the Take).</summary>
     public string? LayoutBlockedReason(ShotLayout layout)
     {
         var rows = layout.RowIds.Select(Row).OfType<GraphicsPlaylistRow>().ToArray();
-        if (TileNamesOnly(layout, rows) && layout.RowIds.All(id => Row(id) is not null)) return GraphicsTileNamesStub.NotYet;
+        if (TileNamesOnly(layout, rows) && layout.RowIds.All(id => Row(id) is not null)) return TileNamesLayoutNotYet;
         return _slotsEnabled ? SlotConflict(layout, rows.Where(r => !r.IsNonInstance).ToArray()) : null;
     }
 
@@ -321,7 +323,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     private static bool StubUnderFullScreen((GraphicsPlaylistRow Row, string Slot) stub, (GraphicsPlaylistRow Row, string Slot) other) =>
-        GraphicsTileNamesStub.Is(stub.Row) && other.Slot == GraphicsSlots.FullScreen;
+        IsTileNamesRow(stub.Row) && other.Slot == GraphicsSlots.FullScreen;
 
     private async Task<NativeGraphicsOperationResult> CueLayout(string layoutId, Func<string, CancellationToken, Task<bool>> sceneSelect,
         GraphicsPlaylistEntry? programSubject, IReadOnlyList<GraphicsPlaylistEntry>? sceneGuests, CancellationToken cancellation, Func<string>? previewStamp)
@@ -338,7 +340,7 @@ public sealed partial class GraphicsPlayoutService
             if (Row(rowId) is not { } row) return Refuse($"{layout.Name}: playlist row '{rowId}' no longer exists. Edit the layout.");
             if (row.IsNonInstance) return Refuse($"{layout.Name}: {row.Name} is a {(row.Kind == GraphicsPlaylistRow.WebPage ? "Web page" : "Caption")} row. {NoLayoutStage}");
             layoutRows.Add(row);
-            if (GraphicsTileNamesStub.Is(row)) { tileNamesSkipped = true; continue; } // P4 stages one plate per tile; until then it contributes nothing
+            if (IsTileNamesRow(row)) { tileNamesSkipped = true; continue; } // P4 stages one plate per tile; until then it contributes nothing
             if (row.Kind != GraphicsPlaylistRow.Guest) { entries.Add(EntryFor(row)); continue; }
             // The Lower third is strictly one at a time: a Guest row cues exactly one plate.
             var guests = (sceneGuests ?? []).Where(e => e.RowId == row.Id).OrderBy(e => e.SlotNumber ?? int.MaxValue).ToArray();
@@ -348,7 +350,7 @@ public sealed partial class GraphicsPlayoutService
             else if (programSubject is not null) entries.Add(programSubject with { RowId = row.Id });
             else return Refuse($"{layout.Name}: {row.Name} needs a Program subject bound to a Show Input. Route a guest first.");
         }
-        if (TileNamesOnly(layout, layoutRows)) return Refuse(GraphicsTileNamesStub.NotYet);
+        if (TileNamesOnly(layout, layoutRows)) return Refuse(TileNamesLayoutNotYet);
         if (_slotsEnabled && SlotConflict(layout, layoutRows) is { } clash) return Refuse(clash);
         GraphicsLayoutResolver.ResolvedRow[]? resolved = null;
         if (layout.RowSettings.Count > 0)
@@ -380,7 +382,7 @@ public sealed partial class GraphicsPlayoutService
         }
         if (layout.PlayOutOthers) {
             var state = Available();
-            foreach (var instance in HideOrder(state.Instances.Where(i => (IsOnProgram(i) || IsHeld(i) || i.ShowPending) && !carried.Contains(i.InstanceId)))) {
+            foreach (var instance in HideOrder(state.Instances.Where(i => (IsOnProgram(i) || IsHeld(i) || IsArmed(i) || i.ShowPending) && !carried.Contains(i.InstanceId)))) {
                 var hidden = await Hide(instance.InstanceId, cancellation);
                 if (!hidden.Accepted) return hidden with { Reason = $"{layout.Name}: {hidden.Reason}" };
             }
@@ -432,12 +434,13 @@ public sealed partial class GraphicsPlayoutService
                 .Concat(state.Instances.Where(i => i.TieStays && IsOnProgram(i)).Select(i => Item(i) with { WithScene = true, Stays = true }))
                 .Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
             Held = state.Instances.Where(IsHeld).Select(Item).ToArray(),
+            Armed = state.Instances.Where(IsArmed).Select(Item).ToArray(),
             Auto = state.Instances.Where(i => !i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && rules.Any(r => r.Enabled && r.InstanceId == i.InstanceId)).Select(Item).ToArray(),
             AutomationMode = state.Automation?.Mode ?? "manual", AutomationArmed = state.Automation?.Armed == true
         };
         var signature = next.CoreEpoch + "|" + next.AutomationMode + ":" + next.AutomationArmed + "|" +
-            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}:{i.Stays}")) +
-            "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count + ":" + next.Held.Count;
+            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Concat(next.Armed.Select(a => a with { Visibility = "armed" })).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}:{i.Stays}")) +
+            "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count + ":" + next.Held.Count + ":" + next.Armed.Count;
         signature += "|" + string.Join('|', state.Instances.Where(i => i.CrawlPlayback.Length > 0 || RowOf(i.InstanceId, rows)?.DataBinding?.Remote == true)
             .Select(i => $"{i.InstanceId}:{i.CrawlPlayback}:{i.ProgramRevision}:{i.CrawlPendingRevision}:{i.Preparation}:{i.Warning}"));
         signature += "|" + TieSignature(state);
@@ -449,15 +452,16 @@ public sealed partial class GraphicsPlayoutService
     public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation), InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
         Row(entry.RowId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, true)
-        : Row(entry.RowId) is { } tileNames && GraphicsTileNamesStub.Is(tileNames) ? Task.FromResult(RefuseOnRow(InstanceIdFor(tileNames.Id, ""), GraphicsTileNamesStub.NotYet))
+        : Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? CueTileNamesAsync(entry.RowId, cancellation)
         : Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
     /// <summary>Show. Tracked per instance while in flight, so a toggle arriving before it settles queues a Hide instead of a
     /// second Show (<see cref="HideAfterShowAsync"/>).</summary>
     public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
-        TrackShow(InstanceIdFor(entry), () => PlayInUntrackedAsync(entry, cancellation));
+        Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? ShowTileNamesAsync(entry.RowId, cancellation) // tracked per row by the group Show
+        : TrackShow(InstanceIdFor(entry), () => PlayInUntrackedAsync(entry, cancellation));
     private Task<NativeGraphicsOperationResult> PlayInUntrackedAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation) =>
         Row(entry.RowId) is { IsNonInstance: true } plain ? ShowNonInstanceAsync(plain)
-        : Row(entry.RowId) is { } tileNames && GraphicsTileNamesStub.Is(tileNames) ? Task.FromResult(RefuseOnRow(InstanceIdFor(tileNames.Id, ""), GraphicsTileNamesStub.NotYet))
+        : Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? ShowTileNamesAsync(entry.RowId, cancellation)
         : Run(async () => {
         var cued = await Cue(entry, cancellation);
         if (!cued.Accepted) return cued;
@@ -472,7 +476,8 @@ public sealed partial class GraphicsPlayoutService
         if (shown.Accepted && Row(entry.RowId) is { } row) ArmAutoOut(row, cued.InstanceId, _epoch);
         return shown.Accepted ? shown with { InstanceId = cued.InstanceId, Reason = "Shown from Preview." } : shown;
     }, InstanceIdFor(entry));
-    public Task<NativeGraphicsOperationResult> PlayOutAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => PlayOutAsync(InstanceIdFor(entry), cancellation);
+    public Task<NativeGraphicsOperationResult> PlayOutAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
+        Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? HideTileNamesAsync(entry.RowId, cancellation) : PlayOutAsync(InstanceIdFor(entry), cancellation);
     public Task<NativeGraphicsOperationResult> PlayOutAsync(string instanceId, CancellationToken cancellation = default) => Run(() => { ForgetAutoShown(instanceId); return Hide(instanceId, cancellation); }, instanceId);
     public Task<NativeGraphicsOperationResult> RemoveFromPreviewAsync(string instanceId, CancellationToken cancellation = default) =>
         RowOf(instanceId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, false) : Run(() => Uncue(instanceId, cancellation), instanceId);
@@ -481,7 +486,7 @@ public sealed partial class GraphicsPlayoutService
         var hiddenPlain = 0;
         foreach (var plain in NonInstanceHideableRows(Playlist).ToArray()) { HideNonInstance(plain); hiddenPlain++; }
         var state = Available(); NativeGraphicsOperationResult result = new() { Accepted = true, Reason = hiddenPlain > 0 ? "All graphics hidden." : "Nothing is on Program." };
-        foreach (var instance in HideOrder(state.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || i.ShowPending))) {
+        foreach (var instance in HideOrder(state.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || IsArmed(i) || i.ShowPending))) {
             result = await Hide(instance.InstanceId, cancellation);
             if (!result.Accepted) return result;
         }
@@ -503,10 +508,29 @@ public sealed partial class GraphicsPlayoutService
     {
         await _library.LoadAsync();
         if ((resolved?.Row ?? Row(entry.RowId)) is not { } row) return Refuse("That playlist row no longer exists.");
-        if (GraphicsTileNamesStub.Is(row)) return Refuse(GraphicsTileNamesStub.NotYet);
         if (row.IsNonInstance) return Refuse($"{row.Name}: {(row.Kind == GraphicsPlaylistRow.WebPage ? "a web page is staged with To Preview, not as a native graphic." : NoPreviewStage)}");
         var state = Available(); var epoch = _epoch = state.CoreEpoch;
         var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
+        // P4: a Tile names plate. Its template is the pack's full tile-name template, or the compact one when the person has no
+        // title (no empty band); the compact template also travels as the plate's `tile`. An aired plate keeps the template it has.
+        var tileNames = IsTileNamesRow(row); var compactId = ""; var compactVersion = 1;
+        var existingPlate = tileNames ? state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(entry)) : null;
+        if (tileNames) {
+            var plate = PlatesOf(row.Id).FirstOrDefault(p => p.SourceId == entry.SourceId);
+            if (plate is null) return Refuse(entry.SourceId.Length == 0 ? NobodyNamedReason : $"{row.Name}: nobody is named for that source.");
+            var pair = GraphicsTileNames.Templates(row, state.Templates);
+            (templateId, version) = plate.HasTitle ? (pair.Full, pair.FullVersion) : (pair.Compact, pair.CompactVersion);
+            (compactId, compactVersion) = (pair.Compact, pair.CompactVersion);
+            if (existingPlate is not null && (existingPlate.TemplateId != templateId || existingPlate.TemplateVersion != version)) {
+                if (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending) (templateId, version) = (existingPlate.TemplateId, existingPlate.TemplateVersion);
+                else {
+                    // Not aired: a title added or removed means the other template. Replace the plate (nothing on screen changes).
+                    var removed = await Send("graphics.instance.remove", new() { ["instanceId"] = existingPlate.InstanceId, ["expectedRevision"] = existingPlate.Revision }, cancellation);
+                    if (!removed.Accepted) return removed;
+                    state = Current(epoch);
+                }
+            }
+        }
         if (templateId.Length == 0) return Refuse($"{row.Name} has no graphic yet. Choose an image or template for it first.");
         var pin = _library.Document.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
         var installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
@@ -540,13 +564,16 @@ public sealed partial class GraphicsPlayoutService
         var palette = declarative ? draft.PaletteWire(_library.EffectivePalette) : null;
         // P2: the slot this row claims on Show (its choice or the family default); never sent when slots are off.
         var (slot, stack) = SlotFields(row, installed);
+        var tileWire = tileNames ? new Dictionary<string, object?> { ["compactTemplateId"] = compactId, ["compactTemplateVersion"] = compactVersion } : null;
         if (state.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } existing) {
+            if (tileNames && identity is null) return Refuse($"{(entry.Label.Length > 0 ? entry.Label : entry.SourceId)}: its video is off, so it has no tile to name yet.");
             var body = new Dictionary<string, object?> {
                 ["instanceId"] = id, ["templateId"] = templateId, ["templateVersion"] = version, ["scope"] = "global", ["sceneId"] = "",
                 ["fields"] = fields, ["style"] = draft.StyleWire(), ["animations"] = motion, ["placement"] = placement, ["image"] = row.Image };
             if (palette is not null) body["palette"] = palette;
             if (identity is not null) body["binding"] = identity;
-            if (_slotsEnabled) { body["slot"] = slot; body["stack"] = stack; }
+            if (_slotsEnabled || tileNames) { body["slot"] = slot; body["stack"] = stack; }
+            if (tileNames) { body["slotGroup"] = row.Id; body["tile"] = tileWire; }
             if (row.SceneTies is not null) AddTieFields(body, row); // P3: only a tied row carries tie keys (vectors stay valid)
             var created = await Send("graphics.instance.create", body, cancellation);
             if (!created.Accepted) return created;
@@ -565,8 +592,10 @@ public sealed partial class GraphicsPlayoutService
         }
         // P2: slot metadata must travel alone (graphics-slot-metadata-must-be-separate), before the cue refresh. It never
         // bumps the revision and never touches Program: an on-air instance occupies its new slot from its next Show.
-        if (_slotsEnabled && (existing.Slot != slot || existing.Stack != stack)) {
-            var moved = await Send("graphics.instance.update", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision, ["target"] = "cue", ["slot"] = slot, ["stack"] = stack }, cancellation);
+        if ((_slotsEnabled || tileNames) && (existing.Slot != slot || existing.Stack != stack || (tileNames && existing.SlotGroup != row.Id))) {
+            var move = new Dictionary<string, object?> { ["instanceId"] = id, ["expectedRevision"] = existing.Revision, ["target"] = "cue", ["slot"] = slot, ["stack"] = stack };
+            if (tileNames) move["slotGroup"] = row.Id;
+            var moved = await Send("graphics.instance.update", move, cancellation);
             if (!moved.Accepted) return moved;
             existing = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
         }
@@ -574,7 +603,8 @@ public sealed partial class GraphicsPlayoutService
         // Update on air (UpdateRowOnAirAsync, target=program, no replayed entrance), never here.
         var designChanged = existing.TemplateVersion != version || existing.Animations != motion;
         var paletteChanged = declarative && !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(existing.Palette), palette);
-        if (!designChanged && !paletteChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity)) {
+        var tileChanged = tileNames && (existing.Tile is null || existing.Tile.CompactTemplateId != compactId || existing.Tile.CompactTemplateVersion != compactVersion);
+        if (!designChanged && !paletteChanged && !tileChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity)) {
             RecordAired(epoch, id, existing.Revision, rowFields);
             return new() { Accepted = true, InstanceId = id, CurrentRevision = existing.Revision, Reason = "Ready." };
         }
@@ -584,6 +614,7 @@ public sealed partial class GraphicsPlayoutService
             update["animations"] = motion;
         }
         if (paletteChanged) update["palette"] = palette;
+        if (tileChanged) update["tile"] = tileWire;
         if (identity is not null) update["binding"] = identity;
         var updated = await Send("graphics.instance.update", update, cancellation);
         if (!updated.Accepted) return updated;
@@ -712,7 +743,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     // ---- plumbing ---------------------------------------------------------------------
-    private string[]? OnProgramIds() => _observe()?.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || i.ShowPending).Select(i => i.InstanceId).ToArray();
+    private string[]? OnProgramIds() => _observe()?.Instances.Where(i => IsOnProgram(i) || IsHeld(i) || IsArmed(i) || i.ShowPending).Select(i => i.InstanceId).ToArray();
     private void Mark(string[]? ids, int delta)
     {
         if (ids is null) return;

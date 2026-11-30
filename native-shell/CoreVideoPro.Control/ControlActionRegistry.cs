@@ -187,6 +187,8 @@ public static class ControlActionRegistry
                 new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames")}),
             new("graphics.cut.ties", "Set scene tie entries for the next cut", "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.",
                 new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with sceneId and suppressEntries")}),
+            new("graphics.group.trigger", "Show or hide a graphics slot group", "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.",
+                new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with slotGroup and action (show or hide)")}),
             new("graphics.instance.create", "Create graphic instance", "Create a hidden native graphic; admission is separate from preparation.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.instance.update", "Update graphic instance", "Prepare a cue or explicitly update Program without replaying the reveal.",

@@ -775,7 +775,7 @@ internal static class StudioWorkspaceLayoutProbe
                 if (!tileBadges.SequenceEqual(["TN"])) failures.Add($"{check}: the Tile names row shows [{string.Join(", ", tileBadges)}], expected TN");
                 checks.Add($"{check}: the rail shows LT on the Guest row, FS on the Sponsor card, TN on the Tile names row and no badge on a Free row");
             }
-            // rail-tile-names-show-refused: Show on the Tile names row says why, inline on the row, and creates nothing.
+            // rail-tile-names-show-refused: with nobody named, Show on the Tile names row says why, inline on the row, and creates nothing.
             {
                 const string check = "rail-tile-names-show-refused";
                 var tileInstance = GraphicsPlayoutService.InstanceIdFor("slots-tile-names", "");
@@ -785,12 +785,15 @@ internal static class StudioWorkspaceLayoutProbe
                 {
                     var before = studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.OnPreview.Count;
                     new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Microsoft.UI.Xaml.Controls.Button)show).Invoke();
-                    await Task.Delay(300); page.UpdateLayout();
+                    await Task.Delay(300);
+                    // The Show now runs through the playout gate, which re-reads the real (empty) snapshot; the probe's injected state is put back.
+                    // A different revision first, so the strip signature changes and the rail redraws from the restored state.
+                    studio.GraphicsPlayout.Observe(Slots(2, held: false)); await Task.Delay(100); studio.GraphicsPlayout.Observe(Slots(1, held: false)); await Task.Delay(100); page.UpdateLayout();
                     var refusals = Card("slots-tile-names") is { } tc ? Texts(tc, "refusal").Where(Visible).Select(t => t.Text).ToArray() : [];
-                    if (!refusals.Any(t => t.Contains(GraphicsTileNamesStub.NotYet))) failures.Add($"{check}: no inline refusal reads the NotYet reason (saw [{string.Join(" | ", refusals)}])");
+                    if (!refusals.Any(t => t.Contains(GraphicsPlayoutService.NobodyNamedReason))) failures.Add($"{check}: no inline refusal reads the nobody-named reason (saw [{string.Join(" | ", refusals)}])");
                     if (studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.OnPreview.Count != before) failures.Add($"{check}: Show on the Tile names row changed the strip");
                 }
-                checks.Add($"{check}: Show on the Tile names row shows the not-yet reason inline and puts nothing on Program or Preview");
+                checks.Add($"{check}: Show on the Tile names row with nobody named shows the plain reason inline and puts nothing on Program or Preview");
             }
             // rail-hint-says-will-replace-guest-name
             {

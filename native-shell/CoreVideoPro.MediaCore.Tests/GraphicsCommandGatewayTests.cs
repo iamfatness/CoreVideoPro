@@ -312,6 +312,34 @@ public sealed class GraphicsCommandGatewayTests
         Assert.Equal(2, sent.Count);
     }
 
+    [Fact]
+    public async Task GroupTriggerNeedsNoInstanceAndValidatesAction()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0], reason: "graphics-group-triggered")); });
+        string Bare(string extra, string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        foreach (var action in new[] { "show", "hide" })
+            Assert.True((await gateway.InvokeAsync("graphics.group.trigger", Bare("\"slotGroup\":\"tile-names\",\"action\":\"" + action + "\"", "grp-" + action))).Accepted);
+        Assert.All(sent, c => Assert.Equal("graphics-group-trigger", c.Type));
+        Assert.Contains("graphics.group.trigger", GraphicsCommandRequest.Actions);
+        foreach (var bad in new[] { "\"slotGroup\":\"g\"", "\"action\":\"show\"", "\"slotGroup\":\"g\",\"action\":\"clear\"", "\"slotGroup\":\"\",\"action\":\"show\"", "\"slotGroup\":7,\"action\":\"show\"",
+            "\"slotGroup\":\"g\",\"action\":\"show\",\"instanceId\":\"x\"", "\"slotGroup\":\"g\",\"action\":\"show\",\"expectedRevision\":1" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare(bad, "grp-bad"), Observed, out _, out _, out _), bad);
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public void TileAndWhileUndrawnTravelOnCreateAndUpdate()
+    {
+        var observed = Observed with { Templates = [new() { TemplateId = "tn", TemplateVersion = 1, Runtime = "declarative", Fields = [new() { Id = "name", Type = "string" }] }] };
+        string Body(string extra) => "{\"schemaVersion\":1,\"requestId\"" + ":\"t1\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        var tile = "\"tile\":{\"compactTemplateId\":\"tn-c\",\"compactTemplateVersion\":1}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", Body("\"instanceId\":\"p1\",\"templateId\":\"tn\",\"templateVersion\":1,\"scope\":\"global\",\"slotGroup\":\"g\"," + tile), observed, out _, out _, out var e1), e1);
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Body("\"instanceId\":\"featured\",\"expectedRevision\":1,\"target\":\"program\",\"whileUndrawn\":true,\"fields\":{}"), observed, out _, out _, out var e2), e2);
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Body("\"instanceId\":\"featured\",\"expectedRevision\":1,\"target\":\"cue\"," + tile), observed, out _, out _, out var e3), e3);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Body("\"instanceId\":\"featured\",\"expectedRevision\":1,\"target\":\"program\",\"whileUndrawn\":\"yes\""), observed, out _, out _, out _));
+    }
+
     private static NativeGraphicsState Observed => new()
     {
         SchemaVersion = 1, CoreEpoch = "test-core",

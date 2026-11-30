@@ -782,7 +782,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
-        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.RowUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
+        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.ToggleUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
             studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row), studio.GraphicsTieScenes);
     }
 
@@ -809,7 +809,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             if (chosen.ActionId == GraphicsPlayoutActions.RowToggle)
             {
                 // The label was drawn when the menu opened; the row may have changed since. Never invert it.
-                var onAir = studio.GraphicsPlayout.RowUp(row.Id).Select(i => i.SourceId).ToArray(); // Held counts as up: toggle on held = Hide (P2).
+                var onAir = studio.GraphicsPlayout.ToggleUp(row.Id).Select(i => i.SourceId).ToArray(); // Held counts as up: toggle on held = Hide (P2); armed Tile names too (P4).
                 if (GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(row, onAir, "", null), chosen.Argument))
                 { _status.Text = chosen.Argument == GraphicsRowToggle.DirectionShow ? $"{row.Name} is already on Program." : $"{row.Name} is not on Program."; return false; }
             }

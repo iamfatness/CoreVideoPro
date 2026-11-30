@@ -86,6 +86,12 @@ public sealed partial class GraphicsPlayoutService
         lock (_hidesQueued) if (!_hidesQueued.Add(rowId)) return RefuseOnRow(instanceIds.FirstOrDefault() ?? InstanceIdFor(rowId, ""), $"{name} is still changing. Press again in a moment.");
         try
         {
+            if (IsTileNamesRow(Row(rowId) ?? new())) {
+                // The group Show is one tracked task per row; once it settles, the Hide is one group trigger.
+                Task<NativeGraphicsOperationResult>? groupShow; lock (_showsInFlight) groupShow = _showsInFlight.GetValueOrDefault(InstanceIdFor(rowId, ""));
+                if (groupShow is not null && await groupShow is { Accepted: false }) return new() { Accepted = true, Reason = $"{name} was not shown, so there is nothing to hide." };
+                return await HideTileNamesAsync(rowId, cancellation);
+            }
             NativeGraphicsOperationResult result = new() { Accepted = true, Reason = $"{name} was not shown, so there is nothing to hide." };
             foreach (var instanceId in instanceIds)
             {

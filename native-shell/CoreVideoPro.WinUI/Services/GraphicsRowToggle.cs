@@ -15,6 +15,7 @@ public static class GraphicsRowToggle
     public static int HideCount(GraphicsPlaylistRow row, IReadOnlyCollection<string> onProgramSourceIds, string sourceId)
     {
         var plan = Plan(row, onProgramSourceIds, sourceId, null);
+        if (row.Kind == GraphicsPlaylistRow.TileNames) return plan.Hide ? 1 : 0; // one group Hide is one gesture: never "Hide 5 graphics?"
         return !plan.Hide ? 0 : plan.HideSourceId.Length > 0 ? onProgramSourceIds.Count(s => s == plan.HideSourceId) : onProgramSourceIds.Count;
     }
 

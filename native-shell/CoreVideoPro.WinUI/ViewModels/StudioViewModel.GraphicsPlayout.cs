@@ -45,8 +45,8 @@ public sealed partial class StudioViewModel
             OnPropertyChanged(nameof(CanTake));
             TakeCommand.NotifyCanExecuteChanged();
         };
-        service.StripChanged += (_, _) => { OnPropertyChanged(nameof(GraphicsStrip)); ArmTiedRows(service); }; // the strip signature carries the core epoch: a respawned core re-arms
-        GraphicsLibrary.Changed += (_, _) => ArmTiedRows(service); // a save or a reload: ArmTiedRowsAsync is a no-op until the ties or the epoch changed
+        service.StripChanged += (_, _) => { OnPropertyChanged(nameof(GraphicsStrip)); ArmTiedRows(service); RefreshTileNames(service); }; // the strip signature carries the core epoch: a respawned core re-arms
+        GraphicsLibrary.Changed += (_, _) => { ArmTiedRows(service); RefreshTileNames(service); }; // a save or a reload: ArmTiedRowsAsync is a no-op until the ties or the epoch changed
         // Thumbnails ask again whenever a row, its template, its Sources text or the show palette can have changed.
         GraphicsLibrary.Changed += (_, _) => RequestRowThumbnails();
         _ = GraphicsThumbnails;
@@ -87,7 +87,7 @@ public sealed partial class StudioViewModel
 
     private void RequestRowThumbnails() => _graphicsThumbnails?.Request(GraphicsLibrary.Document.Playlist);
 
-    private void OnShowInputEditorsChangedForPlayout(object? sender, NotifyCollectionChangedEventArgs e) => RefreshGuestEntries(_graphicsPlayout);
+    private void OnShowInputEditorsChangedForPlayout(object? sender, NotifyCollectionChangedEventArgs e) { RefreshGuestEntries(_graphicsPlayout); RefreshTileNames(_graphicsPlayout); }
 
     // ---- shot layouts (#1076 slice 2) -----------------------------------------------------
     /// <summary>The scene cue path a shot layout uses: the same SelectScene the Scenes page and
@@ -139,6 +139,7 @@ public sealed partial class StudioViewModel
         _graphicsPlayout.Observe(state);
         _graphicsThumbnails?.Observe(state);
         RefreshGuestEntries(_graphicsPlayout);
+        RefreshTileNames(_graphicsPlayout);
         MaybeMigrateTileNames();
     }
 
@@ -188,6 +189,54 @@ public sealed partial class StudioViewModel
         {
             LaunchLog.Write($"graphics: Tile names migration failed: {ex.Message}");
         }
+    }
+
+    // ---- P4 Task 7: Tile names people ------------------------------------------------------------
+    private string _tileNamesSignature = "";
+
+    /// <summary>The routed people a Tile names row may name: assigned Show Input slots of a person kind (Zoom participant, UVC, Blackmagic,
+    /// AJA, NDI, SRT, RTMP) in slot order, then Fixed-route Zoom participants in the Program and Preview scenes. The Sources name is
+    /// only what the operator typed (<c>_sourceDisplayNames</c>); the Zoom name is the participant's own. Screen, Media and Browser
+    /// inputs never qualify.</summary>
+    internal IReadOnlyList<GraphicsTileNameCandidate> TileNameCandidates()
+    {
+        var people = new List<GraphicsTileNameCandidate>(); var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? Zoom(string sourceId) => RoomVideoParticipants.FirstOrDefault(p => "zoom:" + p.Id == sourceId)?.Name;
+        string? SourcesName(string sourceId) => _sourceDisplayNames.TryGetValue(sourceId, out var name) && !string.IsNullOrWhiteSpace(name) ? name : null;
+        string Title(string sourceId) => _sourceSecondaryLines.TryGetValue(sourceId, out var title) ? title : "";
+        foreach (var editor in ShowInputEditors.OrderBy(e => e.SlotNumber)) {
+            if (!editor.IsAssigned || editor.SourceId is not { Length: > 0 } sourceId || !seen.Add(sourceId)) continue;
+            var person = editor.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.UvcWebcam or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.Ndi or ShowInputKind.SrtIngest or ShowInputKind.RtmpIngest;
+            if (!person) continue;
+            people.Add(new(sourceId, editor.SlotNumber, true, editor.Kind != ShowInputKind.ZoomParticipant, SourcesName(sourceId), Title(sourceId), Zoom(sourceId)));
+        }
+        var next = 1000; // Fixed routes follow the numbered slots
+        foreach (var sceneId in new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal))
+            foreach (var route in GetMutableRoutes(sceneId!)) {
+                if (route.Mode != SourceRouteMode.Fixed || !route.Visible || route.ParticipantId is not { Length: > 0 } pid) continue;
+                var sourceId = "zoom:" + pid;
+                if (!seen.Add(sourceId)) continue;
+                people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), Zoom(sourceId)));
+            }
+        return people;
+    }
+
+    /// <summary>After <see cref="RefreshGuestEntries"/>: hand the service the routed people and let it keep its plates in step. Signature-gated
+    /// (people, hidden people, and what the strip shows of the plates), and the sync runs off the press path.</summary>
+    private void RefreshTileNames(GraphicsPlayoutService? service)
+    {
+        if (service is null) return;
+        var rows = GraphicsLibrary.Document.Playlist.Where(r => r.Kind == GraphicsPlaylistRow.TileNames).ToArray();
+        if (rows.Length == 0) { if (_tileNamesSignature.Length > 0) { _tileNamesSignature = ""; service.ObserveTileNames([]); } return; }
+        var people = TileNameCandidates();
+        var strip = service.Strip;
+        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}")) + "#" +
+            string.Join('|', rows.Select(r => r.Id + ":" + r.TemplateId + ":" + string.Join(',', r.HiddenSourceIds ?? []))) + "#" +
+            strip.OnProgram.Count + ":" + strip.Armed.Count + ":" + strip.Held.Count + ":" + (_bridge.LastSnapshot?.Graphics?.Instances.Count ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "");
+        if (signature == _tileNamesSignature) return;
+        _tileNamesSignature = signature;
+        service.ObserveTileNames(people);
+        _ = service.SyncTileNamesAsync().ContinueWith(task => { if (task.IsFaulted) LaunchLog.Write("graphics: Tile names sync failed: " + task.Exception?.GetBaseException().Message); }, TaskScheduler.Default);
     }
 
     private void RefreshGuestEntries(GraphicsPlayoutService? service)

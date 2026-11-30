@@ -65,6 +65,7 @@
     {"id": "graphics.authority.set", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.slots.configure", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.cut.ties", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.group.trigger", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.instance.create", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.instance.update", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.instance.cue", "mac": "blocked", "blockedOn": "GFX"},

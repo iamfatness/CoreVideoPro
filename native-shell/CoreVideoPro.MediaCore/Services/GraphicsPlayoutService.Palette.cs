@@ -14,7 +14,7 @@ public sealed partial class GraphicsPlayoutService
     public IReadOnlyDictionary<string, string>? DesiredPalette(NativeGraphicsInstance instance)
     {
         if (RowOf(instance.InstanceId) is not { } row) return null;
-        var templateId = row.Image?.TemplateId ?? row.TemplateId;
+        var templateId = IsTileNamesRow(row) ? instance.TemplateId : row.Image?.TemplateId ?? row.TemplateId; // a plate's own pack template
         if (templateId.Length == 0 || !GraphicsPaletteMigration.Declarative(templateId) || !GraphicsPaletteMigration.Declarative(instance.TemplateId)) return null;
         return _library.EffectivePalette.Resolve(row.BrandOverrides);
     }

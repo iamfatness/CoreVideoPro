@@ -103,7 +103,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
     public static Dictionary<string, object?>? RequestFor(GraphicsPlaylistRow row, NativeGraphicsState state, GraphicsShowDocument document,
         IReadOnlyDictionary<string, string>? palette, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null)
     {
-        if (row.IsNonInstance || GraphicsTileNamesStub.Is(row)) return null;
+        if (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames) return null;
         var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
         if (templateId.Length == 0) return null;
         if (state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is not { } installed) return null;

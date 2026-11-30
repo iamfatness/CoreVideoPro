@@ -121,13 +121,15 @@ public static class GraphicsCommandRequest
     {
         ["graphics.automation.configure"] = ["configuration","expectedAutomationRevision"], ["graphics.automation.control"] = ["action","mode","expectedAutomationRevision","expectedActivationRevision"],
         ["graphics.authority.set"] = ["family", "authority"],
-        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
-        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder"],
+        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "tile"],
+        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "tile", "whileUndrawn"],
         ["graphics.instance.cue"] = ["rideTake", "cueOwner"], ["graphics.instance.trigger"] = ["action", "target", "cueOwner"],
         ["graphics.clock.control"] = ["action","configuration","expectedClockRevision"],
         ["graphics.slots.configure"] = ["replaceTiming", "lowerThirdSuspendsTileNames"],
         // P3: arms (or clears) "no tie entries" for the next cut into a scene. No instance; an operator-lane command.
         ["graphics.cut.ties"] = ["sceneId", "suppressEntries"],
+        // P4: one atomic Show or Hide of every instance in a slot group (Tile names). No instance, an operator-lane command.
+        ["graphics.group.trigger"] = ["slotGroup", "action"],
         ["graphics.instance.remove"] = [], ["graphics.program.clear"] = ["channel"],
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
         ["graphics.template.remove"] = ["templateId", "templateVersion"],
@@ -184,6 +186,8 @@ public static class GraphicsCommandRequest
                 if (property.Name == "followScene") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-scope"; return false; } continue; }
                 // P3 final review I1: the row's rail position, an integer 0..65535 (GraphicsSceneTies.h kMaxTieOrder).
                 if (property.Name == "tieOrder") { if (!Integer(property.Value, 0) || property.Value.GetDouble() > GraphicsSceneTieRules.MaxTieOrder) { error = "invalid-scope"; return false; } continue; }
+                if (property.Name == "tile") { if (property.Value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null)) { error = "invalid-tile-binding"; return false; } continue; }
+                if (property.Name == "whileUndrawn") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || action != "graphics.instance.update") return false; continue; }
                 if (property.Name == "suppressEntries") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-cut-ties"; return false; } continue; }
                 if(property.Name is "includeThumbnails" or "rideTake" or "stack" or "lowerThirdSuspendsTileNames") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
                 if (property.Name == "retainSubjects")
@@ -211,7 +215,7 @@ public static class GraphicsCommandRequest
             if (body.TryGetProperty("cueOwner", out var cueOwner) &&
                 (!Id(cueOwner.GetString()!) || (action == "graphics.instance.trigger" && Text(body, "action") != "uncue")))
                 return false;
-            var libraryAction = action.StartsWith("graphics.automation.",StringComparison.Ordinal) || action=="graphics.authority.set" || action=="graphics.slots.configure" || action=="graphics.cut.ties" || action.StartsWith("graphics.template.", StringComparison.Ordinal);
+            var libraryAction = action.StartsWith("graphics.automation.",StringComparison.Ordinal) || action=="graphics.authority.set" || action=="graphics.slots.configure" || action=="graphics.cut.ties" || action=="graphics.group.trigger" || action.StartsWith("graphics.template.", StringComparison.Ordinal);
             if(action=="graphics.automation.control" && (Text(body,"action") is "arm" or "enable-automatic") &&
                 (!body.TryGetProperty("expectedAutomationRevision",out var armRevision) || !Integer(armRevision,1) || !body.TryGetProperty("expectedActivationRevision",out var activationRevision) || !Integer(activationRevision,1) || Text(body,"mode") is not ("automatic" or "rehearsal"))) return false;
             if(action=="graphics.automation.control" && Text(body,"action")=="enable-automatic" && Text(body,"mode")!="automatic") return false;
@@ -244,6 +248,8 @@ public static class GraphicsCommandRequest
                 var scope = body.TryGetProperty("scope", out _) ? Text(body, "scope") : observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.Scope ?? "";
                 if (!TieScopeValid(body, scope)) return false;
             }
+            if (action == "graphics.group.trigger" && (body.TryGetProperty("instanceId", out _) || body.TryGetProperty("expectedRevision", out _) || Text(body, "slotGroup").Length == 0 ||
+                Text(body, "action") is not ("show" or "hide"))) { error = "invalid-group-trigger"; return false; }
             if (action == "graphics.cut.ties" && (!body.TryGetProperty("sceneId", out var cutScene) || cutScene.ValueKind != JsonValueKind.String || !body.TryGetProperty("suppressEntries", out var suppress) ||
                 (cutScene.GetString()!.Length == 0 && suppress.ValueKind == JsonValueKind.True))) { error = "invalid-cut-ties"; return false; }
             if (action == "graphics.slots.configure" && (!body.TryGetProperty("replaceTiming", out _) || !body.TryGetProperty("lowerThirdSuspendsTileNames", out _))) { error = "invalid-slot-settings"; return false; }

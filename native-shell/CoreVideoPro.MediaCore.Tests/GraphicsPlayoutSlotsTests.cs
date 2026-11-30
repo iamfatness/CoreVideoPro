@@ -581,12 +581,14 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
     // ---- Task 8: Tile names stub, one-guest layouts --------------------------------------------
     private static readonly GraphicsPlaylistRow TileNamesRow = new() { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names" };
 
-    [Fact] public async Task TileNamesRowRefusesShowAndCreatesNothing()
+    [Fact] public async Task TileNamesRowWithNobodyNamedRefusesShowAndCueAndCreatesNothing()
     {
+        // P4 Task 7: the P2 stub refusal is gone. With nobody named the row refuses with the plain reason and still sends nothing.
         var (_, service) = await Build(true, GuestRow, TileNamesRow);
         var entry = GraphicsPlayoutService.EntryFor(TileNamesRow);
-        foreach (var result in new[] { await service.PlayInAsync(entry), await service.ToPreviewAsync(entry), await service.EnsureInstanceAsync(entry) })
-        { Assert.False(result.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, result.Reason); }
+        foreach (var result in new[] { await service.PlayInAsync(entry), await service.ToPreviewAsync(entry) })
+        { Assert.False(result.Accepted); Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, result.Reason); }
+        Assert.False((await service.EnsureInstanceAsync(entry)).Accepted);
         Assert.Empty(Commands);
         Assert.Empty(_state.Instances);
     }
@@ -736,12 +738,12 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
     {
         var (library, service) = await Build(true, GuestRow, TileNamesRow);
         Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "tn", Name = "Names only", RowIds = ["tile-names"] }]), library.Status);
-        Assert.Equal(GraphicsTileNamesStub.NotYet, service.LayoutBlockedReason(service.Layout("tn")!));
+        Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, service.LayoutBlockedReason(service.Layout("tn")!));
         var cue = await service.CueLayoutAsync("tn", (_, _) => Task.FromResult(true), null);
-        Assert.False(cue.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, cue.Reason);
+        Assert.False(cue.Accepted); Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, cue.Reason);
         var taken = false;
         var take = await service.CueAndTakeLayoutAsync("tn", (_, _) => Task.FromResult(true), null, null, _ => { taken = true; return Task.FromResult<string?>(null); });
-        Assert.False(take.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, take.Reason); Assert.False(taken);
+        Assert.False(take.Accepted); Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, take.Reason); Assert.False(taken);
         Assert.Empty(Commands);
     }
 
@@ -754,15 +756,15 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.True(result.Accepted, result.Reason); Assert.EndsWith(" Tile names: not available yet.", result.Reason);
     }
 
-    [Fact] public async Task FKeyAndRowToggleRefuseTheTileNamesRowWithNotYet()
+    [Fact] public async Task FKeyAndRowToggleRefuseTheTileNamesRowWhenNobodyIsNamed()
     {
         // The F-key and graphics.row.toggle both plan a Show for a row with nothing on air and call PlayInAsync with the row's entry.
         var row = TileNamesRow with { Hotkey = "F6" };
         var (_, service) = await Build(true, GuestRow, row);
         Assert.Empty(service.RowUp(row.Id));
         var shown = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(row));
-        Assert.False(shown.Accepted); Assert.Equal(GraphicsTileNamesStub.NotYet, shown.Reason);
-        Assert.Equal(GraphicsTileNamesStub.NotYet, service.Status);
+        Assert.False(shown.Accepted); Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, shown.Reason);
+        Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, service.Status);
         Assert.Empty(Commands);
     }
 }

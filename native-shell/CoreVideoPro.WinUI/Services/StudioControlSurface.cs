@@ -82,7 +82,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.instance.create", "graphics.instance.update", "graphics.instance.cue",
         "graphics.clock.control", "graphics.instance.trigger", "graphics.instance.remove", "graphics.program.clear",
         "graphics.template.select", "graphics.cue.create", "graphics.studio.assign", "graphics.image.import", "graphics.logo.import", "graphics.cue.select", "graphics.cue.action", "graphics.cue.save", "graphics.saved.restore",
-        "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.slots.configure", "graphics.cut.ties", "graphics.automation.configure", "graphics.automation.control",
+        "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.slots.configure", "graphics.cut.ties", "graphics.group.trigger", "graphics.automation.configure", "graphics.automation.control",
         // Graphics playout (#1076): the ids the Graphics tab, the F-key router and Companion share.
         "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.show.export", "graphics.show.import", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
@@ -497,6 +497,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.authority.set":
             case "graphics.slots.configure":
             case "graphics.cut.ties":
+            case "graphics.group.trigger":
             case "graphics.template.list":
             {
                 var result = await _vm.InvokeGraphicsActionAsync(actionId, Str(args, 0)).ConfigureAwait(true);
@@ -687,6 +688,9 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var rowId = Str(args, 0); var sourceId = Str(args, 1);
                 if (RowToggleRefusal(_vm.GraphicsPlayout.Row, rowId) is { } missing) return missing;
                 var row = _vm.GraphicsPlayout.Row(rowId)!;
+                // P4: Tile names is one group Show or Hide (armed counts as up); the service owns the whole decision.
+                if (row.Kind == GraphicsPlaylistRow.TileNames)
+                    return GraphicsResult(await _vm.GraphicsPlayout.ToggleTileNamesAsync(rowId, args.Count > 2 ? Str(args, 2) : null).ConfigureAwait(true));
                 // P1 final review I2: a toggle while this row's Show is still pending means Hide once it settles, never a
                 // second Show (the strip has not caught up yet). A named source toggles only its own instance.
                 var pendingShows = _vm.GraphicsPlayout.ShowsPending(rowId);

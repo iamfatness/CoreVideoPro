@@ -829,6 +829,20 @@
       ]
     },
     {
+      "Id": "graphics.group.trigger",
+      "Title": "Show or hide a graphics slot group",
+      "Description": "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.",
+      "OscAddress": "/cvp/graphics/group/trigger",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "Versioned JSON graphics request with slotGroup and action (show or hide)"
+        }
+      ]
+    },
+    {
       "Id": "graphics.instance.create",
       "Title": "Create graphic instance",
       "Description": "Create a hidden native graphic; admission is separate from preparation.",
