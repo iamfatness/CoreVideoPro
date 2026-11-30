@@ -421,6 +421,21 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   shell sends it when the snapshot carries a row it no longer shows. Lock order:
   registry mutex, then thumbnails mutex. Library thumbnails stay 320×180 via
   `graphicsThumbnailSize`.
+- **Template catalog by revision (finish task F.0).** The core no longer sends the ~184 KB template catalog in every snapshot and
+  graphics reply to the WinUI shell. `MediaCoreSupervisor` opts in at the handshake (`graphicsCatalog: "fetch"`); the snapshot then
+  carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision, builtIn?,
+  tileName?}`). `GraphicsTemplateCatalogCache` (MediaCore, owned by `MediaCoreBridgeService`) puts the full rows back into
+  `NativeGraphicsState.Templates` in `SyncCoreAsync`, before `PublishSnapshot` and before the reply reaches the caller, so every
+  consumer (Designer, Builder, packs, export/import, tile names, playout, the gateway) reads the full catalog exactly as before and
+  none of them changed. Rows whose summary revision moved are fetched with `graphics-template-catalog-fetch` (8 per request, see
+  `volt-native-instances.md`) on a background loop that never sends while an operator command is waiting or in flight
+  (`MediaCoreSyncScheduler.CommandActive`); operator commands never wait for it. A moved row keeps its previous full row until the new
+  one arrives; a row never fetched yet (cold start, new epoch, a fresh install) is left out until it arrives, never shown without its
+  fields and layers; a row the summary drops is gone at once. Arrival triggers one immediate poll so the rows show without waiting for
+  the timer. A failed fetch retries after 1, 4 and 16 s, then every 16 s (logged once to `media-core.log`). A new core epoch, or the
+  core stopping, drops the cache. The **Mac shell does not opt in** and still reads the full catalog from every snapshot (option (b)
+  of F.0; the Swift catalog readers and their scripted-core tests were left untouched). The control API's raw `native.graphics`
+  observation shows the summary rows for an opted-in core.
 - **Row thumbnails (shell, P2).** `GraphicsRowThumbnails` (MediaCore) asks for each playlist row's picture and
   `GraphicsThumbnailImageCache` (WinUI, 32 `BitmapImage`s, UI thread only) turns the PNG into a bitmap. The rail and Manage
   rows carry a fixed 64x36 box (F-key badge, thumbnail, name); the `Image` inside it is written in place and only when the

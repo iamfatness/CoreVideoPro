@@ -53,6 +53,18 @@ class GraphicsInstances {
   std::vector<GraphicsInstanceThumbnails::Fetched> fetchThumbnails(const std::vector<std::string>& keys) const {
     return templates_.fetchInstanceThumbnails(keys);
   }
+  // Finish task F.0: once a shell opts in (handshake "graphicsCatalog":"fetch"),
+  // the snapshot carries templatesByFetch and a summary row per template
+  // instead of the full catalog; the full rows come from fetchTemplateCatalog.
+  // Without the opt-in (the Mac shell, QA tools, tests) the snapshot carries the
+  // full catalog exactly as before. Both name templatesRevision. Sticky; called
+  // under the control owner like every other state change.
+  void setTemplateCatalogByFetch(bool byFetch);
+  // Full catalog rows by key (at most 8). Thread-safe without coreMutex: it
+  // reads only the registry's published lease (an atomic load).
+  GraphicsTemplateRegistry::CatalogFetch fetchTemplateCatalog(const std::vector<std::pair<std::string, int>>& keys) const {
+    return templates_.fetchCatalog(keys);
+  }
   bool hasCue() const;
   // Take: every cued instance whose cue is ready and opted in (rideTake) goes
   // to Program from its cue and leaves Preview. Rehearsal cues stay put.
@@ -386,6 +398,7 @@ class GraphicsInstances {
   std::string authoringKey_;
   rpc::Json authoringInput_,authoringState_;
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> templatesPublication_;
+  bool templateCatalogByFetch_ = false;
   rpc::Json snapshot_ = rpc::Json::Object{{"schemaVersion", 1}, {"instances", rpc::Json::Array{}}};
 };
 }  // namespace corevideo::graphics

@@ -125,6 +125,16 @@ class MediaCore {
   std::vector<graphics::GraphicsInstanceThumbnails::Fetched> graphicsThumbnailsUnlocked(const std::vector<std::string>& keys) const {
     return graphicsInstances_.fetchThumbnails(keys);
   }
+  // Finish task F.0: full template catalog rows for graphics-template-catalog-fetch.
+  // Called WITHOUT coreMutex by the RPC loop: it reads only the registry's
+  // published lease (an atomic load), so the fetch never queues for the core lock.
+  graphics::GraphicsTemplateRegistry::CatalogFetch graphicsTemplateCatalogUnlocked(
+      const std::vector<std::pair<std::string, int>>& keys) const {
+    return graphicsInstances_.fetchTemplateCatalog(keys);
+  }
+  // The handshake opt-in ("graphicsCatalog":"fetch"): snapshots carry the
+  // catalog summary and templatesRevision instead of the full rows. Under coreMutex.
+  void setGraphicsTemplateCatalogByFetch(bool byFetch) { graphicsInstances_.setTemplateCatalogByFetch(byFetch); }
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).

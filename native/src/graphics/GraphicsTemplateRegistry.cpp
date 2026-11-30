@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <set>
 
 namespace corevideo::graphics {
 using rpc::Json;
@@ -132,12 +133,52 @@ std::string GraphicsTemplateRegistry::admit(std::shared_ptr<Job> job) {
   wake_.notify_one();
   return "template-install-queued";
 }
+namespace {
+// Structural equality with a shared-lease fast path: unchanged rows reuse the
+// document's own subtrees and the stored thumbnail, so most comparisons stop at
+// a pointer check.
+bool sameJson(const Json& a, const Json& b) {
+  const auto& left = a.value();
+  const auto& right = b.value();
+  if (left.index() != right.index()) return false;
+  switch (left.index()) {
+    case 0: return true;
+    case 1: return std::get<bool>(left) == std::get<bool>(right);
+    case 2: return std::get<double>(left) == std::get<double>(right);
+    case 3: {
+      const auto& x = std::get<Json::StringValue>(left);
+      const auto& y = std::get<Json::StringValue>(right);
+      return x == y || (x && y && *x == *y);
+    }
+    case 4: {
+      const auto& x = std::get<Json::ArrayValue>(left);
+      const auto& y = std::get<Json::ArrayValue>(right);
+      if (x == y) return true;
+      if (!x || !y || x->size() != y->size()) return false;
+      for (size_t i = 0; i < x->size(); ++i) if (!sameJson((*x)[i], (*y)[i])) return false;
+      return true;
+    }
+    default: {
+      const auto& x = std::get<Json::ObjectValue>(left);
+      const auto& y = std::get<Json::ObjectValue>(right);
+      if (x == y) return true;
+      if (!x || !y || x->size() != y->size()) return false;
+      for (auto i = x->begin(), j = y->begin(); i != x->end(); ++i, ++j)
+        if (i->first != j->first || !sameJson(i->second, j->second)) return false;
+      return true;
+    }
+  }
+}
+}  // namespace
+
 void GraphicsTemplateRegistry::publishLocked() {
   auto publication = std::make_shared<Publication>();
-  Json::Array catalog, installs;
+  using Key = std::pair<std::string, int>;
+  std::vector<std::pair<Key, Json>> built;
+  Json::Array installs;
   const auto thumbnail=[&](const std::pair<std::string,int>& key)->Json {const auto found=thumbnails_.find(key);return found==thumbnails_.end()?Json::Object{{"state",thumbnailsRequested_?"pending":"not-requested"}}:found->second;};
   for (const auto& preset : {"compact-solid", "minimal-accent", "broadcast"})
-    catalog.emplace_back(Json::Object{{"templateId", preset}, {"templateVersion", 1}, {"name", preset}, {"family", "lower-third"}, {"runtime", "compatibility"},{"thumbnail",thumbnail({preset,1})}});
+    built.emplace_back(Key{preset, 1}, Json::Object{{"templateId", preset}, {"templateVersion", 1}, {"name", preset}, {"family", "lower-third"}, {"runtime", "compatibility"},{"thumbnail",thumbnail({preset,1})}});
   for (const auto& [key, definition] : definitions_) {
     // The row IS the exact package document plus the core's own keys below
     // (runtime, thumbnail, packageRoot, pack, builtIn, tileName, manifestHash),
@@ -155,8 +196,40 @@ void GraphicsTemplateRegistry::publishLocked() {
       if (const auto variant = metadata->getString("tileName"); variant == "full" || variant == "compact") row["tileName"] = variant;
     std::string hash; static constexpr char hex[] = "0123456789abcdef";
     for (auto byte : definition->hash()) { hash += hex[byte >> 4]; hash += hex[byte & 15]; }
-    row["manifestHash"] = std::move(hash); catalog.emplace_back(std::move(row));
+    row["manifestHash"] = std::move(hash); built.emplace_back(key, Json(std::move(row)));
   }
+  // F.0: a row keeps the revision at which it last changed; any added, changed
+  // or removed row moves templatesRevision. Publishes that change no row (row
+  // thumbnails, install progress) keep the previous catalog leases as they are.
+  auto rows = std::make_shared<std::map<Key, Publication::CatalogRow>>();
+  const uint64_t next = templatesRevision_ + 1;
+  bool changed = !catalogRows_ || catalogRows_->size() != built.size();
+  for (auto& [key, row] : built) {
+    const Publication::CatalogRow* old = nullptr;
+    if (catalogRows_) if (const auto found = catalogRows_->find(key); found != catalogRows_->end()) old = &found->second;
+    if (old && sameJson(old->row, row)) rows->emplace(key, *old);
+    else { changed = true; rows->emplace(key, Publication::CatalogRow{std::move(row), next}); }
+  }
+  const auto previous = std::atomic_load(&publication_);
+  if (!changed && previous) {
+    publication->catalog = previous->catalog; publication->catalogSummary = previous->catalogSummary;
+    publication->catalogRows = previous->catalogRows;
+  } else {
+    templatesRevision_ = next;
+    Json::Array catalog, summary;
+    for (const auto& item : built) {
+      const auto& key = item.first;
+      const auto& entry = rows->at(key);
+      catalog.push_back(entry.row);
+      Json::Object brief{{"templateId", key.first}, {"templateVersion", key.second}, {"revision", double(entry.revision)}};
+      if (const auto* builtIn = entry.row.get("builtIn"); builtIn && builtIn->asBool()) brief["builtIn"] = true;
+      if (const auto tileName = entry.row.getString("tileName"); !tileName.empty()) brief["tileName"] = tileName;
+      summary.emplace_back(std::move(brief));
+    }
+    publication->catalog = std::move(catalog); publication->catalogSummary = std::move(summary);
+    catalogRows_ = rows; publication->catalogRows = std::move(rows);
+  }
+  publication->templatesRevision = templatesRevision_;
   for (const auto& job : history_) {
     Json::Object row{{"clientId", job->client}, {"requestId", job->request}, {"state", job->state}, {"reason", job->reason}};
     // A pack install names its folder and, on failure, the first lint problem.
@@ -164,12 +237,29 @@ void GraphicsTemplateRegistry::publishLocked() {
     if (!job->detail.empty()) row["detail"] = job->detail;
     installs.emplace_back(std::move(row));
   }
-  publication->definitions = definitions_; publication->catalog = std::move(catalog); publication->installs = std::move(installs);
+  publication->definitions = definitions_; publication->installs = std::move(installs);
   publication->packs = packs_;
   publication->instanceThumbnails = instanceThumbnails_.snapshot(&publication->instanceThumbnailsRevision);
   publication->thumbnailPalette = Json::Object{{"revision", double(thumbnailPaletteRevision_)}, {"palette", thumbnailPalette_}};
   publication->encodedAssetBytes = assetBytes_; publication->documentBytes = documentBytes_;
   std::atomic_store(&publication_, std::shared_ptr<const Publication>(std::move(publication)));
+}
+GraphicsTemplateRegistry::CatalogFetch GraphicsTemplateRegistry::fetchCatalog(const std::vector<std::pair<std::string, int>>& keys) const {
+  CatalogFetch out;
+  // The published lease only: no registry mutex, no copy of a document.
+  const auto publication = poll();
+  if (!publication || !publication->catalogRows) return out;
+  out.revision = publication->templatesRevision;
+  const auto& rows = *publication->catalogRows;
+  std::set<std::pair<std::string, int>> seen;
+  for (const auto& key : keys) {
+    if (seen.size() == kMaxCatalogFetch) break;
+    if (!seen.insert(key).second) continue;
+    if (const auto found = rows.find(key); found != rows.end())
+      out.rows.push_back({key.first, key.second, found->second.revision, found->second.row});
+    else out.missing.push_back(key);
+  }
+  return out;
 }
 std::shared_ptr<const GraphicsTemplate> GraphicsTemplateRegistry::prepare(const std::string& manifest, const std::string& packageRoot,
     std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>>& newAssets, uint64_t& addedBytes, std::string& error) {

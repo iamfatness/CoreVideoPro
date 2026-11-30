@@ -78,7 +78,7 @@ public static class EngineHostWire
         return type.GetString() switch
         {
             "handshake" or "ping" or "snapshot" or "zoom-snapshot" or "list-capture-devices" or
-            "get-output-session" => true,
+            "get-output-session" or "graphics-template-catalog-fetch" => true,
             "media-core-sync" => payload.TryGetProperty("commands", out var commands) &&
                 commands.ValueKind == JsonValueKind.Array && commands.GetArrayLength() == 0,
             _ => false

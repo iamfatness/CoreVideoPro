@@ -169,6 +169,39 @@ std::optional<Json> JsonRpcServer::handleThumbnailFetchWithoutCore(const Json& r
       {"missing", std::move(missing)}});
 }
 
+std::optional<Json> JsonRpcServer::handleTemplateCatalogFetchWithoutCore(const Json& request) {
+  if (!hasType(request, "graphics-template-catalog-fetch")) return std::nullopt;
+  if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
+    return std::nullopt;  // the locked path answers incompatible-protocol
+  const Json id = requestId(request);
+  // 1..8 {templateId, templateVersion} keys, the rows the summary says moved.
+  const Json* templates = request.get("templates");
+  if (!templates || !templates->isArray() || templates->asArray().empty() ||
+      templates->asArray().size() > graphics::GraphicsTemplateRegistry::kMaxCatalogFetch)
+    return failure(id, "invalid-template-catalog-fetch", "templates must list 1 to 8 {templateId, templateVersion} keys.");
+  std::vector<std::pair<std::string, int>> wanted;
+  for (const auto& key : templates->asArray()) {
+    const Json* templateId = key.isObject() ? key.get("templateId") : nullptr;
+    const Json* templateVersion = key.isObject() ? key.get("templateVersion") : nullptr;
+    const bool valid = templateId && templateId->isString() && !templateId->asString().empty() && templateId->asString().size() <= 128 &&
+        templateVersion && templateVersion->isNumber() && templateVersion->asNumber() >= 1 && templateVersion->asNumber() <= 1'000'000 &&
+        templateVersion->asNumber() == static_cast<double>(static_cast<int>(templateVersion->asNumber()));
+    if (!valid) return failure(id, "invalid-template-catalog-fetch", "Each key needs a short templateId and a whole templateVersion of 1 or more.");
+    wanted.emplace_back(templateId->asString(), static_cast<int>(templateVersion->asNumber()));
+  }
+  // Shared leases from the published catalog; the caller serializes the reply
+  // with no lock held.
+  const auto fetched = mediaCore_.graphicsTemplateCatalogUnlocked(wanted);
+  Json::Array rows, missing;
+  for (const auto& entry : fetched.rows)
+    rows.emplace_back(Json::Object{{"templateId", entry.templateId}, {"templateVersion", entry.templateVersion},
+        {"revision", double(entry.revision)}, {"row", entry.row}});
+  for (const auto& key : fetched.missing)
+    missing.emplace_back(Json::Object{{"templateId", key.first}, {"templateVersion", key.second}});
+  return success(id, Json::Object{{"type", "graphics-template-catalog-fetch"}, {"templatesRevision", double(fetched.revision)},
+      {"templates", std::move(rows)}, {"missing", std::move(missing)}});
+}
+
 Json JsonRpcServer::handle(const Json& request) {
   const Json id = requestId(request);
   const std::string type = request.getString("type");
@@ -180,8 +213,16 @@ Json JsonRpcServer::handle(const Json& request) {
   }
 
   if (hasType(request, "handshake")) {
-    return success(id, Json::Object{{"type", "handshake"}, {"profile", mediaCore_.profile()},
-        {"protocolVersion", contracts::toJson(contracts::ProtocolVersion{1, 0})}, {"processEpoch", processEpoch_}});
+    Json::Object reply{{"type", "handshake"}, {"profile", mediaCore_.profile()},
+        {"protocolVersion", contracts::toJson(contracts::ProtocolVersion{1, 0})}, {"processEpoch", processEpoch_}};
+    // F.0: a shell that fetches the template catalog by revision opts in here
+    // (the WinUI shell); its snapshots then carry only the catalog summary. A
+    // shell that does not (the Mac shell) keeps the full catalog. Sticky.
+    if (request.getString("graphicsCatalog") == "fetch") {
+      mediaCore_.setGraphicsTemplateCatalogByFetch(true);
+      reply["graphicsCatalog"] = "fetch";
+    }
+    return success(id, std::move(reply));
   }
 
   if (hasType(request, "ping")) {
@@ -191,6 +232,7 @@ Json JsonRpcServer::handle(const Json& request) {
   // The live loop answers these before taking coreMutex; direct callers too.
   if (auto comms = handleCommsWithoutCore(request)) return std::move(*comms);
   if (auto thumbnails = handleThumbnailFetchWithoutCore(request)) return std::move(*thumbnails);
+  if (auto catalog = handleTemplateCatalogFetchWithoutCore(request)) return std::move(*catalog);
 
   if (hasType(request, "zoom-media-spine-sync")) {
     const Json* payload = request.get("spinePayload");
@@ -1323,6 +1365,14 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           // response-assembly slot, so an operator command never waits on one.
           h0 = std::chrono::steady_clock::now();
           lockFreeResponse = handleThumbnailFetchWithoutCore(*request);
+          h1 = std::chrono::steady_clock::now();
+        }
+        if (reqType == "graphics-template-catalog-fetch") {
+          // Finish task F.0: full template rows by revision. Read from the
+          // registry's published lease: no coreMutex, no response-assembly
+          // slot, so an operator command never waits on a catalog fetch.
+          h0 = std::chrono::steady_clock::now();
+          lockFreeResponse = handleTemplateCatalogFetchWithoutCore(*request);
           h1 = std::chrono::steady_clock::now();
         }
         if (reqType == "zoom-snapshot") {

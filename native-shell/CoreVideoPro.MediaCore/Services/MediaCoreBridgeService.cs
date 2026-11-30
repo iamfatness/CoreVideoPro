@@ -6,6 +6,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
 {
     private readonly MediaCoreSupervisor _supervisor;
     private readonly MediaCoreSyncScheduler _syncScheduler = new();
+    private readonly GraphicsTemplateCatalogCache _templateCatalog;
     private readonly AudioMonitorControlCoordinator _audioMonitorControl;
     private readonly AudioRouteControlCoordinator _audioRouteControl;
     private readonly ControlSnapshotRecoveryTracker _controlRecovery = new();
@@ -36,6 +37,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         _time = timeProvider ?? TimeProvider.System;
         _supervisor = supervisor ?? new MediaCoreSupervisor();
         _rosterFacts = new LatestRosterFactMailbox(PublishRosterFact);
+        _templateCatalog = new GraphicsTemplateCatalogCache((keys, cancellation) => _supervisor.FetchGraphicsTemplateCatalogAsync(keys, cancellation),
+            () => _syncScheduler.CommandActive, log: message => DiagnosticLog.Write("media-core.log", message));
+        _templateCatalog.CatalogArrived += () => _ = RefreshAfterTemplateCatalogAsync();
         _audioMonitorControl = new AudioMonitorControlCoordinator(
             commands => SyncAsync(commands), () => PollSnapshotAsync());
         _audioRouteControl = new AudioRouteControlCoordinator(
@@ -169,6 +173,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             _rosterRecoveryInFlight = false;
             _rosterFacts.Reset();
             _sessionStartedAt = null;
+            _templateCatalog.Reset();
             _spinePayloadFactory = null;
             _spineFactoryVersion++;
         }
@@ -402,8 +407,19 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             commands,
             elapsedMs ?? GetElapsedMs(),
             cancellationToken).ConfigureAwait(false);
+        // F.0: the core sends a catalog summary; every consumer (and this caller) sees the full rows from the cache.
+        if (snapshot.Graphics is { TemplatesByFetch: true } graphics)
+            snapshot = snapshot with { Graphics = _templateCatalog.Apply(graphics) };
         PublishSnapshot(snapshot);
         return snapshot;
+    }
+
+    // Fetched catalog rows arrived: publish them now rather than at the next timer poll. A busy sync slot is fine: the next
+    // poll or command applies them anyway.
+    private async Task RefreshAfterTemplateCatalogAsync()
+    {
+        try { if (Running) await PollSnapshotAsync().ConfigureAwait(false); }
+        catch (Exception) { }
     }
 
     public async Task<NativeMediaCoreStateSnapshot> PollSnapshotAsync(

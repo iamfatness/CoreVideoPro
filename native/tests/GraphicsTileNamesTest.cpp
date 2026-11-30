@@ -1719,3 +1719,145 @@ TEST(GraphicsTemplateRegistry, CatalogSnapshotBench) {
       rows, templateBytes, templatesUs / runs, snapshotBytes, wholeUs / runs, snapshotUs / runs, runs);
   EXPECT_GT(templateBytes, 0u);
 }
+
+// ---- Finish task F.0: the template catalog leaves every reply (revision + fetch) ----
+
+namespace {
+std::set<std::string> keysOf(const Json& row) {
+  std::set<std::string> keys;
+  for (const auto& [key, _] : row.asObject()) keys.insert(key);
+  return keys;
+}
+Json plainRequest(const std::string& type, Json::Object fields) {
+  static int sequence = 0;
+  fields["schemaVersion"] = 1; fields["requestId"] = "catalog-fetch-request-" + std::to_string(++sequence);
+  fields["clientId"] = "test-client"; fields["coreEpoch"] = "test-core";
+  return Json::Object{{"type", type}, {"graphics", std::move(fields)}};
+}
+const Json* summaryRow(const GraphicsInstances& state, const std::string& id) {
+  for (const auto& item : state.snapshot().get("templates")->asArray()) if (item.getString("templateId") == id) return &item;
+  return nullptr;
+}
+}  // namespace
+
+// A client that opted in (the WinUI handshake) gets a small summary per row and
+// the catalog revision; a client that did not (the Mac shell, QA tools) still
+// gets the full rows exactly as before, plus the revision it may ignore.
+TEST(GraphicsTemplateCatalogFetch, OptedInSnapshotCarriesOnlyASummaryAndTheRevision) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(loadPacks(state));
+  ASSERT_TRUE(installCompact(state));
+  const auto full = state.snapshot();
+  ASSERT_GE(full.get("templates")->asArray().size(), 70u);
+  ASSERT_NE(nullptr, full.get("templatesRevision"));
+  const double revision = full.getNumber("templatesRevision");
+  EXPECT_GT(revision, 0);
+  EXPECT_EQ(nullptr, full.get("templatesByFetch")) << "the full catalog is the default";
+  EXPECT_NE(nullptr, catalogRow(state, "test-tile-compact")->get("layers")) << "not opted in: full rows";
+
+  state.setTemplateCatalogByFetch(true);
+  const auto slim = state.snapshot();
+  ASSERT_NE(nullptr, slim.get("templatesByFetch"));
+  EXPECT_TRUE(slim.get("templatesByFetch")->asBool());
+  EXPECT_EQ(revision, slim.getNumber("templatesRevision")) << "opting in changes no template";
+  ASSERT_EQ(full.get("templates")->asArray().size(), slim.get("templates")->asArray().size());
+  const std::set<std::string> allowed{"templateId", "templateVersion", "revision", "builtIn", "tileName"};
+  for (const auto& row : slim.get("templates")->asArray()) {
+    for (const auto& key : keysOf(row)) EXPECT_TRUE(allowed.count(key)) << row.getString("templateId") << ": " << key;
+    EXPECT_GT(row.getNumber("revision"), 0) << row.getString("templateId");
+    EXPECT_LE(row.getNumber("revision"), revision) << row.getString("templateId");
+  }
+  const auto* compact = summaryRow(state, "test-tile-compact");
+  ASSERT_NE(nullptr, compact);
+  EXPECT_EQ("compact", compact->getString("tileName"));
+  EXPECT_EQ(nullptr, compact->get("builtIn"));
+  size_t builtIn = 0;
+  for (const auto& row : slim.get("templates")->asArray()) builtIn += row.get("builtIn") && row.get("builtIn")->asBool();
+  EXPECT_GE(builtIn, 60u) << "pack rows say they are built in";
+}
+
+// templatesRevision moves when a row is added, changed or removed, and only
+// then: a row-thumbnail publish (same registry worker) leaves it alone. Each
+// summary row names the revision at which it last changed.
+TEST(GraphicsTemplateCatalogFetch, RevisionMovesOnInstallAndRemoveButNotOnUnrelatedPublishes) {
+  GraphicsInstances state{"test-core"};
+  state.setTemplateCatalogByFetch(true);
+  const double start = state.snapshot().getNumber("templatesRevision");
+  const auto* broadcastBefore = summaryRow(state, "broadcast");
+  ASSERT_NE(nullptr, broadcastBefore);
+  const double broadcastRevision = broadcastBefore->getNumber("revision");
+  ASSERT_TRUE(installCompact(state));
+  const double installed = state.snapshot().getNumber("templatesRevision");
+  EXPECT_GT(installed, start);
+  EXPECT_EQ(installed, summaryRow(state, "test-tile-compact")->getNumber("revision"));
+  EXPECT_EQ(broadcastRevision, summaryRow(state, "broadcast")->getNumber("revision")) << "untouched rows keep their revision";
+
+  // A row thumbnail request publishes through the same worker; no catalog row changes.
+  ASSERT_TRUE(state.apply(plainRequest("graphics-template-thumbnail",
+      {{"subjectId", "row-a"}, {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Ada"}}}}))) << reason(state);
+  ASSERT_TRUE(waitFor([&] { state.observe({}); return state.snapshot().getNumber("thumbnailsRevision") > 0; }, std::chrono::seconds(5)));
+  EXPECT_EQ(installed, state.snapshot().getNumber("templatesRevision"));
+
+  ASSERT_TRUE(state.apply(plainRequest("graphics-template-remove", {{"templateId", "test-tile-compact"}, {"templateVersion", 1}}))) << reason(state);
+  ASSERT_TRUE(waitFor([&] { state.observe({}); return summaryRow(state, "test-tile-compact") == nullptr; }, std::chrono::seconds(5)));
+  EXPECT_GT(state.snapshot().getNumber("templatesRevision"), installed);
+}
+
+// The fetch hands back the exact full rows (the document plus the core's keys,
+// as the non-opted snapshot sends them), each with its revision; unknown keys
+// are named as missing. It reads the published catalog lease only.
+TEST(GraphicsTemplateCatalogFetch, FetchReturnsTheFullRowsAndNamesMissingKeys) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(installCompact(state));
+  const Json fullRow = *catalogRow(state, "test-tile-compact");
+  state.setTemplateCatalogByFetch(true);
+  const auto fetched = state.fetchTemplateCatalog({{"test-tile-compact", 1}, {"broadcast", 1}, {"no-such-template", 3}});
+  EXPECT_EQ(state.snapshot().getNumber("templatesRevision"), double(fetched.revision));
+  ASSERT_EQ(2u, fetched.rows.size());
+  EXPECT_EQ("test-tile-compact", fetched.rows[0].templateId);
+  EXPECT_EQ(fullRow.stringify(), fetched.rows[0].row.stringify()) << "the fetched row is the full catalog row";
+  EXPECT_EQ(summaryRow(state, "test-tile-compact")->getNumber("revision"), double(fetched.rows[0].revision));
+  EXPECT_EQ("compatibility", fetched.rows[1].row.getString("runtime"));
+  ASSERT_EQ(1u, fetched.missing.size());
+  EXPECT_EQ("no-such-template", fetched.missing[0].first);
+  EXPECT_EQ(3, fetched.missing[0].second);
+}
+
+// Measurement: what an opted-in reply carries for the shipped catalog, and what
+// one bounded fetch of a full page (8 rows) costs to copy and serialize.
+TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(loadPacks(state));
+  state.setTemplateCatalogByFetch(true);
+  constexpr int runs = 50;
+  size_t rows = 0, templateBytes = 0, snapshotBytes = 0, fetchBytes = 0;
+  double templatesUs = 0, wholeUs = 0, fetchCopyUs = 0, fetchStringifyUs = 0;
+  std::vector<std::pair<std::string, int>> sixteen;
+  for (const auto& row : state.snapshot().get("templates")->asArray())
+    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && row.get("builtIn")) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion")));
+  for (int i = 0; i < runs; ++i) {
+    const auto snapshot = state.snapshot();
+    const auto t1 = std::chrono::steady_clock::now();
+    const auto* templates = snapshot.get("templates");
+    // The summary plus the two top-level keys it brings.
+    templateBytes = templates->stringify().size() + std::string("\"templatesRevision\":000,\"templatesByFetch\":true,").size();
+    const auto t2 = std::chrono::steady_clock::now();
+    snapshotBytes = snapshot.stringify().size();
+    const auto t3 = std::chrono::steady_clock::now();
+    const auto fetched = state.fetchTemplateCatalog(sixteen);
+    const auto t4 = std::chrono::steady_clock::now();
+    Json::Array out;
+    for (const auto& entry : fetched.rows) out.emplace_back(Json::Object{{"templateId", entry.templateId}, {"templateVersion", entry.templateVersion},
+        {"revision", double(entry.revision)}, {"row", entry.row}});
+    fetchBytes = Json(Json::Object{{"type", "graphics-template-catalog-fetch"}, {"templates", Json(std::move(out))}}).stringify().size();
+    const auto t5 = std::chrono::steady_clock::now();
+    rows = templates->asArray().size();
+    templatesUs += std::chrono::duration<double, std::micro>(t2 - t1).count();
+    wholeUs += std::chrono::duration<double, std::micro>(t3 - t2).count();
+    fetchCopyUs += std::chrono::duration<double, std::micro>(t4 - t3).count();
+    fetchStringifyUs += std::chrono::duration<double, std::micro>(t5 - t4).count();
+  }
+  std::printf("[catalog-summary-bench] rows=%zu summaryBytes=%zu summaryStringifyUs=%.1f snapshotBytes=%zu snapshotStringifyUs=%.1f fetchPageBytes=%zu fetchPageCopyUs=%.1f fetchPageStringifyUs=%.1f (mean of %d)\n",
+      rows, templateBytes, templatesUs / runs, snapshotBytes, wholeUs / runs, fetchBytes, fetchCopyUs / runs, fetchStringifyUs / runs, runs);
+  EXPECT_LT(templateBytes, 8u * 1024u) << "catalog contribution to every reply";
+}

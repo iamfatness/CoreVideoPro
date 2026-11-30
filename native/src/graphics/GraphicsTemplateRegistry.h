@@ -26,6 +26,17 @@ class GraphicsTemplateRegistry {
     rpc::Json instanceThumbnails = rpc::Json::Array{};
     uint64_t instanceThumbnailsRevision = 0;
     std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions;
+    // Finish task F.0: the catalog by revision. templatesRevision moves whenever
+    // a catalog row is added, changed (document, thumbnail, pack, package root)
+    // or removed, and only then. catalogSummary is what an opted-in snapshot
+    // carries instead of `catalog`: per row {templateId, templateVersion,
+    // revision, builtIn?, tileName?}, in catalog order. catalogRows answers
+    // graphics-template-catalog-fetch: the full row and the revision at which
+    // it last changed. All three are shared immutable leases.
+    rpc::Json catalogSummary = rpc::Json::Array{};
+    uint64_t templatesRevision = 0;
+    struct CatalogRow { rpc::Json row; uint64_t revision = 0; };
+    std::shared_ptr<const std::map<std::pair<std::string, int>, CatalogRow>> catalogRows;
     uint64_t encodedAssetBytes = 0;
     uint64_t documentBytes = 0;
   };
@@ -67,6 +78,19 @@ class GraphicsTemplateRegistry {
   std::vector<GraphicsInstanceThumbnails::Fetched> fetchInstanceThumbnails(const std::vector<std::string>& keys) const {
     return instanceThumbnails_.fetch(keys);
   }
+  // Finish task F.0: full catalog rows by key, at most kMaxCatalogFetch (8: one
+  // page of pack rows serializes in ~0.22 ms on the command thread). Reads
+  // only the published lease (an atomic load), never the registry mutex, so the
+  // RPC loop answers graphics-template-catalog-fetch without coreMutex and
+  // serializes the reply with no lock held.
+  static constexpr size_t kMaxCatalogFetch = 8;
+  struct CatalogFetch {
+    struct Entry { std::string templateId; int templateVersion = 0; uint64_t revision = 0; rpc::Json row; };
+    uint64_t revision = 0;
+    std::vector<Entry> rows;
+    std::vector<std::pair<std::string, int>> missing;
+  };
+  CatalogFetch fetchCatalog(const std::vector<std::pair<std::string, int>>& keys) const;
   // Frees an unused imported version's slot and document bytes. The caller
   // (the instance owner) decides in-use first; the registry refuses built-ins
   // and unknown versions. Contention is retryable, never waited on.
@@ -106,5 +130,8 @@ class GraphicsTemplateRegistry {
   bool stopping_ = false;
   std::thread worker_;
   std::shared_ptr<const Publication> publication_;
+  // Rows as last published and the catalog revision (F.0); worker/mutex owned.
+  std::shared_ptr<const std::map<std::pair<std::string, int>, Publication::CatalogRow>> catalogRows_;
+  uint64_t templatesRevision_ = 0;
 };
 } // namespace corevideo::graphics

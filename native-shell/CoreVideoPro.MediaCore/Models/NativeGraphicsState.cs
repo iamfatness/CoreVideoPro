@@ -46,6 +46,14 @@ public sealed record NativeGraphicsState
     /// <summary>Moves whenever any row thumbnail entry changes (Task 12). The shell fetches pixels only after it moves. Written only when
     /// non-zero, so a state with no row thumbnails serializes exactly as it did before.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long ThumbnailsRevision { get; init; }
+    /// <summary>Finish task F.0: moves whenever a catalog row is added, changed or removed. Written only when non-zero, so the
+    /// graphics-shell vectors are unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long TemplatesRevision { get; init; }
+    /// <summary>Finish task F.0: true when the core sent a summary per row (<c>{templateId, templateVersion, revision, builtIn?,
+    /// tileName?}</c>) instead of the full catalog, because this shell opted in at the handshake. The bridge's
+    /// <see cref="Services.GraphicsTemplateCatalogCache"/> replaces <see cref="Templates"/> with the full rows it fetched before any
+    /// consumer sees the state. False for an older core, a core this shell did not opt in to, and the contract fixtures.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool TemplatesByFetch { get; init; }
 }
 
 /// <summary>One row thumbnail as the core published it: the subject that asked (<c>row-&lt;rowId&gt;</c>), the content-hash
@@ -137,6 +145,8 @@ public sealed record NativeGraphicsTemplateInstall
 
 public sealed record NativeGraphicsTemplate
 {
+    /// <summary>F.0: on a summary row, the catalog revision at which this row last changed; 0 on a full row.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long Revision { get; init; }
     public NativeGraphicsThumbnail? Thumbnail { get; init; }
     public int SchemaVersion { get; init; }
     public string TemplateId { get; init; } = "";
@@ -187,11 +197,18 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
         var list = new List<NativeGraphicsTemplate>();
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) {
             var row = JsonElement.ParseValue(ref reader);
-            if (row.ValueKind != JsonValueKind.Object) throw new JsonException("a template row must be an object");
-            var template = row.Deserialize<NativeGraphicsTemplate>(options) ?? throw new JsonException("a template row is null");
-            list.Add(row.TryGetProperty("definition", out _) ? template : template with { CatalogRow = row });
+            list.Add(ReadRow(row, options));
         }
         return list;
+    }
+
+    /// <summary>One catalog row as the snapshot or <c>graphics-template-catalog-fetch</c> sends it, keeping the row for
+    /// <see cref="NativeGraphicsTemplate.Definition"/>.</summary>
+    public static NativeGraphicsTemplate ReadRow(JsonElement row, JsonSerializerOptions options)
+    {
+        if (row.ValueKind != JsonValueKind.Object) throw new JsonException("a template row must be an object");
+        var template = row.Deserialize<NativeGraphicsTemplate>(options) ?? throw new JsonException("a template row is null");
+        return row.TryGetProperty("definition", out _) ? template : template with { CatalogRow = row };
     }
 
     public override void Write(Utf8JsonWriter writer, IReadOnlyList<NativeGraphicsTemplate> value, JsonSerializerOptions options)
@@ -215,6 +232,56 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
         using var document = JsonDocument.Parse(buffer.WrittenMemory);
         return document.RootElement.Clone();
     }
+}
+
+/// <summary>A catalog key: one template version.</summary>
+public readonly record struct NativeGraphicsTemplateKey(string TemplateId, int TemplateVersion);
+
+/// <summary>One full catalog row as <c>graphics-template-catalog-fetch</c> returns it (finish task F.0), with the revision at which it
+/// last changed.</summary>
+public sealed record NativeGraphicsTemplateCatalogEntry(NativeGraphicsTemplateKey Key, long Revision, NativeGraphicsTemplate Template);
+
+/// <summary>The reply to <c>graphics-template-catalog-fetch</c> (finish task F.0): the full rows among the asked keys and the keys the
+/// core no longer lists. A refusal (no core, a malformed request, a timeout) carries its <see cref="Reason"/> and nothing else.</summary>
+public sealed record NativeGraphicsTemplateCatalogFetchResult
+{
+    public bool Accepted { get; init; }
+    public string Reason { get; init; } = "";
+    public long TemplatesRevision { get; init; }
+    public IReadOnlyList<NativeGraphicsTemplateCatalogEntry> Templates { get; init; } = [];
+    public IReadOnlyList<NativeGraphicsTemplateKey> Missing { get; init; } = [];
+    public static NativeGraphicsTemplateCatalogFetchResult Refuse(string reason) => new() { Accepted = false, Reason = reason };
+
+    /// <summary>Reads the core's reply line: <c>{ok:true, templatesRevision, templates:[{templateId, templateVersion, revision, row}],
+    /// missing:[{templateId, templateVersion}]}</c>, or <c>{ok:false, error:{code}}</c> as a refusal.</summary>
+    public static NativeGraphicsTemplateCatalogFetchResult Parse(JsonElement root, JsonSerializerOptions options)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+            return Refuse(root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+                error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String ? code.GetString()! : "template-catalog-fetch-failed");
+        try
+        {
+            var templates = new List<NativeGraphicsTemplateCatalogEntry>();
+            if (root.TryGetProperty("templates", out var rows) && rows.ValueKind == JsonValueKind.Array)
+                foreach (var entry in rows.EnumerateArray())
+                    templates.Add(new(KeyOf(entry), entry.GetProperty("revision").GetInt64(),
+                        NativeGraphicsTemplateCatalogConverter.ReadRow(entry.GetProperty("row").Clone(), options)));
+            var missing = new List<NativeGraphicsTemplateKey>();
+            if (root.TryGetProperty("missing", out var gone) && gone.ValueKind == JsonValueKind.Array)
+                foreach (var entry in gone.EnumerateArray()) missing.Add(KeyOf(entry));
+            return new()
+            {
+                Accepted = true,
+                TemplatesRevision = root.TryGetProperty("templatesRevision", out var revision) && revision.ValueKind == JsonValueKind.Number ? revision.GetInt64() : 0,
+                Templates = templates, Missing = missing
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        { return Refuse("template-catalog-fetch-failed: " + ex.Message); }
+    }
+
+    private static NativeGraphicsTemplateKey KeyOf(JsonElement entry) =>
+        new(entry.GetProperty("templateId").GetString() ?? "", entry.GetProperty("templateVersion").GetInt32());
 }
 
 public sealed record NativeGraphicsThumbnail

@@ -68,6 +68,34 @@ exactly those keys (`NativeGraphicsTemplateCatalogConverter.CoreKeys`, Mac
 `GraphicsTemplateRegistry.CatalogRowIsTheDocumentPlusOnlyTheCoresKeys` pins the
 set. A `definition` field, when an older core sends one, still wins.
 
+**The catalog by revision (finish task F.0).** Every snapshot names
+`graphics.templatesRevision`, which moves whenever a catalog row is added,
+changed (document, library thumbnail, pack, package root) or removed, and only
+then (a row-thumbnail or install-progress publish leaves it alone;
+`GraphicsTemplateRegistry::publishLocked` compares each rebuilt row with the last
+published one and keeps unchanged leases). A client that sends
+`{"type":"handshake","graphicsCatalog":"fetch"}` (the WinUI shell; the reply
+echoes `graphicsCatalog: "fetch"`) gets `graphics.templatesByFetch: true` and,
+in `templates`, one summary row per template instead of the full row:
+`{templateId, templateVersion, revision, builtIn?, tileName?}`, where `revision`
+is the catalog revision at which that row last changed. The opt-in is per core
+process and sticky. A client that does not opt in (the Mac shell, QA tools, the
+native tests) keeps the full rows exactly as before. The full rows come from the
+top-level request `graphics-template-catalog-fetch {templates: [1..8
+{templateId, templateVersion}]}`, answered by the RPC loop without coreMutex and
+without a response-assembly slot (`MediaCore::graphicsTemplateCatalogUnlocked`
+reads the registry's published lease, an atomic load; the reply is serialized
+with no lock held): `{type, templatesRevision, templates: [{templateId,
+templateVersion, revision, row}], missing: [{templateId, templateVersion}]}`;
+`row` is byte-for-byte the full catalog row. Anything else (malformed, more than
+8, an empty or over-long id, a version that is not a whole number of 1 or more)
+is `invalid-template-catalog-fetch`. The engine host treats it as an
+observation. Measured with the shipped 73-row catalog (native benches
+`CatalogSnapshotBench` and `GraphicsTemplateCatalogFetch.SummarySnapshotBench`):
+the catalog's share of every opted-in reply fell from 184,110 bytes and ~2.4 ms
+of stringify to 6,673 bytes and ~0.07 ms; one full page of 8 pack rows
+serializes to 18,689 bytes in ~0.22 ms, once per changed row.
+
 `graphics.template.install` also accepts a local `packagePath` ZIP/`.cvgraphics`
 archive through the shell/API gateway. A separate bounded input worker validates
 32 MiB compressed, 128 MiB expanded and 128 files, unique paths, declared inert

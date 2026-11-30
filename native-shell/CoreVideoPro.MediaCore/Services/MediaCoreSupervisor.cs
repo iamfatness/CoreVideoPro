@@ -515,7 +515,10 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             new Dictionary<string, object?>
             {
                 ["id"] = NextId(),
-                ["type"] = "handshake"
+                ["type"] = "handshake",
+                // Finish task F.0: this shell fetches the graphics template catalog by revision
+                // (GraphicsTemplateCatalogCache), so the core leaves the full catalog out of every snapshot.
+                ["graphicsCatalog"] = "fetch"
             },
             cancellationToken,
             _options.HandshakeRequestTimeoutMs,
@@ -885,6 +888,22 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                 ["keys"] = keys.ToArray()
             }, cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
         using (response) return NativeGraphicsThumbnailFetchResult.Parse(response.RootElement);
+    }
+
+    /// <summary>Finish task F.0: up to 8 full graphics template catalog rows by key. The core answers from the template registry's
+    /// published catalog without coreMutex or a response-assembly slot; the snapshot carries only a summary row and the revision.</summary>
+    public async Task<NativeGraphicsTemplateCatalogFetchResult> FetchGraphicsTemplateCatalogAsync(IReadOnlyList<NativeGraphicsTemplateKey> keys,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await SendAsync(
+            new Dictionary<string, object?>
+            {
+                ["id"] = NextId(),
+                ["type"] = "graphics-template-catalog-fetch",
+                ["templates"] = keys.Select(key => new Dictionary<string, object?>
+                    { ["templateId"] = key.TemplateId, ["templateVersion"] = key.TemplateVersion }).ToArray()
+            }, cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
+        using (response) return NativeGraphicsTemplateCatalogFetchResult.Parse(response.RootElement, MediaCoreJson.Options);
     }
 
     public async Task<NativeZoomGuestAvSyncAck> SetZoomGuestAvSyncOffsetAsync(

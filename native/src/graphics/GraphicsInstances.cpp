@@ -78,6 +78,12 @@ GraphicsInstances::GraphicsInstances(std::string epoch, std::function<double()> 
   publish();
 }
 
+void GraphicsInstances::setTemplateCatalogByFetch(bool byFetch) {
+  if (byFetch == templateCatalogByFetch_) return;
+  templateCatalogByFetch_ = byFetch;
+  publish();
+}
+
 bool GraphicsInstances::updateTemplates() {
   auto publication = templates_.poll();
   if (publication == templatesPublication_) return false;
@@ -2366,16 +2372,20 @@ void GraphicsInstances::publish() {
       {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
-  snapshot_ = Json::Object{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},
+  Json::Object state{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},
       {"resourceBudgetAtStatePublication", Json::Object{{"kind", "allocation-model"},{"residentResources",double(budget.residentResources)},{"residentHighWater",double(budget.residentHighWater)},{"residentLimit",double(budget.residentLimit)},
           {"cpuBytes", double(budget.cpuBytes)}, {"gpuBytes", double(budget.gpuBytes)},
           {"activePreparations", double(budget.activePreparations)}, {"cpuHighWater", double(budget.cpuHighWater)},
           {"gpuHighWater", double(budget.gpuHighWater)}, {"preparationHighWater", double(budget.preparationHighWater)},
           {"refused", double(budget.refused)}, {"cpuLimit", double(budget.cpuLimit)},
           {"gpuLimit", double(budget.gpuLimit)}, {"preparationLimit", double(budget.preparationLimit)}}},
-      {"templates", templatesPublication_->catalog}, {"templateInstalls", templatesPublication_->installs},
+      // F.0: an opted-in shell gets the summary and fetches full rows by revision.
+      {"templates", templateCatalogByFetch_ ? templatesPublication_->catalogSummary : templatesPublication_->catalog},
+      {"templatesRevision", double(templatesPublication_->templatesRevision)}, {"templateInstalls", templatesPublication_->installs},
       {"templatePacks", templatesPublication_->packs}, {"thumbnails", templatesPublication_->instanceThumbnails}, {"thumbnailsRevision", double(templatesPublication_->instanceThumbnailsRevision)}, {"templateThumbnailPalette", templatesPublication_->thumbnailPalette},
       {"encodedTemplateAssetBytes", double(templatesPublication_->encodedAssetBytes)}, {"encodedTemplateAssetLimit", 128 * 1024 * 1024},
       {"sources", sources_->rows()}, {"sourceBindingStatus", sources_->status()}, {"lastResult", lastResult_}};
+  if (templateCatalogByFetch_) state.emplace("templatesByFetch", true);
+  snapshot_ = std::move(state);
 }
 }  // namespace corevideo::graphics
