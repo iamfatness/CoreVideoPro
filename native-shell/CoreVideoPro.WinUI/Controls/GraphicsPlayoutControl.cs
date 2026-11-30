@@ -584,7 +584,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             {
                 var draft = new ShotLayout { SceneId = scene.SelectedIndex > 0 ? scenes[scene.SelectedIndex - 1].Id : "",
                     RowIds = ticks.Where(tick => tick.IsChecked == true).Select(tick => (string)tick.Tag).ToArray(), PlayOutOthers = others.IsOn };
-                var text = GraphicsSceneTieRules.LayoutHint(draft, rows, id => scenes.FirstOrDefault(s => s.Id == id)?.Name ?? id);
+                var text = GraphicsSceneTieRules.LayoutHint(draft, rows, id => scenes.FirstOrDefault(s => s.Id == id)?.Name ?? id, studio.GraphicsPlayout.EffectiveSlot,
+                    (studio.GraphicsLibrary.Document.SlotSettings ?? new GraphicsSlotSettings()).LowerThirdSuspendsTileNames);
                 if (hint.Text != text) hint.Text = text;
                 var wanted = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 if (hint.Visibility != wanted) hint.Visibility = wanted;

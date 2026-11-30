@@ -62,19 +62,38 @@ public sealed class GraphicsSceneTieRulesTests
     }
 
 
+    private static string Free(GraphicsPlaylistRow row) => GraphicsSlots.Free;
+
+    [Fact]
+    public void LayoutHintNamesOnlyTiedRowsThatWillEnter()
+    {
+        string Name(string id) => "Intro";
+        var lt = (Func<GraphicsPlaylistRow, string>)(r => r.Id.StartsWith("lt", StringComparison.Ordinal) ? GraphicsSlots.LowerThird : r.Id == "full" ? GraphicsSlots.FullScreen : GraphicsSlots.CornerTopRight);
+        var rows = new[] { Row("lt-rider", null), Row("lt-tied-a", Ties("only", ("intro", "Intro"))), Row("lt-tied-b", Ties("only", ("intro", "Intro"))), Row("bug", Ties("only", ("intro", "Intro"))), Row("full", Ties("only", ("intro", "Intro"))) };
+        var layout = new ShotLayout { Id = "l", Name = "L", SceneId = "intro", RowIds = ["lt-rider"] };
+        // A rider in the Lower third slot beats both tied lower thirds and the tied Full screen; the bug does not interact and enters.
+        Assert.Equal("Also brings BUG, tied to Intro.", GraphicsSceneTieRules.LayoutHint(layout, rows, Name, lt, true));
+        // No rider: of two tied lower thirds only the first in rack order enters; Full screen would hide it, so it is not named either.
+        Assert.Equal("Also brings LT-TIED-A, BUG, tied to Intro.", GraphicsSceneTieRules.LayoutHint(layout with { RowIds = [] }, rows, Name, lt, true));
+        // Everything yields: nothing is promised.
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(layout, rows.Where(r => r.Id != "bug").ToArray(), Name, lt, true));
+        // PlayOutOthers keeps every tied row off, whatever the slots.
+        Assert.Equal("Taking this layout keeps LT-TIED-A, LT-TIED-B, BUG, FULL (tied to Intro) off for that Take.", GraphicsSceneTieRules.LayoutHint(layout with { PlayOutOthers = true }, rows, Name, lt, true));
+    }
+
     [Fact]
     public void LayoutHintSaysAlsoBringsOrKeepsOff()
     {
         var rows = new[] { Row("title", Ties("only", ("intro", "Intro"))), Row("logo", Ties("only", ("intro", "Intro"))), Row("bug", Ties("only", ("panel", "Panel"))), Row("plain", null) };
         string Name(string id) => id == "intro" ? "Intro" : id;
         var ride = new ShotLayout { Id = "l", Name = "L", SceneId = "intro", RowIds = ["logo"] };
-        Assert.Equal("Also brings TITLE, tied to Intro.", GraphicsSceneTieRules.LayoutHint(ride, rows, Name));
-        Assert.Equal("Taking this layout keeps TITLE (tied to Intro) off for that Take.", GraphicsSceneTieRules.LayoutHint(ride with { PlayOutOthers = true }, rows, Name));
-        Assert.Equal("Also brings TITLE, LOGO, tied to Intro.", GraphicsSceneTieRules.LayoutHint(ride with { RowIds = [] }, rows, Name));
-        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { RowIds = ["title", "logo"] }, rows, Name));
-        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { SceneId = "" }, rows, Name));
-        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { SceneId = "interview" }, rows, Name));
-        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { PlayOutOthers = true, RowIds = ["title", "logo"] }, rows, Name));
+        Assert.Equal("Also brings TITLE, tied to Intro.", GraphicsSceneTieRules.LayoutHint(ride, rows, Name, Free, true));
+        Assert.Equal("Taking this layout keeps TITLE (tied to Intro) off for that Take.", GraphicsSceneTieRules.LayoutHint(ride with { PlayOutOthers = true }, rows, Name, Free, true));
+        Assert.Equal("Also brings TITLE, LOGO, tied to Intro.", GraphicsSceneTieRules.LayoutHint(ride with { RowIds = [] }, rows, Name, Free, true));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { RowIds = ["title", "logo"] }, rows, Name, Free, true));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { SceneId = "" }, rows, Name, Free, true));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { SceneId = "interview" }, rows, Name, Free, true));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { PlayOutOthers = true, RowIds = ["title", "logo"] }, rows, Name, Free, true));
     }
 }
 

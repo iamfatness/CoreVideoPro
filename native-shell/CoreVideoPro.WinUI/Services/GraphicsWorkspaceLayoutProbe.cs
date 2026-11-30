@@ -1242,7 +1242,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             var sceneA = studio.Scenes[0]; var sceneB = studio.Scenes[1];
             static System.Text.Json.JsonElement OfferText(string value) => System.Text.Json.JsonSerializer.SerializeToElement(value);
             var offerDoc = new GraphicsPlaylistRow { Id = "probe-doc", Kind = GraphicsPlaylistRow.Title, Name = "Document", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Doc") } };
-            var offerNote = new GraphicsPlaylistRow { Id = "probe-note", Kind = GraphicsPlaylistRow.Title, Name = "Note", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Note") },
+            var offerNote = new GraphicsPlaylistRow { Id = "probe-note", Kind = GraphicsPlaylistRow.Title, Name = "Note", Slot = GraphicsSlots.Free, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Note") },
                 SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie(sceneA.Id, sceneA.Name)] } };
             ShotLayout[] offerLayouts = [new() { Id = "probe-offer", Name = "Probe offer", SceneId = sceneA.Id, RowIds = ["probe-doc"] },
                 new() { Id = "probe-offer-2", Name = "Probe offer two", SceneId = sceneB.Id, RowIds = ["probe-note"] }];
@@ -1269,6 +1269,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(boxes[0].Content as string == $"Probe offer ({sceneA.Name})" && boxes[1].Content as string == $"Probe offer two ({sceneB.Name})", "The offer's layout labels are wrong: " + string.Join(" | ", boxes.Select(b => b.Content)));
             var notes = Descendants(offerDialog).OfType<TextBlock>().Select(t => t.Text).ToArray();
             Require(notes.Contains($"Document will hide when you cut away from {sceneA.Name}; today it stays up."), "The offer does not carry the 'will hide when you cut away' note for Document: " + string.Join(" | ", notes));
+            Require(notes.Contains(GraphicsPlayoutControl.OfferFlagNote), "The offer does not say that unticked layouts are not offered again");
             foreach (var label in new[] { "Convert selected", "Not now", "Don" + (char)39 + "t ask again" })
                 Require(Descendants(offerDialog).OfType<Button>().Any(b => b.Content as string == label && b.ActualHeight > 0), $"The offer dialog has no '{label}' button");
             await Task.Delay(100);

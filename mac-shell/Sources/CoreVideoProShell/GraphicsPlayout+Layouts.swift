@@ -90,6 +90,7 @@ extension GraphicsPlayout {
         if !layout.sceneId.isEmpty, !(await sceneSelect(layout.sceneId)) {
             return refuse("\(layout.name): scene '\(layout.sceneId)' is not in this show, so the layout was not cued. Edit the layout to pick a scene.")
         }
+        if let refusal = try await armCutTies(layout) { return refusal }
         var carried = Set<String>()
         for entry in entries {
             var cued = try await cueCore(entry)
@@ -127,11 +128,14 @@ extension GraphicsPlayout {
         var progress = rows.map { GraphicsLayoutRowProgress(name: $0.row.name, dataRevision: $0.dataRevision, dataReceivedAt: $0.dataReceivedAt, state: "Waiting") }
         func report(_ state: String) { reportLayoutProgress(GraphicsLayoutProgress(layoutId: layout.id, state: state, reason: "", rows: progress)) }
         func checkCancelled() throws { if layoutCancelRequested { throw CancellationError() } }
+        var armedTies = false
         report("Preparing")
         func attempt() async throws -> GraphicsOperationResult {
                 if !layout.sceneId.isEmpty, !(await sceneSelect(layout.sceneId)) {
                     return refuse("\(layout.name): the selected scene is unavailable.")
                 }
+                if let refusal = try await armCutTies(layout) { return refusal }
+                armedTies = !layout.sceneId.isEmpty
                 let stamp = previewStamp()
                 let deadline = now().addingTimeInterval(5)
                 for index in entries.indices {
@@ -160,7 +164,10 @@ extension GraphicsPlayout {
         let outcome: Result<GraphicsOperationResult, Error>
         do { outcome = .success(try await attempt()) } catch { outcome = .failure(error) }
         // finally: anything not carried by a prepared layout is released, owned.
-        if preparedLayout?.attemptId != attemptId { await releaseLayoutCues(epoch: epoch, attemptId: attemptId, cues: cues) }
+        if preparedLayout?.attemptId != attemptId {
+            await releaseLayoutCues(epoch: epoch, attemptId: attemptId, cues: cues)
+            if armedTies, observe()?.coreEpoch == epoch { _ = await clearCutTies() }
+        }
         layoutPreparing = false
         onChange()
         return try outcome.get()
@@ -169,6 +176,20 @@ extension GraphicsPlayout {
     nonisolated static func matchesLayoutCue(_ instance: GraphicsInstance, _ owner: String, _ cue: GraphicsLayoutCue) -> Bool {
         instance.instanceId == cue.instanceId && instance.cueOwner == owner && instance.cueRevision == cue.cueRevision
             && instance.cued && !instance.cuePending && instance.cuePreparation != "failed"
+    }
+
+    /// ArmCutTiesAsync (P3, ruling 4): a layout that changes the scene arms the next cut into it. PlayOutOthers suppresses every tie
+    /// entry for that Take; otherwise the arm is cleared. A layout without a scene sends nothing. Non-nil = the layout is refused.
+    private func armCutTies(_ layout: GraphicsShotLayout) async throws -> GraphicsOperationResult? {
+        if layout.sceneId.isEmpty { return nil }
+        let sent = try await send("graphics.cut.ties", ["sceneId": layout.sceneId, "suppressEntries": layout.playOutOthers])
+        return sent.accepted ? nil : refuse("\(layout.name): could not set the scene's tied graphics for this Take: \(sent.reason)")
+    }
+
+    /// ClearCutTiesAsync: best effort; the core also drops the arm when Preview moves to another scene. Returns the note to append.
+    private func clearCutTies() async -> String {
+        guard let cleared = try? await send("graphics.cut.ties", ["sceneId": "", "suppressEntries": false]) else { return " Could not clear the scene's tied graphics." }
+        return cleared.accepted ? "" : " Could not clear the scene's tied graphics: \(cleared.reason)"
     }
 
     /// ReleaseLayoutCues: an owned uncue per cue; a refusal or a dead core is not an error here.
@@ -185,12 +206,14 @@ extension GraphicsPlayout {
     func cancelLayout() async -> GraphicsOperationResult {
         if layoutPreparing { layoutCancelRequested = true }
         return await run {
+            var cleared = ""
             if let prepared = self.preparedLayout {
                 self.preparedLayout = nil
                 await self.releaseLayoutCues(epoch: prepared.coreEpoch, attemptId: prepared.attemptId, cues: prepared.cues)
+                if !prepared.layout.sceneId.isEmpty, self.observe()?.coreEpoch == prepared.coreEpoch { cleared = await self.clearCutTies() }
             }
             self.reportLayoutProgress(nil)
-            return GraphicsOperationResult(accepted: true, reason: "Shot Layout cue cancelled.")
+            return GraphicsOperationResult(accepted: true, reason: "Shot Layout cue cancelled." + cleared)
         }
     }
 

@@ -15,6 +15,7 @@ namespace CoreVideoPro.WinUI.Controls;
 public sealed partial class GraphicsPlayoutControl
 {
     internal const string OfferNoticeText = "Shot layouts can travel as scene ties.";
+    internal const string OfferFlagNote = "Layouts you don't tick won't be offered again. You can tie their graphics to scenes later in Manage.";
     internal const string OfferDialogTitle = "Scene ties from shot layouts";
 
     private readonly Border _offerNotice = new() { Tag = "scene-tie-offer-notice", Visibility = Visibility.Collapsed, Background = StudioBrushes.Field,
@@ -74,6 +75,7 @@ public sealed partial class GraphicsPlayoutControl
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = StudioBrushes.Muted,
             Text = "A scene tie shows a graphic every time you cut into the scene and hides it when you cut away. Tick a layout to move its graphics from the layout to the scene. Nothing changes until you choose Convert selected, and Program is never touched." });
+        panel.Children.Add(new TextBlock { Tag = "offer-flag-note", TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = StudioBrushes.Muted, Text = OfferFlagNote });
         foreach (var offer in offers)
         {
             var scene = names.TryGetValue(offer.SceneId, out var name) ? name : offer.SceneId;
