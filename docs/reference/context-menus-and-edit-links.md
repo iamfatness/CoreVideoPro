@@ -113,7 +113,7 @@ source items. A Menu key press on a multiview monitor tile hit-tests the tile ce
 
 - **Snapshot is omitted.** There is no still-capture path in the shell or core. Backlog row: Program snapshot.
 - **Send to Preview is merged with Solo** for multiview tiles (one-up).
-- **Fix name and tile-name items** are omitted from source menus; the P2–P4 items (tied rows, tile names, further edits) are deferred.
+- **Fix name (for tile names)... and Hide / Show tile name** are on the Source menu since P4 (`local.source.fixTileName`, `graphics.tileNames.person.set`; disabled with "No Tile names row" or "Not a person with a tile name"). Tied rows and further edits are still deferred.
 - Take and Fade to black keep their labels (the spec names Take as a labelled change).
 
 ## Safety

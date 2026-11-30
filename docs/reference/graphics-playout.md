@@ -1276,13 +1276,11 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
   a full path that resolves inside it, no junction or symlink on the way). A file elsewhere is refused with "Put the file in {exports}
   to import it remotely." The in-app dialogs keep full file pickers.
 
-## Tile names row (stub until P4)
+## Tile names row
 
-The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) exists so layouts and slot settings can refer to it. In P2 it is
-a stub until P4 Task 7 (see "Tile names on air" below; the stub refusal is gone): Show, Cue, To Preview, F-key and `graphics.row.toggle` once were refused and created no
-instance; a layout whose only graphic is Tile names is refused or disabled with the same reason. A one-time, logged migration
-moves layouts with a Guest row on a scene that routes two or more people onto the Tile names row. P4 replaces the refusals with
-the per-tile Show. See "Tile names stub and layout Guest rows (P2 Task 8)" below.
+The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) puts one designed name plate on each named person in a multi-up scene.
+It is no longer a stub: see "Smart tile names (P4)" below for who gets a plate, the name source, Update, compact plates, layouts,
+ties and the Source menu items.
 
 ## Row thumbnails
 
@@ -1726,6 +1724,16 @@ the title row, e.g. X 628, Y 94, W 400, H 42, Size 28, Align right; give
 `location` a Sample value first so the Designer preview shows it. Saving to the
 playlist again keeps the location typed on the row.
 
+Smart tile names acceptance (P4; evidence `.superpowers/sdd/2026-11-28-graphics-operate-p4-tile-names/p4-evidence.md`, fake engine, 2026-11-30):
+
+- Show tile names on a multi-up scene gives one plate per person: verified with 3 fake people (3 plates, `tile.state "shown"`, `drawn true`). UNVERIFIED with a real screen share in a 4-up (the fake wall could not hold the share; the share exclusion is core unit-tested).
+- Swapping two guests' tiles moves their plates: UNVERIFIED live (core-tested with byte-identical hand-over frames).
+- A rename while plates are up turns the row amber and Program changes only on Update: verified through the Sources name (draft changed, `programFields` unchanged, `updatePending true`, then Update on air). UNVERIFIED with a real Zoom-side rename.
+- On a one-up scene Tile names stays armed and appears on the next multi-up cut: verified (Intro: `one-up`, `drawn false`; the Tiles scene again: `shown`).
+- A 16-up uses compact plates: UNVERIFIED with real feeds (unit-tested; 16 + 16 plates admitted, 30.16 MiB of 64 MiB).
+- Mac goldens for the 14 tile-name fixtures: UNVERIFIED, owner's Mac.
+- Follow-up: the shell's rail chip and Tile names sync lagged the core in the headless run until another graphics action; check on the real build.
+
 Each from a cold open in under 3 clicks and 15 s: name a person on Program,
 edit a lower third's text, add a logo or title, see what is live versus staged
 and clear it. For every Show on the tab, find and use its Hide within 5 s
@@ -1911,7 +1919,66 @@ Right-click or the Menu key on a row card (the rail and Graphics → Manage, sam
 
 **Shot layout card menu (P6 Task 14).** Right-click or Menu key on a SHOT LAYOUTS card (rail and Manage) opens `ShotLayoutMenuBuilder`: Cue, Cue and Take (the Program change), Edit layout…, then Remove… (confirm; disabled "Take in progress" or "Cued: cancel it first"). Cue / Cue and Take select the card and cancel a different prepared layout first, same guards as the buttons; Edit layout… opens the editor with its picker on that layout. Probe: `shot-layout-edit-opens-the-editor-on-that-layout`.
 
-## Tile names stub and layout Guest rows (P2 Task 8)
+## Smart tile names (P4)
+
+**The row.** `GraphicsPlaylistRow.TileNames` (`"tileNames"`): one per show, slot fixed to `tile-names`, no stack, names list or data
+binding. Its template is the pack's full tile-name plate (`<pack>-tile-name`); the compact plate is `<pack>-tile-name-compact` from the
+same pack. Show, Hide, Cue, the F-key, `graphics.row.toggle` and the row menu all act on the whole group.
+
+**Who gets a plate.** People only (assigned Show Inputs and routed Zoom participants of the Program and Preview scenes), at most 16.
+The core draws a plate only in a multi-up scene (2+ non-background video tiles of 90 px or more) and only on a person's own tile; a
+screen share gets none. A one-up scene leaves the row **armed**: up but not drawn, and not on air. It appears on the next multi-up
+cut. A camera with no frame hides its plate.
+
+**Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
+such as "Host" are never titles), and a person with no title gets the compact plate so there is no empty band. Junk flags
+(`device-name`, `generic-name`, `emoji-only`, `email`, `too-long`) show as amber chips in the People list. **Fix name** (people list,
+Source menu, `graphics.tileNames.fixName`) writes the Sources name. **Hide tile name** (`graphics.tileNames.person.set`) puts the source
+in the row's `HiddenSourceIds` (bounded to the 64 most recent).
+
+**Update rule.** A rename of a plate that is drawn on Program waits: the row turns amber and Program changes only on Update on air
+(`graphics.row.update`). A plate that is armed and undrawn takes the rename straight to Program through the guarded `whileUndrawn` path,
+so it never appears with a stale name.
+
+**Compact and too small.** The core picks the compact plate when the tile is under 180 px tall or the full plate does not fit the tile
+width (so a 12-up and 16-up are compact, a 9-up is full) and draws none under 90 px. Placement is per frame in the core, so a swap of
+two guests' tiles moves their plates. Names leave with the picture on any scene change; the 200 ms fade is only for joins and leaves
+inside one scene (a coordinator ruling, owner to confirm).
+
+**Group commands.** Show is `Ensure` of every plate then ONE `graphics.group.trigger {slotGroup, action, excludeIds}` (operator lane);
+Hide is one group trigger. Plates are created ahead only while the row is in use (on air, cued or tied to the Program or Preview
+scene), within the core's 32-instance cap; a person who does not fit is skipped with `no-room` or `video-off` and the reason is shown.
+Syncs are coalesced and run off the press path; a failed sync is logged and retried on the next snapshot. A Hide holds until the next
+Show.
+
+**Layouts and ties.** A Tile names row can be a Shot Layout row (one entry per person with room; over-room plates are trimmed at cue with
+a named reason; the core's guarded layout limit is 32 cues) and takes scene ties (Only in, All except). A Lower third plus Tile names
+layout is refused while "Lower third hides tile names" is on. "Name each tile" is now the row: a one-time migration (backup
+`pre-name-each-tile`) ties the row to the scenes that had it on, repaired on every launch, and the Program scene keeps its legacy line
+until a cut away or an operator Tile names action retires it in the same action. The switch means "a cut into this scene enters the row".
+
+**Source menu and rail.** Fix name (for tile names)... and Hide / Show tile name are on the Source menu; the rail shows a People list
+and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG `setNameplates` writes name plus location as the title.
+
+**Rulings 1-13 (one line each).**
+1. Compact also when the full plate is too wide.
+2. Joins and leaves fade 200 ms; only Show and Hide play the pack entrance and exit.
+3. Plates follow an animating Tiles wall but do not resize.
+4. Multi-up = 2+ non-background tiles of 90 px or more; plates only on person tiles.
+5. Armed is not on Program (tally, `onProgram` and the ON AIR count read drawn plates).
+6. Undrawn plates take renames directly (`whileUndrawn`); drawn plates wait for Update.
+7. Zoom fallback has an empty title.
+8. A layout with a Lower third and Tile names stays refused while the suspend switch is on.
+9. Plate style is the row template's pack pair.
+10. "Name each tile" becomes a Tile names scene tie (one-time migration with backup).
+11. OHG `setNameplates` writes name and location title; the Update rule applies.
+12. Burned-in Zoom names: a one-time best-effort rail warning.
+13. Per-person exclusion persists in `HiddenSourceIds`.
+
+**Capacity.** 32 instances, 96 revision keys, 1024 nodes, 96 residents, raster cache 128, D3D11 read-lease cap removed; 16 full + 16
+compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for the 14 tile-name fixtures are pending (owner's Mac).
+
+**Earlier P2 notes kept.**
 
 - `GraphicsPlaylistRow.TileNames` (`"tileNames"`): one per show, slot fixed to `tile-names`, no stack, names list or data binding; a template is optional (lower-third family in the Manage picker). P4 Task 7 replaced the P2 stub refusals with the per-tile Show (`GraphicsTileNamesStub` is deleted).
 - Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows whose slots interact (the shared table above) are refused, and the layout disabled, before any side effect (slots-enabled hosts only). Exception until P4 (Task 12): the Tile names stub is never refused against a Full screen row, because the stub puts nothing on air; its pair with a Lower third (while "Lower third hides tile names" is on) is still refused, and P4 testing should expect the Full screen pair to be refused again once the stub shows plates.
