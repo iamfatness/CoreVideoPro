@@ -62,7 +62,7 @@ test('unsupported param type is refused, not guessed', () => {
   assert.throws(() => generateControlSwift(m, platforms), /unsupported param type 'float' on a\.two/);
 });
 
-test('the checked-in pair validates and the generated catalog has 124 entries', () => {
+test('the checked-in pair validates and the generated catalog has 127 entries', () => {
   const real = JSON.parse(readFileSync(resolve(root, 'contracts/control.manifest.json'), 'utf8'));
   const rows = JSON.parse(readFileSync(resolve(root, 'contracts/control.platforms.json'), 'utf8'));
   validatePlatforms(real, rows);

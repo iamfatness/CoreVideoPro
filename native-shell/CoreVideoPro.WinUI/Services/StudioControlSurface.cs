@@ -501,6 +501,12 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.group.trigger":
             case "graphics.template.list":
             {
+                // Programme final review M1: a Tile names row's group goes through the row (hidden people, the legacy name line), never raw.
+                if (actionId == "graphics.group.trigger" && TileNamesGroupIntent(Str(args, 0), _vm.GraphicsPlayout.Playlist) is { } tileIntent)
+                {
+                    var (tileRowId, tileShow) = tileIntent;
+                    return GraphicsResult(await (tileShow ? _vm.GraphicsPlayout.ShowTileNamesAsync(tileRowId) : _vm.GraphicsPlayout.HideTileNamesAsync(tileRowId)).ConfigureAwait(true));
+                }
                 var result = await _vm.InvokeGraphicsActionAsync(actionId, Str(args, 0)).ConfigureAwait(true);
                 return result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason);
             }
@@ -951,6 +957,23 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     /// argument is a playlist row id). The retired overlay list is no longer reachable from the control API.</summary>
     /// <summary>graphics.studio.assign keeps its id but refuses: a Studio look no longer reaches air (P1 Task 10).</summary>
     public const string StudioLookAssignmentRetired = "Studio look assignment was retired in 1.3. Add the design to Show graphics instead.";
+    /// <summary>The Tile names row and direction a raw <c>graphics.group.trigger</c> request names (its <c>slotGroup</c> is that row's id and
+    /// its action is show or hide), or null for any other group or a malformed request (sent raw; the core validates it).</summary>
+    internal static (string RowId, bool Show)? TileNamesGroupIntent(string request, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(request);
+            var root = document.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object || !root.TryGetProperty("slotGroup", out var group) || group.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !root.TryGetProperty("action", out var action) || action.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+            var show = action.GetString() switch { "show" => true, "hide" => false, _ => (bool?)null };
+            var rowId = group.GetString()!;
+            return show is { } direction && rows.Any(r => r.Id == rowId && r.Kind == GraphicsPlaylistRow.TileNames) ? (rowId, direction) : null;
+        }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
     internal static string RouteActionId(string actionId) => actionId == "graphics.graphic.toggle" ? "graphics.row.toggle" : actionId;
     /// <summary>The row toggle's refusal for a row id that is not in the playlist: the same text graphics.playIn gives.</summary>
     internal static ControlInvokeResult? RowToggleRefusal(Func<string, GraphicsPlaylistRow?> row, string rowId) => row(rowId) is null ? RowNotFound(rowId) : null;

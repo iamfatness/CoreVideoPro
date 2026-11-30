@@ -60,3 +60,14 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Equal(GraphicsSlots.LowerThird, service.DefaultSlot(row));
     }
 }
+
+/// <summary>Programme final review M3: the show-level Tile names flag lives on the document only; a saved cue never carries a copy.</summary>
+public sealed class GraphicsSavedCueSchemaTests
+{
+    [Fact] public void ASavedCueHasNoTileNamesMigratedCopy()
+    {
+        Assert.Null(typeof(GraphicsSavedCue).GetProperty("TileNamesMigrated"));
+        Assert.NotNull(typeof(GraphicsShowDocument).GetProperty("TileNamesMigrated"));
+        Assert.DoesNotContain("tileNamesMigrated", System.Text.Json.JsonSerializer.Serialize(new GraphicsSavedCue { Id = "c" }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+    }
+}

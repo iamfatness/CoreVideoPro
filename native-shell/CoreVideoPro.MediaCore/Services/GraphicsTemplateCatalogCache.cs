@@ -171,6 +171,7 @@ public sealed class GraphicsTemplateCatalogCache
     {
         var failures = 0;
         var stored = false;
+        long lastGeneration = -1;
         while (true)
         {
             List<NativeGraphicsTemplateKey> batch;
@@ -184,6 +185,8 @@ public sealed class GraphicsTemplateCatalogCache
                 generation = _generation;
                 waits = _waits.Token;
             }
+            // A new core (or a reset) while the loop slept: its backoff starts again at 1 s (programme final review, F.0 M1).
+            if (generation != lastGeneration) { failures = 0; lastGeneration = generation; }
             // Cosmetic lane: an operator command waiting or in flight goes first.
             if (_yieldTo()) { await WaitAsync(YieldDelay, waits).ConfigureAwait(false); continue; }
             NativeGraphicsTemplateCatalogFetchResult result;

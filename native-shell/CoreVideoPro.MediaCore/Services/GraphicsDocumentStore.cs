@@ -18,10 +18,6 @@ public sealed record GraphicsSavedCue
     public string SourceId { get; init; } = "";
     public NativeGraphicsDraft? Draft { get; init; }
     public NativeGraphicsClockConfiguration? ClockConfiguration { get; init; }
-    /// <summary>P2 Task 8: the one-time move of multi-guest shot layouts to a Tile names row has run for this show.
-    /// Additive in schema 3; absent (false) in every older document, and omitted again while false.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool TileNamesMigrated { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Metadata { get; init; }
 }
 

@@ -281,6 +281,29 @@ public sealed class GraphicsTemplateCatalogCacheTests
         Assert.Single(cache.Apply(Summary("new", 1, ("a", 1)))!.Templates);
     }
 
+    /// <summary>Programme final review (F.0 M1 remainder): a new core epoch also resets the backoff, so the new core's first failure waits
+    /// 1 s, not the old core's 16 s.</summary>
+    [Fact]
+    public async Task ANewEpochResetsTheRetryBackoff()
+    {
+        var core = new FakeCore();
+        core.Rows["a"] = (1, "A1");
+        for (var i = 0; i < 4; i++) core.Refusals.Enqueue(NativeGraphicsTemplateCatalogFetchResult.Refuse("template-catalog-fetch-failed: timeout"));
+        var waits = new ConcurrentQueue<TimeSpan>();
+        var cache = new GraphicsTemplateCatalogCache(core.Fetch, delay: (wait, token) => {
+            waits.Enqueue(wait);
+            return wait == GraphicsTemplateCatalogCache.RetryDelays[^1] ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask;
+        });
+        cache.Apply(Summary("old", 1, ("a", 1)));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (waits.Count < 3 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.Equal(new[] { 1.0, 4, 16 }, waits.Select(w => w.TotalSeconds));   // asleep in the 16 s backoff
+        cache.Apply(Summary("new", 1, ("a", 1)));                               // the new core's first fetch fails (fourth refusal)
+        await cache.Idle.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(new[] { 1.0, 4, 16, 1 }, waits.Select(w => w.TotalSeconds));
+        Assert.Single(cache.Apply(Summary("new", 1, ("a", 1)))!.Templates);
+    }
+
     [Fact]
     public async Task ArrivalIsAnnouncedOncePerFillNotOncePerPage()
     {
