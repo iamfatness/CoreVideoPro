@@ -119,6 +119,16 @@ public sealed partial class GraphicsPlayoutService
         if (changed) RefusalChanged?.Invoke(rowId);
     }
 
+    /// <summary>True for a "Tile names: ..." status that no longer describes the people: nobody-named once any row has a plate, or a
+    /// none-could-be-shown reason once no person is skipped.</summary>
+    private bool TileStatusStale(string status)
+    {
+        if (!status.StartsWith("Tile names:", StringComparison.Ordinal)) return false;
+        if (status == NobodyNamedReason) { lock (_tileLock) return _tileByRow.Values.Any(e => e.Plates.Count > 0); }
+        if (!status.Contains("video off", StringComparison.Ordinal) && !status.Contains("not enough room", StringComparison.Ordinal) && !status.StartsWith("Tile names: none could be shown", StringComparison.Ordinal)) return false;
+        lock (_tileLock) return _tileExtraSkips.Values.All(l => l.Count == 0);
+    }
+
     public IReadOnlyList<GraphicsTileNamePlate> PlatesOf(string rowId) { lock (_tileLock) return _tileByRow.TryGetValue(rowId, out var entry) ? entry.Plates : []; }
 
     // ---- who ---------------------------------------------------------------------------

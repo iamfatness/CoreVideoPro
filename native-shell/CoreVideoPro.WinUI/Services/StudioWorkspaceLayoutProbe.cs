@@ -848,6 +848,26 @@ internal static class StudioWorkspaceLayoutProbe
                 slotPlayout.ExpandTilePeopleForProbe(rowId, true);
                 await Task.Delay(300); page.UpdateLayout();
 
+                // rail-tile-names-footer-follows-state: the footer never says "nobody has a name yet" while the list shows named people, and
+                // it says it (truthfully) while nobody is named, and clears when the last unnamed person gets a name.
+                {
+                    const string check = "rail-tile-names-footer-follows-state";
+                    const string nobody = "nobody on the show has a name yet";
+                    if (rail.FooterTextForProbe.Contains(nobody)) failures.Add($"{check}: the footer says '{rail.FooterTextForProbe}' with three people named");
+                    studio.GraphicsPlayout.ObserveTileNames([people[3]]);   // only Dana, who has no name
+                    await studio.GraphicsPlayout.ShowTileNamesAsync(rowId);
+                    await Task.Delay(300); page.UpdateLayout();
+                    if (!rail.FooterTextForProbe.Contains(nobody)) failures.Add($"{check}: with nobody named the footer reads '{rail.FooterTextForProbe}', expected the nobody-named reason");
+                    studio.GraphicsPlayout.ObserveTileNames([people[0], people[1], people[2], new GraphicsTileNameCandidate("zoom:dana", 4, true, false, "Dana Reyes", "", null)]);   // Fix name on the last unnamed person
+                    await Task.Delay(300); page.UpdateLayout();
+                    if (rail.FooterTextForProbe.Contains(nobody)) failures.Add($"{check}: after the last person was named the footer still reads '{rail.FooterTextForProbe}'");
+                    // The Show above ran through the playout gate, which re-read the real (empty) snapshot: put the injected state back.
+                    studio.GraphicsPlayout.Observe(TileState(drawn: true));
+                    await Task.Delay(250); page.UpdateLayout();
+                    studio.GraphicsPlayout.ObserveTileNames(people);
+                    await Task.Delay(300); page.UpdateLayout();
+                    checks.Add($"{check}: the footer says nobody is named only while that is true and clears once the last unnamed person has a name");
+                }
                 // rail-tile-names-people-list: every routed person is listed with origin, flag, tile state and reason; Fix name… on each.
                 {
                     const string check = "rail-tile-names-people-list";

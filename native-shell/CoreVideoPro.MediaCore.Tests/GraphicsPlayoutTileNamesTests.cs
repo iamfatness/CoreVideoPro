@@ -852,4 +852,15 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
         Assert.Equal(GraphicsOperateWords.BurnedInZoomNames, service.Refusal("tile-names"));
     }
+
+    [Fact] public async Task TheNobodyNamedStatusClearsOnceSomeoneIsNamed()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build();
+        service.ObserveTileNames([new("zoom:ada", 1, true, false, null, "", null)]);
+        Assert.False((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, service.Status);
+        service.ObserveTileNames([Person("Ada", 1)]);   // Fix name gave her a Sources name
+        Assert.Equal("", service.Status);
+    }
 }

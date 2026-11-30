@@ -83,7 +83,10 @@ public sealed partial class GraphicsPlayoutService
     public event EventHandler? Changed;
     public event EventHandler? StripChanged;
     public GraphicsStripState Strip { get; private set; } = GraphicsStripState.Empty;
-    public string Status { get; private set; } = "";
+    private string _status = "";
+    /// <summary>The playlist status line. A Tile names line that states a fact about the people ("nobody on the show has a name yet", no room, video off)
+    /// is shown only while it is still true (<see cref="TileStatusStale"/>), so naming someone clears it without any other action.</summary>
+    public string Status { get => TileStatusStale(_status) ? "" : _status; private set => _status = value; }
     public bool Busy => Volatile.Read(ref _pending) > 0;
     /// <summary>True while an operation on this exact instance is in flight or queued. UI row buttons gate on this, not on <see cref="Busy"/>,
     /// so one slow row never greys out the others (operations still run one at a time behind the gate).</summary>
@@ -94,11 +97,11 @@ public sealed partial class GraphicsPlayoutService
     /// <see cref="RefusalVisible"/> after the refusal; null once it expires or a later operation on the row is accepted.</summary>
     public string? Refusal(string rowId)
     {
-        lock (_refusals) if (_refusals.TryGetValue(rowId, out var r) && _utcNow() - r.At < RefusalVisible && _utcNow() >= r.At) return r.Text;
+        lock (_refusals) if (_refusals.TryGetValue(rowId, out var r) && _utcNow() - r.At < RefusalVisible && _utcNow() >= r.At && !TileStatusStale(r.Text)) return r.Text;
         return NotArmedReason(rowId); // P3: a tied row the core could not arm keeps its note until it is armed
     }
     /// <summary>The newest refusal still visible on any row (the rail footer), or null.</summary>
-    public string? NewestRefusal() { lock (_refusals) { var now = _utcNow(); return _refusals.Values.Where(r => now - r.At < RefusalVisible).OrderByDescending(r => r.At).Select(r => r.Text).FirstOrDefault(); } }
+    public string? NewestRefusal() { lock (_refusals) { var now = _utcNow(); return _refusals.Values.Where(r => now - r.At < RefusalVisible && !TileStatusStale(r.Text)).OrderByDescending(r => r.At).Select(r => r.Text).FirstOrDefault(); } }
     /// <summary>Raised (with the row id) when a refusal is recorded or cleared by a later accept. UI re-reads <see cref="Refusal"/>;
     /// expiry raises nothing, so the UI schedules its own refresh after <see cref="RefusalVisible"/>.</summary>
     public event Action<string>? RefusalChanged;

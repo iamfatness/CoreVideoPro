@@ -80,7 +80,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     internal int ChipBuildsForProbe { get; private set; }
     private DispatcherQueueTimer? _tick;
     private GraphicsRefusalWatcher? _refusals;
-    private string _signature = "";
+    private string _signature = "", _mirroredStatus = "";
 
     public GraphicsOnAirStripControl()
     {
@@ -174,7 +174,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var strip = studio.GraphicsStrip;
         var playout = studio.GraphicsPlayout;
         _verticalClearAll.IsEnabled = strip.OnProgram.Count + strip.Held.Count + strip.Armed.Count > 0 && !strip.OnProgram.Concat(strip.Held).Concat(strip.Armed).Any(i => playout.IsPending(i.InstanceId));
-        if (studio.GraphicsPlayoutStatus.Length > 0 && studio.GraphicsPlayoutStatus != _status.Text) Report(studio.GraphicsPlayoutStatus);
+        if (studio.GraphicsPlayoutStatus.Length > 0 && studio.GraphicsPlayoutStatus != _status.Text) { _mirroredStatus = studio.GraphicsPlayoutStatus; Report(studio.GraphicsPlayoutStatus); }
+        else if (studio.GraphicsPlayoutStatus.Length == 0 && _mirroredStatus.Length > 0 && _status.Text == _mirroredStatus) { _mirroredStatus = ""; Report(""); }
         // P4 Task 9: the plates of one Tile names row are ONE chip ("Tile names · 4 people"), keyed by the row.
         Func<string, GraphicsPlaylistRow?> rowOf = playout.Row;
         Entry[] Entries(IEnumerable<GraphicsStripItem> source, bool air, string place, bool armedGroup = false)

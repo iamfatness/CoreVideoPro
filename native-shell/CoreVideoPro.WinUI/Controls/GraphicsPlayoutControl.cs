@@ -69,7 +69,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private readonly Button _socialReview = StudioBrushes.GhostButton("Social review…");
     private readonly Button _addWeb = StudioBrushes.GhostButton("＋ Web page"), _addCaption = StudioBrushes.GhostButton("＋ Caption"),
         _addTileNames = StudioBrushes.GhostButton("＋ Tile names");
-    private string _selectedKey = "", _listSignature = "", _inspectorSignature = "";
+    private string _selectedKey = "", _listSignature = "", _inspectorSignature = "", _mirroredStatus = "";
     private bool _loading;
     /// <summary>Row variable text typed but not yet saved, and saves still running (re-review m1): Show, Cue and Take wait for them.</summary>
     private readonly GraphicsRowTextCommits _rowText = new();
@@ -317,7 +317,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     {
         if (_attached is not { } studio) return;
         var rows = studio.GraphicsPlayout.Playlist; var entries = studio.GuestEntries; var libraryBusy = studio.GraphicsLibrary.Busy;
-        if (studio.GraphicsPlayoutStatus.Length > 0) _status.Text = studio.GraphicsPlayoutStatus;
+        // The mirrored service status clears when the service stops saying it (a Tile names fact that is no longer true); a refusal text set
+        // here by a local action is left alone.
+        if (studio.GraphicsPlayoutStatus.Length > 0) { _status.Text = studio.GraphicsPlayoutStatus; _mirroredStatus = _status.Text; }
+        else if (_mirroredStatus.Length > 0 && _status.Text == _mirroredStatus) { _status.Text = ""; _mirroredStatus = ""; }
         _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
