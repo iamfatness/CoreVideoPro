@@ -143,4 +143,26 @@ public sealed partial class GraphicsPlayoutService
         RefusalChanged?.Invoke(row.Id);
         return capacity;
     }
+
+    /// <summary>P3 Task 8, ruling 4: a layout that changes the scene arms the next cut into it. <c>PlayOutOthers</c> suppresses every tie entry
+    /// for that Take; otherwise the arm is cleared so an earlier layout's suppression never leaks. A layout without a scene sends nothing.
+    /// Null = done; otherwise the refusal that refuses the layout whole, before any cue.</summary>
+    private async Task<NativeGraphicsOperationResult?> ArmCutTiesAsync(ShotLayout layout, CancellationToken cancellation)
+    {
+        if (layout.SceneId.Length == 0) return null;
+        var sent = await Send("graphics.cut.ties", new() { ["sceneId"] = layout.SceneId, ["suppressEntries"] = layout.PlayOutOthers }, cancellation);
+        return sent.Accepted ? null : Refuse($"{layout.Name}: could not set the scene's tied graphics for this Take: {sent.Reason}");
+    }
+
+    /// <summary>Clears the arm a layout set (cancel of a prepared layout, or a preparation that did not finish). Best effort: the core also
+    /// drops the arm when Preview moves to another scene, so a failure here is reported but never blocks the cancel.</summary>
+    private async Task<string> ClearCutTiesAsync()
+    {
+        try
+        {
+            var cleared = await Send("graphics.cut.ties", new() { ["sceneId"] = "", ["suppressEntries"] = false }, CancellationToken.None);
+            return cleared.Accepted ? "" : $" Could not clear the scene's tied graphics: {cleared.Reason}";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { return " Could not clear the scene's tied graphics: " + ex.Message; }
+    }
 }

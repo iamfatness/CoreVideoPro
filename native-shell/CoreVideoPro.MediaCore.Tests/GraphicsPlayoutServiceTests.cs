@@ -862,6 +862,25 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
             Assert.Equal("uncue", body.GetProperty("action").GetString()));
     }
 
+    // P3 Task 8: the prepared layout armed (or cleared) the scene's tie suppression; cancelling it clears the arm.
+    [Fact]
+    public async Task CancelPreparedLayoutClearsTheArm()
+    {
+        var (library, service, layout) = await DataLayout(2, "crawl", "\"Final\"");
+        Assert.True(await library.SaveShotLayoutsAsync([layout]), library.Status);
+        var cued = await service.CueLayoutAsync(layout.Id, SelectScene, null);
+        Assert.True(cued.Accepted, cued.Reason);
+        Assert.NotNull(service.PreparedLayout);
+        var armed = Assert.Single(Bodies("graphics.cut.ties"));
+        Assert.Equal("intro", armed.GetProperty("sceneId").GetString());
+        Assert.True(armed.GetProperty("suppressEntries").GetBoolean());   // the layout plays out others
+        Assert.True((await service.CancelLayoutAsync()).Accepted);
+        var sent = Bodies("graphics.cut.ties").ToArray();
+        Assert.Equal(2, sent.Length);
+        Assert.Equal("", sent[1].GetProperty("sceneId").GetString());
+        Assert.False(sent[1].GetProperty("suppressEntries").GetBoolean());
+    }
+
     [Fact]
     public async Task GuardedLayoutDetectsPreviewEditAndPreservesAReplacementCue()
     {
@@ -973,8 +992,8 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         var result = await service.CueLayoutAsync("open", SelectScene, programSubject: null);
         Assert.True(result.Accepted, result.Reason);
         Assert.Equal(new[] { "intro" }, _sceneSelects);
-        // Scene first, then create+cue per row; nothing is shown (the Take carries it).
-        Assert.Equal(new[] { "graphics.instance.create", "graphics.instance.cue", "graphics.instance.create", "graphics.instance.cue" }, Actions);
+        // Scene first, then the scene's tie arm (P3), then create+cue per row; nothing is shown (the Take carries it).
+        Assert.Equal(new[] { "graphics.cut.ties", "graphics.instance.create", "graphics.instance.cue", "graphics.instance.create", "graphics.instance.cue" }, Actions);
         Assert.Equal(new[] { "playlist-title", "playlist-logo" }, Bodies("graphics.instance.cue").Select(b => b.GetProperty("instanceId").GetString()));
         Assert.All(Bodies("graphics.instance.cue"), b => Assert.True(b.GetProperty("rideTake").GetBoolean()));
         Assert.Equal(new[] { "playlist-title", "playlist-logo" }, service.Strip.OnPreview.Select(i => i.InstanceId)); Assert.Empty(service.Strip.OnProgram);

@@ -85,7 +85,7 @@ public sealed partial class GraphicsWorkspaceLibrary
     /// <paramref name="layouts"/> is given it is saved in the same write (the default
     /// playlist installs its preset layouts this way).</summary>
     public async Task<bool> SavePlaylistAsync(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout>? layouts = null,
-        CancellationToken cancellation = default, bool? tileNamesMigrated = null)
+        CancellationToken cancellation = default, bool? tileNamesMigrated = null, bool? sceneTieOfferDismissed = null)
     {
         await LoadAsync();
         if (rows is null || rows.Count > 64 || rows.Any(r => r is null || !r.IsValid) || rows.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count)
@@ -111,8 +111,15 @@ public sealed partial class GraphicsWorkspaceLibrary
             if (index < 0) templates.Add(pin); else templates[index] = pin;
         }
         return await Save(Document with { Playlist = rows.ToArray(), Templates = templates, ShotLayouts = layouts?.ToArray() ?? Document.ShotLayouts,
-            TileNamesMigrated = tileNamesMigrated ?? Document.TileNamesMigrated },
+            TileNamesMigrated = tileNamesMigrated ?? Document.TileNamesMigrated, SceneTieOfferDismissed = sceneTieOfferDismissed ?? Document.SceneTieOfferDismissed },
             "Playlist saved. Program and Preview are unchanged.", cancellation);
+    }
+
+    /// <summary>P3 Task 8: "Don't ask again" on the layouts-to-scene-ties offer. Rows, layouts and Program are untouched.</summary>
+    public async Task<bool> DismissSceneTieOfferAsync()
+    {
+        await LoadAsync();
+        return await Save(Document with { SceneTieOfferDismissed = true }, "Okay, CoreVideo Pro won't offer scene ties for shot layouts again. Program and Preview are unchanged.");
     }
 
     /// <summary>Persist the shot layouts. Row ids must exist in the saved playlist; one hotkey

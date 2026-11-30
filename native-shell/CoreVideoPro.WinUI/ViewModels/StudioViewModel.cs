@@ -4460,7 +4460,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         if (!string.Equals(scene.Name, trimmed, StringComparison.Ordinal))
         {
-            RenameScene(scene.Id, trimmed);
+            RenameSceneAndRefreshTies(scene.Id, trimmed);
         }
 
         SceneBuilderName = trimmed;

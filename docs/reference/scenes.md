@@ -112,6 +112,10 @@ set that would empty the rail is applied only as far as one visible scene remain
   (`docs/qa/outputs-drill.md` step 6). The restore does not outlive the run: the drill puts the
   preferences file back byte-for-byte after the app exits. An installed app that predates
   `scene.list` (HTTP 400) skips the check with a note.
+- **Graphics scene ties** (`graphics.playlist.ties.set`, `GraphicsSceneTies`). Ties persist by scene id plus name. Every rename path
+  refreshes the stored names; a removed scene leaves its ties marked "(scene removed)" (removal itself is refused while a row is
+  tied, with the rows named, unless the scene is gone). A multiview double-click solo is a cut like any other and obeys the same
+  rules.
 - `DirectorBindingHoldPolicy` compares ids only; a missing id simply never matches.
 
 ## Control API

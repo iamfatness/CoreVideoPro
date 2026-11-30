@@ -78,6 +78,34 @@ public static class GraphicsSceneTieRules
         return lines;
     }
 
+    /// <summary>The line under a shot layout in the editor: what its scene's tied graphics do on that Take. Only graphics that will actually
+    /// enter are named, with the core's precedence and the shared slot table (<see cref="GraphicsSlots.Interact"/>): the layout's own rows
+    /// (riders) come first and a tied row whose slot interacts with a rider yields; among tied rows the first in playlist (rack) order
+    /// wins. With <c>PlayOutOthers</c> no tie enters, and the hint names the tied rows it keeps off. "" when there is nothing to say.</summary>
+    public static string LayoutHint(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows, Func<string, string> sceneName,
+        Func<GraphicsPlaylistRow, string> effectiveSlot, bool lowerThirdHidesTileNames)
+    {
+        if (layout.SceneId.Length == 0) return "";
+        var candidates = rows.Where(r => r.SceneTies is { Mode: GraphicsSceneTies.Only } ties && ties.Scenes.Any(s => s.SceneId == layout.SceneId) &&
+            !layout.RowIds.Contains(r.Id, StringComparer.Ordinal)).ToArray();
+        var entering = new List<GraphicsPlaylistRow>();
+        if (layout.PlayOutOthers) entering.AddRange(candidates);
+        else
+        {
+            var taken = layout.RowIds.Select(id => rows.FirstOrDefault(r => r.Id == id)).OfType<GraphicsPlaylistRow>().Select(effectiveSlot).ToList();
+            foreach (var row in candidates)
+            {
+                var slot = effectiveSlot(row);
+                if (taken.Any(held => GraphicsSlots.Interact(held, slot, false, lowerThirdHidesTileNames))) continue;
+                taken.Add(slot); entering.Add(row);
+            }
+        }
+        var tied = entering.Select(r => r.Name).ToArray();
+        if (tied.Length == 0) return "";
+        var names = string.Join(", ", tied); var scene = sceneName(layout.SceneId);
+        return layout.PlayOutOthers ? $"Taking this layout keeps {names} (tied to {scene}) off for that Take." : $"Also brings {names}, tied to {scene}.";
+    }
+
     private static string[] Ids(GraphicsSceneTies ties) => ties.Scenes.Select(s => s.SceneId).ToArray();
     private static bool SameSet(IReadOnlyList<string> a, IReadOnlyList<string> b) =>
         a.Count == b.Count && new HashSet<string>(a, StringComparer.Ordinal).SetEquals(b);

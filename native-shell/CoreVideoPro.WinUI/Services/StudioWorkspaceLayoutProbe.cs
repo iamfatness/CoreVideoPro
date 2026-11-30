@@ -968,6 +968,21 @@ internal static class StudioWorkspaceLayoutProbe
                     if (studio.ActiveSceneId != tieProgram) failures.Add($"{rename}: the rename changed Program");
                     checks.Add($"{rename}: renaming a scene rewrites its stored name on the rows tied to it (Speaker + Slides -> Slides), leaves other ties alone and does not touch Program");
                 }
+                // scene-builder-rename-refreshes-tie-names: the Scene Builder's Update renames through the same helper as the Scene menu.
+                {
+                    const string check = "scene-builder-rename-refreshes-tie-names";
+                    var builderPreviewBefore = studio.PreviewSceneId;
+                    studio.SelectSceneCommand.Execute("panel");
+                    await Task.Delay(150);
+                    studio.UpdateSceneCommand.Execute("Panel desk");
+                    var wait = Stopwatch.StartNew();
+                    string? Stored() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-sponsor").SceneTies?.Scenes.FirstOrDefault(x => x.SceneId == "panel")?.SceneName;
+                    while (wait.Elapsed < TimeSpan.FromSeconds(5) && Stored() != "Panel desk") await Task.Delay(50);
+                    if (Stored() != "Panel desk") failures.Add($"{check}: the row's stored name for the panel scene is '{Stored()}' after a Scene Builder rename, expected 'Panel desk'");
+                    if (studio.ActiveSceneId != tieProgram) failures.Add($"{check}: the rename changed Program");
+                    studio.SelectSceneCommand.Execute(builderPreviewBefore);
+                    checks.Add($"{check}: renaming a scene from the Scene Builder (Update) rewrites its stored name on the rows tied to it and does not touch Program");
+                }
                 // rail-tie-badge-refresh-does-not-rebuild-rows
                 {
                     const string check = "rail-tie-badge-refresh-does-not-rebuild-rows";

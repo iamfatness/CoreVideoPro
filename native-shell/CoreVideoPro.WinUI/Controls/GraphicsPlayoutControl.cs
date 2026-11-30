@@ -131,7 +131,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             // Manage puts the show's slot settings under the header (P2).
             var headerHost = new StackPanel { Spacing = 8 };
             headerHost.Children.Add(_header);
-            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); }
+            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); headerHost.Children.Add(SceneTieOfferBar()); }
             left.Children.Add(headerHost);
             // Shot layouts sit under the Preview/Program strip, above the playlist.
             Grid.SetRow(_layouts, 1); left.Children.Add(_layouts);
@@ -310,7 +310,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
-        SyncMigrationNotice(studio);
+        SyncMigrationNotice(studio); SyncSceneTieOffer(studio);
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
@@ -578,6 +578,22 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             form.Children.Add(hotkey);
             var others = new ToggleSwitch { Header = "Other graphics", IsOn = existing?.PlayOutOthers == true, OnContent = "Play out Program graphics not in this layout", OffContent = "Leave other Program graphics alone" };
             form.Children.Add(others);
+            // P3: what the scene's tied graphics do on this layout's Take (riders win; PlayOutOthers keeps ties off).
+            var hint = new TextBlock { Tag = "layout-hint", FontSize = 11, Foreground = StudioBrushes.SceneTie, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+            void SyncHint()
+            {
+                var draft = new ShotLayout { SceneId = scene.SelectedIndex > 0 ? scenes[scene.SelectedIndex - 1].Id : "",
+                    RowIds = ticks.Where(tick => tick.IsChecked == true).Select(tick => (string)tick.Tag).ToArray(), PlayOutOthers = others.IsOn };
+                var text = GraphicsSceneTieRules.LayoutHint(draft, rows, id => scenes.FirstOrDefault(s => s.Id == id)?.Name ?? id, studio.GraphicsPlayout.EffectiveSlot,
+                    (studio.GraphicsLibrary.Document.SlotSettings ?? new GraphicsSlotSettings()).LowerThirdSuspendsTileNames);
+                if (hint.Text != text) hint.Text = text;
+                var wanted = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                if (hint.Visibility != wanted) hint.Visibility = wanted;
+            }
+            scene.SelectionChanged += (_, _) => SyncHint(); others.Toggled += (_, _) => SyncHint();
+            foreach (var tick in ticks) { tick.Checked += (_, _) => SyncHint(); tick.Unchecked += (_, _) => SyncHint(); }
+            SyncHint();
+            form.Children.Add(hint);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var error = new TextBlock { Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
             void ShowError(string message)
