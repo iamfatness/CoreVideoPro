@@ -255,4 +255,25 @@ public sealed class GraphicsRowMenuBuilderTests
         Assert.Equal(GraphicsSceneTieRules.Refusal(Guest(), GraphicsSceneTies.Only), item.DisabledReason);
         Assert.Contains("use All except", item.DisplayText);
     }
+
+    [Fact]
+    public void TieToSceneOnAnAllExceptRowDisablesSceneItemsWithTheReasonAndKeepsChooseScenes()
+    {
+        var except = Title() with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [new("slides", "Slides")] } };
+        var tie = GraphicsRowMenuBuilder.BuildItems(except, false, false, false, null, GraphicsSlots.Free, Scenes).Single(i => i.Text == "Tie to scene");
+        Assert.True(tie.Enabled);
+        var kids = tie.Children!;
+        Assert.Equal("This graphic shows in all scenes except some. Use Choose scenes… to change it.", GraphicsRowMenuBuilder.ExceptReason);
+        foreach (var scene in kids.Where(c => Scenes.Any(s => s.Name == c.Text)))
+        {
+            Assert.False(scene.Enabled);
+            Assert.Equal(GraphicsRowMenuBuilder.ExceptReason, scene.DisabledReason);
+            Assert.NotEqual(true, scene.IsChecked);
+        }
+        Assert.Equal(3, kids.Count(c => !c.Enabled && c.DisabledReason == GraphicsRowMenuBuilder.ExceptReason));
+        var choose = kids[^1];
+        Assert.True(choose.Enabled);
+        Assert.Equal("Choose scenes…", choose.Text);
+        Assert.Equal(new object?[] { "edit://graphic-row/t" }, choose.Args);
+    }
 }

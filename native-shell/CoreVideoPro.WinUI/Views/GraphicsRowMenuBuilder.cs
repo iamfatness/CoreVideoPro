@@ -36,6 +36,8 @@ internal static class GraphicsRowMenuBuilder
 {
     public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Remove = "local.remove",
         StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
+    /// <summary>Why the scene items of Tie to scene are disabled on an All except row.</summary>
+    public const string ExceptReason = "This graphic shows in all scenes except some. Use Choose scenes… to change it.";
     public const string OnAirReason = "On air: hide it first";
     /// <summary>Why Duplicate is disabled on a Web page or Caption row: one row drives one key or the caption track (P1 final review I1).</summary>
     public const string OneRowReason = GraphicsPlaylistRow.OneRowDrivesThisGraphic;
@@ -140,9 +142,16 @@ internal static class GraphicsRowMenuBuilder
             new(GraphicsOperateWords.AllScenes, GraphicsPlayoutActions.TiesSet, true, null, false, "A", Args: [row.Id, "", ""], IsChecked: row.SceneTies is null),
         };
         var keys = "123456789";
+        var except = row.SceneTies is { Mode: GraphicsSceneTies.Except };
         for (var i = 0; i < scenes.Count; i++)
         {
             var (id, name) = scenes[i];
+            if (except)
+            {
+                // An All except row shows in every scene but a few: one click must not turn that into Only in. Choose scenes... edits it.
+                items.Add(new GraphicsMenuItem(name, GraphicsPlayoutActions.TiesSet, false, ExceptReason, false, i < keys.Length ? keys[i].ToString() : null, IsChecked: false));
+                continue;
+            }
             var tied = only.Contains(id);
             var next = tied ? only.Where(o => o != id).ToList() : [.. only, id];
             items.Add(new GraphicsMenuItem(name, GraphicsPlayoutActions.TiesSet, true, null, false, i < keys.Length ? keys[i].ToString() : null,
