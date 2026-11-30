@@ -28,6 +28,14 @@ public sealed partial class GraphicsPlayoutService
     public string? NotArmedReason(string rowId) { lock (_armGate) return _notArmed.GetValueOrDefault(rowId); }
     /// <summary>The ids of the tied rows the core refused to arm, in playlist order.</summary>
     public IReadOnlyList<string> NotArmedRowIds() { lock (_armGate) return Playlist.Select(r => r.Id).Where(_notArmed.ContainsKey).ToArray(); }
+    /// <summary>P3 residual (C2): the row content key each armed instance's draft was last refreshed to, by "epoch|instanceId".</summary>
+    private readonly Dictionary<string, string> _armedContent = new(StringComparer.Ordinal);
+    /// <summary>P3 residual (C2): armed instances of "Only in" rows the arm had to skip (on Program, exiting, held by a layout cue, cued)
+    /// while their row's content differed from their draft. While any is listed the arm key is not recorded as done; when the snapshot
+    /// shows one undrawn again, <see cref="ReArmWhenStaleGoesOffAir"/> asks for one arm, which refreshes it before the next cut.</summary>
+    private readonly HashSet<string> _staleOnAir = new(StringComparer.Ordinal);
+    private string _staleAskedKey = "";
+
     /// <summary>The instance count the last arm (or the last snapshot that asked for one) saw; a snapshot with a different count re-arms while a row is unarmed.</summary>
     private int _armedCount = -1;
 
@@ -37,6 +45,23 @@ public sealed partial class GraphicsPlayoutService
     {
         bool ask;
         lock (_armGate) { ask = _notArmed.Count > 0 && state.CoreEpoch.Length > 0 && state.Instances.Count != _armedCount; if (ask) _armedCount = state.Instances.Count; }
+        if (ask) _ = ArmTiedRowsAsync().ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    /// <summary>Called from every snapshot: a stale armed instance that is now undrawn (off Program, its exit finished, no cue) asks for one
+    /// arm, which refreshes its draft with the row's current saved content. The same set of ready instances never asks twice, so a refresh
+    /// the core refuses does not spin. While an instance is on air nothing is sent: Program changes only through Update on air or Show.</summary>
+    private void ReArmWhenStaleGoesOffAir(NativeGraphicsState state)
+    {
+        bool ask;
+        lock (_armGate)
+        {
+            if (_staleOnAir.Count == 0 || state.CoreEpoch.Length == 0) return;
+            _staleOnAir.RemoveWhere(id => state.Instances.All(i => i.InstanceId != id));
+            var ready = string.Join(',', _staleOnAir.Where(id => state.Instances.First(i => i.InstanceId == id) is var i && ArmedOffAir(i)).Order(StringComparer.Ordinal));
+            ask = ready.Length > 0 && ready != _staleAskedKey;
+            if (ask) _staleAskedKey = ready;
+        }
         if (ask) _ = ArmTiedRowsAsync().ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
@@ -138,23 +163,47 @@ public sealed partial class GraphicsPlayoutService
                     if (!armsHidden) continue;
                     var ensured = await Ensure(EntryFor(row), cancellation);
                     if (!ensured.Accepted) { var capacity = NoteArmFailure(row, ensured); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensured; }
+                    else lock (_armGate) _armedContent[epoch + "|" + InstanceIdFor(EntryFor(row))] = ContentKey(row);
                     continue;
                 }
                 var order = RailOrder(row.Id);
+                var content = armsHidden ? ContentKey(row) : "";
                 foreach (var instance in instances)
                 {
                     // Final review C2: the armed hidden instance of an "Only in" row is what the next cut enters, so it takes the row's current
                     // fields, palette and design (Ensure: a cue-target update of its draft) while nothing has it on Program or Preview. An
                     // instance on air or cued is left alone: Program changes only through Show or Update on air, Preview through Cue.
+                    // P3 residual: a skipped instance whose draft predates the row's content is remembered, so it is refreshed once it is
+                    // undrawn again (an edit typed while the row was on air without Update on air must not re-enter with the old text).
                     NativeGraphicsOperationResult result;
-                    if (armsHidden && ArmedOffAir(instance)) result = await Ensure(EntryFor(row), cancellation);
-                    else if (!GraphicsSceneTieRules.SameWire(row, instance, order)) result = await SyncTies(row, instance, epoch, cancellation);
-                    else continue;
+                    var contentKey = epoch + "|" + instance.InstanceId;
+                    if (armsHidden && ArmedOffAir(instance))
+                    {
+                        result = await Ensure(EntryFor(row), cancellation);
+                        if (result.Accepted) lock (_armGate) { _armedContent[contentKey] = content; _staleOnAir.Remove(instance.InstanceId); }
+                    }
+                    else
+                    {
+                        if (armsHidden) lock (_armGate) { if (_armedContent.GetValueOrDefault(contentKey) != content) _staleOnAir.Add(instance.InstanceId); }
+                        if (!GraphicsSceneTieRules.SameWire(row, instance, order)) result = await SyncTies(row, instance, epoch, cancellation);
+                        else continue;
+                    }
                     if (!result.Accepted) { retry |= !NoteArmFailure(row, result); if (first.Accepted) first = result; }
                 }
             }
             ClearArmed(Current(epoch));
-            lock (_armGate) { _lastArm = first; _armedKey = retry ? "" : ArmKey(Current(epoch)); _armedCount = Current(epoch).Instances.Count; }
+            lock (_armGate)
+            {
+                // Stale entries of rows no longer "Only in" (untied, deleted) or of another epoch need no refresh.
+                var live = Current(epoch).Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only }).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
+                _staleOnAir.RemoveWhere(id => !live.Contains(id));
+                foreach (var old in _armedContent.Keys.Where(k => !k.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray()) _armedContent.Remove(old);
+                _staleAskedKey = "";
+                _lastArm = first;
+                // A skipped stale instance keeps the arm open: the key is not recorded as done until it has been refreshed.
+                _armedKey = retry || _staleOnAir.Count > 0 ? "" : ArmKey(Current(epoch));
+                _armedCount = Current(epoch).Instances.Count;
+            }
             return first;
         }
         catch (InvalidOperationException ex) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse(ex.Message); }

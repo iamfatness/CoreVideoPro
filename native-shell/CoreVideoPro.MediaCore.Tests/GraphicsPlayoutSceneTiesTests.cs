@@ -627,4 +627,68 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         // With All except it saves.
         Assert.True(await library.SavePlaylistAsync([listed with { SceneTies = Except("slides") }]), library.Status);
     }
+
+    // ---- P3 residual: an edit made while the tied row is drawn reaches its instance once it is undrawn ----
+
+    private void SetProgram(string instanceId, bool onProgram, string visibility) =>
+        _state = _state with { Instances = _state.Instances.Select(i => i.InstanceId == instanceId
+            ? i with { ProgramRevision = onProgram ? i.Revision : 0, Visibility = visibility } : i).ToArray() };
+
+    private async Task<bool> Eventually(Func<bool> condition)
+    {
+        for (var i = 0; i < 200; i++) { if (condition()) return true; await Task.Delay(10); }
+        return condition();
+    }
+
+    [Fact] public async Task AnOnAirEditWithoutUpdateEntersOnTheNextCutBackIntoTheScene()
+    {
+        var row = WithHeading(Title("title", Only("interview")), "Ada");
+        var (library, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var id = IdOf(row);
+        // Program cuts into Interview: the row is on air. The operator types the next name and does not press Update on air.
+        SetProgram(id, true, "on-air");
+        service.Observe(_state);
+        Clear();
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace")]), library.Status);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal("Ada", HeadingOf(id));  // Program is untouched while on air: the row stays amber for Update on air
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+        // Cut away: the row plays its exit. Still drawn, so still nothing is sent.
+        _state = _state with { Instances = _state.Instances.Select(i => i.InstanceId == id ? i with { Visibility = "exiting" } : i).ToArray() };
+        service.Observe(_state);
+        await Task.Delay(50);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+        // The exit ends: undrawn. One arm refreshes the draft the next cut into Interview enters.
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        Assert.True(await Eventually(() => HeadingOf(id) == "Ada Lovelace"), "the entering plate carries the edit");
+        var update = Commands.Single(c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _)).Body;
+        Assert.Equal("cue", update.GetProperty("target").GetString());
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.cue" or "graphics.instance.trigger");
+        // Bounded: later snapshots send nothing more.
+        Clear();
+        service.Observe(_state); service.Observe(_state);
+        await Task.Delay(50);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update");
+    }
+
+    [Fact] public async Task AnUnchangedOnAirRowIsNotMarkedForRefresh()
+    {
+        // The arm skips an on-air instance whose draft already has the row's content; it closes normally and nothing is re-sent later.
+        var row = WithHeading(Title("title", Only("interview")), "Ada");
+        var (_, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var id = IdOf(row);
+        SetProgram(id, true, "on-air");
+        service.Observe(_state);
+        Clear();
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        await Task.Delay(50);
+        Assert.Empty(Commands);
+    }
 }

@@ -1172,7 +1172,10 @@ the shell only saves the tie and shows it.
   Manage's conflict line and the layout hint name the row the core will enter.
 - **Armed rows stay current.** An armed "Only in" row's hidden instance is what the next cut enters, so an edit, a palette change or a
   design re-pin while it is off air reaches that instance on the next arm (the arm key includes a hash of the row and its palette;
-  `Ensure` sends a cue-target update). An instance on Program or cued is never touched by the arm.
+  `Ensure` sends a cue-target update). An instance on Program or cued is never touched by the arm. An edit typed while the row is
+  drawn (on Program without Update on air, still exiting, held by a layout cue) marks that instance stale and keeps the arm open; the
+  first snapshot that shows it undrawn again asks for one arm, which refreshes it, so a cut away and back enters the edit
+  (`ReArmWhenStaleGoesOffAir`). While on air nothing is sent: the row stays amber and Program changes only on Update on air or Show.
 - **Edits keep ties.** Saving a tied row in the Builder or re-saving its design keeps its scene ties and slot settings. Adding a names
   list to an "Only in" row (or making it a Guest row) is refused before saving: "Rows with a names list can only use All except.
   Change the scenes first." (`GraphicsSceneTieRules.SaveRefusal`).

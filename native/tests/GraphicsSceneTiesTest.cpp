@@ -1541,3 +1541,43 @@ TEST(GraphicsSceneTies, ARowAnEnteringTieReplacesIsNotReportedStaying) {
   EXPECT_EQ(Ids{"b"}, cutList(state, "entered"));
   EXPECT_EQ("b", rowFor(state, "t").getString("replacedBy"));
 }
+
+// P3 residual: a content refresh (the shell's C2 refresh of an armed row) that
+// reaches the core after a cut entered the row but before it was prepared must
+// not drop the entry: the row re-prepares and still enters, with the edit.
+TEST(GraphicsSceneTies, ARefreshOfAnEnteringUnpreparedRowKeepsTheEntry) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto body = baseBody("t", "corner-tr");
+  body["scope"] = "scene"; body["sceneIds"] = strings({"interview"}); body["followScene"] = true;
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-create", std::move(body)))) << reason(state);
+  cut(state, "intro"); cut(state, "interview");
+  ASSERT_TRUE(rowFor(state, "t").get("showPending")->asBool());
+  ASSERT_EQ(Ids{"t"}, cutList(state, "entered"));
+  // The refresh: a cue-target content update of the undrawn instance.
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-update",
+      {{"target", "cue"}, {"fields", Json::Object{{"name", "Ada Lovelace"}}}, {"expectedRevision", rev(state, "t")}}))) << reason(state);
+  EXPECT_EQ("revision-accepted", reason(state));
+  EXPECT_TRUE(rowFor(state, "t").get("showPending")->asBool()) << "the entry survives the refresh";
+  const auto refreshed = rev(state, "t");
+  readyFor(state, "t", uint64_t(refreshed));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+  EXPECT_EQ(refreshed, rowFor(state, "t").getNumber("programRevision"));  // the edit is what entered
+  EXPECT_EQ("", rowFor(state, "t").getString("tieRefusal"));
+}
+
+TEST(GraphicsSceneTies, AnOperatorPendingShowIsStillDroppedByAnEdit) {
+  // Unchanged: an operator Show names the revision it was pressed for.
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto body = baseBody("g", "corner-tr");
+  body["scope"] = "global";
+  ASSERT_TRUE(state.apply(requestFor("g", "graphics-instance-create", std::move(body)))) << reason(state);
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "g")) << reason(state);
+  ASSERT_TRUE(rowFor(state, "g").get("showPending")->asBool());
+  ASSERT_TRUE(state.apply(requestFor("g", "graphics-instance-update",
+      {{"target", "cue"}, {"fields", Json::Object{{"name", "Other"}}}, {"expectedRevision", rev(state, "g")}}))) << reason(state);
+  EXPECT_FALSE(rowFor(state, "g").get("showPending")->asBool());
+}

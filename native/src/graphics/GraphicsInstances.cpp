@@ -826,7 +826,13 @@ bool GraphicsInstances::apply(const Json& command) {
     revision.number = ++revisionClock_;
     // A pending Show names the accepted revision at trigger time. Editing the
     // cue cannot silently retarget that request to a different revision.
-    instance.showPending = false;
+    // Except a cut's tie entry (P3 residual): the cut entered the row, not a
+    // revision, so a cue-target refresh of an undrawn entering row keeps the
+    // entry; it re-prepares and still enters on readiness, with its original
+    // stamp. An entry the edit makes unshowable is refused with the reason.
+    const bool keepsSceneEntry = instance.showPending && instance.showByScene && target == "cue" && !instance.program;
+    instance.showPending = keepsSceneEntry && revision.fieldsReady;
+    if (keepsSceneEntry && !revision.fieldsReady) instance.tieRefusal = "required-field-empty";
     instance.crawlBoundaryMs.reset();
     instance.draft = std::make_shared<const Revision>(std::move(revision));
     instance.preparation = instance.draft->fieldsReady ? "unprepared" : "failed";

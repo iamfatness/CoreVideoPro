@@ -401,6 +401,7 @@ public sealed partial class GraphicsPlayoutService
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
         AutoConfigureSlots(state);
         ReArmWhenCapacityChanges(state);
+        ReArmWhenStaleGoesOffAir(state);
         SettleShows(state);
         var rows = Playlist;
         ObserveCaptions();
