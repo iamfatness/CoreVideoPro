@@ -702,9 +702,12 @@ TEST(GraphicsSceneTies, EditingTiesOnAnOnAirRowLeavesProgramCompositionUntilTheN
 }
 
 TEST(GraphicsSceneTies, PreviewDrawsOnlyCuesTiedToThePreviewScene) {
+  // A legacy scene-scoped cue draws on Preview only on its scenes (the Take into
+  // another scene presents it held). A follow-scene row's cue rides the Take into
+  // any scene (the rider exemption), so Preview draws it there too (final review C1).
   double now = 0;
   GraphicsInstances state{"test-core", [&] { return now; }};
-  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  ASSERT_TRUE(createLegacyScene(state, "t", "corner-tr", "interview"));
   ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-cue", {{"expectedRevision", rev(state, "t")}}))) << reason(state);
   corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "intro";
   state.append(plan, true);
@@ -712,6 +715,11 @@ TEST(GraphicsSceneTies, PreviewDrawsOnlyCuesTiedToThePreviewScene) {
   plan.sceneId = "interview";
   state.append(plan, true);
   EXPECT_TRUE(hasLayer(plan, "t"));
+  ASSERT_TRUE(createTied(state, "f", "corner-tl", {"interview"}));
+  ASSERT_TRUE(state.apply(requestFor("f", "graphics-instance-cue", {{"expectedRevision", rev(state, "f")}}))) << reason(state);
+  corevideo::modules::CompositorRenderPlan other; other.sceneId = "intro";
+  state.append(other, true);
+  EXPECT_TRUE(hasLayer(other, "f"));
 }
 
 TEST(GraphicsSceneTies, UnsettledAndRepeatedObservationsAreNotCuts) {
@@ -1278,6 +1286,18 @@ std::vector<StayCase> stayCases() {
          now = 250; state.observe({});
          preview(state, "interview");
        }, Ids{}},
+      {"an entering tie in an interacting slot replaces it: not staying", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "lower-third", {"intro", "interview"}));
+         ASSERT_TRUE(createTied(state, "b", "lower-third", {"interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         preview(state, "interview");
+       }, Ids{}},
+      {"an entering tie in another slot: still staying", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         ASSERT_TRUE(createTied(state, "b", "lower-third", {"interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         preview(state, "interview");
+       }, Ids{"t"}},
       {"Preview on the Program scene: nothing stays", [](GraphicsInstances& state, double&) {
          ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
          cut(state, "panel"); cut(state, "intro"); drawProgram(state);
@@ -1329,4 +1349,195 @@ TEST(GraphicsSceneTies, StayingIsClearedWhenPreviewMovesOrTheCutHappens) {
   EXPECT_TRUE(tieStays(state, "t"));
   cut(state, "interview");
   EXPECT_FALSE(tieStays(state, "t"));  // Preview is now the Program scene
+}
+
+// P3 final review fixes. C1: a legacy scene-scoped cue (the Design workspace's
+// scope:"scene", no followScene) that rides a Take keeps its meaning (visible
+// only in its scenes) whether the Take presented it before or after the scene
+// changed, and Preview draws a rider exactly when the Take will show it.
+namespace {
+bool previewDraws(GraphicsInstances& state, const std::string& sceneId, const std::string& id) {
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = sceneId;
+  state.append(plan, true);
+  return hasLayer(plan, id);
+}
+bool programDraws(GraphicsInstances& state, const std::string& sceneId, const std::string& id) {
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = sceneId;
+  state.append(plan, false, {}, GraphicsInstances::ScopePass::Global);
+  return hasLayer(plan, id) && visibility(state, id) == "on-air";
+}
+// One rider case: `arrange` leaves Program on its scene, Preview on `to` and
+// `id` cued to ride the Take; `shown` is whether the Take into `to` shows it.
+struct RiderCase {
+  std::string name, to, id;
+  std::function<void(GraphicsInstances&)> arrange;
+  bool shown;
+};
+std::vector<RiderCase> riderCases() {
+  return {
+      {"legacy cue taken into its own scene", "interview", "cue", [](GraphicsInstances& state) {
+         ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+         cut(state, "panel"); cut(state, "intro");
+         preview(state, "interview");
+         ASSERT_TRUE(cueFor(state, "cue")) << reason(state);
+       }, true},
+      {"legacy cue taken out of its scene", "intro", "cue", [](GraphicsInstances& state) {
+         ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+         cut(state, "panel"); cut(state, "interview");
+         preview(state, "intro");
+         ASSERT_TRUE(cueFor(state, "cue")) << reason(state);
+       }, false},
+      {"legacy cue taken between two other scenes", "panel", "cue", [](GraphicsInstances& state) {
+         ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+         cut(state, "slides"); cut(state, "intro");
+         preview(state, "panel");
+         ASSERT_TRUE(cueFor(state, "cue")) << reason(state);
+       }, false},
+      {"follow row cued while Preview is on a scene it does not tie", "panel", "t", [](GraphicsInstances& state) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+         cut(state, "slides"); cut(state, "intro");
+         preview(state, "panel");
+         ASSERT_TRUE(cueFor(state, "t")) << reason(state);
+       }, true},
+  };
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, LegacySceneCueRidingATakeIntoItsSceneIsOnProgram) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+  cut(state, "panel"); cut(state, "intro");
+  preview(state, "interview");
+  ASSERT_TRUE(cueFor(state, "cue")) << reason(state);
+  ASSERT_TRUE(previewDraws(state, "interview", "cue"));
+  // begin-take-transition runs before load-scene-graph: presented while Program is still on intro.
+  state.promoteCuedForTake();
+  cut(state, "interview");
+  drawProgram(state);
+  EXPECT_EQ(Ids{}, ids(rowFor(state, "cue").get("suspendedBy")));
+  EXPECT_TRUE(programDraws(state, "interview", "cue"));
+  EXPECT_EQ(Ids{"cue"}, cutList(state, "restored"));
+}
+
+TEST(GraphicsSceneTies, LegacySceneCueRidingATakeOutOfItsSceneIsHeld) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+  cut(state, "panel"); cut(state, "interview");
+  preview(state, "intro");
+  ASSERT_TRUE(cueFor(state, "cue")) << reason(state);
+  EXPECT_FALSE(previewDraws(state, "intro", "cue"));
+  state.promoteCuedForTake();
+  cut(state, "intro");
+  EXPECT_EQ(Ids{"@scene"}, ids(rowFor(state, "cue").get("suspendedBy")));
+  EXPECT_EQ(Ids{"cue"}, cutList(state, "held"));
+  now = 500; state.observe({});
+  EXPECT_EQ("suspended", visibility(state, "cue"));
+  EXPECT_FALSE(programDraws(state, "intro", "cue"));
+  // It keeps today's meaning: back in its scene it returns.
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"cue"}, cutList(state, "restored"));
+}
+
+TEST(GraphicsSceneTies, LegacySceneCuePresentedAfterTheSceneChangeKeepsItsMeaning) {
+  // The Take's presentation after load-scene-graph (the order does not matter).
+  for (const bool into : {true, false}) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    ASSERT_TRUE(createLegacyScene(state, "cue", "corner-tr", "interview"));
+    cut(state, "panel"); cut(state, into ? "intro" : "interview");
+    ASSERT_TRUE(cueFor(state, "cue")) << reason(state);
+    cut(state, into ? "interview" : "intro");
+    state.promoteCuedForTake();
+    drawProgram(state);
+    now = 500; state.observe({}); drawProgram(state);
+    EXPECT_EQ(into ? Ids{} : Ids{"@scene"}, ids(rowFor(state, "cue").get("suspendedBy"))) << into;
+    EXPECT_EQ(into, programDraws(state, into ? "interview" : "intro", "cue")) << into;
+  }
+}
+
+TEST(GraphicsSceneTies, PreviewOfATakeRiderEqualsProgramAfterTheCut) {
+  for (const auto& item : riderCases()) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    item.arrange(state);
+    const bool previewed = previewDraws(state, item.to, item.id);
+    EXPECT_EQ(item.shown, previewed) << item.name;
+    state.promoteCuedForTake();
+    cut(state, item.to);
+    drawProgram(state);
+    now = 500; state.observe({}); drawProgram(state);
+    EXPECT_EQ(previewed, programDraws(state, item.to, item.id)) << item.name;
+  }
+}
+
+// I1: among entering ties the shell's rail order wins (tieOrder, sent with the
+// tie fields), not the order the instances happened to be created in.
+TEST(GraphicsSceneTies, EnteringTiesFollowTheRailOrderNotCreationOrder) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto second = baseBody("b", "lower-third");
+  second["scope"] = "scene"; second["sceneIds"] = strings({"interview"}); second["followScene"] = true; second["tieOrder"] = 1;
+  ASSERT_TRUE(createWith(state, "b", std::move(second))) << reason(state);  // created first, second on the rail
+  auto first = baseBody("a", "lower-third");
+  first["scope"] = "scene"; first["sceneIds"] = strings({"interview"}); first["followScene"] = true; first["tieOrder"] = 0;
+  ASSERT_TRUE(createWith(state, "a", std::move(first))) << reason(state);
+  EXPECT_EQ(1., rowFor(state, "b").getNumber("tieOrder", -1));
+  EXPECT_EQ(0., rowFor(state, "a").getNumber("tieOrder", -1));
+  cut(state, "intro");
+  preview(state, "interview");
+  EXPECT_EQ(Ids{"a"}, previewed(state));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"a"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"b"}, cutList(state, "yielded"));
+  EXPECT_EQ("graphics-tie-slot-taken", rowFor(state, "b").getString("tieRefusal"));
+  // A rail move travels as tie metadata (full replacement) and decides the next entry.
+  cut(state, "intro");
+  now = 250; state.observe({});
+  ASSERT_TRUE(tieUpdate(state, "b", {{"scope", "scene"}, {"sceneIds", strings({"interview"})}, {"followScene", true}, {"tieOrder", 0}})) << reason(state);
+  ASSERT_TRUE(tieUpdate(state, "a", {{"scope", "scene"}, {"sceneIds", strings({"interview"})}, {"followScene", true}, {"tieOrder", 1}})) << reason(state);
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"b"}, cutList(state, "entered"));
+  EXPECT_EQ(Ids{"a"}, cutList(state, "yielded"));
+}
+
+TEST(GraphicsSceneTies, TieOrderIsValidatedAndTravelsWithTheTieFields) {
+  GraphicsInstances state{"test-core"};
+  for (const auto& bad : std::vector<Json>{Json(-1), Json(1.5), Json("1"), Json(65536)}) {
+    auto body = baseBody("x", ""); body["scope"] = "scene"; body["sceneIds"] = strings({"interview"}); body["followScene"] = true;
+    body["tieOrder"] = bad;
+    EXPECT_FALSE(state.apply(requestFor("x", "graphics-instance-create", std::move(body)))) << bad.stringify();
+    EXPECT_EQ("invalid-scope", reason(state)) << bad.stringify();
+  }
+  ASSERT_TRUE(createTied(state, "t", "", {"interview"}));
+  EXPECT_EQ(0., rowFor(state, "t").getNumber("tieOrder", -1));  // absent = 0
+  // tieOrder is tie metadata: alone it is an incomplete tie update.
+  EXPECT_FALSE(tieUpdate(state, "t", {{"tieOrder", 3}}));
+  EXPECT_EQ("invalid-scope", reason(state));
+  // ...and never mixes with other updates.
+  EXPECT_FALSE(state.apply(requestFor("t", "graphics-instance-update",
+      {{"target", "cue"}, {"tieOrder", 3}, {"fields", Json::Object{{"name", "x"}}}, {"expectedRevision", rev(state, "t")}})));
+  EXPECT_EQ("graphics-scene-tie-must-be-separate", reason(state));
+  // A tie update that omits it resets it (full replacement).
+  ASSERT_TRUE(tieUpdate(state, "t", {{"scope", "scene"}, {"sceneIds", strings({"interview"})}, {"followScene", true}, {"tieOrder", 3}}));
+  EXPECT_EQ(3., rowFor(state, "t").getNumber("tieOrder", -1));
+  ASSERT_TRUE(tieUpdate(state, "t", {{"scope", "scene"}, {"sceneIds", strings({"interview"})}, {"followScene", true}}));
+  EXPECT_EQ(0., rowFor(state, "t").getNumber("tieOrder", -1));
+}
+
+// I2: a row an entering tie will replace does not "stay".
+TEST(GraphicsSceneTies, ARowAnEnteringTieReplacesIsNotReportedStaying) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "lower-third", {"intro", "interview"}));
+  ASSERT_TRUE(createTied(state, "b", "lower-third", {"interview"}));
+  cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "t"));
+  preview(state, "interview");
+  EXPECT_TRUE(tiePreview(state, "b"));
+  EXPECT_FALSE(tieStays(state, "t"));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"b"}, cutList(state, "entered"));
+  EXPECT_EQ("b", rowFor(state, "t").getString("replacedBy"));
 }

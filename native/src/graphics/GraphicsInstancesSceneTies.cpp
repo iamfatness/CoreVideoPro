@@ -92,7 +92,7 @@ void GraphicsInstances::projectPreview() {
 // With `suppress` (a PlayOutOthers layout) every candidate is refused. A
 // candidate that interacts with a rider yields to the Take (ruling 3: no
 // show-then-evict, no exit for a graphic that never entered). Candidates enter
-// in rack order; one that interacts with an earlier accepted entry is refused. A held graphic whose return would interact with an entry
+// in rail order (tieOrder, then rack order); one that interacts with an earlier accepted entry is refused. A held graphic whose return would interact with an entry
 // is cleared instead of restored (never restored then evicted).
 GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, const std::string& to,
                                                       const std::set<std::string>& riders, bool suppress) const {
@@ -117,8 +117,20 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
   };
   for (const auto* item : orderedInstances()) {
     const auto& instance = *item;
-    if (riders.count(instance.id)) continue;
     const auto& ties = instance.ties;
+    if (riders.count(instance.id)) {
+      // A legacy scene-scoped rider keeps its meaning (final review C1): the
+      // Take may have presented it before the scene changed (begin-take-
+      // transition runs before load-scene-graph), so its "@scene" hold is
+      // decided here against the target, not against the scene Program left.
+      // The rider exemption covers follow-scene and except rules only.
+      if (ties.scoped() && !ties.followScene && (instance.program || !instance.slotWaitFor.empty()) && !leaving(instance)) {
+        const bool held = sceneHeld(instance);
+        if (!ties.ties(to) && !held) plan.hold.push_back(instance.id);
+        else if (ties.ties(to) && held) plan.release.push_back(instance.id);
+      }
+      continue;
+    }
     if (ties.followScene) {
       const bool present = (instance.program || instance.showPending || !instance.slotWaitFor.empty()) && !leaving(instance);
       if (!ties.ties(to)) {
@@ -148,11 +160,10 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
   std::vector<const Instance*> riding;
   for (const auto& id : riders)
     if (const auto found = instances_.find(id); found != instances_.end()) riding.push_back(&found->second);
-  for (const auto* stayer : stayers) {
-    if (suppress) continue;  // a PlayOutOthers layout plays everything it does not carry out
-    if (std::any_of(riding.begin(), riding.end(), [&](const Instance* rider) { return slotsInteract(*rider, *stayer); })) continue;
-    plan.stay.push_back(stayer->id);
-  }
+  // Entering ties in rail order (the shell's tieOrder, final review I1); the
+  // instance rack order (creation order unless moved) only breaks ties.
+  std::stable_sort(candidates.begin(), candidates.end(),
+                   [](const Instance* a, const Instance* b) { return a->ties.tieOrder < b->ties.tieOrder; });
   std::vector<const Instance*> accepted;
   const auto interactsWithEntry = [&](const Instance& instance) {
     return std::any_of(accepted.begin(), accepted.end(), [&](const Instance* entry) { return slotsInteract(*entry, instance); });
@@ -170,6 +181,15 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
     plan.enter.push_back(candidate->id);
   }
   for (const auto* held : returning) (interactsWithEntry(*held) ? plan.clear : plan.release).push_back(held->id);
+  // Stayers: not played out by a PlayOutOthers layout, not displaced by a rider,
+  // and not replaced (or suspended) by an entering tie in an interacting slot
+  // (final review I2), so `tieStays` before the cut means on air after it.
+  for (const auto* stayer : stayers) {
+    if (suppress) continue;  // a PlayOutOthers layout plays everything it does not carry out
+    if (std::any_of(riding.begin(), riding.end(), [&](const Instance* rider) { return slotsInteract(*rider, *stayer); })) continue;
+    if (interactsWithEntry(*stayer)) continue;
+    plan.stay.push_back(stayer->id);
+  }
   return plan;
 }
 

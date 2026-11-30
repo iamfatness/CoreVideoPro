@@ -234,7 +234,7 @@ class GraphicsInstances {
   struct CutPlan {
     std::vector<std::string> enter, exit, hold, release, clear;
     // Tied rows on Program that remain on air through the cut: not played out by a suppressing (PlayOutOthers) layout and not displaced by a
-    // rider in an interacting slot.
+    // rider or an entering tie in an interacting slot.
     std::vector<std::string> stay;
     std::map<std::string, std::string> refused;
   };

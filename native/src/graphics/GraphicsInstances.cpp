@@ -400,8 +400,8 @@ bool GraphicsInstances::apply(const Json& command) {
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
-      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
-      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene"}},
+      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
+      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder"}},
       {"graphics-instance-cue", {"rideTake", "cueOwner"}}, {"graphics-instance-trigger", {"action", "target", "cueOwner"}},
       {"graphics-clock-control", {"action","configuration","expectedClockRevision"}},
       {"graphics-instance-remove", {}}, {"graphics-program-clear", {"channel"}},
@@ -431,6 +431,7 @@ bool GraphicsInstances::apply(const Json& command) {
     // checked by readGraphicsSceneTies.
     else if(key=="sceneIds" || key=="exceptSceneIds") {if(!value.isArray()) return finish(requestId,false,"invalid-scope");}
     else if(key=="followScene") {if(!value.isBool()) return finish(requestId,false,"invalid-scope");}
+    else if(key=="tieOrder") {if(!value.isNumber()) return finish(requestId,false,"invalid-scope");}
     // graphics-cut-ties (P3 Task 3): a bool, and a scene id with no NUL.
     else if(key=="suppressEntries") {if(!value.isBool()) return finish(requestId,false,"invalid-cut-ties");}
     else if(key=="sceneId" && type=="graphics-cut-ties") {
@@ -705,12 +706,12 @@ bool GraphicsInstances::apply(const Json& command) {
   const auto expectedIdentity = triggerTarget == "cue" ? instance.cue : instance.draft;
   if (expected != static_cast<double>(expectedIdentity->number)) return finish(requestId, false, "revision-conflict");
   if(type=="graphics-instance-update" && (body->get("scope") || body->get("sceneId") || body->get("sceneIds") ||
-                                          body->get("exceptSceneIds") || body->get("followScene"))) {
+                                          body->get("exceptSceneIds") || body->get("followScene") || body->get("tieOrder"))) {
     // Scene tie metadata (P3): sent alone, fully replaces every tie field, never
     // bumps the revision and never touches Program, suspensions or occupancy.
     // Ties apply from the next cut. Checked before the rack and slot branches.
     static const std::set<std::string> metadataKeys{"schemaVersion","requestId","clientId","coreEpoch","instanceId","expectedRevision","target",
-                                                    "scope","sceneId","sceneIds","exceptSceneIds","followScene"};
+                                                    "scope","sceneId","sceneIds","exceptSceneIds","followScene","tieOrder"};
     for(const auto& [key,_]:body->asObject()) if(!metadataKeys.count(key)) return finish(requestId,false,"graphics-scene-tie-must-be-separate");
     if(body->getString("target")!="cue") return finish(requestId,false,"graphics-scene-tie-must-be-separate");
     if(const auto refusal=readGraphicsSceneTies(*body,instance.scope,instance.ties);!refusal.empty()) return finish(requestId,false,refusal);
@@ -1006,8 +1007,11 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     // by cuts (observeProgramScene), never by the plan's scene id, so editing
     // ties never changes Program composition before the next cut.
     if (scope == ScopePass::Scene) continue;
-    // Preview draws a scene-scoped cue only on a scene it is tied to.
-    if (preview && instance.ties.scoped() && !instance.ties.ties(plan.sceneId)) continue;
+    // Preview draws a legacy scene-scoped cue only on a scene it is tied to: a
+    // Take into any other scene presents it held (planCut re-evaluates legacy
+    // riders against the target). A follow-scene row's cue rides the Take into
+    // any scene (the rider exemption), so Preview draws it like any cue.
+    if (preview && instance.ties.scoped() && !instance.ties.followScene && !instance.ties.ties(plan.sceneId)) continue;
     if (instance.socialExpiresAtMs && (preview || now >= *instance.socialExpiresAtMs)) continue;
     auto revision = preview ? instance.cue : instance.program;
     auto resource = preview ? instance.cueResource : instance.programResource;
@@ -1897,7 +1901,7 @@ void GraphicsInstances::publish() {
       // Scene ties (P3). sceneId: the single tied id, else "" (compatibility).
       {"sceneId", instance.ties.sceneIds.size() == 1 ? *instance.ties.sceneIds.begin() : std::string{}},
       {"sceneIds", sortedIds(instance.ties.sceneIds)}, {"exceptSceneIds", sortedIds(instance.ties.exceptSceneIds)},
-      {"followScene", instance.ties.followScene},
+      {"followScene", instance.ties.followScene}, {"tieOrder", double(instance.ties.tieOrder)},
       {"tieHold", instance.tieHiddenUntilEntry ? "hidden-until-entry" : ""}, {"tieRefusal", instance.tieRefusal},
       {"tiePreview", tiePreview_.count(instance.id) != 0}, {"tieStays", tieStays_.count(instance.id) != 0},
       {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
