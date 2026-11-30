@@ -131,7 +131,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             // Manage puts the show's slot settings under the header (P2).
             var headerHost = new StackPanel { Spacing = 8 };
             headerHost.Children.Add(_header);
-            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); headerHost.Children.Add(SceneTieOfferBar()); }
+            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); headerHost.Children.Add(SceneTieOfferBar()); headerHost.Children.Add(ShowFileBar()); }
             left.Children.Add(headerHost);
             // Shot layouts sit under the Preview/Program strip, above the playlist.
             Grid.SetRow(_layouts, 1); left.Children.Add(_layouts);
@@ -797,6 +797,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             [GraphicsRowMenuBuilder.EditText] = _ => { Select(row.Id); return Task.CompletedTask; },
             [GraphicsRowMenuBuilder.EditDesign] = _ => { studio.OpenGraphicInDesign(row.Id); return Task.CompletedTask; },
             [GraphicsRowMenuBuilder.Duplicate] = _ => DuplicateRowAsync(row),
+            [GraphicsRowMenuBuilder.Export] = _ => ExportWithPickerAsync(row.Id),
             [GraphicsRowMenuBuilder.Remove] = _ => RemoveRowAsync(row),
         };
         await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeRowActionAsync, text => _status.Text = text, owner);

@@ -15,12 +15,15 @@ namespace CoreVideoPro.WinUI.Services;
 
 // Compiled operator controls at the usable 1080p shell content budget. No core,
 // camera, meeting or production preference store. Swapchain video is not sampled.
-internal static class GraphicsWorkspaceLayoutProbe
+internal static partial class GraphicsWorkspaceLayoutProbe
 {
     internal static async Task CheckAsync(Window window, List<string> checks, string directory)
     {
         var previousPath = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH");
         Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", Path.Combine(directory, "isolated-graphics-" + Guid.NewGuid().ToString("N") + ".json"));
+        // P5 Task 7: the graphics image folder is isolated too (imports stage images there), restored in finally.
+        var previousAssetRoot = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT");
+        Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", Path.Combine(directory, "isolated-graphics-assets-" + Guid.NewGuid().ToString("N")));
         try {
             await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
             var page = new OverlaysPage { ViewModel = studio, RequestedTheme = ElementTheme.Dark };
@@ -351,7 +354,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             checks.Add("API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
             await CheckBusyTextBindingAsync(window, checks);
             await CheckAutomationEditingAsync(window, studio, checks);
-        } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); }
+        } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", previousAssetRoot); }
     }
     private static void RequireNoStudioLookUi(DependencyObject root, string where)
     {
@@ -894,6 +897,7 @@ internal static class GraphicsWorkspaceLayoutProbe
         Require(await studio.GraphicsLibrary.SaveShotLayoutsAsync([]), "Could not clear the probe layouts.");
         checks.Add("A blocked Shot Layout shows its reason and a Cancel action.");
         Require(await studio.GraphicsLibrary.SavePlaylistAsync([]), "Could not clear the probe playlist.");
+        await CheckShowFileFeedsAsync(page, studio, playout, checks, directory);
         studio.GraphicsMode = mode;
         checks.Add("Design exposes data-table import and Operate exposes independent load and publish actions at both viewport sizes.");
     }
@@ -1313,6 +1317,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(await studio.GraphicsLibrary.SavePlaylistAsync(offerRowsBefore, offerLayoutsBefore, tileNamesMigrated: flagBefore, sceneTieOfferDismissed: false), "The probe could not restore the show after the offer checks: " + studio.GraphicsLibrary.Status);
             await Task.Delay(150); playout.Refresh(); page.UpdateLayout();
         }
+        await CheckShowFileAsync(page, studio, playout, checks, directory);
         // ---- P2 Task 8: the one-time Tile names migration lists the layouts it changed ----
         {
             // manage-migration-notice-lists-changed-layouts: a show saved before Tile names (a Guest layout on a scene that routes two or more
