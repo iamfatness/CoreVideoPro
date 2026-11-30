@@ -6,6 +6,8 @@ namespace CoreVideoPro.MediaCore.Services;
 /// Check Take) must not be added back; control API ids keep their own names.</summary>
 public static class GraphicsOperateWords
 {
+    /// <summary>P4 ruling 8: a Shot Layout holding a Lower third row and Tile names while "Lower third hides tile names" is on.</summary>
+    public const string LayoutLowerThirdWithTileNames = "This layout puts a lower third and tile names up together while 'Lower third hides tile names' is on. Remove one, or turn that off.";
     public const string Cue = "Cue";
     public const string RemoveCue = "Remove cue";
     public const string Show = "Show";

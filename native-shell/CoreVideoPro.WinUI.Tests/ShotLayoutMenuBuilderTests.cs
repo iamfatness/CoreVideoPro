@@ -56,11 +56,11 @@ public sealed class ShotLayoutMenuBuilderTests
 
     [Fact] public void ATileNamesOnlyLayoutDisablesCueAndCueAndTakeWithItsReason()
     {
-        var items = ShotLayoutMenuBuilder.BuildItems(new("names", false, false, BlockedReason: GraphicsPlayoutService.TileNamesLayoutNotYet));
+        var items = ShotLayoutMenuBuilder.BuildItems(new("names", false, false, BlockedReason: GraphicsPlayoutService.NobodyNamedReason));
         foreach (var text in new[] { "Cue", "Cue and Take" })
         {
             var item = items.Single(i => i.Text == text);
-            Assert.False(item.Enabled); Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, item.DisabledReason);
+            Assert.False(item.Enabled); Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, item.DisabledReason);
         }
         Assert.True(items.Single(i => i.Text == "Edit layout…").Enabled);
     }

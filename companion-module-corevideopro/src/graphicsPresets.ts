@@ -8,20 +8,28 @@ export const TALLY_AMBER = combineRgb(0xe8, 0xa4, 0x1f)
 // (StudioDimBrush #5C656B), and amber is already Update pending, so held takes the app's dim grey.
 export const TALLY_HELD = combineRgb(0x5c, 0x65, 0x6b)
 
+// Armed (graphics operate P4): a Tile names row whose group is up but no plate is drawn yet (no multi-up scene). It is NOT on Program,
+// so it is a dim red: TALLY_RED at 50 % over the dark button face (Companion has no alpha, so the blend is computed here).
+const BUTTON_FACE = 40
+const blend = (c: number): number => Math.round((c + BUTTON_FACE) / 2)
+export const TALLY_ARMED = combineRgb(blend(0xe5), blend(0x43), blend(0x3f))
+
 const white = combineRgb(255, 255, 255)
 const black = combineRgb(0, 0, 0)
 const dark = combineRgb(40, 40, 40)
 
-type RowFlag = 'onProgram' | 'onPreview' | 'updatePending' | 'held'
+type RowFlag = 'onProgram' | 'onPreview' | 'updatePending' | 'held' | 'armed'
 
 interface GfxRow {
 	id: string
 	name: string
+	kind: string
 	hotkey: string
 	onProgram: boolean
 	onPreview: boolean
 	updatePending: boolean
 	held: boolean
+	armed: boolean
 }
 interface GfxLayout {
 	id: string
@@ -42,11 +50,13 @@ export function graphicsRows(state: Record<string, unknown>): GfxRow[] {
 	return records(state.graphicsPlaylist).map((r) => ({
 		id: str(r.id),
 		name: str(r.name),
+		kind: str(r.kind),
 		hotkey: str(r.hotkey),
 		onProgram: r.onProgram === true,
 		onPreview: r.onPreview === true,
 		updatePending: r.updatePending === true,
 		held: r.held === true,
+		armed: r.armed === true,
 	}))
 }
 
@@ -68,6 +78,8 @@ export function buildGraphicsPresets(state: Record<string, unknown>): CompanionP
 	const presets: CompanionPresetDefinitions = {}
 	for (const row of graphicsRows(state)) {
 		const n = row.name || row.id
+		// Armed sits under Preview and Program: a drawn plate (onProgram) is red, an armed group that draws nothing yet is dim red.
+		const armedFeedback = row.kind === 'tileNames' ? [{ feedbackId: `graphicsRowArmed${row.id}`, options: {}, style: { bgcolor: TALLY_ARMED, color: white } }] : []
 		presets[`gfx-${row.id}-toggle`] = {
 			type: 'button',
 			category: 'Graphics rows',
@@ -77,6 +89,7 @@ export function buildGraphicsPresets(state: Record<string, unknown>): CompanionP
 			feedbacks: [
 				// Later feedback wins in Companion: Program (red) goes last so it beats Preview (green), and both beat held (grey).
 				{ feedbackId: `graphicsRowHeld${row.id}`, options: {}, style: { bgcolor: TALLY_HELD, color: white } },
+				...armedFeedback,
 				{ feedbackId: `graphicsRowOnPreview${row.id}`, options: {}, style: { bgcolor: TALLY_GREEN, color: black } },
 				{ feedbackId: `graphicsRowOnProgram${row.id}`, options: {}, style: { bgcolor: TALLY_RED, color: white } },
 			],
@@ -141,6 +154,7 @@ export function buildGraphicsFeedbacks(
 		add(`graphicsRowOnPreview${row.id}`, `Graphic on Preview: ${n}`, TALLY_GREEN, 'onPreview')
 		add(`graphicsRowUpdatePending${row.id}`, `Graphic update pending: ${n}`, TALLY_AMBER, 'updatePending')
 		add(`graphicsRowHeld${row.id}`, `Graphic held off air: ${n}`, TALLY_HELD, 'held')
+		add(`graphicsRowArmed${row.id}`, `Graphic armed, not on Program: ${n}`, TALLY_ARMED, 'armed')
 	}
 	return defs
 }
@@ -151,5 +165,6 @@ export function graphicsFeedbackIds(state: Record<string, unknown>): string[] {
 		`graphicsRowOnPreview${r.id}`,
 		`graphicsRowUpdatePending${r.id}`,
 		`graphicsRowHeld${r.id}`,
+		`graphicsRowArmed${r.id}`,
 	])
 }

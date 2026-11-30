@@ -63,7 +63,7 @@ public sealed partial class GraphicsPlayoutService
 
     private async Task<NativeGraphicsOperationResult> PrepareLayout(
         ShotLayout layout, IReadOnlyList<GraphicsPlaylistEntry> entries,
-        IReadOnlyList<GraphicsLayoutResolver.ResolvedRow> rows,
+        IReadOnlyList<GraphicsLayoutResolver.ResolvedRow?> rows,
         Func<string, CancellationToken, Task<bool>> sceneSelect, CancellationToken cancellation, Func<string>? previewStamp)
     {
         if (_preparedLayout is not null) return Refuse("Cancel the prepared Shot Layout before cueing another.");
@@ -77,7 +77,7 @@ public sealed partial class GraphicsPlayoutService
         var cues = new List<GraphicsLayoutCue>(entries.Count);
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         _layoutPreparation = preparation;
-        var progress = rows.Select(row => new GraphicsLayoutRowProgress(row.Row.Name, row.DataRevision, row.DataReceivedAt, "Waiting")).ToArray();
+        var progress = rows.Select((row, i) => new GraphicsLayoutRowProgress(row?.Row.Name ?? Row(entries[i].RowId)?.Name ?? entries[i].RowId, row?.DataRevision, row?.DataReceivedAt, "Waiting")).ToArray();
         void Report(string state) => ReportLayoutProgress(new(layout.Id, state, "", progress.ToArray()));
         Report("Preparing");
         var token = preparation.Token;
@@ -101,7 +101,7 @@ public sealed partial class GraphicsPlayoutService
                 {
                     progress[index] = progress[index] with { State = "Blocked" };
                     Report("Blocked");
-                    return Refuse($"{layout.Name}: {rows[index].Row.Name}: {cued.Reason}");
+                    return Refuse($"{layout.Name}: {progress[index].Name}: {cued.Reason}");
                 }
                 progress[index] = progress[index] with { State = "Ready" };
             }

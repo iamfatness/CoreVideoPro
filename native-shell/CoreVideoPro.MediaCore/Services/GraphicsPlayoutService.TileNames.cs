@@ -14,8 +14,6 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The core's instance cap (<c>kMaxGraphicsInstances</c>, P4 Task 1).</summary>
     public const int CoreInstanceCap = 32;
     public const string NobodyNamedReason = "Tile names: nobody on the show has a name yet. Fix names in the Tile names list.";
-    /// <summary>What a layout holding only Tile names says until Task 8 stages their plates (the P2 layout wording, kept).</summary>
-    public const string TileNamesLayoutNotYet = "Tile names arrive with smart tile names; nothing was shown.";
     public const string NoRoomCode = "no-room", VideoOffCode = "video-off";
 
     private IReadOnlyList<GraphicsTileNameCandidate> _tileCandidates = [];
@@ -39,6 +37,46 @@ public sealed partial class GraphicsPlayoutService
     };
 
     public static bool IsTileNamesRow(GraphicsPlaylistRow row) => row.Kind == GraphicsPlaylistRow.TileNames;
+
+    private const string NobodyNamedNote = "nobody is named yet";
+    public const string NotATileNamesRow = "That playlist row is not a Tile names row.";
+    public const string NameLengthRefusal = "Name must be 1–128 characters.";
+
+    /// <summary>Fix name (control API, unauthenticated): null when <paramref name="name"/> is 1-128 characters after trimming and the
+    /// source is on this show, else the refusal. Pure: it touches no file and no state.</summary>
+    public static string? FixNameRefusal(string sourceId, string name, Func<string, bool> sourceKnown)
+    {
+        if (name is null || name.Trim().Length is 0 or > 128) return NameLengthRefusal;
+        if (sourceId is not { Length: > 0 and <= 128 } || !sourceKnown(sourceId)) return $"No source {sourceId} on this show.";
+        return null;
+    }
+
+    /// <summary>Per-person show/hide (control API): the rows with the Tile names row's <c>HiddenSourceIds</c> edited. Rows are null when the
+    /// row's list empties (it is stored as absent); a row that is not a Tile names row is refused. A hidden person keeps no plate.</summary>
+    public static (IReadOnlyList<GraphicsPlaylistRow>? Rows, string? Refusal) WithPersonShown(IReadOnlyList<GraphicsPlaylistRow> rows, string rowId, string sourceId, bool shown)
+    {
+        if (rows.FirstOrDefault(r => r.Id == rowId) is not { Kind: GraphicsPlaylistRow.TileNames } row) return (null, NotATileNamesRow);
+        if (sourceId is not { Length: > 0 and <= 128 }) return (null, $"No source {sourceId} on this show.");
+        var edited = shown ? row.WithoutHiddenSource(sourceId) : row.WithHiddenSource(sourceId);
+        return ([.. rows.Select(r => r.Id == rowId ? edited : r)], null);
+    }
+
+    /// <summary>Stage a layout's Tile names row: one entry per person who can have a plate now. People who cannot (video off, no room) are
+    /// left out with an honest note; nobody named is a note too. No side effect: the core is only read.</summary>
+    private void StageTilePlates(GraphicsPlaylistRow row, List<GraphicsPlaylistEntry> entries, List<string> notes, ref NativeGraphicsState? state, ref int free)
+    {
+        var plates = PlatesOf(row.Id);
+        if (plates.Count == 0) { notes.Add(NobodyNamedNote); return; }
+        if (state is null) { state = Available(); free = CoreInstanceCap - state.Instances.Count; }
+        var skipped = new List<string>();
+        foreach (var plate in plates) {
+            if (NotStageable(state, plate, InstanceIdFor(row.Id, plate.SourceId), ref free) is { } why) { skipped.Add($"{(plate.Name.Length > 0 ? plate.Name : plate.SourceId)} ({TileSkipText(why)})"); continue; }
+            entries.Add(GraphicsTileNames.Entry(row, plate));
+        }
+        if (skipped.Count > 0) notes.Add("skipped " + string.Join(", ", skipped));
+    }
+
+    private static string TileNote(IReadOnlyList<string> notes) => notes.Count == 0 ? "" : " Tile names: " + string.Join("; ", notes) + ".";
 
     /// <summary>Armed (ruling 5): the group is up but this plate's tile is not drawn (a one-up, no multi-up scene, a stalled camera).
     /// A plate with a Program revision that is not held and not on its way out. Never counts for tally.</summary>
@@ -116,6 +154,10 @@ public sealed partial class GraphicsPlayoutService
         if (PlatesOf(rowId).Count == 0) return Refuse(NobodyNamedReason);
         var ready = await EnsurePlates(row, cancellation);
         if (ready.Ready == 0) return ready.Failure ?? Refuse(NoneStageableReason(ready.Skips));
+        // The group trigger shows every instance of the group, so nobody who must not air may still be in it: a person whose tile name is
+        // hidden (or who left) is hidden or removed first, under this same gate, before the trigger. A second pass removes the plates the
+        // first one only hid (an undrawn plate has no exit to wait for).
+        await SweepLeavers(rowId, cancellation); await SweepLeavers(rowId, cancellation);
         var state = Available(); _epoch = state.CoreEpoch;
         _tileGroupDown.Remove(rowId); // an explicit Show: the group's intent is up again
         var sent = await Send("graphics.group.trigger", new() { ["slotGroup"] = rowId, ["action"] = "show" }, cancellation);
@@ -220,10 +262,35 @@ public sealed partial class GraphicsPlayoutService
                 lock (_syncLock) { if (!_syncDirty) { _syncRunning = false; break; } _syncDirty = false; }
                 TileSyncPasses++;
                 await SyncPass(cancellation);
+                lock (_syncLock) _lastTileSyncFailure = ""; // a pass that completes ends the failure run
             }
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { lock (_syncLock) _syncRunning = false; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) {
+            // Loud failure (never swallowed silently): logged, and the next snapshot tries again (not only the next roster change).
+            lock (_syncLock) { _syncRunning = false; _tileSyncRetry = true; }
+            ReportTileSyncFailure(ex);
+        }
         finally { done.TrySetResult(); }
+    }
+
+    /// <summary>Where a failed Tile names sync is reported (default: the shell's diagnostic log). Settable for tests.</summary>
+    public Action<Exception> TileSyncFailureLog { get; set; } = ex => DiagnosticLog.WriteException("media-core.log", "graphics: Tile names sync failed", ex);
+    private bool _tileSyncRetry;
+    private string _lastTileSyncFailure = "";
+
+    private void ReportTileSyncFailure(Exception ex)
+    {
+        // A failure that repeats on every snapshot is logged once per distinct cause, not once per snapshot.
+        var key = ex.GetType().FullName + ":" + ex.Message;
+        lock (_syncLock) { if (key == _lastTileSyncFailure) return; _lastTileSyncFailure = key; }
+        try { TileSyncFailureLog(ex); } catch (Exception) { /* a failing log must not break playout */ }
+    }
+
+    /// <summary>Called from every snapshot: a sync that failed is retried once per snapshot until it succeeds.</summary>
+    private void RetryTileSyncAfterFailure()
+    {
+        lock (_syncLock) { if (!_tileSyncRetry) return; _tileSyncRetry = false; }
+        _ = SyncTileNamesAsync();
     }
 
     private async Task SyncPass(CancellationToken cancellation)

@@ -68,5 +68,5 @@ test('the checked-in pair validates and the generated catalog has 124 entries', 
   validatePlatforms(real, rows);
   const swift = readFileSync(resolve(root, 'mac-shell/Sources/CoreVideoProShell/ControlManifest.generated.swift'), 'utf8');
   assert.equal(swift.match(/ControlManifestEntry\(\n/g).length, real.Actions.length);
-  assert.equal(real.Actions.length, 124, 'inventory at 2026-11-29 (spec section 5.2; 110 at 2026-11-16, +12 from graphics operate P1/P2/P3/P6, +2 from P5 graphics.show.export/import)');
+  assert.equal(real.Actions.length, 127, 'inventory at 2026-11-30: 125 before P4 Task 8 (the HEAD test still said 124), +2 now (spec section 5.2; 110 at 2026-11-16, +12 from graphics operate P1/P2/P3/P6, +2 from P5 graphics.show.export/import, +2 from P4 graphics.tileNames.fixName/person.set)');
 });

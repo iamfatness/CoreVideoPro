@@ -599,7 +599,7 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "l", Name = "Both", RowIds = ["tile-names", "logo"] }]), library.Status);
         var result = await service.CueLayoutAsync("l", (_, _) => Task.FromResult(true), null);
         Assert.True(result.Accepted, result.Reason);
-        Assert.EndsWith(" Tile names: not available yet.", result.Reason);
+        Assert.EndsWith(" Tile names: nobody is named yet.", result.Reason);
         Assert.Single(Commands, c => c.Action == "graphics.instance.cue");
         Assert.Equal("playlist-logo", Commands.Single(c => c.Action == "graphics.instance.cue").Body.GetProperty("instanceId").GetString());
     }
@@ -671,7 +671,7 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         _state = _state with { Slots = Occupancy() with { LowerThirdSuspendsTileNames = true } };
         service.Observe(_state);
         var blocked = service.LayoutBlockedReason(service.Layout("l")!);
-        Assert.Equal("Names: Guest name (Lower third) and Tile names (Tile names) cannot both be on air; the Lower third would hide the other. Set one to Stack instead or edit the layout.", blocked);
+        Assert.Equal(GraphicsOperateWords.LayoutLowerThirdWithTileNames, blocked); // P4 ruling 8: the plain reason
         var selected = false;
         var result = await service.CueLayoutAsync("l", (_, _) => { selected = true; return Task.FromResult(true); }, Guest);
         Assert.False(result.Accepted); Assert.False(selected);
@@ -682,9 +682,9 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.Null(service.LayoutBlockedReason(service.Layout("l")!));
     }
 
-    // Task 12 fold-in: until P4 the Tile names row is a stub that puts nothing on air, so a layout holding it and a Full screen row is not
-    // refused for a slot conflict (nothing could be hidden). Every other refusal is unchanged.
-    [Fact] public async Task LayoutWithTheTileNamesStubAndAFullScreenIsNotRefusedForASlotConflict()
+    // P4 Task 8: the Tile names row puts plates on air now, so the P2 stub exemption is gone: the normal interaction table applies
+    // (a Full screen hides the plates, so the pair is refused like any other Full screen pair).
+    [Fact] public async Task LayoutWithTileNamesAndAFullScreenIsRefusedByTheNormalTable()
     {
         var (library, service) = await Build(true, SponsorRow, TileNamesRow, GuestRow);
         Assert.True(await library.SaveShotLayoutsAsync([
@@ -692,11 +692,8 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
             new ShotLayout { Id = "clash", Name = "Clash", SceneId = "intro", RowIds = ["sponsor", "guest", "tile-names"] }]), library.Status);
         _state = _state with { Slots = Occupancy() with { LowerThirdSuspendsTileNames = true } };
         service.Observe(_state);
-        Assert.Null(service.LayoutBlockedReason(service.Layout("l")!));
-        var result = await service.CueLayoutAsync("l", (_, _) => Task.FromResult(true), Guest);
-        Assert.DoesNotContain("cannot both be on air", result.Reason);
-        Assert.DoesNotContain("share the", result.Reason);
-        // A real conflict in the same layout is still refused (the stub is only exempt from the Full screen pair).
+        Assert.Equal("Sponsor: Sponsor card (Full screen) and Tile names (Tile names) cannot both be on air; the Full screen would hide the other. Set one to Stack instead or edit the layout.",
+            service.LayoutBlockedReason(service.Layout("l")!));
         Assert.Equal("Clash: Sponsor card (Full screen) and Guest name (Lower third) cannot both be on air; the Full screen would hide the other. Set one to Stack instead or edit the layout.",
             service.LayoutBlockedReason(service.Layout("clash")!));
     }
@@ -734,16 +731,16 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.Equal(11 * 11 * 4, checkedCount);
     }
 
-    [Fact] public async Task LayoutOfOnlyTileNamesIsRefusedOnCueAndOnCueAndTakeWithNoTake()
+    [Fact] public async Task LayoutOfOnlyTileNamesWithNobodyNamedIsRefusedOnCueAndOnCueAndTakeWithNoTake()
     {
         var (library, service) = await Build(true, GuestRow, TileNamesRow);
         Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "tn", Name = "Names only", RowIds = ["tile-names"] }]), library.Status);
-        Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, service.LayoutBlockedReason(service.Layout("tn")!));
+        Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, service.LayoutBlockedReason(service.Layout("tn")!));
         var cue = await service.CueLayoutAsync("tn", (_, _) => Task.FromResult(true), null);
-        Assert.False(cue.Accepted); Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, cue.Reason);
+        Assert.False(cue.Accepted); Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, cue.Reason);
         var taken = false;
         var take = await service.CueAndTakeLayoutAsync("tn", (_, _) => Task.FromResult(true), null, null, _ => { taken = true; return Task.FromResult<string?>(null); });
-        Assert.False(take.Accepted); Assert.Equal(GraphicsPlayoutService.TileNamesLayoutNotYet, take.Reason); Assert.False(taken);
+        Assert.False(take.Accepted); Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, take.Reason); Assert.False(taken);
         Assert.Empty(Commands);
     }
 
@@ -753,7 +750,7 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "a", Name = "A", SceneId = "intro", RowIds = ["tile-names"] }, new ShotLayout { Id = "b", Name = "B", RowIds = ["tile-names", "logo"] }]), library.Status);
         Assert.Null(service.LayoutBlockedReason(service.Layout("a")!)); Assert.Null(service.LayoutBlockedReason(service.Layout("b")!));
         var result = await service.CueLayoutAsync("a", (_, _) => Task.FromResult(true), null);
-        Assert.True(result.Accepted, result.Reason); Assert.EndsWith(" Tile names: not available yet.", result.Reason);
+        Assert.True(result.Accepted, result.Reason); Assert.EndsWith(" Tile names: nobody is named yet.", result.Reason);
     }
 
     [Fact] public async Task FKeyAndRowToggleRefuseTheTileNamesRowWhenNobodyIsNamed()

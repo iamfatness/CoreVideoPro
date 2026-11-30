@@ -17,6 +17,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     private int _generation = 1;
     private string _hideVisibility = "hidden";
     private TaskCompletionSource? _blockCreate;
+    private Exception? _throwOnCreate;
     private GraphicsWorkspaceLibrary? _library;
 
     private static NativeGraphicsTemplate Template(string id, string tileName, params string[] fields) => new() {
@@ -55,6 +56,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     {
         // A one-shot gate on the next create, so a test can hold a sync step in flight.
         if (action == "graphics.instance.create" && Interlocked.Exchange(ref _blockCreate, null) is { } block) await block.Task;
+        if (action == "graphics.instance.create" && _throwOnCreate is { } boom) throw boom;
         return await InvokeCore(action, body, cancellation);
     }
 
@@ -561,5 +563,169 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.InRange(service.TileSyncPasses - passesBefore, 1, 2);
         Assert.Single(Of("graphics.instance.create"));
         Assert.Single(Of("graphics.group.trigger"));
+    }
+
+    // ---- P4 Task 8: layouts, ties, control helpers --------------------------------------
+    private static readonly GraphicsPlaylistRow GuestRow = new() { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest", TemplateId = Full, TemplateVersion = 1 };
+    private static Task<bool> SceneOk(string _, CancellationToken __) => Task.FromResult(true);
+
+    [Fact] public async Task TileNamesOnlyLayoutCuesItsPlates()
+    {
+        SetSources("Ada", "Bo");
+        var (library, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "tn", Name = "Names", RowIds = ["tile-names"] }]), library.Status);
+        Assert.Null(service.LayoutBlockedReason(service.Layout("tn")!));
+        var result = await service.CueLayoutAsync("tn", SceneOk, null);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(2, Of("graphics.instance.create").Length);
+        Assert.Equal(2, Of("graphics.instance.cue").Length);
+        Assert.Empty(Of("graphics.group.trigger")); Assert.Empty(Of("graphics.instance.trigger"));
+        Assert.DoesNotContain("not available yet", result.Reason);
+    }
+
+    [Fact] public async Task TileNamesOnlyLayoutWithNobodyNamedIsRefusedWithThatReason()
+    {
+        var (library, service) = await Build();
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "tn", Name = "Names", RowIds = ["tile-names"] }]), library.Status);
+        Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, service.LayoutBlockedReason(service.Layout("tn")!));
+        var result = await service.CueLayoutAsync("tn", SceneOk, null);
+        Assert.False(result.Accepted); Assert.Equal(GraphicsPlayoutService.NobodyNamedReason, result.Reason);
+        Assert.Empty(Commands);
+    }
+
+    [Fact] public async Task MixedLayoutStagesPlatesWithoutTheOldNote()
+    {
+        SetSources("Ada", "Bo");
+        var (library, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "mix", Name = "Mix", SceneId = "intro", RowIds = ["tile-names"] }]), library.Status);
+        var result = await service.CueLayoutAsync("mix", SceneOk, null);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Contains("scene intro and 2 graphics on Preview", result.Reason);
+        Assert.DoesNotContain("not available yet", result.Reason);
+        Assert.Equal(2, Of("graphics.instance.cue").Length);
+    }
+
+    private async Task<(GraphicsPlayoutService Service, GraphicsPlaylistEntry Subject)> LowerThirdWithTileNamesLayout()
+    {
+        SetSources("Ada", "Bo");
+        var (library, service) = await Build(GuestRow, Row);
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        Assert.True(await library.SaveShotLayoutsAsync([new ShotLayout { Id = "both", Name = "Both", RowIds = ["guest", "tile-names"] }]), library.Status);
+        return (service, new GraphicsPlaylistEntry("guest", "zoom:ada", "Ada", "CTO"));
+    }
+
+    [Fact] public async Task LayoutWithLowerThirdAndTileNamesRefusedWithReasonWhileSwitchOn()
+    {
+        var (service, subject) = await LowerThirdWithTileNamesLayout();
+        Assert.Equal(GraphicsOperateWords.LayoutLowerThirdWithTileNames, service.LayoutBlockedReason(service.Layout("both")!));
+        var result = await service.CueLayoutAsync("both", SceneOk, subject);
+        Assert.False(result.Accepted); Assert.Equal(GraphicsOperateWords.LayoutLowerThirdWithTileNames, result.Reason);
+        Assert.Empty(Commands); // refused before staging
+    }
+
+    [Fact] public async Task LayoutWithLowerThirdAndTileNamesAllowedWhileSwitchOff()
+    {
+        var (service, subject) = await LowerThirdWithTileNamesLayout();
+        Assert.True(await _library!.SaveSlotSettingsAsync(new GraphicsSlotSettings { ReplaceTiming = GraphicsSlots.Overlap, LowerThirdSuspendsTileNames = false }), _library.Status);
+        _state = _state with { Slots = new() { Configured = true, ReplaceTiming = GraphicsSlots.Overlap, LowerThirdSuspendsTileNames = false } };
+        service.Observe(_state);
+        Assert.Null(service.LayoutBlockedReason(service.Layout("both")!));
+        var result = await service.CueLayoutAsync("both", SceneOk, subject);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(3, Of("graphics.instance.cue").Length); // the guest plate and two tile plates
+    }
+
+    [Fact] public async Task TiedTileNamesRowArmsHiddenPlatesWithTies()
+    {
+        SetSources("Ada", "Bo");
+        var tied = Row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] } };
+        var (_, service) = await Build(tied);
+        service.CurrentSceneIds = () => ["interview"];
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        var armed = await service.ArmTiedRowsAsync();
+        Assert.True(armed.Accepted, armed.Reason);
+        var creates = Of("graphics.instance.create");
+        Assert.Equal(2, creates.Length);
+        foreach (var (_, body) in creates) {
+            Assert.Equal("scene", body.GetProperty("scope").GetString());
+            Assert.Equal("interview", Assert.Single(body.GetProperty("sceneIds").EnumerateArray()).GetString());
+            Assert.True(body.GetProperty("followScene").GetBoolean());
+            Assert.Equal("tile-names", body.GetProperty("slotGroup").GetString());
+        }
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+        Assert.All(_state.Instances, i => Assert.Equal(0, i.ProgramRevision));
+    }
+
+    [Fact] public void FixNameRefusesBlankAndUnknownSources()
+    {
+        Func<string, bool> known = id => id == "zoom:ada";
+        const string length = "Name must be 1–128 characters.";
+        Assert.Null(GraphicsPlayoutService.FixNameRefusal("zoom:ada", "Ada Lovelace", known));
+        Assert.Equal(length, GraphicsPlayoutService.FixNameRefusal("zoom:ada", "", known));
+        Assert.Equal(length, GraphicsPlayoutService.FixNameRefusal("zoom:ada", "   ", known));
+        Assert.Equal(length, GraphicsPlayoutService.FixNameRefusal("zoom:ada", new string('x', 129), known));
+        Assert.Null(GraphicsPlayoutService.FixNameRefusal("zoom:ada", new string('x', 128), known));
+        Assert.Equal("No source zoom:nobody on this show.", GraphicsPlayoutService.FixNameRefusal("zoom:nobody", "Bo", known));
+        Assert.Equal("No source  on this show.", GraphicsPlayoutService.FixNameRefusal("", "Bo", known));
+    }
+
+    [Fact] public void WithPersonShownEditsHiddenSourceIds()
+    {
+        GraphicsPlaylistRow[] rows = [Row, GuestRow];
+        var (hidden, no1) = GraphicsPlayoutService.WithPersonShown(rows, "tile-names", "zoom:bo", false);
+        Assert.Null(no1); Assert.Equal(["zoom:bo"], hidden!.Single(r => r.Id == "tile-names").HiddenSourceIds);
+        Assert.Same(GuestRow, hidden![1]);
+        var (more, _) = GraphicsPlayoutService.WithPersonShown(hidden!, "tile-names", "zoom:cy", false);
+        Assert.Equal(["zoom:cy", "zoom:bo"], more!.Single(r => r.Id == "tile-names").HiddenSourceIds);
+        var (back, no2) = GraphicsPlayoutService.WithPersonShown(more!, "tile-names", "zoom:cy", true);
+        Assert.Null(no2); Assert.Equal(["zoom:bo"], back!.Single(r => r.Id == "tile-names").HiddenSourceIds);
+        var (empty, _) = GraphicsPlayoutService.WithPersonShown(back!, "tile-names", "zoom:bo", true);
+        Assert.Null(empty!.Single(r => r.Id == "tile-names").HiddenSourceIds);
+        var (rowsOut, refusal) = GraphicsPlayoutService.WithPersonShown(rows, "guest", "zoom:bo", false);
+        Assert.Null(rowsOut); Assert.Equal("That playlist row is not a Tile names row.", refusal);
+        Assert.Equal("That playlist row is not a Tile names row.", GraphicsPlayoutService.WithPersonShown(rows, "missing", "zoom:bo", false).Refusal);
+    }
+
+    [Fact] public async Task RowArmedReadsTheArmedStrip()
+    {
+        var service = await ShownThree(drawn: false);
+        Assert.True(GraphicsPlayoutService.RowArmed(service.Strip, "tile-names"));
+        Assert.False(GraphicsPlayoutService.RowArmed(service.Strip, "other"));
+        Draw("Ada", true); service.Observe(_state);
+        Assert.False(GraphicsPlayoutService.RowArmed(service.Strip, "tile-names")); // one drawn plate: on Program, not armed
+    }
+
+    [Fact] public async Task FailedSyncIsLoggedAndRetriedOnTheNextSnapshot()
+    {
+        SetSources("Ada");
+        var tied = Row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] } };
+        var (_, service) = await Build(tied);
+        var logged = new List<Exception>(); service.TileSyncFailureLog = logged.Add;
+        service.CurrentSceneIds = () => ["interview"];
+        service.ObserveTileNames([Person("Ada", 1)]);
+        _throwOnCreate = new InvalidDataException("boom");
+        await service.SyncTileNamesAsync();
+        Assert.Equal("boom", Assert.Single(logged).Message);
+        Assert.Empty(_state.Instances);
+        _throwOnCreate = null;
+        service.Observe(_state); // the next snapshot retries; no roster change needed
+        for (var i = 0; i < 100 && _state.Instances.Count == 0; i++) await Task.Delay(20);
+        Assert.Single(_state.Instances);
+        Assert.Single(logged);
+    }
+
+    [Fact] public async Task ShowNeverAirsAPersonWhoseTileNameIsHidden()
+    {
+        var service = await ShownThree(drawn: false);
+        // Everything is down again, then Bo is hidden in the row; no sync pass has swept Bo's plate yet.
+        _state = _state with { Instances = [.. _state.Instances.Select(i => i with { Visibility = "hidden", ProgramRevision = 0 })] };
+        service.Observe(_state);
+        Assert.True(await _library!.SavePlaylistAsync([Row with { HiddenSourceIds = ["zoom:bo"] }]));
+        var result = await service.ShowTileNamesAsync("tile-names");
+        Assert.True(result.Accepted, result.Reason);
+        Assert.DoesNotContain(_state.Instances, i => i.InstanceId == PlateId("Bo") && i.Visibility == "visible");
+        Assert.Equal("visible", Find("Ada").Visibility); Assert.Equal("visible", Find("Cy").Visibility);
     }
 }

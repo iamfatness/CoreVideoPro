@@ -110,6 +110,8 @@
     {"id": "graphics.layout.take", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.row.toggle", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.row.update", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.tileNames.fixName", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.tileNames.person.set", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.palette.updateOnAir", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.layout.cancel", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.data.publish", "mac": "blocked", "blockedOn": "GFX"},

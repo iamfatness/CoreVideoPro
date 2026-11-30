@@ -186,7 +186,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.tiles.names.set", title: "Tiles name each tile", description: "Show one name line (the source's lower-third name, top line only) inside each Preview Tiles member tile, in the scene's lower-third style. Tiles too small for a readable line stay unlabelled.", params: [
+            action: ControlAction(id: "scene.tiles.names.set", title: "Tiles name each tile", description: "Tie the Tile names row to the Preview scene (on) or untie it (off).", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
@@ -528,6 +528,19 @@ enum ControlManifestGenerated {
         ControlManifestEntry(
             action: ControlAction(id: "graphics.row.update", title: "Update graphic on air", description: "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.tileNames.fixName", title: "Fix tile name", description: "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.", params: [
+                ControlParam(name: "sourceId", type: .string, required: true, description: nil),
+                ControlParam(name: "name", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.tileNames.person.set", title: "Show or hide a tile name", description: "Show (true) or hide (false) one person's plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "sourceId", type: .string, required: true, description: nil),
+                ControlParam(name: "shown", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(

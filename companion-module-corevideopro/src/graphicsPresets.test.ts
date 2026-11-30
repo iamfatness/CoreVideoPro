@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { buildGraphicsFeedbacks, buildGraphicsPresets, graphicsFeedbackIds, graphicsSignature, TALLY_HELD, TALLY_RED } from './graphicsPresets.js'
+import { buildGraphicsFeedbacks, buildGraphicsPresets, graphicsFeedbackIds, graphicsSignature, TALLY_ARMED, TALLY_HELD, TALLY_RED } from './graphicsPresets.js'
 
 const row = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
-	id, name, hotkey: 'F1', onProgram: false, onPreview: false, updatePending: false, held: false, ...extra,
+	id, name, hotkey: 'F1', onProgram: false, onPreview: false, updatePending: false, held: false, armed: false, ...extra,
 })
 const base = (): Record<string, unknown> => ({
 	graphicsPlaylist: [row('a', 'Guest'), row('b', 'Title')],
@@ -59,5 +59,27 @@ describe('graphics presets', () => {
 		// tally flips do not change the signature
 		const s3 = { ...s1, graphicsPlaylist: [row('a', 'Guest', { onProgram: true }), row('b', 'Title')] }
 		expect(graphicsSignature(s3)).toBe(graphicsSignature(s1))
+	})
+
+	it('tile names row has an armed feedback', () => {
+		const state: Record<string, unknown> = { ...base(), graphicsPlaylist: [row('a', 'Guest'), row('tn', 'Tile names', { kind: 'tileNames' })] }
+		const p = buildGraphicsPresets(state) as Record<string, any>
+		const ids = p['gfx-tn-toggle'].feedbacks.map((f: any) => f.feedbackId)
+		expect(ids).toEqual(['graphicsRowHeldtn', 'graphicsRowArmedtn', 'graphicsRowOnPreviewtn', 'graphicsRowOnProgramtn'])
+		expect(p['gfx-tn-toggle'].feedbacks[1].style.bgcolor).toBe(TALLY_ARMED)
+		expect(TALLY_ARMED).not.toBe(TALLY_RED)
+		// Another row has no armed feedback on its button.
+		expect(p['gfx-a-toggle'].feedbacks.map((f: any) => f.feedbackId)).not.toContain('graphicsRowArmeda')
+		expect(graphicsFeedbackIds(state)).toContain('graphicsRowArmedtn')
+	})
+
+	it('onProgram false while armed', () => {
+		let state: Record<string, unknown> = { ...base(), graphicsPlaylist: [row('tn', 'Tile names', { kind: 'tileNames', armed: true })] }
+		const defs = buildGraphicsFeedbacks(state, () => state) as Record<string, any>
+		expect(defs['graphicsRowArmedtn'].callback()).toBe(true)
+		expect(defs['graphicsRowOnProgramtn'].callback()).toBe(false)
+		state = { ...state, graphicsPlaylist: [row('tn', 'Tile names', { kind: 'tileNames', onProgram: true })] }
+		expect(defs['graphicsRowArmedtn'].callback()).toBe(false)
+		expect(defs['graphicsRowOnProgramtn'].callback()).toBe(true)
 	})
 })

@@ -507,7 +507,7 @@
     {
       "Id": "scene.tiles.names.set",
       "Title": "Tiles name each tile",
-      "Description": "Show one name line (the source\u0027s lower-third name, top line only) inside each Preview Tiles member tile, in the scene\u0027s lower-third style. Tiles too small for a readable line stay unlabelled.",
+      "Description": "Tie the Tile names row to the Preview scene (on) or untie it (off).",
       "OscAddress": "/cvp/scene/tiles/names/set",
       "Params": [
         {
@@ -1524,6 +1524,47 @@
         {
           "Name": "rowId",
           "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.tileNames.fixName",
+      "Title": "Fix tile name",
+      "Description": "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.",
+      "OscAddress": "/cvp/graphics/tileNames/fixName",
+      "Params": [
+        {
+          "Name": "sourceId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "name",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.tileNames.person.set",
+      "Title": "Show or hide a tile name",
+      "Description": "Show (true) or hide (false) one person\u0027s plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.",
+      "OscAddress": "/cvp/graphics/tileNames/person/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "sourceId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "shown",
+          "Type": "bool",
           "Required": true
         }
       ]

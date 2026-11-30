@@ -281,28 +281,22 @@ public sealed partial class GraphicsPlayoutService
         return error is null ? cued with { Reason = $"{layout.Name} taken." } : Refuse($"{layout.Name}: {error}");
     }
 
-    /// <summary>A layout whose only effect would be the Tile names stub: no scene, nothing played out, and every row a Tile names row.
-    /// Cue and Cue and Take refuse it whole (no plain Take, no status that claims graphics were hidden).</summary>
-    private static bool TileNamesOnly(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Count > 0 && rows.All(IsTileNamesRow);
-
     /// <summary>The reason Cue and Take on <paramref name="layout"/> are unavailable (the rail disables them with it), or null:
-    /// a Tile names-only layout, or two rows whose slots interact (only one of them could be on air after the Take).</summary>
+    /// a layout whose only rows are Tile names rows nobody is named for (nothing it could stage), or two rows whose slots interact
+    /// (only one of them could be on air after the Take).</summary>
     public string? LayoutBlockedReason(ShotLayout layout)
     {
         var rows = layout.RowIds.Select(Row).OfType<GraphicsPlaylistRow>().ToArray();
-        if (TileNamesOnly(layout, rows) && layout.RowIds.All(id => Row(id) is not null)) return TileNamesLayoutNotYet;
+        if (layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Length > 0 && rows.Length == layout.RowIds.Count && rows.All(r => IsTileNamesRow(r) && PlatesOf(r.Id).Count == 0)) return NobodyNamedReason;
         return _slotsEnabled ? SlotConflict(layout, rows.Where(r => !r.IsNonInstance).ToArray()) : null;
     }
-
-    private const string TileNamesNotYetNote = " Tile names: not available yet.";
 
     /// <summary>Two layout rows whose slots interact cannot both be on air after one Take; refused (and the rail's layout button
     /// disabled) before any side effect, so no scene is staged and no status claims a graphic the Take would not carry. The rule is
     /// the core's own (<see cref="GraphicsSlots.Interact"/>, the shared table): the same capacity-one slot, Full screen with a Lower
     /// third or Tile names, and Lower third with Tile names while the core's "Lower third hides tile names" is on. Free and Stack
-    /// rows are exempt; a layout's Tile names row is one group. Until P4 the Tile names row is a stub that puts nothing on air, so it is
-    /// never refused against a Full screen row (nothing could be hidden); its other pairs are unchanged.</summary>
+    /// rows are exempt; a layout's Tile names row is one group, and its pairs follow the same table as any other row (a Lower third with
+    /// Tile names while the switch is on gets the plain ruling 8 words).</summary>
     private string? SlotConflict(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows)
     {
         var state = _observedGraphics ?? _observe();
@@ -314,16 +308,14 @@ public sealed partial class GraphicsPlayoutService
             {
                 var (a, b) = (claims[i], claims[j]);
                 if (!GraphicsSlots.Interact(a.Slot, b.Slot, a.Row.Id == b.Row.Id, suspends)) continue;
-                if (StubUnderFullScreen(a, b) || StubUnderFullScreen(b, a)) continue;
+                if (a.Slot != b.Slot && a.Slot is GraphicsSlots.LowerThird or GraphicsSlots.TileNames && b.Slot is GraphicsSlots.LowerThird or GraphicsSlots.TileNames)
+                    return GraphicsOperateWords.LayoutLowerThirdWithTileNames;
                 return a.Slot == b.Slot
                     ? $"{layout.Name}: {a.Row.Name} and {b.Row.Name} share the {GraphicsSlots.Label(a.Slot)} slot; only one can be on air. Set one to Stack instead or edit the layout."
                     : $"{layout.Name}: {a.Row.Name} ({GraphicsSlots.Label(a.Slot)}) and {b.Row.Name} ({GraphicsSlots.Label(b.Slot)}) cannot both be on air; the {GraphicsSlots.Label(a.Slot == GraphicsSlots.FullScreen || b.Slot == GraphicsSlots.FullScreen ? GraphicsSlots.FullScreen : GraphicsSlots.LowerThird)} would hide the other. Set one to Stack instead or edit the layout.";
             }
         return null;
     }
-
-    private static bool StubUnderFullScreen((GraphicsPlaylistRow Row, string Slot) stub, (GraphicsPlaylistRow Row, string Slot) other) =>
-        IsTileNamesRow(stub.Row) && other.Slot == GraphicsSlots.FullScreen;
 
     private async Task<NativeGraphicsOperationResult> CueLayout(string layoutId, Func<string, CancellationToken, Task<bool>> sceneSelect,
         GraphicsPlaylistEntry? programSubject, IReadOnlyList<GraphicsPlaylistEntry>? sceneGuests, CancellationToken cancellation, Func<string>? previewStamp)
@@ -335,12 +327,13 @@ public sealed partial class GraphicsPlayoutService
         if (layout.RowSettings.Count > 0)
             ReportLayoutProgress(new(layout.Id, "Checking", "", []));
         // Resolve everything before the first side effect so a broken layout is refused whole.
-        var entries = new List<GraphicsPlaylistEntry>(); var layoutRows = new List<GraphicsPlaylistRow>(); var tileNamesSkipped = false;
+        var entries = new List<GraphicsPlaylistEntry>(); var layoutRows = new List<GraphicsPlaylistRow>(); var tileNotes = new List<string>();
+        NativeGraphicsState? tileState = null; var tileFree = 0;
         foreach (var rowId in layout.RowIds) {
             if (Row(rowId) is not { } row) return Refuse($"{layout.Name}: playlist row '{rowId}' no longer exists. Edit the layout.");
             if (row.IsNonInstance) return Refuse($"{layout.Name}: {row.Name} is a {(row.Kind == GraphicsPlaylistRow.WebPage ? "Web page" : "Caption")} row. {NoLayoutStage}");
             layoutRows.Add(row);
-            if (IsTileNamesRow(row)) { tileNamesSkipped = true; continue; } // P4 stages one plate per tile; until then it contributes nothing
+            if (IsTileNamesRow(row)) { StageTilePlates(row, entries, tileNotes, ref tileState, ref tileFree); continue; } // one plate per person who can have one
             if (row.Kind != GraphicsPlaylistRow.Guest) { entries.Add(EntryFor(row)); continue; }
             // The Lower third is strictly one at a time: a Guest row cues exactly one plate.
             var guests = (sceneGuests ?? []).Where(e => e.RowId == row.Id).OrderBy(e => e.SlotNumber ?? int.MaxValue).ToArray();
@@ -350,26 +343,33 @@ public sealed partial class GraphicsPlayoutService
             else if (programSubject is not null) entries.Add(programSubject with { RowId = row.Id });
             else return Refuse($"{layout.Name}: {row.Name} needs a Program subject bound to a Show Input. Route a guest first.");
         }
-        if (TileNamesOnly(layout, layoutRows)) return Refuse(TileNamesLayoutNotYet);
+        // A layout whose rows were all Tile names rows and none could be staged has nothing to cue: say why, never "cued".
+        if (layout.SceneId.Length == 0 && !layout.PlayOutOthers && entries.Count == 0 && layoutRows.Count > 0)
+            return Refuse(tileNotes.All(n => n == NobodyNamedNote) ? NobodyNamedReason : $"{layout.Name}: Tile names: " + string.Join("; ", tileNotes) + ".");
         if (_slotsEnabled && SlotConflict(layout, layoutRows) is { } clash) return Refuse(clash);
-        GraphicsLayoutResolver.ResolvedRow[]? resolved = null;
+        GraphicsLayoutResolver.ResolvedRow?[]? resolved = null;
         if (layout.RowSettings.Count > 0)
         {
             var document = _library.Document;
             var state = Available();
-            var required = entries.Select(InstanceIdFor).ToHashSet(StringComparer.Ordinal);
-            if (required.Count != entries.Count)
+            // The 8-graphic bound is the layout's own (it predates the plates); a Tile names plate counts against the core's real cap instead.
+            var plates = entries.Where(e => Row(e.RowId) is { Kind: GraphicsPlaylistRow.TileNames }).ToArray();
+            var others = entries.Except(plates).ToArray();
+            var required = others.Select(InstanceIdFor).ToHashSet(StringComparer.Ordinal);
+            if (required.Count != others.Length)
                 return Refuse($"{layout.Name}: multiple rows resolve to the same graphic instance.");
-            required.UnionWith(state.Instances.Select(instance => instance.InstanceId));
-            if (required.Count > 8)
+            required.UnionWith(state.Instances.Where(i => i.Tile is null).Select(instance => instance.InstanceId));
+            var plateIds = plates.Select(InstanceIdFor).Concat(state.Instances.Where(i => i.Tile is not null).Select(i => i.InstanceId)).ToHashSet(StringComparer.Ordinal);
+            if (required.Count > 8 || required.Count + plateIds.Count > CoreInstanceCap)
                 return Refuse($"{layout.Name}: the required graphics exceed the core's instance capacity.");
-            try { resolved = entries.Select(entry => GraphicsLayoutResolver.Resolve(document, state, layout, entry)).ToArray(); }
+            // A Tile names plate resolves its own template (full or compact) in Ensure; a layout carries no overrides for it.
+            try { resolved = entries.Select(entry => Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? null : GraphicsLayoutResolver.Resolve(document, state, layout, entry)).ToArray(); }
             catch (InvalidDataException ex) { return Refuse($"{layout.Name}: {ex.Message}"); }
         }
         if (resolved is not null)
         {
             var prepared = await PrepareLayout(layout, entries, resolved, sceneSelect, cancellation, previewStamp);
-            return prepared.Accepted && tileNamesSkipped ? prepared with { Reason = prepared.Reason + TileNamesNotYetNote } : prepared;
+            return prepared.Accepted && tileNotes.Count > 0 ? prepared with { Reason = prepared.Reason + TileNote(tileNotes) } : prepared;
         }
         if (layout.SceneId.Length > 0 && !await sceneSelect(layout.SceneId, cancellation))
             return Refuse($"{layout.Name}: scene '{layout.SceneId}' is not in this show, so the layout was not cued. Edit the layout to pick a scene.");
@@ -389,7 +389,7 @@ public sealed partial class GraphicsPlayoutService
         }
         var what = layout.SceneId.Length > 0 && entries.Count > 0 ? $"scene {layout.SceneId} and {Plural(entries.Count)} on Preview; Take carries both."
             : layout.SceneId.Length > 0 ? $"scene {layout.SceneId} on Preview." : entries.Count > 0 ? $"{Plural(entries.Count)} on Preview; they ride the next Take." : "Program graphics hidden.";
-        return new() { Accepted = true, Reason = $"{layout.Name} cued: {what}" + (tileNamesSkipped ? TileNamesNotYetNote : "") };
+        return new() { Accepted = true, Reason = $"{layout.Name} cued: {what}" + TileNote(tileNotes) };
         static string Plural(int count) => count == 1 ? "1 graphic" : count + " graphics";
     }
 
@@ -398,6 +398,7 @@ public sealed partial class GraphicsPlayoutService
     {
         _observedGraphics = state;
         if (state is null) return;
+        RetryTileSyncAfterFailure();
         if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); ForgetAllAutoShown(); }
         PruneAutoShown(state);
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);

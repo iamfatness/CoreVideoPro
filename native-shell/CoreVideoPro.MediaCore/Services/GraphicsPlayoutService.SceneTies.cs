@@ -127,7 +127,8 @@ public sealed partial class GraphicsPlayoutService
     /// design re-pin changes the key, so the next arm refreshes the off-air instance before the next cut can enter it.</summary>
     private string TiesKey(IReadOnlyList<GraphicsPlaylistRow> rows) =>
         string.Join(';', rows.Select(r => r.Id + (r.SceneTies is { } ties ? ":" + ties.Mode + ":" + string.Join(',', ties.Scenes.Select(s => s.SceneId)) : ":-")
-            + (r.SceneTies is { Mode: GraphicsSceneTies.Only } ? ":" + ContentKey(r) : "")));
+            + (r.SceneTies is { Mode: GraphicsSceneTies.Only } ? ":" + ContentKey(r) : "")
+            + (IsTileNamesRow(r) && r.SceneTies is not null ? ":" + string.Join(',', PlatesOf(r.Id).Select(p => p.SourceId + "=" + p.Name + "/" + p.Title)) : "")));
 
     private string ContentKey(GraphicsPlaylistRow row)
     {
@@ -175,10 +176,25 @@ public sealed partial class GraphicsPlayoutService
             foreach (var row in Playlist.ToArray())
             {
                 var armsHidden = row.SceneTies is { Mode: GraphicsSceneTies.Only } && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null;
+                // P4: a tied Tile names row is armed as hidden plates, one per current person who can have one, each carrying the row's ties
+                // (Ensure sends them on create). Only while the row is in use (tied to the Program or Preview scene) so an idle row never holds
+                // core instances: the sync's release rule and this arm agree.
+                var tileRow = IsTileNamesRow(row);
+                if (tileRow && armsHidden && RowInUse(row, PlatesInCore(Current(epoch), row.Id)))
+                {
+                    var free = CoreInstanceCap - Current(epoch).Instances.Count;
+                    foreach (var plate in PlatesOf(row.Id).ToArray())
+                    {
+                        var plateId = InstanceIdFor(row.Id, plate.SourceId);
+                        if (Current(epoch).Instances.Any(i => i.InstanceId == plateId) || NotStageable(Current(epoch), plate, plateId, ref free) is not null) continue;
+                        var ensuredPlate = await Ensure(GraphicsTileNames.Entry(row, plate), cancellation);
+                        if (!ensuredPlate.Accepted) { var capacity = NoteArmFailure(row, ensuredPlate); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensuredPlate; break; }
+                    }
+                }
                 var instances = Current(epoch).Instances.Where(i => RowOf(i.InstanceId)?.Id == row.Id).ToArray();
                 if (instances.Length == 0)
                 {
-                    if (!armsHidden) continue;
+                    if (!armsHidden || tileRow) continue;
                     var ensured = await Ensure(EntryFor(row), cancellation);
                     if (!ensured.Accepted) { var capacity = NoteArmFailure(row, ensured); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensured; }
                     else lock (_armGate) _armedContent[epoch + "|" + InstanceIdFor(EntryFor(row))] = ContentKey(row);
@@ -200,7 +216,7 @@ public sealed partial class GraphicsPlayoutService
                         bool stale, refusedBefore;
                         lock (_armGate) { stale = _staleOnAir.Contains(instance.InstanceId); refusedBefore = stale && RefreshAlreadyRefused(instance.InstanceId, epoch, content); }
                         if (refusedBefore) continue;  // tried once for this content and epoch; its note stays on the row
-                        result = await Ensure(EntryFor(row), cancellation);
+                        result = await Ensure(ArmEntry(row, instance), cancellation);
                         bool noteChanged;
                         lock (_armGate)
                         {
@@ -254,6 +270,10 @@ public sealed partial class GraphicsPlayoutService
         catch (OperationCanceledException) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse("Graphics playout cancelled. Retry explicitly when ready."); }
         finally { _gate.Release(); if (!noop) Observe(_observe()); }
     }
+
+    /// <summary>The entry that refreshes <paramref name="instance"/> of <paramref name="row"/>: a Tile names plate's own person, else the row's.</summary>
+    private GraphicsPlaylistEntry ArmEntry(GraphicsPlaylistRow row, NativeGraphicsInstance instance) =>
+        IsTileNamesRow(row) && PlatesOf(row.Id).FirstOrDefault(p => InstanceIdFor(row.Id, p.SourceId) == instance.InstanceId) is { } plate ? GraphicsTileNames.Entry(row, plate) : EntryFor(row);
 
     /// <summary>A "Not armed" note ends when its row is armed (an instance exists) or no longer needs arming (deleted, untied, not "only in").</summary>
     private void ClearArmed(NativeGraphicsState state)

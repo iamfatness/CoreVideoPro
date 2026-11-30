@@ -88,6 +88,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
         "graphics.row.toggle", "graphics.row.update", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
+        "graphics.tileNames.fixName", "graphics.tileNames.person.set",
         "audio.zoomMode.set", "audio.monitor.set", "audio.monitor.volume", "audio.route.set", "audio.masterLimiter.set",
         "audio.mastering.set", "audio.mastering.target", "audio.vst.scan",
         "multiview.layout.set", "multiview.tileCount.set",
@@ -586,6 +587,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ExportAsync(Str(args, 0), Str(args, 1), Str(args, 2), Bool(args, 3)).ConfigureAwait(true);
             case "graphics.show.import":
                 return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ImportAsync(Str(args, 0), Bool(args, 1), Str(args, 2), Str(args, 3)).ConfigureAwait(true);
+            // P4 Task 8: Tile names controls. Unauthenticated API: ids are validated strictly, nothing here touches a file, Program is untouched.
+            case "graphics.tileNames.fixName":
+                return GraphicsPlayoutService.FixNameRefusal(Str(args, 0), Str(args, 1), KnownTileSource) is { } badName ? ControlInvokeResult.Fail(badName) : FixTileName(Str(args, 0), Str(args, 1));
+            case "graphics.tileNames.person.set":
+                return await SetTilePersonAsync(Str(args, 0), Str(args, 1), args.Count > 2 ? args[2] : null).ConfigureAwait(true);
             case "graphics.playlist.default":
             {
                 await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
@@ -990,11 +996,29 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         };
     }
 
+    private bool KnownTileSource(string sourceId) => _vm.TileNameCandidates().Any(c => c.SourceId == sourceId);
+
+    private ControlInvokeResult FixTileName(string sourceId, string name) { _vm.SetSourceDisplayName(sourceId, name); return ControlInvokeResult.Success; }
+
+    /// <summary>graphics.tileNames.person.set: save the row's hidden people, then let the plates follow. Hiding needs a person who is on the
+    /// show; showing again only removes the id from the list.</summary>
+    private async Task<ControlInvokeResult> SetTilePersonAsync(string rowId, string sourceId, object? shownArg)
+    {
+        if (shownArg is not bool shown) return ControlInvokeResult.Fail("shown must be true or false.");
+        await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+        var (rows, refusal) = GraphicsPlayoutService.WithPersonShown(_vm.GraphicsPlayout.Playlist, rowId, sourceId, shown);
+        if (refusal is not null) return ControlInvokeResult.Fail(refusal);
+        if (!shown && !KnownTileSource(sourceId)) return ControlInvokeResult.Fail($"No source {sourceId} on this show.");
+        if (!await _vm.GraphicsLibrary.SavePlaylistAsync(rows!).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+        await _vm.GraphicsPlayout.SyncTileNamesAsync().ConfigureAwait(true);
+        return ControlInvokeResult.Success;
+    }
+
     private IReadOnlyList<ControlGraphicsPlaylistRow> ControlPlaylist() =>
         _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs,
             _vm.GraphicsStrip.OnProgram.Any(i => i.RowId == r.Id), _vm.GraphicsStrip.OnPreview.Any(i => i.RowId == r.Id), _vm.GraphicsPlayout.RowDirtyOnAir(r.Id),
             _vm.GraphicsPlayout.EffectiveSlot(r), _vm.GraphicsStrip.Held.Any(i => i.RowId == r.Id),
-            r.SceneTies?.Mode ?? "", r.SceneTies?.Scenes.Select(t => t.SceneId).ToArray())).ToArray();
+            r.SceneTies?.Mode ?? "", r.SceneTies?.Scenes.Select(t => t.SceneId).ToArray(), GraphicsPlayoutService.RowArmed(_vm.GraphicsStrip, r.Id))).ToArray();
 
     private string PlaylistJson() => JsonSerializer.Serialize(new
     {
