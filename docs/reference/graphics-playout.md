@@ -2032,13 +2032,18 @@ compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for th
 ## Programme final review fixes (F.2)
 
 - **Pre-1.3.0 backup (I2).** `PreUpgradeBackup.Run` (MediaCore), called by `StudioViewModel.BackUpBeforeTheFirst130Launch` before
-  preferences are applied or any migration runs, copies `graphics\default.json` and `production-output-preferences.json`
+  preferences are applied or any migration runs (the preferences file was already re-saved once by its loader in the startup bootstrap, with
+  only additive v19 fields that v1.2.0 ignores, so that copy carries them), copies `graphics\default.json` and `production-output-preferences.json`
   (`FileProductionOutputPreferencesStore.FilePath`) once to `<name>.pre-1.3.0-<yyyyMMddHHmmss>.bak` beside each (byte for byte, never
   replacing an earlier copy) and writes the one-time flag `graphics\pre-1.3.0-backup.json`. Paths go to launch.log
   (`upgrade: pre-1.3.0 backup:`); the first Tile names / Name each tile notice names them (`WithPreUpgradeBackupNote`). If a copy fails,
   the P1 legacy-overlay, P2 Tile names and P4 Name each tile migrations wait (`PreUpgradeBackupReady`) and the next launch retries.
   Web page and Caption rows created this session are not blocked by a failed copy (logged; residual). A verification run
-  (`--verify-*` probes: `StartInteractiveServices` false) skips the copy and the flag, so a probe never marks the owner's profile done.
+  (`--verify-*` probes: `StartInteractiveServices` false) skips the copy and the flag. Probe isolation: `Program.Main` calls
+  `VerificationIsolation.Apply` for every `--verify-*` run, pointing the graphics document (`COREVIDEO_GRAPHICS_DOCUMENT_PATH`), the
+  graphics asset cache (`COREVIDEO_GRAPHICS_ASSET_ROOT`), the production output preferences folder (`COREVIDEO_OUTPUT_PREFS_DIR`), the
+  Studio layout and the sources workspace at the report folder, so no migration, flag or write reaches the real `%LOCALAPPDATA%` data.
+  Rolling back also means deleting `graphics\pre-1.3.0-backup.json`.
 - **Capacity (I3).** `GraphicsPlayoutService.Capacity.cs`. An operator Cue or Show (`Ensure(releaseIdle: true)`: `Cue`,
   `EnsureInstanceAsync`) refused with `instance-capacity` releases ONE releasable row graphic (`Releasable`: hidden, not presented,
   armed, held, cued, pending, tie-held or tie-preview; no automation rule; not tied to the Program or Preview scene; not a plate of a

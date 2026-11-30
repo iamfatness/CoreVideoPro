@@ -11933,6 +11933,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private static IProductionOutputPreferencesStore CreateProductionOutputPreferencesStore()
     {
+        // A verification run points this at its own folder (VerificationIsolation): the owner's preferences are never touched.
+        if (Environment.GetEnvironmentVariable(VerificationIsolation.OutputPreferencesFolderVariable) is { Length: > 0 } isolatedFolder)
+        {
+            Directory.CreateDirectory(isolatedFolder);
+            return CreateFileStore(isolatedFolder);
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;

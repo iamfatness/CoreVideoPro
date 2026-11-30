@@ -5,7 +5,7 @@ namespace CoreVideoPro.WinUI.ViewModels;
 
 /// <summary>Programme final review I2: the first launch of 1.3.0 copies the graphics document and the production preferences (the files
 /// the P1 legacy-overlay, P2 Tile names and P4 Name each tile migrations touch, and where Web page, Caption and Tile names rows land)
-/// once, beside each original, before any of them can change (<see cref="PreUpgradeBackup"/>). Every copy is logged and the first
+/// once, beside each original, before any migration can change them (the preferences file was already re-saved by its loader, additive fields only) (<see cref="PreUpgradeBackup"/>). Every copy is logged and the first
 /// migration notice names them. A copy that fails keeps the migrations waiting (logged); the next launch tries again.</summary>
 public sealed partial class StudioViewModel
 {

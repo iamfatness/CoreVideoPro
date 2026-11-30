@@ -120,8 +120,9 @@ Windows. The macOS app has its own version line above.
 
 ### Upgrade notes
 
-- **The first launch of 1.3.0 keeps a copy of your 1.2 files.** Before any upgrade step or any new kind of graphics row is
-  written, it copies, once:
+- **The first launch of 1.3.0 keeps a copy of your 1.2 files.** Before any 1.3 upgrade step or any new kind of graphics row is
+  written, it copies, once (the production settings file is first re-saved by its loader with only additive fields that v1.2.0 ignores, so
+  that copy is the same settings with those fields added):
   - the graphics document `%LOCALAPPDATA%\CoreVideoPro\graphics\default.json` to `default.json.pre-1.3.0-<yyyyMMddHHmmss>.bak`;
   - the production settings `production-output-preferences.json` (in the app's local data folder:
     `%LOCALAPPDATA%\Packages\<CoreVideo Pro package>\LocalState` for the installed app, else `%LOCALAPPDATA%\CoreVideoPro`) to
@@ -135,7 +136,7 @@ Windows. The macOS app has its own version line above.
   per-scene "Name each tile" option from the production settings.
 - **Rolling back to v1.2.0.** Quit CoreVideo Pro. In each folder above, rename the current file aside (for example to
   `default.json.1.3`), then rename the `.pre-1.3.0-<yyyyMMddHHmmss>.bak` copy to the original name (`default.json`,
-  `production-output-preferences.json`). Then install and start v1.2.0. Anything you changed in graphics or settings after the
+  `production-output-preferences.json`). Delete `graphics\pre-1.3.0-backup.json` (the flag that says the copies exist; if it stays, a later upgrade takes no fresh copy). Then install and start v1.2.0. Anything you changed in graphics or settings after the
   upgrade is lost, including every Web page, Caption and Tile names row. The older per-step copies (`default.json.pre-tile-names-*.bak`,
   `default.json.pre-name-each-tile-*.bak`) were taken later, so use the `pre-1.3.0` copies.
 

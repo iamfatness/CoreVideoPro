@@ -31,13 +31,8 @@ public static class Program
                     Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[^1]))!, "logs"));
             // A probe never modifies the owner's real settings: every preference file that defaults into %LOCALAPPDATA%\CoreVideoPro
             // is redirected to the probe's report directory for the whole run (the probe is its own process).
-            if (args.Length >= 2 && args[0].StartsWith("--verify-", StringComparison.Ordinal))
-            {
-                var isolated = Path.GetDirectoryName(Path.GetFullPath(args[^1]))!;
-                Directory.CreateDirectory(isolated);
-                Environment.SetEnvironmentVariable(Services.SourcesWorkspacePreferenceStore.PathEnvironmentVariable, Path.Combine(isolated, "isolated-sources-workspace.json"));
-                Environment.SetEnvironmentVariable(Services.StudioLayoutPreferenceService.PathEnvironmentVariable, Path.Combine(isolated, "isolated-studio-layout.json"));
-            }
+            if (Services.VerificationIsolation.IsVerificationRun(args))
+                Services.VerificationIsolation.Apply(Path.GetDirectoryName(Path.GetFullPath(args[^1]))!);
             LaunchLog.Write($"base={AppContext.BaseDirectory}");
             var probeSeconds = meterProbe ? int.Parse(args[1]) : 0;
             if (meterProbe && probeSeconds is < 5 or > 86400)
