@@ -202,6 +202,8 @@ public sealed class GraphicsDocumentStore
             foreach (var property in node.EnumerateObject()) { if (!keys.Add(property.Name)) throw new InvalidDataException("Duplicate graphics key."); UniqueKeys(property.Value); }
         } else if (node.ValueKind == JsonValueKind.Array) foreach (var item in node.EnumerateArray()) UniqueKeys(item);
     }
+    /// <summary>The same rules <see cref="SaveAsync"/> applies, for the import planner (P5): throws <see cref="InvalidDataException"/>.</summary>
+    internal static void ValidateForImport(GraphicsShowDocument document) => Validate(document);
     private static void Validate(GraphicsShowDocument document)
     {
         if (document.StudioLowerThird is { } assigned) {

@@ -11,7 +11,12 @@ namespace CoreVideoPro.MediaCore.Services;
 
 /// <summary>A show graphics file was refused. <see cref="Exception.Message"/> is the exact operator sentence.</summary>
 // InvalidDataException is sealed, so this derives from Exception; callers catch GraphicsShowPackageException by name.
-public sealed class GraphicsShowPackageException(string reason) : Exception(reason);
+public sealed class GraphicsShowPackageException : Exception
+{
+    public GraphicsShowPackageException(string reason) : base(reason) { }
+    /// <summary><paramref name="inner"/> is the real fault behind an "unreadable" refusal, kept so a reader bug is never hidden as "damaged".</summary>
+    public GraphicsShowPackageException(string reason, Exception inner) : base(reason, inner) { }
+}
 
 /// <summary>A verified <c>.cvpgraphics</c> file. <see cref="Definitions"/> is keyed by entry path; <see cref="AssetHashes"/> maps
 /// asset entry path to its verified SHA-256. Asset bytes stay in the file until <see cref="GraphicsShowPackageReader.StageAssetsAsync"/>.</summary>
@@ -37,7 +42,12 @@ public static partial class GraphicsShowPackageReader
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = 32 };
 
     /// <summary>Test hook: counts decompressed bytes actually read from entries.</summary>
-    internal sealed class ReadCounter { public long Expanded; }
+    internal sealed class ReadCounter
+    {
+        public long Expanded;
+        /// <summary>Test seam: runs inside the steps 6-8 guard, so a test can prove an unexpected fault is logged and kept as InnerException.</summary>
+        public Action? Fault;
+    }
 
     public static Task<GraphicsShowPackage> ReadAsync(string path, CancellationToken ct = default) => ReadAsync(path, null, ct);
 
@@ -55,7 +65,10 @@ public static partial class GraphicsShowPackageReader
     {
         try { return work(); }
         catch (Exception ex) when (ex is not (GraphicsShowPackageException or OperationCanceledException))
-        { throw new GraphicsShowPackageException(GraphicsShowFileWords.Unreadable); }
+        {
+            DiagnosticLog.WriteException("media-core.log", "show graphics file: unexpected fault", ex);
+            throw new GraphicsShowPackageException(GraphicsShowFileWords.Unreadable, ex);
+        }
     }
 
     // ------------------------------------------------------------------ read
@@ -118,6 +131,7 @@ public static partial class GraphicsShowPackageReader
         Dictionary<string, JsonElement> definitions;
         try
         {
+            counter?.Fault?.Invoke();
             (raw, content) = ParseShow(showBytes);
 
             // 7. Definitions and the images they name.
@@ -128,7 +142,9 @@ public static partial class GraphicsShowPackageReader
         }
         catch (Exception ex) when (ex is not (GraphicsShowPackageException or OperationCanceledException))
         {
-            throw Damaged(GraphicsShowPackageFormat.ShowPath); // e.g. a null where a model validator expects a string
+            // e.g. a null where a model validator expects a string. Logged and kept: a real reader bug must not hide as "damaged".
+            DiagnosticLog.WriteException("media-core.log", "show graphics file: unexpected fault reading show.json", ex);
+            throw new GraphicsShowPackageException(GraphicsShowFileWords.Damaged(GraphicsShowPackageFormat.ShowPath), ex);
         }
 
         return new(manifest, content, definitions, assetHashes, packageSha);
