@@ -16,6 +16,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
     private int _capacity = 8;
     private string? _refuseCutTies;
     private string? _refuseCreate;
+    private string? _refuseContentUpdate;
     private DateTime? _now;
 
     private static NativeGraphicsTemplate Template(string id, string family, string runtime, params string[] fields) => new() {
@@ -78,6 +79,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
                     _state = _state with { Instances = Map(i => i with { Slot = newSlot.GetString()! }) };
                     return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "graphics-slot-metadata-updated" });
                 }
+                if (_refuseContentUpdate is not null) return Task.FromResult(new NativeGraphicsOperationResult { Reason = _refuseContentUpdate });
                 revision = _state.Instances.Single(i => i.InstanceId == id).Revision + 1;
                 _state = _state with { Instances = Map(i => i with { Revision = revision, Fields = input.TryGetProperty("fields", out var fields) ? JsonSerializer.Deserialize<NativeGraphicsFields>(fields, Json)! : i.Fields,
                     Palette = input.TryGetProperty("palette", out var newPalette) ? newPalette.Clone() : i.Palette }) };
@@ -690,5 +692,82 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         service.Observe(_state);
         await Task.Delay(50);
         Assert.Empty(Commands);
+    }
+
+    // ---- P3 residual-2: a refused stale refresh is tried once per (instance, row content, epoch) ----
+
+    private int ContentUpdates() => Commands.Count(c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+
+    private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service, GraphicsPlaylistRow Row, string Id)> StaleOffAir(string heading)
+    {
+        var row = WithHeading(Title("title", Only("interview")), "Ada");
+        var (library, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var id = IdOf(row);
+        SetProgram(id, true, "on-air");
+        service.Observe(_state);
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, heading)]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Clear();
+        return (library, service, row, id);
+    }
+
+    [Fact] public async Task ARefusedStaleRefreshIsSentOnceAcrossManySnapshots()
+    {
+        var (_, service, row, id) = await StaleOffAir("Ada Lovelace");
+        _refuseContentUpdate = "graphics-resident-revision-capacity";
+        SetProgram(id, false, "hidden");
+        for (var i = 0; i < 20; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.True(await Eventually(() => ContentUpdates() == 1));
+        await Task.Delay(100);
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.Equal(1, ContentUpdates());
+        // A later arm for an unrelated reason does not retry it either.
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(1, ContentUpdates());
+        // The row says so, with the core's reason.
+        Assert.Equal(GraphicsPlayoutService.RefreshRefusedNote("graphics-resident-revision-capacity"), service.NotArmedReason(row.Id));
+        Assert.Equal("Ada", HeadingOf(id));
+    }
+
+    [Fact] public async Task AContentChangeRetriesARefusedRefreshOnceAndSuccessClearsTheNote()
+    {
+        var (library, service, row, id) = await StaleOffAir("Ada Lovelace");
+        _refuseContentUpdate = "template-version-not-installed";
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        Assert.True(await Eventually(() => ContentUpdates() == 1));
+        // The operator edits again: one more try (and only one).
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada King")]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.Equal(2, ContentUpdates());
+        // The core accepts the next try: the draft carries the edit and the note ends.
+        _refuseContentUpdate = null;
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace")]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Assert.True(await Eventually(() => HeadingOf(id) == "Ada Lovelace"));
+        Assert.Null(service.NotArmedReason(row.Id));
+    }
+
+    [Fact] public async Task AStaleRowThatStopsBeingArmableLosesItsMarkAndNote()
+    {
+        var (library, service, row, id) = await StaleOffAir("Ada Lovelace");
+        _refuseContentUpdate = "source-identity-changed";
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        Assert.True(await Eventually(() => service.NotArmedReason(row.Id) is not null));
+        // Untied ("All scenes"): nothing to refresh for the next cut any more.
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace") with { SceneTies = null }]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Assert.Null(service.NotArmedReason(row.Id));
+        var before = ContentUpdates();
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.Equal(before, ContentUpdates());
     }
 }

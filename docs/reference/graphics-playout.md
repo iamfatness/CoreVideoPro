@@ -1175,7 +1175,9 @@ the shell only saves the tie and shows it.
   `Ensure` sends a cue-target update). An instance on Program or cued is never touched by the arm. An edit typed while the row is
   drawn (on Program without Update on air, still exiting, held by a layout cue) marks that instance stale and keeps the arm open; the
   first snapshot that shows it undrawn again asks for one arm, which refreshes it, so a cut away and back enters the edit
-  (`ReArmWhenStaleGoesOffAir`). While on air nothing is sent: the row stays amber and Program changes only on Update on air or Show.
+  (`ReArmWhenStaleGoesOffAir`). While on air nothing is sent: the row stays amber and Program changes only on Update on air or Show. A refresh the core refuses is tried once per (instance, row content, core epoch): the row keeps a lasting
+  note ("The next cut into its scene shows the previous version; it could not be updated: <reason>") and is retried only after the
+  row's content or the core changes. A row that stops being armable (untied, names list, Guest) drops its stale mark and note.
 - **Edits keep ties.** Saving a tied row in the Builder or re-saving its design keeps its scene ties and slot settings. Adding a names
   list to an "Only in" row (or making it a Guest row) is refused before saving: "Rows with a names list can only use All except.
   Change the scenes first." (`GraphicsSceneTieRules.SaveRefusal`).

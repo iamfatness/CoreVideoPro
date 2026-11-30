@@ -25,7 +25,12 @@ public sealed partial class GraphicsPlayoutService
     public (string Name, string Reason)? SavedRowArmFailure(string rowId) => ArmFailure(rowId) is { } reason ? (Row(rowId)?.Name ?? rowId, reason) : null;
 
     /// <summary>The lasting "Not armed" note of a tied row the core could not take (its 8-instance cap), or null once it is armed.</summary>
-    public string? NotArmedReason(string rowId) { lock (_armGate) return _notArmed.GetValueOrDefault(rowId); }
+    public string? NotArmedReason(string rowId)
+    {
+        lock (_armGate)
+            return _notArmed.GetValueOrDefault(rowId)
+                ?? _refreshRefused.Values.Where(r => r.RowId == rowId).Select(r => RefreshRefusedNote(r.Reason)).FirstOrDefault();
+    }
     /// <summary>The ids of the tied rows the core refused to arm, in playlist order.</summary>
     public IReadOnlyList<string> NotArmedRowIds() { lock (_armGate) return Playlist.Select(r => r.Id).Where(_notArmed.ContainsKey).ToArray(); }
     /// <summary>P3 residual (C2): the row content key each armed instance's draft was last refreshed to, by "epoch|instanceId".</summary>
@@ -35,6 +40,17 @@ public sealed partial class GraphicsPlayoutService
     /// shows one undrawn again, <see cref="ReArmWhenStaleGoesOffAir"/> asks for one arm, which refreshes it before the next cut.</summary>
     private readonly HashSet<string> _staleOnAir = new(StringComparer.Ordinal);
     private string _staleAskedKey = "";
+    /// <summary>P3 residual-2: a stale refresh the core refused, by instance id: the "epoch|content" it was refused for, its row and the
+    /// core's reason. It is attempted at most once per (instance, row content, epoch): neither the snapshot observer nor a later arm asks
+    /// again until the row's content or the core epoch changes. The row shows <see cref="RefreshRefusedNote"/> meanwhile.</summary>
+    private readonly Dictionary<string, (string Key, string RowId, string Reason)> _refreshRefused = new(StringComparer.Ordinal);
+
+    /// <summary>The lasting row note while a refused refresh means the next cut would enter the row's previous version.</summary>
+    internal static string RefreshRefusedNote(string reason) => "The next cut into its scene shows the previous version; it could not be updated: " + reason;
+
+    /// <summary>True when this stale instance's refresh was already refused for the row's current content in this epoch.</summary>
+    private bool RefreshAlreadyRefused(string instanceId, string epoch, string content) =>
+        _refreshRefused.TryGetValue(instanceId, out var refused) && refused.Key == epoch + "|" + content;
 
     /// <summary>The instance count the last arm (or the last snapshot that asked for one) saw; a snapshot with a different count re-arms while a row is unarmed.</summary>
     private int _armedCount = -1;
@@ -58,7 +74,9 @@ public sealed partial class GraphicsPlayoutService
         {
             if (_staleOnAir.Count == 0 || state.CoreEpoch.Length == 0) return;
             _staleOnAir.RemoveWhere(id => state.Instances.All(i => i.InstanceId != id));
-            var ready = string.Join(',', _staleOnAir.Where(id => state.Instances.First(i => i.InstanceId == id) is var i && ArmedOffAir(i)).Order(StringComparer.Ordinal));
+            // A refresh already refused for the row's current content in this epoch is not asked for again (no re-arm loop).
+            var ready = string.Join(',', _staleOnAir.Where(id => state.Instances.First(i => i.InstanceId == id) is var i && ArmedOffAir(i) &&
+                !(Row(RowOf(id)?.Id ?? "") is { } row && RefreshAlreadyRefused(id, state.CoreEpoch, ContentKey(row)))).Order(StringComparer.Ordinal));
             ask = ready.Length > 0 && ready != _staleAskedKey;
             if (ask) _staleAskedKey = ready;
         }
@@ -179,8 +197,25 @@ public sealed partial class GraphicsPlayoutService
                     var contentKey = epoch + "|" + instance.InstanceId;
                     if (armsHidden && ArmedOffAir(instance))
                     {
+                        bool stale, refusedBefore;
+                        lock (_armGate) { stale = _staleOnAir.Contains(instance.InstanceId); refusedBefore = stale && RefreshAlreadyRefused(instance.InstanceId, epoch, content); }
+                        if (refusedBefore) continue;  // tried once for this content and epoch; its note stays on the row
                         result = await Ensure(EntryFor(row), cancellation);
-                        if (result.Accepted) lock (_armGate) { _armedContent[contentKey] = content; _staleOnAir.Remove(instance.InstanceId); }
+                        bool noteChanged;
+                        lock (_armGate)
+                        {
+                            if (result.Accepted)
+                            {
+                                _armedContent[contentKey] = content; _staleOnAir.Remove(instance.InstanceId);
+                                noteChanged = _refreshRefused.Remove(instance.InstanceId);
+                            }
+                            else
+                            {
+                                noteChanged = stale;
+                                if (stale) _refreshRefused[instance.InstanceId] = (epoch + "|" + content, row.Id, result.Reason);
+                            }
+                        }
+                        if (noteChanged) RefusalChanged?.Invoke(row.Id);
                     }
                     else
                     {
@@ -192,11 +227,19 @@ public sealed partial class GraphicsPlayoutService
                 }
             }
             ClearArmed(Current(epoch));
+            var clearedNotes = new List<string>();
             lock (_armGate)
             {
-                // Stale entries of rows no longer "Only in" (untied, deleted) or of another epoch need no refresh.
-                var live = Current(epoch).Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only }).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
+                // Stale entries of rows no longer armable (untied, deleted, no longer "Only in", a names list or Guest) or of another epoch
+                // need no refresh: their stale mark and any refused-refresh note end.
+                var live = Current(epoch).Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only } armable &&
+                    GraphicsSceneTieRules.Refusal(armable, GraphicsSceneTies.Only) is null).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
                 _staleOnAir.RemoveWhere(id => !live.Contains(id));
+                foreach (var (id, refused) in _refreshRefused.Where(r => !_staleOnAir.Contains(r.Key) || !r.Value.Key.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray())
+                {
+                    _refreshRefused.Remove(id);
+                    clearedNotes.Add(refused.RowId);
+                }
                 foreach (var old in _armedContent.Keys.Where(k => !k.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray()) _armedContent.Remove(old);
                 _staleAskedKey = "";
                 _lastArm = first;
@@ -204,6 +247,7 @@ public sealed partial class GraphicsPlayoutService
                 _armedKey = retry || _staleOnAir.Count > 0 ? "" : ArmKey(Current(epoch));
                 _armedCount = Current(epoch).Instances.Count;
             }
+            foreach (var rowId in clearedNotes.Distinct(StringComparer.Ordinal)) RefusalChanged?.Invoke(rowId);
             return first;
         }
         catch (InvalidOperationException ex) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse(ex.Message); }
