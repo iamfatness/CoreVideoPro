@@ -8,6 +8,9 @@
 #include "graphics/GraphicsTemplate.h"
 #include "GraphicsAssetFixture.h"
 #include "modules/ProgramFramePreview.h"
+#include "compositor/TilesPlanAnimation.h"
+#include <functional>
+#include <tuple>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1478,6 +1481,186 @@ TEST(GraphicsCompositionPixel, CrawlUsesPreparedTextAndClipsBothDirections) {
     plan.layers.front().overlay.graphicsCrawlDistance = 0.;
     EXPECT_EQ(blank, compositor->render(plan, {}).preview.bgra);
   }
+}
+
+// Smart tile names (P4 Task 3): a plate is drawn inside its person's tile on
+// real Program pixels. Full in a 4-up tile, compact in a 16-up tile, nothing
+// in a tile below 90 px, and on an animating Tiles wall it rides the sampled
+// tile at its prepared size. Only the plate's own pixels change.
+TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTileAndRideTheWall) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "tile-plate-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  const auto plateTemplate = [](const std::string& id, const std::string& tileName, int width, int height, bool title) {
+    std::string fields = R"([{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128})";
+    if (title) fields += R"(,{"id":"title","type":"string","default":"","bindable":true,"maxLength":128})";
+    fields += "]";
+    const auto w = std::to_string(width), h = std::to_string(height);
+    return R"({"schemaVersion":1,"templateId":")" + id + R"(","templateVersion":1,"name":")" + id +
+        R"(","family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":)" + w + R"(,"height":)" + h +
+        R"(},"metadata":{"tileName":")" + tileName + R"("},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],"fields":)" + fields +
+        R"(,"layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":)" + w + R"(,"height":)" + h + R"(,"fill":{"token":"brand.primary"}},)" +
+        R"({"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":4,"width":)" + std::to_string(width - 24) +
+        R"(,"height":36,"font":{"token":"brand.fontBody"},"fontWeight":600,"fontSize":24,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],)" +
+        R"("animations":{"in":{"type":"fade","durationMs":100,"easing":"ease-out"},"out":{"type":"fade","durationMs":100,"easing":"ease-in"}},"defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+  };
+  const auto installed = [&](const std::string& id) {
+    const auto& rows = graphics.snapshot().get("templates")->asArray();
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.getString("templateId") == id; });
+  };
+  for (const auto& [id, tileName, width, height, title] :
+       {std::tuple{std::string("pixel-tile-full"), std::string("full"), 558, 84, true},
+        std::tuple{std::string("pixel-tile-compact"), std::string("compact"), 396, 54, false}}) {
+    ASSERT_TRUE(command("graphics-template-install", "installer", {{"manifest", plateTemplate(id, tileName, width, height, title)}}))
+        << graphics.snapshot().get("lastResult")->stringify();
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!installed(id) && std::chrono::steady_clock::now() < limit) { graphics.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    ASSERT_TRUE(installed(id)) << id;
+  }
+  // 320 x 180 (the readback size): the plates are sized to whole pixels at this
+  // scale (558 x 84 -> 93 x 14, 396 x 54 -> 66 x 9), because the raster scales a
+  // template by its rounded pixel height.
+  constexpr int kWidth = 320, kHeight = 180;
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none";
+    return layer;
+  };
+  const auto planOf = [&](std::vector<CompositorRenderPlanLayer> layers) {
+    CompositorRenderPlan plan; plan.width = kWidth; plan.height = kHeight;
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    plan.layers.push_back(background);
+    for (auto& layer : layers) plan.layers.push_back(std::move(layer));
+    return plan;
+  };
+  // The 4-up the plate is shown on: Ada lower-right, three other people.
+  const CompositorLayerRect fourUpTile{.5f, .5f, .5f, .5f};
+  const auto fourUp = planOf({layerFor("route:45", "45", {0, 0, .5f, .5f}), layerFor("route:46", "46", {.5f, 0, .5f, .5f}),
+      layerFor("route:47", "47", {0, .5f, .5f, .5f}), layerFor("route:44", "44", fourUpTile)});
+  const auto render = [&](const CompositorRenderPlan& base, const std::function<void(CompositorRenderPlan&)>& after = {}) {
+    auto plan = base; graphics.append(plan, false, {video});
+    if (after) after(plan);
+    auto frame = compositor->render(plan, {video}); graphics.observe(frame);
+    return std::pair{frame.preview.bgra, plan};
+  };
+  const auto row = [&]() -> const Json& { return graphics.snapshot().get("instances")->asArray().front(); };
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(command("graphics-instance-create", "plate-a", {{"templateId", "pixel-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding},
+      {"fields", Json::Object{{"name", "Ada"}, {"title", "Host"}}},
+      {"tile", Json::Object{{"compactTemplateId", "pixel-tile-compact"}, {"compactTemplateVersion", 1}}}}))
+      << graphics.snapshot().get("lastResult")->stringify();
+  ASSERT_TRUE(command("graphics-instance-trigger", "plate-a", {{"action", "show"}}));
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (row().getNumber("firstDrawSubmittedFrame") == 0 && std::chrono::steady_clock::now() < limit) {
+    render(fourUp); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_GT(row().getNumber("firstDrawSubmittedFrame"), 0) << row().stringify();
+  // Let the 100 ms entrance fade settle.
+  const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+  while (std::chrono::steady_clock::now() < settleBy) { render(fourUp); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  // Program without any graphics, for comparison.
+  const auto bare = [&](const CompositorRenderPlan& plan) { return compositor->render(plan, {video}).preview.bgra; };
+  struct Box { int left = kWidth, top = kHeight, right = -1, bottom = -1, count = 0; };
+  const auto changed = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    Box box;
+    if (a.size() != b.size()) return box;
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+      const size_t i = (size_t(y) * kWidth + x) * 4;
+      if (std::abs(int(a[i]) - b[i]) + std::abs(int(a[i + 1]) - b[i + 1]) + std::abs(int(a[i + 2]) - b[i + 2]) <= 6) continue;
+      box.left = std::min(box.left, x); box.right = std::max(box.right, x);
+      box.top = std::min(box.top, y); box.bottom = std::max(box.bottom, y); ++box.count;
+    }
+    return box;
+  };
+  const double sx = kWidth / 1920.0, sy = kHeight / 1080.0;
+  // Full: 558 x 84 at 16 px from the tile's left and bottom edges.
+  {
+    const auto [pixels, plan] = render(fourUp);
+    ASSERT_EQ(size_t(kWidth) * kHeight * 4, pixels.size());
+    const auto box = changed(pixels, bare(fourUp));
+    ASSERT_GT(box.count, 0) << "the plate never reached Program";
+    EXPECT_NEAR(box.left, fourUpTile.x * kWidth + 16 * sx, 1.5);
+    EXPECT_NEAR(box.right + 1, fourUpTile.x * kWidth + (16 + 558) * sx, 1.5);
+    EXPECT_NEAR(box.bottom + 1, kHeight - 16 * sy, 1.5);
+    EXPECT_NEAR(box.top, kHeight - (16 + 84) * sy, 1.5);
+  }
+  // Compact: a 16-up tile (480 x 270 at the reference) carries the 396 x 54 copy.
+  const CompositorLayerRect sixteenUpTile{.25f, .25f, .25f, .25f};
+  const auto sixteenUp = planOf({layerFor("tile:45", "45", {0, 0, .25f, .25f}), layerFor("tile:44", "44", sixteenUpTile)});
+  {
+    const auto [pixels, plan] = render(sixteenUp);
+    const auto box = changed(pixels, bare(sixteenUp));
+    ASSERT_GT(box.count, 0) << "the compact plate never reached Program";
+    EXPECT_NEAR(box.left, sixteenUpTile.x * kWidth + 16 * sx, 1.5);
+    EXPECT_NEAR(box.right + 1, sixteenUpTile.x * kWidth + (16 + 396) * sx, 1.5);
+    EXPECT_NEAR(box.bottom + 1, (sixteenUpTile.y + sixteenUpTile.height) * kHeight - 16 * sy, 1.5);
+    EXPECT_NEAR(box.top, (sixteenUpTile.y + sixteenUpTile.height) * kHeight - (16 + 54) * sy, 1.5);
+  }
+  // None: Ada's tile is 89 px tall at the reference. Program is the bare scene, byte for byte.
+  const auto tiny = planOf({layerFor("tile:45", "45", {0, 0, .5f, .5f}), layerFor("tile:46", "46", {.5f, 0, .5f, .5f}),
+      layerFor("tile:44", "44", {0, .6f, 300.f / 1920.f, 89.f / 1080.f})});
+  EXPECT_TRUE(render(tiny).first == bare(tiny)) << "a plate drew on a tile below 90 px";
+  // A one-up: nothing either.
+  const auto oneUp = planOf({layerFor("route:44", "44", {0, 0, 1, 1})});
+  EXPECT_TRUE(render(oneUp).first == bare(oneUp)) << "a plate drew on a one-up";
+  // The animating wall: Ada's member moves from x 0.0 to 0.5. The plan carries
+  // the target, append() places against it, and the wall animation moves the
+  // plate with the sampled tile at its prepared size (MediaCore's order).
+  corevideo::compositor::TilesPlanAnimation wall;
+  const auto wallPlan = [&](float x) {
+    return planOf({layerFor("tile:zoom:45", "45", {x < .25f ? .5f : 0.f, 0, .5f, .5f}), layerFor("tile:zoom:44", "44", {x, .5f, .5f, .5f})});
+  };
+  double nowMs = 0;
+  for (int tick = 0; tick < 4; ++tick, nowMs += 1000) {
+    auto settled = wallPlan(0.f);
+    wall.advance(settled, "scene:wall", true, true, 400, nowMs);
+  }
+  nowMs -= 1000;  // the last settled tick
+  {
+    // Settled at x 0: the plate sits at 16 px in.
+    const auto [pixels, plan] = render(wallPlan(0.f), [&](CompositorRenderPlan& p) { wall.applyLatest(p, "scene:wall"); });
+    auto bareSettled = wallPlan(0.f); wall.applyLatest(bareSettled, "scene:wall");
+    const auto box = changed(pixels, bare(bareSettled));
+    ASSERT_GT(box.count, 0);
+    EXPECT_NEAR(box.left, 16 * sx, 1.5);
+  }
+  const auto moving = wallPlan(.5f);
+  CompositorRenderPlan sampledBare;
+  const auto [pixels, plan] = render(moving, [&](CompositorRenderPlan& p) {
+    nowMs += 120;
+    wall.advance(p, "scene:wall", true, true, 400, nowMs);
+    sampledBare = p;
+    sampledBare.layers.erase(std::remove_if(sampledBare.layers.begin(), sampledBare.layers.end(),
+        [](const auto& layer) { return layer.layerId.rfind("graphics:", 0) == 0; }), sampledBare.layers.end());
+  });
+  const auto tile = std::find_if(plan.layers.begin(), plan.layers.end(), [](const auto& layer) { return layer.layerId == "tile:zoom:44"; });
+  const auto plate = std::find_if(plan.layers.begin(), plan.layers.end(), [](const auto& layer) { return layer.layerId == "graphics:plate-a"; });
+  ASSERT_NE(tile, plan.layers.end()); ASSERT_NE(plate, plan.layers.end());
+  ASSERT_GT(tile->rect.x, 0.01f); ASSERT_LT(tile->rect.x, .49f) << "sample the wall mid-flight";
+  EXPECT_NEAR(plate->rect.width, 558.f / 1920.f, 1e-6);  // never resized (ruling 3)
+  const auto box = changed(pixels, bare(sampledBare));
+  ASSERT_GT(box.count, 0) << "the plate vanished while its tile moved";
+  EXPECT_NEAR(box.left, tile->rect.x * kWidth + 16 * sx, 1.5);
+  EXPECT_NEAR(box.right + 1, tile->rect.x * kWidth + (16 + 558) * sx, 1.5);
 }
 
 #if COREVIDEO_WITH_METAL

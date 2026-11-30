@@ -219,6 +219,8 @@ class GraphicsInstances {
   // A pending cue whose full and compact resources are both prepared becomes the cue.
   void promotePendingCue(Instance&);
   modules::CompositorRenderPlanLayer layer(const Instance&, const Revision&, int width, int height) const;
+  // The canvas rect layer() gives a revision (its prepared size). Allocation-free.
+  static modules::CompositorLayerRect revisionRect(const Revision&, int width, int height);
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);
   void publish();
   // Returns false when the slot refuses this Show (reason in slotRefusal).

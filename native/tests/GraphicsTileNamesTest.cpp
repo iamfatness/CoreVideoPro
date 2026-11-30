@@ -3,8 +3,11 @@
 #include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -526,4 +529,358 @@ TEST(GraphicsTileNames, WhileUndrawnIsABoolForProgramUpdatesOnly) {
   // Not on Program: the guarded Program update is a draft edit.
   ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update",
       {{"target", "program"}, {"expectedRevision", rev(state, "plate-a")}, {"whileUndrawn", true}, {"fields", Json::Object{{"name", "B"}}}}))) << reason(state);
+}
+
+// ---- Task 3: per-frame placement in the person's tile ----
+
+namespace {
+using corevideo::graphics::GraphicsPlacement;
+using corevideo::graphics::TilePlacement;
+using corevideo::graphics::TilePlateSize;
+using corevideo::graphics::TileVariant;
+using corevideo::modules::CompositorLayerRect;
+
+constexpr double kAspect = 16.0 / 9.0;
+const TilePlateSize kFullPlate{560, 84};
+const TilePlateSize kCompactPlate{400, 44};
+
+// A rect in 1920x1080 px, as a canvas fraction.
+CompositorLayerRect px(double x, double y, double w, double h) {
+  return {float(x / 1920.), float(y / 1080.), float(w / 1920.), float(h / 1080.)};
+}
+GraphicsPlacement anchorAt(const std::string& anchor, double x, double y) {
+  GraphicsPlacement p; p.anchor = anchor; p.x = x; p.y = y; p.scale = 1; return p;
+}
+TilePlacement placeIn(const CompositorLayerRect& tile, const GraphicsPlacement& anchor = anchorAt("lower-left", 16, -16), double deco = 0) {
+  return corevideo::graphics::placeTileName(tile, kAspect, kFullPlate, kCompactPlate, anchor, deco);
+}
+CompositorRenderPlanLayer video(const std::string& layerId, const std::string& participant, CompositorLayerRect rect,
+                                const std::string& kind = "participant-video", float opacity = 1.f) {
+  CompositorRenderPlanLayer layer;
+  layer.layerId = layerId; layer.kind = kind; layer.participantId = participant; layer.sourceId = "zoom:" + participant;
+  layer.rect = rect; layer.opacity = opacity;
+  return layer;
+}
+CompositorRenderPlan planOf(std::vector<CompositorRenderPlanLayer> layers) {
+  CompositorRenderPlan plan; plan.width = 1920; plan.height = 1080; plan.layers = std::move(layers);
+  return plan;
+}
+std::vector<const CompositorRenderPlanLayer*> platesIn(const CompositorRenderPlan& plan) {
+  std::vector<const CompositorRenderPlanLayer*> out;
+  for (const auto& layer : plan.layers) if (layer.layerId.rfind("graphics:", 0) == 0) out.push_back(&layer);
+  return out;
+}
+bool inside(const CompositorLayerRect& inner, const CompositorLayerRect& outer) {
+  constexpr float e = 1e-5f;
+  return inner.x >= outer.x - e && inner.y >= outer.y - e && inner.x + inner.width <= outer.x + outer.width + e &&
+         inner.y + inner.height <= outer.y + outer.height + e;
+}
+
+// A full tile-name template: 560 x 84, name and title, lower-left 16/-16.
+const char* kFullManifest = R"({"schemaVersion":1,"templateId":"test-tile-full","templateVersion":1,"name":"Test tile full",
+  "family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":560,"height":84},
+  "metadata":{"tileName":"full"},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],
+  "fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128},
+    {"id":"title","type":"string","default":"","bindable":true,"maxLength":128}],
+  "layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":560,"height":84,"fill":{"token":"brand.primary"}},
+    {"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":6,"width":536,"height":40,"font":{"token":"brand.fontBody"},
+     "fontWeight":600,"fontSize":28,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"},
+    {"id":"title-label","type":"text","text":{"field":"title"},"x":12,"y":46,"width":536,"height":32,"font":{"token":"brand.fontBody"},
+     "fontWeight":600,"fontSize":20,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis","collapseWhenEmpty":true}],
+  "animations":{"in":{"type":"fade","durationMs":200,"easing":"ease-out"},"out":{"type":"fade","durationMs":200,"easing":"ease-in"}},
+  "defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+bool installFull(GraphicsInstances& state) {
+  if (!state.apply(requestFor("installer", "graphics-template-install", {{"manifest", std::string(kFullManifest)}}))) return false;
+  return waitFor([&] { state.observe({}); return catalogRow(state, "test-tile-full") != nullptr; }, std::chrono::seconds(5));
+}
+Json::Object fullPlateBody(const Json& binding, const std::string& name = "Ada") {
+  return Json::Object{{"templateId", "test-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding},
+      {"fields", Json::Object{{"name", name}, {"title", "Host"}}}, {"tile", tileOf()}};
+}
+// Prepares every candidate the Program pass offers for `instanceId`.
+void prepareAll(GraphicsInstances& state, const std::string& instanceId, const std::vector<corevideo::modules::VideoFrame>& frames) {
+  CompositorRenderPlan plan; plan.width = 1920; plan.height = 1080;
+  state.append(plan, false, frames);
+  for (const auto& item : plan.graphicsPreparations) if (item.graphicsInstanceId == instanceId) factFor(state, item);
+}
+// plate-a: Ada's plate, shown on Program with both resources prepared.
+bool plateOnProgram(GraphicsInstances& state) {
+  if (!plateReady(state) || !installFull(state)) return false;
+  if (!state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) return false;
+  if (!state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}}))) return false;
+  prepareAll(state, "plate-a", tileFrames());
+  return rowFor(state, "plate-a").getNumber("programRevision") == rev(state, "plate-a");
+}
+CompositorRenderPlan programWith(const GraphicsInstances& state, std::vector<CompositorRenderPlanLayer> layers, bool preview = false) {
+  auto plan = planOf(std::move(layers));
+  state.append(plan, preview, tileFrames());
+  return plan;
+}
+std::string templateOf(const CompositorRenderPlanLayer& layer) {
+  return layer.overlay.graphicsTemplate && layer.overlay.graphicsTemplate->definition ? layer.overlay.graphicsTemplate->definition->id() : "";
+}
+}  // namespace
+
+TEST(GraphicsTileNames, FourUpGivesFullPlatesBottomLeftInsideEachTile) {
+  const auto tile = px(960, 540, 960, 540);
+  const auto placed = placeIn(tile);
+  EXPECT_EQ(TileVariant::Full, placed.variant);
+  EXPECT_EQ("shown", placed.state);
+  EXPECT_NEAR(tile.x + 16. / 1920., placed.rect.x, 1e-6);
+  EXPECT_NEAR(tile.y + tile.height - 16. / 1080., placed.rect.y + placed.rect.height, 1e-6);
+  EXPECT_NEAR(560. / 1920., placed.rect.width, 1e-6);
+  EXPECT_NEAR(84. / 1080., placed.rect.height, 1e-6);
+}
+
+TEST(GraphicsTileNames, SixteenUpUsesCompactBecauseTheFullPlateDoesNotFit) {
+  const auto placed = placeIn(px(480, 270, 480, 270));
+  EXPECT_EQ(TileVariant::Compact, placed.variant);  // ruling 1: 270 px tall, but 560 + 32 > 480
+  EXPECT_EQ("shown", placed.state);
+  EXPECT_NEAR(400. / 1920., placed.rect.width, 1e-6);
+  EXPECT_NEAR(44. / 1080., placed.rect.height, 1e-6);
+}
+
+TEST(GraphicsTileNames, NineUpKeepsFullPlates) {
+  EXPECT_EQ(TileVariant::Full, placeIn(px(640, 360, 640, 360)).variant);
+}
+
+TEST(GraphicsTileNames, ShortTileBelow180UsesCompact) {
+  EXPECT_EQ(TileVariant::Compact, placeIn(px(0, 0, 900, 170)).variant);
+  // Exactly 180 and exactly 90 are on the larger side of each threshold.
+  EXPECT_EQ(TileVariant::Full, placeIn(px(0, 0, 900, 180)).variant);
+  EXPECT_EQ(TileVariant::Compact, placeIn(px(0, 0, 900, 90)).variant);
+}
+
+TEST(GraphicsTileNames, TileBelow90GetsNoPlate) {
+  const auto placed = placeIn(px(0, 0, 300, 89));
+  EXPECT_EQ(TileVariant::None, placed.variant);
+  EXPECT_EQ("too-small", placed.state);
+  // Tall enough, but too narrow for the compact plate either.
+  EXPECT_EQ(TileVariant::None, placeIn(px(0, 0, 420, 300)).variant);
+}
+
+TEST(GraphicsTileNames, PackAnchorLowerCenterCentresThePlate) {
+  const auto tile = px(960, 0, 960, 540);
+  const auto placed = placeIn(tile, anchorAt("lower-center", 0, -16));
+  ASSERT_EQ(TileVariant::Full, placed.variant);
+  EXPECT_NEAR(tile.x + tile.width / 2, placed.rect.x + placed.rect.width / 2, 1e-6);
+  EXPECT_NEAR(tile.y + tile.height - 16. / 1080., placed.rect.y + placed.rect.height, 1e-6);
+  // A larger placement offset widens the inset on its own axis only.
+  const auto offset = placeIn(tile, anchorAt("upper-right", -40, 24));
+  ASSERT_EQ(TileVariant::Full, offset.variant);
+  EXPECT_NEAR(tile.x + tile.width - 40. / 1920., offset.rect.x + offset.rect.width, 1e-6);
+  EXPECT_NEAR(tile.y + 24. / 1080., offset.rect.y, 1e-6);
+}
+
+TEST(GraphicsTileNames, DecorationRadiusWidensTheInset) {
+  CompositorRenderPlanLayer tile = video("tile:44", "44", px(0, 0, 960, 540));
+  tile.tilesDecoration.enabled = true; tile.tilesDecoration.borderWidth = 6; tile.tilesDecoration.radius = 40;
+  const double expected = std::max(16.0, 6 + 40 * (1 - 1 / std::sqrt(2.0)));
+  const double deco = corevideo::graphics::tileNameDecorationInsetPx(tile, 1080);
+  EXPECT_NEAR(6 + 40 * (1 - 1 / std::sqrt(2.0)), deco, 1e-9);
+  const auto placed = placeIn(tile.rect, anchorAt("lower-left", 16, -16), deco);
+  ASSERT_EQ(TileVariant::Full, placed.variant);
+  EXPECT_NEAR(tile.rect.x + expected / 1920., placed.rect.x, 1e-6);
+  EXPECT_NEAR(tile.rect.y + tile.rect.height - expected / 1080., placed.rect.y + placed.rect.height, 1e-6);
+  // Decoration is canvas px: at 720 lines the same stroke is 1.5x wider at the reference.
+  EXPECT_NEAR(1.5 * deco, corevideo::graphics::tileNameDecorationInsetPx(tile, 720), 1e-9);
+}
+
+TEST(GraphicsTileNames, OneUpIsNotMultiUp) {
+  const auto plan = planOf({video("route:host", "1", {0, 0, 1, 1}), video("route:pip", "2", px(1600, 980, 300, 80))});
+  EXPECT_FALSE(corevideo::graphics::isMultiUp(plan));
+  // A glow pass, a fill and an overlay are never tiles.
+  auto glow = video("tiles-glow:2", "2", px(0, 0, 960, 540), "tiles-glow"); glow.tilesDecoration.glowPass = true;
+  auto fill = video("bg", "", px(960, 0, 960, 540), "tiles-background"); fill.hasFillColor = true;
+  EXPECT_FALSE(corevideo::graphics::isMultiUp(planOf({video("tile:1", "1", px(0, 540, 960, 540)), glow, fill})));
+}
+
+TEST(GraphicsTileNames, SpeakerPlusSlidesIsMultiUp) {
+  auto slides = video("route:slides", "", px(960, 0, 960, 1080), "media-video"); slides.mediaAssetId = "deck";
+  const auto speakerRect = px(0, 0, 960, 1080);
+  EXPECT_TRUE(corevideo::graphics::isMultiUp(planOf({video("route:speaker", "44", speakerRect), slides})));
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto plan = programWith(state, {video("route:speaker", "44", speakerRect), slides});
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("route:speaker", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, speakerRect));
+  EXPECT_EQ("test-tile-full", templateOf(*plates[0]));
+}
+
+TEST(GraphicsTileNames, PlateNeverRidesAScreenShare) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto cameraRect = px(1280, 0, 640, 360);
+  auto plan = programWith(state, {video("route:share", "44", px(0, 0, 1280, 720), "screen-share"),
+      video("route:camera", "44", cameraRect), video("route:other", "45", px(1280, 360, 640, 360))});
+  auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("route:camera", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, cameraRect));
+  // The share alone (the layout is still multi-up): no plate at all.
+  plan = programWith(state, {video("route:share", "44", px(0, 0, 1280, 720), "screen-share"),
+      video("route:other", "45", px(1280, 0, 640, 360)), video("route:third", "46", px(1280, 360, 640, 360))});
+  EXPECT_TRUE(platesIn(plan).empty());
+}
+
+TEST(GraphicsTileNames, SamePersonInTwoTilesGetsOnePlateOnTheLarger) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto larger = px(0, 0, 960, 540);
+  const auto plan = programWith(state, {video("tile:44", "44", px(960, 540, 480, 270)), video("route:44", "44", larger),
+      video("route:45", "45", px(960, 0, 960, 540))});
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("graphics:plate-a", plates[0]->layerId);
+  EXPECT_EQ("route:44", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, larger));
+}
+
+TEST(GraphicsTileNames, DuringAFadeThePlateRidesTheMostOpaqueLayer) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto incoming = px(960, 0, 960, 540);
+  const auto plan = programWith(state, {video("outgoing:44", "44", px(0, 0, 960, 540), "participant-video", .3f),
+      video("incoming:44", "44", incoming, "participant-video", .7f)});
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("incoming:44", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, incoming));
+  // personTile agrees, whichever order the layers come in.
+  const auto reversed = planOf({video("incoming:44", "44", incoming, "participant-video", .7f),
+      video("outgoing:44", "44", px(0, 0, 960, 540), "participant-video", .3f)});
+  ASSERT_NE(nullptr, corevideo::graphics::personTile(reversed, "44"));
+  EXPECT_EQ("incoming:44", corevideo::graphics::personTile(reversed, "44")->layerId);
+}
+
+TEST(GraphicsTileNames, ProgramDrawsTheCompactPlateInASixteenUpTileAndNothingInATinyOrOneUpScene) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto small = px(480, 270, 480, 270);
+  auto plan = programWith(state, {video("tile:44", "44", small), video("tile:45", "45", px(0, 0, 480, 270))});
+  auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("test-tile-compact", templateOf(*plates[0]));
+  EXPECT_NE(nullptr, plates[0]->graphicsPreparedResource);
+  EXPECT_NEAR(56. / 1080., plates[0]->rect.height, 1e-6);
+  EXPECT_TRUE(inside(plates[0]->rect, small));
+  EXPECT_EQ("plate-a", plates[0]->graphicsInstanceId);
+  // Below 90 px: nothing.
+  plan = programWith(state, {video("tile:44", "44", px(0, 0, 300, 89)), video("tile:45", "45", px(960, 0, 960, 540)),
+      video("tile:46", "46", px(0, 540, 960, 540))});
+  EXPECT_TRUE(platesIn(plan).empty());
+  // A one-up (a host plus a small picture-in-picture): nothing.
+  plan = programWith(state, {video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))});
+  EXPECT_TRUE(platesIn(plan).empty());
+  // A full-canvas layer of the person is a background, not a tile.
+  plan = programWith(state, {video("route:44", "44", {0, 0, 1, 1}), video("tile:45", "45", px(0, 0, 960, 540)),
+      video("tile:46", "46", px(960, 0, 960, 540))});
+  EXPECT_TRUE(platesIn(plan).empty());
+}
+
+TEST(GraphicsTileNames, PlateCarriesTheTileClipAndItsAnchorForTheWall) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  auto tile = video("tile:44", "44", px(0, 0, 960, 540));
+  tile.hasClipRect = true; tile.clipRect = px(0, 0, 900, 500);
+  const auto plan = programWith(state, {tile, video("tile:45", "45", px(960, 0, 960, 540))});
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_TRUE(plates[0]->hasClipRect);
+  EXPECT_NEAR(tile.clipRect.width, plates[0]->clipRect.width, 1e-6);
+  EXPECT_EQ("lower-left", plates[0]->overlay.keyPosition);
+}
+
+TEST(GraphicsTileNames, PreviewPassPlacesCuedPlatesOnThePreviewScene) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-cue", {{"expectedRevision", rev(state, "plate-a")}}))) << reason(state);
+  prepareAll(state, "plate-a", tileFrames());
+  ASSERT_EQ(rev(state, "plate-a"), rowFor(state, "plate-a").getNumber("cueRevision"));
+  const auto tile = px(960, 540, 960, 540);
+  const std::vector<CompositorRenderPlanLayer> fourUp{video("tile:45", "45", px(0, 0, 960, 540)), video("tile:44", "44", tile)};
+  auto preview = programWith(state, fourUp, true);
+  auto plates = platesIn(preview);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("tile:44", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, tile));
+  EXPECT_EQ("test-tile-full", templateOf(*plates[0]));
+  EXPECT_NEAR(tile.x + 16. / 1920., plates[0]->rect.x, 1e-6);
+  EXPECT_NE(nullptr, plates[0]->graphicsPreparedResource);
+  // Program does not carry a cued plate.
+  EXPECT_TRUE(platesIn(programWith(state, fourUp)).empty());
+  // The same rules on Preview: a 16-up tile gets the cued compact.
+  preview = programWith(state, {video("tile:45", "45", px(0, 0, 480, 270)), video("tile:44", "44", px(480, 0, 480, 270))}, true);
+  plates = platesIn(preview);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("test-tile-compact", templateOf(*plates[0]));
+  EXPECT_NE(nullptr, plates[0]->graphicsPreparedResource);
+  // A one-up Preview: nothing.
+  EXPECT_TRUE(platesIn(programWith(state, {video("route:44", "44", px(0, 0, 1280, 720))}, true)).empty());
+}
+
+// Realtime evidence: the Program pass with 32 plates on a 16-up, against the
+// same pass with 32 ordinary bound lower thirds (no placement).
+TEST(GraphicsTileNames, ThirtyTwoPlatesOnASixteenUpPlaceWithinTheFrameBudget) {
+  const auto measure = [](bool plates) {
+    GraphicsInstances state{"test-core"};
+    std::vector<corevideo::modules::ZoomEngineParticipant> roster;
+    std::vector<corevideo::modules::VideoFrame> frames;
+    for (int i = 0; i < 16; ++i) {
+      auto guest = tileGuest(); guest.id = 100 + i; guest.displayName = "Guest " + std::to_string(i);
+      roster.push_back(guest);
+      auto frame = tileFrames().front(); frame.participantId = std::to_string(100 + i);
+      frames.push_back(frame);
+    }
+    state.observeSources(roster, 7, frames);
+    EXPECT_TRUE(installCompact(state));
+    EXPECT_TRUE(installFull(state));
+    std::vector<Json> bindings;
+    for (const auto& source : state.snapshot().get("sources")->asArray()) bindings.push_back(*source.get("identity"));
+    EXPECT_EQ(16u, bindings.size());
+    for (int i = 0; i < 32; ++i) {
+      const auto id = "plate-" + std::to_string(i);
+      auto body = fullPlateBody(bindings[size_t(i % 16)], "Guest " + std::to_string(i));
+      if (!plates) { body.erase("tile"); body["slot"] = "lower-third"; body["stack"] = true; body.erase("slotGroup"); }
+      EXPECT_TRUE(state.apply(requestFor(id, "graphics-instance-create", body))) << reason(state);
+      EXPECT_TRUE(state.apply(requestFor(id, "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, id)}}))) << reason(state);
+      prepareAll(state, id, frames);
+    }
+    size_t onProgram = 0;
+    for (const auto& row : state.snapshot().get("instances")->asArray()) {
+      onProgram += row.getNumber("programRevision") > 0;
+      if (row.getNumber("programRevision") == 0) std::printf("[tile-names-placement] not on Program: %s\n", row.stringify().substr(0, 400).c_str());
+    }
+    EXPECT_EQ(32u, onProgram);
+    CompositorRenderPlan base; base.width = 1920; base.height = 1080;
+    for (int i = 0; i < 16; ++i) {
+      auto tile = video("tile:" + std::to_string(100 + i), std::to_string(100 + i), px((i % 4) * 480, (i / 4) * 270, 480, 270));
+      tile.tilesDecoration.enabled = true; tile.tilesDecoration.borderWidth = 2; tile.tilesDecoration.radius = 12;
+      auto glow = tile; glow.layerId = "tiles-glow:" + std::to_string(100 + i); glow.kind = "tiles-glow"; glow.tilesDecoration.glowPass = true;
+      base.layers.push_back(glow); base.layers.push_back(tile);
+    }
+    size_t drawn = 0;
+    { auto plan = base; state.append(plan, false, frames); drawn = platesIn(plan).size(); }
+    constexpr int kFrames = 2000;
+    double total = 0;
+    for (int frame = 0; frame < kFrames; ++frame) {
+      auto plan = base;  // the copy is outside the timed region
+      const auto start = std::chrono::steady_clock::now();
+      state.append(plan, false, frames);
+      total += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+    }
+    return std::pair<double, size_t>{total / kFrames, drawn};
+  };
+  const auto [withPlates, platesDrawn] = measure(true);
+  const auto [withoutPlates, graphicsDrawn] = measure(false);
+  std::printf("[tile-names-placement] append() 32 plates on a 16-up: %.1f us/frame; 32 bound lower thirds: %.1f us/frame; placement %.1f us\n",
+      withPlates, withoutPlates, withPlates - withoutPlates);
+  EXPECT_EQ(32u, platesDrawn);
+  EXPECT_EQ(32u, graphicsDrawn);
+  EXPECT_LT(withPlates, 2000.0) << "a Program tick is 16.7 ms at 60 fps; plates must stay a small share";
 }

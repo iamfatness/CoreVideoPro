@@ -1,6 +1,8 @@
 #include "graphics/GraphicsInstances.h"
 #include "contracts/Lifecycle.h"
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -1034,20 +1036,26 @@ modules::CompositorRenderPlanLayer GraphicsInstances::layer(const Instance& inst
     layer.graphicsBoundSourceGeneration = uint64_t(revision.binding->generation);
   }
   layer.overlay.keyPosition = revision.appearance.anchor;
+  layer.rect = revisionRect(revision, width, height);
+  return layer;
+}
+
+modules::CompositorLayerRect GraphicsInstances::revisionRect(const Revision& revision, int width, int height) {
+  modules::CompositorLayerRect rect;
   const auto& a = revision.appearance;
   const float h = float(revision.definition ? revision.definition->height() / 1080. : std::min(.4, (a.nameSize + a.titleSize + a.padding * 3) / 1080.));
   const float w = float(revision.definition ? revision.definition->width() * std::max(height, 1) / (1080. * std::max(width, 1)) : std::min(a.width, 1. - a.safeOffsetX));
-  layer.rect = {a.anchor.find("right") != std::string::npos ? 1.f - float(a.safeOffsetX) - w : float(a.safeOffsetX),
+  rect = {a.anchor.find("right") != std::string::npos ? 1.f - float(a.safeOffsetX) - w : float(a.safeOffsetX),
       a.anchor.find("upper") != std::string::npos ? float(a.safeOffsetY) : 1.f - float(a.safeOffsetY) - h, w, h};
   if (revision.placement) {
     const auto& p=*revision.placement;
     const float x=p.anchor.find("right")!=std::string::npos?1.f:p.anchor.find("left")!=std::string::npos?0.f:.5f;
     const float y=p.anchor.find("upper")!=std::string::npos?0.f:p.anchor.find("lower")!=std::string::npos?1.f:.5f;
-    layer.rect.width*=float(p.scale); layer.rect.height*=float(p.scale);
-    layer.rect.x=x*(1-layer.rect.width)+float(p.x/1920.);
-    layer.rect.y=y*(1-layer.rect.height)+float(p.y/1080.);
+    rect.width*=float(p.scale); rect.height*=float(p.scale);
+    rect.x=x*(1-rect.width)+float(p.x/1920.);
+    rect.y=y*(1-rect.height)+float(p.y/1080.);
   }
-  return layer;
+  return rect;
 }
 
 std::vector<const GraphicsInstances::Instance*> GraphicsInstances::orderedInstances() const {
@@ -1067,6 +1075,42 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
 
   const auto now = monotonicMs_();
   bool inserted=false;
+  // Tile plates (P4): the plan's tiles are scanned once per pass, on the
+  // first plate that needs them, so placement costs O(layers) once plus a
+  // walk of the person-video layers per plate. Indices, not pointers: plates
+  // are appended to plan.layers below. No allocation (a fixed index array;
+  // past 128 person-video layers each plate falls back to a full scan).
+  struct TileScan {
+    bool done = false, multiUp = false, overflow = false;
+    std::array<uint16_t, 128> people{};
+    size_t count = 0;
+  } tiles;
+  const double canvasAspect = plan.height > 0 ? double(plan.width) / double(plan.height) : 16.0 / 9.0;
+  const auto scanTiles = [&] {
+    if (tiles.done) return;
+    tiles.done = true;
+    int tileCount = 0;
+    for (size_t index = 0; index < plan.layers.size(); ++index) {
+      const auto& candidate = plan.layers[index];
+      if (isTileLayer(candidate, canvasAspect)) ++tileCount;
+      if (candidate.kind != "participant-video" || !tileNameVisibleVideo(candidate)) continue;
+      if (tiles.count < tiles.people.size() && index <= UINT16_MAX) tiles.people[tiles.count++] = uint16_t(index);
+      else tiles.overflow = true;
+    }
+    tiles.multiUp = tileCount >= 2;
+  };
+  const auto findPersonTile = [&](const std::string& frameId) -> const modules::CompositorRenderPlanLayer* {
+    if (tiles.overflow) return personTile(plan, frameId);
+    const modules::CompositorRenderPlanLayer* best = nullptr;
+    for (size_t i = 0; i < tiles.count; ++i) {
+      const auto& candidate = plan.layers[tiles.people[i]];
+      if (tileNamePersonCandidate(candidate, frameId) && (!best || tileNamePrefer(candidate, *best))) best = &candidate;
+    }
+    return best;
+  };
+  static const GraphicsPlacement kTilePlateFallbackPlacement = [] {
+    GraphicsPlacement p; p.anchor = "lower-left"; p.x = kTileNameMinInsetPx; p.y = -kTileNameMinInsetPx; p.scale = 1; return p;
+  }();
   for (const auto* item : orderedInstances()) {
     const auto& instance=*item;
     if (!preview && scope != ScopePass::Scene) {
@@ -1134,14 +1178,19 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     if (instance.socialExpiresAtMs && (preview || now >= *instance.socialExpiresAtMs)) continue;
     auto revision = preview ? instance.cue : instance.program;
     auto resource = preview ? instance.cueResource : instance.programResource;
+    const auto* compactResource = preview ? &instance.cueCompactResource : &instance.programCompactResource;
     // Preview projection (P3 Task 4): a tied row the cut would enter draws its
     // prepared draft like a cue. A real cue wins; Program is never touched.
     if (preview && !revision && tiePreview_.count(instance.id) && instance.readyRevision == instance.draft->number &&
-        resourceMatches(instance.draftResource, instance.draft->contentHash)) {
+        resourceMatches(instance.draftResource, instance.draft->contentHash) &&
+        (!instance.draft->compact || resourceMatches(instance.draftCompactResource, instance.draft->compact->contentHash))) {
       revision = instance.draft;
       resource = instance.draftResource;
+      compactResource = &instance.draftCompactResource;
     }
     if (!revision) continue;
+    // Tile plates (P4): the tile layer this plate rides, decided every frame.
+    const modules::CompositorRenderPlanLayer* tile = nullptr;
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
       const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
@@ -1151,14 +1200,56 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       const auto frame = std::find_if(frames.begin(), frames.end(), [&](const auto& video) {
         return video.participantId == raw && video.sourceGeneration == uint64_t(revision->binding->generation) && video.hasContent();
       });
-      if (frame == frames.end() || std::none_of(plan.layers.begin(), plan.layers.end(), [&](const auto& video) {
+      if (frame == frames.end()) continue;
+      if (revision->compact) {
+        // A plate rides only its person's participant-video tile (never a
+        // screen share, clip or fill), and only in a multi-up scene
+        // (ruling 4). Not drawn otherwise; Task 4 records why.
+        scanTiles();
+        if (!tiles.multiUp) continue;
+        tile = findPersonTile(raw);
+        if (!tile) continue;
+      } else if (std::none_of(plan.layers.begin(), plan.layers.end(), [&](const auto& video) {
         // Match the compositor's explicit frame selector, not a source label
         // that can remain unchanged while a routed participant is replaced.
         return !video.hasOverlayContent && video.opacity > 0 && (video.kind == "participant-video" || video.kind == "screen-share") && video.participantId == raw;
       })) continue;
     }
-    auto content = layer(instance, *revision, plan.width, plan.height);
-    content.graphicsPreparedResource = resource;
+    const Revision* drawn = revision.get();
+    const std::shared_ptr<const GraphicsPreparedResource>* drawnResource = &resource;
+    const GraphicsPlacement* tileAnchor = nullptr;
+    TilePlacement placement;
+    modules::CompositorLayerRect drawnRect{};
+    if (tile) {
+      // Full, compact or none from the tile's size; the plate keeps its
+      // prepared size and only moves (ruling 3).
+      const auto fullRect = revisionRect(*revision, plan.width, plan.height);
+      const auto compactRect = revisionRect(*revision->compact, plan.width, plan.height);
+      const auto sizeOf = [&](const modules::CompositorLayerRect& r) {
+        return TilePlateSize{double(r.width) * kTileNameReferenceLines * canvasAspect, double(r.height) * kTileNameReferenceLines};
+      };
+      tileAnchor = revision->placement ? &*revision->placement : &kTilePlateFallbackPlacement;
+      placement = placeTileName(tile->rect, canvasAspect, sizeOf(fullRect), sizeOf(compactRect), *tileAnchor,
+                                tileNameDecorationInsetPx(*tile, plan.height));
+      if (placement.variant == TileVariant::None) continue;  // "too-small": nothing is drawn
+      if (placement.variant == TileVariant::Compact) {
+        drawn = revision->compact.get();
+        drawnResource = compactResource;
+        drawnRect = compactRect;
+      } else {
+        drawnRect = fullRect;
+      }
+    }
+    auto content = layer(instance, *drawn, plan.width, plan.height);
+    content.graphicsPreparedResource = *drawnResource;
+    if (tile) {
+      content.rect = {placement.rect.x, placement.rect.y, drawnRect.width, drawnRect.height};
+      // The wall animation (TilesPlanAnimation::applyLatest) moves the plate
+      // with this tile, keeping its offset from the anchored corner.
+      content.graphicsTileLayerId = tile->layerId;
+      content.overlay.keyPosition = tileAnchor->anchor;
+      if (tile->hasClipRect) { content.hasClipRect = true; content.clipRect = tile->clipRect; }
+    }
     if (content.graphicsPreparedResource && content.graphicsPreparedResource->crawl) {
       const auto& playback = *content.graphicsPreparedResource->crawl;
       const auto& clock = preview ? instance.cueCrawlClock : instance.crawlClock;

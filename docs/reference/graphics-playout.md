@@ -1584,6 +1584,22 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
   graphics reply carries the full snapshot: at 32 compact-solid rows it measured about 102 KB and
   about 0.8 ms per stringify (8 rows: about 41 KB, 0.4 ms; P4 Task 1). Entries are created lazily on
   Show / Cue and hidden ones are removed; a 10-guest roster never pre-creates.
+- Tile plates (P4 Task 3) are placed by the core every frame, in `GraphicsInstances::append` (Program and Preview alike), with
+  the pure functions of `graphics/GraphicsTileNames.h`. A plate (a revision with a `compact` copy) draws only when the plan is
+  multi-up (`isMultiUp`: two or more tiles, a tile being a visible video layer with a participant or media id, at least 90 px
+  tall and under 0.95 of the canvas; no overlay, fill or glow pass), and only on its person's `participant-video` layer
+  (`personTile`: never a screen share; the largest of two; the more opaque within 1 % of area, so a mid-transition frame never
+  doubles it). `placeTileName` picks full (tile at least 180 px tall and the full width plus 2 x inset fits), else compact (at
+  least 90 px and the compact fits), else nothing (`too-small`), with the inset per axis
+  `max(16, |placement.x| or |placement.y|, tilesNameInsetPx(0, border, radius))`, and anchors the plate at the revision's
+  placement anchor inside the tile. The plate keeps its prepared size (only x/y change), carries the tile's `clipRect`, names
+  the tile in `graphicsTileLayerId` and its anchor in `overlay.keyPosition`; on a Tiles wall `TilesPlanAnimation::applyLatest`
+  moves it with the sampled tile (`followTilePlate`, never resized, ruling 3) and multiplies its opacity by the tile's alpha.
+  The tiles are scanned once per pass into a fixed index array (no allocation). Measured (Release, owner dev box, P4 Task 3):
+  the whole Program `append()` with 32 plates on a 16-up took 47-51 us per frame against 36-39 us for 32 ordinary bound lower
+  thirds on the same plan, so placement adds about 11-13 us (`[tile-names-placement]` in
+  `GraphicsTileNames.ThirtyTwoPlatesOnASixteenUpPlaceWithinTheFrameBudget`). The state
+  word (`shown`, `one-up`, ...) and the 200 ms presence fade are Task 4.
 - Tie decisions live in the core only: one funnel (`observeProgramScene`, fed from `loadSceneGraph` on every cut path) and one
   decision function (`planCut`). The shell never enters, exits or holds a tied graphic and never infers a cut; it saves ties
   and renders `tiePreview` / `tieStays` / `sceneTies` from the snapshot.
