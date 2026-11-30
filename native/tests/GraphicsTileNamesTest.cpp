@@ -1598,3 +1598,36 @@ TEST(GraphicsTileNames, LeavingAfterACameraStallNeverFlashesThePlate) {
   for (int frame = 0; frame < 15; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(left, &stalled))) << "frame " << frame << " after the leave";
   EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
 }
+
+TEST(GraphicsTileNames, GroupShowLeavesExcludedMembersAloneEvenWhileTheyExit) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {41, 42}));
+  ASSERT_TRUE(createPlate(state, "a41", 41, "tile-row")) << reason(state);
+  ASSERT_TRUE(createPlate(state, "b42", 42, "tile-row")) << reason(state);
+  const auto frames = framesFor({41, 42});
+  const auto twoUp = planOf({video("tile:41", "41", px(0, 0, 960, 540)), video("tile:42", "42", px(960, 0, 960, 540))});
+  state.observeTiles(twoUp);
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  for (const auto& id : {"a41", "b42"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a41", "b42"}) composed(state, id);
+  // b42 starts its exit on its own hide; a group Show during the exit excludes it.
+  ASSERT_TRUE(state.apply(requestFor("b42", "graphics-instance-trigger", {{"expectedRevision", rowFor(state, "b42").getNumber("revision")}, {"action", "hide"}}))) << reason(state);
+  ASSERT_EQ("exiting", rowFor(state, "b42").getString("visibility"));
+  auto body = groupRequest("tile-row", "show").get("graphics")->asObject();
+  body["excludeIds"] = Json::Array{"b42"};
+  ASSERT_TRUE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}})) << reason(state);
+  EXPECT_EQ((std::vector<std::string>{"a41"}), idsOf(lastResult(state).get("shown")));
+  EXPECT_EQ("exiting", rowFor(state, "b42").getString("visibility"));
+  // Bad lists are refused whole.
+  for (const Json& bad : {Json(Json::Array{"b42", "b42"}), Json(Json::Array{"bad id"}), Json(Json::Array{1}), Json("b42")}) {
+    body = groupRequest("tile-row", "show").get("graphics")->asObject(); body["excludeIds"] = bad;
+    EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+    EXPECT_EQ("invalid-group-trigger", reason(state));
+  }
+  Json::Array thirtyThree;
+  for (int i = 0; i < 33; ++i) thirtyThree.push_back("x" + std::to_string(i));
+  body = groupRequest("tile-row", "show").get("graphics")->asObject(); body["excludeIds"] = thirtyThree;
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+}

@@ -82,7 +82,7 @@ bool MediaCore::handleGuardedLayoutBatch(const rpc::Json::Array& commands) {
   const auto* playOut = guard.get("playOutOthers");
   const auto sceneId = guard.getString("sceneId");
   const auto previewRevision = guard.getNumber("previewRevision", -1);
-  if (!cues || !cues->isArray() || cues->asArray().empty() || cues->asArray().size() > 8 ||
+  if (!cues || !cues->isArray() || cues->asArray().empty() || cues->asArray().size() > graphics::kMaxGraphicsInstances ||
       (keep && !keep->isBool()) || !playOut || !playOut->isBool() ||
       sceneId.empty() || sceneId == "unloaded" || incoming->getString("sceneId") != sceneId ||
       !layoutRevision(previewRevision, keep && keep->asBool() ? 0 : 1))

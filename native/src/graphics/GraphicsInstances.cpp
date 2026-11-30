@@ -465,7 +465,7 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"}},
       {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}},
       {"graphics-cut-ties", {"sceneId", "suppressEntries"}},
-      {"graphics-group-trigger", {"slotGroup", "action"}}};
+      {"graphics-group-trigger", {"slotGroup", "action", "excludeIds"}}};
   const auto allowed = actionKeys.find(type);
   if (allowed == actionKeys.end()) return finish(requestId, false, "unsupported-graphics-command");
   for (const auto& [key, value] : body->asObject()) {
@@ -479,6 +479,12 @@ bool GraphicsInstances::apply(const Json& command) {
     else if(key=="rideTake") {if(!value.isBool()) return finish(requestId,false,"invalid-ride-take");}
     else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
     else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
+    // Group Show leaves these members alone (P4 N3): at most kMaxGraphicsInstances valid, distinct ids.
+    else if(key=="excludeIds") {
+      if(type!="graphics-group-trigger" || !value.isArray() || value.asArray().size()>kMaxGraphicsInstances) return finish(requestId,false,"invalid-group-trigger");
+      std::set<std::string> seen;
+      for(const auto& item:value.asArray()) if(!item.isString() || !validId(item.asString()) || !seen.insert(item.asString()).second) return finish(requestId,false,"invalid-group-trigger");
+    }
     else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,type=="graphics-group-trigger"?"invalid-group-trigger":"invalid-slot-group");}
     // Tile plates (P4): the shape here, the rest in readGraphicsTileBinding.
     else if(key=="tile") {if(!value.isNull() && !value.isObject()) return finish(requestId,false,"invalid-tile-binding");}

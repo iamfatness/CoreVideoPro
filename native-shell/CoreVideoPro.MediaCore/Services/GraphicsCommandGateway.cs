@@ -129,7 +129,7 @@ public static class GraphicsCommandRequest
         // P3: arms (or clears) "no tie entries" for the next cut into a scene. No instance; an operator-lane command.
         ["graphics.cut.ties"] = ["sceneId", "suppressEntries"],
         // P4: one atomic Show or Hide of every instance in a slot group (Tile names). No instance, an operator-lane command.
-        ["graphics.group.trigger"] = ["slotGroup", "action"],
+        ["graphics.group.trigger"] = ["slotGroup", "action", "excludeIds"],
         ["graphics.instance.remove"] = [], ["graphics.program.clear"] = ["channel"],
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
         ["graphics.template.remove"] = ["templateId", "templateVersion"],
@@ -186,6 +186,14 @@ public static class GraphicsCommandRequest
                 if (property.Name == "followScene") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-scope"; return false; } continue; }
                 // P3 final review I1: the row's rail position, an integer 0..65535 (GraphicsSceneTies.h kMaxTieOrder).
                 if (property.Name == "tieOrder") { if (!Integer(property.Value, 0) || property.Value.GetDouble() > GraphicsSceneTieRules.MaxTieOrder) { error = "invalid-scope"; return false; } continue; }
+                // P4 N3: members a group Show must not present: at most 32 distinct valid instance ids, only on the group trigger.
+                if (property.Name == "excludeIds")
+                {
+                    if (action != "graphics.group.trigger" || property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > GraphicsPlayoutService.CoreInstanceCap ||
+                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || !Id(item.GetString()!)) ||
+                        property.Value.EnumerateArray().Select(item => item.GetString()).Distinct(StringComparer.Ordinal).Count() != property.Value.GetArrayLength()) { error = "invalid-group-trigger"; return false; }
+                    continue;
+                }
                 if (property.Name == "tile") { if (property.Value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null)) { error = "invalid-tile-binding"; return false; } continue; }
                 if (property.Name == "whileUndrawn") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || action != "graphics.instance.update") return false; continue; }
                 if (property.Name == "suppressEntries") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-cut-ties"; return false; } continue; }

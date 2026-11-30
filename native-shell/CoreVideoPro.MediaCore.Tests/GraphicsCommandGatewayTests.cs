@@ -326,6 +326,12 @@ public sealed class GraphicsCommandGatewayTests
             "\"slotGroup\":\"g\",\"action\":\"show\",\"instanceId\":\"x\"", "\"slotGroup\":\"g\",\"action\":\"show\",\"expectedRevision\":1" })
             Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare(bad, "grp-bad"), Observed, out _, out _, out _), bad);
         Assert.Equal(2, sent.Count);
+        // excludeIds (P4 N3): up to 32 distinct valid instance ids, group trigger only.
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare("\"slotGroup\":\"g\",\"action\":\"show\",\"excludeIds\":[\"plate-a\",\"plate-b\"]", "grp-ex"), Observed, out _, out _, out _));
+        var thirtyThree = string.Join(",", Enumerable.Range(0, 33).Select(i => "\"p" + i + "\""));
+        foreach (var bad in new[] { "\"excludeIds\":\"plate-a\"", "\"excludeIds\":[\"a\",\"a\"]", "\"excludeIds\":[\"Bad Id\"]", "\"excludeIds\":[1]", "\"excludeIds\":[" + thirtyThree + "]" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare("\"slotGroup\":\"g\",\"action\":\"show\"," + bad, "grp-bad"), Observed, out _, out _, out _), bad);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Bare("\"excludeIds\":[\"a\"],\"instanceId\":\"a\",\"expectedRevision\":1,\"target\":\"cue\"", "grp-bad2"), Observed, out _, out _, out _));
     }
 
     [Fact]

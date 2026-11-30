@@ -11279,3 +11279,77 @@ TEST(MediaCoreCommand, TilePlatesFollowProgramThroughARealRenderTick) {
     EXPECT_TRUE(row.get("tile")->get("drawn")->asBool()) << row.getString("instanceId");
   }
 }
+
+TEST(MediaCoreCommand, GuardedShotLayoutTakesUpToThirtyTwoCuesAndRefusesMoreBeforeAnyEffect) {
+  using Json = corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  class PreparingCompositor final : public ICompositor {
+   public:
+    std::string rendererName() const override { return "layout-test"; }
+    bool supportsGraphicsInstances() const override { return true; }
+    ProgramFrame render(const CompositorRenderPlan& plan, const std::vector<VideoFrame>&) override {
+      ProgramFrame frame;
+      frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+      for (const auto& layer : plan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      visible.clear();
+      for (const auto& layer : plan.layers)
+        if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+      return frame;
+    }
+    std::set<std::string> visible;
+  };
+  auto modules = createStubModules();
+  auto compositor = std::make_unique<PreparingCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto preview = initial.get("previewScene")->getNumber("revision");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, const std::string& id, Json::Object body) {
+    body["instanceId"] = id; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "layout-test"; body["requestId"] = "request-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  // 8 rows and 16 plates worth of cues: a multi-up layout with Tile names.
+  Json::Array cues;
+  for (int i = 0; i < 24; ++i) {
+    const auto id = "cue" + std::to_string(i);
+    const auto created = send("graphics-instance-create", id, {{"scope", "global"}, {"templateId", "compact-solid"},
+        {"templateVersion", 1}, {"fields", Json::Object{{"name", id}}},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+    ASSERT_GT(revision, 0.0) << id;
+    ASSERT_TRUE(send("graphics-instance-cue", id, {{"expectedRevision", revision}, {"cueOwner", "layout-many"}}).get("graphics")->get("lastResult")->get("accepted")->asBool());
+    cues.push_back(Json::Object{{"instanceId", id}, {"cueRevision", revision}});
+  }
+  for (int tick = 0; tick < 12; ++tick) core.renderDisplayTick();
+  const auto guard = [&](const std::string& operation, const Json::Array& list) {
+    return Json::Array{
+        Json::Object{{"type", "begin-take-transition"}, {"operationId", operation}, {"mode", "cut"},
+            {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+                {"playOutOthers", false}, {"cues", list}}}},
+        Json::Object{{"type", "load-scene-graph"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}},
+        Json::Object{{"type", "set-preview-scene"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}}};
+  };
+  // 33 cues: refused up front with the guard reason, nothing applied.
+  Json::Array tooMany = cues;
+  for (int i = 24; i < 33; ++i) tooMany.push_back(Json::Object{{"instanceId", "cue" + std::to_string(i)}, {"cueRevision", 1}});
+  const auto refused = core.applyCommands(guard("layout-33", tooMany));
+  EXPECT_EQ("outgoing", refused.getString("sceneId"));
+  EXPECT_EQ("refused", refused.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"));
+  EXPECT_EQ("invalid-layout-guard", refused.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("reason"));
+  EXPECT_TRUE(observed->visible.empty());
+  // 24 cues: committed in one Take.
+  const auto taken = core.applyCommands(guard("layout-many", cues));
+  EXPECT_EQ("incoming", taken.getString("sceneId"));
+  EXPECT_EQ("committed", taken.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"));
+  EXPECT_EQ(24u, observed->visible.size());
+}

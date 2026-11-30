@@ -161,6 +161,9 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
     return finish(requestId, false, "invalid-group-trigger");
   const auto& intent = action->asString();
   if (intent != "show" && intent != "hide") return finish(requestId, false, "invalid-group-trigger");
+  // excludeIds: members a Show must not present (a hidden person's plate, even one still exiting: its exit finishes).
+  std::set<std::string> excluded;
+  if (const auto* ids = body.get("excludeIds"); ids && ids->isArray()) for (const auto& id : ids->asArray()) excluded.insert(id.asString());
   std::vector<Instance*> members;
   for (auto& [_, instance] : instances_) if (instance.slotGroup == group->asString()) members.push_back(&instance);
   if (members.empty()) return finish(requestId, false, "graphics-group-empty");
@@ -169,6 +172,7 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   Json::Object refused;
   for (auto* member : members) {
     auto& instance = *member;
+    if (intent == "show" && excluded.count(instance.id)) continue;
     if (instance.id.starts_with("social-review-")) { refused[instance.id] = "social-graphics-require-operator-review"; continue; }
     if (!automationApplying_) {
       if (automation_.owns(instance.id)) instance.showPending = instance.updatePending = false;

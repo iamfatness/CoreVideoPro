@@ -587,7 +587,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ExportAsync(Str(args, 0), Str(args, 1), Str(args, 2), Bool(args, 3)).ConfigureAwait(true);
             case "graphics.show.import":
                 return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ImportAsync(Str(args, 0), Bool(args, 1), Str(args, 2), Str(args, 3)).ConfigureAwait(true);
-            // P4 Task 8: Tile names controls. Unauthenticated API: ids are validated strictly, nothing here touches a file, Program is untouched.
+            // P4 Task 8: Tile names controls. Unauthenticated API: ids are validated strictly, no client-supplied paths; they persist only the existing Sources name or row HiddenSourceIds. Program is untouched.
             case "graphics.tileNames.fixName":
                 return GraphicsPlayoutService.FixNameRefusal(Str(args, 0), Str(args, 1), KnownTileSource) is { } badName ? ControlInvokeResult.Fail(badName) : FixTileName(Str(args, 0), Str(args, 1));
             case "graphics.tileNames.person.set":

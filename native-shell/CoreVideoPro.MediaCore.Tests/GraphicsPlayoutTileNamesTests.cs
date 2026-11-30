@@ -101,7 +101,8 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
             }
             case "graphics.group.trigger": {
                 var show = input.GetProperty("action").GetString() == "show"; var group = input.GetProperty("slotGroup").GetString();
-                _state = _state with { Instances = [.. _state.Instances.Select(i => i.SlotGroup == group ? (show ? Shown(i) : i with { Visibility = _hideVisibility }) : i)] };
+                var excludedIds = input.TryGetProperty("excludeIds", out var ex) ? ex.EnumerateArray().Select(e => e.GetString()!).ToHashSet() : [];
+                _state = _state with { Instances = [.. _state.Instances.Select(i => i.SlotGroup == group ? (show ? (excludedIds.Contains(i.InstanceId) ? i : Shown(i)) : i with { Visibility = _hideVisibility }) : i)] };
                 return Task.FromResult(Ok("", 0, "graphics-group-triggered"));
             }
             case "graphics.instance.trigger":
@@ -109,7 +110,8 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                 return Task.FromResult(Ok(id, 1));
             case "graphics.instance.cue": {
                 var expected = input.GetProperty("expectedRevision").GetInt64();
-                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = false }) };
+                var owner = input.TryGetProperty("cueOwner", out var cueOwner) ? cueOwner.GetString()! : "";
+                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = false, Cued = true, CueOwner = owner }) };
                 return Task.FromResult(Ok(id, expected));
             }
             case "graphics.instance.remove":
@@ -727,5 +729,67 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.True(result.Accepted, result.Reason);
         Assert.DoesNotContain(_state.Instances, i => i.InstanceId == PlateId("Bo") && i.Visibility == "visible");
         Assert.Equal("visible", Find("Ada").Visibility); Assert.Equal("visible", Find("Cy").Visibility);
+    }
+
+    [Fact] public async Task ShowDuringAHiddenPersonsExitSendsThemInExcludeIds()
+    {
+        var service = await ShownThree(drawn: true);
+        Assert.True(await _library!.SavePlaylistAsync([Row with { HiddenSourceIds = ["zoom:bo"] }]));
+        // Bo was hidden and is still exiting (the sweep cannot remove an exiting plate); the operator hides everyone, then Shows within the exit.
+        Change("Bo", i => i with { Visibility = "exiting" });
+        Change("Ada", i => i with { Visibility = "hidden", ProgramRevision = 0 }); Change("Cy", i => i with { Visibility = "hidden", ProgramRevision = 0 });
+        service.Observe(_state); Clear();
+        var result = await service.ShowTileNamesAsync("tile-names");
+        Assert.True(result.Accepted, result.Reason);
+        var group = Assert.Single(Of("graphics.group.trigger")).Body;
+        Assert.Equal([PlateId("Bo")], group.GetProperty("excludeIds").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal("exiting", Find("Bo").Visibility); // never re-presented
+        Assert.Equal("visible", Find("Ada").Visibility);
+    }
+
+    [Fact] public async Task ShowWithNobodyHiddenSendsNoExcludeIds()
+    {
+        var service = await ShownThree();
+        Change("Ada", i => i with { Visibility = "hidden", ProgramRevision = 0 }); Change("Bo", i => i with { Visibility = "hidden", ProgramRevision = 0 }); Change("Cy", i => i with { Visibility = "hidden", ProgramRevision = 0 });
+        service.Observe(_state); Clear();
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.False(Assert.Single(Of("graphics.group.trigger")).Body.TryGetProperty("excludeIds", out _));
+    }
+
+    private async Task<GraphicsPlayoutService> LayoutWithPlates(int people, ShotLayout layout)
+    {
+        var names = Enumerable.Range(0, people).Select(i => "P" + i.ToString("00")).ToArray();
+        SetSources(names);
+        var (library, service) = await Build();
+        service.ObserveTileNames([.. names.Select((n, i) => Person(n, i + 1))]);
+        Assert.True(await library.SaveShotLayoutsAsync([layout]), library.Status);
+        return service;
+    }
+
+    private static ShotLayout GuardedLayout => new() { Id = "g", Name = "Guarded", RowIds = ["tile-names"], RowSettings = new Dictionary<string, ShotLayoutRowSettings> { ["tile-names"] = new() { Overrides = new Dictionary<string, JsonElement> { ["accent"] = JsonSerializer.SerializeToElement("x") } } } };
+
+    [Fact] public async Task GuardedLayoutWithSixteenPlatesCarriesEveryPlateAsAGuardedCue()
+    {
+        var service = await LayoutWithPlates(16, GuardedLayout);
+        var result = await service.CueLayoutAsync("g", SceneOk, null);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(16, service.PreparedLayout!.Cues.Count);
+        Assert.Equal(16, Of("graphics.instance.cue").Length);
+        Assert.All(Of("graphics.instance.cue"), c => Assert.StartsWith("layout-", c.Body.GetProperty("cueOwner").GetString()));
+    }
+
+    [Fact] public async Task GuardedLayoutBeyondTheCoreCapTrimsPlatesAtCueTimeNeverAtTake()
+    {
+        var service = await LayoutWithPlates(16, GuardedLayout);
+        // 17 plates of another Tile names row already hold core instances: only 15 more fit under the core cap of 32.
+        _state = _state with { Instances = [.. Enumerable.Range(0, 17).Select(i => new NativeGraphicsInstance {
+            InstanceId = GraphicsPlayoutService.InstanceIdFor("other-names", "zoom:x" + i), Revision = 1, TemplateId = Full, TemplateVersion = 1, SlotGroup = "other-names",
+            Tile = new NativeGraphicsTile(Compact, 1, "not-in-scene", "", false) })] };
+        service.Observe(_state); Clear();
+        var result = await service.CueLayoutAsync("g", SceneOk, null);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Contains("not enough room for more tile names", result.Reason); // the person left out is named, at cue time
+        Assert.Equal(15, service.PreparedLayout!.Cues.Count);
+        Assert.True(service.PreparedLayout.Cues.Count + 17 <= GraphicsPlayoutService.CoreInstanceCap); // so the guarded Take never exceeds the core cap
     }
 }

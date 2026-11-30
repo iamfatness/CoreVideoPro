@@ -160,12 +160,24 @@ public sealed partial class GraphicsPlayoutService
         await SweepLeavers(rowId, cancellation); await SweepLeavers(rowId, cancellation);
         var state = Available(); _epoch = state.CoreEpoch;
         _tileGroupDown.Remove(rowId); // an explicit Show: the group's intent is up again
-        var sent = await Send("graphics.group.trigger", new() { ["slotGroup"] = rowId, ["action"] = "show" }, cancellation);
+        // A hidden person's plate (or a leaver's) that is still in the core, even one finishing its exit, is never presented by the Show:
+        // the core's group Show re-presents every member it is not told to leave alone.
+        var show = new Dictionary<string, object?> { ["slotGroup"] = rowId, ["action"] = "show" };
+        if (ExcludedFromShow(row, state) is { Length: > 0 } excluded) show["excludeIds"] = excluded;
+        var sent = await Send("graphics.group.trigger", show, cancellation);
         if (!sent.Accepted) return sent;
         lock (_showsInFlight) foreach (var id in PlatesOf(rowId).Select(p => InstanceIdFor(rowId, p.SourceId))) _showsAwaitingProgram[id] = (_utcNow(), _epoch);
         var note = TileSkipped.Count(s => s.Reason == NoRoomCode) is var noRoom and > 0 ? $" {noRoom} could not be shown: {TileSkipText(NoRoomCode)}." : "";
         return sent with { Reason = $"Tile names shown for {Plural(ready.Ready)}.{note}" };
         static string Plural(int n) => n == 1 ? "1 person" : n + " people";
+    }
+
+    /// <summary>The plate ids a group Show must leave alone: every plate of this row in the core that is not a current plate (hidden people,
+    /// people who left). Bounded by the core's instance cap.</summary>
+    private string[] ExcludedFromShow(GraphicsPlaylistRow row, NativeGraphicsState state)
+    {
+        var current = PlatesOf(row.Id).Select(p => InstanceIdFor(row.Id, p.SourceId)).ToHashSet(StringComparer.Ordinal);
+        return [.. PlatesInCore(state, row.Id).Select(i => i.InstanceId).Where(id => !current.Contains(id)).Order(StringComparer.Ordinal).Take(CoreInstanceCap)];
     }
 
     /// <summary>The true reason nothing could be staged: every person skipped for room, every one for video, or a mix.</summary>
