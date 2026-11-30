@@ -17,6 +17,9 @@ public sealed record NativeGraphicsState
     /// <summary>Slot settings and occupancy (graphics operate P2). Null = a core without slots.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeGraphicsSlots? Slots { get; init; }
+    /// <summary>Scene ties (graphics operate P3): the scenes the core sees and what its last cut did. Null = a core without ties.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NativeGraphicsSceneTies? SceneTies { get; init; }
     public IReadOnlyList<NativeGraphicsOperationResult> Operations {get;init;}=[];
     public NativeGraphicsOperationResult? LastResult { get; init; }
     public IReadOnlyList<NativeGraphicsSource> Sources { get; init; } = [];
@@ -228,6 +231,25 @@ public sealed record NativeGraphicsInstance
     public NativeGraphicsClockConfiguration? ClockRequestedConfiguration { get; init; }
     public string Scope { get; init; } = "";
     public string SceneId { get; init; } = "";
+    /// <summary>P3: every scene a scene-scoped row is tied to (sorted by the core). <see cref="SceneId"/> is the single id only when exactly one, so read this one.</summary>
+    [JsonIgnore] public IReadOnlyList<string> SceneIds { get => SceneIdsWire ?? []; init => SceneIdsWire = value is { Count: > 0 } ? value : null; }
+    // The tie fields are written only when set, so a state with no ties serializes exactly as it did before (the graphics-shell vectors).
+    [JsonPropertyName("sceneIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? SceneIdsWire { get; init; }
+    /// <summary>P3: the scenes a global row is held down in (sorted by the core).</summary>
+    [JsonIgnore] public IReadOnlyList<string> ExceptSceneIds { get => ExceptSceneIdsWire ?? []; init => ExceptSceneIdsWire = value is { Count: > 0 } ? value : null; }
+    [JsonPropertyName("exceptSceneIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? ExceptSceneIdsWire { get; init; }
+    /// <summary>P3: true for a tied row that enters and exits on cuts (as opposed to a legacy scene-scoped Design cue).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FollowScene { get; init; }
+    /// <summary>The scenes this row is scene-scoped to: <see cref="SceneIds"/>, else the single <see cref="SceneId"/> (a core or fixture that predates ties). Empty for a global row.</summary>
+    [JsonIgnore] public IReadOnlyList<string> TiedSceneIds => SceneIds.Count > 0 ? SceneIds : SceneId.Length > 0 ? [SceneId] : [];
+    /// <summary>P3: "" or "hidden-until-entry" (an operator Hide holds a tied row down until Program next enters its scenes).</summary>
+    [JsonIgnore] public string TieHold { get => TieHoldWire ?? ""; init => TieHoldWire = string.IsNullOrEmpty(value) ? null : value; }
+    [JsonPropertyName("tieHold"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TieHoldWire { get; init; }
+    /// <summary>P3: why the last cut could not bring this tied row (a take rider won the slot, a layout suppressed entries, ...). Empty when none.</summary>
+    [JsonIgnore] public string TieRefusal { get => TieRefusalWire ?? ""; init => TieRefusalWire = string.IsNullOrEmpty(value) ? null : value; }
+    [JsonPropertyName("tieRefusal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TieRefusalWire { get; init; }
+    /// <summary>P3: true while Preview is drawing this row because the Take would bring it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool TiePreview { get; init; }
     public string SourceId { get; init; } = "";
     public SourceInstanceIdentity? Binding { get; init; }
     public SourceInstanceIdentity? ProgramBinding { get; init; }
@@ -298,6 +320,28 @@ public sealed record NativeGraphicsInstance
     [JsonIgnore] public string SlotWaitFor { get => SlotWaitForWire ?? ""; init => SlotWaitForWire = Wire(value); }
     [JsonPropertyName("slotWaitFor"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SlotWaitForWire { get; init; }
     private static string? Wire(string? value) => string.IsNullOrEmpty(value) ? null : value;
+}
+
+/// <summary>The core's scene-tie facts (P3). Program and Preview scene ids as the core last saw them, the cut spec the next cut will use,
+/// and the outcome of the last cut (null until the first).</summary>
+public sealed record NativeGraphicsSceneTies(string ProgramSceneId, string PreviewSceneId, NativeGraphicsNextCut? NextCut, NativeGraphicsLastCut? LastCut);
+
+/// <summary>What <c>graphics-cut-ties</c> armed for the next cut: a PlayOutOthers layout suppresses tie entries into that scene.</summary>
+public sealed record NativeGraphicsNextCut(string SceneId, bool SuppressEntries);
+
+/// <summary>The last Program scene change as the core decided it. <see cref="Entered"/> includes rows still preparing; <see cref="Yielded"/> is
+/// every tied row that did not enter (a rider won the slot, entries were suppressed, a slot was taken, ...).</summary>
+public sealed record NativeGraphicsLastCut
+{
+    public long Sequence { get; init; }
+    public string FromSceneId { get; init; } = "";
+    public string ToSceneId { get; init; } = "";
+    public IReadOnlyList<string> Entered { get; init; } = [];
+    public IReadOnlyList<string> Exited { get; init; } = [];
+    public IReadOnlyList<string> Held { get; init; } = [];
+    public IReadOnlyList<string> Restored { get; init; } = [];
+    public IReadOnlyList<string> Cleared { get; init; } = [];
+    public IReadOnlyList<string> Yielded { get; init; } = [];
 }
 
 /// <summary>The core's per-show slot settings and occupancy.</summary>

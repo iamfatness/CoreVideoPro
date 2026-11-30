@@ -289,6 +289,11 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.cut.ties", title: "Set scene tie entries for the next cut", description: "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with sceneId and suppressEntries"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.instance.create", title: "Create graphic instance", description: "Create a hidden native graphic; admission is separate from preparation.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
             ]),

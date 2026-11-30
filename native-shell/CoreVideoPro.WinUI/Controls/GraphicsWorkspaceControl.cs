@@ -172,7 +172,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             }
             RefreshLibrary();
             var cueRows = (_session.State?.Instances ?? []).Where(i =>
-                (_cueScopeFilter.SelectedIndex != 1 || i.Scope == "global" || i.SceneId == Studio?.ActiveSceneId) &&
+                (_cueScopeFilter.SelectedIndex != 1 || i.Scope == "global" || i.TiedSceneIds.Contains(Studio?.ActiveSceneId ?? "")) &&
                 (_cueSearch.Text.Length == 0 || (i.Label + " " + i.Fields.Name + " " + i.TemplateId).Contains(_cueSearch.Text, StringComparison.OrdinalIgnoreCase))).ToArray();
             var key = string.Join('|', cueRows.Select(i => $"{i.InstanceId}:{i.Label}:{i.Fields.Name}:{i.Revision}:{i.RackOrder}:{i.TemplateId}:{i.Visibility}:{i.ProgramRevision}:{i.CueRevision}"));
             if (key != _cueKey) {

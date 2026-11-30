@@ -121,11 +121,13 @@ public static class GraphicsCommandRequest
     {
         ["graphics.automation.configure"] = ["configuration","expectedAutomationRevision"], ["graphics.automation.control"] = ["action","mode","expectedAutomationRevision","expectedActivationRevision"],
         ["graphics.authority.set"] = ["family", "authority"],
-        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
-        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
+        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
+        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene"],
         ["graphics.instance.cue"] = ["rideTake", "cueOwner"], ["graphics.instance.trigger"] = ["action", "target", "cueOwner"],
         ["graphics.clock.control"] = ["action","configuration","expectedClockRevision"],
         ["graphics.slots.configure"] = ["replaceTiming", "lowerThirdSuspendsTileNames"],
+        // P3: arms (or clears) "no tie entries" for the next cut into a scene. No instance; an operator-lane command.
+        ["graphics.cut.ties"] = ["sceneId", "suppressEntries"],
         ["graphics.instance.remove"] = [], ["graphics.program.clear"] = ["channel"],
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
         ["graphics.template.remove"] = ["templateId", "templateVersion"],
@@ -178,6 +180,9 @@ public static class GraphicsCommandRequest
                 if(property.Name=="slot" && (property.Value.ValueKind!=JsonValueKind.String || !GraphicsSlots.All.Contains(property.Value.GetString()!,StringComparer.Ordinal))) { error="invalid-slot"; return false; }
                 if(property.Name=="replaceTiming" && (property.Value.ValueKind!=JsonValueKind.String || !GraphicsSlots.ReplaceTimings.Contains(property.Value.GetString()!,StringComparer.Ordinal))) { error="invalid-slot-settings"; return false; }
                 if(property.Name is "stack" or "lowerThirdSuspendsTileNames" && property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error=property.Name=="stack"?"invalid-slot":"invalid-slot-settings"; return false; }
+                if (property.Name is "sceneIds" or "exceptSceneIds") { if (!ValidSceneList(property.Value)) { error = "invalid-scope"; return false; } continue; }
+                if (property.Name == "followScene") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-scope"; return false; } continue; }
+                if (property.Name == "suppressEntries") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-cut-ties"; return false; } continue; }
                 if(property.Name is "includeThumbnails" or "rideTake" or "stack" or "lowerThirdSuspendsTileNames") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
                 if (property.Name == "retainSubjects")
                 {
@@ -204,7 +209,7 @@ public static class GraphicsCommandRequest
             if (body.TryGetProperty("cueOwner", out var cueOwner) &&
                 (!Id(cueOwner.GetString()!) || (action == "graphics.instance.trigger" && Text(body, "action") != "uncue")))
                 return false;
-            var libraryAction = action.StartsWith("graphics.automation.",StringComparison.Ordinal) || action=="graphics.authority.set" || action=="graphics.slots.configure" || action.StartsWith("graphics.template.", StringComparison.Ordinal);
+            var libraryAction = action.StartsWith("graphics.automation.",StringComparison.Ordinal) || action=="graphics.authority.set" || action=="graphics.slots.configure" || action=="graphics.cut.ties" || action.StartsWith("graphics.template.", StringComparison.Ordinal);
             if(action=="graphics.automation.control" && (Text(body,"action") is "arm" or "enable-automatic") &&
                 (!body.TryGetProperty("expectedAutomationRevision",out var armRevision) || !Integer(armRevision,1) || !body.TryGetProperty("expectedActivationRevision",out var activationRevision) || !Integer(activationRevision,1) || Text(body,"mode") is not ("automatic" or "rehearsal"))) return false;
             if(action=="graphics.automation.control" && Text(body,"action")=="enable-automatic" && Text(body,"mode")!="automatic") return false;
@@ -228,9 +233,17 @@ public static class GraphicsCommandRequest
             {
                 if (!(Template(Text(body, "templateId")) && Number(body, "templateVersion") == 1) &&
                     !observed.Templates.Any(t => t.TemplateId == Text(body, "templateId") && t.TemplateVersion == Number(body, "templateVersion") && t.Runtime == "declarative")) return false;
-                var scope = Text(body, "scope"); var scene = Text(body, "sceneId");
-                if ((scope != "global" && scope != "scene") || (scope == "scene" && scene.Length == 0) || (scope == "global" && scene.Length != 0)) return false;
+                if (!TieScopeValid(body, Text(body, "scope"))) return false;
             }
+            if (action == "graphics.instance.update" && (body.TryGetProperty("scope", out _) || body.TryGetProperty("sceneId", out _) || body.TryGetProperty("sceneIds", out _) ||
+                body.TryGetProperty("exceptSceneIds", out _) || body.TryGetProperty("followScene", out _)))
+            {
+                // The tie-metadata form (P3) fully replaces the tie fields; the core refuses it mixed with anything else.
+                var scope = body.TryGetProperty("scope", out _) ? Text(body, "scope") : observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.Scope ?? "";
+                if (!TieScopeValid(body, scope)) return false;
+            }
+            if (action == "graphics.cut.ties" && (!body.TryGetProperty("sceneId", out var cutScene) || cutScene.ValueKind != JsonValueKind.String || !body.TryGetProperty("suppressEntries", out var suppress) ||
+                (cutScene.GetString()!.Length == 0 && suppress.ValueKind == JsonValueKind.True))) { error = "invalid-cut-ties"; return false; }
             if (action == "graphics.slots.configure" && (!body.TryGetProperty("replaceTiming", out _) || !body.TryGetProperty("lowerThirdSuspendsTileNames", out _))) { error = "invalid-slot-settings"; return false; }
             if (action == "graphics.instance.update" && Text(body, "target") is not ("cue" or "program")) return false;
             if (action == "graphics.instance.trigger" && Text(body, "action") is not ("show" or "hide" or "clear" or "uncue" or "pause" or "resume" or "restart")) return false;
@@ -342,6 +355,26 @@ public static class GraphicsCommandRequest
 
     /// <summary>Actions that carry their own template id (there is no instance to read it from).</summary>
     private static bool NamesItsTemplate(string action) => action is "graphics.instance.create" or "graphics.template.thumbnail";
+
+    /// <summary>At most 16 unique, non-empty ids of 256 bytes or fewer with no NUL (P3 wire).</summary>
+    private static bool ValidSceneList(JsonElement list)
+    {
+        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > GraphicsSceneTies.MaxScenes) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in list.EnumerateArray())
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } id || Encoding.UTF8.GetByteCount(id) > 256 || id.Contains(' ') || !seen.Add(id)) return false;
+        return true;
+    }
+
+    /// <summary>The core's scope rules: scene needs a sceneId or sceneIds (not both); global takes neither and may list except scenes; followScene only with scene.</summary>
+    private static bool TieScopeValid(JsonElement body, string scope)
+    {
+        if (scope is not ("global" or "scene")) return false;
+        var single = Text(body, "sceneId").Length != 0;
+        var many = body.TryGetProperty("sceneIds", out var ids) && ids.ValueKind == JsonValueKind.Array && ids.GetArrayLength() > 0;
+        if (scope == "scene" ? single == many : single || many) return false;
+        return scope == "scene" || !(body.TryGetProperty("followScene", out var follow) && follow.ValueKind == JsonValueKind.True);
+    }
 
     private static string Text(JsonElement value, string key) => value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String ? item.GetString()! : "";
     internal static bool ValidField(JsonElement value, NativeGraphicsTemplateField field)

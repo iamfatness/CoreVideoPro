@@ -111,7 +111,7 @@ public sealed class GraphicsAutomationControl : UserControl
         var rules=(state.Automation?.Configuration.Rules ?? []).Where(r=>r.InstanceId!=Target).ToList();
         if(rules.Count>=8) {_status.Text="Eight rules are already configured.";return false;}
         var old=state.Automation?.Configuration.Rules.FirstOrDefault(r=>r.InstanceId==Target);
-        rules.Add(new() {Id=old?.Id ?? "rule-"+Guid.NewGuid().ToString("N"),InstanceId=Target,SceneId=target.Scope=="scene"?target.SceneId:"",SourceId=_source.SelectedIndex>=0 && _source.SelectedIndex<_sources.Count?_sources[_source.SelectedIndex]:"",Enabled=_enabled.IsChecked==true,SuppressScreenShare=_share.IsChecked==true,DwellMs=_dwell.Value*1000,DurationMs=_duration.Value*1000,CooldownMs=_cooldown.Value*1000});
+        rules.Add(new() {Id=old?.Id ?? "rule-"+Guid.NewGuid().ToString("N"),InstanceId=Target,SceneId=target.Scope=="scene" && target.TiedSceneIds.Count==1?target.TiedSceneIds[0]:"",SourceId=_source.SelectedIndex>=0 && _source.SelectedIndex<_sources.Count?_sources[_source.SelectedIndex]:"",Enabled=_enabled.IsChecked==true,SuppressScreenShare=_share.IsChecked==true,DwellMs=_dwell.Value*1000,DurationMs=_duration.Value*1000,CooldownMs=_cooldown.Value*1000});
         var accepted=await _session.ConfigureAutomationAsync(_studio.GraphicsAutomationConfiguration(rules));
         if(accepted)_ruleEdits.Reload();return accepted;
     }
@@ -121,7 +121,7 @@ public sealed class GraphicsAutomationControl : UserControl
         if(_session.State is not { } state) return;
         var rule=state.Automation?.Configuration.Rules.FirstOrDefault(r=>r.InstanceId==Target);
         var target=state.Instances.FirstOrDefault(i=>i.InstanceId==Target);
-        _scope.Text=target?.Scope=="scene"?"Scene scope: "+target.SceneId:"Global scope";
+        _scope.Text=target?.Scope=="scene"?"Scene scope: "+string.Join(", ",target.TiedSceneIds):"Global scope";
         _enabled.IsChecked=rule?.Enabled ?? true;_share.IsChecked=rule?.SuppressScreenShare ?? true;
         _dwell.Value=(rule?.DwellMs ?? 1500)/1000;_duration.Value=(rule?.DurationMs ?? 8000)/1000;_cooldown.Value=(rule?.CooldownMs ?? 0)/1000;
         SelectSource(rule?.SourceId ?? "");
@@ -155,10 +155,10 @@ public sealed class GraphicsAutomationControl : UserControl
         try {
             var targets=(state?.Instances ?? []).Where(i=>i.TemplateId is "compact-solid" or "minimal-accent" or "broadcast" || state!.Templates.Any(t=>t.TemplateId==i.TemplateId && t.TemplateVersion==i.TemplateVersion && t.Family=="lower-third")).ToArray();
             var sources=(state?.Sources ?? []).Where(s=>s.Identity is not null && s.VideoOn).ToArray();
-            var catalog=string.Join('|',targets.Select(i=>i.InstanceId+":"+i.TemplateId+":"+i.Label+":"+i.Scope+":"+i.SceneId))+"/"+string.Join('|',sources.Select(s=>s.Identity+":"+_studio.GraphicsSourceText(s.Identity!.SourceId,s.DisplayName).Name));
+            var catalog=string.Join('|',targets.Select(i=>i.InstanceId+":"+i.TemplateId+":"+i.Label+":"+i.Scope+":"+string.Join(",",i.TiedSceneIds)))+"/"+string.Join('|',sources.Select(s=>s.Identity+":"+_studio.GraphicsSourceText(s.Identity!.SourceId,s.DisplayName).Name));
             if(catalog!=_catalog) {
                 _catalog=catalog;var selected=Target;_targets.Clear();_target.Items.Clear();
-                foreach(var target in targets) {_targets.Add(target.InstanceId);_target.Items.Add((target.Label.Length>0?target.Label:target.TemplateId)+" · "+(target.Scope=="global"?"Global":target.SceneId));}
+                foreach(var target in targets) {_targets.Add(target.InstanceId);_target.Items.Add((target.Label.Length>0?target.Label:target.TemplateId)+" · "+(target.Scope=="global"?"Global":string.Join(", ",target.TiedSceneIds)));}
                 if(_ruleEdits.Dirty && selected.Length>0 && !_targets.Contains(selected)) {_targets.Add(selected);_target.Items.Add("Unavailable cue · "+selected);}
                 _target.SelectedIndex=Math.Max(0,_targets.IndexOf(selected));
                 var priorSource=_source.SelectedIndex>=0 && _source.SelectedIndex<_sources.Count?_sources[_source.SelectedIndex]:"";

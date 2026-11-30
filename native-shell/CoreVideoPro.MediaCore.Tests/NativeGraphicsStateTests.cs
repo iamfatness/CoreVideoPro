@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using Xunit;
 
@@ -134,6 +135,37 @@ public sealed class NativeGraphicsStateTests
         Assert.Equal(99, instance.FirstDrawSubmittedFrame);
         Assert.Equal("native-epoch", snapshot.Graphics.CoreEpoch);
         Assert.True(snapshot.Graphics.LastResult!.Accepted);
+    }
+
+    [Fact]
+    public void ParsesSceneTieFieldsAndLastCut()
+    {
+        using var response = JsonDocument.Parse("""
+            {"ok":true,"snapshot":{"health":null,"profile":null,"graphics":{
+              "schemaVersion":1,"coreEpoch":"test-core","instances":[
+                {"instanceId":"a","scope":"scene","sceneId":"","sceneIds":["interview","panel"],"exceptSceneIds":[],"followScene":true,"tieHold":"hidden-until-entry","tieRefusal":"graphics-tie-slot-taken","tiePreview":true},
+                {"instanceId":"b","scope":"global","sceneId":"","sceneIds":[],"exceptSceneIds":["slides"],"followScene":false,"tieHold":"","tieRefusal":"","tiePreview":false},
+                {"instanceId":"old","scope":"scene","sceneId":"solo"}],
+              "sceneTies":{"programSceneId":"interview","previewSceneId":"slides","nextCut":{"sceneId":"slides","suppressEntries":true},
+                "lastCut":{"sequence":3,"fromSceneId":"slides","toSceneId":"interview","entered":["a"],"exited":["x"],"held":["b"],"restored":["c"],"cleared":["d"],"yielded":["e"]}}}}}
+            """);
+        var wire = CoreProtocolParser.TryParseWireState(response); Assert.NotNull(wire);
+        var graphics = NativeMediaCoreStateMapper.MapNativeWireStateToSnapshot(0, 0, wire).Graphics!;
+        var a = graphics.Instances[0];
+        Assert.Equal(["interview", "panel"], a.SceneIds); Assert.Equal("", a.SceneId); Assert.True(a.FollowScene); Assert.True(a.TiePreview);
+        Assert.Equal("hidden-until-entry", a.TieHold); Assert.Equal("graphics-tie-slot-taken", a.TieRefusal);
+        Assert.Equal(["slides"], graphics.Instances[1].ExceptSceneIds); Assert.False(graphics.Instances[1].FollowScene);
+        Assert.Equal(["interview", "panel"], a.TiedSceneIds);
+        Assert.Equal(["solo"], graphics.Instances[2].TiedSceneIds); Assert.Empty(graphics.Instances[2].SceneIds); Assert.Equal("", graphics.Instances[2].TieHold);
+        var ties = graphics.SceneTies!;
+        Assert.Equal(("interview", "slides"), (ties.ProgramSceneId, ties.PreviewSceneId)); Assert.Equal(new NativeGraphicsNextCut("slides", true), ties.NextCut);
+        var cut = ties.LastCut!;
+        Assert.Equal(3, cut.Sequence); Assert.Equal(("slides", "interview"), (cut.FromSceneId, cut.ToSceneId));
+        Assert.Equal(["a"], cut.Entered); Assert.Equal(["x"], cut.Exited); Assert.Equal(["b"], cut.Held);
+        Assert.Equal(["c"], cut.Restored); Assert.Equal(["d"], cut.Cleared); Assert.Equal(["e"], cut.Yielded);
+        using var first = JsonDocument.Parse("""{"ok":true,"snapshot":{"health":null,"profile":null,"graphics":{"schemaVersion":1,"coreEpoch":"c","instances":[],"sceneTies":{"programSceneId":"","previewSceneId":"","nextCut":{"sceneId":"","suppressEntries":false},"lastCut":null}}}}""");
+        var none = NativeMediaCoreStateMapper.MapNativeWireStateToSnapshot(0, 0, CoreProtocolParser.TryParseWireState(first)!).Graphics!;
+        Assert.Null(none.SceneTies!.LastCut);
     }
 
     [Fact]

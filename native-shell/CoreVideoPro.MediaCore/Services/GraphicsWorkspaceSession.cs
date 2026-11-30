@@ -533,7 +533,8 @@ public sealed partial class GraphicsWorkspaceSession
         if (cue.SourceId.Length != 0 && binding is null) { Status = "Choose the current source explicitly before restoring this bound cue."; return false; }
         var id = "graphic-" + Guid.NewGuid().ToString("N");
         var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = draft.TemplateId, ["templateVersion"] = draft.TemplateVersion,
-            ["scope"] = cue.Scope, ["sceneId"] = cue.SceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image };
+            ["scope"] = cue.Scope, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image };
+        if (cue.SceneIds is { Count: > 0 }) body["sceneIds"] = cue.SceneIds; else body["sceneId"] = cue.SceneId;
         if (binding is not null) body["binding"] = binding;
         AddSlot(body, State?.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion));
         if (!await Send("graphics.instance.create", body, cancellation)) return false;
@@ -546,7 +547,7 @@ public sealed partial class GraphicsWorkspaceSession
     public Task<bool> DuplicateAsync(CancellationToken cancellation = default)
     {
         if (Selected is not { } selected || Draft is not { } draft) return Task.FromResult(false);
-        return RestoreAsync(new() { Id = selected.InstanceId, Draft = draft, Scope = selected.Scope, SceneId = selected.SceneId, SourceId = selected.SourceId, ClockConfiguration=selected.Clock is { } clock ? clock.Configuration with { RestoreRemainingSeconds=clock.Configuration.Mode=="countdown" ? clock.RemainingSeconds : null } : null }, selected.Binding, cancellation);
+        return RestoreAsync(new() { Id = selected.InstanceId, Draft = draft, Scope = selected.Scope, SceneId = selected.TiedSceneIds.Count == 1 ? selected.TiedSceneIds[0] : "", SceneIds = selected.TiedSceneIds.Count > 1 ? selected.TiedSceneIds : null, SourceId = selected.SourceId, ClockConfiguration=selected.Clock is { } clock ? clock.Configuration with { RestoreRemainingSeconds=clock.Configuration.Mode=="countdown" ? clock.RemainingSeconds : null } : null }, selected.Binding, cancellation);
     }
 
     private async Task<bool> CommitDraft(string target, CancellationToken cancellation)

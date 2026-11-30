@@ -257,6 +257,47 @@ public sealed class GraphicsCommandGatewayTests
         Assert.Single(sent);
     }
 
+    [Fact]
+    public async Task TieFieldsAreAcceptedAndArraysValidated()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0])); });
+        const string create = "\"templateId\":\"compact-solid\",\"templateVersion\":1,\"fields\":{\"name\":\"A\",\"title\":\"\"},";
+        Assert.True((await gateway.InvokeAsync("graphics.instance.create", Request(create + "\"scope\":\"scene\",\"sceneIds\":[\"a\",\"b\"],\"followScene\":true", "ties-ok"))).Accepted);
+        Assert.True((await gateway.InvokeAsync("graphics.instance.create", Request(create + "\"scope\":\"global\",\"exceptSceneIds\":[\"a\"]", "except-ok"))).Accepted);
+        Assert.True((await gateway.InvokeAsync("graphics.instance.update", Request("\"target\":\"cue\",\"scope\":\"scene\",\"sceneIds\":[\"a\"],\"exceptSceneIds\":[],\"followScene\":true", "upd-ok"))).Accepted);
+        Assert.Equal(3, sent.Count);
+        var seventeen = string.Join(",", Enumerable.Range(0, 17).Select(n => $"\"s{n}\""));
+        foreach (var bad in new[] { $"\"scope\":\"scene\",\"sceneIds\":[{seventeen}]", "\"scope\":\"scene\",\"sceneIds\":[\"a\",\"a\"]", "\"scope\":\"scene\",\"sceneIds\":[\"\"]",
+            "\"scope\":\"scene\",\"sceneIds\":[1]", "\"scope\":\"scene\",\"sceneIds\":\"a\"", "\"scope\":\"global\",\"exceptSceneIds\":[\"a\\u0000\"]",
+            $"\"scope\":\"global\",\"exceptSceneIds\":[\"{new string('x', 257)}\"]", "\"scope\":\"scene\",\"sceneIds\":[\"a\"],\"followScene\":\"yes\"" })
+        {
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + bad), Observed, out _, out _, out var error), bad);
+            Assert.Equal("invalid-scope", error);
+        }
+        // The core's scope rules, mirrored: both id forms, none, global with scenes, and followScene on a global row are refused.
+        foreach (var bad in new[] { "\"scope\":\"scene\",\"sceneId\":\"a\",\"sceneIds\":[\"b\"]", "\"scope\":\"scene\"", "\"scope\":\"global\",\"sceneIds\":[\"a\"]",
+            "\"scope\":\"global\",\"sceneId\":\"a\"", "\"scope\":\"global\",\"followScene\":true" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + bad), Observed, out _, out _, out _), bad);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"scope\":\"scene\",\"sceneIds\":[" + seventeen + "]"), Observed, out _, out _, out _));
+        Assert.Equal(3, sent.Count);
+    }
+
+    [Fact]
+    public async Task CutTiesNeedsNoInstance()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0], reason: "graphics-cut-ties-set")); });
+        string Bare(string extra, string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        var ok = await gateway.InvokeAsync("graphics.cut.ties", Bare("\"sceneId\":\"interview\",\"suppressEntries\":true", "cut-ok"));
+        Assert.True(ok.Accepted); Assert.Equal("graphics-cut-ties", Assert.Single(sent).Type);
+        Assert.True((await gateway.InvokeAsync("graphics.cut.ties", Bare("\"sceneId\":\"\",\"suppressEntries\":false", "cut-clear"))).Accepted);
+        Assert.Contains("graphics.cut.ties", GraphicsCommandRequest.Actions);
+        foreach (var bad in new[] { "\"sceneId\":\"a\"", "\"suppressEntries\":true", "\"sceneId\":\"\",\"suppressEntries\":true", "\"sceneId\":\"a\",\"suppressEntries\":\"yes\"", "\"sceneId\":7,\"suppressEntries\":true" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.cut.ties", Bare(bad, "cut-bad"), Observed, out _, out _, out _), bad);
+        Assert.Equal(2, sent.Count);
+    }
+
     private static NativeGraphicsState Observed => new()
     {
         SchemaVersion = 1, CoreEpoch = "test-core",

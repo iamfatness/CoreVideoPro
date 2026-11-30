@@ -12,6 +12,9 @@ public sealed record GraphicsSavedCue
     public string Name { get; init; } = "";
     public string Scope { get; init; } = "global";
     public string SceneId { get; init; } = "";
+    /// <summary>P3: several scenes (a multi-scene row saved as a cue). Null = <see cref="SceneId"/> alone. Additive; omitted while null.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SceneIds { get; init; }
     public string SourceId { get; init; } = "";
     public NativeGraphicsDraft? Draft { get; init; }
     public NativeGraphicsClockConfiguration? ClockConfiguration { get; init; }
@@ -72,6 +75,9 @@ public sealed record GraphicsShowDocument
     /// Additive in schema 3; absent (false) in every older document, and omitted again while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TileNamesMigrated { get; init; }
+    /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SceneTieOfferDismissed { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Metadata { get; init; }
 }
 
@@ -206,7 +212,9 @@ public sealed class GraphicsDocumentStore
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cue in document.Cues) {
             if (cue is null || string.IsNullOrEmpty(cue.Id) || cue.Id.Length > 64 || !ids.Add(cue.Id) || cue.Name is null || cue.Name.Length > 128 ||
-                cue.Scope is not ("global" or "scene") || (cue.Scope == "scene" && string.IsNullOrEmpty(cue.SceneId)) ||
+                cue.Scope is not ("global" or "scene") || (cue.Scope == "scene" && string.IsNullOrEmpty(cue.SceneId) == (cue.SceneIds is not { Count: > 0 })) ||
+                (cue.Scope == "global" && cue.SceneIds is { Count: > 0 }) ||
+                (cue.SceneIds is { } sceneIds && (sceneIds.Count > GraphicsSceneTies.MaxScenes || sceneIds.Any(id => string.IsNullOrEmpty(id) || id.Length > 256) || sceneIds.Distinct(StringComparer.Ordinal).Count() != sceneIds.Count)) ||
                 cue.SceneId is null || cue.SceneId.Length > 256 || cue.SourceId is null || cue.SourceId.Length > 256 || cue.Draft is not { } draft ||
                 string.IsNullOrEmpty(draft.TemplateId) || draft.TemplateId.Length > 64 || draft.TemplateVersion < 1 || draft.Style?.IsValid != true ||
                 (cue.ClockConfiguration is not null && !cue.ClockConfiguration.IsValid) || draft.Animations?.In is null || draft.Animations.Out is null || (draft.Placement is not null && !draft.Placement.IsValid) ||

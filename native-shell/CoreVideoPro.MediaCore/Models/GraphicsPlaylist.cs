@@ -86,6 +86,9 @@ public sealed record GraphicsPlaylistRow
     /// <summary>P2: "Stack instead" - the row neither replaces nor is replaced.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Stack { get; init; }
+    /// <summary>P3: the scenes this row is tied to ("Only in") or skips ("All except"). Null = all scenes. Additive in schema 3.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsSceneTies? SceneTies { get; init; }
     [JsonIgnore] public bool HasVariants => Variants.Count > 0;
     /// <summary>True for a Web page or Caption row: shown and hidden outside the native graphics instance path.</summary>
     [JsonIgnore] public bool IsNonInstance => Kind is WebPage or Caption;
@@ -122,6 +125,7 @@ public sealed record GraphicsPlaylistRow
         (Image is null || (Image.TemplateId.Length is > 0 and <= 64 && Image.TemplateVersion >= 1 && Image.AssetId.Length is > 0 and <= 64)) &&
         GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape() &&
         (Slot is null || GraphicsSlots.All.Contains(Slot, StringComparer.Ordinal) && (Slot != GraphicsSlots.TileNames || Kind == TileNames)) &&
+        (SceneTies is null || SceneTies.IsValid && GraphicsSceneTieRules.Refusal(this, SceneTies.Mode) is null) &&
         (Feed is null || Kind == Title && Feeds.Contains(Feed, StringComparer.Ordinal) && !HasVariants && DataBinding is null && !FollowSources);
 }
 

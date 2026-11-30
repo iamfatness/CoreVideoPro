@@ -815,6 +815,20 @@
       ]
     },
     {
+      "Id": "graphics.cut.ties",
+      "Title": "Set scene tie entries for the next cut",
+      "Description": "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.",
+      "OscAddress": "/cvp/graphics/cut/ties",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "Versioned JSON graphics request with sceneId and suppressEntries"
+        }
+      ]
+    },
+    {
       "Id": "graphics.instance.create",
       "Title": "Create graphic instance",
       "Description": "Create a hidden native graphic; admission is separate from preparation.",
