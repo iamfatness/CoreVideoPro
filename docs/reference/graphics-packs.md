@@ -149,13 +149,13 @@ template's bounds by their reach, so the bounds never clip them.
 
 | Pack | Templates | Palettes (first = default) | Fonts (static OFL) |
 |---|---|---|---|
-| `news-signal` | anchor, lower-third, lower-third-2-line, name-tag, title, bug, clock-bug, ticker | navy-red, charcoal-gold, white-blue | Barlow Semi Condensed 400/600/700 |
-| `sports-kinetic` | lower-third, lower-third-2-line, name-tag, title, bug, score-bug, stat-lower-third | home-red, away-blue, night (team tokens) | Barlow Condensed 400/700, 600i/700i |
-| `worship-grace` | lower-third, lower-third-2-line, name-tag, title, bug, scripture, lyrics, glass-lower-third | warm, midnight, light | Cormorant Garamond 400/400i/600, Montserrat 400/500 |
-| `corporate-clarity` | lower-third, lower-third-2-line, name-tag, title, bug, webinar-title, speaker-company, glass-lower-third | clarity-blue, graphite, forest | Montserrat 400/500/600 |
-| `esports-neon` | lower-third, lower-third-2-line, name-tag, title, bug, player-card, caster-duo | neon-cyan, toxic, magenta | Chakra Petch 400/600/700 |
-| `talk-studio` | lower-third, lower-third-2-line, name-handle, title, bug, up-next | studio-coral, mint, mono | Poppins 400/500/600 |
-| `minimal-line` | lower-third, lower-third-2-line, name-tag, title, bug, quote | ink, paper, gold | Inter 400/400i/700 |
+| `news-signal` | anchor, lower-third, lower-third-2-line, name-tag, title, bug, clock-bug, ticker, tile-name, tile-name-compact | navy-red, charcoal-gold, white-blue | Barlow Semi Condensed 400/600/700 |
+| `sports-kinetic` | lower-third, lower-third-2-line, name-tag, title, bug, score-bug, stat-lower-third, tile-name, tile-name-compact | home-red, away-blue, night (team tokens) | Barlow Condensed 400/700, 600i/700i |
+| `worship-grace` | lower-third, lower-third-2-line, name-tag, title, bug, scripture, lyrics, glass-lower-third, tile-name, tile-name-compact | warm, midnight, light | Cormorant Garamond 400/400i/600, Montserrat 400/500 |
+| `corporate-clarity` | lower-third, lower-third-2-line, name-tag, title, bug, webinar-title, speaker-company, glass-lower-third, tile-name, tile-name-compact | clarity-blue, graphite, forest | Montserrat 400/500/600 |
+| `esports-neon` | lower-third, lower-third-2-line, name-tag, title, bug, player-card, caster-duo, tile-name, tile-name-compact | neon-cyan, toxic, magenta | Chakra Petch 400/600/700 |
+| `talk-studio` | lower-third, lower-third-2-line, name-handle, title, bug, up-next, tile-name, tile-name-compact | studio-coral, mint, mono | Poppins 400/500/600 |
+| `minimal-line` | lower-third, lower-third-2-line, name-tag, title, bug, quote, tile-name, tile-name-compact | ink, paper, gold | Inter 400/400i/700 |
 
 Motion uses slice 8: News plates reveal with a feathered edge (expo-out) and the name bar carries
 the 8 s shine sweep; Corporate text builds word by word (80 ms, quint-out); Worship scripture builds
@@ -166,3 +166,28 @@ and the existing pop. Worship and Corporate each have a `glass-lower-third`: a r
 for text contrast. The parity fixture judges the raster (fill and veil); the blur itself is judged by
 the backdrop pass's own CPU-reference tests (`docs/reference/backdrop-blur.md`). Schema weights are 400-700, so the spec's Inter 300 and Montserrat
 Light are 400.
+
+## Tile name templates (P4)
+
+Every pack ships a pair for smart tile names (`docs/superpowers/specs/2026-11-28-graphics-operate-design.md`,
+section 6.4): `<pack>-tile-name` (the full plate) and `<pack>-tile-name-compact`, both version 1, family
+`lower-third`. The core finds them by `metadata.tileName` (`"full"` or `"compact"`; the catalog row
+carries it as `tileName`), never by id, and a pack must hold exactly one of each kind (a row on air
+stores only the full template; the compact one is the same pack's pair).
+
+- **Bounds, after the shadow margin:** full at most 560 x 96 (shipped 560 x 84, worship 560 x 90),
+  compact at most 400 x 56 (shipped 400 x 52, worship 400 x 56). `template()` asserts it.
+- **Fields:** full = `name` (required, bindable, maxLength 128) and an optional `title`; compact =
+  `name`. The title collapses when empty (the Zoom-name fallback has no title).
+- **Placement:** `lower-left` x=16 y=-16 (worship-grace `lower-center` x=0 y=-16), the inset from the
+  tile's corner.
+- **Motion budget (binding):** 16 full plus 16 compact plates must fit the 64 MiB tile-plate GPU
+  budget (`GraphicsTileNames.PlateRastersFitTheGpuBudget`, unconditional). So each template has at most
+  5 motion units (stagger units included) or only whole-graphic motion, and a small canvas. Corporate
+  uses no staggered text and no soft shadow; Esports drops the glow; Worship, Corporate and Sports
+  animate the whole graphic only. Measured with the shipped set: 16 full + 16 compact (the heaviest of
+  each kind) admit 30.2 MiB.
+- **Parity:** fourteen fixtures `pack-<pack>-tile-name` and `pack-<pack>-tile-name-compact` (atlas,
+  default palette), Windows reference rows in `contracts/graphics-raster-reference.json`. **Mac goldens
+  are pending:** regenerate `native/tests/golden/metal-graphics` for these 14 fixtures on the owner's
+  Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is unverified.

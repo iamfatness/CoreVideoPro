@@ -1,0 +1,99 @@
+{
+ "schemaVersion": 1,
+ "templateId": "talk-studio-tile-name-compact",
+ "templateVersion": 1,
+ "name": "Talk Studio tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 400,
+  "height": 52
+ },
+ "brandTokens": [
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "name-pill",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 400,
+   "height": 52,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 26.0,
+   "animations": {
+    "in": {
+     "type": "pop",
+     "startMs": 0,
+     "durationMs": 400,
+     "easing": "ease-out"
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "ease-in"
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 26,
+   "y": 4,
+   "width": 350,
+   "height": 44,
+   "text": {
+    "field": "name"
+   },
+   "font": "Poppins",
+   "fontSize": 28,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "none"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "talk-studio",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

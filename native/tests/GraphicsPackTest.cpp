@@ -166,7 +166,7 @@ TEST(GraphicsPack, ReadsTheManifest) {
   EXPECT_EQ("Barlow Semi Condensed", manifest.fonts[1].family);
   EXPECT_EQ("fonts/BarlowSemiCondensed-SemiBold.ttf", manifest.fonts[1].file);
   EXPECT_EQ(600, manifest.fonts[1].weight);
-  ASSERT_EQ(8u, manifest.templates.size());
+  ASSERT_EQ(10u, manifest.templates.size());  // + the P4 tile name pair
   EXPECT_EQ("templates/anchor.json", manifest.templates[0]);
 }
 
@@ -326,7 +326,7 @@ TEST(GraphicsPack, InstallManifestsRefuseAPackThatFailsTheLint) {
   std::vector<std::string> manifests;
   std::string error;
   ASSERT_TRUE(graphicsPackInstallManifests(utf8(pack.root), manifests, error)) << error;
-  ASSERT_EQ(8u, manifests.size());
+  ASSERT_EQ(10u, manifests.size());  // + the P4 tile name pair
   EXPECT_NE(manifests[0].find("news-signal-anchor"), std::string::npos);
   fs::remove(pack.root / "fonts" / "OFL.txt");
   EXPECT_FALSE(graphicsPackInstallManifests(utf8(pack.root), manifests, error));

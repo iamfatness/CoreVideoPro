@@ -112,7 +112,7 @@ def shadow_margin(layers):
 
 
 def template(pack, slug, name, family, width, height, fields, layers, placement, graphic_in=None,
-             graphic_out=None):
+             graphic_out=None, tile_name=None):
     # Shadows and glows paint outside their shape, and the template bounds clip
     # everything: grow the bounds by the shadow's reach on every side, move the
     # layers in by the same margin, and move the placement out so the plate
@@ -144,9 +144,24 @@ def template(pack, slug, name, family, width, height, fields, layers, placement,
         'defaultPlacement': placement,
         'metadata': {'pack': pack, 'generator': 'scripts/graphics/generate-style-packs.py'},
     }
+    if tile_name:
+        # P4 smart tile names: the core finds the pair by this tag (full / compact).
+        doc['metadata']['tileName'] = tile_name
+        assert width <= (560 if tile_name == 'full' else 400) and height <= (96 if tile_name == 'full' else 56), (slug, width, height)
     assert count_layers(layers) <= 64, (slug, count_layers(layers))
     assert len(fields) <= 32
     return slug, doc
+
+
+# Tile name plates (P4) sit inside a tile, 16 px in from its lower-left corner (worship centres).
+TILE_LEFT = {'anchor': 'lower-left', 'x': 16, 'y': -16, 'scale': 1}
+TILE_CENTER = {'anchor': 'lower-center', 'x': 0, 'y': -16, 'scale': 1}
+
+
+def tile_name_fields():
+    # Zoom-fallback names have no title (plan ruling 7), so the title is optional.
+    return ([field('name', 'Ada Otieno', True, 128), field('title', 'Head of Engineering', max_length=128)],
+            [field('name', 'Ada Otieno', True, 128)])
 
 
 LOWER_LEFT = {'anchor': 'lower-left', 'x': 96, 'y': -64, 'scale': 1}
@@ -256,12 +271,30 @@ def news():
         node('crawl', 'crawl', 280, 10, 1620, 44, items=fld('items'), font=F, fontSize=40, fontWeight=600, color=tok('onPrimary'), speed=140, gap=96),
         text('label-text', 0, 12, 260, 40, fld('label'), F, 32, 700, tok('onAccent'), align='center', textTransform='uppercase',
              letterSpacing=0.06)], BOTTOM)
+    # Tile names (P4): light by design, 16 full + 16 compact plates must fit the 64 MiB tile-plate GPU
+    # budget, so one strip wipe plus the whole-graphic fade is all the motion.
+    tn_full, tn_compact = tile_name_fields()
+
+    def tn_strip(h):
+        return animate(rect('strip', 0, 0, 8, h, tok('accent')),
+                       motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
+
+    bar = {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}
+    tn = template(p, 'tile-name', 'News Signal tile name', 'lower-third', 560, 84, tn_full, [
+        tn_strip(84), rect('name-bar', 8, 0, 552, 84, bar), fixed(rect('highlight', 8, 0, 552, 2, '#FFFFFF33')),
+        text('name-text', 30, 7, 514, 48, fld('name'), F, 38, 600, tok('onPrimary')),
+        text('title-text', 30, 53, 514, 26, fld('title'), F, 22, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        TILE_LEFT, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'News Signal tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        tn_strip(52), rect('name-bar', 6, 0, 394, 52, bar), fixed(rect('highlight', 6, 0, 394, 2, '#FFFFFF33')),
+        text('name-text', 22, 5, 366, 42, fld('name'), F, 32, 600, tok('onPrimary'))],
+        TILE_LEFT, tile_name='compact')
     pack(p, 'News: Signal', 'news',
          [{'family': F, 'files': ['BarlowSemiCondensed-Regular.ttf', 'BarlowSemiCondensed-SemiBold.ttf', 'BarlowSemiCondensed-Bold.ttf']}],
          {'navy-red': palette('Navy / Red', '#0B1F3AFF', '#13315CFF', '#E63946FF', '#0A0F18B3', '#FFFFFFFF', '#C9D3E2FF', '#D8E2F0FF', '#FFFFFFFF'),
           'charcoal-gold': palette('Charcoal / Gold', '#26282CFF', '#F2EEE4FF', '#E2A72EFF', '#17181BFF', '#FFFFFFFF', '#D4D0C6FF', '#26282CFF', '#17181BFF'),
           'white-blue': palette('White / Blue', '#FFFFFFFF', '#1B4F9CFF', '#1B4F9CFF', '#E6EBF2FF', '#14181FFF', '#4A5363FF', '#FFFFFFFF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, clock, ticker])
+         [lt1, lt2, tag, title, bug, clock, ticker, tn, tnc])
 
 
 # ── Sports: Kinetic ─────────────────────────────────────────────────────────
@@ -350,12 +383,25 @@ def sports():
         snap(caps('stat-3-text', 720, 78, 130, 66, fld('stat-3'), 56, tok('accent')), 310),
         snap(caps('label-3-text', 850, 96, 200, 36, fld('label-3'), 28, tok('onSecondary'), 600), 310)], LOWER_LEFT)
     team = lambda name, a, b, prim, sec, acc: palette(name, prim, sec, acc, '#101216F2', '#FFFFFFFF', '#D8DCE3FF', '#FFFFFFFF', '#101216FF', a, b)
+    # Tile names (P4): light by design (see news); the whole plate slams in as one graphic.
+    tn_full, tn_compact = tile_name_fields()
+    tn_in = {'type': 'slide', 'direction': 'left', 'durationMs': 250, 'easing': 'ease-out'}
+    tn_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Sports Kinetic tile name', 'lower-third', 560, 84, tn_full, [
+        rect('name-plate', 10, 0, 540, 84, tok('teamA'), skewX=12),
+        caps('name-text', 48, 6, 470, 50, fld('name'), 44, tok('onPrimary')),
+        caps('title-text', 52, 54, 450, 26, fld('title'), 22, tok('onPrimary'), 600, collapseWhenEmpty=True)],
+        TILE_LEFT, tn_in, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Sports Kinetic tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        rect('name-plate', 8, 0, 384, 52, tok('teamA'), skewX=12),
+        caps('name-text', 36, 4, 330, 44, fld('name'), 36, tok('onPrimary'))],
+        TILE_LEFT, tn_in, tn_out, tile_name='compact')
     pack(p, 'Sports: Kinetic', 'sports',
          [{'family': F, 'files': ['BarlowCondensed-Regular.ttf', 'BarlowCondensed-Bold.ttf', 'BarlowCondensed-SemiBoldItalic.ttf', 'BarlowCondensed-BoldItalic.ttf']}],
          {'home-red': team('Home Red', '#C8102EFF', '#1D428AFF', '#14171CFF', '#2A2F38FF', '#FFC72CFF'),
           'away-blue': team('Away Blue', '#1D428AFF', '#C8102EFF', '#0F1A2EFF', '#26324AFF', '#7FD1FFFF'),
           'night': team('Night', '#00A86BFF', '#F2A900FF', '#0B0D10FF', '#1C2026FF', '#00E08FFF')},
-         [lt1, lt2, tag, title, bug, score, stat])
+         [lt1, lt2, tag, title, bug, score, stat, tn, tnc])
 
 
 # ── Worship: Grace ──────────────────────────────────────────────────────────
@@ -431,13 +477,27 @@ def worship():
         rise(rect('rule', 48, 100, 300, 2, tok('accent')), 0),
         rise(text('title-text', 48, 114, 1004, 38, fld('title'), SANS, 26, 400, tok('onPrimaryMuted'), textTransform='uppercase',
                   letterSpacing=0.12), 300)], LOWER_LEFT, soft_in, soft_out)
+    # Tile names (P4): centred, no hard box, the whole plate dissolves as one graphic (no node motion).
+    tn_full, tn_compact = tile_name_fields()
+    tn = template(p, 'tile-name', 'Worship Grace tile name', 'lower-third', 560, 90, tn_full, [
+        wash(560, 90),
+        text('name-text', 20, 6, 520, 50, fld('name'), SERIF, 40, 600, tok('onPrimary'), align='center'),
+        rect('rule', 200, 58, 160, 2, tok('accent')),
+        text('title-text', 20, 64, 520, 22, fld('title'), SANS, 16, 400, tok('onPrimaryMuted'), align='center',
+             textTransform='uppercase', letterSpacing=0.12, collapseWhenEmpty=True)],
+        TILE_CENTER, soft_in, soft_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Worship Grace tile name (compact)', 'lower-third', 400, 56, tn_compact, [
+        wash(400, 56),
+        text('name-text', 16, 4, 368, 42, fld('name'), SERIF, 34, 600, tok('onPrimary'), align='center'),
+        rect('rule', 140, 46, 120, 2, tok('accent'))],
+        TILE_CENTER, soft_in, soft_out, tile_name='compact')
     pack(p, 'Worship: Grace', 'worship',
          [{'family': SERIF, 'fallback': 'Georgia', 'files': ['CormorantGaramond-Regular.ttf', 'CormorantGaramond-Italic.ttf', 'CormorantGaramond-SemiBold.ttf']},
           {'family': SANS, 'files': ['Montserrat-Regular.ttf', 'Montserrat-Medium.ttf']}],
          {'warm': palette('Warm', '#2B1A12E6', '#F3E6D3FF', '#D9A94EFF', '#2B1A1200', '#FFF8EEFF', '#E8D9C3FF', '#2B1A12FF', '#2B1A12FF'),
           'midnight': palette('Midnight', '#0B1230E6', '#DCE3F5FF', '#C9B37AFF', '#0B123000', '#FFFFFFFF', '#C9D2EAFF', '#0B1230FF', '#0B1230FF'),
           'light': palette('Light', '#FBF8F2F2', '#3A3026FF', '#A5782BFF', '#FBF8F200', '#2A221BFF', '#5C5045FF', '#FBF8F2FF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, scripture, lyrics, glass])
+         [lt1, lt2, tag, title, bug, scripture, lyrics, glass, tn, tnc])
 
 
 # ── Corporate: Clarity ──────────────────────────────────────────────────────
@@ -517,12 +577,24 @@ def corporate():
         follow(text('name-text', 52, 16, 900, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150),
         follow(text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True), 230)],
         LOWER_LEFT, slide_in, fade_out)
+    # Tile names (P4): no soft shadow (its reach would eat the 560 x 96 bounds) and no staggered text
+    # (stagger units blow the tile-plate GPU budget): the plate slides in as one graphic.
+    tn_full, tn_compact = tile_name_fields()
+    tn = template(p, 'tile-name', 'Corporate Clarity tile name', 'lower-third', 560, 84, tn_full, [
+        rect('plate', 0, 0, 560, 84, tok('primary'), cornerRadius=8), rect('strip', 18, 14, 6, 56, tok('accent')),
+        text('name-text', 40, 6, 504, 44, fld('name'), F, 30, 600, tok('onPrimary')),
+        text('title-text', 40, 50, 504, 26, fld('title'), F, 19, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        TILE_LEFT, slide_in, fade_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Corporate Clarity tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        rect('plate', 0, 0, 400, 52, tok('primary'), cornerRadius=8), rect('strip', 16, 12, 6, 28, tok('accent')),
+        text('name-text', 36, 6, 352, 40, fld('name'), F, 26, 600, tok('onPrimary'))],
+        TILE_LEFT, slide_in, fade_out, tile_name='compact')
     pack(p, 'Corporate: Clarity', 'corporate',
          [{'family': F, 'files': ['Montserrat-Regular.ttf', 'Montserrat-Medium.ttf', 'Montserrat-SemiBold.ttf']}],
          {'clarity-blue': palette('Clarity Blue', '#FFFFFFFF', '#1F4E8CFF', '#1F6FEBFF', '#0B1F3A40', '#14213DFF', '#5A6578FF', '#FFFFFFFF', '#FFFFFFFF'),
           'graphite': palette('Graphite', '#22262EFF', '#3B82F6FF', '#3B82F6FF', '#00000066', '#FFFFFFFF', '#AEB6C4FF', '#FFFFFFFF', '#FFFFFFFF'),
           'forest': palette('Forest', '#F7F8F5FF', '#1E5B3AFF', '#2E8B57FF', '#0F2A1A40', '#16241BFF', '#55635AFF', '#FFFFFFFF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, webinar, company, glass])
+         [lt1, lt2, tag, title, bug, webinar, company, glass, tn, tnc])
 
 
 # ── Esports: Neon ───────────────────────────────────────────────────────────
@@ -619,12 +691,27 @@ def esports():
         glitch(caps('caster-2-text', 830, 12, 640, 60, fld('caster-2'), 48, tok('onPrimary')), 250),
         glitch(caps('handle-2-text', 830, 70, 640, 36, fld('handle-2'), 26, tok('accent'), 600, textTransform='none', letterSpacing=0.02), 250)],
         LOWER_CENTER, {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+    # Tile names (P4): HUD frame without the glow (its reach would eat the bounds); three stepped cuts.
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Esports Neon tile name', 'lower-third', 560, 84, tn_full, [
+        glitch(hud('frame', 0, 0, 560, 84, tok('primary')), 0),
+        glitch(rect('accent-bar', 20, 14, 5, 56, tok('accent')), 80),
+        scanlines(8, 6, 544, 72, 5),
+        glitch(caps('name-text', 42, 6, 500, 46, fld('name'), 36, tok('onPrimary')), 160),
+        caps('title-text', 42, 52, 500, 26, fld('title'), 20, tok('accent'), 600, letterSpacing=0.04, collapseWhenEmpty=True)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Esports Neon tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        glitch(hud('frame', 0, 0, 400, 52, tok('primary')), 0),
+        glitch(rect('accent-bar', 18, 10, 5, 32, tok('accent')), 80),
+        glitch(caps('name-text', 38, 4, 350, 44, fld('name'), 30, tok('onPrimary')), 160)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
     pack(p, 'Esports: Neon', 'esports',
          [{'family': F, 'files': ['ChakraPetch-Regular.ttf', 'ChakraPetch-SemiBold.ttf', 'ChakraPetch-Bold.ttf']}],
          {'neon-cyan': palette('Neon Cyan', '#0A0D14F2', '#141A26FF', '#22E5FFFF', '#05070BFF', '#F2F7FFFF', '#9AA7BDFF', '#F2F7FFFF', '#05070BFF'),
           'toxic': palette('Toxic Green', '#0A0F0BF2', '#141C16FF', '#7CFF4FFF', '#050805FF', '#F3FFF0FF', '#9DB59AFF', '#F3FFF0FF', '#050805FF'),
           'magenta': palette('Magenta', '#120A14F2', '#1E1424FF', '#FF3DCBFF', '#08050AFF', '#FFF0FBFF', '#B79AB3FF', '#FFF0FBFF', '#08050AFF')},
-         [lt1, lt2, tag, title, bug, player, casters])
+         [lt1, lt2, tag, title, bug, player, casters, tn, tnc])
 
 
 # ── Talk: Studio ────────────────────────────────────────────────────────────
@@ -681,12 +768,24 @@ def talk():
         pop(text('name-text', 40, 70, 560, 56, fld('name'), F, 38, 600, tok('onPrimary')), 180),
         pop(text('topic-text', 600, 82, 370, 40, fld('topic'), F, 24, 400, tok('onPrimaryMuted'), align='right'), 180)], LOWER_LEFT,
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # Tile names (P4): a single rounded pill with a pop, light by design.
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Talk Studio tile name', 'lower-third', 560, 84, tn_full, [
+        pop(rect('name-pill', 0, 0, 560, 84, tok('primary'), cornerRadius=30), 0),
+        text('name-text', 30, 6, 500, 48, fld('name'), F, 32, 600, tok('onPrimary')),
+        text('title-text', 30, 52, 500, 26, fld('title'), F, 19, 500, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Talk Studio tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        pop(pill('name-pill', 0, 0, 400, 52, tok('primary')), 0),
+        text('name-text', 26, 4, 350, 44, fld('name'), F, 28, 600, tok('onPrimary'))],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
     pack(p, 'Talk: Studio', 'talk',
          [{'family': F, 'files': ['Poppins-Regular.ttf', 'Poppins-Medium.ttf', 'Poppins-SemiBold.ttf']}],
          {'studio-coral': palette('Studio Coral', '#1E1B2EFF', '#FF6F59FF', '#FFD166FF', '#1E1B2EB3', '#FFFFFFFF', '#C9C5DAFF', '#FFFFFFFF', '#1E1B2EFF'),
           'mint': palette('Mint', '#0E2A2AFF', '#2EC4B6FF', '#CBF3F0FF', '#0E2A2AB3', '#FFFFFFFF', '#B8D6D3FF', '#0E2A2AFF', '#0E2A2AFF'),
           'mono': palette('Mono', '#111111FF', '#F2F2F2FF', '#FFFFFFFF', '#111111B3', '#FFFFFFFF', '#BDBDBDFF', '#111111FF', '#111111FF')},
-         [lt1, lt2, handle, title, bug, next_up])
+         [lt1, lt2, handle, title, bug, next_up, tn, tnc])
 
 
 # ── Minimal: Line ───────────────────────────────────────────────────────────
@@ -741,12 +840,25 @@ def minimal():
         reveal(text('attribution-text', 48, 274, 1340, 40, fld('attribution'), F, 22, 700, tok('onPrimaryMuted'),
                     textTransform='uppercase', letterSpacing=0.3, shadow=shade), 200)], CENTER,
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # Tile names (P4): bare type and a rule, three reveals for the full plate and two for the compact one.
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Minimal Line tile name', 'lower-third', 560, 84, tn_full, [
+        reveal(text('name-text', 0, 0, 560, 52, fld('name'), F, 40, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
+        reveal(rect('rule', 0, 54, 240, 2, tok('accent')), 0),
+        reveal(text('title-text', 0, 60, 560, 24, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+                    letterSpacing=0.24, shadow=shade, collapseWhenEmpty=True), 200)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Minimal Line tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        reveal(text('name-text', 0, 0, 400, 44, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
+        reveal(rect('rule', 0, 46, 160, 2, tok('accent')), 0)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
     pack(p, 'Minimal: Line', 'minimal',
          [{'family': F, 'files': ['Inter-Regular.ttf', 'Inter-Italic.ttf', 'Inter-Bold.ttf']}],
          {'ink': palette('Ink', '#00000000', '#FFFFFFFF', '#FFFFFFFF', '#00000099', '#FFFFFFFF', '#D9D9D9FF', '#111111FF', '#111111FF'),
           'paper': palette('Paper', '#00000000', '#111111FF', '#111111FF', '#FFFFFF99', '#111111FF', '#4D4D4DFF', '#FFFFFFFF', '#FFFFFFFF'),
           'gold': palette('Gold', '#00000000', '#E0B44CFF', '#E0B44CFF', '#00000099', '#FFFFFFFF', '#E8DCC0FF', '#111111FF', '#111111FF')},
-         [lt1, lt2, tag, title, bug, quote])
+         [lt1, lt2, tag, title, bug, quote, tn, tnc])
 
 
 FACES = {'Regular': (400, 'normal'), 'Italic': (400, 'italic'), 'Medium': (500, 'normal'), 'SemiBold': (600, 'normal'),

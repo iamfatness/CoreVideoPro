@@ -1,0 +1,152 @@
+{
+ "schemaVersion": 1,
+ "templateId": "worship-grace-tile-name",
+ "templateVersion": 1,
+ "name": "Worship Grace tile name",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 560,
+  "height": 90
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.onPrimaryMuted",
+  "brand.primary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "Head of Engineering",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "wash",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 560,
+   "height": 90,
+   "fill": {
+    "type": "linear",
+    "angle": 180,
+    "stops": [
+     {
+      "color": {
+       "token": "brand.surface"
+      },
+      "offset": 0
+     },
+     {
+      "color": {
+       "token": "brand.primary"
+      },
+      "offset": 0.55
+     },
+     {
+      "color": {
+       "token": "brand.primary"
+      },
+      "offset": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 20,
+   "y": 6,
+   "width": 520,
+   "height": 50,
+   "text": {
+    "field": "name"
+   },
+   "font": "Cormorant Garamond",
+   "fontSize": 40,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  },
+  {
+   "id": "rule",
+   "type": "rect",
+   "x": 200,
+   "y": 58,
+   "width": 160,
+   "height": 2,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "title-text",
+   "type": "text",
+   "x": 20,
+   "y": 64,
+   "width": 520,
+   "height": 22,
+   "text": {
+    "field": "title"
+   },
+   "font": "Montserrat",
+   "fontSize": 16,
+   "fontWeight": 400,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.12,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 800,
+   "easing": "ease-in-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 560,
+   "easing": "ease-in-out"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-center",
+  "x": 0,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "worship-grace",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "full"
+ }
+}

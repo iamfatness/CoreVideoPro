@@ -799,6 +799,165 @@
     "brand.onPrimaryMuted": "#5A6578FF"
    },
    "atlas": true
+  },
+  {
+   "name": "pack-news-signal-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#C9D3E2FF",
+    "brand.primary": "#0B1F3AFF",
+    "brand.surface": "#0A0F18B3"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF",
+    "brand.surface": "#0A0F18B3"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#D9A94EFF",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.onPrimaryMuted": "#E8D9C3FF",
+    "brand.primary": "#2B1A12E6",
+    "brand.surface": "#2B1A1200"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#D9A94EFF",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.primary": "#2B1A12E6",
+    "brand.surface": "#2B1A1200"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF",
+    "brand.primary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#C9C5DAFF",
+    "brand.primary": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D9D9D9FF",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
   }
  ]
 }

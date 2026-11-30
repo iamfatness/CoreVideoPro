@@ -117,15 +117,6 @@ const PackTemplate* heaviest(const std::vector<PackTemplate>& rows) {
   for (const auto& row : rows) if (!best || row.nodes > best->nodes) best = &row;
   return best;
 }
-// The largest-bounds template of a tile-name variant; until Task 5 ships the
-// tile-name packs, the lower third with the biggest bounds stands in.
-const PackTemplate* largest(const std::vector<PackTemplate>& rows, const std::string& tileName) {
-  const PackTemplate* best = nullptr;
-  for (const auto& row : rows) if (row.tileName == tileName && (!best || row.width * row.height > best->width * best->height)) best = &row;
-  if (best) return best;
-  for (const auto& row : rows) if (!best || row.width * row.height > best->width * best->height) best = &row;
-  return best;
-}
 
 bool loadPacks(GraphicsInstances& state) {
   size_t expected = 0;
@@ -216,23 +207,38 @@ TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
                 definition ? int(definition->motionSummary().units) : -1, definition ? int(definition->motionSummary().staggerUnits) : -1,
                 definition ? int(definition->motionSummary().layered) : -1, (unsigned long long)admission(row));
   }
-  const auto* full = largest(lowerThirds, "full");
-  const auto* compact = largest(lowerThirds, "compact");
-  ASSERT_NE(full, nullptr);
-  ASSERT_NE(compact, nullptr);
+  // The heaviest plate of each kind by what the budget admits (not by bounds: motion layers count).
+  const PackTemplate* full = nullptr;
+  const PackTemplate* compact = nullptr;
+  for (const auto& row : lowerThirds) {
+    if (row.tileName.empty()) continue;
+    const PackTemplate*& best = row.tileName == "full" ? full : compact;
+    if (!best || admission(row) > admission(*best)) best = &row;
+  }
+  ASSERT_NE(full, nullptr) << "no full tile-name template is shipped";
+  ASSERT_NE(compact, nullptr) << "no compact tile-name template is shipped";
   const uint64_t fullBytes = admission(*full), compactBytes = admission(*compact);
+  // Task 5 ships the tile-name packs, so the 64 MiB ceiling is unconditional: the tile-name templates
+  // exist (all seven packs), and the heaviest full plus the heaviest compact one, 16 of each, must fit.
+  ASSERT_EQ("full", full->tileName) << "no full tile-name template is shipped";
+  ASSERT_EQ("compact", compact->tileName) << "no compact tile-name template is shipped";
+  size_t tileNameTemplates = 0;
+  std::string error;
+  for (const auto& row : lowerThirds) {
+    if (row.tileName.empty()) continue;
+    ++tileNameTemplates;
+    // Each plate is light: a whole-graphic motion or at most 5 units (no stagger), so 16 + 16 fit.
+    const auto definition = corevideo::graphics::GraphicsTemplate::load(row.manifest, error);
+    ASSERT_NE(definition, nullptr) << row.id << ": " << error;
+    EXPECT_LE(definition->motionSummary().units + definition->motionSummary().staggerUnits, 5u) << row.id;
+  }
+  EXPECT_EQ(14u, tileNameTemplates);
   const uint64_t total = 16 * fullBytes + 16 * compactBytes;
-  const bool tileNamePacks = full->tileName == "full" && compact->tileName == "compact";
-  std::printf("[tile-names] %s: full %s %gx%g admits %llu B; compact %s %gx%g admits %llu B; 16+16 = %llu B (limit %llu B)\n",
-              tileNamePacks ? "tile-name packs" : "stand-in (no tile-name templates shipped yet)",
+  std::printf("[tile-names] tile-name packs: full %s %gx%g admits %llu B; compact %s %gx%g admits %llu B; 16+16 = %llu B (%.2f MiB, limit %llu B)\n",
               full->id.c_str(), full->width, full->height, (unsigned long long)fullBytes,
               compact->id.c_str(), compact->width, compact->height, (unsigned long long)compactBytes,
-              (unsigned long long)total, 64ull * 1024 * 1024);
-  // The 64 MiB ceiling binds the tile-name templates (Task 5). The stand-in
-  // (the biggest-bounds shipped lower third, with its layered motion) does not
-  // fit and is recorded in the task report; it cannot be a tile plate (plan
-  // bounds 560x96 / 400x56).
-  if (tileNamePacks) EXPECT_LE(total, 64ull * 1024 * 1024);
+              (unsigned long long)total, double(total) / (1024.0 * 1024.0), 64ull * 1024 * 1024);
+  EXPECT_LE(total, 64ull * 1024 * 1024);
   // Whatever the templates, 16 + 16 prepared plates never take the process
   // budget past its limits: a plate that does not fit is refused (the honest
   // capacity reason), never admitted over the GPU limit or the resident count.
@@ -254,7 +260,7 @@ TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
               leases.size(), refused, (unsigned long long)budget.counters().gpuLimit, (unsigned long long)budget.counters().residentLimit);
   EXPECT_EQ(96u, budget.counters().residentLimit);
   EXPECT_EQ(256ull * 1024 * 1024, budget.counters().gpuLimit);
-  if (tileNamePacks) EXPECT_EQ(0u, refused);
+  EXPECT_EQ(0u, refused);
 }
 
 TEST(GraphicsTileNames, SnapshotGrowsLinearlyWithInstances) {

@@ -1,0 +1,100 @@
+{
+ "schemaVersion": 1,
+ "templateId": "corporate-clarity-tile-name-compact",
+ "templateVersion": 1,
+ "name": "Corporate Clarity tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 400,
+  "height": 52
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 400,
+   "height": 52,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 8
+  },
+  {
+   "id": "strip",
+   "type": "rect",
+   "x": 16,
+   "y": 12,
+   "width": 6,
+   "height": 28,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 36,
+   "y": 6,
+   "width": 352,
+   "height": 40,
+   "text": {
+    "field": "name"
+   },
+   "font": "Montserrat",
+   "fontSize": 26,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "slide",
+   "direction": "left",
+   "durationMs": 450,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 300,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "corporate-clarity",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

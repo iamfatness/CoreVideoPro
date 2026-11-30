@@ -53,7 +53,9 @@
   "templates/bug.json",
   "templates/scripture.json",
   "templates/lyrics.json",
-  "templates/glass-lower-third.json"
+  "templates/glass-lower-third.json",
+  "templates/tile-name.json",
+  "templates/tile-name-compact.json"
  ],
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
