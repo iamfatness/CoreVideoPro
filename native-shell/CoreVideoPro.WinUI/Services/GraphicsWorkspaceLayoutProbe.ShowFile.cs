@@ -208,14 +208,17 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 await library.SaveDesignsAsync(originalDesigns, "Probe design removed.");
             }
 
-            // Can't import: a pinned template that clashes with a design here (hand-built package, no core needed).
+            // Can't import: a pinned template that clashes with a design here (hand-built package against a stand-in catalog).
             {
                 var seed = GraphicsDesignSeeds.Manifest("lower-third", "design-probe-clash-a1a1a1", 1, "Clash");
                 var clashDesign = new GraphicsDesign("design-probe-clash-a1a1a1", "Clash", "lower-third", "design-probe-clash-a1a1a1", 1, JsonSerializer.SerializeToElement(seed), [], DateTimeOffset.UtcNow);
                 var pinSeed = GraphicsDesignSeeds.Manifest("lower-third", "design-probe-clash-a1a1a1", 1, "Clash pin"); pinSeed["probeVariant"] = "other";
                 var source = new GraphicsShowDocument { Playlist = [ShowRow("probe-pinned", "Pinned row") with { TemplateId = "design-probe-clash-a1a1a1", TemplateVersion = 1 }],
                     Templates = [new GraphicsSavedTemplate("design-probe-clash-a1a1a1", 1, new string((char)97, 64), JsonSerializer.SerializeToElement(pinSeed))] };
-                var plan = GraphicsShowExport.Select(source, new GraphicsShowExportOptions("Clash show", null), new GraphicsShowExportContext([], [], new Dictionary<string, string>(), library.EffectivePalette, "probe", DateTimeOffset.UtcNow));
+                var plan = GraphicsShowExport.Select(source, new GraphicsShowExportOptions("Clash show", null), new GraphicsShowExportContext(
+                    // A stand-in core catalog: with none, export cannot tell a pin from a style pack template and refuses (final review I1).
+                    [new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "compact-solid", Family = "lower-third", Runtime = "compatibility" }],
+                    [], new Dictionary<string, string>(), library.EffectivePalette, "probe", DateTimeOffset.UtcNow));
                 Require(plan.Refusal is null, "The hand-built clash package was refused: " + plan.Refusal);
                 var fileD = Path.Combine(work, "probe-d.cvpgraphics");
                 await GraphicsShowPackageWriter.WriteAsync(plan, fileD, true);

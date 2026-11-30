@@ -1196,6 +1196,14 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
 - **Never in a file:** feed bearer tokens and their `CredentialReference`, a feed's `Enabled`, `ImagePath` (a local path), row
   thumbnails, the built-in packs and curated built-ins (referenced by template id, version and pack id/version, never copied), font
   files, saved cues, the Studio lower-third assignment, style presets, brand, source overrides, automation rules, social review state.
+- **Which templates are built-ins (`GraphicsBuiltInTemplates`, the one predicate export, the import backup and the planner share).**
+  The real core marks only style pack templates (`pack`, `builtIn: true`). The curated looks (`corporate-lower-third`, `logo-accent`,
+  `transparent-name`, `centered-title`, `corner-logo`, `clock-panel`) carry a definition but no flag, and the compatibility presets
+  (`compact-solid`, `minimal-accent`, `broadcast`) carry `runtime: "compatibility"` and no definition. The shell's id lists mirror the
+  core's `GraphicsTemplateRegistry::builtIn` (the core reserves those ids); a MediaCore test reads the native sources and fails on drift.
+  Built-ins are checked before pins: an ordinary playlist save pins every installed template it sees, so a pinned curated look or pack
+  template is still referenced (with its pack id and version), never copied. Follow-up: the core could mark curated and compatibility
+  templates `builtIn` itself (native change, not done here).
 - **What is in it.** Rows (with slot, stack, hotkey, scene ties), designs and pinned templates the rows use with their images, the
   datasets, feeds and Sources columns they bind, palette and slot settings, and a `{sceneId, sceneName}` table. Whole show also carries
   every shot layout; picked graphics carry none. Row kinds pass through `GraphicsShowPackageRows` (export and import hooks): that is
@@ -1205,15 +1213,27 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
 - **Feeds.** The export summary lists every feed address. An address that looks like it holds a secret (key, token, secret, sig, auth,
   password, apikey, access_token in the query or user info) gets **Leave out address** ticked by default; the feed then imports
   disabled with "address needed". Every imported feed is disabled. A feed that had a sign-in imports with "Authorize {Feed} on this PC.".
-- **Import review.** Items are matched by name (trimmed, case-insensitive), never by id: status **New**, **Same name** or **Same content**;
+- **Import review.** Items are matched by name (trimmed, case-insensitive), never by id: status **New**, **Same name**, **Same content**
+  or **Same graphic** (below);
   choice **Add**, **Replace**, **Skip** (**Keep current** for palette and slots). Add renames on a clash ("Name (2)"); Replace keeps
   the target's id so layouts and hotkeys stay valid; Same content defaults to Skip. Datasets, feeds and columns follow the rows that need
   them, by id, and are never replaced (different content arrives as a renamed copy). Designs are listed under Templates; a replaced
   design re-pins the target rows to a new version. A missing pack refuses only the items that need it. Palette and slot settings
   default to Replace only when this show has none saved, otherwise Keep current. A hotkey held by another row or layout here keeps the
   target's key and the incoming one is dropped with a note. Importing the same file twice changes nothing ("Nothing to import", no backup).
-  A show near its limits (rows, designs, pins, layouts, "The image store holds 256 files; this import needs {total}.") is refused
-  before any write. Import needs the media core running when the file or the show uses built-in templates.
+  A show near its limits (rows, designs, pins, layouts, "The image store holds 256 files; this import needs {total}.", or the image
+  store's 512 MiB byte limit, "The image store holds 512 MiB of images; this import needs {n} MiB.") is refused before any write.
+- **One row drives one graphic on import too (`GraphicsPlaylistRules`, shared with `SavePlaylistAsync`).** An incoming Caption row, Tile
+  names row, Web page row on a browser source a row here already uses, or row carrying a show-engine feed a row here already carries is
+  matched to that row whatever its name: **Same graphic** (or Same content), with only **Replace** or **Skip** (default Skip) and the note
+  "{Row}: this show already has {a Caption row} ({Other}). Only one row can drive this graphic, …". Asking for Add blocks the plan with
+  that sentence. A second such row brought by the same file is refused in place. The planner's final check runs the same rules, so an
+  import can never save a playlist the next ordinary save would refuse.
+- **The media core.** Export (the dialog's plan and `graphics.show.export`) and import both need the media core when a row uses a
+  template that is not one of the show's own designs: only the live catalog tells a pin from a style pack template. With the core
+  stopped, export says "Start the media core so CoreVideo Pro can check which templates ship with it and which style packs the show
+  uses. Nothing was exported." (never a false "template gone"); import says "Start the media core so CoreVideo Pro can check the
+  file's style packs." A show of designs only exports and imports with the core down.
 - **Scene mapping.** Package scenes are matched to this PC's scenes by unique name. An unmatched scene defaults to **Drop tie**; the
   list shows every row and layout that uses it. Dropping a row's last scene unties it; a dropped layout scene becomes "no scene change".
 - **Backup before apply.** The current graphics are written first to
@@ -1222,7 +1242,12 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
   If either fails, nothing is imported. The success line names the backup. Rollback: Import the backup file and choose Replace for
   what you want back, or copy the `.bak` over the document with the app closed.
 - **Stale show and one save.** Preview returns the show's revision; apply refuses with "The show changed while you were reviewing this
-  import. Preview again." if the document moved. Apply stages images, installs designs and saves the document once.
+  import. Preview again." if the document moved. Apply stages images, saves the document once, then installs designs. A design
+  installs with its own package root (an imported design's images are in the graphics image folder), so it installs on a clean PC whose
+  core has never seen its images (`GraphicsDesignService.EnsureInstalledForPlaylistAsync`). A failed image write says "Couldn't write
+  the images to the graphics image folder (…)". Nothing after the save can undo it or escape as an exception: a failure there (a core
+  restart mid-install, say) is appended to the success line as "The import is saved, but a follow-up step failed: …". Counts are
+  pluralised ("Imported 1 item").
 - **Program never changes.** Import never triggers, never updates with `target: "program"` and never sends Update on air for the palette.
   A replaced row on air turns amber and a changed design needs **Show** again (P1); a replaced palette reaches Program only on
   **Update on air**. Tied rows are armed hidden (P3). While an import applies, Cancel, Close and Escape are held.

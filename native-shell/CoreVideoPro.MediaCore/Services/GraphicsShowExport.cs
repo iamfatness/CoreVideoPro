@@ -65,6 +65,10 @@ public static class GraphicsShowExport
                 if (!document.Playlist.Any(r => r.Id == id)) return Refused(options, context, GraphicsShowFileWords.RowMissing(id));
             rows.AddRange(document.Playlist.Where(r => options.RowIds.Contains(r.Id)));
         }
+        // With no live catalog (the media core is stopped or restarting) a pin cannot be told apart from a style pack template, and a built-in
+        // row would read as a template that is gone. Say what is really needed instead.
+        if (context.Catalog.Count == 0 && GraphicsBuiltInTemplates.NeedsCatalog(document, options.RowIds))
+            return Refused(options, context, GraphicsShowFileWords.CoreNeededForExport);
 
         var designs = new List<GraphicsDesign>();
         var pins = new List<GraphicsSavedTemplate>();
@@ -79,17 +83,19 @@ public static class GraphicsShowExport
             {
                 if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design)
                 { if (!designs.Contains(design)) designs.Add(design); continue; }
-                if (document.Templates.FirstOrDefault(t => t.TemplateId == id && t.TemplateVersion == version) is { } pin)
-                { if (!pins.Contains(pin)) pins.Add(pin); continue; }
+                // Built-ins before pins: an ordinary playlist save pins every installed template it sees, curated looks and pack templates included,
+                // and those are referenced (with their pack), never copied.
                 var entry = context.Catalog.FirstOrDefault(t => t.TemplateId == id && t.TemplateVersion == version);
-                if (entry is { BuiltIn: true })
+                if ((entry is not null && GraphicsBuiltInTemplates.Is(entry)) || GraphicsBuiltInTemplates.IsCoreBuiltIn(id, version))
                 {
-                    var packId = entry.Pack?.Id;
+                    var packId = entry?.Pack?.Id;
                     var packVersion = packId is null ? null : context.Packs.FirstOrDefault(p => p.Id == packId)?.Version;
                     var reference = new GraphicsShowTemplateRef(id, version, packId, packVersion);
                     if (!builtIns.Contains(reference)) builtIns.Add(reference);
                     continue;
                 }
+                if (document.Templates.FirstOrDefault(t => t.TemplateId == id && t.TemplateVersion == version) is { } pin)
+                { if (!pins.Contains(pin)) pins.Add(pin); continue; }
                 if (entry is { Definition: not null })
                 { if (!catalogTemplates.Contains(entry)) catalogTemplates.Add(entry); continue; }
                 return Refused(options, context, GraphicsShowFileWords.TemplateGone(row.Name, id, version));

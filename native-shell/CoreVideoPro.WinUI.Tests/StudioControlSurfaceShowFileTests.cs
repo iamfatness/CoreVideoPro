@@ -27,7 +27,7 @@ public sealed class StudioControlSurfaceShowFileTests : IDisposable
 
     private static NativeGraphicsTemplate Template() => new()
     {
-        TemplateId = "centered-title", TemplateVersion = 1, Name = "centered-title", Family = "title", Runtime = "declarative", BuiltIn = true, ManifestHash = new string('a', 64),
+        TemplateId = "centered-title", TemplateVersion = 1, Name = "centered-title", Family = "title", Runtime = "declarative", ManifestHash = new string('a', 64), // a curated look as the real core lists it: no builtIn flag, no pack
         Definition = JsonSerializer.SerializeToElement(new { templateId = "centered-title", templateVersion = 1 }),
         Fields = [new() { Id = "heading", Type = "string", Default = JsonSerializer.SerializeToElement("") }],
     };

@@ -121,7 +121,7 @@ internal sealed class GraphicsShowImportDialog
         return grid;
     }
 
-    private static string StatusText(string status) => status switch { "new" => "New", "same-name" => "Same name", "same-content" => "Same content", _ => status };
+    private static string StatusText(string status) => status switch { "new" => "New", "same-name" => "Same name", "same-content" => "Same content", "same-graphic" => "Same graphic", _ => status };
     private static string ChoiceText(string choice) => choice switch { "add" => "Add", "replace" => "Replace", "skip" => "Skip", _ => choice };
     private static string ChoiceValue(string text) => text switch { "Add" => "add", "Replace" => "replace", "Skip" => "skip", _ => text.ToLowerInvariant() };
 
@@ -298,10 +298,11 @@ internal sealed class GraphicsShowImportDialog
             if (applied.Ok) { AppliedMessage = applied.Message; args.Cancel = false; return; }
             _result.Text = applied.Message; _result.Foreground = StudioBrushes.Pending;
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // async void: nothing may escape to the dispatcher. The service never throws after its save, so this is a refusal before it.
             foreach (var control in Choosers) control.IsEnabled = true;
-            _result.Text = GraphicsShowFileWords.CouldNotWrite(ex.Message); _result.Foreground = StudioBrushes.Pending;
+            _result.Text = GraphicsShowFileWords.ImportStopped(ex.Message); _result.Foreground = StudioBrushes.Pending;
         }
         finally
         {
@@ -309,7 +310,8 @@ internal sealed class GraphicsShowImportDialog
             deferral.Complete();
         }
         // A refused apply leaves the dialog open: preview again so the screen shows the show as it is now.
-        await ReplanAsync();
+        try { await ReplanAsync(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { _blocking.Text = GraphicsShowFileWords.ImportStopped(ex.Message); _blocking.Visibility = Visibility.Visible; _dialog.IsPrimaryButtonEnabled = false; }
     }
 
     /// <summary>The probe holds apply here to prove Cancel/Hide cannot close the review mid-apply. Null in production.</summary>

@@ -175,13 +175,14 @@ public sealed class GraphicsDesignService
     }
 
     /// <summary>After a core restart: install the design versions playlist rows and saved cues pin.
-    /// Designs nothing pins stay uninstalled until opened. Failures land in <see cref="Status"/>.</summary>
+    /// Designs nothing pins stay uninstalled until opened. Failures land in <see cref="Status"/>. A design installs with its own package root
+    /// (an imported design's images live in the graphics image folder), so a core whose asset pool lacks the images still finds them.</summary>
     public Task<GraphicsDesignResult> EnsureInstalledForPlaylistAsync(CancellationToken ct = default) => Run(async () => {
         var document = _library.Document; var problems = new List<string>();
         foreach (var (id, version) in Pins(document, rowsAndCuesOnly: true).Where(p => GraphicsDesignIds.IsDesignTemplateId(p.Id))) {
             JsonElement definition; var packageRoot = "";
             if (document.Templates.FirstOrDefault(t => t.TemplateId == id && t.TemplateVersion == version) is { } pin) (definition, packageRoot) = (pin.Definition, pin.PackageRoot);
-            else if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design) definition = design.Definition;
+            else if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design) (definition, packageRoot) = (design.Definition, design.PackageRoot ?? "");
             else continue;
             var (template, refusal) = await Install(definition, packageRoot, id, version, ct);
             if (template is null) problems.Add(refusal);

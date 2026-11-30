@@ -21,7 +21,7 @@ public sealed class GraphicsShowExportTests
 
     private static GraphicsShowExportContext Context(IReadOnlyDictionary<string, string>? live = null, IReadOnlyList<NativeGraphicsTemplate>? extra = null) => new(
         [PackTemplate("news-signal-lower-third", "news-signal", "Barlow Semi Condensed"),
-         new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true },
+         GraphicsWireCatalog.Curated("centered-title"),
          .. extra ?? []],
         [new NativeGraphicsPackStatus { Id = "news-signal", Version = "1.0.0", State = "ready" }],
         live ?? new Dictionary<string, string>(), new GraphicsPalette(), "1.2.3", new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
@@ -266,6 +266,96 @@ public sealed class GraphicsShowExportTests
     {
         var plan = Select(new GraphicsShowDocument { Playlist = [Row("one", "gone-template", 3)] });
         Assert.Equal("Row one uses a template this PC no longer has (gone-template v3). Re-pin the row first.", plan.Refusal);
+    }
+
+    // ------------------------------------------------------------------ final review C2, I1: built-ins as the real core lists them
+
+    private static GraphicsShowExportContext WireContext() => new(
+        [.. GraphicsWireCatalog.Core(), GraphicsWireCatalog.Pack("news-signal-lower-third", "news-signal")],
+        [new NativeGraphicsPackStatus { Id = "news-signal", Version = "1.0.0", State = "ready" }],
+        new Dictionary<string, string>(), new GraphicsPalette(), "1.2.3", new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
+
+    private static GraphicsSavedTemplate PinOf(NativeGraphicsTemplate t) => new(t.TemplateId, t.TemplateVersion, t.ManifestHash, t.Definition!.Value, t.PackageRoot);
+
+    [Theory]
+    [InlineData("minimal-accent")]
+    [InlineData("compact-solid")]
+    [InlineData("broadcast")]
+    public void CompatibilityPresetsWithNoDefinitionAreReferenced(string preset)
+    {
+        var plan = Select(new GraphicsShowDocument { Playlist = [Row("guest", preset)] }, null, WireContext());
+        Assert.Null(plan.Refusal);
+        Assert.Equal([new GraphicsShowTemplateRef(preset, 1, null, null)], plan.Manifest.BuiltInTemplates);
+        Assert.Empty(plan.Definitions);
+    }
+
+    [Fact]
+    public void CuratedLooksWithoutBuiltInFlagAreReferencedNotCopied()
+    {
+        var catalog = GraphicsWireCatalog.Core();
+        var doc = new GraphicsShowDocument
+        {
+            Playlist = [Row("title", "centered-title"), Row("logo", "corner-logo"), Row("clock", "clock-panel")],
+            // An ordinary playlist save pins every installed template with a definition, curated looks included.
+            Templates = [PinOf(catalog.Single(t => t.TemplateId == "centered-title")), PinOf(catalog.Single(t => t.TemplateId == "corner-logo"))],
+        };
+        var plan = Select(doc, null, WireContext());
+        Assert.Null(plan.Refusal);
+        Assert.Equal(["centered-title", "clock-panel", "corner-logo"], plan.Manifest.BuiltInTemplates.Select(r => r.TemplateId).Order());
+        Assert.All(plan.Manifest.BuiltInTemplates, r => Assert.Null(r.PackId));
+        Assert.Empty(plan.Definitions);
+        Assert.Empty(plan.Content.Templates);
+        Assert.Empty(plan.Assets);
+    }
+
+    [Fact]
+    public void PinnedPackTemplateIsReferencedWithItsPack()
+    {
+        var pack = GraphicsWireCatalog.Pack("news-signal-lower-third", "news-signal");
+        var plan = Select(new GraphicsShowDocument { Playlist = [Row("one")], Templates = [PinOf(pack)] }, null, WireContext());
+        Assert.Null(plan.Refusal);
+        Assert.Equal([new GraphicsShowTemplateRef("news-signal-lower-third", 1, "news-signal", "1.0.0")], plan.Manifest.BuiltInTemplates);
+        Assert.Empty(plan.Content.Templates);
+        Assert.Empty(plan.Definitions);
+        Assert.DoesNotContain(plan.Manifest.Items, i => i.Kind == "template");
+    }
+
+    [Fact]
+    public void NoCatalogRefusesWithTheCoreReasonNotTemplateGone()
+    {
+        var empty = WireContext() with { Catalog = [] };
+        foreach (var row in new[] { Row("guest", "minimal-accent"), Row("title", "centered-title"), Row("pinned", "custom-card", 2) })
+        {
+            var doc = new GraphicsShowDocument { Playlist = [row], Templates = [new GraphicsSavedTemplate("custom-card", 2, "mh", Json("{}"), "")] };
+            var plan = Select(doc, null, empty);
+            Assert.Equal(GraphicsShowFileWords.CoreNeededForExport, plan.Refusal);
+            Assert.DoesNotContain("Re-pin", plan.Refusal);
+        }
+        // A show of designs only carries its own definitions and needs no core.
+        var designs = new GraphicsShowDocument { Playlist = [Row("one", "design-x-abc123")], Designs = [Design("design-x-abc123")] };
+        Assert.Null(Select(designs, null, empty).Refusal);
+        // Picked rows: only the picked rows count.
+        var mixed = designs with { Playlist = [Row("one", "design-x-abc123"), Row("two", "centered-title")] };
+        Assert.Null(Select(mixed, ["one"], empty).Refusal);
+        Assert.Equal(GraphicsShowFileWords.CoreNeededForExport, Select(mixed, ["two"], empty).Refusal);
+    }
+
+    [Fact]
+    public void BuiltInListsMatchTheNativeRegistry()
+    {
+        // The core's GraphicsTemplateRegistry::builtIn names the compatibility presets and GraphicsTemplate::curated(); the shell's list must match.
+        var native = Path.Combine(ControlRepoPaths.Root, "native", "src", "graphics");
+        var registry = File.ReadAllText(Path.Combine(native, "GraphicsTemplateRegistry.cpp"));
+        var builtIn = registry[registry.IndexOf("bool GraphicsTemplateRegistry::builtIn", StringComparison.Ordinal)..];
+        builtIn = builtIn[..builtIn.IndexOf("return false;", StringComparison.Ordinal)];
+        var compatibility = System.Text.RegularExpressions.Regex.Matches(builtIn, "templateId == \"([a-z0-9-]+)\"").Select(m => m.Groups[1].Value).ToHashSet();
+        Assert.Equal(compatibility.Order(), GraphicsBuiltInTemplates.Compatibility.Order());
+        var curatedSource = File.ReadAllText(Path.Combine(native, "GraphicsCuratedTemplates.cpp"));
+        var template = File.ReadAllText(Path.Combine(native, "GraphicsTemplate.cpp"));
+        var corporate = template[template.IndexOf("GraphicsTemplate::corporateLowerThird()", StringComparison.Ordinal)..];
+        var curated = System.Text.RegularExpressions.Regex.Matches(curatedSource, "\"templateId\":\"([a-z0-9-]+)\",\"templateVersion\":1").Select(m => m.Groups[1].Value)
+            .Append(System.Text.RegularExpressions.Regex.Match(corporate, "\"templateId\":\"([a-z0-9-]+)\",\"templateVersion\":1").Groups[1].Value).ToHashSet();
+        Assert.Equal(curated.Order(), GraphicsBuiltInTemplates.Curated.Order());
     }
 
     [Fact]

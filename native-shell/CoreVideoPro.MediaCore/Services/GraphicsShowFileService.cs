@@ -21,7 +21,9 @@ public sealed record GraphicsShowImportResult(bool Ok, string Message, string? B
 /// One operation at a time; the control API and the UI call the same service.</summary>
 public sealed class GraphicsShowFileService
 {
-    private const long CacheByteLimit = 512L * 1024 * 1024;
+    /// <summary>The image store's byte limit (512 MiB), beside its 256-file limit.</summary>
+    public const long DefaultCacheByteLimit = 512L * 1024 * 1024;
+    private readonly long _cacheByteLimit;
 
     private readonly GraphicsWorkspaceLibrary _library;
     private readonly GraphicsDesignService _designs;
@@ -35,9 +37,11 @@ public sealed class GraphicsShowFileService
     private int _busy;
 
     public GraphicsShowFileService(GraphicsWorkspaceLibrary library, GraphicsDesignService designs, GraphicsPlayoutService playout, Func<string> assetRoot,
-        Func<NativeGraphicsState?> observe, Func<IReadOnlyDictionary<string, string>> scenes, string appVersion, Func<DateTimeOffset> now, Func<string> hex6)
+        Func<NativeGraphicsState?> observe, Func<IReadOnlyDictionary<string, string>> scenes, string appVersion, Func<DateTimeOffset> now, Func<string> hex6,
+        long cacheByteLimit = DefaultCacheByteLimit)
     {
         (_library, _designs, _playout, _assetRoot, _observe, _scenes, _appVersion, _now, _hex6) = (library, designs, playout, assetRoot, observe, scenes, appVersion, now, hex6);
+        _cacheByteLimit = cacheByteLimit;
     }
 
     /// <summary>The graphics folder's <c>exports</c> folder: where an export with no destination writes, and the only place the control API reads from.</summary>
@@ -47,6 +51,9 @@ public sealed class GraphicsShowFileService
     public bool Busy => Volatile.Read(ref _busy) != 0;
     private bool Enter() => Interlocked.CompareExchange(ref _busy, 1, 0) == 0;
     private void Leave() => Volatile.Write(ref _busy, 0);
+
+    /// <summary>Exceptions no handler should swallow: the process is no longer in a state to report anything.</summary>
+    private static bool Fatal(Exception ex) => ex is OutOfMemoryException or StackOverflowException or AccessViolationException or System.Threading.ThreadAbortException;
 
     private static bool Honest(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or ArgumentException or GraphicsShowPackageException;
 
@@ -129,19 +136,6 @@ public sealed class GraphicsShowFileService
     public static string ShowRevision(GraphicsShowDocument document) =>
         GraphicsShowPackageHash.Sha256Hex(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, GraphicsDocumentStore.JsonOptions));
 
-    /// <summary>A row of the show uses a template that is neither a design nor a pin here: it is a built-in the live catalog must supply.</summary>
-    private static bool NeedsBuiltIns(GraphicsShowDocument document)
-    {
-        bool Own(string id, int version) => document.Designs.Any(d => d.TemplateId == id && d.TemplateVersion == version) ||
-            document.Templates.Any(t => t.TemplateId == id && t.TemplateVersion == version);
-        foreach (var row in document.Playlist)
-        {
-            if (row.TemplateId.Length > 0 && !Own(row.TemplateId, row.TemplateVersion)) return true;
-            if (row.Image is { } image && !Own(image.TemplateId, image.TemplateVersion)) return true;
-        }
-        return false;
-    }
-
     /// <summary>The package names built-in templates and the live catalog holds none (the core is down): its style packs cannot be checked.</summary>
     private bool CoreNeeded(GraphicsShowPackage package) =>
         package.Manifest.BuiltInTemplates.Count > 0 && (_observe()?.Templates is not { Count: > 0 });
@@ -178,7 +172,7 @@ public sealed class GraphicsShowFileService
         if (!string.Equals(package.PackageSha256, expected, StringComparison.OrdinalIgnoreCase)) return new(false, GraphicsShowFileWords.FileChanged, null, null);
         // The core is needed when the package, or the show it is imported into (the backup writes its built-in references), uses built-in templates.
         var original = _library.Document;
-        if (CoreNeeded(package) || (_observe()?.Templates is not { Count: > 0 } && NeedsBuiltIns(original))) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
+        if (CoreNeeded(package) || (_observe()?.Templates is not { Count: > 0 } && GraphicsBuiltInTemplates.NeedsCatalog(original))) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
         if (expectedShowRevision is not null && !string.Equals(ShowRevision(original), expectedShowRevision, StringComparison.Ordinal))
             return new(false, GraphicsShowFileWords.ShowChanged, null, null);
         var cached = CachedAssets(out var cachedBytes);
@@ -190,8 +184,10 @@ public sealed class GraphicsShowFileService
         // 2. The image store: the planner judged the file count; the bytes are judged here.
         var fresh = plan.AssetsToStage.Where(a => !cached.Contains(a, StringComparer.Ordinal)).ToList();
         var freshBytes = package.Manifest.Entries.Where(e => fresh.Contains(e.Path, StringComparer.Ordinal)).Sum(e => e.Bytes);
-        if (fresh.Count > 0 && (cached.Count + fresh.Count > GraphicsShowImportPlanner.AssetCacheLimit || cachedBytes + freshBytes > CacheByteLimit))
+        if (fresh.Count > 0 && cached.Count + fresh.Count > GraphicsShowImportPlanner.AssetCacheLimit)
             return new(false, GraphicsShowFileWords.CacheFull(cached.Count + fresh.Count), null, plan);
+        if (fresh.Count > 0 && cachedBytes + freshBytes > _cacheByteLimit)
+            return new(false, GraphicsShowFileWords.CacheBytesFull(_cacheByteLimit, cachedBytes + freshBytes), null, plan);
 
         // 3. Backup, before anything is written to the show.
         string backupFile;
@@ -224,9 +220,11 @@ public sealed class GraphicsShowFileService
         if (!await _library.SaveImportedAsync(original, result, message)) return new(false, _library.Status, backupPath, plan);
 
         // 6. After the save, never undoing it: install designs, refresh Preview's palette, send slot settings. No trigger, no Program update.
+        // The import is saved, so nothing that goes wrong here may escape (the UI awaits this from an event handler): every non-fatal failure is
+        // reported after the success line instead.
         var problems = new List<string>();
         try { var installed = await _designs.EnsureInstalledForPlaylistAsync(); if (!installed.Ok) problems.Add(installed.Message); }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException) { problems.Add(ex.Message); }
+        catch (Exception ex) when (!Fatal(ex)) { problems.Add(GraphicsShowFileWords.AfterSave(ex.Message)); }
         try
         {
             if (plan.Palette is { Choice: "replace", Status: "different" })
@@ -240,7 +238,7 @@ public sealed class GraphicsShowFileService
                 if (!configured.Accepted) problems.Add(configured.Reason);
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException) { problems.Add(ex.Message); }
+        catch (Exception ex) when (!Fatal(ex)) { problems.Add(GraphicsShowFileWords.AfterSave(ex.Message)); }
         return new(true, problems.Count == 0 ? message : message + " " + string.Join(" ", problems), backupPath, plan);
     }
 

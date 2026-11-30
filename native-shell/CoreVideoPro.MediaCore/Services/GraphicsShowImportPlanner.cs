@@ -19,7 +19,7 @@ public sealed record GraphicsShowImportChoices
     public IReadOnlyDictionary<string, string> Scenes { get; init; } = new Dictionary<string, string>();
 }
 
-/// <summary><see cref="Status"/> new|same-name|same-content; <see cref="Kind"/> row|layout|design; <see cref="ResultName"/> is the name after any rename.</summary>
+/// <summary><see cref="Status"/> new|same-name|same-content|same-graphic (an incoming row for a graphic a row here already drives: Replace or Skip only, see <see cref="GraphicsPlaylistRules"/>); <see cref="Kind"/> row|layout|design; <see cref="ResultName"/> is the name after any rename.</summary>
 public sealed record GraphicsShowImportItem(string Key, string Kind, string Name, string Status, string Choice, IReadOnlyList<string> Allowed,
     string? Refusal, string ResultName);
 
@@ -79,7 +79,7 @@ public static class GraphicsShowImportPlanner
             // 2. Built-in references the target catalog lacks.
             var missing = new Dictionary<(string, int), string>();
             foreach (var reference in manifest.BuiltInTemplates)
-                if (!_target.Catalog.Any(t => t.BuiltIn && t.TemplateId == reference.TemplateId && t.TemplateVersion == reference.TemplateVersion))
+                if (GraphicsBuiltInTemplates.Find(_target.Catalog, reference.TemplateId, reference.TemplateVersion) is null)
                     missing[(reference.TemplateId, reference.TemplateVersion)] = reference.PackId is null
                         ? GraphicsShowFileWords.NeedsBuiltIn(reference.TemplateId, reference.TemplateVersion)
                         : GraphicsShowFileWords.NeedsPack(reference.PackId, reference.PackVersion ?? "");
@@ -168,6 +168,8 @@ public static class GraphicsShowImportPlanner
                 };
                 try
                 {
+                    // The same one-row-per-graphic rules every playlist save applies, so the next ordinary save is never refused.
+                    if (GraphicsPlaylistRules.Refusal(rowsResult) is { } rule) throw new InvalidDataException(rule);
                     GraphicsDocumentStore.ValidateForImport(candidate);
                     if (JsonSerializer.SerializeToUtf8Bytes(candidate, GraphicsDocumentStore.JsonOptions).Length > GraphicsDocumentStore.ByteLimit)
                         throw new InvalidDataException("Graphics document exceeds the 2 MiB limit.");
@@ -409,10 +411,26 @@ public static class GraphicsShowImportPlanner
                 var notes = new List<string>();
                 var row = Remap(original, designMap, dataMap, colMap, sceneChoice, notes);
                 var match = baseline.FirstOrDefault(r => Norm(r.Name) == Norm(row.Name));
-                var status = match is null ? "new"
-                    : GraphicsShowPackageHash.ItemHash(row, "id") == GraphicsShowPackageHash.ItemHash(match with { ImagePath = null }, "id") ? "same-content" : "same-name";
-                var allowed = AllowedFor(status);
-                var choice = Choose(key, status == "same-content" ? Skip : Add, allowed);
+
+                // One row drives one graphic: an incoming Caption, Tile names, Web page (same browser source) or show-engine feed row whose graphic a
+                // row here already drives can only replace that row or be skipped. When that row was itself brought by this import, it is refused.
+                var driver = rowList.FirstOrDefault(r => GraphicsPlaylistRules.SameGraphic(row, r));
+                if (driver is not null && (!baseline.Any(b => b.Id == driver.Id) || replacedRows.Contains(driver.Id)))
+                {
+                    rowMap[original.Id] = null;
+                    _items.Add(new GraphicsShowImportItem(key, "row", original.Name, "new", Skip, [], GraphicsShowFileWords.OneRowInImport(GraphicsPlaylistRules.Describe(row)), original.Name));
+                    Choose(key, Skip, []);
+                    continue;
+                }
+                if (driver is not null) match = baseline.First(b => b.Id == driver.Id);
+                var sameContent = match is not null &&
+                    GraphicsShowPackageHash.ItemHash(row, "id") == GraphicsShowPackageHash.ItemHash(match with { ImagePath = null }, "id");
+                var status = match is null ? "new" : sameContent ? "same-content" : driver is null || Norm(match.Name) == Norm(row.Name) ? "same-name" : "same-graphic";
+                var allowed = driver is null ? AllowedFor(status) : sameContent ? [Skip] : [Replace, Skip];
+                var askedAdd = driver is not null && _choices.Items.TryGetValue(key, out var asked) && asked == Add;
+                if (askedAdd) Block(GraphicsShowFileWords.OneRowDrivesGraphic(row.Name, GraphicsPlaylistRules.Describe(row), driver!.Name));
+                var choice = askedAdd ? Skip : Choose(key, status == "same-content" || driver is not null ? Skip : Add, allowed);
+                if (driver is not null && !sameContent) _notes.Add(GraphicsShowFileWords.OneRowDrivesGraphic(row.Name, GraphicsPlaylistRules.Describe(row), driver.Name));
                 if (choice == Replace && !replacedRows.Add(match!.Id)) { choice = Add; notes.Add(GraphicsShowFileWords.ReplacedAlready(row.Name)); }
                 var resultName = row.Name;
                 if (choice == Skip) rowMap[original.Id] = match?.Id;

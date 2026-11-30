@@ -20,7 +20,8 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
     private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
     private static string Hex(byte[] b) => Convert.ToHexString(SHA256.HashData(b)).ToLowerInvariant();
 
-    private static readonly NativeGraphicsTemplate CenteredTitle = new() { TemplateId = "centered-title", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true };
+    // As the real core lists it: a curated look carries no builtIn flag and no pack (final review C2).
+    private static readonly NativeGraphicsTemplate CenteredTitle = GraphicsWireCatalog.Curated("centered-title");
     private static readonly NativeGraphicsTemplate PackTitle = new()
     {
         TemplateId = "ns-title", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true, Pack = new NativeGraphicsTemplatePack { Id = "news-signal", Name = "News Signal" },
@@ -524,5 +525,131 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
         Assert.Equal(target.Brand!.Value.GetRawText(), result.Brand!.Value.GetRawText());
         Assert.Equal(target.SourceOverrides!.Value.GetRawText(), result.SourceOverrides!.Value.GetRawText());
         Assert.Null(result.StudioLowerThird);
+    }
+
+    // ------------------------------------------------------------------ final review C2: built-ins as the real core lists them
+
+    [Fact]
+    public async Task PinnedPackTemplateTravelsAsAReferenceAndAMissingPackRefusesItsRow()
+    {
+        var pack = GraphicsWireCatalog.Pack("ns-title", "news-signal");
+        var source = new GraphicsShowDocument
+        {
+            Playlist = [Row("p", "Pack row", "ns-title"), Row("q", "Plain")],
+            // What an ordinary playlist save leaves behind: the pack template pinned in the document.
+            Templates = [new GraphicsSavedTemplate("ns-title", 1, pack.ManifestHash, pack.Definition!.Value, pack.PackageRoot)],
+        };
+        var exportContext = ExportContext() with { Catalog = [.. GraphicsWireCatalog.Core(), pack] };
+        var plan = GraphicsShowExport.Select(source, new GraphicsShowExportOptions("Pack show", null), exportContext);
+        Assert.Null(plan.Refusal);
+        Assert.Empty(plan.Content.Templates);
+        Assert.Contains(new GraphicsShowTemplateRef("ns-title", 1, "news-signal", "1.0.0"), plan.Manifest.BuiltInTemplates);
+        var path = Path.Combine(_dir, "pack.cvpgraphics");
+        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
+        var package = await GraphicsShowPackageReader.ReadAsync(path);
+
+        var lacking = GraphicsShowImportPlanner.Plan(package, Target(null, GraphicsWireCatalog.Core()), null);
+        Assert.Equal(GraphicsShowFileWords.NeedsPack("news-signal", "1.0.0"), Item(lacking, "row:p").Refusal);
+        Assert.Null(Item(lacking, "row:q").Refusal);
+        var result = Apply(lacking);
+        Assert.Equal(["Plain"], result.Playlist.Select(r => r.Name));
+        Assert.Empty(result.Templates);   // never installed as a user template under the pack's id
+
+        var having = GraphicsShowImportPlanner.Plan(package, Target(null, [.. GraphicsWireCatalog.Core(), pack]), null);
+        Assert.Null(Item(having, "row:p").Refusal);
+    }
+
+    [Fact]
+    public async Task CuratedAndCompatibilityReferencesAreFoundInARealCatalog()
+    {
+        var package = await Pkg(new GraphicsShowDocument { Playlist = [Row("g", "Guest", "minimal-accent"), Row("t", "Title", "centered-title"), Row("l", "Logo", "corner-logo")] });
+        Assert.Equal(3, package.Manifest.BuiltInTemplates.Count);
+        var plan = GraphicsShowImportPlanner.Plan(package, Target(null, GraphicsWireCatalog.Core()), null);
+        Assert.Empty(plan.Blocking);
+        Assert.All(plan.Items.Where(i => i.Kind == "row"), i => Assert.Null(i.Refusal));
+        Assert.Equal(3, Apply(plan).Playlist.Count);
+    }
+
+    // ------------------------------------------------------------------ final review I2: one row drives one graphic
+
+    private static GraphicsPlaylistRow Caption(string id, string name) => new() { Id = id, Kind = GraphicsPlaylistRow.Caption, Name = name };
+    private static GraphicsPlaylistRow WebPage(string id, string name, string source) => new() { Id = id, Kind = GraphicsPlaylistRow.WebPage, Name = name, BrowserSourceId = source };
+    private static GraphicsPlaylistRow TileNames(string id, string name) => new() { Id = id, Kind = GraphicsPlaylistRow.TileNames, Name = name };
+    private static GraphicsPlaylistRow FeedRow(string id, string name) => Row(id, name) with { Kind = GraphicsPlaylistRow.Title, Feed = GraphicsPlaylistRow.QuestionFeed };
+
+    public static IEnumerable<object[]> OneOfAKind() =>
+    [
+        ["caption", Caption("captions", "Captions"), Caption("live-captions", "Live captions"), "a Caption row"],
+        ["tile names", TileNames("tile-names", "Tile names"), TileNames("plates", "Name plates"), "a Tile names row"],
+        ["web page", WebPage("web", "Scoreboard", "browser-1"), WebPage("web-2", "Scores page", "browser-1"), "a Web page row for browser source browser-1"],
+        ["feed", FeedRow("qa", "Q&A question"), FeedRow("question", "Audience question"), "a row for the show-engine feed ohg.question"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(OneOfAKind))]
+    public async Task AnIncomingRowForAGraphicTheShowAlreadyDrivesCanOnlyReplaceOrSkip(string kind, GraphicsPlaylistRow existing, GraphicsPlaylistRow incoming, string what)
+    {
+        _ = kind;
+        var package = await Pkg(new GraphicsShowDocument { Playlist = [incoming, Row("other", "Other")] });
+        var target = new GraphicsShowDocument { Playlist = [existing] };
+
+        var plan = GraphicsShowImportPlanner.Plan(package, Target(target), null);
+        Assert.Empty(plan.Blocking);
+        var item = Item(plan, $"row:{incoming.Id}");
+        Assert.Equal("same-graphic", item.Status);
+        Assert.Equal(["replace", "skip"], item.Allowed);
+        Assert.Equal("skip", item.Choice);
+        var note = GraphicsShowFileWords.OneRowDrivesGraphic(incoming.Name, what, existing.Name);
+        Assert.Contains(note, plan.Notes);
+        var skipped = Apply(plan);
+        Assert.Null(GraphicsPlaylistRules.Refusal(skipped.Playlist));
+        Assert.Equal([existing.Id, "other"], skipped.Playlist.Select(r => r.Id));
+
+        // Add is never allowed: it would put two rows on one graphic.
+        var added = GraphicsShowImportPlanner.Plan(package, Target(target), new GraphicsShowImportChoices { Items = new Dictionary<string, string> { [$"row:{incoming.Id}"] = "add" } });
+        Assert.Contains(note, added.Blocking);
+        Assert.Null(added.Result);
+
+        // Replace takes the existing row's place and id.
+        var replaced = GraphicsShowImportPlanner.Plan(package, Target(target), new GraphicsShowImportChoices { Items = new Dictionary<string, string> { [$"row:{incoming.Id}"] = "replace" } });
+        Assert.Empty(replaced.Blocking);
+        var result = Apply(replaced);
+        Assert.Null(GraphicsPlaylistRules.Refusal(result.Playlist));
+        Assert.Equal(incoming.Name, result.Playlist.Single(r => r.Id == existing.Id).Name);
+        Assert.Equal(2, result.Playlist.Count);
+    }
+
+    [Theory]
+    [MemberData(nameof(OneOfAKind))]
+    public async Task TwoIncomingRowsForOneGraphicRefuseTheSecond(string kind, GraphicsPlaylistRow first, GraphicsPlaylistRow second, string what)
+    {
+        _ = kind;
+        // Such a pair reaches a file only from an older build or a hand edit; it must still never import both.
+        var plan = GraphicsShowImportPlanner.Plan(await Pkg(new GraphicsShowDocument { Playlist = [first, second] }), Target(), null);
+        Assert.Null(Item(plan, $"row:{first.Id}").Refusal);
+        Assert.Equal(GraphicsShowFileWords.OneRowInImport(what), Item(plan, $"row:{second.Id}").Refusal);
+        Assert.Equal([first.Id], Apply(plan).Playlist.Select(r => r.Id));
+    }
+
+    [Fact]
+    public async Task SameCaptionRowTwiceIsSameContentAndOnlySkip()
+    {
+        var caption = Caption("captions", "Captions");
+        var package = await Pkg(new GraphicsShowDocument { Playlist = [caption] });
+        var plan = GraphicsShowImportPlanner.Plan(package, Target(new GraphicsShowDocument { Playlist = [caption with { Id = "cc" }] }), null);
+        var item = Item(plan, "row:captions");
+        Assert.Equal("same-content", item.Status);
+        Assert.Equal(["skip"], item.Allowed);
+        Assert.Equal(["cc"], Apply(plan).Playlist.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void PlaylistRulesNameEachBrokenRule()
+    {
+        Assert.Null(GraphicsPlaylistRules.Refusal([Caption("a", "A"), TileNames("b", "B"), WebPage("c", "C", "s1"), WebPage("d", "D", "s2"), FeedRow("e", "E")]));
+        Assert.StartsWith("The playlist has two Caption rows.", GraphicsPlaylistRules.Refusal([Caption("a", "A"), Caption("b", "B")]));
+        Assert.StartsWith("The playlist has two Tile names rows.", GraphicsPlaylistRules.Refusal([TileNames("a", "A"), TileNames("b", "B")]));
+        Assert.StartsWith("Two Web page rows use the same browser source.", GraphicsPlaylistRules.Refusal([WebPage("a", "A", "s"), WebPage("b", "B", "s")]));
+        Assert.Equal("Two playlist rows carry the same show-engine feed.", GraphicsPlaylistRules.Refusal([FeedRow("a", "A"), FeedRow("b", "B")]));
     }
 }

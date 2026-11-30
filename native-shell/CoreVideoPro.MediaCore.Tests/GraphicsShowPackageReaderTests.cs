@@ -43,7 +43,7 @@ public sealed class GraphicsShowPackageReaderTests : IDisposable
     private static string JpegPath => "assets/" + Hex(JpegBytes) + ".jpeg";
 
     private static GraphicsShowExportContext Context() => new(
-        [new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true }],
+        [GraphicsWireCatalog.Curated("centered-title")],
         [], new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
 
     /// <summary>A whole show with a design (PNG + .jpeg image), a pinned template, a built-in row, a dataset, a feed with a

@@ -34,9 +34,9 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
 
-    private static NativeGraphicsTemplate Template(string id, int version = 1, bool builtIn = false) => new()
+    private static NativeGraphicsTemplate Template(string id, int version = 1) => new()
     {
-        TemplateId = id, TemplateVersion = version, Name = id, Family = "title", Runtime = "declarative", BuiltIn = builtIn, ManifestHash = new string('a', 64),
+        TemplateId = id, TemplateVersion = version, Name = id, Family = "title", Runtime = "declarative", ManifestHash = new string('a', 64),
         Definition = JsonSerializer.SerializeToElement(new { templateId = id, templateVersion = version }),
         Fields = [new() { Id = "heading", Type = "string", Default = JsonSerializer.SerializeToElement("") }, new() { Id = "subtitle", Type = "string", Default = JsonSerializer.SerializeToElement("") }],
     };
@@ -44,13 +44,18 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
     private NativeGraphicsState _state = new()
     {
         CoreEpoch = "core-a", SchemaVersion = 1,
-        Templates = [Template("centered-title", 1, true), Template("design-title-aaaaaa")],
+        // The built-ins exactly as a real core lists them (final review C2), plus the design the source show uses.
+        Templates = [.. GraphicsWireCatalog.Core(), Template("design-title-aaaaaa")],
     };
+
+    /// <summary>The fake core's image pool: like the real core, an install with no package root resolves images only from here (the curated logo ships in it).</summary>
+    private readonly HashSet<string> _corePool = new(StringComparer.Ordinal) { GraphicsWireCatalog.LogoSha };
 
     private Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken _)
     {
         var input = JsonDocument.Parse(body).RootElement.Clone();
         lock (_commands) _commands.Add((action, input));
+        if (_throwOn?.Invoke(action, body) is { } thrown) throw thrown;
         var id = input.TryGetProperty("instanceId", out var raw) ? raw.GetString()! : ""; long revision = 1;
         NativeGraphicsInstance[] Map(Func<NativeGraphicsInstance, NativeGraphicsInstance> change) => _state.Instances.Select(i => i.InstanceId == id ? change(i) : i).ToArray();
         switch (action)
@@ -77,13 +82,36 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
                 break;
             case "graphics.template.install":
             {
+                // The real core's rule (GraphicsTemplateRegistry::prepare): with an empty package root every required image must already be in the
+                // asset pool, else graphics-package-root-required; with a root, every image is read from it.
                 var manifest = JsonDocument.Parse(input.GetProperty("manifest").GetString()!).RootElement;
-                _state = _state with { Templates = [.. _state.Templates, Template(manifest.GetProperty("templateId").GetString()!, manifest.GetProperty("templateVersion").GetInt32())] };
+                var root = input.TryGetProperty("packageRoot", out var r) ? r.GetString() ?? "" : "";
+                var requestId = input.GetProperty("requestId").GetString()!;
+                string? failure = null; var shas = new List<string>();
+                if (manifest.TryGetProperty("assets", out var assets))
+                    foreach (var asset in assets.EnumerateArray())
+                    {
+                        var sha = asset.GetProperty("sha256").GetString()!;
+                        var optional = asset.TryGetProperty("optional", out var o) && o.GetBoolean();
+                        if (root.Length == 0) { if (!_corePool.Contains(sha) && !optional) { failure = "graphics-package-root-required"; break; } }
+                        else if (!File.Exists(Path.Combine(root, asset.GetProperty("file").GetString()!))) { failure = "graphics-asset-read-failed"; break; }
+                        shas.Add(sha);
+                    }
+                if (failure is not null)
+                    _state = _state with { TemplateInstalls = [.. _state.TemplateInstalls, new() { ClientId = "x", RequestId = requestId, State = "failed", Reason = failure }] };
+                else
+                {
+                    foreach (var sha in shas) _corePool.Add(sha);
+                    _state = _state with { Templates = [.. _state.Templates, Template(manifest.GetProperty("templateId").GetString()!, manifest.GetProperty("templateVersion").GetInt32())] };
+                }
                 break;
             }
         }
         return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "accepted" });
     }
+
+    private long _cacheByteLimit = GraphicsShowFileService.DefaultCacheByteLimit;
+    private Func<string, string, Exception?>? _throwOn;
 
     private (GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Playout) Build(Dictionary<string, string>? scenes = null)
     {
@@ -93,7 +121,7 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
         var designs = new GraphicsDesignService(library, Invoke, observe, (_, _) => Task.CompletedTask, () => _utc, () => "abc123");
         var playout = new GraphicsPlayoutService(library, Invoke, observe, (span, _) => { _utc += span; return Task.CompletedTask; }, () => _utc);
         _service = new GraphicsShowFileService(library, designs, playout, () => AssetRoot, observe, () => scenes ?? new Dictionary<string, string>(),
-            "1.2.3", () => { _nowHook?.Invoke(); return _clock; }, () => (++_hex).ToString("x6"));
+            "1.2.3", () => { _nowHook?.Invoke(); return _clock; }, () => (++_hex).ToString("x6"), _cacheByteLimit);
         return (library, playout);
     }
 
@@ -125,7 +153,7 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
 
     private async Task<(string Path, string Sha)> Package(GraphicsShowDocument source, GraphicsShowExportOptions? options = null)
     {
-        var context = new GraphicsShowExportContext([Template("centered-title", 1, true)], [], new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", _clock);
+        var context = new GraphicsShowExportContext(GraphicsWireCatalog.Core(), [], new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", _clock);
         var plan = GraphicsShowExport.Select(source, options ?? new GraphicsShowExportOptions("Test show", null), context);
         Assert.Null(plan.Refusal);
         var path = Path.Combine(_dir, $"pkg-{++_packages}.cvpgraphics");
@@ -642,5 +670,182 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
         await library.LoadAsync();
         var session = new GraphicsWorkspaceSession(Invoke, () => _state, AssetRoot);
         Assert.Equal(AssetRoot, session.AssetRootPath);
+    }
+
+    // ------------------------------------------------------------------ final review fixes
+
+    [Fact]
+    public async Task CleanPcImportOfADesignWithImagesInstallsItFromTheImageFolder()
+    {
+        // A clean PC: the core has never seen the design or its image (only the curated logo is in its pool).
+        _state = _state with { Templates = GraphicsWireCatalog.Core() };
+        var (library, _) = Build();
+        var (path, hash) = await Package(SourceShow());
+        Assert.DoesNotContain(Sha(PngA), _corePool);
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.True(result.Ok, result.Message);
+        Assert.DoesNotContain("graphics-package-root-required", result.Message);
+        Assert.DoesNotContain("could not be installed", result.Message);
+        var install = Assert.Single(Commands, c => c.Action == "graphics.template.install");
+        Assert.Equal(AssetRoot, install.Body.GetProperty("packageRoot").GetString());
+        Assert.Contains(_state.Templates, t => t.TemplateId == "design-title-aaaaaa" && t.TemplateVersion == 1);
+        Assert.Equal(AssetRoot, Assert.Single(library.Document.Designs).PackageRoot);
+    }
+
+    [Fact]
+    public async Task FakeCoreRefusesADesignImageItHasNeverSeenWithoutARoot()
+    {
+        // Guards the fake: it must be as strict as the real core, or the test above proves nothing.
+        _state = _state with { Templates = GraphicsWireCatalog.Core() };
+        Build();
+        var manifest = "{\"templateId\":\"design-x-aaaaaa\",\"templateVersion\":1,\"assets\":[{\"id\":\"a\",\"file\":\"assets/" + Sha(PngB) + ".png\",\"sha256\":\"" + Sha(PngB) + "\"}]}";
+        await Invoke("graphics.template.install", JsonSerializer.Serialize(new { manifest, packageRoot = "", requestId = "r1" }), default);
+        Assert.Equal("graphics-package-root-required", Assert.Single(_state.TemplateInstalls, i => i.RequestId == "r1").Reason);
+        Assert.DoesNotContain(_state.Templates, t => t.TemplateId == "design-x-aaaaaa");
+    }
+
+    /// <summary>The default starter show, built and saved the way the app does it: the Guest row on a compatibility preset and an ordinary save
+    /// that pins the curated looks.</summary>
+    private async Task<GraphicsWorkspaceLibrary> StarterShow()
+    {
+        var (library, _) = Build();
+        var rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state);
+        Assert.True(await library.SavePlaylistAsync(rows, GraphicsWorkspaceLibrary.DefaultShotLayouts()), library.Status);
+        Assert.Contains(library.Document.Playlist, r => r.TemplateId == "minimal-accent");
+        Assert.Contains(library.Document.Templates, t => t.TemplateId == "centered-title");   // pinned by the ordinary save
+        return library;
+    }
+
+    [Fact]
+    public async Task TheDefaultStarterShowExportsReferencingEveryBuiltIn()
+    {
+        var library = await StarterShow();
+        var export = await _service.ExportAsync(new GraphicsShowExportOptions("Starter", null), null, false, false);
+        Assert.True(export.Ok, export.Message);
+        var package = await GraphicsShowPackageReader.ReadAsync(export.Path!);
+        Assert.Equal(["centered-title", "clock-panel", "corner-logo", "minimal-accent"], package.Manifest.BuiltInTemplates.Select(r => r.TemplateId).Order());
+        Assert.Empty(package.Content.Templates);
+        Assert.Equal(library.Document.Playlist.Select(r => r.Name), package.Content.Rows.Select(r => r.Name));
+
+        // ...and imports into a clean profile.
+        File.Delete(Doc); if (File.Exists(Doc + ".bak")) File.Delete(Doc + ".bak");
+        var (clean, _) = Build();
+        var imported = await _service.ApplyAsync(export.Path!, package.PackageSha256, new GraphicsShowImportChoices());
+        Assert.True(imported.Ok, imported.Message);
+        Assert.Equal(package.Content.Rows.Select(r => r.Name), clean.Document.Playlist.Select(r => r.Name));
+    }
+
+    [Fact]
+    public async Task ImportIntoTheDefaultStarterShowBacksItUpAndApplies()
+    {
+        var library = await StarterShow();
+        var (path, hash) = await Package(SourceShow());
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.True(result.Ok, result.Message);
+        Assert.True(File.Exists(result.BackupPath));
+        var backup = await GraphicsShowPackageReader.ReadAsync(result.BackupPath!);
+        Assert.Contains(backup.Manifest.BuiltInTemplates, r => r.TemplateId == "minimal-accent");
+        Assert.Contains(library.Document.Playlist, r => r.Name == "Show title (2)" && GraphicsDesignIds.IsDesignTemplateId(r.TemplateId));
+    }
+
+    [Fact]
+    public async Task ExportWithTheCoreDownGivesTheCoreReason()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        Build();
+        foreach (var down in new Func<NativeGraphicsState?>[] { () => null, () => _state with { Templates = [] } })
+        {
+            _observeHook = down;
+            var plan = await _service.PlanExportAsync(new GraphicsShowExportOptions("Down", null));
+            Assert.Equal(GraphicsShowFileWords.CoreNeededForExport, plan.Refusal);
+            var result = await _service.ExportAsync(new GraphicsShowExportOptions("Down", null), null, false, false);
+            Assert.False(result.Ok);
+            Assert.Equal(GraphicsShowFileWords.CoreNeededForExport, result.Message);
+            Assert.DoesNotContain("Re-pin", result.Message);
+        }
+        Assert.False(Directory.Exists(Path.Combine(Folder, "exports")) && Directory.GetFiles(Path.Combine(Folder, "exports")).Length > 0);
+        _observeHook = null;
+        Assert.True((await _service.ExportAsync(new GraphicsShowExportOptions("Up", null), null, false, false)).Ok);
+    }
+
+    [Fact]
+    public async Task SaveFailureLeavesTheDocumentByteIdenticalAndKeepsTheBackup()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        var (library, _) = Build();
+        await library.LoadAsync();
+        var (path, hash) = await Package(SourceShow());
+        var bytes = File.ReadAllBytes(Doc);
+        GraphicsShowImportResult result;
+        // Held open without delete sharing: the store's File.Replace cannot swap the document in.
+        using (new FileStream(Doc, FileMode.Open, FileAccess.Read, FileShare.Read))
+            result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.False(result.Ok);
+        Assert.Equal(library.Status, result.Message);
+        Assert.NotEmpty(result.Message);
+        Assert.Equal(bytes, File.ReadAllBytes(Doc));
+        Assert.NotNull(result.BackupPath);
+        Assert.True(File.Exists(result.BackupPath));
+        Assert.Single(Directory.GetFiles(Folder, "show.json.import-*.bak"));
+        Assert.Equal(["Alpha"], library.Document.Playlist.Select(r => r.Name));
+    }
+
+    [Fact]
+    public async Task AFailureAfterTheSaveIsReportedAndNeverThrown()
+    {
+        _state = _state with { Templates = GraphicsWireCatalog.Core() };   // the design must be installed after the save
+        var (library, _) = Build();
+        var (path, hash) = await Package(SourceShow());
+        _throwOn = (action, _) => action == "graphics.template.install" ? new TimeoutException("the media core stopped answering") : null;
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.True(result.Ok, result.Message);
+        Assert.Contains(GraphicsShowFileWords.AfterSave("the media core stopped answering"), result.Message);
+        Assert.Contains("Backup saved as", result.Message);
+        Assert.Equal(["Show title"], library.Document.Playlist.Select(r => r.Name));
+        Assert.Equal(["Show title"], (await new GraphicsDocumentStore(Doc).LoadAsync()).Document.Playlist.Select(r => r.Name));
+    }
+
+    [Fact]
+    public async Task ImageStoreByteLimitNamesBytesNotFiles()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        _cacheByteLimit = 4;
+        Build();
+        var (path, hash) = await Package(SourceShow());
+        var bytes = File.ReadAllBytes(Doc);
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.False(result.Ok);
+        Assert.Equal(GraphicsShowFileWords.CacheBytesFull(4, PngA.Length), result.Message);
+        Assert.DoesNotContain("256 files", result.Message);
+        Assert.Equal("The image store holds 512 MiB of images; this import needs 513 MiB.",
+            GraphicsShowFileWords.CacheBytesFull(GraphicsShowFileService.DefaultCacheByteLimit, GraphicsShowFileService.DefaultCacheByteLimit + 1024 * 1024));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "backups")));
+        Assert.Equal(bytes, File.ReadAllBytes(Doc));
+    }
+
+    [Fact]
+    public async Task AnImageFolderThatCannotBeWrittenSaysWriteNotRead()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        Build();
+        var (path, hash) = await Package(SourceShow());
+        File.WriteAllText(AssetRoot, "a file where the image folder should be");
+        var bytes = File.ReadAllBytes(Doc);
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.False(result.Ok);
+        Assert.StartsWith("Couldn't write the images to the graphics image folder (", result.Message);
+        Assert.DoesNotContain("Couldn't read the file", result.Message);
+        Assert.Equal(bytes, File.ReadAllBytes(Doc));
+    }
+
+    [Fact]
+    public void CountsArePluralisedOnce()
+    {
+        Assert.StartsWith("Imported 1 item. Backup saved as b.cvpgraphics.", GraphicsShowFileWords.Imported(1, "b.cvpgraphics"));
+        Assert.StartsWith("Imported 2 items. ", GraphicsShowFileWords.Imported(2, "b.cvpgraphics"));
+        Assert.Equal("Exported 1 item to f.cvpgraphics. Fonts and sign-ins are not included.", GraphicsShowFileWords.Exported(1, "f.cvpgraphics"));
+        Assert.Equal("Exported 3 items to f.cvpgraphics. Fonts and sign-ins are not included.", GraphicsShowFileWords.Exported(3, "f.cvpgraphics"));
+        Assert.Equal("1 item would be imported.", GraphicsShowFileWords.WouldImport(1));
+        Assert.Equal("2 items would be imported.", GraphicsShowFileWords.WouldImport(2));
     }
 }

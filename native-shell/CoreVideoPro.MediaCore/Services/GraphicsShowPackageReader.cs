@@ -460,7 +460,7 @@ public static partial class GraphicsShowPackageReader
             Directory.CreateDirectory(folder);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { throw new GraphicsShowPackageException(GraphicsShowFileWords.CouldNotRead(ex.Message)); }
+        { throw new GraphicsShowPackageException(GraphicsShowFileWords.CouldNotWriteImages(ex.Message)); }
         NoReparse(folder);
 
         var written = 0;
@@ -498,7 +498,7 @@ public static partial class GraphicsShowPackageReader
                 written++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { throw new GraphicsShowPackageException(GraphicsShowFileWords.CouldNotRead(ex.Message)); }
+            { throw new GraphicsShowPackageException(GraphicsShowFileWords.CouldNotWriteImages(ex.Message)); }
             finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
         }
         return written;

@@ -20,7 +20,7 @@ public sealed class GraphicsShowPackageWriterTests : IDisposable
     private static string Hex(byte[] b) => Convert.ToHexString(SHA256.HashData(b)).ToLowerInvariant();
 
     private static GraphicsShowExportContext Context() => new(
-        [new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true }],
+        [GraphicsWireCatalog.Curated("centered-title")],
         [], new Dictionary<string, string>(), new GraphicsPalette(), "1.2.3", new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero));
 
     /// <summary>A show with one design carrying one real image on disk.</summary>

@@ -90,15 +90,9 @@ public sealed partial class GraphicsWorkspaceLibrary
         await LoadAsync();
         if (rows is null || rows.Count > 64 || rows.Any(r => r is null || !r.IsValid) || rows.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count)
             return Fail("The playlist has an invalid or duplicate row. Previous playlist retained.");
-        if (rows.Where(r => r.Feed is not null).GroupBy(r => r.Feed).Any(g => g.Count() > 1))
-            return Fail("Two playlist rows carry the same show-engine feed. Previous playlist retained.");
-        // One row drives one graphic (P1 final review I1): a Web page row per browser source, one Caption row per show.
-        if (rows.Where(r => r.Kind == GraphicsPlaylistRow.WebPage).GroupBy(r => r.BrowserSourceId, StringComparer.Ordinal).Any(g => g.Count() > 1))
-            return Fail($"Two Web page rows use the same browser source. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}. Previous playlist retained.");
-        if (rows.Count(r => r.Kind == GraphicsPlaylistRow.Caption) > 1)
-            return Fail($"The playlist has two Caption rows. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}. Previous playlist retained.");
-        if (rows.Count(r => r.Kind == GraphicsPlaylistRow.TileNames) > 1)
-            return Fail($"The playlist has two Tile names rows. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}. Previous playlist retained.");
+        // One row drives one graphic (P1 final review I1): one row per feed, a Web page row per browser source, one Caption and one Tile names
+        // row per show. The import planner applies the same rules (GraphicsPlaylistRules).
+        if (GraphicsPlaylistRules.Refusal(rows) is { } rule) return Fail(rule + " Previous playlist retained.");
         if (layouts is not null && !ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous playlist retained.");
         var templates = Document.Templates.ToList();
         foreach (var key in rows.Where(r => r.TemplateId.Length > 0).Select(r => (Id: r.TemplateId, Version: r.TemplateVersion))

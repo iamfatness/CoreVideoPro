@@ -8,7 +8,9 @@ public static class GraphicsShowFileWords
     /// <summary>The import status of a feed whose address was left out of the package.</summary>
     public const string AddressNeeded = "address needed";
 
-    public static string Exported(int items, string file) => $"Exported {items} items to {file}. Fonts and sign-ins are not included.";
+    /// <summary>"1 item", "2 items".</summary>
+    public static string Items(int count) => count == 1 ? "1 item" : $"{count} items";
+    public static string Exported(int items, string file) => $"Exported {Items(items)} to {file}. Fonts and sign-ins are not included.";
     public static string NeedsPack(string packId, string packVersion) => $"Needs style pack {packId} {packVersion}, which this CoreVideo Pro doesn't have.";
     public static string NeedsBuiltIn(string templateId, int version) => $"Needs the built-in template {templateId} v{version}.";
     public static string Damaged(string entry) => $"The file is damaged or was changed after export: {entry}.";
@@ -22,7 +24,7 @@ public static class GraphicsShowFileWords
     public static string CouldNotRead(string reason) => $"Couldn't read the file ({reason}).";
     public const string UnknownSettings = "This file uses graphics settings this version of CoreVideo Pro doesn't know. Update this app to import it.";
     public static string Imported(int changes, string backupFile) =>
-        $"Imported {changes} items. Backup saved as {backupFile}. Nothing on Program changed; graphics on air keep their content until you press Update.";
+        $"Imported {Items(changes)}. Backup saved as {backupFile}. Nothing on Program changed; graphics on air keep their content until you press Update.";
     public static string BackupFailed(string reason) => $"Couldn't save a backup ({reason}). Nothing was imported.";
     public const string FileChanged = "The file changed since the preview. Preview it again.";
     public const string CoreNeeded = "Start the media core so CoreVideo Pro can check the file's style packs.";
@@ -32,7 +34,24 @@ public static class GraphicsShowFileWords
     public static string TooMany(int count, string things, int max) => $"This import would give the show {count} {things}; a show holds {max}. Skip {count - max}.";
     /// <summary>The one full-cache sentence, used by the planner, the service and the UI. <paramref name="total"/> = files already stored plus the new ones.</summary>
     public static string CacheFull(int total) => $"The image store holds 256 files; this import needs {total}.";
-    public static string WouldImport(int changes) => $"{changes} items would be imported.";
+    public static string WouldImport(int changes) => changes == 1 ? "1 item would be imported." : $"{changes} items would be imported.";
+    /// <summary>The image store's byte limit tripped (the file count did not). Sizes in whole MiB, rounded up.</summary>
+    public static string CacheBytesFull(long limitBytes, long totalBytes) =>
+        $"The image store holds {Mib(limitBytes)} MiB of images; this import needs {Mib(totalBytes)} MiB.";
+    private static long Mib(long bytes) => (bytes + 1024 * 1024 - 1) / (1024 * 1024);
+    /// <summary>Staging an image into the graphics image folder failed: a write, not a read of the file.</summary>
+    public static string CouldNotWriteImages(string reason) => $"Couldn't write the images to the graphics image folder ({reason}). Nothing was imported.";
+    /// <summary>A step after the one save failed; the import itself is saved and stays.</summary>
+    /// <summary>The review screen's apply stopped with an unexpected error; the screen previews again to show the show as it is.</summary>
+    public static string ImportStopped(string reason) => $"The import stopped ({reason}).";
+    public static string AfterSave(string reason) => $"The import is saved, but a follow-up step failed: {reason}";
+    /// <summary>Export with no live catalog: built-in templates and style pack templates cannot be told apart from the show's own.</summary>
+    public const string CoreNeededForExport = "Start the media core so CoreVideo Pro can check which templates ship with it and which style packs the show uses. Nothing was exported.";
+    /// <summary>An incoming row whose graphic a row here already drives (one Caption, one Tile names, one Web page per browser source, one row per feed).</summary>
+    public static string OneRowDrivesGraphic(string row, string what, string holder) =>
+        $"{row}: this show already has {what} ({holder}). Only one row can drive this graphic, so this one can replace that row or be skipped.";
+    /// <summary>The same, when the other row comes from this import.</summary>
+    public static string OneRowInImport(string what) => $"This import already brings {what}. Only one row can drive this graphic.";
     public const string ShowChanged = "The show changed while you were reviewing this import. Preview again.";
     public const string AlreadyRunning = "A show graphics export or import is already running.";
     public const string LibraryReadOnly = "This graphics library is read-only. Original retained. Nothing was imported.";
