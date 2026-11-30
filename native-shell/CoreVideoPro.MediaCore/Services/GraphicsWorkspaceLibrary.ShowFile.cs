@@ -13,6 +13,15 @@ public sealed partial class GraphicsWorkspaceLibrary
         return await Save(document, success);
     }
 
+    /// <summary>The same save, refused when the show is no longer the document the import was planned from (an edit saved during the backup or
+    /// staging awaits would otherwise be overwritten). The check and the start of <c>Save</c> run in one synchronous sequence (the library is loaded).</summary>
+    internal async Task<bool> SaveImportedAsync(GraphicsShowDocument expected, GraphicsShowDocument document, string success)
+    {
+        await LoadAsync();
+        if (!ReferenceEquals(Document, expected)) { Status = GraphicsShowFileWords.ShowChanged; Changed?.Invoke(this, EventArgs.Empty); return false; }
+        return await Save(document, success);
+    }
+
     /// <summary>Copies the saved document beside itself as <c>&lt;name&gt;.import-&lt;yyyyMMddHHmmss&gt;.bak</c>. Throws when it cannot.</summary>
     public async Task<string> BackupDocumentAsync(DateTime localNow)
     {

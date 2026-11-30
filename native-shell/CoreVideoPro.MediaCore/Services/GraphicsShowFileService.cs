@@ -4,7 +4,12 @@ namespace CoreVideoPro.MediaCore.Services;
 
 public sealed record GraphicsShowExportResult(bool Ok, string Message, string? Path, IReadOnlyList<GraphicsShowFontRef> FontsLeftOut, IReadOnlyList<string> Notes);
 
-public sealed record GraphicsShowImportResult(bool Ok, string Message, string? BackupPath, GraphicsShowImportPlan? Plan);
+public sealed record GraphicsShowImportResult(bool Ok, string Message, string? BackupPath, GraphicsShowImportPlan? Plan)
+{
+    /// <summary>A preview's fingerprint of the show it planned against. Pass it to <see cref="GraphicsShowFileService.ApplyAsync"/> so an edit made after the
+    /// review is refused instead of silently re-planned.</summary>
+    public string? ShowRevision { get; init; }
+}
 
 /// <summary>Runs the side effects of show graphics export and import (P5), in one fixed order: re-verify, check the image store, back up,
 /// stage images, ONE save, then install designs and refresh the Preview palette. It never sends a trigger, never updates Program and never
@@ -105,11 +110,29 @@ public sealed class GraphicsShowFileService
             catch (GraphicsShowPackageException ex) { return new(false, ex.Message, null, null); }
             if (CoreNeeded(package)) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
             var plan = GraphicsShowImportPlanner.Plan(package, new(_library.Document, _observe()?.Templates ?? [], _scenes(), _hex6, CachedAssets(out _)), choices);
+            var revision = ShowRevision(_library.Document);
             return plan.Blocking.Count > 0
-                ? new(false, string.Join(" ", plan.Blocking), null, plan)
-                : new(true, plan.Changes == 0 ? GraphicsShowFileWords.NothingToImport : GraphicsShowFileWords.WouldImport(plan.Changes), null, plan);
+                ? new(false, string.Join(" ", plan.Blocking), null, plan) { ShowRevision = revision }
+                : new(true, plan.Changes == 0 ? GraphicsShowFileWords.NothingToImport : GraphicsShowFileWords.WouldImport(plan.Changes), null, plan) { ShowRevision = revision };
         }
         finally { Leave(); }
+    }
+
+    /// <summary>A fingerprint of the show's graphics content (SHA-256 of its canonical document JSON).</summary>
+    public static string ShowRevision(GraphicsShowDocument document) =>
+        GraphicsShowPackageHash.Sha256Hex(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, GraphicsDocumentStore.JsonOptions));
+
+    /// <summary>A row of the show uses a template that is neither a design nor a pin here: it is a built-in the live catalog must supply.</summary>
+    private static bool NeedsBuiltIns(GraphicsShowDocument document)
+    {
+        bool Own(string id, int version) => document.Designs.Any(d => d.TemplateId == id && d.TemplateVersion == version) ||
+            document.Templates.Any(t => t.TemplateId == id && t.TemplateVersion == version);
+        foreach (var row in document.Playlist)
+        {
+            if (row.TemplateId.Length > 0 && !Own(row.TemplateId, row.TemplateVersion)) return true;
+            if (row.Image is { } image && !Own(image.TemplateId, image.TemplateVersion)) return true;
+        }
+        return false;
     }
 
     /// <summary>The package names built-in templates and the live catalog holds none (the core is down): its style packs cannot be checked.</summary>
@@ -128,14 +151,15 @@ public sealed class GraphicsShowFileService
 
     // ------------------------------------------------------------------ apply
 
-    public async Task<GraphicsShowImportResult> ApplyAsync(string path, string expectedPackageSha256, GraphicsShowImportChoices choices, CancellationToken ct = default)
+    public async Task<GraphicsShowImportResult> ApplyAsync(string path, string expectedPackageSha256, GraphicsShowImportChoices choices,
+        string? expectedShowRevision = null, CancellationToken ct = default)
     {
         if (!Enter()) return new(false, GraphicsShowFileWords.AlreadyRunning, null, null);
-        try { return await Apply(path, expectedPackageSha256, choices, ct); }
+        try { return await Apply(path, expectedPackageSha256, choices, expectedShowRevision, ct); }
         finally { Leave(); }
     }
 
-    private async Task<GraphicsShowImportResult> Apply(string path, string expected, GraphicsShowImportChoices choices, CancellationToken ct)
+    private async Task<GraphicsShowImportResult> Apply(string path, string expected, GraphicsShowImportChoices choices, string? expectedShowRevision, CancellationToken ct)
     {
         await _library.LoadAsync();
         if (_library.ReadOnly) return new(false, GraphicsShowFileWords.LibraryReadOnly, null, null);
@@ -145,10 +169,15 @@ public sealed class GraphicsShowFileService
         try { package = await GraphicsShowPackageReader.ReadAsync(path, ct); }
         catch (GraphicsShowPackageException ex) { return new(false, ex.Message, null, null); }
         if (!string.Equals(package.PackageSha256, expected, StringComparison.OrdinalIgnoreCase)) return new(false, GraphicsShowFileWords.FileChanged, null, null);
-        if (CoreNeeded(package)) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
+        // The core is needed when the package, or the show it is imported into (the backup writes its built-in references), uses built-in templates.
+        var original = _library.Document;
+        if (CoreNeeded(package) || (_observe()?.Templates is not { Count: > 0 } && NeedsBuiltIns(original))) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
+        if (expectedShowRevision is not null && !string.Equals(ShowRevision(original), expectedShowRevision, StringComparison.Ordinal))
+            return new(false, GraphicsShowFileWords.ShowChanged, null, null);
         var cached = CachedAssets(out var cachedBytes);
-        var plan = GraphicsShowImportPlanner.Plan(package, new(_library.Document, _observe()?.Templates ?? [], _scenes(), _hex6, cached), choices);
-        if (plan.Blocking.Count > 0 || plan.Result is null) return new(false, string.Join(" ", plan.Blocking), null, plan);
+        var plan = GraphicsShowImportPlanner.Plan(package, new(original, _observe()?.Templates ?? [], _scenes(), _hex6, cached), choices);
+        if (plan.Blocking.Count > 0 || plan.Result is null)
+            return new(false, plan.Blocking.Count > 0 ? string.Join(" ", plan.Blocking) : GraphicsShowFileWords.Unreadable, null, plan);
         if (plan.Changes == 0) return new(true, GraphicsShowFileWords.NothingToImport, null, plan);
 
         // 2. The image store: the planner judged the file count; the bytes are judged here.
@@ -158,7 +187,6 @@ public sealed class GraphicsShowFileService
             return new(false, GraphicsShowFileWords.CacheFull(cached.Count + fresh.Count), null, plan);
 
         // 3. Backup, before anything is written to the show.
-        var original = _library.Document;
         string backupFile;
         string backupPath;
         try
@@ -167,11 +195,12 @@ public sealed class GraphicsShowFileService
             if (whole.Refusal is { } refusal) throw new InvalidDataException(refusal);
             var folder = Path.Combine(_library.GraphicsFolder, "backups");
             Directory.CreateDirectory(folder);
-            var stem = Path.Combine(folder, $"before-import-{_now().DateTime:yyyyMMdd-HHmmss}");
+            var stamp = _now().DateTime;
+            var stem = Path.Combine(folder, $"before-import-{stamp:yyyyMMdd-HHmmss}");
             backupPath = stem + GraphicsShowPackageFormat.Extension;
             for (var n = 2; File.Exists(backupPath); n++) backupPath = $"{stem}-{n}{GraphicsShowPackageFormat.Extension}";
             await GraphicsShowPackageWriter.WriteAsync(whole, backupPath, false, ct);
-            await _library.BackupDocumentAsync(_now().DateTime);
+            await _library.BackupDocumentAsync(stamp);
             backupFile = Path.GetFileName(backupPath);
         }
         catch (Exception ex) when (Honest(ex)) { return new(false, GraphicsShowFileWords.BackupFailed(ex.Message), null, plan); }
@@ -185,7 +214,7 @@ public sealed class GraphicsShowFileService
         // 5. Every design and pinned template the import added resolves its images from the image folder; then the one save.
         var result = FillPackageRoots(original, plan.Result, root);
         var message = GraphicsShowFileWords.Imported(plan.Changes, backupFile);
-        if (!await _library.SaveImportedAsync(result, message)) return new(false, _library.Status, backupPath, plan);
+        if (!await _library.SaveImportedAsync(original, result, message)) return new(false, _library.Status, backupPath, plan);
 
         // 6. After the save, never undoing it: install designs, refresh Preview's palette, send slot settings. No trigger, no Program update.
         var problems = new List<string>();

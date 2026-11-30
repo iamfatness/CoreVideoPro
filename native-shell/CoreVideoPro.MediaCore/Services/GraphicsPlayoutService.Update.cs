@@ -41,7 +41,14 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True when an on-Program instance of the row has edits that Update cannot carry because
     /// the draft's design differs from Program's: Show it again instead.</summary>
     public bool RowDesignChangedOnAir(string rowId) => Observed() is { } state &&
-        OnAirOf(state, rowId).Any(i => DesignDiffers(i) && ContentDirty(i, state));
+        OnAirOf(state, rowId).Any(i => (DesignDiffers(i) && ContentDirty(i, state)) || PinMovedOnAir(i, Row(rowId)));
+
+    /// <summary>The row is now pinned to another version of the template Program shows (a design replaced or re-pinned,
+    /// e.g. by a show graphics import) although the text and palette are unchanged. Native truth: Program's own template
+    /// version. Program keeps the old look until the operator shows the row again.</summary>
+    private static bool PinMovedOnAir(NativeGraphicsInstance instance, GraphicsPlaylistRow? row) =>
+        row is not null && instance.ProgramTemplateVersion > 0 && row.TemplateId.Length > 0 && row.TemplateId == instance.TemplateId &&
+        row.TemplateVersion != instance.ProgramTemplateVersion;
 
     /// <summary>The row's field ids edited since the airing on Program (the amber field outline).</summary>
     public IReadOnlyList<string> DirtyFieldsOnAir(string rowId) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyFields(rowId) : Observed() is { } state
@@ -96,7 +103,9 @@ public sealed partial class GraphicsPlayoutService
             if (onAir.Length == 0) return Refuse($"{row.Name} is not on air. Show it instead.");
             var updated = 0; var designChanged = new List<string>();
             foreach (var instance in onAir) {
-                if (!ContentDirty(instance, state) || UpdatePreparing(instance)) continue;
+                if (UpdatePreparing(instance)) continue;
+                if (PinMovedOnAir(instance, row)) { designChanged.Add(Label(row, instance)); continue; }
+                if (!ContentDirty(instance, state)) continue;
                 if (DesignDiffers(instance)) { designChanged.Add(Label(row, instance)); continue; }
                 // Program's own text with only the operator's edited keys swapped in: a Shot Layout override the
                 // operator did not edit stays on air, and the draft's other values (merged by the core) never ride along.

@@ -33,6 +33,7 @@ public static class GraphicsShowFileWords
     /// <summary>The one full-cache sentence, used by the planner, the service and the UI. <paramref name="total"/> = files already stored plus the new ones.</summary>
     public static string CacheFull(int total) => $"The image store holds 256 files; this import needs {total}.";
     public static string WouldImport(int changes) => $"{changes} items would be imported.";
+    public const string ShowChanged = "The show changed while you were reviewing this import. Preview again.";
     public const string AlreadyRunning = "A show graphics export or import is already running.";
     public const string LibraryReadOnly = "This graphics library is read-only. Original retained. Nothing was imported.";
     public static string CouldNotWrite(string reason) => $"Couldn't write the file ({reason}).";

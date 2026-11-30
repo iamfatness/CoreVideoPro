@@ -24,6 +24,7 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
     private int _packages;
     private GraphicsShowFileService _service = null!;
     private Func<NativeGraphicsState?>? _observeHook;
+    private Action? _nowHook;
 
     public GraphicsShowFileServiceTests() { Directory.CreateDirectory(_dir); Directory.CreateDirectory(Folder); }
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
@@ -92,7 +93,7 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
         var designs = new GraphicsDesignService(library, Invoke, observe, (_, _) => Task.CompletedTask, () => _utc, () => "abc123");
         var playout = new GraphicsPlayoutService(library, Invoke, observe, (span, _) => { _utc += span; return Task.CompletedTask; }, () => _utc);
         _service = new GraphicsShowFileService(library, designs, playout, () => AssetRoot, observe, () => scenes ?? new Dictionary<string, string>(),
-            "1.2.3", () => _clock, () => (++_hex).ToString("x6"));
+            "1.2.3", () => { _nowHook?.Invoke(); return _clock; }, () => (++_hex).ToString("x6"));
         return (library, playout);
     }
 
@@ -468,6 +469,120 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
         Assert.Null(imported.CredentialReference);
         Assert.True(imported.AddressNeeded);
         Assert.DoesNotContain("0123456789abcdef", File.ReadAllText(Doc));
+    }
+
+    // ------------------------------------------------------------------ fix round 1
+
+    [Fact]
+    public async Task EditBetweenPreviewAndApplyIsRefused()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        var (library, _) = Build();
+        var (path, hash) = await Package(SourceShow());
+        var preview = await _service.PreviewAsync(path, null);
+        Assert.True(preview.Ok, preview.Message);
+        Assert.NotNull(preview.ShowRevision);
+        Assert.True(await library.SavePlaylistAsync([Row("a", "Alpha renamed")]), library.Status);
+        var bytes = File.ReadAllBytes(Doc);
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices(), preview.ShowRevision);
+        Assert.False(result.Ok);
+        Assert.Equal(GraphicsShowFileWords.ShowChanged, result.Message);
+        Assert.Equal("The show changed while you were reviewing this import. Preview again.", result.Message);
+        Assert.Equal(bytes, File.ReadAllBytes(Doc));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "backups")));
+        Assert.False(Directory.Exists(AssetRoot));
+        // An unchanged show still applies with a fresh fingerprint.
+        var fresh = await _service.PreviewAsync(path, null);
+        Assert.True((await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices(), fresh.ShowRevision)).Ok);
+    }
+
+    [Fact]
+    public async Task EditDuringApplyIsRefusedAndTheEditIsKept()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        var (library, _) = Build();
+        var (path, hash) = await Package(SourceShow());
+        var edited = false;
+        // The backup stamp is read after the backups folder exists: an operator edit lands in the middle of the file awaits of apply.
+        _nowHook = () =>
+        {
+            if (edited || !Directory.Exists(Path.Combine(Folder, "backups"))) return;
+            edited = true;
+            Assert.True(library.SavePlaylistAsync([Row("edit", "Edited during import")]).GetAwaiter().GetResult(), library.Status);
+        };
+        var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+        Assert.True(edited);
+        Assert.False(result.Ok);
+        Assert.Equal(GraphicsShowFileWords.ShowChanged, result.Message);
+        Assert.Equal(["Edited during import"], library.Document.Playlist.Select(r => r.Name));
+        var reloaded = (await new GraphicsDocumentStore(Doc).LoadAsync()).Document;
+        Assert.Equal(["Edited during import"], reloaded.Playlist.Select(r => r.Name));
+    }
+
+    [Fact]
+    public async Task ImportReplacingOnlyTheDesignOfAnOnAirRowTurnsItAmberAndProgramWaits()
+    {
+        await SaveTarget(new GraphicsShowDocument
+        {
+            Playlist = [Row("title", "Show title", "design-title-aaaaaa", "Hello")],
+            Designs = [new GraphicsDesign("d-look", "Title look", "title", "design-title-aaaaaa", 1,
+                Json("{\"templateId\":\"design-title-aaaaaa\",\"templateVersion\":1,\"marker\":\"a\",\"layers\":[]}"), [], DateTimeOffset.UnixEpoch)],
+        });
+        var (library, playout) = Build();
+        await library.LoadAsync();
+        Assert.True((await playout.PlayInAsync(GraphicsPlayoutService.EntryFor(library.Document.Playlist.Single()))).Accepted);
+        Assert.False(playout.RowDirtyOnAir("title"));
+        Assert.False(playout.RowDesignChangedOnAir("title"));
+
+        var (path, hash) = await Package(SourceShow("Hello"));   // same text; only the design differs
+        var choices = new GraphicsShowImportChoices { Items = new Dictionary<string, string> { ["design:d-look"] = "replace", ["row:title"] = "skip" }, Palette = "keep", SlotSettings = "keep" };
+        lock (_commands) _commands.Clear();
+        var result = await _service.ApplyAsync(path, hash, choices);
+        Assert.True(result.Ok, result.Message);
+
+        Assert.Equal(2, library.Document.Playlist.Single().TemplateVersion);
+        Assert.Equal("Hello", library.Document.Playlist.Single().Fields!["heading"].GetString());
+        Assert.False(playout.RowDirtyOnAir("title"));              // no text or palette change
+        Assert.True(playout.RowDesignChangedOnAir("title"));       // amber: Program still shows the old design
+        Assert.Equal(1, _state.Instances.Single().ProgramTemplateVersion);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.trigger");
+        Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Replace(" ", "").Contains("\"target\":\"program\"", StringComparison.Ordinal));
+        // The existing Update path does not carry a design change to air silently: it says so and sends nothing to Program.
+        var update = await playout.UpdateRowOnAirAsync("title");
+        Assert.False(update.Accepted);
+        Assert.Contains(GraphicsOperateWords.DesignChangedShowAgain, update.Reason);
+        Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Replace(" ", "").Contains("\"target\":\"program\"", StringComparison.Ordinal));
+        Assert.Equal(1, _state.Instances.Single().ProgramTemplateVersion);
+    }
+
+    [Fact]
+    public async Task CoreDownRefusesBeforeTheBackupWithTheHonestReason()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });   // a starter-style row on a built-in template
+        Build();
+        var (path, hash) = await Package(SourceShow());                                    // the package holds a design only
+        var bytes = File.ReadAllBytes(Doc);
+        foreach (var down in new Func<NativeGraphicsState?>[] { () => null, () => _state with { Templates = [] } })
+        {
+            _observeHook = down;
+            var result = await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices());
+            Assert.False(result.Ok);
+            Assert.Equal(GraphicsShowFileWords.CoreNeeded, result.Message);
+            Assert.DoesNotContain("gone", result.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("backup", result.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Equal(bytes, File.ReadAllBytes(Doc));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "backups")));
+        Assert.False(Directory.Exists(AssetRoot));
+        // A show with no built-in rows is not held up by a down core in the gate (designs and pins carry their own definitions).
+        File.Delete(Doc); File.Delete(Doc + ".bak");
+        await SaveTarget(new GraphicsShowDocument
+        {
+            Playlist = [Row("title", "Mine", "design-title-aaaaaa")],
+            Designs = [new GraphicsDesign("d-mine", "Mine", "title", "design-title-aaaaaa", 1, Json("{\"templateId\":\"design-title-aaaaaa\",\"templateVersion\":1,\"layers\":[]}"), [], DateTimeOffset.UnixEpoch)],
+        });
+        Build(); _observeHook = () => null;
+        Assert.NotEqual(GraphicsShowFileWords.CoreNeeded, (await _service.ApplyAsync(path, hash, new GraphicsShowImportChoices())).Message);
     }
 
     // ------------------------------------------------------------------ concurrency
