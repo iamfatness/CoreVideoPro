@@ -15,11 +15,14 @@ public static class TileNamesSceneMigration
     public const string FallbackTemplate = "minimal-line-tile-name";
     private const int MaxSceneNameLength = 128;
 
-    /// <summary><c>&lt;pack&gt;-tile-name</c> of the pack most playlist rows use (the catalog's <c>pack</c>), else minimal-line's.</summary>
+    /// <summary><c>&lt;pack&gt;-tile-name</c> of the pack most playlist rows use (the catalog's <c>pack</c>) among the packs whose catalog has that
+    /// template, else minimal-line's. A user-installed pack without a tile-name template is never chosen: its row's Show would be refused at
+    /// Ensure (final review M6).</summary>
     public static string DefaultTileNameTemplate(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<NativeGraphicsTemplate> catalog)
     {
         var packOf = catalog.Where(t => t.Pack is { Id.Length: > 0 }).GroupBy(t => t.TemplateId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Pack!.Id, StringComparer.Ordinal);
-        var best = rows.Select(r => packOf.TryGetValue(r.TemplateId, out var pack) ? pack : null).Where(p => p is not null)
+        bool HasTileName(string pack) => packOf.TryGetValue(pack + "-tile-name", out var owner) && owner == pack;
+        var best = rows.Select(r => packOf.TryGetValue(r.TemplateId, out var pack) ? pack : null).Where(p => p is not null && HasTileName(p))
             .GroupBy(p => p!, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).FirstOrDefault();
         return best is null ? FallbackTemplate : best.Key + "-tile-name";
     }

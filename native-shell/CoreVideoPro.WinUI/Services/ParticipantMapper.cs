@@ -19,6 +19,7 @@ public static class ParticipantMapper
             IsActiveSpeaker = context.IsActiveSpeaker,
             IsMuted = context.IsMuted,
             IsScreenSharing = context.IsScreenSharing,
+            IsMe = context.IsMe,
             Health = ParseHealth(context.HealthLabel)
         };
 

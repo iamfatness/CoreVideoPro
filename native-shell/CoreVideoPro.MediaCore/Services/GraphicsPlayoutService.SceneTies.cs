@@ -177,8 +177,8 @@ public sealed partial class GraphicsPlayoutService
             {
                 var armsHidden = row.SceneTies is { Mode: GraphicsSceneTies.Only } && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null;
                 // P4: a tied Tile names row is armed as hidden plates, one per current person who can have one, each carrying the row's ties
-                // (Ensure sends them on create). Only while the row is in use (tied to the Program or Preview scene) so an idle row never holds
-                // core instances: the sync's release rule and this arm agree.
+                // (Ensure sends them on create). An "Only in" row is always in use (final review I2: a direct cut into a tied scene must find
+                // the plates), so the sync's release rule and this arm agree.
                 var tileRow = IsTileNamesRow(row);
                 if (tileRow && armsHidden && RowInUse(row, PlatesInCore(Current(epoch), row.Id)))
                 {

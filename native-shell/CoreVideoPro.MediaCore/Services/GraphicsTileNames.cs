@@ -6,8 +6,9 @@ using CoreVideoPro.MediaCore.Models;
 namespace CoreVideoPro.MediaCore.Services;
 
 /// <summary>One routed source the resolver may give a plate. <see cref="NeedsSourcesName"/> is true for every person kind but a Zoom
-/// participant (a camera's device name is never a person's name).</summary>
-public sealed record GraphicsTileNameCandidate(string SourceId, int SlotNumber, bool IsPerson, bool NeedsSourcesName, string? SourcesName, string SourcesTitle, string? ZoomName);
+/// participant (a camera's device name is never a person's name). <see cref="IsSelf"/> is the CoreVideo user's own Zoom video (the SDK's
+/// <c>is_me</c>): it never gets a plate, even when the operator routes it (final review M1).</summary>
+public sealed record GraphicsTileNameCandidate(string SourceId, int SlotNumber, bool IsPerson, bool NeedsSourcesName, string? SourcesName, string SourcesTitle, string? ZoomName, bool IsSelf = false);
 
 /// <summary><paramref name="Origin"/> is "sources" or "zoom". A person with no title (<see cref="HasTitle"/> false) gets the pack's compact
 /// template as their full plate too, so the plate has no empty band.</summary>
@@ -16,10 +17,10 @@ public sealed record GraphicsTileNamePlate(string SourceId, int SlotNumber, stri
     public bool HasTitle => Title.Length > 0;
 }
 
-/// <summary><paramref name="Reason"/> is "no-name", "hidden" or "over-limit".</summary>
+/// <summary><paramref name="Reason"/> is "self-view", "no-name", "hidden" or "over-limit".</summary>
 public sealed record GraphicsTileNameSkip(string SourceId, string Reason);
 
-/// <summary>One person of the people list. <paramref name="Reason"/> is "", "no-name", "hidden", "over-limit", or a staging reason ("video-off",
+/// <summary>One person of the people list. <paramref name="Reason"/> is "", "self-view", "no-name", "hidden", "over-limit", or a staging reason ("video-off",
 /// "no-room", or the core's words); <paramref name="TileState"/> is the core's tile state of their plate ("" when none).</summary>
 public sealed record GraphicsTilePerson(string SourceId, int SlotNumber, string Label, string Name, string Origin, IReadOnlyList<string> Flags,
     string TileState, bool Hidden, string Reason)
@@ -41,6 +42,7 @@ public static class GraphicsTileNames
     public const int MaxPlates = 16;
     public const string DeviceName = "device-name", GenericName = "generic-name", EmojiOnly = "emoji-only", Email = "email", TooLong = "too-long";
     public const string FallbackPack = "minimal-line";
+    public const string SelfView = "self-view";
 
     private static readonly Regex Device = new(@"\b(iphone|ipad|android|galaxy|pixel|samsung|macbook|laptop)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Desktop = new(@"^DESKTOP-[A-Z0-9]+$", RegexOptions.CultureInvariant);
@@ -54,6 +56,7 @@ public static class GraphicsTileNames
         var hidden = new HashSet<string>(hiddenSourceIds ?? [], StringComparer.Ordinal);
         foreach (var c in candidates.Where(c => c.IsPerson).OrderBy(c => c.SlotNumber).ThenBy(c => c.SourceId, StringComparer.Ordinal))
         {
+            if (c.IsSelf) { skipped.Add(new(c.SourceId, SelfView)); continue; }
             if (Pick(c) is not var (name, title, origin)) { skipped.Add(new(c.SourceId, "no-name")); continue; }
             if (hidden.Contains(c.SourceId)) { skipped.Add(new(c.SourceId, "hidden")); continue; }
             if (plates.Count >= MaxPlates) { skipped.Add(new(c.SourceId, "over-limit")); continue; }
@@ -62,13 +65,25 @@ public static class GraphicsTileNames
         return (plates, skipped);
     }
 
-    /// <summary>Sources name and title first, else the Zoom name (no title: ruling 7), else null (no plate).</summary>
+    /// <summary>Sources name and title first, else the Zoom name (no title: ruling 7), else null (no plate). Every name is <see cref="Clean"/>ed
+    /// first, so a name of nothing but control characters is no name.</summary>
     private static (string Name, string Title, string Origin)? Pick(GraphicsTileNameCandidate c)
     {
-        var sources = c.SourcesName?.Trim() ?? ""; var zoom = c.ZoomName?.Trim() ?? "";
-        if (sources.Length > 0) return (sources, c.SourcesTitle?.Trim() ?? "", "sources");
+        var sources = Clean(c.SourcesName); var zoom = Clean(c.ZoomName);
+        if (sources.Length > 0) return (sources, Clean(c.SourcesTitle), "sources");
         if (!c.NeedsSourcesName && zoom.Length > 0) return (zoom, "", "zoom"); // ruling 7: Zoom role labels never become titles
         return null;
+    }
+
+    /// <summary>Zoom names are untrusted and land on Program: C0 and C1 control characters and the bidi embeddings, overrides and isolates
+    /// (U+202A-U+202E, U+2066-U+2069) are removed, then the ends are trimmed. Right-to-left letters and the plain direction marks stay.</summary>
+    public static string Clean(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var clean = new StringBuilder(text.Length);
+        foreach (var ch in text)
+            if (!char.IsControl(ch) && ch is not (>= '\u202A' and <= '\u202E') and not (>= '\u2066' and <= '\u2069')) clean.Append(ch);
+        return clean.ToString().Trim();
     }
 
     /// <summary>Every routed person for the rail and Manage people list, in slot order, each with what the operator needs to see: the name
@@ -83,6 +98,7 @@ public static class GraphicsTileNames
         foreach (var c in candidates.Where(c => c.IsPerson).OrderBy(c => c.SlotNumber).ThenBy(c => c.SourceId, StringComparer.Ordinal))
         {
             var label = c.SlotNumber is >= 1 and < 1000 ? "Input " + c.SlotNumber : c.SourceId;
+            if (c.IsSelf) { people.Add(new(c.SourceId, c.SlotNumber, label, "", "", [], "", false, SelfView)); continue; }
             if (Pick(c) is not var (name, _, origin)) { people.Add(new(c.SourceId, c.SlotNumber, label, "", "", [], "", false, "no-name")); continue; }
             var flags = JunkFlags(name);
             if (hidden.Contains(c.SourceId)) { people.Add(new(c.SourceId, c.SlotNumber, label, name, origin, flags, "", true, "hidden")); continue; }

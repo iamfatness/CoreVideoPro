@@ -29,6 +29,7 @@ public sealed partial class GraphicsPlayoutService
     public static string TileSkipText(string reason) => reason switch
     {
         "no-name" => "no name",
+        GraphicsTileNames.SelfView => "your own video never gets a tile name",
         "hidden" => "tile name hidden",
         "over-limit" => "more than " + GraphicsTileNames.MaxPlates + " people",
         NoRoomCode => "not enough room for more tile names",
@@ -294,8 +295,8 @@ public sealed partial class GraphicsPlayoutService
     private TaskCompletionSource? _syncDone;
     private readonly HashSet<string> _tileGroupDown = new(StringComparer.Ordinal);
     private readonly object _tileLock = new();
-    /// <summary>The Program and Preview scene ids (set by the view model): a Tile names row tied to one of them is "in use" (armed), so
-    /// its plates are pre-created; otherwise its hidden plates are released so other rows have room in the core's 32 instances.</summary>
+    /// <summary>The Program and Preview scene ids (set by the view model). Used only for an "All except" row (in use while a current scene
+    /// is not excepted); an "Only in" row is in use whatever these are (final review I2).</summary>
     public Func<IReadOnlyCollection<string>>? CurrentSceneIds { get; set; }
 
     /// <summary>Keep plates in step with the roster and the names. Coalesced: one running pass and at most one pending (latest state wins).
@@ -396,13 +397,19 @@ public sealed partial class GraphicsPlayoutService
         return all.Any(IsUp) || ShowsPending(rowId).Count > 0;
     }
 
-    /// <summary>The row is in use when its plates are on air, armed or cued, a Show is pending, or it is tied to the Program or Preview scene.</summary>
+    /// <summary>The row is in use when its plates are on air, armed or cued, a Show is pending, or it is tied. Final review I2: an "Only in"
+    /// row is in use whatever Program and Preview show, so its hidden plates stay pre-created (like P3's early-armed Only-in rows, within
+    /// the core's 32 instances; a person who does not fit gets "no-room"). The core enters tied graphics only at a cut and only if they
+    /// exist, so a cut that never passes Preview (Magic Scene, OHG, multiview solo, <c>scene.*</c>, a quick Take) must find them. An "All
+    /// except" row is in use while a current scene is not excepted. An untied row holds no hidden plates.</summary>
     private bool RowInUse(GraphicsPlaylistRow row, IEnumerable<NativeGraphicsInstance> mine)
     {
         if (mine.Any(i => IsUp(i) || i.CueRevision > 0 || i.ShowPending) || ShowsPending(row.Id).Count > 0) return true;
-        if (row.SceneTies is not { } ties || CurrentSceneIds?.Invoke() is not { } current) return false;
-        var tied = ties.Scenes.Select(t => t.SceneId).ToHashSet(StringComparer.Ordinal);
-        return ties.Mode == GraphicsSceneTies.Only ? current.Any(tied.Contains) : current.Any(id => !tied.Contains(id));
+        if (row.SceneTies is not { } ties) return false;
+        if (ties.Mode == GraphicsSceneTies.Only) return ties.Scenes.Count > 0;
+        if (CurrentSceneIds?.Invoke() is not { } current) return false;
+        var excepted = ties.Scenes.Select(t => t.SceneId).ToHashSet(StringComparer.Ordinal);
+        return current.Any(id => !excepted.Contains(id));
     }
 
     /// <summary>Plates whose Tile names row no longer exists (deleted or replaced) are removed.</summary>
@@ -435,7 +442,7 @@ public sealed partial class GraphicsPlayoutService
         var existing = mine.FirstOrDefault(i => i.InstanceId == id);
         var inUse = RowInUse(row, mine);
         if (!inUse) {
-            // Not on air, cued or tied to the current scenes: release a hidden plate so other rows have room.
+            // Not on air, cued or tied: release a hidden plate so other rows have room.
             if (existing is not null && !IsPresented(existing) && !IsArmed(existing) && !existing.ShowPending && existing.Visibility != "exiting") {
                 var released = await Send("graphics.instance.remove", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision }, cancellation);
                 return released.Accepted;

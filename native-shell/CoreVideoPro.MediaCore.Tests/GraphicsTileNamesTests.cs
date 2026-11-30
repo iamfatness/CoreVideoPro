@@ -54,6 +54,48 @@ public sealed class GraphicsTileNamesTests
         Assert.Contains(GraphicsTileNames.EmojiOnly, r.Plates[3].Flags);
     }
 
+    [Fact]
+    public void TheHostsOwnSelfViewNeverGetsAPlateEvenWhenRouted()
+    {
+        // Final review M1: the CoreVideo user's own video (Zoom's is_me) assigned to a Show Input is never named, not even with a Sources name.
+        var self = new GraphicsTileNameCandidate("zoom:1", 1, true, false, "Studio", "", "CoreVideo Bot", IsSelf: true);
+        var r = GraphicsTileNames.Resolve([self, Person("zoom:2", 2, null, "Ada")], None);
+        Assert.Equal("zoom:2", Assert.Single(r.Plates).SourceId);
+        Assert.Equal(("zoom:1", GraphicsTileNames.SelfView), (r.Skipped[0].SourceId, r.Skipped[0].Reason));
+        var people = GraphicsTileNames.People([self], None, new Dictionary<string, string>(), _ => "shown");
+        Assert.Equal(GraphicsTileNames.SelfView, Assert.Single(people).Reason);
+        Assert.Equal("", people[0].TileState);
+        Assert.Equal("your own video never gets a tile name", people[0].ReasonText);
+    }
+
+    [Fact]
+    public void TheCoresIsMeReachesTheRosterContext()
+    {
+        // The core's participant rows carry "isMe" (ZoomEngineRuntime/ZoomEngineState); the shell keeps it so the self-view can be excluded.
+        var raw = JsonSerializer.Deserialize<IReadOnlyList<RawParticipantEvent>>("""[{"userId":"1","displayName":"Bot","isMe":true},{"userId":"2","displayName":"Ada"}]""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var mapped = LiveProductionSync.MapRawParticipants(raw);
+        Assert.Equal([true, false], mapped.Select(p => p.IsMe));
+        var spine = JsonSerializer.Deserialize<ZoomMediaSpineParticipant>("""{"sdkUserId":"1","displayName":"Bot","isMe":true}""", new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.True(spine.IsMe);
+        var merged = ZoomMediaSpineSnapshotMerger.ToCaptureSnapshot(new ZoomMediaSpineNativeSnapshot { MeetingState = "in-meeting", Participants = [spine] });
+        Assert.True(Assert.Single(merged.Participants).IsMe);
+    }
+
+    [Fact]
+    public void ControlAndBidiOverrideCharactersNeverReachAPlate()
+    {
+        // Zoom names are untrusted and land on Program: C0/C1 controls and bidi embeddings, overrides and isolates are stripped; a right-to-left
+        // name itself is untouched.
+        var r = GraphicsTileNames.Resolve([
+            Person("a", 1, null, "Ada\u0007\u0000 \u202ELovelace\u202C"), Person("b", 2, "\u2066Bo\u2069", title: "C\u0085T\u001bO"),
+            Person("c", 3, null, "\u202E\u0001"), Person("d", 4, "مريم")], None);
+        Assert.Equal(("Ada Lovelace", "zoom"), (r.Plates[0].Name, r.Plates[0].Origin));
+        Assert.Equal(("Bo", "CTO"), (r.Plates[1].Name, r.Plates[1].Title));
+        Assert.Equal("مريم", r.Plates[2].Name);
+        Assert.Equal(("c", "no-name"), (Assert.Single(r.Skipped).SourceId, r.Skipped[0].Reason));
+    }
+
     [Theory]
     [InlineData("iPhone", GraphicsTileNames.DeviceName)]
     [InlineData("Zoom user", GraphicsTileNames.GenericName)]

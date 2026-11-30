@@ -502,11 +502,71 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         await service.SyncTileNamesAsync();
         Assert.Equal(2, Of("graphics.instance.create").Length);
         Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
-        // Off the tied scene the hidden plates are released again.
+        // Final review I2: off the tied scene a tied row keeps its hidden plates, so a later direct cut into the tied scene finds them.
         service.CurrentSceneIds = () => ["other"];
         Clear();
         await service.SyncTileNamesAsync();
+        Assert.Empty(Of("graphics.instance.remove"));
+        Assert.Equal(2, _state.Instances.Count);
+    }
+
+    // ---- final review I2: a tied row counts as in use, whatever Program and Preview show ----
+    private static readonly GraphicsPlaylistRow TiedRow = Row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] } };
+
+    [Fact] public async Task TiedRowPreCreatesHiddenPlatesWhileNeitherProgramNorPreviewIsATiedScene()
+    {
+        // A direct cut (Magic Scene, OHG, multiview solo, scene.* or a quick Take) into "interview" never passes Preview: the core enters
+        // tied plates only at the cut and only if they exist, so they must already be in the core, hidden and carrying the tie.
+        SetSources("Ada", "Bo");
+        var (_, service) = await Build(TiedRow);
+        service.CurrentSceneIds = () => ["opening"];
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        await service.SyncTileNamesAsync();
+        var creates = Of("graphics.instance.create");
+        Assert.Equal(2, creates.Length);
+        foreach (var (_, body) in creates) Assert.Equal("interview", Assert.Single(body.GetProperty("sceneIds").EnumerateArray()).GetString());
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+        Assert.All(_state.Instances, i => { Assert.Equal(0, i.ProgramRevision); Assert.Equal(0, i.CueRevision); });
+    }
+
+    [Fact] public async Task ArmPreCreatesTiedPlatesWithoutKnowingTheCurrentScenes()
+    {
+        SetSources("Ada", "Bo");
+        var (_, service) = await Build(TiedRow);
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]); // CurrentSceneIds never set (Engine off, Preview never observed)
+        var armed = await service.ArmTiedRowsAsync();
+        Assert.True(armed.Accepted, armed.Reason);
+        Assert.Equal(2, Of("graphics.instance.create").Length);
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task UntyingTheRowReleasesItsHiddenPlates()
+    {
+        SetSources("Ada", "Bo");
+        var (_, service) = await Build(TiedRow);
+        service.CurrentSceneIds = () => ["opening"];
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        await service.SyncTileNamesAsync();
+        Assert.Equal(2, _state.Instances.Count);
+        Assert.True(await _library!.SavePlaylistAsync([Row])); service.Observe(_state);
+        Clear();
+        await service.SyncTileNamesAsync();
         Assert.Equal(2, Of("graphics.instance.remove").Length);
+        Assert.Empty(_state.Instances);
+    }
+
+    [Fact] public async Task TiedRowAtTheInstanceCapSaysNoRoomPerPerson()
+    {
+        SetSources("Ada", "Bo");
+        _state = _state with { Instances = [.. Enumerable.Range(0, 31).Select(n => new NativeGraphicsInstance { InstanceId = "other-" + n, Revision = 1 })] };
+        var (_, service) = await Build(TiedRow);
+        service.CurrentSceneIds = () => ["opening"];
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        await service.SyncTileNamesAsync();
+        Assert.Single(Of("graphics.instance.create"));
+        Assert.Equal(32, _state.Instances.Count);
+        var skip = Assert.Single(service.TileSkipped);
+        Assert.Equal(("zoom:bo", GraphicsPlayoutService.NoRoomCode), (skip.SourceId, skip.Reason));
     }
 
     [Fact] public async Task CueSkipsRefusedPeopleAndReportsThemHonestly()

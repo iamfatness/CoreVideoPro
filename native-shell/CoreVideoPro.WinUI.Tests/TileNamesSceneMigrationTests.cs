@@ -69,12 +69,23 @@ public sealed class TileNamesSceneMigrationTests
     [Fact]
     public void PackMostUsedIsTheDefaultStyle()
     {
-        var catalog = new[] { T("a-title", "a"), T("b-title", "b"), T("b-name", "b"), T("c-x", "c") };
+        var catalog = new[] { T("a-title", "a"), T("a-tile-name", "a"), T("b-title", "b"), T("b-name", "b"), T("b-tile-name", "b"), T("c-x", "c") };
         var rows = new[] { Row("1", GraphicsPlaylistRow.Title, templateId: "b-title"), Row("2", GraphicsPlaylistRow.Title, templateId: "a-title"),
             Row("3", GraphicsPlaylistRow.Title, templateId: "b-name"), Row("4", GraphicsPlaylistRow.Title, templateId: "unknown") };
         Assert.Equal("b-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(rows, catalog));
         Assert.Equal("minimal-line-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate([], catalog));
         Assert.Equal("minimal-line-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(rows, []));
+    }
+
+    [Fact]
+    public void APackWithoutATileNameTemplateIsNeverTheDefaultStyle()
+    {
+        // Final review M6 (T10 M1): a user-installed pack with no <pack>-tile-name would make the migrated row's Show refused at Ensure.
+        var catalog = new[] { T("mine-title", "mine"), T("mine-name", "mine"), T("a-title", "a"), T("a-tile-name", "a") };
+        var mostlyMine = new[] { Row("1", GraphicsPlaylistRow.Title, templateId: "mine-title"), Row("2", GraphicsPlaylistRow.Title, templateId: "mine-name"),
+            Row("3", GraphicsPlaylistRow.Title, templateId: "a-title") };
+        Assert.Equal("a-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(mostlyMine, catalog));
+        Assert.Equal("minimal-line-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(mostlyMine[..2], catalog));
     }
 
     [Fact]

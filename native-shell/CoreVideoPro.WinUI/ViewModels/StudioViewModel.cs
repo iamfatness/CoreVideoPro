@@ -10653,6 +10653,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             // Output sessions are independent of Zoom capture. Keep observed state and
             // terminal-failure disarming current even when only local inputs are used.
             ApplyOutputLifecyclePatch(LiveProductionSync.MapSnapshotToStudioPatch(snapshot, BuildLiveProductionContext()));
+            // P4 final review I1: graphics are observed on every snapshot, Zoom capture or not. With Engine off (local cameras or NDI only)
+            // the strip, ON AIR / armed, Companion and OSC tally, the Tile names sync and its retry, tied-row arming and the migrations
+            // would otherwise advance only when an operator graphics action ran. (With capture on, the tail below observes them after the
+            // roster patch, so Tile names reads this snapshot's people.)
+            ObserveGraphicsState(snapshot.Graphics);
             LogIfSlow("notSubscribed");
             return;
         }
@@ -10695,7 +10700,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     RoleLabel = participant.RoleLabel,
                     BreakoutRoomName = participant.BreakoutRoomName,
                     IsActiveSpeaker = participant.IsActiveSpeaker,
-                    IsScreenSharing = participant.IsScreenSharing
+                    IsScreenSharing = participant.IsScreenSharing,
+                    IsMe = participant.IsMe
                 })
                 .ToList()
         };

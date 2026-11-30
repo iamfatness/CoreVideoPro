@@ -1732,7 +1732,7 @@ Smart tile names acceptance (P4; evidence `.superpowers/sdd/2026-11-28-graphics-
 - On a one-up scene Tile names stays armed and appears on the next multi-up cut: verified (Intro: `one-up`, `drawn false`; the Tiles scene again: `shown`).
 - A 16-up uses compact plates: UNVERIFIED with real feeds (unit-tested; 16 + 16 plates admitted, 30.16 MiB of 64 MiB).
 - Mac goldens for the 14 tile-name fixtures: UNVERIFIED, owner's Mac.
-- Follow-up: the shell's rail chip and Tile names sync lagged the core in the headless run until another graphics action; check on the real build.
+- Follow-up: the shell's rail chip and Tile names sync lagged the core in the headless run until another graphics action. Root cause (final review I1): the run had Engine off and `ApplySnapshotChanged` observed graphics only with Zoom capture on. Fixed: graphics are observed on every snapshot. A live re-run of the headless check is UNVERIFIED.
 
 Each from a cold open in under 3 clicks and 15 s: name a person on Program,
 edit a lower third's text, add a logo or title, see what is live versus staged
@@ -1926,8 +1926,12 @@ binding. Its template is the pack's full tile-name plate (`<pack>-tile-name`); t
 same pack. Show, Hide, Cue, the F-key, `graphics.row.toggle` and the row menu all act on the whole group.
 
 **Who gets a plate.** People only (assigned Show Inputs and routed Zoom participants of the Program and Preview scenes), at most 16.
+The CoreVideo user's own Zoom video (the SDK's `is_me`, carried as `Participant.IsMe`) never gets a plate even when routed; the
+People list says "your own video never gets a tile name" (`self-view`). Names are cleaned first: C0/C1 control characters and bidi
+embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069) are removed (`GraphicsTileNames.Clean`); right-to-left text stays.
 The core draws a plate only in a multi-up scene (2+ non-background video tiles of 90 px or more) and only on a person's own tile; a
-screen share gets none. A one-up scene leaves the row **armed**: up but not drawn, and not on air. It appears on the next multi-up
+screen share gets none. A "tile" is any non-fill video layer (a share, a clip, a capture), so one person beside slides or a media
+picture-in-picture of 90 px or more counts as multi-up and gets a plate (ruling 4, final review M2). A one-up scene leaves the row **armed**: up but not drawn, and not on air. It appears on the next multi-up
 cut. A camera with no frame hides its plate.
 
 **Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
@@ -1946,10 +1950,14 @@ two guests' tiles moves their plates. Names leave with the picture on any scene 
 inside one scene (a coordinator ruling, owner to confirm).
 
 **Group commands.** Show is `Ensure` of every plate then ONE `graphics.group.trigger {slotGroup, action, excludeIds}` (operator lane);
-Hide is one group trigger. Plates are created ahead only while the row is in use (on air, cued or tied to the Program or Preview
-scene), within the core's 32-instance cap; a person who does not fit is skipped with `no-room` or `video-off` and the reason is shown.
+Hide is one group trigger. Plates are created ahead only while the row is in use: on air, cued, or tied. An "Only in" row is always
+in use (final review I2): the core enters tied graphics only at a cut and only if they already exist, so a cut that never passes
+Preview (Magic Scene, OHG, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" row
+is in use while Program or Preview is a scene it does not except; an untied row holds no hidden plates. All within the core's
+32-instance cap; a person who does not fit is skipped with `no-room` or `video-off` and the reason is shown.
 Syncs are coalesced and run off the press path; a failed sync is logged and retried on the next snapshot. A Hide holds until the next
-Show.
+Show. Graphics state is observed on every snapshot, Zoom capture or not (final review I1: `ApplySnapshotChanged` used to skip it
+while Engine was off, so the chip, tally and sync went stale until an operator graphics action).
 
 **Layouts and ties.** A Tile names row can be a Shot Layout row (one entry per person with room; over-room plates are trimmed at cue with
 a named reason; the core's guarded layout limit is 32 cues) and takes scene ties (Only in, All except). A Lower third plus Tile names

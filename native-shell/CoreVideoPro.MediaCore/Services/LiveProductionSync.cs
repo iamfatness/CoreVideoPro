@@ -19,6 +19,8 @@ public static class LiveProductionSync
         public bool IsActiveSpeaker { get; init; }
         public bool IsScreenSharing { get; init; }
         public bool IsMuted { get; init; }
+        /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>).</summary>
+        public bool IsMe { get; init; }
         public string HealthLabel { get; init; } = "live";
         public string? PersistentId { get; init; }
         public long SourceGeneration { get; init; }
@@ -160,6 +162,7 @@ public static class LiveProductionSync
                     IsActiveSpeaker = isActiveSpeaker,
                     IsScreenSharing = participant.SharingScreen == true,
                     IsMuted = participant.Muted == true,
+                    IsMe = participant.IsMe == true,
                     HealthLabel = healthLabel,
                     PersistentId = string.IsNullOrWhiteSpace(participant.PersistentId)
                         ? null

@@ -324,18 +324,20 @@ public sealed partial class StudioViewModel
     /// <summary>The routed people a Tile names row may name: assigned Show Input slots of a person kind (Zoom participant, UVC, Blackmagic,
     /// AJA, NDI, SRT, RTMP) in slot order, then Fixed-route Zoom participants in the Program and Preview scenes. The Sources name is
     /// only what the operator typed (<c>_sourceDisplayNames</c>); the Zoom name is the participant's own. Screen, Media and Browser
-    /// inputs never qualify.</summary>
+    /// inputs never qualify. The CoreVideo user's own Zoom video is marked <c>IsSelf</c> and the resolver never names it (final review M1).</summary>
     internal IReadOnlyList<GraphicsTileNameCandidate> TileNameCandidates()
     {
         var people = new List<GraphicsTileNameCandidate>(); var seen = new HashSet<string>(StringComparer.Ordinal);
         string? Zoom(string sourceId) => RoomVideoParticipants.FirstOrDefault(p => "zoom:" + p.Id == sourceId)?.Name;
+        bool Self(string sourceId) => RoomVideoParticipants.Any(p => p.IsMe && "zoom:" + p.Id == sourceId);
         string? SourcesName(string sourceId) => _sourceDisplayNames.TryGetValue(sourceId, out var name) && !string.IsNullOrWhiteSpace(name) ? name : null;
         string Title(string sourceId) => _sourceSecondaryLines.TryGetValue(sourceId, out var title) ? title : "";
         foreach (var editor in ShowInputEditors.OrderBy(e => e.SlotNumber)) {
             if (!editor.IsAssigned || editor.SourceId is not { Length: > 0 } sourceId || !seen.Add(sourceId)) continue;
             var person = editor.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.UvcWebcam or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.Ndi or ShowInputKind.SrtIngest or ShowInputKind.RtmpIngest;
             if (!person) continue;
-            people.Add(new(sourceId, editor.SlotNumber, true, editor.Kind != ShowInputKind.ZoomParticipant, SourcesName(sourceId), Title(sourceId), Zoom(sourceId)));
+            people.Add(new(sourceId, editor.SlotNumber, true, editor.Kind != ShowInputKind.ZoomParticipant, SourcesName(sourceId), Title(sourceId), Zoom(sourceId),
+                IsSelf: editor.Kind == ShowInputKind.ZoomParticipant && Self(sourceId)));
         }
         var next = 1000; // Fixed routes follow the numbered slots
         foreach (var sceneId in new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal))
@@ -343,7 +345,7 @@ public sealed partial class StudioViewModel
                 if (route.Mode != SourceRouteMode.Fixed || !route.Visible || route.ParticipantId is not { Length: > 0 } pid) continue;
                 var sourceId = "zoom:" + pid;
                 if (!seen.Add(sourceId)) continue;
-                people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), Zoom(sourceId)));
+                people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), Zoom(sourceId), IsSelf: Self(sourceId)));
             }
         return people;
     }
@@ -389,7 +391,7 @@ public sealed partial class StudioViewModel
         }
         var people = TileNameCandidates();
         var strip = service.Strip;
-        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}")) + "#" +
+        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{(p.IsSelf ? "me" : "")}")) + "#" +
             string.Join('|', rows.Select(r => r.Id + ":" + r.TemplateId + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
             strip.OnProgram.Count + ":" + strip.Armed.Count + ":" + strip.Held.Count + ":" + (_bridge.LastSnapshot?.Graphics?.Instances.Count ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "");
         if (signature == _tileNamesSignature) return;
