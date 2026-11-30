@@ -10,6 +10,7 @@
 #include "graphics/GraphicsAutomation.h"
 #include "graphics/GraphicsSlots.h"
 #include "graphics/GraphicsSceneTies.h"
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <deque>
@@ -20,6 +21,11 @@
 
 namespace corevideo::graphics {
 class GraphicsTemplate;
+
+// Core graphics capacities (graphics operate P4): a Tile names group of up to
+// 16 plates beside 16 ordinary graphics. Revision keys are 3 per instance
+// (draft, cue, Program); nodes are 32 per instance on average.
+inline constexpr std::size_t kMaxGraphicsInstances = 32, kMaxRevisionKeys = 96, kMaxTemplateNodes = 1024;
 
 // Serialized by the core control owner. Render plans contain values/immutable
 // revisions only; raster workers never mutate this state. Compatibility looks

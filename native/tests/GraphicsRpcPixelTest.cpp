@@ -1246,16 +1246,17 @@ TEST(GraphicsCompositionPixel, AcceptedCuePixelsStaySeparateFromPrivateEditsAndP
   EXPECT_EQ(secondCue, pixels(false));
 }
 
-TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsWithoutLosingAcceptedPixels) {
+TEST(GraphicsCompositionPixel, ThirtyTwoProgramAndCueInstancesRefuseExcessRevisionsWithoutLosingAcceptedPixels) {
   using corevideo::rpc::Json;
   auto compositor = createGraphicsTestCompositor(); ASSERT_NE(compositor, nullptr);
   corevideo::graphics::GraphicsInstances graphics{"test-core"};
   int operation = 0, revisionClock = 0;
-  std::array<int, 8> revisions{};
+  constexpr int kCount = int(corevideo::graphics::kMaxGraphicsInstances);  // 32 (P4)
+  std::array<int, kCount> revisions{};
   const auto id = [](int index) { return "graphic-" + std::to_string(index + 1); };
   const auto command = [&](const std::string& type, int index, Json::Object payload) {
     payload["schemaVersion"] = 1; payload["requestId"] = "operation-" + std::to_string(++operation);
-    payload["clientId"] = "eight-instance-gpu-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = id(index);
+    payload["clientId"] = "thirty-two-instance-gpu-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = id(index);
     if (type != "graphics-instance-create") payload["expectedRevision"] = revisions[index];
     return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
   };
@@ -1274,7 +1275,7 @@ TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsW
     }
     return predicate();
   };
-  for (int index = 0; index < 8; ++index) {
+  for (int index = 0; index < kCount; ++index) {
     ASSERT_TRUE(command("graphics-instance-create", index, {{"templateId", "compact-solid"}, {"templateVersion", 1},
         {"scope", "global"}, {"fields", Json::Object{{"name", "Program " + std::to_string(index + 1)}}}}));
     revisions[index] = ++revisionClock;
@@ -1284,7 +1285,7 @@ TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsW
     return row.getNumber("firstDrawSubmittedFrame") > 0;
   }); }));
   const auto program = render(); ASSERT_FALSE(program.empty());
-  for (int index = 0; index < 8; ++index) {
+  for (int index = 0; index < kCount; ++index) {
     ASSERT_TRUE(command("graphics-instance-update", index, {{"target", "cue"},
         {"fields", Json::Object{{"name", "Cue " + std::to_string(index + 1)}}}}));
     revisions[index] = ++revisionClock;
@@ -1294,16 +1295,32 @@ TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsW
     return row.getNumber("cueRevision") == row.getNumber("revision");
   }); }));
   const auto cue = render(true); EXPECT_NE(program, cue);
-  for (int index = 0; index < 8; ++index) {
+  // Program + cue hold 64 distinct revision keys; one more private draft per
+  // instance fills the 96 (kMaxRevisionKeys): 3 per instance, all accepted.
+  for (int index = 0; index < kCount; ++index) {
+    ASSERT_TRUE(command("graphics-instance-update", index, {{"target", "cue"},
+        {"fields", Json::Object{{"name", "Draft " + std::to_string(index + 1)}}}})) << graphics.snapshot().get("lastResult")->stringify();
+    revisions[index] = ++revisionClock;
+  }
+  // A pending cue keeps the old draft resident, so any further edit would be
+  // the 97th key: refused, and nothing accepted is lost.
+  for (int index = 0; index < kCount; ++index) {
+    ASSERT_TRUE(command("graphics-instance-cue", index, {}));
     EXPECT_FALSE(command("graphics-instance-update", index, {{"target", "cue"},{"fields",Json::Object{{"name","Private excess"}}}}));
     EXPECT_EQ(graphics.snapshot().get("lastResult")->getString("reason"),"graphics-resident-revision-capacity");
   }
-  ASSERT_EQ(8u,rows().size());
+  ASSERT_EQ(size_t(kCount),rows().size());
   for(size_t index=0;index<rows().size();++index) {
-    const auto& row=rows()[index];EXPECT_EQ(double(index+1),row.getNumber("programRevision"));EXPECT_EQ(double(index+9),row.getNumber("cueRevision"));
-    EXPECT_EQ(row.getNumber("revision"),row.getNumber("cueRevision"));EXPECT_TRUE(row.get("programResource")->isObject());EXPECT_TRUE(row.get("cueResource")->isObject());
+    const auto& row=rows()[index];EXPECT_EQ(double(index+1),row.getNumber("programRevision"));
+    EXPECT_EQ(double(index+1+2*kCount),row.getNumber("revision"));EXPECT_TRUE(row.get("programResource")->isObject());
   }
-  EXPECT_EQ(program, render()); EXPECT_EQ(cue, render(true));
+  EXPECT_EQ(program, render());
+  ASSERT_TRUE(until([&] { return std::all_of(rows().begin(), rows().end(), [](const auto& row) {
+    return row.getNumber("cueRevision") == row.getNumber("revision");
+  }); })) << rows()[0].stringify() << " budget " << corevideo::graphics::GraphicsResourceBudget::process().counters().residentResources;
+  const auto drafts = render(true); EXPECT_NE(cue, drafts); EXPECT_NE(program, drafts);
+  for(const auto& row:rows()) EXPECT_TRUE(row.get("cueResource")->isObject());
+  EXPECT_EQ(program, render()); EXPECT_EQ(drafts, render(true));
   const auto budget = corevideo::graphics::GraphicsResourceBudget::process().counters();
   EXPECT_LE(budget.gpuBytes, budget.gpuLimit); EXPECT_LE(budget.cpuHighWater, budget.cpuLimit);
   EXPECT_LE(budget.preparationHighWater, 2u);

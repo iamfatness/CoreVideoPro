@@ -335,7 +335,7 @@ bool GraphicsInstances::revisionCapacity(const std::string& id,const Revision& c
     if(instanceId!=id) keys.insert(instance.draft->contentHash);
     for(const auto& revision:{instance.cue,instance.pendingCue,instance.program,instance.clockProgramPending}) if(revision) keys.insert(revision->contentHash);
   }
-  return keys.size()<=16;
+  return keys.size()<=kMaxRevisionKeys;
 }
 
 bool GraphicsInstances::nodeCapacity(const std::string& id,const Revision& candidate) const {
@@ -355,7 +355,7 @@ bool GraphicsInstances::nodeCapacity(const std::string& id,const Revision& candi
     total+=maximum;
   }
   if(!found) total+=count(candidate);
-  return total<=256;
+  return total<=kMaxTemplateNodes;
 }
 
 bool GraphicsInstances::finish(const std::string& id, bool accepted, const std::string& reason) {
@@ -649,7 +649,7 @@ bool GraphicsInstances::apply(const Json& command) {
   auto found = instances_.find(id);
   if (type == "graphics-instance-create") {
     if (found != instances_.end()) return finish(requestId, false, "instance-already-exists");
-    if (instances_.size() >= 8) return finish(requestId, false, "instance-capacity");
+    if (instances_.size() >= kMaxGraphicsInstances) return finish(requestId, false, "instance-capacity");
     const auto templateId = body->getString("templateId");
     Revision revision;
     if (const auto refusal = seedRevision(templateId, body->getNumber("templateVersion", 0), revision); !refusal.empty())

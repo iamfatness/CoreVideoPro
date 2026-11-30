@@ -1185,7 +1185,7 @@ the shell only saves the tie and shows it.
   a reason other than capacity, even while another row is capacity-unarmed.
 - **Limits.** Web page, Caption and Guest rows cannot be tied (they have per-show or per-person content); automation
   triggers are refused on a row tied to more than one scene, with the reason. A tied row is armed as a hidden instance, inside
-  the eight-instance cap per bus. When the cap is full the row stays saved and shows a lasting "Not armed" note; the shell
+  the core instance cap per bus (32 since P4, `kMaxGraphicsInstances`). When the cap is full the row stays saved and shows a lasting "Not armed" note; the shell
   re-arms it (bounded) when capacity changes.
 - **Layouts.** A layout that names a scene still works; see "Shot layouts and scene ties (P3)". Manage offers, never forces,
   converting layout rows into scene ties.
@@ -1577,8 +1577,12 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
 - Keep the private Play preview request and its clock out of the Program render plan and instance state.
 - Slot rules (replace, suspend, wait, Take arbitration, layout conflicts) live in the core only. The shell sends `slot` / `stack` and
   predicts hints from core state; it never evicts, suspends or reorders graphics itself, and a held graphic is never counted on air.
-- Instance capacity is eight per bus: entries are created lazily on Show / Cue and hidden ones are removed; a 10-guest roster
-  never pre-creates.
+- Instance capacity is 32 per bus (P4, `kMaxGraphicsInstances` in `GraphicsInstances.h`; raised from eight so a 16-plate Tile names
+  group fits beside 16 ordinary graphics). The same header caps distinct resident revision content keys at 96 (`kMaxRevisionKeys`,
+  3 per instance) and total template nodes at 1024 (`kMaxTemplateNodes`); `GraphicsResourceBudget` holds 96 residents and the GPU
+  limit stays 256 MiB, so a preparation that does not fit is refused with its capacity reason, never admitted over the limit. Every
+  graphics reply carries the full snapshot: 32 rows measured at P4 Task 1 (see that task report). Entries are created lazily on
+  Show / Cue and hidden ones are removed; a 10-guest roster never pre-creates.
 - Tie decisions live in the core only: one funnel (`observeProgramScene`, fed from `loadSceneGraph` on every cut path) and one
   decision function (`planCut`). The shell never enters, exits or holds a tied graphic and never infers a cut; it saves ties
   and renders `tiePreview` / `tieStays` / `sceneTies` from the snapshot.

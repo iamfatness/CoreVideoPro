@@ -247,12 +247,13 @@ queue admission; a busy owner does not make it wait.
 The preparation cache reserves an estimated scratch/result allocation before
 running work. Its 256 MiB accounting includes published and retired texture
 leases plus queued/in-flight preparation reservations. It has 32 pending slots
-and a 64-entry live/retiring limit; referenced results cannot disappear from
+and a 128-entry live/retiring limit (64 before P4); referenced results cannot disappear from
 accounting through eviction. Lookup hits update eviction recency. Failed results
 are sticky until content/device keys change. These are enforced allocation
 model bounds, not measurements of driver overhead or fleet performance.
 The count accommodates independent Program, accepted Cue, pending Cue and
-private resources for eight instances plus bounded GPU retirement. A 16-entry
+private resources for eight instances plus bounded GPU retirement (P4 raised the
+instance cap to 32 and the shared `GraphicsResourceBudget` resident count to 96). A 16-entry
 limit would pin eight Program plus eight Cue resources and prevent any private
 edit from preparing even when the byte budget has ample room.
 

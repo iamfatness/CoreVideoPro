@@ -275,7 +275,7 @@ animating; that is a known, accepted pop.
 **While a raster is preparing, the previous one is drawn, never a bare bar.**
 The overlay raster cache keys on band PIXEL SIZE, so one reflow resizes every
 band and sends every name back to "preparing" at once, and the raster queue
-is bounded (one serial worker, 32 queued, 64 resident). `holdLastRaster` on
+is bounded (one serial worker, 32 queued, 128 resident). `holdLastRaster` on
 `CompositorOverlayContent` (set only for name lines) makes
 `D3D11CompositorAdapter::drawOverlayLayer` keep the last ready raster per
 resolved layer id (`compositor/OverlayRasterRetention.h`, pruned after 120

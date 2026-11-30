@@ -758,7 +758,7 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
 
 CoreTextOverlayRaster::CoreTextOverlayRaster()
     : cache_([this](const Request& request) { return prepareRaster(request); },
-             256ull * 1024 * 1024, 32, {}, 64) {}
+             256ull * 1024 * 1024, 32, {}, 128) {}  // 128 live/retiring entries, as D3D11 (P4)
 
 CoreTextOverlayRaster::~CoreTextOverlayRaster() = default;
 
