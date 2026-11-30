@@ -43,6 +43,7 @@ public sealed partial class StudioViewModel
             BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this)
         };
         service.ProgramShowsZoomWindow = ProgramRoutesAZoomWindow;
+        service.RetireLegacyNameLine = RetireLegacyNameLineAsync;
         service.Changed += (_, _) => {
             OnPropertyChanged(nameof(GraphicsPlayoutStatus)); OnPropertyChanged(nameof(GraphicsPlayoutBusy));
             RefreshGuestEntries(service);
@@ -263,6 +264,12 @@ public sealed partial class StudioViewModel
     private void ReconcileLegacyNameLines()
     {
         if (_graphicsPlayout is null || !GraphicsLibrary.Loaded || !GraphicsLibrary.Document.NameEachTileMigrated) return;
+        if (_bridge.Supervisor.HostedReadOnly)
+        {
+            // A read-only host console never edits the saved scenes (round 2, N3); said once.
+            if (!_legacyRepairHostedLogged) { _legacyRepairHostedLogged = true; LaunchLog.Write("graphics: Name each tile: old name lines are not repaired from a read-only host console. It runs from the first writable console."); }
+            return;
+        }
         var rows = _graphicsPlayout.Playlist;
         var tileRowIds = rows.Where(r => r.Kind == GraphicsPlaylistRow.TileNames).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         if (tileRowIds.Count == 0) return;
@@ -279,6 +286,36 @@ public sealed partial class StudioViewModel
             }
         SaveProductionOutputPreferences();
         OnPropertyChanged(nameof(GalleryNameEachTile));
+        // Cleared in the model only is not cleared on air: push it, so a Program or Preview scene never keeps a line the model has dropped.
+        if (clear.Contains(ActiveSceneId) || clear.Contains(PreviewSceneId))
+            _ = SyncActiveSceneAsync("tile-names-legacy-line").ContinueWith(task => { if (task.IsFaulted) LaunchLog.Write("graphics: Name each tile: scene update failed: " + task.Exception?.GetBaseException().Message); }, TaskScheduler.Default);
+    }
+    private bool _legacyRepairHostedLogged;
+
+    /// <summary>The operator's Show (Program scene) or Cue (Preview scene) of Tile names: turn the scene's old per-tile name line off and send
+    /// the scene to the core BEFORE the plates are triggered, so no frame has both. Null when done (or nothing to do); else why it could not
+    /// (Show or Cue is then refused). A read-only host console does not edit scenes.</summary>
+    private async Task<string?> RetireLegacyNameLineAsync(string rowId, bool onProgram, CancellationToken cancellation)
+    {
+        if (_bridge.Supervisor.HostedReadOnly || !_startupBootstrap.AllowMediaCore) return null;
+        try
+        {
+            var retired = await CaptureUiOwnedAsync(() =>
+            {
+                var sceneId = onProgram ? ActiveSceneId : PreviewSceneId;
+                if (Scenes.FirstOrDefault(s => s.Id == sceneId) is not { DynamicGallery: { NameEachTile: true } gallery } scene) return null;
+                gallery.NameEachTile = false; SaveProductionOutputPreferences(); OnPropertyChanged(nameof(GalleryNameEachTile));
+                return scene.Name;
+            }, cancellation).ConfigureAwait(false);
+            if (retired is null) return null;
+            LaunchLog.Write($"graphics: Name each tile: turned off the old name line on scene '{retired}' with the Tile names {(onProgram ? "Show" : "Cue")}.");
+            await SyncActiveSceneAsync("tile-names-show").ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return $"The old name line could not be turned off before Tile names ({ex.Message}); nothing was shown.";
+        }
     }
 
     // ---- P4 Task 7: Tile names people ------------------------------------------------------------

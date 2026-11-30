@@ -863,4 +863,39 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         service.ObserveTileNames([Person("Ada", 1)]);   // Fix name gave her a Sources name
         Assert.Equal("", service.Status);
     }
+
+    // Round 2, N1: the operator's Show retires the scene's old name line in the SAME action, before the group trigger, so no frame has both.
+    [Fact] public async Task ShowRetiresTheLegacyLineBeforeTheGroupTrigger()
+    {
+        SetSources("Ada", "Bo");
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        var calls = new List<(string RowId, bool OnProgram, int TriggersSoFar)>();
+        service.RetireLegacyNameLine = (rowId, onProgram, _) => { calls.Add((rowId, onProgram, Of("graphics.group.trigger").Length)); return Task.FromResult<string?>(null); };
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Equal([("tile-names", true, 0)], calls);                 // asked once, for Program, before any trigger
+        Assert.Single(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task ShowIsRefusedWithNoTriggerWhenTheLegacyLineCannotBeRetired()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1)]);
+        service.RetireLegacyNameLine = (_, _, _) => Task.FromResult<string?>("The scene could not be updated.");
+        var result = await service.ShowTileNamesAsync("tile-names");
+        Assert.False(result.Accepted); Assert.Equal("The scene could not be updated.", result.Reason);
+        Assert.Empty(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task CueRetiresThePreviewSceneLineFirst()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1)]);
+        var calls = new List<(bool OnProgram, int CuesSoFar)>();
+        service.RetireLegacyNameLine = (_, onProgram, _) => { calls.Add((onProgram, Of("graphics.instance.cue").Length)); return Task.FromResult<string?>(null); };
+        await service.CueTileNamesAsync("tile-names");
+        Assert.Equal([(false, 0)], calls);
+    }
 }

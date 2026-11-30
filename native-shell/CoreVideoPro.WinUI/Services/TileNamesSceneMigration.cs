@@ -11,6 +11,7 @@ public static class TileNamesSceneMigration
     /// <summary>The backup tag: <c>&lt;document&gt;.pre-name-each-tile-&lt;yyyyMMddHHmmss&gt;.bak</c>. Deliberately not a prefix extension of the P2
     /// tag <c>pre-tile-names</c>: <c>BackupOnceAsync</c> matches by glob, and P2 would mistake this copy for its own.</summary>
     public const string BackupTag = "pre-name-each-tile";
+    public const string UntiedLine = "Tile names was not tied to any scene (it entered on no cut); it is now Only in:";
     public const string FallbackTemplate = "minimal-line-tile-name";
     private const int MaxSceneNameLength = 128;
 
@@ -38,13 +39,6 @@ public static class TileNamesSceneMigration
                 log.Add($"Scene '{scene.SceneName}': Name each tile could not become a tie because Tile names uses All except; set it in Manage.");
                 continue;
             }
-            if (existing is { SceneTies: null })
-            {
-                // An all-scenes row already applies here; narrowing it to the named scenes would silently drop every other scene.
-                migrated.Add(scene.SceneId);
-                log.Add($"Scene '{scene.SceneName}': Name each tile is covered: the Tile names row already applies in every scene.");
-                continue;
-            }
             var next = Add(current, scene.SceneId, scene.SceneName, defaultTileNameTemplate);
             if (next is null)
             {
@@ -54,6 +48,10 @@ public static class TileNamesSceneMigration
             current = next; migrated.Add(scene.SceneId);
             log.Add($"Scene '{scene.SceneName}': Name each tile became a Tile names tie.");
         }
+        // An untied row ("All scenes") enters on no cut. Converting it to "Only in" the named scenes is the ruling-10 narrowing; it is listed,
+        // never silent.
+        if (rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is { SceneTies: null } && current.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is { SceneTies: { } narrowed })
+            log.Add($"{UntiedLine} {string.Join(", ", narrowed.Scenes.Select(t => t.SceneName))}.");
         return (ReferenceEquals(current, rows) ? rows : current, migrated, log);
     }
 
@@ -92,14 +90,15 @@ public static class TileNamesSceneMigration
         (row.SceneTies is not { } ties || ties.Scenes.Any(s => s.SceneId == sceneId) == (ties.Mode == GraphicsSceneTies.Only));
 
     /// <summary>Scenes whose legacy per-tile name line (<c>NameEachTile</c>) can be turned off now, after the migration flag is set. A scene is
-    /// covered when the Tile names row is all scenes or lists it in Only; an All except row never covers (those scenes keep the line until the
-    /// operator uses the switch). The scene on Program is only released once Tile names plates are on Program (the operator acted) so
+    /// covered only when a cut into it would enter the row: the Tile names row lists it in Only (an untied row enters on no cut, and an All
+    /// except row never enters on one). Scenes under such a row keep the line until the
+    /// operator uses the switch. The scene on Program is only released once Tile names plates are on Program (the operator acted) so
     /// clearing never changes Program by itself; every other scene clears at once, which also repairs a crash between the two saves.</summary>
     public static IReadOnlyList<string> LegacyLinesToClear(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<(string SceneId, string SceneName, bool NameEachTile)> scenes,
         string? programSceneId, bool tilePlatesOnProgram)
     {
         if (rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { } row) return [];
-        bool Covered(string id) => row.SceneTies is null || row.SceneTies is { Mode: GraphicsSceneTies.Only } only && only.Scenes.Any(s => s.SceneId == id);
+        bool Covered(string id) => row.SceneTies is { Mode: GraphicsSceneTies.Only } only && only.Scenes.Any(s => s.SceneId == id);
         return scenes.Where(s => s.NameEachTile && (s.SceneId == programSceneId ? tilePlatesOnProgram : Covered(s.SceneId))).Select(s => s.SceneId).ToArray();
     }
 

@@ -50,14 +50,21 @@ public sealed class TileNamesSceneMigrationEffectiveTests : IDisposable
         Assert.Equal(["s9", "s1"], TileNamesSceneMigration.ToggleTie(only, "s1", "One", true, Style).Single().SceneTies!.Scenes.Select(s => s.SceneId));
     }
 
+    // Round 2 N2: an untied row enters on no cut, so the migration converts it to Only in the named scenes, and says so.
     [Fact]
-    public void MigrationNeverNarrowsAnAllScenesRow()
+    public void AnUntiedRowBecomesOnlyInTheNamedScenesAndALogLineSaysSo()
     {
-        var all = new[] { Row("tn", GraphicsPlaylistRow.TileNames) };
-        var (rows, migrated, log) = TileNamesSceneMigration.Migrate(all, On("s1"), Style);
-        Assert.Same(all[0], rows.Single()); Assert.Null(rows.Single().SceneTies);
-        Assert.Equal(["s1"], migrated);
-        Assert.Equal(["Scene 's1': Name each tile is covered: the Tile names row already applies in every scene."], log);
+        var untied = new[] { Row("tn", GraphicsPlaylistRow.TileNames) };
+        var (rows, migrated, log) = TileNamesSceneMigration.Migrate(untied, On("s1", "s2"), Style);
+        var tile = rows.Single();
+        Assert.Equal(GraphicsSceneTies.Only, tile.SceneTies!.Mode);
+        Assert.Equal(["s1", "s2"], tile.SceneTies.Scenes.Select(x => x.SceneId));
+        Assert.Equal(["s1", "s2"], migrated);
+        Assert.Contains(log, l => l.StartsWith(TileNamesSceneMigration.UntiedLine, StringComparison.Ordinal) && l.EndsWith("it is now Only in: s1, s2.", StringComparison.Ordinal));
+        // A cut into either scene would enter the row (the wire the shell sends the core).
+        var wire = GraphicsSceneTieRules.Wire(tile);
+        Assert.Equal(("scene", true), (wire.Scope, wire.FollowScene));
+        Assert.Equal(["s1", "s2"], wire.SceneIds.Order());
     }
 
     // ---- I1 / I2 ----
@@ -76,7 +83,8 @@ public sealed class TileNamesSceneMigrationEffectiveTests : IDisposable
         var rows = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("only", "s1")) };
         Assert.Equal(["s1"], TileNamesSceneMigration.LegacyLinesToClear(rows, Scenes(("s1", "S1", true), ("s2", "S2", true), ("s3", "S3", false)), "none", false));
         Assert.Empty(TileNamesSceneMigration.LegacyLinesToClear(rows, Scenes(("s1", "S1", false)), "none", false));
-        Assert.Equal(["s2"], TileNamesSceneMigration.LegacyLinesToClear([Row("tn", GraphicsPlaylistRow.TileNames)], Scenes(("s2", "S2", true)), "none", false));
+        // An untied row enters on no cut, so it covers nothing: the line stays until the operator acts.
+        Assert.Empty(TileNamesSceneMigration.LegacyLinesToClear([Row("tn", GraphicsPlaylistRow.TileNames)], Scenes(("s2", "S2", true)), "none", false));
     }
 
     [Fact]
@@ -172,6 +180,20 @@ public sealed class TileNamesSceneMigrationEffectiveTests : IDisposable
         Assert.Equal(before, await File.ReadAllBytesAsync(path));
         Assert.False(library.Document.NameEachTileMigrated);
         Assert.Contains(log, line => line.StartsWith("not run: the pre-migration backup could not be written", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunnerNarrowsAnUntiedRowAndListsItInTheNotice()
+    {
+        var (library, _) = await SavedShow([Guest(), Row("tn", GraphicsPlaylistRow.TileNames)]);
+        var log = new List<string>();
+        var result = await TileNamesSceneMigrationRunner.RunAsync(library, On("s1", "s2"), Style, log.Add, DateTime.Now);
+        Assert.True(result.Saved);
+        var tile = library.Document.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        Assert.Equal(GraphicsSceneTies.Only, tile.SceneTies!.Mode);
+        Assert.Equal(["s1", "s2"], tile.SceneTies.Scenes.Select(x => x.SceneId));
+        Assert.Contains("Tile names was not tied to any scene (it entered on no cut); it is now Only in: s1, s2.", result.Notice);
+        Assert.Contains(log, l => l.StartsWith(TileNamesSceneMigration.UntiedLine, StringComparison.Ordinal));
     }
 
     [Fact]

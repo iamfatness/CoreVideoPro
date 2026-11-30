@@ -160,7 +160,12 @@ public sealed partial class StudioViewModel
         if (!ReferenceEquals(after, before) && !await GraphicsLibrary.SavePlaylistAsync(after).ConfigureAwait(true)) throw new InvalidOperationException(GraphicsLibrary.Status);
         // The operator's own action on Tile names also retires the scene's old name line (review I1/I2): otherwise a scene the migration
         // skipped could never lose it, and Tile names would draw a second name beside it.
-        if (scene.DynamicGallery is { NameEachTile: true } gallery) { gallery.NameEachTile = false; SaveProductionOutputPreferences(); }
+        if (scene.DynamicGallery is { NameEachTile: true } gallery)
+        {
+            gallery.NameEachTile = false; SaveProductionOutputPreferences();
+            // The Preview monitor must not keep the line: push the scene now (Program is untouched unless it is the same scene, which the operator just chose).
+            if (_startupBootstrap.AllowMediaCore && !_bridge.Supervisor.HostedReadOnly) await SyncActiveSceneAsync("tile-names-switch").ConfigureAwait(true);
+        }
         OnPropertyChanged(nameof(GalleryNameEachTile));
         CommandStatus = enabled ? $"Tile names tied to {scene.Name}. Program is unchanged." : $"Tile names untied from {scene.Name}. Program is unchanged.";
     }

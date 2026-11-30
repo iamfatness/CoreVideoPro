@@ -208,9 +208,12 @@ registry mutex 60x/s").
 > and the operator's action also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same effective state.
 > A one-time, flag-guarded migration (`NameEachTileMigrated`, `TileNamesSceneMigrationRunner`, backup tag `pre-name-each-tile`, one
 > document write, logged in `launch.log`, not run on a read-only EngineHost console) turns each scene that had the option on into a
-> tie (an all-scenes row is never narrowed). The old line is turned off after that, on every launch, only where it cannot change
-> Program by itself: the scene on Program keeps it until Program leaves the scene or Tile names plates are on Program, and a scene
-> under an "All except" row keeps it until the operator uses the switch. The core's `tile-name:` emission and `style.nameEachTile`
+> tie. An untied ("All scenes") Tile names row enters on no cut, so it becomes "Only in" the migrated scenes, and the Manage notice
+> and launch.log say so; an "All except" row is skipped with a note. The old line is turned off after that, on every launch, only
+> where a cut would enter the row and it cannot change Program by itself: the scene on Program keeps it until Program leaves the
+> scene or Tile names plates are on Program, and the operator's Tile names Show (Program scene) or Cue (Preview scene) turns it off
+> and sends the scene to the core BEFORE the plates are triggered (no frame has both; if that update fails the Show is refused).
+> A scene under an "All except" row keeps it until the operator uses the switch. The core's `tile-name:` emission and `style.nameEachTile`
 > stay in code, unreachable by new shows; deleting them is a cleanup. The rest of this section is history.
 
 # Per-tile name line, "Name each tile" (#1073, 2026-10-31)

@@ -187,6 +187,11 @@ public sealed partial class GraphicsPlayoutService
         return hide ? await HideTileNamesAsync(rowId, cancellation) : await ShowTileNamesAsync(rowId, cancellation);
     }
 
+    /// <summary>P4 Task 10 (round 2): the operator's Show (Program) or Cue (Preview) of a Tile names row first turns off the old per-tile name
+    /// line of the scene it lands on, and has it sent to the core, so the line and the plates are never up together. Returns null when done or
+    /// nothing to do, else the reason it could not (the Show or Cue is then refused and nothing is triggered).</summary>
+    public Func<string, bool, CancellationToken, Task<string?>>? RetireLegacyNameLine { get; set; }
+
     private GraphicsPlaylistRow? TileRow(string rowId) => Row(rowId) is { Kind: GraphicsPlaylistRow.TileNames } row ? row : null;
 
     private async Task<NativeGraphicsOperationResult> ShowTileNames(string rowId, CancellationToken cancellation)
@@ -196,6 +201,7 @@ public sealed partial class GraphicsPlayoutService
         if (PlatesOf(rowId).Count == 0) return Refuse(NobodyNamedReason);
         var ready = await EnsurePlates(row, cancellation);
         if (ready.Ready == 0) return ready.Failure ?? Refuse(NoneStageableReason(ready.Skips));
+        if (RetireLegacyNameLine is { } retire && await retire(rowId, true, cancellation) is { } retireFailure) return Refuse(retireFailure);
         // The group trigger shows every instance of the group, so nobody who must not air may still be in it: a person whose tile name is
         // hidden (or who left) is hidden or removed first, under this same gate, before the trigger. A second pass removes the plates the
         // first one only hid (an undrawn plate has no exit to wait for).
@@ -247,6 +253,7 @@ public sealed partial class GraphicsPlayoutService
         await _library.LoadAsync();
         if (TileRow(rowId) is not { } row) return Refuse("That playlist row is not a Tile names row.");
         if (PlatesOf(rowId).Count == 0) return Refuse(NobodyNamedReason);
+        if (RetireLegacyNameLine is { } retire && await retire(rowId, false, cancellation) is { } retireFailure) return Refuse(retireFailure);
         // Per person, like Show: cue everyone who can be cued, skip the rest with their own reasons, never stop half way.
         var skips = new List<GraphicsTileNameSkip>(); NativeGraphicsOperationResult? failure = null; var cued = 0; NativeGraphicsOperationResult last = Refuse(NobodyNamedReason);
         var state = Available(); var free = CoreInstanceCap - state.Instances.Count;
