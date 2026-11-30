@@ -50,6 +50,30 @@ void GraphicsInstances::observeProgramScene(const std::string& onAirSceneId, boo
   publish();
 }
 
+void GraphicsInstances::observePreviewScene(const std::string& previewSceneId) {
+  previewSceneId_ = previewSceneId;
+  // graphics-cut-ties armed for one Preview scene never reaches another
+  // scene's cut (a layout cued, then Preview moved elsewhere).
+  if (!nextCutSceneId_.empty() && previewSceneId != nextCutSceneId_) {
+    nextCutSceneId_.clear();
+    nextCutSuppress_ = false;
+  }
+  publish();
+}
+
+void GraphicsInstances::projectPreview() {
+  tiePreview_.clear();
+  if (previewSceneId_.empty() || previewSceneId_ == "unloaded" || previewSceneId_ == programSceneId_ ||
+      programSceneId_ == "unloaded")
+    return;
+  // The same decision the cut makes (Review Focus 4): Preview shows exactly
+  // what the Take will bring, by construction.
+  const auto plan = planCut(programSceneId_, previewSceneId_, projectedRiders(),
+                            nextCutSceneId_ == previewSceneId_ && nextCutSuppress_);
+  tiePreview_.insert(plan.enter.begin(), plan.enter.end());
+}
+
+
 // One decision function. Per instance (riders, the graphics the Take presents,
 // skip every rule here; they meet the entering ties only in the slot
 // arbitration):

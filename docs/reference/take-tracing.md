@@ -46,6 +46,12 @@ measurement rather than from the product.
   in the bounded process log (which the support bundle already collects) and as
   a bounded 8-deep `takeRecords` node in `sessionState`. The outgoing plan is
   built once on the command thread; the render tick pays only a layer-id copy.
+- **THE SAME SCENE CHANGE DRIVES GRAPHICS SCENE TIES.** The `loadSceneGraph` scene-id
+  change that arms the take record also calls `GraphicsInstances::observeProgramScene`
+  (graphics operate P3), so tied graphics enter and exit on every cut path, with or
+  without `begin-take-transition`. During a cold-media hold the call is unsettled and
+  is repeated when the hold ends, so the cut lands when the incoming scene goes on air.
+  Contract: `docs/reference/volt-native-instances.md`, "Scene ties".
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real
   (re)subscribe or teardown, a cumulative `churn` count, and the REASON

@@ -74,6 +74,10 @@ class GraphicsInstances {
   // on-air id; the first id after "unloaded", a repeated id and an unsettled
   // observation are not cuts (GraphicsInstancesSceneTies.cpp).
   void observeProgramScene(const std::string& onAirSceneId, bool settled);
+  // Preview projection (P3 Task 4): MediaCore reports the Preview scene. A
+  // move to a scene other than the armed graphics-cut-ties scene drops that
+  // suppression. publish() then projects which tied rows the cut would enter.
+  void observePreviewScene(const std::string& previewSceneId);
   // Private monitor input, not an instance mutation, cue or Program revision.
   std::optional<modules::CompositorOverlayContent> authoringPreview(const rpc::Json& draft, bool* busy = nullptr);
   // Compile time of the last adopted private authoring revision (Designer timing).
@@ -233,6 +237,11 @@ class GraphicsInstances {
   };
   CutPlan planCut(const std::string& from, const std::string& to, const std::set<std::string>& riders, bool suppress) const;
   void applyCut(const std::string& from, const std::string& to);
+  // The riders a Take from the current state would present: the ordinary
+  // Take's winners plus every ready layout cue (a non-empty cueOwner).
+  std::set<std::string> projectedRiders() const;
+  // publish(): tiePreview_ = planCut(Program, Preview, projectedRiders, nextCut).enter.
+  void projectPreview();
   // The trigger-hide branch: a suspended graphic already off screen is cleared,
   // anything else plays its own exit. Cancels a pending Show.
   void hideForScene(Instance&);
@@ -240,6 +249,10 @@ class GraphicsInstances {
   void releaseSceneHold(Instance&);
   static bool sceneHeld(const Instance& instance) { return instance.suspendedBy.count(std::string(kSceneHold)) != 0; }
   std::string programSceneId_ = "unloaded";
+  // Preview projection (Task 4): the Preview scene, and planCut's enter set for a
+  // cut from Program to it, recomputed by publish() and drawn by the Preview pass.
+  std::string previewSceneId_;
+  std::set<std::string> tiePreview_;
   uint64_t cutSequence_ = 0;
   // Take precedence (Task 3). cutRiders_/cutSuppress_: what the last Take
   // presented and whether its layout plays out others; consumed by the next

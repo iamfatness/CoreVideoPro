@@ -3956,6 +3956,8 @@ bool MediaCore::applyPreviewScene(const rpc::Json& previewScene) {
   // own field; buildRenderPlanForScene is handed the right one per bus.
   previewTilesLayer_ = std::move(tiles);
   previewSceneActive_ = true;
+  // Scene ties (P3 Task 4): Preview shows the tied graphics the Take will bring.
+  graphicsInstances_.observePreviewScene(previewSceneId_);
   // A preview-scene change is structural; force the next render's event re-emit.
   previewStructureEmitted_ = false;
   syncStillMediaDesired();

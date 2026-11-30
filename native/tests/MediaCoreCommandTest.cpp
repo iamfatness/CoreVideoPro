@@ -11149,3 +11149,27 @@ TEST(MediaCoreCommand, LayoutTakeThatKeepsTheSceneDoesNotLeakItsRidersIntoTheNex
   ASSERT_TRUE(lastCut && lastCut->isObject());
   EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("entered")));
 }
+
+// Scene ties (P3 Task 4): set-preview-scene drives the Preview projection.
+TEST(MediaCoreCommand, PreviewSceneDrivesTheTiePreview) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(rig.create("t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true}, {"slot", "corner-tr"}}), 0.0);
+  const auto tiePreview = [](const Json& state) {
+    for (const auto& instance : state.get("graphics")->get("instances")->asArray())
+      if (instance.getString("instanceId") == "t") {
+        const auto* value = instance.get("tiePreview");
+        return value && value->isBool() && value->asBool();
+      }
+    return false;
+  };
+  const auto moved = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "panel"}, {"routes", Json::Array{}}}});
+  EXPECT_FALSE(tiePreview(moved));
+  const auto back = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  EXPECT_TRUE(tiePreview(back));
+  EXPECT_EQ("interview", back.get("graphics")->get("sceneTies")->getString("previewSceneId"));
+  rig.core->renderDisplayTick();
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));  // Program never shows it
+}

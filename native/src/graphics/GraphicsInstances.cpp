@@ -1009,7 +1009,15 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     // Preview draws a scene-scoped cue only on a scene it is tied to.
     if (preview && instance.ties.scoped() && !instance.ties.ties(plan.sceneId)) continue;
     if (instance.socialExpiresAtMs && (preview || now >= *instance.socialExpiresAtMs)) continue;
-    const auto revision = preview ? instance.cue : instance.program;
+    auto revision = preview ? instance.cue : instance.program;
+    auto resource = preview ? instance.cueResource : instance.programResource;
+    // Preview projection (P3 Task 4): a tied row the cut would enter draws its
+    // prepared draft like a cue. A real cue wins; Program is never touched.
+    if (preview && !revision && tiePreview_.count(instance.id) && instance.readyRevision == instance.draft->number &&
+        resourceMatches(instance.draftResource, instance.draft->contentHash)) {
+      revision = instance.draft;
+      resource = instance.draftResource;
+    }
     if (!revision) continue;
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
@@ -1027,7 +1035,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       })) continue;
     }
     auto content = layer(instance, *revision, plan.width, plan.height);
-    content.graphicsPreparedResource = preview ? instance.cueResource : instance.programResource;
+    content.graphicsPreparedResource = resource;
     if (content.graphicsPreparedResource && content.graphicsPreparedResource->crawl) {
       const auto& playback = *content.graphicsPreparedResource->crawl;
       const auto& clock = preview ? instance.cueCrawlClock : instance.crawlClock;
@@ -1758,6 +1766,21 @@ std::vector<std::string> GraphicsInstances::takeWinnerIds() const {
   return ids;
 }
 
+// Preview projection (P3 Task 4): the riders a Take from this state would
+// present. Ordinary winners, plus every layout cue (non-empty cueOwner) that is
+// ready, the condition unavailableLayoutCue checks at commit.
+std::set<std::string> GraphicsInstances::projectedRiders() const {
+  const auto winners = takeWinnerIds();
+  std::set<std::string> riders(winners.begin(), winners.end());
+  for (const auto& [id, instance] : instances_) {
+    if (instance.cueOwner.empty() || !instance.cued || !instance.cue || instance.pendingCue) continue;
+    if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) continue;
+    if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) continue;
+    riders.insert(id);
+  }
+  return riders;
+}
+
 // The graphics this Take presents are the next cut's riders (P3 Task 3): they
 // beat entering tied rows in interacting slots and skip that cut's exit,
 // hold and release rules.
@@ -1849,6 +1872,7 @@ bool GraphicsInstances::hasCue() const {
 }
 
 void GraphicsInstances::publish() {
+  projectPreview();
   const auto sortedIds = [](const std::set<std::string>& values) {
     Json::Array ids; for (const auto& id : values) ids.emplace_back(id); return ids;  // std::set: sorted
   };
@@ -1875,6 +1899,7 @@ void GraphicsInstances::publish() {
       {"sceneIds", sortedIds(instance.ties.sceneIds)}, {"exceptSceneIds", sortedIds(instance.ties.exceptSceneIds)},
       {"followScene", instance.ties.followScene},
       {"tieHold", instance.tieHiddenUntilEntry ? "hidden-until-entry" : ""}, {"tieRefusal", instance.tieRefusal},
+      {"tiePreview", tiePreview_.count(instance.id) != 0},
       {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
       {"occupiedSlot", instance.occupied ? std::string(graphicsSlotName(*instance.occupied)) : std::string{}},
       {"suspendedBy", suspendedIds(instance)},
@@ -1938,7 +1963,7 @@ void GraphicsInstances::publish() {
       {"configured", slotSettings_.configured}, {"revision", double(slotSettings_.revision)},
       {"occupancy", std::move(occupancy)}};
   // Scene ties (P3): the settled on-air scene and the last cut (null until one).
-  Json sceneTies = Json::Object{{"programSceneId", programSceneId_},
+  Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"previewSceneId", previewSceneId_},
       {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);

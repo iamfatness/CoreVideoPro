@@ -2,6 +2,7 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -1030,4 +1031,191 @@ TEST(GraphicsSceneTies, UnsettledObservationKeepsRidersForTheDeferredCut) {
   drawProgram(state);
   EXPECT_EQ("on-air", visibility(state, "c"));
   EXPECT_EQ(Ids{}, cutList(state, "exited"));
+}
+
+// Scene ties (P3 Task 4): Preview shows the tied graphics the cut will bring,
+// built from the same planCut as the cut itself.
+namespace {
+void preview(GraphicsInstances& state, const std::string& sceneId) { state.observePreviewScene(sceneId); }
+bool tiePreview(const GraphicsInstances& state, const std::string& id) {
+  const auto* value = rowFor(state, id).get("tiePreview");
+  return value && value->isBool() && value->asBool();
+}
+Ids previewed(const GraphicsInstances& state) {
+  Ids out;
+  for (const auto& item : state.snapshot().get("instances")->asArray())
+    if (const auto* value = item.get("tiePreview"); value && value->isBool() && value->asBool())
+      out.push_back(item.getString("instanceId"));
+  std::sort(out.begin(), out.end());
+  return out;
+}
+Ids sorted(Ids values) { std::sort(values.begin(), values.end()); return values; }
+
+// One Preview-vs-cut case: `arrange` leaves Program on its scene and Preview
+// on "interview"; `expected` is the set of rows Preview projects.
+struct PreviewCase {
+  std::string name;
+  std::function<void(GraphicsInstances&, double&)> arrange;
+  Ids expected;
+};
+std::vector<PreviewCase> previewCases() {
+  return {
+      {"entering tied row", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+         cut(state, "intro");
+         preview(state, "interview");
+       }, Ids{"t"}},
+      {"on air and tied to both scenes", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         ASSERT_EQ("on-air", visibility(state, "t"));
+         preview(state, "interview");
+       }, Ids{}},
+      {"yields to a ready rideTake cue", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "lower-third", {"interview"}));
+         ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+         cut(state, "intro");
+         ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+         preview(state, "interview");
+       }, Ids{}},
+      {"non-interacting cue leaves it entering", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+         ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+         cut(state, "intro");
+         ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+         preview(state, "interview");
+       }, Ids{"t"}},
+      {"graphics-cut-ties suppresses", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+         cut(state, "intro");
+         preview(state, "interview");
+         ASSERT_TRUE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", true}})) << reason(state);
+       }, Ids{}},
+      {"tieHold within the set", [](GraphicsInstances& state, double& now) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         ASSERT_TRUE(trigger(state, "t", "hide")) << reason(state);
+         now = 250; state.observe({});
+         ASSERT_EQ("hidden-until-entry", rowFor(state, "t").getString("tieHold"));
+         preview(state, "interview");
+       }, Ids{}},
+      {"rack order: the first tied Lower third wins", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t1", "lower-third", {"interview"}));
+         ASSERT_TRUE(createTied(state, "t2", "lower-third", {"interview"}));
+         cut(state, "intro");
+         preview(state, "interview");
+       }, Ids{"t1"}},
+  };
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, PreviewShowsEnteringTiedRowsAsCues) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  EXPECT_FALSE(tiePreview(state, "t"));
+  preview(state, "interview");
+  EXPECT_TRUE(tiePreview(state, "t"));
+  EXPECT_EQ("interview", sceneTies(state)->getString("previewSceneId"));
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "interview";
+  state.append(plan, true);
+  EXPECT_TRUE(hasLayer(plan, "t"));
+  // Program is untouched: the projection is Preview only.
+  corevideo::modules::CompositorRenderPlan program; program.sceneId = "intro";
+  state.append(program, false, {}, GraphicsInstances::ScopePass::Global);
+  EXPECT_FALSE(hasLayer(program, "t"));
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  // Preview on the Program scene, or on a scene the row does not tie: nothing.
+  preview(state, "intro");
+  EXPECT_FALSE(tiePreview(state, "t"));
+  corevideo::modules::CompositorRenderPlan same; same.sceneId = "intro";
+  state.append(same, true);
+  EXPECT_FALSE(hasLayer(same, "t"));
+  preview(state, "panel");
+  EXPECT_FALSE(tiePreview(state, "t"));
+}
+
+TEST(GraphicsSceneTies, PreviewNeedsAPreparedDraftAndARealCueWins) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto body = baseBody("t", "corner-tr");
+  body["scope"] = "scene"; body["sceneIds"] = strings({"interview"}); body["followScene"] = true;
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-create", std::move(body)))) << reason(state);
+  cut(state, "intro");
+  preview(state, "interview");
+  EXPECT_TRUE(tiePreview(state, "t"));  // the cut would enter it (pending)
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "interview";
+  state.append(plan, true);
+  EXPECT_FALSE(hasLayer(plan, "t"));  // nothing prepared to draw yet
+  prepareCurrent(state, "t");
+  corevideo::modules::CompositorRenderPlan ready; ready.sceneId = "interview";
+  state.append(ready, true);
+  EXPECT_TRUE(hasLayer(ready, "t"));
+  // A real cue of the row wins over the projected draft: one layer, the cue.
+  ASSERT_TRUE(cueFor(state, "t")) << reason(state);
+  corevideo::modules::CompositorRenderPlan cued; cued.sceneId = "interview";
+  state.append(cued, true);
+  EXPECT_EQ(1, std::count_if(cued.layers.begin(), cued.layers.end(), [](const auto& layer) { return layer.layerId == "graphics:t"; }));
+}
+
+TEST(GraphicsSceneTies, PreviewOmitsStayingYieldedSuppressedAndHeldRows) {
+  for (const auto& item : previewCases()) {
+    if (item.expected == Ids{"t"} || item.name.rfind("rack", 0) == 0) continue;
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    item.arrange(state, now);
+    EXPECT_FALSE(tiePreview(state, "t")) << item.name;
+    corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "interview";
+    state.append(plan, true);
+    EXPECT_FALSE(hasLayer(plan, "t")) << item.name;
+  }
+}
+
+TEST(GraphicsSceneTies, PreviewProjectionEqualsTheCut) {
+  for (const auto& item : previewCases()) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    item.arrange(state, now);
+    const auto before = previewed(state);
+    EXPECT_EQ(sorted(item.expected), before) << item.name;
+    state.promoteCuedForTake();
+    cut(state, "interview");
+    EXPECT_EQ(before, sorted(cutList(state, "entered"))) << item.name;
+  }
+}
+
+TEST(GraphicsSceneTies, TiedDraftIsPreparedWhileItsSceneIsOnPreview) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  auto body = baseBody("t", "corner-tr");
+  body["scope"] = "scene"; body["sceneIds"] = strings({"interview"}); body["followScene"] = true;
+  ASSERT_TRUE(state.apply(requestFor("t", "graphics-instance-create", std::move(body)))) << reason(state);
+  cut(state, "intro");
+  preview(state, "interview");
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "intro";
+  state.append(plan, false);
+  EXPECT_TRUE(std::any_of(plan.graphicsPreparations.begin(), plan.graphicsPreparations.end(),
+      [](const auto& layer) { return layer.layerId == "graphics:t"; }));
+  EXPECT_FALSE(rowFor(state, "t").get("cued")->asBool());
+}
+
+TEST(GraphicsSceneTies, CutTiesClearWhenPreviewMovesToAnotherScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"interview", "panel"}));
+  cut(state, "intro");
+  preview(state, "interview");
+  ASSERT_TRUE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", true}})) << reason(state);
+  EXPECT_FALSE(tiePreview(state, "t"));
+  preview(state, "interview");  // a repeat of the same Preview keeps it
+  EXPECT_EQ("interview", nextCut(state)->getString("sceneId"));
+  preview(state, "panel");  // Preview moved: the armed suppression is dropped
+  EXPECT_EQ("", nextCut(state)->getString("sceneId", "<missing>"));
+  EXPECT_FALSE(nextCut(state)->get("suppressEntries")->asBool());
+  EXPECT_TRUE(tiePreview(state, "t"));
+  preview(state, "interview");
+  EXPECT_TRUE(tiePreview(state, "t"));
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
 }
