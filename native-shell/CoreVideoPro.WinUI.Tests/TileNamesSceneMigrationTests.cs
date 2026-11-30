@@ -84,8 +84,12 @@ public sealed class TileNamesSceneMigrationTests
         var on = TileNamesSceneMigration.ToggleTie(start, "s2", "Two", true, Style);
         Assert.Equal(["s1", "s2"], on.Single().SceneTies!.Scenes.Select(s => s.SceneId));
         Assert.True(TileNamesSceneMigration.Tied(on, "s2"));
-        var off = TileNamesSceneMigration.ToggleTie(TileNamesSceneMigration.ToggleTie(on, "s1", "One", false, Style), "s2", "Two", false, Style);
-        Assert.Null(off.Single().SceneTies);
+        var off1 = TileNamesSceneMigration.ToggleTie(on, "s1", "One", false, Style);
+        Assert.Equal(["s2"], off1.Single().SceneTies!.Scenes.Select(s => s.SceneId));
+        // The last Only scene removed never turns the row into "all scenes": it becomes All except that scene (review I3).
+        var off = TileNamesSceneMigration.ToggleTie(off1, "s2", "Two", false, Style);
+        Assert.Equal(GraphicsSceneTies.Except, off.Single().SceneTies!.Mode);
+        Assert.Equal(["s2"], off.Single().SceneTies!.Scenes.Select(s => s.SceneId));
         Assert.False(TileNamesSceneMigration.Tied(off, "s2"));
         // Turning on twice does not duplicate.
         Assert.Single(TileNamesSceneMigration.ToggleTie(on, "s2", "Two", true, Style).Single().SceneTies!.Scenes, s => s.SceneId == "s2");

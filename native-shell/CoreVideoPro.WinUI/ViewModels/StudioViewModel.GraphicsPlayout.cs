@@ -148,6 +148,7 @@ public sealed partial class StudioViewModel
         RefreshTileNames(_graphicsPlayout);
         MaybeMigrateTileNames();
         MaybeMigrateNameEachTile();
+        ReconcileLegacyNameLines();
         var tied = GalleryNameEachTile;
         if (tied != _galleryNameTied) { _galleryNameTied = tied; OnPropertyChanged(nameof(GalleryNameEachTile)); }
     }
@@ -220,54 +221,64 @@ public sealed partial class StudioViewModel
 
     /// <summary>Runs once per show after the P2 Tile names migration has finished (or has nothing to do), so the two never save the playlist
     /// at the same time and the P3 layout offer (which waits for the P2 flag) sees the ties this adds. One <c>SavePlaylistAsync</c> writes the
-    /// rows and <c>NameEachTileMigrated</c>; a failed save or backup is logged and not retried this session. It never shows anything.</summary>
+    /// rows and <c>NameEachTileMigrated</c>; a failed save or backup is logged, shown in Manage and not retried this session. It never shows
+    /// anything and never touches Program: the legacy line is turned off separately (<see cref="ReconcileLegacyNameLines"/>). A hosted,
+    /// read-only console (EngineHost) does not run it: a running show owned by another console must not be edited from here.</summary>
     internal void MaybeMigrateNameEachTile()
     {
-        if (_nameEachTileMigrationAttempted || _tileNamesMigrationRunning || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        if (_nameEachTileMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
         var document = GraphicsLibrary.Document;
         if (document.NameEachTileMigrated) return;
-        // P2 still has layouts to move: let it finish first (it sets its flag, or logs why it did not).
-        if (!document.TileNamesMigrated && !_tileNamesMigrationAttempted && document.Playlist.Count > 0 && document.ShotLayouts.Count > 0) return;
+        if (_bridge.Supervisor.HostedReadOnly)
+        {
+            _nameEachTileMigrationAttempted = true;
+            LaunchLog.Write("graphics: Name each tile migration: not run: this console is a read-only host of a running show. It runs from the first writable console.");
+            return;
+        }
+        if (TileNamesSceneMigration.WaitsForTileNamesMigration(_tileNamesMigrationRunning, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.Playlist.Count, document.ShotLayouts.Count)) return;
         _nameEachTileMigrationAttempted = true;
-        _ = MigrateNameEachTileAsync(document);
+        _ = MigrateNameEachTileAsync();
     }
 
-    private async Task MigrateNameEachTileAsync(GraphicsShowDocument document)
+    private async Task MigrateNameEachTileAsync()
     {
-        void Log(string line) => LaunchLog.Write("graphics: Name each tile migration: " + line);
         try
         {
             var scenes = Scenes.Select(s => (s.Id, s.Name, s.DynamicGallery?.NameEachTile ?? false)).ToArray();
-            var (rows, migrated, lines) = TileNamesSceneMigration.Migrate(document.Playlist, scenes, GraphicsDefaultTileNameTemplate);
-            string? backup = null;
-            if (!ReferenceEquals(rows, document.Playlist))
-            {
-                // One backup, before the first write that changes the rows (an older build cannot read a tileNames row or scene ties).
-                try { (backup, var created) = await GraphicsLibrary.BackupOnceAsync(TileNamesSceneMigration.BackupTag, DateTime.Now); if (backup is not null) Log((created ? "backup written: " : "backup kept: ") + backup); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    Log("not run: the pre-migration backup could not be written (" + ex.Message + "). The show is unchanged.");
-                    return;
-                }
-            }
-            if (!await GraphicsLibrary.SavePlaylistAsync(rows, nameEachTileMigrated: true)) { Log("not saved: " + GraphicsLibrary.Status); return; }
-            foreach (var line in lines) Log(line);
-            if (migrated.Count == 0 && lines.Count == 0) return;
-            // The option itself goes off on the scenes that now carry the tie; persisting the scenes keeps it off after a restart.
-            foreach (var id in migrated)
-                if (Scenes.FirstOrDefault(s => s.Id == id)?.DynamicGallery is { } gallery) gallery.NameEachTile = false;
-            SaveProductionOutputPreferences();
-            OnPropertyChanged(nameof(GalleryNameEachTile));
-            var skipped = lines.Count - migrated.Count;
-            var notice = migrated.Count > 0 ? $"Name each tile moved to Tile names ties for {migrated.Count} scene{(migrated.Count == 1 ? "" : "s")}." : "Name each tile could not move to Tile names.";
-            if (skipped > 0) notice += $" {skipped} scene{(skipped == 1 ? "" : "s")} need setting in Manage (see launch.log).";
-            if (backup is not null) notice += $" The previous show is saved as {Path.GetFileName(backup)}; CoreVideo Pro v1.2.0 and older need it to open this show.";
-            TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? notice : TileNamesMigrationNotice + " " + notice;
+            var result = await TileNamesSceneMigrationRunner.RunAsync(GraphicsLibrary, scenes, GraphicsDefaultTileNameTemplate,
+                line => LaunchLog.Write("graphics: Name each tile migration: " + line), DateTime.Now);
+            if (result.Notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? result.Notice : TileNamesMigrationNotice + " " + result.Notice;
+            if (result.Saved) ReconcileLegacyNameLines();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Log($"failed: {ex.Message}");
+            LaunchLog.Write($"graphics: Name each tile migration failed: {ex.Message}");
         }
+    }
+
+    /// <summary>After the migration flag is set, turns the legacy per-tile name line (<c>NameEachTile</c>) off on scenes the Tile names row now
+    /// covers. Idempotent and run on every observation, so it also repairs a crash between the document save and the settings save. The scene on
+    /// Program keeps its line until Program leaves it or Tile names plates are on Program (the operator's Show), so this never changes Program
+    /// by itself; a scene under an All except row keeps its line until the operator uses the Name each tile switch.</summary>
+    private void ReconcileLegacyNameLines()
+    {
+        if (_graphicsPlayout is null || !GraphicsLibrary.Loaded || !GraphicsLibrary.Document.NameEachTileMigrated) return;
+        var rows = _graphicsPlayout.Playlist;
+        var tileRowIds = rows.Where(r => r.Kind == GraphicsPlaylistRow.TileNames).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        if (tileRowIds.Count == 0) return;
+        var scenes = Scenes.Select(s => (s.Id, s.Name, s.DynamicGallery?.NameEachTile ?? false)).ToArray();
+        if (!scenes.Any(s => s.Item3)) return;
+        var plates = _graphicsPlayout.Strip.OnProgram.Any(i => tileRowIds.Contains(i.RowId));
+        var clear = TileNamesSceneMigration.LegacyLinesToClear(rows, scenes, ActiveSceneId, plates);
+        if (clear.Count == 0) return;
+        foreach (var id in clear)
+            if (Scenes.FirstOrDefault(s => s.Id == id) is { DynamicGallery: { } gallery } scene)
+            {
+                gallery.NameEachTile = false;
+                LaunchLog.Write($"graphics: Name each tile: turned off the old name line on scene '{scene.Name}' (Tile names covers it).");
+            }
+        SaveProductionOutputPreferences();
+        OnPropertyChanged(nameof(GalleryNameEachTile));
     }
 
     // ---- P4 Task 7: Tile names people ------------------------------------------------------------

@@ -146,8 +146,8 @@ public sealed partial class StudioViewModel
     }
     /// <summary>#1073 control action <c>scene.tiles.names.set</c>: name each tile on/off
     /// for the Tiles scene in Preview. P4 ruling 10: that is now the Tile names row's "Only in" tie to the Preview scene (the row is
-    /// created when absent; an All except row has the scene removed from its list). It never sets <c>NameEachTile</c>, and Program is
-    /// unchanged. Refused (like every other Tiles action) when
+    /// created when absent; an All except row has the scene removed from its list). It clears the scene's legacy <c>NameEachTile</c> (an operator action, so a scene the migration skipped can
+    /// still lose it), and a tie edit never changes Program. Refused (like every other Tiles action) when
     /// Preview is not a Tiles scene.</summary>
     public async Task SetTilesNames(bool enabled)
     {
@@ -157,8 +157,10 @@ public sealed partial class StudioViewModel
         if (GraphicsLibrary.ReadOnly) throw new InvalidOperationException("The graphics show is read-only; Tile names cannot change.");
         var before = GraphicsPlayout.Playlist;
         var after = TileNamesSceneMigration.ToggleTie(before, scene.Id, scene.Name, enabled, GraphicsDefaultTileNameTemplate);
-        if (ReferenceEquals(after, before)) { OnPropertyChanged(nameof(GalleryNameEachTile)); return; }
-        if (!await GraphicsLibrary.SavePlaylistAsync(after).ConfigureAwait(true)) throw new InvalidOperationException(GraphicsLibrary.Status);
+        if (!ReferenceEquals(after, before) && !await GraphicsLibrary.SavePlaylistAsync(after).ConfigureAwait(true)) throw new InvalidOperationException(GraphicsLibrary.Status);
+        // The operator's own action on Tile names also retires the scene's old name line (review I1/I2): otherwise a scene the migration
+        // skipped could never lose it, and Tile names would draw a second name beside it.
+        if (scene.DynamicGallery is { NameEachTile: true } gallery) { gallery.NameEachTile = false; SaveProductionOutputPreferences(); }
         OnPropertyChanged(nameof(GalleryNameEachTile));
         CommandStatus = enabled ? $"Tile names tied to {scene.Name}. Program is unchanged." : $"Tile names untied from {scene.Name}. Program is unchanged.";
     }

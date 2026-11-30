@@ -202,12 +202,16 @@ guard works" from "every tick refuses `Conflict` while quietly taking the
 registry mutex 60x/s").
 
 > **Retired by P4 (2026-11, ruling 10).** The per-tile name line below is no longer reachable from the shell. "Name each tile" is
-> now the Tile names row (graphics rail): `scene.tiles.names.set` keeps its id and adds or removes the Preview scene in that
-> row's "Only in" scene ties (creating the row when absent; an "All except" row has the scene removed from its list; it never sets
-> `NameEachTile`). `previewTilesNamesOn` reads that tie. A one-time, flag-guarded migration (`NameEachTileMigrated`,
-> `TileNamesSceneMigration`, backup `pre-tile-names-scenes`, logged in `launch.log`) turns each scene that had the option on into a
-> tie and clears the option; a row already "All except" is logged and skipped. The core's `tile-name:` emission and
-> `style.nameEachTile` stay in code, unreachable; deleting them is a cleanup. The rest of this section is history.
+> now the Tile names row (graphics rail). `scene.tiles.names.set` keeps its id; the switch means "Tile names applies in this scene":
+> on adds the scene to the row's "Only in" ties (creating the row when absent; an all-scenes row is already on; an "All except" row has
+> the scene removed from its list), off removes it (an all-scenes row, or an Only row that empties, becomes "All except" this scene),
+> and the operator's action also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same effective state.
+> A one-time, flag-guarded migration (`NameEachTileMigrated`, `TileNamesSceneMigrationRunner`, backup tag `pre-name-each-tile`, one
+> document write, logged in `launch.log`, not run on a read-only EngineHost console) turns each scene that had the option on into a
+> tie (an all-scenes row is never narrowed). The old line is turned off after that, on every launch, only where it cannot change
+> Program by itself: the scene on Program keeps it until Program leaves the scene or Tile names plates are on Program, and a scene
+> under an "All except" row keeps it until the operator uses the switch. The core's `tile-name:` emission and `style.nameEachTile`
+> stay in code, unreachable by new shows; deleting them is a cleanup. The rest of this section is history.
 
 # Per-tile name line, "Name each tile" (#1073, 2026-10-31)
 
