@@ -86,20 +86,13 @@ internal static class OhgConformanceGoldens
         "SceneExists(conformance-scene)",
         "CueSceneWithRoutes(conformance-scene, ohg-box-1=3, ohg-box-2=null, ohg-host=1, ohg-reader=2)",
         "SetInputDisplayName(1, Cara Ames)",
+        "SetInputTitle(1, Oslo)",
         "SetInputDisplayName(2, Dev Blake)",
-        "SetInputDisplayName(3, Eve Cole)"
+        "SetInputTitle(2, Reno)",
+        "SetInputDisplayName(3, Eve Cole)",
+        "SetInputTitle(3, Lima)"
     };
 
-    /// <summary>#767: the first setNameplates whose plates carry a `location` makes the adapter say,
-    /// once per adapter lifetime, that the shell has no per-input lower-third title to put it on
-    /// (it used to be a silent no-op success). It rides the same tick as the plates, after the
-    /// name lines.</summary>
-    private static readonly string[] NameplateLocationNote =
-    {
-        "ReportStatus(nameplates: location line not applied (the shell has no per-input lower-third title))"
-    };
-
-    private static string[] WithNote(string[] look) => look.Concat(NameplateLocationNote).ToArray();
 
     /// <summary>The same look with an EMPTY box 1: both guest routes carry nobody and the plates
     /// name only the two chairs.</summary>
@@ -108,7 +101,9 @@ internal static class OhgConformanceGoldens
         "SceneExists(conformance-scene)",
         "CueSceneWithRoutes(conformance-scene, ohg-box-1=null, ohg-box-2=null, ohg-host=1, ohg-reader=2)",
         "SetInputDisplayName(1, Cara Ames)",
-        "SetInputDisplayName(2, Dev Blake)"
+        "SetInputTitle(1, Oslo)",
+        "SetInputDisplayName(2, Dev Blake)",
+        "SetInputTitle(2, Reno)"
     };
 
     /// <summary>The solo-host look resolving: ONE guest box (this look declares one), the host
@@ -118,7 +113,8 @@ internal static class OhgConformanceGoldens
     {
         "SceneExists(conformance-scene)",
         "CueSceneWithRoutes(conformance-scene, ohg-box-1=null, ohg-host=1, ohg-reader=null)",
-        "SetInputDisplayName(1, Cara Ames)"
+        "SetInputDisplayName(1, Cara Ames)",
+        "SetInputTitle(1, Oslo)"
     };
 
     private static string[] Sequence(params string[][] parts) => parts.SelectMany(part => part).ToArray();
@@ -144,7 +140,7 @@ internal static class OhgConformanceGoldens
             // placement adds nothing. The plates that follow are the same look resolving, not a
             // second placement.
             ["selecting a look applies its preset and both chairs"] =
-                Sequence(SeatingPreamble, LookPreviewCue, WithNote(FullLook)),
+                Sequence(SeatingPreamble, LookPreviewCue, FullLook),
 
             // INTENT: "An unseated chair is CLEARED, not left alone. `CONFORMANCE_SOLO_LOOK_ID`
             // seats the host chair and no reader chair, while the roster still holds a panelist in
@@ -157,7 +153,7 @@ internal static class OhgConformanceGoldens
             // chair alone. A sequence where `ohg-reader` were missing here, or still `=2`, would be
             // an adapter bug to FIX rather than pin — that is the whole point of reading first.
             ["a look with no reader chair clears ohg-reader"] =
-                Sequence(SeatingPreamble, LookPreviewCue, WithNote(EmptyBoxLook), LookPreviewCue, SoloHostLook),
+                Sequence(SeatingPreamble, LookPreviewCue, EmptyBoxLook, LookPreviewCue, SoloHostLook),
 
             // INTENT: "a host that declares `hasPreviewBus: false` must never receive
             // `setPreview`/`cut`/`auto` … and a cut must still put the staged source on program."
@@ -187,22 +183,21 @@ internal static class OhgConformanceGoldens
             // `setNameplates`/`setQuestion` must go out on a real change and stay silent otherwise."
             // Read out: plates for the host chair, the reader chair and the filled box; then two
             // silent ticks contributing NOTHING; then — the box cleared — the same look again with
-            // its guest route emptied and plates naming only the two chairs. Each plate is one
-            // facade call (display name); the location line is reported unapplied once (#767). The question overlay is null
+            // its guest route emptied and plates naming only the two chairs. Each plate is two
+            // facade calls (display name, then the location as the title, P4 ruling 11). The question overlay is null
             // throughout (no question feed is configurable in CONFORMANCE_CONFIG) and no headline is typed, so
             // setQuestion(null,false) and setHeadline({text:"",visible:false}) ride each plate change and the adapter
             // forwards NOTHING for them: no data changed and no visibility request moved (P1 Task 12: the
             // question no longer touches the caption, and neither overlay is ever re-shown by a re-send).
             ["nameplates and question emit on change and stay silent otherwise"] =
-                Sequence(SeatingPreamble, LookPreviewCue, WithNote(FullLook), EmptyBoxLook),
+                Sequence(SeatingPreamble, LookPreviewCue, FullLook, EmptyBoxLook),
 
             // INTENT: "The engine ticks continuously; a host that received work every tick would be
             // rebinding inputs and re-rastering overlays at tick rate, which is the churn class this
             // repo's own shell has a documented fail-fast from." Read out: the setup traffic and
             // NOTHING after it. The trailing three quiet ticks must add zero lines — a golden that
-            // grew a tail here would be that churn class arriving through the adapter. The initial nameplates report
-            // the unsupported location once. The second setGallery adds no status.
+            // grew a tail here would be that churn class arriving through the adapter. The second setGallery adds no status.
             ["a tick that changes nothing sends nothing"] =
-                Sequence(SeatingPreamble, LookPreviewCue, WithNote(EmptyBoxLook))
+                Sequence(SeatingPreamble, LookPreviewCue, EmptyBoxLook)
         };
 }

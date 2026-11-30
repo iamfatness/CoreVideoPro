@@ -52,6 +52,17 @@ public sealed class GraphicsDocumentStoreTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(Example with { SlotSettings = new() { ReplaceTiming = "sometime" } }));
     }
     [Fact]
+    public async Task NameEachTileMigratedFlagRoundTripsAndIsOmittedWhileFalse()
+    {
+        var store = new GraphicsDocumentStore(DocumentPath);
+        await store.SaveAsync(Example with { NameEachTileMigrated = true });
+        Assert.True((await new GraphicsDocumentStore(DocumentPath).LoadAsync()).Document.NameEachTileMigrated);
+        var plain = Path.Combine(_directory, "plain-name-each-tile.json");
+        await new GraphicsDocumentStore(plain).SaveAsync(Example);
+        Assert.DoesNotContain("nameEachTileMigrated", await File.ReadAllTextAsync(plain));
+        Assert.False((await new GraphicsDocumentStore(plain).LoadAsync()).Document.NameEachTileMigrated);
+    }
+    [Fact]
     public async Task TileNamesRowIsValidWithoutATemplate()
     {
         var store = new GraphicsDocumentStore(DocumentPath);

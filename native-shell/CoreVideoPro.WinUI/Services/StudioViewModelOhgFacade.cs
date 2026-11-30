@@ -78,6 +78,18 @@ public sealed class StudioViewModelOhgFacade : IOhgHostFacade
         return true;
     }
 
+    public bool SetInputTitle(int slot, string title)
+    {
+        if (!TryGetEditor(slot, out var editor) || !editor.IsAssigned || editor.SourceId is not { Length: > 0 } sourceId)
+        {
+            return false;
+        }
+
+        using var scope = ShowInputWriteScope.Enter("ohg.setNameplates");
+        _vm.SetSourceSecondaryLine(sourceId, title);  // blank clears it (back to the source's default line)
+        return true;
+    }
+
     public bool SceneExists(string sceneId)
         => !string.IsNullOrEmpty(sceneId) &&
            _vm.Scenes.Any(scene => string.Equals(scene.Id, sceneId, StringComparison.Ordinal));

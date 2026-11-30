@@ -3,6 +3,7 @@ using System.Text.Json;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
+using CoreVideoPro.WinUI.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels;
 
@@ -146,7 +147,11 @@ public sealed partial class StudioViewModel
         RefreshGuestEntries(_graphicsPlayout);
         RefreshTileNames(_graphicsPlayout);
         MaybeMigrateTileNames();
+        MaybeMigrateNameEachTile();
+        var tied = GalleryNameEachTile;
+        if (tied != _galleryNameTied) { _galleryNameTied = tied; OnPropertyChanged(nameof(GalleryNameEachTile)); }
     }
+    private bool _galleryNameTied;
 
     // ---- P2 Task 8: multi-guest shot layouts move to Tile names, once ----------------------------
     private bool _tileNamesMigrationAttempted;
@@ -182,6 +187,7 @@ public sealed partial class StudioViewModel
 
     private async Task MigrateTileNamesAsync(GraphicsShowDocument document)
     {
+        _tileNamesMigrationRunning = true;
         try
         {
             // Backs the document up once before it writes a tileNames row (an older build cannot read one), then saves rows, layouts
@@ -193,6 +199,74 @@ public sealed partial class StudioViewModel
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LaunchLog.Write($"graphics: Tile names migration failed: {ex.Message}");
+        }
+        finally { _tileNamesMigrationRunning = false; }
+    }
+    private bool _tileNamesMigrationRunning;
+
+    // ---- P4 Task 10 (ruling 10): "Name each tile" becomes a Tile names scene tie, once ------------
+    private bool _nameEachTileMigrationAttempted;
+
+    /// <summary>The Tile names style a new row gets: the pack most playlist rows use, else minimal-line.</summary>
+    internal string GraphicsDefaultTileNameTemplate() =>
+        TileNamesSceneMigration.DefaultTileNameTemplate(_graphicsPlayout?.Playlist ?? [], _bridge.LastSnapshot?.Graphics?.Templates ?? []);
+
+    /// <summary>The Sources "Name each tile" switch: the same tie change as <c>scene.tiles.names.set</c>; a refusal lands in the status line.</summary>
+    private async Task SetTilesNamesFromUiAsync(bool enabled)
+    {
+        try { await SetTilesNames(enabled); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { CommandStatus = ex.Message; OnPropertyChanged(nameof(GalleryNameEachTile)); }
+    }
+
+    /// <summary>Runs once per show after the P2 Tile names migration has finished (or has nothing to do), so the two never save the playlist
+    /// at the same time and the P3 layout offer (which waits for the P2 flag) sees the ties this adds. One <c>SavePlaylistAsync</c> writes the
+    /// rows and <c>NameEachTileMigrated</c>; a failed save or backup is logged and not retried this session. It never shows anything.</summary>
+    internal void MaybeMigrateNameEachTile()
+    {
+        if (_nameEachTileMigrationAttempted || _tileNamesMigrationRunning || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        var document = GraphicsLibrary.Document;
+        if (document.NameEachTileMigrated) return;
+        // P2 still has layouts to move: let it finish first (it sets its flag, or logs why it did not).
+        if (!document.TileNamesMigrated && !_tileNamesMigrationAttempted && document.Playlist.Count > 0 && document.ShotLayouts.Count > 0) return;
+        _nameEachTileMigrationAttempted = true;
+        _ = MigrateNameEachTileAsync(document);
+    }
+
+    private async Task MigrateNameEachTileAsync(GraphicsShowDocument document)
+    {
+        void Log(string line) => LaunchLog.Write("graphics: Name each tile migration: " + line);
+        try
+        {
+            var scenes = Scenes.Select(s => (s.Id, s.Name, s.DynamicGallery?.NameEachTile ?? false)).ToArray();
+            var (rows, migrated, lines) = TileNamesSceneMigration.Migrate(document.Playlist, scenes, GraphicsDefaultTileNameTemplate);
+            string? backup = null;
+            if (!ReferenceEquals(rows, document.Playlist))
+            {
+                // One backup, before the first write that changes the rows (an older build cannot read a tileNames row or scene ties).
+                try { (backup, var created) = await GraphicsLibrary.BackupOnceAsync(TileNamesSceneMigration.BackupTag, DateTime.Now); if (backup is not null) Log((created ? "backup written: " : "backup kept: ") + backup); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log("not run: the pre-migration backup could not be written (" + ex.Message + "). The show is unchanged.");
+                    return;
+                }
+            }
+            if (!await GraphicsLibrary.SavePlaylistAsync(rows, nameEachTileMigrated: true)) { Log("not saved: " + GraphicsLibrary.Status); return; }
+            foreach (var line in lines) Log(line);
+            if (migrated.Count == 0 && lines.Count == 0) return;
+            // The option itself goes off on the scenes that now carry the tie; persisting the scenes keeps it off after a restart.
+            foreach (var id in migrated)
+                if (Scenes.FirstOrDefault(s => s.Id == id)?.DynamicGallery is { } gallery) gallery.NameEachTile = false;
+            SaveProductionOutputPreferences();
+            OnPropertyChanged(nameof(GalleryNameEachTile));
+            var skipped = lines.Count - migrated.Count;
+            var notice = migrated.Count > 0 ? $"Name each tile moved to Tile names ties for {migrated.Count} scene{(migrated.Count == 1 ? "" : "s")}." : "Name each tile could not move to Tile names.";
+            if (skipped > 0) notice += $" {skipped} scene{(skipped == 1 ? "" : "s")} need setting in Manage (see launch.log).";
+            if (backup is not null) notice += $" The previous show is saved as {Path.GetFileName(backup)}; CoreVideo Pro v1.2.0 and older need it to open this show.";
+            TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? notice : TileNamesMigrationNotice + " " + notice;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Log($"failed: {ex.Message}");
         }
     }
 

@@ -31,6 +31,10 @@ public interface IOhgHostFacade
     /// assigned.</summary>
     bool SetInputDisplayName(int slot, string name);
 
+    /// <summary>P4 ruling 11: set the Show Input's Sources secondary line (the title Tile names and lower thirds read) from a nameplate's
+    /// location; a blank title clears it. False when the slot is not assigned.</summary>
+    bool SetInputTitle(int slot, string title);
+
     /// <summary>Does a scene with this id exist right now?</summary>
     bool SceneExists(string sceneId);
 

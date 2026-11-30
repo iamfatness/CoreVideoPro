@@ -97,6 +97,15 @@ public sealed class OhgHostAdapterTests
             return true;
         }
 
+        public List<(int Slot, string Title)> Titles { get; } = [];
+        public bool SetInputTitle(int slot, string title)
+        {
+            Guard(nameof(SetInputTitle));
+            if (!AssignableSlots.Contains(slot)) return false;
+            Titles.Add((slot, title));
+            return true;
+        }
+
         public bool SceneExists(string sceneId)
         {
             Guard(nameof(SceneExists));
@@ -496,26 +505,20 @@ public sealed class OhgHostAdapterTests
     }
 
     [Fact]
-    public async Task SetNameplates_SetsDisplayNamePerPlateAndReportsTheUnappliedLocationOnce()
+    public async Task SetNameplatesWritesNameAndLocationAsTitle()
     {
         var (adapter, facade, log) = Build();
 
         var refusal = await adapter.ApplyAsync(Cmd("setNameplates", """
-            [[{"position":{"kind":"host"},"slot":1,"name":"Ada","location":"Helsinki","tone":"host"},
-              {"position":{"kind":"box","box":2},"slot":5,"name":"Bo","location":"Oslo","tone":"guest"}]]
+            [[{"position":{"kind":"host"},"slot":1,"name":"Ada","location":"Nairobi","tone":"host"},
+              {"position":{"kind":"box","box":2},"slot":5,"name":"Bo","location":"","tone":"guest"}]]
             """));
 
         Assert.Null(refusal);
         Assert.Equal(new[] { (1, "Ada"), (5, "Bo") }, facade.DisplayNames);
-        // #767: the location line used to be answered with a silent no-op SUCCESS. The shell has
-        // no per-input lower-third title, so the gap is now operator-visible, once.
-        Assert.Equal(OhgHostAdapter.NameplateLocationNote, Assert.Single(facade.StatusLines));
-        Assert.Contains(OhgHostAdapter.NameplateLocationNote, log);
-
-        Assert.Null(await adapter.ApplyAsync(Cmd("setNameplates", """
-            [[{"position":{"kind":"host"},"slot":1,"name":"Ada","location":"Tampere","tone":"host"}]]
-            """, seq: 2)));
-        Assert.Single(facade.StatusLines);
+        // P4 ruling 11: the location rides as the title; a blank one clears it. No "location not applied" note any more.
+        Assert.Equal(new[] { (1, "Nairobi"), (5, "") }, facade.Titles);
+        Assert.Empty(facade.StatusLines);
     }
 
     [Fact]

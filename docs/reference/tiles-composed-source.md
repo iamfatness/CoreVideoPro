@@ -201,6 +201,14 @@ staying live across many ticks keeps the SAME registry identity — pinned by
 guard works" from "every tick refuses `Conflict` while quietly taking the
 registry mutex 60x/s").
 
+> **Retired by P4 (2026-11, ruling 10).** The per-tile name line below is no longer reachable from the shell. "Name each tile" is
+> now the Tile names row (graphics rail): `scene.tiles.names.set` keeps its id and adds or removes the Preview scene in that
+> row's "Only in" scene ties (creating the row when absent; an "All except" row has the scene removed from its list; it never sets
+> `NameEachTile`). `previewTilesNamesOn` reads that tie. A one-time, flag-guarded migration (`NameEachTileMigrated`,
+> `TileNamesSceneMigration`, backup `pre-tile-names-scenes`, logged in `launch.log`) turns each scene that had the option on into a
+> tie and clears the option; a row already "All except" is logged and skipped. The core's `tile-name:` emission and
+> `style.nameEachTile` stay in code, unreachable; deleting them is a cleanup. The rest of this section is history.
+
 # Per-tile name line, "Name each tile" (#1073, 2026-10-31)
 
 Owner request (live show, 2026-10-31): "a lower third for each person in a

@@ -1747,7 +1747,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // #1073: per-tile name line, the Tiles option "Name each tile". Same
     // UpdateGallery path as every other wall option (persisted with the scene,
     // re-sent to the core on the next sync as style.nameEachTile).
-    public bool GalleryNameEachTile { get => PreviewScene.DynamicGallery?.NameEachTile ?? false; set => UpdateGallery(s => s.NameEachTile = value); }
+    /// <summary>P4 ruling 10: "the Preview scene is in the Tile names row's Only ties". Setting it adds or removes that tie (never <c>NameEachTile</c>).</summary>
+    public bool GalleryNameEachTile
+    {
+        get => _graphicsPlayout is not null && PreviewScene.DynamicGallery is not null && TileNamesSceneMigration.Tied(_graphicsPlayout.Playlist, PreviewSceneId);
+        set { if (value == GalleryNameEachTile) return; _ = SetTilesNamesFromUiAsync(value); }
+    }
 
     public IReadOnlyList<Participant> RoomVideoParticipants { get; private set; }
 

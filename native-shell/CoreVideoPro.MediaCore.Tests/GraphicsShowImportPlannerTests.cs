@@ -510,13 +510,14 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
         var package = await Pkg(FullShow());
         var target = new GraphicsShowDocument
         {
-            ShowId = "my-show", Authority = "volt", TileNamesMigrated = true, SceneTieOfferDismissed = true,
+            ShowId = "my-show", Authority = "volt", TileNamesMigrated = true, SceneTieOfferDismissed = true, NameEachTileMigrated = true,
             StylePresets = new Dictionary<string, LowerThirdAppearance> { ["p1"] = new() },
             Brand = Json("{\"x\":1}"), SourceOverrides = Json("{\"y\":2}"),
             Metadata = new Dictionary<string, JsonElement> { ["future"] = Json("true") },
         };
         var result = Apply(GraphicsShowImportPlanner.Plan(package, Target(target), null));
         Assert.Equal(("my-show", "volt", true, true), (result.ShowId, result.Authority, result.TileNamesMigrated, result.SceneTieOfferDismissed));
+        Assert.True(result.NameEachTileMigrated);   // P4 Task 10: excluded from show files; an import keeps this show's flag
         Assert.Same(target.Cues, result.Cues);
         Assert.Same(target.AutomationRules, result.AutomationRules);
         Assert.Same(target.StylePresets, result.StylePresets);

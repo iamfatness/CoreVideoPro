@@ -150,3 +150,12 @@ never as a level flag. Nothing on the host path writes `CaptionText` any more. R
   may only change a scene layer's source on an operator gesture — a ComboBox list
   refresh that lands on the blank placeholder is ignored (`LayerSourceSelectionPolicy`,
   log `by=operator` / `by=refresh-ignored`).
+
+## `setNameplates` writes the name and the title (P4 Task 10, ruling 11)
+
+`setNameplates` writes each plate's `name` to the Show Input's Sources name (as before) **and** its `location` to the
+Sources secondary line (the title) through `IOhgHostFacade.SetInputTitle` (blank clears it). The Tile names row then draws
+both: name, and the location as the title. There is no special path: a plate already on air takes the new text only
+through Update, like every other Sources edit, and an undrawn plate takes it at once (`whileUndrawn`). The old "location
+line not applied" status (`NameplateLocationNote`, #767) is gone. The engine side is unchanged; the conformance goldens
+(`OhgConformanceGoldens`) now record `SetInputTitle` after each `SetInputDisplayName`.

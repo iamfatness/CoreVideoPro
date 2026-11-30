@@ -362,7 +362,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 _vm.ClearTilesOverride(Str(args, 0));
                 return ControlInvokeResult.Success;
             case "scene.tiles.names.set":
-                _vm.SetTilesNames(Bool(args, 0));
+                await _vm.SetTilesNames(Bool(args, 0)).ConfigureAwait(true);
                 return ControlInvokeResult.Success;
             case "view.setMode":
                 if (!ViewModeContract.TryNormalize(Str(args, 0), out var viewMode))
@@ -1189,7 +1189,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             CommandStatus = _vm.CommandStatus,
             ActiveSceneId = _vm.ActiveSceneId,
             PreviewSceneId = _vm.PreviewSceneId,
-            PreviewTilesNamesOn = _vm.PreviewScene.DynamicGallery?.NameEachTile ?? false,
+            PreviewTilesNamesOn = _vm.PreviewScene.DynamicGallery is not null && _vm.GalleryNameEachTile,
             ViewMode = _vm.ViewMode.ToString(),
             MultiviewLayoutMode = _vm.MultiviewLayoutMode,
             MultiviewTileCount = _vm.MultiviewTileCount,

@@ -145,12 +145,22 @@ public sealed partial class StudioViewModel
         GalleryMembershipMode = enabled ? "eligible" : "manual";
     }
     /// <summary>#1073 control action <c>scene.tiles.names.set</c>: name each tile on/off
-    /// for the Tiles scene in Preview. Refused (like every other Tiles action) when
+    /// for the Tiles scene in Preview. P4 ruling 10: that is now the Tile names row's "Only in" tie to the Preview scene (the row is
+    /// created when absent; an All except row has the scene removed from its list). It never sets <c>NameEachTile</c>, and Program is
+    /// unchanged. Refused (like every other Tiles action) when
     /// Preview is not a Tiles scene.</summary>
-    public void SetTilesNames(bool enabled)
+    public async Task SetTilesNames(bool enabled)
     {
         RequireTilesPreview();
-        GalleryNameEachTile = enabled;
+        var scene = PreviewScene;
+        await GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+        if (GraphicsLibrary.ReadOnly) throw new InvalidOperationException("The graphics show is read-only; Tile names cannot change.");
+        var before = GraphicsPlayout.Playlist;
+        var after = TileNamesSceneMigration.ToggleTie(before, scene.Id, scene.Name, enabled, GraphicsDefaultTileNameTemplate);
+        if (ReferenceEquals(after, before)) { OnPropertyChanged(nameof(GalleryNameEachTile)); return; }
+        if (!await GraphicsLibrary.SavePlaylistAsync(after).ConfigureAwait(true)) throw new InvalidOperationException(GraphicsLibrary.Status);
+        OnPropertyChanged(nameof(GalleryNameEachTile));
+        CommandStatus = enabled ? $"Tile names tied to {scene.Name}. Program is unchanged." : $"Tile names untied from {scene.Name}. Program is unchanged.";
     }
     public void AssignTilesSlot(int slot, string sourceId)
     {

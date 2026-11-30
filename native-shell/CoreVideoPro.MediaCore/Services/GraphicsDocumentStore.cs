@@ -75,6 +75,11 @@ public sealed record GraphicsShowDocument
     /// Additive in schema 3; absent (false) in every older document, and omitted again while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TileNamesMigrated { get; init; }
+    /// <summary>P4 Task 10: the one-time move of the per-scene "Name each tile" option to Tile names scene ties has run for this show.
+    /// Additive in schema 3; omitted while false. Show files do not carry it: an import keeps this show's flag (a package's scenes are
+    /// matched by name and its rows arrive with their own ties, so the option is never re-read from a file).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NameEachTileMigrated { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }

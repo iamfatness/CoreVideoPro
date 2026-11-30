@@ -18,6 +18,22 @@ public sealed partial class StudioViewModel
         RefreshProgramLowerThirdKeyPosition();
     }
 
+    /// <summary>Sets only the Sources secondary line (title) of a source, leaving its name alone. Blank clears it back to the source's
+    /// default line. Persisted like <see cref="ApplySourceLowerThirdText"/>.</summary>
+    public void SetSourceSecondaryLine(string? sourceId, string? title)
+    {
+        if (string.IsNullOrWhiteSpace(sourceId)) return;
+        var trimmed = title?.Trim();
+        bool changed;
+        if (string.IsNullOrEmpty(trimmed)) changed = _sourceSecondaryLines.Remove(sourceId);
+        else if (_sourceSecondaryLines.TryGetValue(sourceId, out var existing) && existing == trimmed) changed = false;
+        else { _sourceSecondaryLines[sourceId] = trimmed; changed = true; }
+        if (!changed) return;
+        SaveProductionOutputPreferences();
+        ScheduleShowInputRefresh();
+        RefreshProgramLowerThirdKeyPosition();
+    }
+
     private LowerThirdSource SourceWithOperatorText(string sourceId, string name, string title, string org, bool active, bool screen)
     {
         var text = SourceLowerThirdText.Resolve(_sourceSecondaryLines, sourceId, title, org);

@@ -45,6 +45,12 @@ internal sealed class RecordingOhgHostFacade : IOhgHostFacade
         return true;
     }
 
+    public bool SetInputTitle(int slot, string title)
+    {
+        _records.Add($"SetInputTitle({slot}, {title})");
+        return true;
+    }
+
     public bool SceneExists(string sceneId)
     {
         _records.Add($"SceneExists({sceneId})");
