@@ -13,6 +13,12 @@ public static class GraphicsShowFileWords
     public static string NeedsBuiltIn(string templateId, int version) => $"Needs the built-in template {templateId} v{version}.";
     public static string Damaged(string entry) => $"The file is damaged or was changed after export: {entry}.";
     public static string NewerFormat(int format) => $"This file was made by a newer CoreVideo Pro (format {format}). Update this app to import it.";
+    public const string TooLarge = "The file is larger than 64 MiB.";
+    public const string Expands = "The file expands too far to be a show graphics file.";
+    public const string ChooseFile = "Choose a full path to a .cvpgraphics file.";
+    public const string ChooseAssetFolder = "Choose a full path for the graphics image folder.";
+    public static string AssetNeedsRepair(string name) => $"A graphics asset on this PC needs repair: {name}.";
+    public static string CouldNotRead(string reason) => $"Couldn't read the file ({reason}).";
     public const string UnknownSettings = "This file uses graphics settings this version of CoreVideo Pro doesn't know. Update this app to import it.";
     public static string Imported(int changes, string backupFile) =>
         $"Imported {changes} items. Backup saved as {backupFile}. Nothing on Program changed; graphics on air keep their content until you press Update.";

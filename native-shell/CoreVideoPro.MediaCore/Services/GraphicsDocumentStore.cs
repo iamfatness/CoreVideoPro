@@ -272,7 +272,7 @@ public sealed class GraphicsDocumentStore
                 template.Definition.ValueKind != JsonValueKind.Object || Encoding.UTF8.GetByteCount(template.Definition.GetRawText()) > 256 * 1024)
                 throw new InvalidDataException("Invalid saved template document.");
     }
-    private static bool ValidDesign(GraphicsDesign? d) => d is not null &&
+    internal static bool ValidDesign(GraphicsDesign? d) => d is not null &&
         d.DesignId is { Length: > 0 and <= 64 } && d.Name is { Length: > 0 and <= GraphicsDesignIds.MaxNameLength } && d.Family is { Length: > 0 and <= 32 } &&
         d.TemplateId is not null && GraphicsDesignIds.IsDesignTemplateId(d.TemplateId) && d.TemplateVersion >= 1 &&
         d.Definition.ValueKind == JsonValueKind.Object && Encoding.UTF8.GetByteCount(d.Definition.GetRawText()) <= 256 * 1024 &&
