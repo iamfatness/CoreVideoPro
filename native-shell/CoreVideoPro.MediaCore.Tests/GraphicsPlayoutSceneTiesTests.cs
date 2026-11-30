@@ -15,6 +15,8 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private int _capacity = 8;
     private string? _refuseCutTies;
+    private string? _refuseCreate;
+    private string? _refuseContentUpdate;
     private DateTime? _now;
 
     private static NativeGraphicsTemplate Template(string id, string family, string runtime, params string[] fields) => new() {
@@ -54,9 +56,12 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
                 break;
             case "graphics.instance.create":
                 if (_state.Instances.Count >= _capacity) return Task.FromResult(new NativeGraphicsOperationResult { Reason = "instance-capacity" });
+                if (_refuseCreate is not null) return Task.FromResult(new NativeGraphicsOperationResult { Reason = _refuseCreate });
                 _state = _state with { Instances = [.. _state.Instances, new() { InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!,
                     TemplateVersion = input.GetProperty("templateVersion").GetInt32(), Scope = input.GetProperty("scope").GetString()!,
                     SceneIds = Ids(input, "sceneIds"), ExceptSceneIds = Ids(input, "exceptSceneIds"), FollowScene = input.TryGetProperty("followScene", out var f) && f.GetBoolean(),
+                    TieOrder = input.TryGetProperty("tieOrder", out var o) ? o.GetInt32() : 0,
+                    Palette = input.TryGetProperty("palette", out var pal) ? pal.Clone() : null,
                     Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
                     Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
                     Slot = input.TryGetProperty("slot", out var slot) ? slot.GetString()! : GraphicsSlots.Free }] };
@@ -66,7 +71,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
                     // Tie metadata never bumps the revision (graphics-scene-tie-updated).
                     revision = _state.Instances.Single(i => i.InstanceId == id).Revision;
                     _state = _state with { Instances = Map(i => i with { Scope = scope.GetString()!, SceneIds = Ids(input, "sceneIds"), ExceptSceneIds = Ids(input, "exceptSceneIds"),
-                        FollowScene = input.TryGetProperty("followScene", out var ff) && ff.GetBoolean() }) };
+                        FollowScene = input.TryGetProperty("followScene", out var ff) && ff.GetBoolean(), TieOrder = input.TryGetProperty("tieOrder", out var oo) ? oo.GetInt32() : 0 }) };
                     return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "graphics-scene-tie-updated" });
                 }
                 if (input.TryGetProperty("slot", out var newSlot)) {
@@ -74,8 +79,10 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
                     _state = _state with { Instances = Map(i => i with { Slot = newSlot.GetString()! }) };
                     return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "graphics-slot-metadata-updated" });
                 }
+                if (_refuseContentUpdate is not null) return Task.FromResult(new NativeGraphicsOperationResult { Reason = _refuseContentUpdate });
                 revision = _state.Instances.Single(i => i.InstanceId == id).Revision + 1;
-                _state = _state with { Instances = Map(i => i with { Revision = revision, Fields = input.TryGetProperty("fields", out var fields) ? JsonSerializer.Deserialize<NativeGraphicsFields>(fields, Json)! : i.Fields }) };
+                _state = _state with { Instances = Map(i => i with { Revision = revision, Fields = input.TryGetProperty("fields", out var fields) ? JsonSerializer.Deserialize<NativeGraphicsFields>(fields, Json)! : i.Fields,
+                    Palette = input.TryGetProperty("palette", out var newPalette) ? newPalette.Clone() : i.Palette }) };
                 break;
             case "graphics.instance.cue":
                 var expected = input.GetProperty("expectedRevision").GetInt64();
@@ -133,7 +140,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         var commands = Commands.Where(c => c.Action.StartsWith("graphics.instance.", StringComparison.Ordinal)).ToArray();
         Assert.Equal("graphics.instance.update", commands[0].Action);
         var tie = commands[0].Body;
-        Assert.Equal(["clientId", "coreEpoch", "exceptSceneIds", "expectedRevision", "followScene", "instanceId", "requestId", "sceneIds", "schemaVersion", "scope", "target"],
+        Assert.Equal(["clientId", "coreEpoch", "exceptSceneIds", "expectedRevision", "followScene", "instanceId", "requestId", "sceneIds", "schemaVersion", "scope", "target", "tieOrder"],
             tie.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
         Assert.Equal("cue", tie.GetProperty("target").GetString());
         Assert.Equal("scene", tie.GetProperty("scope").GetString());
@@ -222,7 +229,8 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         await service.ArmTiedRowsAsync();
         Assert.Equal(GraphicsOperateWords.NotArmed, service.Refusal("title"));
         Assert.Contains("title", raised);
-        Assert.Equal("Not armed: the core holds 8 graphics. Remove one or untie a row.", GraphicsOperateWords.NotArmed);
+        Assert.Equal("Not armed: the core holds 32 graphics. Remove one or untie a row.", GraphicsOperateWords.NotArmed);
+        Assert.Contains($"holds {GraphicsOperateWords.CoreGraphicsCapacity} graphics", GraphicsOperateWords.NotArmed);
     }
 
     [Fact] public async Task ArmSyncsExistingInstancesWithoutCueingOrShowing()
@@ -518,5 +526,249 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         Assert.False(result.Accepted);
         Assert.Equal("Open: could not set the scene's tied graphics for this Take: invalid-cut-ties", result.Reason);
         Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.cue");
+    }
+
+    // ---- P3 final review fixes --------------------------------------------------------------
+
+    private static GraphicsPlaylistRow WithHeading(GraphicsPlaylistRow row, string heading) =>
+        row with { Fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["heading"] = JsonSerializer.SerializeToElement(heading) } };
+    private string? HeadingOf(string instanceId) =>
+        _state.Instances.Single(i => i.InstanceId == instanceId).Fields is { } fields ? JsonSerializer.SerializeToElement(fields, Json).GetProperty("heading").GetString() : null;
+
+    [Fact] public async Task AnOffAirEditReachesTheArmedHiddenInstanceBeforeTheNextCut()
+    {
+        // C2: the core enters a tied row from its instance's draft; an edit made while it is off air must reach that draft.
+        var row = WithHeading(Title("title", Only("interview")), "Guest");
+        var (library, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal("Guest", HeadingOf(IdOf(row)));
+        Clear();
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace")]), library.Status);
+        service.Observe(_state);
+        var armed = await service.ArmTiedRowsAsync();
+        Assert.True(armed.Accepted, armed.Reason);
+        var update = Commands.Single(c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _)).Body;
+        Assert.Equal("cue", update.GetProperty("target").GetString());
+        Assert.Equal("Ada Lovelace", update.GetProperty("fields").GetProperty("heading").GetString());
+        Assert.Equal("Ada Lovelace", HeadingOf(IdOf(row)));  // the draft a cut into Interview enters
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.cue" or "graphics.instance.trigger");
+        // Same content again: nothing sent.
+        Clear(); service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update");
+    }
+
+    [Fact] public async Task AnArmedInstanceOnProgramOrCuedIsNotRefreshedByTheArm()
+    {
+        // Program changes only through Show or Update on air; a cue only through Cue.
+        var row = WithHeading(Title("title", Only("interview")), "Guest");
+        var (library, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        _state = _state with { Instances = _state.Instances.Select(i => i with { ProgramRevision = i.Revision, Visibility = "on-air" }).ToArray() };
+        Clear();
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace")]), library.Status);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+        Assert.Equal("Guest", HeadingOf(IdOf(row)));
+    }
+
+    [Fact] public async Task TiedRowsCarryTheirRailOrderAndAMoveResendsIt()
+    {
+        // I1: B's instance exists first (shown earlier in the show), A is armed later. The core orders entering ties by tieOrder, so A
+        // (top of the rail) must carry 0 and B 1, whatever the creation order; Manage's conflict line names the same row.
+        var a = Title("a", Only("interview")); var b = Title("b", Only("interview"));
+        _state = _state with { Instances = [Existing(b, "centered-title", scope: "scene") with { SceneIds = ["interview"], FollowScene = true }] };
+        var (library, service) = await Build(a, b);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(0, _state.Instances.Single(i => i.InstanceId == IdOf(a)).TieOrder);
+        Assert.Equal(1, _state.Instances.Single(i => i.InstanceId == IdOf(b)).TieOrder);
+        var lines = GraphicsSceneTieRules.Conflicts([a, b], _ => GraphicsSlots.LowerThird, false);
+        Assert.Contains(lines, l => l.EndsWith($"only {a.Name} enters.", StringComparison.Ordinal));
+        // The operator moves B to the top: the next arm re-sends both orders.
+        Clear();
+        Assert.True(await library.SavePlaylistAsync([b, a]), library.Status);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(0, _state.Instances.Single(i => i.InstanceId == IdOf(b)).TieOrder);
+        Assert.Equal(1, _state.Instances.Single(i => i.InstanceId == IdOf(a)).TieOrder);
+        Assert.All(Commands.Where(c => c.Action == "graphics.instance.update"), c => Assert.True(c.Body.TryGetProperty("tieOrder", out _)));
+        lines = GraphicsSceneTieRules.Conflicts([b, a], _ => GraphicsSlots.LowerThird, false);
+        Assert.Contains(lines, l => l.EndsWith($"only {b.Name} enters.", StringComparison.Ordinal));
+    }
+
+    [Fact] public async Task ASavedRowThatFailsToArmForAnotherReasonIsRecordedForTheReply()
+    {
+        // T6: not capacity, so not "Not armed"; the ties.set reply reads it per row.
+        var row = Title("title", Only("interview"));
+        var (_, service) = await Build(row);
+        _refuseCreate = "graphics-preparation-failed";
+        service.Observe(_state);
+        Assert.False((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal("graphics-preparation-failed", service.ArmFailure(row.Id));
+        Assert.Equal((row.Name, "graphics-preparation-failed"), service.SavedRowArmFailure(row.Id));
+        Assert.Empty(service.NotArmedRowIds());
+        _refuseCreate = null;
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Null(service.ArmFailure(row.Id));
+    }
+
+    [Fact] public async Task AddingANamesListToAnOnlyInRowIsRefusedWithTheReason()
+    {
+        // I3: the generic "invalid or duplicate row" told the operator nothing.
+        var row = Title("title", Only("interview"));
+        var (library, _) = await Build(row);
+        var listed = row with { Variants = [new GraphicsPlaylistVariant { Id = "ada", Name = "Ada" }] };
+        Assert.False(await library.SavePlaylistAsync([listed]));
+        Assert.Contains(GraphicsSceneTieRules.NamesListNeedsExcept, library.Status);
+        Assert.Equal("Rows with a names list can only use All except. Change the scenes first.", GraphicsSceneTieRules.NamesListNeedsExcept);
+        Assert.Same(row.SceneTies, library.Document.Playlist.Single().SceneTies);  // nothing saved
+        // With All except it saves.
+        Assert.True(await library.SavePlaylistAsync([listed with { SceneTies = Except("slides") }]), library.Status);
+    }
+
+    // ---- P3 residual: an edit made while the tied row is drawn reaches its instance once it is undrawn ----
+
+    private void SetProgram(string instanceId, bool onProgram, string visibility) =>
+        _state = _state with { Instances = _state.Instances.Select(i => i.InstanceId == instanceId
+            ? i with { ProgramRevision = onProgram ? i.Revision : 0, Visibility = visibility } : i).ToArray() };
+
+    private async Task<bool> Eventually(Func<bool> condition)
+    {
+        for (var i = 0; i < 200; i++) { if (condition()) return true; await Task.Delay(10); }
+        return condition();
+    }
+
+    [Fact] public async Task AnOnAirEditWithoutUpdateEntersOnTheNextCutBackIntoTheScene()
+    {
+        var row = WithHeading(Title("title", Only("interview")), "Ada");
+        var (library, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var id = IdOf(row);
+        // Program cuts into Interview: the row is on air. The operator types the next name and does not press Update on air.
+        SetProgram(id, true, "on-air");
+        service.Observe(_state);
+        Clear();
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace")]), library.Status);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal("Ada", HeadingOf(id));  // Program is untouched while on air: the row stays amber for Update on air
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+        // Cut away: the row plays its exit. Still drawn, so still nothing is sent.
+        _state = _state with { Instances = _state.Instances.Select(i => i.InstanceId == id ? i with { Visibility = "exiting" } : i).ToArray() };
+        service.Observe(_state);
+        await Task.Delay(50);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+        // The exit ends: undrawn. One arm refreshes the draft the next cut into Interview enters.
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        Assert.True(await Eventually(() => HeadingOf(id) == "Ada Lovelace"), "the entering plate carries the edit");
+        var update = Commands.Single(c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _)).Body;
+        Assert.Equal("cue", update.GetProperty("target").GetString());
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.cue" or "graphics.instance.trigger");
+        // Bounded: later snapshots send nothing more.
+        Clear();
+        service.Observe(_state); service.Observe(_state);
+        await Task.Delay(50);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.update");
+    }
+
+    [Fact] public async Task AnUnchangedOnAirRowIsNotMarkedForRefresh()
+    {
+        // The arm skips an on-air instance whose draft already has the row's content; it closes normally and nothing is re-sent later.
+        var row = WithHeading(Title("title", Only("interview")), "Ada");
+        var (_, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var id = IdOf(row);
+        SetProgram(id, true, "on-air");
+        service.Observe(_state);
+        Clear();
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        await Task.Delay(50);
+        Assert.Empty(Commands);
+    }
+
+    // ---- P3 residual-2: a refused stale refresh is tried once per (instance, row content, epoch) ----
+
+    private int ContentUpdates() => Commands.Count(c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("fields", out _));
+
+    private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service, GraphicsPlaylistRow Row, string Id)> StaleOffAir(string heading)
+    {
+        var row = WithHeading(Title("title", Only("interview")), "Ada");
+        var (library, service) = await Build(row);
+        service.Observe(_state);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var id = IdOf(row);
+        SetProgram(id, true, "on-air");
+        service.Observe(_state);
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, heading)]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Clear();
+        return (library, service, row, id);
+    }
+
+    [Fact] public async Task ARefusedStaleRefreshIsSentOnceAcrossManySnapshots()
+    {
+        var (_, service, row, id) = await StaleOffAir("Ada Lovelace");
+        _refuseContentUpdate = "graphics-resident-revision-capacity";
+        SetProgram(id, false, "hidden");
+        for (var i = 0; i < 20; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.True(await Eventually(() => ContentUpdates() == 1));
+        await Task.Delay(100);
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.Equal(1, ContentUpdates());
+        // A later arm for an unrelated reason does not retry it either.
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(1, ContentUpdates());
+        // The row says so, with the core's reason.
+        Assert.Equal(GraphicsPlayoutService.RefreshRefusedNote("graphics-resident-revision-capacity"), service.NotArmedReason(row.Id));
+        Assert.Equal("Ada", HeadingOf(id));
+    }
+
+    [Fact] public async Task AContentChangeRetriesARefusedRefreshOnceAndSuccessClearsTheNote()
+    {
+        var (library, service, row, id) = await StaleOffAir("Ada Lovelace");
+        _refuseContentUpdate = "template-version-not-installed";
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        Assert.True(await Eventually(() => ContentUpdates() == 1));
+        // The operator edits again: one more try (and only one).
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada King")]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.Equal(2, ContentUpdates());
+        // The core accepts the next try: the draft carries the edit and the note ends.
+        _refuseContentUpdate = null;
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace")]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Assert.True(await Eventually(() => HeadingOf(id) == "Ada Lovelace"));
+        Assert.Null(service.NotArmedReason(row.Id));
+    }
+
+    [Fact] public async Task AStaleRowThatStopsBeingArmableLosesItsMarkAndNote()
+    {
+        var (library, service, row, id) = await StaleOffAir("Ada Lovelace");
+        _refuseContentUpdate = "source-identity-changed";
+        SetProgram(id, false, "hidden");
+        service.Observe(_state);
+        Assert.True(await Eventually(() => service.NotArmedReason(row.Id) is not null));
+        // Untied ("All scenes"): nothing to refresh for the next cut any more.
+        Assert.True(await library.SavePlaylistAsync([WithHeading(row, "Ada Lovelace") with { SceneTies = null }]), library.Status);
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Assert.Null(service.NotArmedReason(row.Id));
+        var before = ContentUpdates();
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(10); }
+        Assert.Equal(before, ContentUpdates());
     }
 }

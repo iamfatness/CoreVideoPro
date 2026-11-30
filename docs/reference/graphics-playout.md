@@ -1164,10 +1164,28 @@ the shell only saves the tie and shows it.
   cuts between its scenes and shows again on the next entry. The rail says "hidden in this scene" for an instance the core holds
   with the `"@scene"` token.
 - **Take riders win.** The graphics a Take presents (the ordinary Take's cued rows, or a layout's rows) beat entering ties in
-  interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take.
+  interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take. A
+  Design workspace cue scoped to a scene keeps its meaning when it rides a Take: it shows if the Take goes into its scene and is
+  held otherwise, and Preview draws it on exactly those scenes.
+- **Rail order decides.** Among tied rows that would enter the same slot, the one higher in the rail enters. The shell sends each
+  "Only in" row's playlist position as `tieOrder` on create and with every tie update; a rail move re-sends it on the next arm, so
+  Manage's conflict line and the layout hint name the row the core will enter.
+- **Armed rows stay current.** An armed "Only in" row's hidden instance is what the next cut enters, so an edit, a palette change or a
+  design re-pin while it is off air reaches that instance on the next arm (the arm key includes a hash of the row and its palette;
+  `Ensure` sends a cue-target update). An instance on Program or cued is never touched by the arm. An edit typed while the row is
+  drawn (on Program without Update on air, still exiting, held by a layout cue) marks that instance stale and keeps the arm open; the
+  first snapshot that shows it undrawn again asks for one arm, which refreshes it, so a cut away and back enters the edit
+  (`ReArmWhenStaleGoesOffAir`). While on air nothing is sent: the row stays amber and Program changes only on Update on air or Show. A refresh the core refuses is tried once per (instance, row content, core epoch): the row keeps a lasting
+  note ("The next cut into its scene shows the previous version; it could not be updated: <reason>") and is retried only after the
+  row's content or the core changes. A row that stops being armable (untied, names list, Guest) drops its stale mark and note.
+- **Edits keep ties.** Saving a tied row in the Builder or re-saving its design keeps its scene ties and slot settings. Adding a names
+  list to an "Only in" row (or making it a Guest row) is refused before saving: "Rows with a names list can only use All except.
+  Change the scenes first." (`GraphicsSceneTieRules.SaveRefusal`).
+- **ties.set reply.** `graphics.playlist.ties.set` answers "Saved, but not ready: <row>: <reason>" when the saved row failed to arm for
+  a reason other than capacity, even while another row is capacity-unarmed.
 - **Limits.** Web page, Caption and Guest rows cannot be tied (they have per-show or per-person content); automation
   triggers are refused on a row tied to more than one scene, with the reason. A tied row is armed as a hidden instance, inside
-  the eight-instance cap per bus. When the cap is full the row stays saved and shows a lasting "Not armed" note; the shell
+  the core instance cap per bus (32 since P4, `kMaxGraphicsInstances`). When the cap is full the row stays saved and shows a lasting "Not armed" note; the shell
   re-arms it (bounded) when capacity changes.
 - **Layouts.** A layout that names a scene still works; see "Shot layouts and scene ties (P3)". Manage offers, never forces,
   converting layout rows into scene ties.
@@ -1328,7 +1346,7 @@ Reconciliation, in the core:
 
 Manage's layout editor shows a hint under each layout: "Also brings {names}, tied to {scene}." or, with `PlayOutOthers`, "Taking this layout keeps {names} (tied to {scene}) off for that Take." (`GraphicsSceneTieRules.LayoutHint`).
 
-**The migration offer is never silent.** `GraphicsSceneTieMigration.Offers` lists each layout with a row that could travel with its scene (single-instance, no layout `RowSettings`, not hidden in that scene, not already tied to it). Manage shows a dismissible notice, "Shot layouts can travel as scene ties.", with Review, once the one-time Tile names migration has run and until "Don't ask again" (`SceneTieOfferDismissed` on the document, additive). Review opens "Scene ties from shot layouts": one UNCHECKED box per layout with its notes, and the buttons "Convert selected", "Don't ask again" and "Not now" (Escape is "Not now"). Nothing converts until "Convert selected", which saves rows, layouts and the flag in one `SavePlaylistAsync`, logs each line to `launch.log` ("graphics: scene tie migration: ..."), then arms the tied rows. Converting never touches Program or Preview. Each accepted layout keeps its scene, hotkey, `PlayOutOthers` and the rows that stay (with the reason in the note).
+**The migration offer is never silent.** `GraphicsSceneTieMigration.Offers` lists each layout with a row that could travel with its scene (single-instance, no layout `RowSettings`, not hidden in that scene, not already tied to it). Manage shows a dismissible notice, "Shot layouts can travel as scene ties.", with Review, once the one-time Tile names migration has run and until "Don't ask again" (`SceneTieOfferDismissed` on the document, additive). Review opens "Scene ties from shot layouts": one UNCHECKED box per layout with its notes, and the buttons "Convert selected", "Don't ask again" and "Not now" (Escape is "Not now"). Nothing converts until "Convert selected", which saves rows, layouts and the flag in one `SavePlaylistAsync`, logs each line to `launch.log` ("graphics: scene tie migration: ..."), then arms the tied rows. Converting never touches Program or Preview. Each accepted layout keeps its scene, hotkey, `PlayOutOthers` and the rows that stay (with the reason in the note). A layout with `PlayOutOthers` is never offered (its own Take suppresses every tie entry, so a converted row would vanish from that very Take); the dialog lists it as "<layout> (<scene>): not offered: this layout plays out other graphics." (`GraphicsSceneTieMigration.NotOffered`).
 
 ### Data-aware Shot Layouts
 
@@ -1655,8 +1673,36 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
 - Keep the private Play preview request and its clock out of the Program render plan and instance state.
 - Slot rules (replace, suspend, wait, Take arbitration, layout conflicts) live in the core only. The shell sends `slot` / `stack` and
   predicts hints from core state; it never evicts, suspends or reorders graphics itself, and a held graphic is never counted on air.
-- Instance capacity is eight per bus: entries are created lazily on Show / Cue and hidden ones are removed; a 10-guest roster
-  never pre-creates.
+- Instance capacity is 32 per bus (P4, `kMaxGraphicsInstances` in `GraphicsInstances.h`; raised from eight so a 16-plate Tile names
+  group fits beside 16 ordinary graphics). The same header caps distinct resident revision content keys at 96 (`kMaxRevisionKeys`,
+  3 per instance) and total template nodes at 1024 (`kMaxTemplateNodes`); `GraphicsResourceBudget` holds 96 residents and the GPU
+  limit stays 256 MiB, so a preparation that does not fit is refused with its capacity reason, never admitted over the limit. Every
+  graphics reply carries the full snapshot: at 32 compact-solid rows it measured about 102 KB and
+  about 0.8 ms per stringify (8 rows: about 41 KB, 0.4 ms; P4 Task 1). Entries are created lazily on
+  Show / Cue and hidden ones are removed; a 10-guest roster never pre-creates.
+- Tile plates (P4 Task 3) are placed by the core every frame, in `GraphicsInstances::append` (Program and Preview alike), with
+  the pure functions of `graphics/GraphicsTileNames.h`. A plate (a revision with a `compact` copy) draws only when the plan is
+  multi-up (`isMultiUp`: two or more tiles, a tile being a visible video layer with a participant or media id, at least 90 px
+  tall and under 0.95 of the canvas; no overlay, fill or glow pass), and only on its person's `participant-video` layer
+  (`resolvePersonTile` / `personTile`: never a screen share; among several copies of the person, the most opaque wins, where a
+  fill above a tile that covers it, such as a dip's colour, multiplies its opacity by (1 - fill opacity); ties go to the larger
+  area, then the topmost layer. The plate is drawn at that copy's effective opacity less a fading runner-up's, so during a fade
+  or dip Take it fades out on the old tile and in on the new one and changes copy at zero opacity, never floating over the dip
+  colour; in a wipe it rides the incoming tile and is wiped in with its reveal clip; in steady state it is opaque). `placeTileName` picks full (tile at least 180 px tall and the full width plus 2 x inset fits), else compact (at
+  least 90 px and the compact fits), else nothing (`too-small`), with the inset per axis
+  `max(16, |placement.x| or |placement.y|, tilesNameInsetPx(0, border, radius))`, and anchors the plate at the revision's
+  placement anchor inside the tile. The plate keeps its prepared size (only x/y change), carries the tile's `clipRect`, names
+  the tile in `graphicsTileLayerId` and its anchor in `overlay.keyPosition`; on a Tiles wall `TilesPlanAnimation::applyLatest`
+  moves it with the sampled tile (`followTilePlate`, never resized, ruling 3) and multiplies its opacity by the tile's alpha.
+  The tiles are scanned once per pass into a fixed index array (no allocation). Measured (Release, owner dev box, P4 Task 3):
+  the whole Program `append()` with 32 plates on a 16-up took 47-51 us per frame against 36-39 us for 32 ordinary bound lower
+  thirds on the same plan, so placement adds about 11-13 us (`[tile-names-placement]` in
+  `GraphicsTileNames.ThirtyTwoPlatesOnASixteenUpPlaceWithinTheFrameBudget`). Tile presence (P4 Task 4,
+  `observeTiles`, once per Program tick): each plate's `tile.state` (`shown`, `not-in-scene`, `one-up`, `too-small`,
+  `not-bound`), `variant` and `drawn`; joins, leaves and one-up/multi-up cuts fade the plate over 200 ms without touching
+  its Program revision, and only Show and Hide play the pack's entrance and exit. `graphics-group-trigger` shows or hides a
+  whole group in one apply, and `whileUndrawn` renames reach Program only while the plate is not drawn. Wire and rules:
+  `volt-native-instances.md`, "Tile plates (P4)".
 - Tie decisions live in the core only: one funnel (`observeProgramScene`, fed from `loadSceneGraph` on every cut path) and one
   decision function (`planCut`). The shell never enters, exits or holds a tied graphic and never infers a cut; it saves ties
   and renders `tiePreview` / `tieStays` / `sceneTies` from the snapshot.

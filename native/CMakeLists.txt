@@ -126,6 +126,7 @@ add_library(corevideo_native
   src/core/LockHoldGuardrail.cpp
   src/graphics/GraphicsInstances.cpp
   src/graphics/GraphicsInstancesSceneTies.cpp
+  src/graphics/GraphicsInstancesTileNames.cpp
   src/graphics/GraphicsInstanceThumbnails.cpp
   src/graphics/GraphicsTemplate.cpp
   src/graphics/GraphicsTemplateRegistry.cpp
@@ -983,7 +984,7 @@ if(BUILD_TESTING)
     tests/TestMain.cpp
     tests/GraphicsPreparationCacheTest.cpp
     tests/ColourSampleTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsPackFontsD3D11Test.cpp tests/GraphicsBuiltInPacksTest.cpp
@@ -1294,7 +1295,7 @@ if(BUILD_TESTING)
   # target remains the CI gate; share its exact compile contract and fixtures.
   add_executable(corevideo-graphics-tests EXCLUDE_FROM_ALL
     tests/TestMain.cpp tests/GraphicsPreparationCacheTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsBuiltInPacksTest.cpp

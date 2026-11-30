@@ -88,6 +88,10 @@ public sealed partial class GraphicsWorkspaceLibrary
         CancellationToken cancellation = default, bool? tileNamesMigrated = null, bool? sceneTieOfferDismissed = null)
     {
         await LoadAsync();
+        // A row whose only fault is its scene ties (an "Only in" row that gained a names list or became a Guest row) is refused with the
+        // reason and the way out, not the generic words (final review I3).
+        if (rows?.FirstOrDefault(r => r is not null && !r.IsValid && GraphicsSceneTieRules.SaveRefusal(r) is not null && (r with { SceneTies = null }).IsValid) is { } tied)
+            return Fail($"{tied.Name}: {GraphicsSceneTieRules.SaveRefusal(tied)} Previous playlist retained.");
         if (rows is null || rows.Count > 64 || rows.Any(r => r is null || !r.IsValid) || rows.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count)
             return Fail("The playlist has an invalid or duplicate row. Previous playlist retained.");
         // One row drives one graphic (P1 final review I1): one row per feed, a Web page row per browser source, one Caption and one Tile names

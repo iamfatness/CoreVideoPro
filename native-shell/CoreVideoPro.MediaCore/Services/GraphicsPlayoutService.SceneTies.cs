@@ -15,11 +15,43 @@ public sealed partial class GraphicsPlayoutService
     private NativeGraphicsOperationResult _lastArm = new() { Accepted = true, Reason = "Tied graphics are armed." };
     /// <summary>Rows the core refused to arm for capacity, with the words shown on the row until a later arm succeeds (a lasting state, not the 6 s flash).</summary>
     private readonly Dictionary<string, string> _notArmed = new(StringComparer.Ordinal);
+    /// <summary>Rows the last arm could not make ready for a reason other than capacity, with the core's words (final review T6). Replaced on
+    /// every arm that runs.</summary>
+    private readonly Dictionary<string, string> _armFailures = new(StringComparer.Ordinal);
 
-    /// <summary>The lasting "Not armed" note of a tied row the core could not take (its 8-instance cap), or null once it is armed.</summary>
-    public string? NotArmedReason(string rowId) { lock (_armGate) return _notArmed.GetValueOrDefault(rowId); }
+    /// <summary>Why the last arm could not make this row ready (not capacity: that is <see cref="NotArmedReason"/>), or null.</summary>
+    public string? ArmFailure(string rowId) { lock (_armGate) return _armFailures.GetValueOrDefault(rowId); }
+    /// <summary>The saved row's own non-capacity arm failure, named, for the ties.set reply; null when it armed (or is only capacity-unarmed).</summary>
+    public (string Name, string Reason)? SavedRowArmFailure(string rowId) => ArmFailure(rowId) is { } reason ? (Row(rowId)?.Name ?? rowId, reason) : null;
+
+    /// <summary>The lasting "Not armed" note of a tied row the core could not take (its <see cref="GraphicsOperateWords.CoreGraphicsCapacity"/>-instance cap), or null once it is armed.</summary>
+    public string? NotArmedReason(string rowId)
+    {
+        lock (_armGate)
+            return _notArmed.GetValueOrDefault(rowId)
+                ?? _refreshRefused.Values.Where(r => r.RowId == rowId).Select(r => RefreshRefusedNote(r.Reason)).FirstOrDefault();
+    }
     /// <summary>The ids of the tied rows the core refused to arm, in playlist order.</summary>
     public IReadOnlyList<string> NotArmedRowIds() { lock (_armGate) return Playlist.Select(r => r.Id).Where(_notArmed.ContainsKey).ToArray(); }
+    /// <summary>P3 residual (C2): the row content key each armed instance's draft was last refreshed to, by "epoch|instanceId".</summary>
+    private readonly Dictionary<string, string> _armedContent = new(StringComparer.Ordinal);
+    /// <summary>P3 residual (C2): armed instances of "Only in" rows the arm had to skip (on Program, exiting, held by a layout cue, cued)
+    /// while their row's content differed from their draft. While any is listed the arm key is not recorded as done; when the snapshot
+    /// shows one undrawn again, <see cref="ReArmWhenStaleGoesOffAir"/> asks for one arm, which refreshes it before the next cut.</summary>
+    private readonly HashSet<string> _staleOnAir = new(StringComparer.Ordinal);
+    private string _staleAskedKey = "";
+    /// <summary>P3 residual-2: a stale refresh the core refused, by instance id: the "epoch|content" it was refused for, its row and the
+    /// core's reason. It is attempted at most once per (instance, row content, epoch): neither the snapshot observer nor a later arm asks
+    /// again until the row's content or the core epoch changes. The row shows <see cref="RefreshRefusedNote"/> meanwhile.</summary>
+    private readonly Dictionary<string, (string Key, string RowId, string Reason)> _refreshRefused = new(StringComparer.Ordinal);
+
+    /// <summary>The lasting row note while a refused refresh means the next cut would enter the row's previous version.</summary>
+    internal static string RefreshRefusedNote(string reason) => "The next cut into its scene shows the previous version; it could not be updated: " + reason;
+
+    /// <summary>True when this stale instance's refresh was already refused for the row's current content in this epoch.</summary>
+    private bool RefreshAlreadyRefused(string instanceId, string epoch, string content) =>
+        _refreshRefused.TryGetValue(instanceId, out var refused) && refused.Key == epoch + "|" + content;
+
     /// <summary>The instance count the last arm (or the last snapshot that asked for one) saw; a snapshot with a different count re-arms while a row is unarmed.</summary>
     private int _armedCount = -1;
 
@@ -29,6 +61,25 @@ public sealed partial class GraphicsPlayoutService
     {
         bool ask;
         lock (_armGate) { ask = _notArmed.Count > 0 && state.CoreEpoch.Length > 0 && state.Instances.Count != _armedCount; if (ask) _armedCount = state.Instances.Count; }
+        if (ask) _ = ArmTiedRowsAsync().ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    /// <summary>Called from every snapshot: a stale armed instance that is now undrawn (off Program, its exit finished, no cue) asks for one
+    /// arm, which refreshes its draft with the row's current saved content. The same set of ready instances never asks twice, so a refresh
+    /// the core refuses does not spin. While an instance is on air nothing is sent: Program changes only through Update on air or Show.</summary>
+    private void ReArmWhenStaleGoesOffAir(NativeGraphicsState state)
+    {
+        bool ask;
+        lock (_armGate)
+        {
+            if (_staleOnAir.Count == 0 || state.CoreEpoch.Length == 0) return;
+            _staleOnAir.RemoveWhere(id => state.Instances.All(i => i.InstanceId != id));
+            // A refresh already refused for the row's current content in this epoch is not asked for again (no re-arm loop).
+            var ready = string.Join(',', _staleOnAir.Where(id => state.Instances.First(i => i.InstanceId == id) is var i && ArmedOffAir(i) &&
+                !(Row(RowOf(id)?.Id ?? "") is { } row && RefreshAlreadyRefused(id, state.CoreEpoch, ContentKey(row)))).Order(StringComparer.Ordinal));
+            ask = ready.Length > 0 && ready != _staleAskedKey;
+            if (ask) _staleAskedKey = ready;
+        }
         if (ask) _ = ArmTiedRowsAsync().ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
@@ -45,24 +96,51 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The scene the core says Preview holds (what a "with ..." chip is with); "" before the core reports ties.</summary>
     public string TiePreviewSceneId => (_observedGraphics ?? _observe())?.SceneTies?.PreviewSceneId ?? "";
 
-    private static void AddTieFields(Dictionary<string, object?> body, GraphicsPlaylistRow row)
+    /// <summary>The row's rail position (its playlist index), which an "Only in" row sends as <c>tieOrder</c> (final review I1).</summary>
+    internal int RailOrder(string rowId)
     {
-        var wire = GraphicsSceneTieRules.Wire(row);
+        var rows = Playlist;
+        for (var i = 0; i < rows.Count; i++) if (rows[i].Id == rowId) return i;
+        return 0;
+    }
+
+    private void AddTieFields(Dictionary<string, object?> body, GraphicsPlaylistRow row)
+    {
+        var wire = GraphicsSceneTieRules.Wire(row, RailOrder(row.Id));
         body["scope"] = wire.Scope; body["sceneId"] = "";
         body["sceneIds"] = wire.SceneIds; body["exceptSceneIds"] = wire.ExceptSceneIds; body["followScene"] = wire.FollowScene;
+        if (wire.TieOrder > 0) body["tieOrder"] = wire.TieOrder;
     }
 
     /// <summary>Send the row's ties alone, with <c>target:"cue"</c> (the core refuses them mixed with anything else). A full replacement:
-    /// an untied row sends global with no exceptions. Never bumps Program.</summary>
+    /// an untied row sends global with no exceptions, and the rail order always travels (absent resets it to 0). Never bumps Program.</summary>
     private Task<NativeGraphicsOperationResult> SyncTies(GraphicsPlaylistRow row, NativeGraphicsInstance existing, string epoch, CancellationToken cancellation)
     {
-        var wire = GraphicsSceneTieRules.Wire(row);
+        var wire = GraphicsSceneTieRules.Wire(row, RailOrder(row.Id));
         return Send("graphics.instance.update", new() { ["instanceId"] = existing.InstanceId, ["expectedRevision"] = existing.Revision, ["target"] = "cue",
-            ["scope"] = wire.Scope, ["sceneIds"] = wire.SceneIds, ["exceptSceneIds"] = wire.ExceptSceneIds, ["followScene"] = wire.FollowScene }, cancellation);
+            ["scope"] = wire.Scope, ["sceneIds"] = wire.SceneIds, ["exceptSceneIds"] = wire.ExceptSceneIds, ["followScene"] = wire.FollowScene,
+            ["tieOrder"] = wire.TieOrder }, cancellation);
     }
 
-    private static string TiesKey(IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        string.Join(';', rows.Select(r => r.Id + (r.SceneTies is { } ties ? ":" + ties.Mode + ":" + string.Join(',', ties.Scenes.Select(s => s.SceneId)) : ":-")));
+    /// <summary>The arm key's row part: ties in playlist order (so a rail move re-sends <c>tieOrder</c>) and, for an "Only in" row, the content
+    /// its armed hidden instance must carry (final review C2): the row itself and the palette it resolves to. An edit, a palette change or a
+    /// design re-pin changes the key, so the next arm refreshes the off-air instance before the next cut can enter it.</summary>
+    private string TiesKey(IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        string.Join(';', rows.Select(r => r.Id + (r.SceneTies is { } ties ? ":" + ties.Mode + ":" + string.Join(',', ties.Scenes.Select(s => s.SceneId)) : ":-")
+            + (r.SceneTies is { Mode: GraphicsSceneTies.Only } ? ":" + ContentKey(r) : "")));
+
+    private string ContentKey(GraphicsPlaylistRow row)
+    {
+        var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);
+        var text = System.Text.Json.JsonSerializer.Serialize(row, Json) + "|" +
+            string.Join(',', palette.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value));
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];
+    }
+
+    /// <summary>An armed tied instance nothing has put on Program or Preview: not presented, no Show pending, not cued. Only these take a
+    /// content refresh from the arm; Program's copy changes only through Show or Update on air, and a cue through Cue.</summary>
+    private static bool ArmedOffAir(NativeGraphicsInstance instance) =>
+        instance.ProgramRevision == 0 && !instance.ShowPending && instance.CueRevision == 0 && !instance.Cued && instance.CueOwner.Length == 0;
 
     /// <summary>The arm key: core epoch and ties; while a row is not armed, also how many instances the core holds, so freeing capacity
     /// (the count drops) tries again and a core that is still full does not.</summary>
@@ -72,7 +150,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>Make the core carry every row's ties, once per (core epoch, ties). An "only in" row with no instance gets a HIDDEN one (it counts
-    /// toward the core's 8-instance cap); an existing instance whose ties differ gets the tie metadata alone. Never cues, triggers or shows
+    /// toward the core's 32-instance cap); an existing instance whose ties differ gets the tie metadata alone. Never cues, triggers or shows
     /// anything, and never touches Program. A core that respawned is empty under a new epoch and is armed again. A row the core refuses for
     /// capacity is "not armed" (a lasting note on the row) until a later arm succeeds; the arm is retried when the core's instance count drops.
     /// A caller that finds the ties already armed gets the outcome of that arm, so a refusal is never reported as success.</summary>
@@ -93,6 +171,7 @@ public sealed partial class GraphicsPlayoutService
             if (noop) return _lastArm;
             NativeGraphicsOperationResult first = new() { Accepted = true, Reason = "Tied graphics are armed. Program is unchanged." };
             var retry = false; // anything but the core's capacity answer may be transient: the next change tries again
+            lock (_armGate) _armFailures.Clear();
             foreach (var row in Playlist.ToArray())
             {
                 var armsHidden = row.SceneTies is { Mode: GraphicsSceneTies.Only } && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null;
@@ -102,16 +181,73 @@ public sealed partial class GraphicsPlayoutService
                     if (!armsHidden) continue;
                     var ensured = await Ensure(EntryFor(row), cancellation);
                     if (!ensured.Accepted) { var capacity = NoteArmFailure(row, ensured); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensured; }
+                    else lock (_armGate) _armedContent[epoch + "|" + InstanceIdFor(EntryFor(row))] = ContentKey(row);
                     continue;
                 }
-                foreach (var instance in instances.Where(i => !GraphicsSceneTieRules.SameWire(row, i)))
+                var order = RailOrder(row.Id);
+                var content = armsHidden ? ContentKey(row) : "";
+                foreach (var instance in instances)
                 {
-                    var synced = await SyncTies(row, instance, epoch, cancellation);
-                    if (!synced.Accepted) { retry |= !NoteArmFailure(row, synced); if (first.Accepted) first = synced; }
+                    // Final review C2: the armed hidden instance of an "Only in" row is what the next cut enters, so it takes the row's current
+                    // fields, palette and design (Ensure: a cue-target update of its draft) while nothing has it on Program or Preview. An
+                    // instance on air or cued is left alone: Program changes only through Show or Update on air, Preview through Cue.
+                    // P3 residual: a skipped instance whose draft predates the row's content is remembered, so it is refreshed once it is
+                    // undrawn again (an edit typed while the row was on air without Update on air must not re-enter with the old text).
+                    NativeGraphicsOperationResult result;
+                    var contentKey = epoch + "|" + instance.InstanceId;
+                    if (armsHidden && ArmedOffAir(instance))
+                    {
+                        bool stale, refusedBefore;
+                        lock (_armGate) { stale = _staleOnAir.Contains(instance.InstanceId); refusedBefore = stale && RefreshAlreadyRefused(instance.InstanceId, epoch, content); }
+                        if (refusedBefore) continue;  // tried once for this content and epoch; its note stays on the row
+                        result = await Ensure(EntryFor(row), cancellation);
+                        bool noteChanged;
+                        lock (_armGate)
+                        {
+                            if (result.Accepted)
+                            {
+                                _armedContent[contentKey] = content; _staleOnAir.Remove(instance.InstanceId);
+                                noteChanged = _refreshRefused.Remove(instance.InstanceId);
+                            }
+                            else
+                            {
+                                noteChanged = stale;
+                                if (stale) _refreshRefused[instance.InstanceId] = (epoch + "|" + content, row.Id, result.Reason);
+                            }
+                        }
+                        if (noteChanged) RefusalChanged?.Invoke(row.Id);
+                    }
+                    else
+                    {
+                        if (armsHidden) lock (_armGate) { if (_armedContent.GetValueOrDefault(contentKey) != content) _staleOnAir.Add(instance.InstanceId); }
+                        if (!GraphicsSceneTieRules.SameWire(row, instance, order)) result = await SyncTies(row, instance, epoch, cancellation);
+                        else continue;
+                    }
+                    if (!result.Accepted) { retry |= !NoteArmFailure(row, result); if (first.Accepted) first = result; }
                 }
             }
             ClearArmed(Current(epoch));
-            lock (_armGate) { _lastArm = first; _armedKey = retry ? "" : ArmKey(Current(epoch)); _armedCount = Current(epoch).Instances.Count; }
+            var clearedNotes = new List<string>();
+            lock (_armGate)
+            {
+                // Stale entries of rows no longer armable (untied, deleted, no longer "Only in", a names list or Guest) or of another epoch
+                // need no refresh: their stale mark and any refused-refresh note end.
+                var live = Current(epoch).Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only } armable &&
+                    GraphicsSceneTieRules.Refusal(armable, GraphicsSceneTies.Only) is null).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
+                _staleOnAir.RemoveWhere(id => !live.Contains(id));
+                foreach (var (id, refused) in _refreshRefused.Where(r => !_staleOnAir.Contains(r.Key) || !r.Value.Key.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray())
+                {
+                    _refreshRefused.Remove(id);
+                    clearedNotes.Add(refused.RowId);
+                }
+                foreach (var old in _armedContent.Keys.Where(k => !k.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray()) _armedContent.Remove(old);
+                _staleAskedKey = "";
+                _lastArm = first;
+                // A skipped stale instance keeps the arm open: the key is not recorded as done until it has been refreshed.
+                _armedKey = retry || _staleOnAir.Count > 0 ? "" : ArmKey(Current(epoch));
+                _armedCount = Current(epoch).Instances.Count;
+            }
+            foreach (var rowId in clearedNotes.Distinct(StringComparer.Ordinal)) RefusalChanged?.Invoke(rowId);
             return first;
         }
         catch (InvalidOperationException ex) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse(ex.Message); }
@@ -133,13 +269,13 @@ public sealed partial class GraphicsPlayoutService
         foreach (var id in cleared) RefusalChanged?.Invoke(id);
     }
 
-    /// <summary>The core's 8-instance cap becomes the row's lasting "Not armed" note; any other refusal shows the core's own words for
+    /// <summary>The core's 32-instance cap becomes the row's lasting "Not armed" note; any other refusal shows the core's own words for
     /// <see cref="RefusalVisible"/>. True when it was the capacity answer.</summary>
     private bool NoteArmFailure(GraphicsPlaylistRow row, NativeGraphicsOperationResult result)
     {
         var capacity = result.Reason.Contains("instance-capacity", StringComparison.Ordinal);
         if (capacity) lock (_armGate) _notArmed[row.Id] = GraphicsOperateWords.NotArmed;
-        else lock (_refusals) SetRefusal(row.Id, result.Reason);
+        else { lock (_armGate) _armFailures[row.Id] = result.Reason; lock (_refusals) SetRefusal(row.Id, result.Reason); }
         RefusalChanged?.Invoke(row.Id);
         return capacity;
     }

@@ -3,6 +3,9 @@
 #include "compositor/TilesNameLine.h"
 #include "modules/Interfaces.h"
 
+#include <algorithm>
+#include <string_view>
+
 namespace corevideo::compositor {
 // Advance once on the actual render tick. Snapshot/prefetch callers build plans
 // without touching this state; multiview only reads the latest sampled positions.
@@ -64,6 +67,19 @@ class TilesPlanAnimation {
   void applyLatest(modules::CompositorRenderPlan& plan, const std::string& wallKey) const {
     if (key_ != wallKey) return;
     for (auto& layer : plan.layers) {
+      // P4: a tile plate (a graphics layer) names the wall member it rides.
+      // It follows the sampled tile at its prepared size (followTilePlate)
+      // and fades with it. Compared as a view: no allocation per plate.
+      if (layer.graphicsTileLayerId.size() > 5 && layer.graphicsTileLayerId.compare(0, 5, "tile:") == 0) {
+        const std::string_view member = std::string_view(layer.graphicsTileLayerId).substr(5);
+        const auto tile = std::find_if(sampled_.begin(), sampled_.end(), [&](const auto& item) { return item.id == member; });
+        if (tile == sampled_.end()) continue;
+        const auto followed = followTilePlate({layer.rect.x, layer.rect.y, layer.rect.width, layer.rect.height},
+            tile->target, tile->rect, layer.overlay.keyPosition);
+        layer.rect = {followed.x, followed.y, followed.width, followed.height};
+        layer.opacity *= tile->alpha;
+        continue;
+      }
       const bool video = layer.kind == "participant-video" && layer.layerId.rfind("tile:", 0) == 0;
       const bool glow = layer.kind == "tiles-glow" && layer.layerId.rfind("tiles-glow:", 0) == 0;
       // #1073: a tile's name line is an overlay layer keyed by the same member

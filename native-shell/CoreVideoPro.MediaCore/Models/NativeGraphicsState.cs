@@ -240,6 +240,9 @@ public sealed record NativeGraphicsInstance
     [JsonPropertyName("exceptSceneIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? ExceptSceneIdsWire { get; init; }
     /// <summary>P3: true for a tied row that enters and exits on cuts (as opposed to a legacy scene-scoped Design cue).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FollowScene { get; init; }
+    /// <summary>P3 final review I1: the rail position the shell sent with the ties; the core enters tied rows in this order (instance rack order
+    /// only breaks a tie). Written only when set, like the other tie fields.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int TieOrder { get; init; }
     /// <summary>The scenes this row is scene-scoped to: <see cref="SceneIds"/>, else the single <see cref="SceneId"/> (a core or fixture that predates ties). Empty for a global row.</summary>
     [JsonIgnore] public IReadOnlyList<string> TiedSceneIds => SceneIds.Count > 0 ? SceneIds : SceneId.Length > 0 ? [SceneId] : [];
     /// <summary>P3: "" or "hidden-until-entry" (an operator Hide holds a tied row down until Program next enters its scenes).</summary>

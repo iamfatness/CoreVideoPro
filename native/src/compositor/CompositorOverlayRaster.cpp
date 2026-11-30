@@ -398,7 +398,10 @@ CompositorOverlayRaster::CompositorOverlayRaster()
                // Release apartment-owned factories before the owner's thread-local
                // COM lifetime ends, including tests with no process-wide MTA.
                wicFactory_ = {}; textRenderingParams_ = {}; dwriteFactory_ = {}; d2dFactory_ = {};
-             }, 64) {}
+               // 128 live/retiring entries (P4): the 96 resident revisions of 32
+               // instances (Program, Cue, private draft) plus retirement headroom.
+               // The process GraphicsResourceBudget (96 residents) stays the cap.
+             }, 128) {}
 CompositorOverlayRaster::~CompositorOverlayRaster() = default;
 
 namespace {

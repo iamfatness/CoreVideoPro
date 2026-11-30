@@ -8,6 +8,9 @@
 #include "graphics/GraphicsTemplate.h"
 #include "GraphicsAssetFixture.h"
 #include "modules/ProgramFramePreview.h"
+#include "compositor/TilesPlanAnimation.h"
+#include <functional>
+#include <tuple>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -25,6 +28,7 @@
 #include <d3d11.h>
 #include "compositor/ComPtrLite.h"
 #include "compositor/CompositorOverlayRaster.h"
+#include "modules/D3DVideoFrame.h"
 #else
 #include "compositor/CoreTextThumbnail.h"
 #endif
@@ -1246,16 +1250,17 @@ TEST(GraphicsCompositionPixel, AcceptedCuePixelsStaySeparateFromPrivateEditsAndP
   EXPECT_EQ(secondCue, pixels(false));
 }
 
-TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsWithoutLosingAcceptedPixels) {
+TEST(GraphicsCompositionPixel, ThirtyTwoProgramAndCueInstancesRefuseExcessRevisionsWithoutLosingAcceptedPixels) {
   using corevideo::rpc::Json;
   auto compositor = createGraphicsTestCompositor(); ASSERT_NE(compositor, nullptr);
   corevideo::graphics::GraphicsInstances graphics{"test-core"};
   int operation = 0, revisionClock = 0;
-  std::array<int, 8> revisions{};
+  constexpr int kCount = int(corevideo::graphics::kMaxGraphicsInstances);  // 32 (P4)
+  std::array<int, kCount> revisions{};
   const auto id = [](int index) { return "graphic-" + std::to_string(index + 1); };
   const auto command = [&](const std::string& type, int index, Json::Object payload) {
     payload["schemaVersion"] = 1; payload["requestId"] = "operation-" + std::to_string(++operation);
-    payload["clientId"] = "eight-instance-gpu-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = id(index);
+    payload["clientId"] = "thirty-two-instance-gpu-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = id(index);
     if (type != "graphics-instance-create") payload["expectedRevision"] = revisions[index];
     return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
   };
@@ -1274,7 +1279,7 @@ TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsW
     }
     return predicate();
   };
-  for (int index = 0; index < 8; ++index) {
+  for (int index = 0; index < kCount; ++index) {
     ASSERT_TRUE(command("graphics-instance-create", index, {{"templateId", "compact-solid"}, {"templateVersion", 1},
         {"scope", "global"}, {"fields", Json::Object{{"name", "Program " + std::to_string(index + 1)}}}}));
     revisions[index] = ++revisionClock;
@@ -1284,7 +1289,7 @@ TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsW
     return row.getNumber("firstDrawSubmittedFrame") > 0;
   }); }));
   const auto program = render(); ASSERT_FALSE(program.empty());
-  for (int index = 0; index < 8; ++index) {
+  for (int index = 0; index < kCount; ++index) {
     ASSERT_TRUE(command("graphics-instance-update", index, {{"target", "cue"},
         {"fields", Json::Object{{"name", "Cue " + std::to_string(index + 1)}}}}));
     revisions[index] = ++revisionClock;
@@ -1294,21 +1299,138 @@ TEST(GraphicsCompositionPixel, EightProgramAndCueInstancesRefuseExcessRevisionsW
     return row.getNumber("cueRevision") == row.getNumber("revision");
   }); }));
   const auto cue = render(true); EXPECT_NE(program, cue);
-  for (int index = 0; index < 8; ++index) {
+  // Program + cue hold 64 distinct revision keys; one more private draft per
+  // instance fills the 96 (kMaxRevisionKeys): 3 per instance, all accepted.
+  for (int index = 0; index < kCount; ++index) {
+    ASSERT_TRUE(command("graphics-instance-update", index, {{"target", "cue"},
+        {"fields", Json::Object{{"name", "Draft " + std::to_string(index + 1)}}}})) << graphics.snapshot().get("lastResult")->stringify();
+    revisions[index] = ++revisionClock;
+  }
+  // A pending cue keeps the old draft resident, so any further edit would be
+  // the 97th key: refused, and nothing accepted is lost.
+  for (int index = 0; index < kCount; ++index) {
+    ASSERT_TRUE(command("graphics-instance-cue", index, {}));
     EXPECT_FALSE(command("graphics-instance-update", index, {{"target", "cue"},{"fields",Json::Object{{"name","Private excess"}}}}));
     EXPECT_EQ(graphics.snapshot().get("lastResult")->getString("reason"),"graphics-resident-revision-capacity");
   }
-  ASSERT_EQ(8u,rows().size());
+  ASSERT_EQ(size_t(kCount),rows().size());
   for(size_t index=0;index<rows().size();++index) {
-    const auto& row=rows()[index];EXPECT_EQ(double(index+1),row.getNumber("programRevision"));EXPECT_EQ(double(index+9),row.getNumber("cueRevision"));
-    EXPECT_EQ(row.getNumber("revision"),row.getNumber("cueRevision"));EXPECT_TRUE(row.get("programResource")->isObject());EXPECT_TRUE(row.get("cueResource")->isObject());
+    const auto& row=rows()[index];EXPECT_EQ(double(index+1),row.getNumber("programRevision"));
+    EXPECT_EQ(double(index+1+2*kCount),row.getNumber("revision"));EXPECT_TRUE(row.get("programResource")->isObject());
   }
-  EXPECT_EQ(program, render()); EXPECT_EQ(cue, render(true));
+  EXPECT_EQ(program, render());
+  ASSERT_TRUE(until([&] { return std::all_of(rows().begin(), rows().end(), [](const auto& row) {
+    return row.getNumber("cueRevision") == row.getNumber("revision");
+  }); })) << rows()[0].stringify() << " budget " << corevideo::graphics::GraphicsResourceBudget::process().counters().residentResources;
+  const auto drafts = render(true); EXPECT_NE(cue, drafts); EXPECT_NE(program, drafts);
+  for(const auto& row:rows()) EXPECT_TRUE(row.get("cueResource")->isObject());
+  EXPECT_EQ(program, render()); EXPECT_EQ(drafts, render(true));
   const auto budget = corevideo::graphics::GraphicsResourceBudget::process().counters();
   EXPECT_LE(budget.gpuBytes, budget.gpuLimit); EXPECT_LE(budget.cpuHighWater, budget.cpuLimit);
   EXPECT_LE(budget.preparationHighWater, 2u);
   // Offscreen 320x180 composition/identity coverage, not full-output delivery acceptance.
 }
+
+#if COREVIDEO_WITH_D3D11
+// P4 Task 1 review (Critical): one Program pass holds GPU read leases for every
+// video image AND every graphics raster it draws. A 16-up wall of GPU video
+// plus 17 graphics is 33 images; no layer may silently drop. The same frame
+// composed with CPU video (no video leases) must be byte-identical, which
+// proves every graphic drew, in the same order, over the same video.
+TEST(GraphicsCompositionPixel, SixteenGpuVideoTilesAndSeventeenGraphicsAllDrawInOrder) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  const char* gpuRaw = std::getenv("COREVIDEO_GPU_CAPTURE"); const std::string gpuPrevious = gpuRaw ? gpuRaw : "";
+  const char* monitorRaw = std::getenv("COREVIDEO_ISOLATE_MONITORS"); const std::string monitorPrevious = monitorRaw ? monitorRaw : "";
+  _putenv_s("COREVIDEO_GPU_CAPTURE", "1"); _putenv_s("COREVIDEO_ISOLATE_MONITORS", "0");
+  auto compositor = createD3D11Compositor();
+  _putenv_s("COREVIDEO_GPU_CAPTURE", gpuPrevious.c_str()); _putenv_s("COREVIDEO_ISOLATE_MONITORS", monitorPrevious.c_str());
+  ASSERT_NE(compositor, nullptr);
+  ComPtrLite<ID3D11Device> producer; ComPtrLite<ID3D11DeviceContext> context;
+  ASSERT_TRUE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+      nullptr, 0, D3D11_SDK_VERSION, producer.put(), nullptr, context.put())));
+  constexpr int kTiles = 16, kGraphics = 17, kSize = 64;
+  // Sixteen sources, each its own colour, as GPU-only images and as CPU BGRA.
+  std::vector<std::unique_ptr<D3DVideoFramePool>> pools;
+  std::vector<VideoFrame> gpuFrames, cpuFrames;
+  CompositorRenderPlan plan; plan.width = 320; plan.height = 180;
+  for (int tile = 0; tile < kTiles; ++tile) {
+    const auto id = "tile-" + std::to_string(tile);
+    auto bytes = std::make_shared<std::vector<uint8_t>>(size_t(kSize) * kSize * 4);
+    for (size_t i = 0; i < bytes->size(); i += 4) {
+      (*bytes)[i] = uint8_t(20 + tile * 13); (*bytes)[i + 1] = uint8_t(200 - tile * 11); (*bytes)[i + 2] = uint8_t(60 + tile * 7); (*bytes)[i + 3] = 255;
+    }
+    pools.push_back(std::make_unique<D3DVideoFramePool>());
+    ASSERT_TRUE(pools.back()->initialize(producer.get(), kSize, kSize, uint64_t(tile + 1)));
+    const int slot = pools.back()->beginUpload(context.get(), bytes->data(), bytes->size(), kSize * 4);
+    ASSERT_GE(slot, 0); context->Flush();
+    VideoFrame frame;
+    frame.participantId = id; frame.sourceEpoch = 1; frame.frameId = 1; frame.captureTimestamp100ns = 1000;
+    frame.width = frame.naturalWidth = kSize; frame.height = frame.naturalHeight = kSize;
+    const auto readyBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!(frame.gpuPixels = pools.back()->completed(context.get(), slot)) && std::chrono::steady_clock::now() < readyBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_NE(frame.gpuPixels, nullptr);
+    gpuFrames.push_back(frame);
+    VideoFrame cpu = frame; cpu.gpuPixels.reset(); cpu.frameId = 2;
+    cpu.pixels = bytes; cpu.pixelWidth = cpu.pixelHeight = kSize; cpu.pixelStride = kSize * 4;
+    cpuFrames.push_back(cpu);
+    CompositorRenderPlanLayer layer;
+    layer.kind = "participant-video"; layer.participantId = id; layer.sourceId = id; layer.layerId = "video:" + id;
+    layer.rect = {float(tile % 4) / 4.f, float(tile / 4) / 4.f, .25f, .25f}; layer.borderStyle = "none";
+    plan.layers.push_back(layer);
+  }
+  // Seventeen graphics on a staircase: each overlaps the next, so order shows.
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  int operation = 0;
+  const auto command = [&](const std::string& type, int index, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "staircase-" + std::to_string(++operation);
+    payload["clientId"] = "pass-lease-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = "g-" + std::to_string(index);
+    payload["expectedRevision"] = index + 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  for (int index = 0; index < kGraphics; ++index) {
+    ASSERT_TRUE(command("graphics-instance-create", index, {{"templateId", "compact-solid"}, {"templateVersion", 1}, {"scope", "global"},
+        {"fields", Json::Object{{"name", "Graphic " + std::to_string(index + 1)}}},
+        {"placement", Json::Object{{"anchor", "upper-left"}, {"x", 16 + index * 100}, {"y", 16 + index * 58}, {"scale", .5}}}}));
+    ASSERT_TRUE(command("graphics-instance-trigger", index, {{"action", "show"}}));
+  }
+  const auto rows = [&]() -> const Json::Array& { return graphics.snapshot().get("instances")->asArray(); };
+  std::vector<std::string> drawn;
+  const auto render = [&](const std::vector<VideoFrame>& frames) {
+    auto composed = plan; graphics.append(composed, false);
+    auto frame = compositor->render(composed, frames);
+    drawn.clear();
+    for (const auto& fact : frame.graphicsFacts) if (fact.state == "draw-submitted") drawn.push_back(fact.instanceId);
+    graphics.observe(frame);
+    return frame.preview.bgra;
+  };
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < limit && !std::all_of(rows().begin(), rows().end(), [](const auto& row) {
+    return row.getNumber("firstDrawSubmittedFrame") > 0; })) {
+    render(gpuFrames); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  for (const auto& row : rows()) EXPECT_GT(row.getNumber("firstDrawSubmittedFrame"), 0) << row.getString("instanceId");
+  const auto before = compositor->sourceTexStats();
+  const auto gpu = render(gpuFrames);
+  const auto after = compositor->sourceTexStats();
+  ASSERT_FALSE(gpu.empty());
+  EXPECT_EQ(size_t(kGraphics), drawn.size());
+  EXPECT_EQ(after.cachedUploads, before.cachedUploads);    // all 16 videos came from GPU leases
+  EXPECT_EQ(after.scratchUploads, before.scratchUploads);
+  EXPECT_GE(after.cacheHits - before.cacheHits, uint64_t(kTiles));
+  const auto cpu = render(cpuFrames);
+  EXPECT_EQ(size_t(kGraphics), drawn.size());
+  EXPECT_TRUE(gpu == cpu) << "GPU video + 17 graphics differs from CPU video + 17 graphics";
+  // Every graphic contributes: hiding the top one changes Program.
+  ASSERT_TRUE(command("graphics-instance-trigger", kGraphics - 1, {{"action", "hide"}}));
+  std::vector<uint8_t> hidden;
+  const auto hideBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do { hidden = render(gpuFrames); } while (drawn.size() != size_t(kGraphics - 1) && std::chrono::steady_clock::now() < hideBy);
+  for (int settle = 0; settle < 30; ++settle) hidden = render(gpuFrames);
+  EXPECT_FALSE(hidden == gpu);
+}
+#endif
 
 TEST(GraphicsCompositionPixel, CrawlUsesPreparedTextAndClipsBothDirections) {
   using namespace corevideo;
@@ -1359,6 +1481,440 @@ TEST(GraphicsCompositionPixel, CrawlUsesPreparedTextAndClipsBothDirections) {
     plan.layers.front().overlay.graphicsCrawlDistance = 0.;
     EXPECT_EQ(blank, compositor->render(plan, {}).preview.bgra);
   }
+}
+
+// Smart tile names (P4 Task 3): a plate is drawn inside its person's tile on
+// real Program pixels. Full in a 4-up tile, compact in a 16-up tile, nothing
+// in a tile below 90 px, and on an animating Tiles wall it rides the sampled
+// tile at its prepared size. Only the plate's own pixels change.
+TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTileAndRideTheWall) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "tile-plate-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  const auto plateTemplate = [](const std::string& id, const std::string& tileName, int width, int height, bool title) {
+    std::string fields = R"([{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128})";
+    if (title) fields += R"(,{"id":"title","type":"string","default":"","bindable":true,"maxLength":128})";
+    fields += "]";
+    const auto w = std::to_string(width), h = std::to_string(height);
+    return R"({"schemaVersion":1,"templateId":")" + id + R"(","templateVersion":1,"name":")" + id +
+        R"(","family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":)" + w + R"(,"height":)" + h +
+        R"(},"metadata":{"tileName":")" + tileName + R"("},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],"fields":)" + fields +
+        R"(,"layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":)" + w + R"(,"height":)" + h + R"(,"fill":{"token":"brand.primary"}},)" +
+        R"({"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":4,"width":)" + std::to_string(width - 24) +
+        R"(,"height":36,"font":{"token":"brand.fontBody"},"fontWeight":600,"fontSize":24,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],)" +
+        R"("animations":{"in":{"type":"fade","durationMs":100,"easing":"ease-out"},"out":{"type":"fade","durationMs":100,"easing":"ease-in"}},"defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+  };
+  const auto installed = [&](const std::string& id) {
+    const auto& rows = graphics.snapshot().get("templates")->asArray();
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.getString("templateId") == id; });
+  };
+  for (const auto& [id, tileName, width, height, title] :
+       {std::tuple{std::string("pixel-tile-full"), std::string("full"), 558, 84, true},
+        std::tuple{std::string("pixel-tile-compact"), std::string("compact"), 396, 54, false}}) {
+    ASSERT_TRUE(command("graphics-template-install", "installer", {{"manifest", plateTemplate(id, tileName, width, height, title)}}))
+        << graphics.snapshot().get("lastResult")->stringify();
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!installed(id) && std::chrono::steady_clock::now() < limit) { graphics.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    ASSERT_TRUE(installed(id)) << id;
+  }
+  // 320 x 180 (the readback size): the plates are sized to whole pixels at this
+  // scale (558 x 84 -> 93 x 14, 396 x 54 -> 66 x 9), because the raster scales a
+  // template by its rounded pixel height.
+  constexpr int kWidth = 320, kHeight = 180;
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none";
+    return layer;
+  };
+  const auto planOf = [&](std::vector<CompositorRenderPlanLayer> layers) {
+    CompositorRenderPlan plan; plan.width = kWidth; plan.height = kHeight;
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    plan.layers.push_back(background);
+    for (auto& layer : layers) plan.layers.push_back(std::move(layer));
+    return plan;
+  };
+  // The 4-up the plate is shown on: Ada lower-right, three other people.
+  const CompositorLayerRect fourUpTile{.5f, .5f, .5f, .5f};
+  const auto fourUp = planOf({layerFor("route:45", "45", {0, 0, .5f, .5f}), layerFor("route:46", "46", {.5f, 0, .5f, .5f}),
+      layerFor("route:47", "47", {0, .5f, .5f, .5f}), layerFor("route:44", "44", fourUpTile)});
+  const auto render = [&](const CompositorRenderPlan& base, const std::function<void(CompositorRenderPlan&)>& after = {}) {
+    auto plan = base; graphics.append(plan, false, {video});
+    if (after) after(plan);
+    auto frame = compositor->render(plan, {video}); graphics.observe(frame);
+    return std::pair{frame.preview.bgra, plan};
+  };
+  const auto row = [&]() -> const Json& { return graphics.snapshot().get("instances")->asArray().front(); };
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(command("graphics-instance-create", "plate-a", {{"templateId", "pixel-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding},
+      {"fields", Json::Object{{"name", "Ada"}, {"title", "Host"}}},
+      {"tile", Json::Object{{"compactTemplateId", "pixel-tile-compact"}, {"compactTemplateVersion", 1}}}}))
+      << graphics.snapshot().get("lastResult")->stringify();
+  ASSERT_TRUE(command("graphics-instance-trigger", "plate-a", {{"action", "show"}}));
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (row().getNumber("firstDrawSubmittedFrame") == 0 && std::chrono::steady_clock::now() < limit) {
+    render(fourUp); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_GT(row().getNumber("firstDrawSubmittedFrame"), 0) << row().stringify();
+  // Let the 100 ms entrance fade settle.
+  const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+  while (std::chrono::steady_clock::now() < settleBy) { render(fourUp); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  // Program without any graphics, for comparison.
+  const auto bare = [&](const CompositorRenderPlan& plan) { return compositor->render(plan, {video}).preview.bgra; };
+  struct Box { int left = kWidth, top = kHeight, right = -1, bottom = -1, count = 0; };
+  const auto changed = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    Box box;
+    if (a.size() != b.size()) return box;
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+      const size_t i = (size_t(y) * kWidth + x) * 4;
+      if (std::abs(int(a[i]) - b[i]) + std::abs(int(a[i + 1]) - b[i + 1]) + std::abs(int(a[i + 2]) - b[i + 2]) <= 6) continue;
+      box.left = std::min(box.left, x); box.right = std::max(box.right, x);
+      box.top = std::min(box.top, y); box.bottom = std::max(box.bottom, y); ++box.count;
+    }
+    return box;
+  };
+  const double sx = kWidth / 1920.0, sy = kHeight / 1080.0;
+  // Full: 558 x 84 at 16 px from the tile's left and bottom edges.
+  {
+    const auto [pixels, plan] = render(fourUp);
+    ASSERT_EQ(size_t(kWidth) * kHeight * 4, pixels.size());
+    const auto box = changed(pixels, bare(fourUp));
+    ASSERT_GT(box.count, 0) << "the plate never reached Program";
+    EXPECT_NEAR(box.left, fourUpTile.x * kWidth + 16 * sx, 1.5);
+    EXPECT_NEAR(box.right + 1, fourUpTile.x * kWidth + (16 + 558) * sx, 1.5);
+    EXPECT_NEAR(box.bottom + 1, kHeight - 16 * sy, 1.5);
+    EXPECT_NEAR(box.top, kHeight - (16 + 84) * sy, 1.5);
+  }
+  // Compact: a 16-up tile (480 x 270 at the reference) carries the 396 x 54 copy.
+  const CompositorLayerRect sixteenUpTile{.25f, .25f, .25f, .25f};
+  const auto sixteenUp = planOf({layerFor("tile:45", "45", {0, 0, .25f, .25f}), layerFor("tile:44", "44", sixteenUpTile)});
+  {
+    const auto [pixels, plan] = render(sixteenUp);
+    const auto box = changed(pixels, bare(sixteenUp));
+    ASSERT_GT(box.count, 0) << "the compact plate never reached Program";
+    EXPECT_NEAR(box.left, sixteenUpTile.x * kWidth + 16 * sx, 1.5);
+    EXPECT_NEAR(box.right + 1, sixteenUpTile.x * kWidth + (16 + 396) * sx, 1.5);
+    EXPECT_NEAR(box.bottom + 1, (sixteenUpTile.y + sixteenUpTile.height) * kHeight - 16 * sy, 1.5);
+    EXPECT_NEAR(box.top, (sixteenUpTile.y + sixteenUpTile.height) * kHeight - (16 + 54) * sy, 1.5);
+  }
+  // None: Ada's tile is 89 px tall at the reference. Program is the bare scene, byte for byte.
+  const auto tiny = planOf({layerFor("tile:45", "45", {0, 0, .5f, .5f}), layerFor("tile:46", "46", {.5f, 0, .5f, .5f}),
+      layerFor("tile:44", "44", {0, .6f, 300.f / 1920.f, 89.f / 1080.f})});
+  EXPECT_TRUE(render(tiny).first == bare(tiny)) << "a plate drew on a tile below 90 px";
+  // A one-up: nothing either.
+  const auto oneUp = planOf({layerFor("route:44", "44", {0, 0, 1, 1})});
+  EXPECT_TRUE(render(oneUp).first == bare(oneUp)) << "a plate drew on a one-up";
+  // The animating wall: Ada's member moves from x 0.0 to 0.5. The plan carries
+  // the target, append() places against it, and the wall animation moves the
+  // plate with the sampled tile at its prepared size (MediaCore's order).
+  corevideo::compositor::TilesPlanAnimation wall;
+  const auto wallPlan = [&](float x) {
+    return planOf({layerFor("tile:zoom:45", "45", {x < .25f ? .5f : 0.f, 0, .5f, .5f}), layerFor("tile:zoom:44", "44", {x, .5f, .5f, .5f})});
+  };
+  double nowMs = 0;
+  for (int tick = 0; tick < 4; ++tick, nowMs += 1000) {
+    auto settled = wallPlan(0.f);
+    wall.advance(settled, "scene:wall", true, true, 400, nowMs);
+  }
+  nowMs -= 1000;  // the last settled tick
+  {
+    // Settled at x 0: the plate sits at 16 px in.
+    const auto [pixels, plan] = render(wallPlan(0.f), [&](CompositorRenderPlan& p) { wall.applyLatest(p, "scene:wall"); });
+    auto bareSettled = wallPlan(0.f); wall.applyLatest(bareSettled, "scene:wall");
+    const auto box = changed(pixels, bare(bareSettled));
+    ASSERT_GT(box.count, 0);
+    EXPECT_NEAR(box.left, 16 * sx, 1.5);
+  }
+  const auto moving = wallPlan(.5f);
+  CompositorRenderPlan sampledBare;
+  const auto [pixels, plan] = render(moving, [&](CompositorRenderPlan& p) {
+    nowMs += 120;
+    wall.advance(p, "scene:wall", true, true, 400, nowMs);
+    sampledBare = p;
+    sampledBare.layers.erase(std::remove_if(sampledBare.layers.begin(), sampledBare.layers.end(),
+        [](const auto& layer) { return layer.layerId.rfind("graphics:", 0) == 0; }), sampledBare.layers.end());
+  });
+  const auto tile = std::find_if(plan.layers.begin(), plan.layers.end(), [](const auto& layer) { return layer.layerId == "tile:zoom:44"; });
+  const auto plate = std::find_if(plan.layers.begin(), plan.layers.end(), [](const auto& layer) { return layer.layerId == "graphics:plate-a"; });
+  ASSERT_NE(tile, plan.layers.end()); ASSERT_NE(plate, plan.layers.end());
+  ASSERT_GT(tile->rect.x, 0.01f); ASSERT_LT(tile->rect.x, .49f) << "sample the wall mid-flight";
+  EXPECT_NEAR(plate->rect.width, 558.f / 1920.f, 1e-6);  // never resized (ruling 3)
+  const auto box = changed(pixels, bare(sampledBare));
+  ASSERT_GT(box.count, 0) << "the plate vanished while its tile moved";
+  EXPECT_NEAR(box.left, tile->rect.x * kWidth + 16 * sx, 1.5);
+  EXPECT_NEAR(box.right + 1, tile->rect.x * kWidth + (16 + 558) * sx, 1.5);
+}
+
+// P4 Task 3 fix round 1: Take transitions on real Program pixels. In a fade
+// between tile sizes the plate fades out on the old tile and in on the new
+// one (nothing at the hand-over); in a dip it is never drawn over the dip
+// colour.
+TEST(GraphicsCompositionPixel, TilePlatesFadeWithTheirTileThroughFadeAndDipTakes) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "tile-take-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  const auto manifest = [](const std::string& id, const std::string& tileName, int width, int height) {
+    const auto w = std::to_string(width), h = std::to_string(height);
+    return R"({"schemaVersion":1,"templateId":")" + id + R"(","templateVersion":1,"name":")" + id +
+        R"(","family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":)" + w + R"(,"height":)" + h +
+        R"(},"metadata":{"tileName":")" + tileName + R"("},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],)" +
+        R"("fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128}],)" +
+        R"("layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":)" + w + R"(,"height":)" + h + R"(,"fill":{"token":"brand.primary"}},)" +
+        R"({"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":4,"width":)" + std::to_string(width - 24) +
+        R"(,"height":36,"font":{"token":"brand.fontBody"},"fontWeight":600,"fontSize":24,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],)" +
+        R"("animations":{"in":{"type":"fade","durationMs":100,"easing":"ease-out"},"out":{"type":"fade","durationMs":100,"easing":"ease-in"}},"defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+  };
+  const auto installed = [&](const std::string& id) {
+    const auto& rows = graphics.snapshot().get("templates")->asArray();
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.getString("templateId") == id; });
+  };
+  for (const auto& [id, tileName, width, height] : {std::tuple{std::string("take-tile-full"), std::string("full"), 558, 84},
+                                                     std::tuple{std::string("take-tile-compact"), std::string("compact"), 396, 54}}) {
+    ASSERT_TRUE(command("graphics-template-install", "installer", {{"manifest", manifest(id, tileName, width, height)}}));
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!installed(id) && std::chrono::steady_clock::now() < limit) { graphics.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    ASSERT_TRUE(installed(id)) << id << " " << graphics.snapshot().get("lastResult")->stringify();
+  }
+  constexpr int kWidth = 320, kHeight = 180;  // the readback size
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect, float opacity, int order) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none"; layer.opacity = opacity; layer.order = order;
+    return layer;
+  };
+  const auto planOf = [&](std::vector<CompositorRenderPlanLayer> layers) {
+    CompositorRenderPlan plan; plan.width = kWidth; plan.height = kHeight;
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    background.order = -1;
+    plan.layers.push_back(background);
+    for (auto& layer : layers) plan.layers.push_back(std::move(layer));
+    return plan;
+  };
+  const CompositorLayerRect outTile{0.f, 0.f, .5f, .5f}, inTile{2.f / 3.f, 2.f / 3.f, 1.f / 3.f, 1.f / 3.f};  // a 4-up tile to a 9-up tile
+  const auto fadeAt = [&](float p) {
+    return planOf({layerFor("take-out:route:44", "44", outTile, 1.f - p, 1), layerFor("take-out:route:45", "45", {.5f, 0, .5f, .5f}, 1.f - p, 2),
+        layerFor("take-in:route:45", "45", {0, .5f, .25f, .25f}, p, 100001), layerFor("take-in:route:44", "44", inTile, p, 100002)});
+  };
+  const auto dipAt = [&](float p) {
+    CompositorRenderPlanLayer dip;
+    dip.layerId = "take-dip:op"; dip.kind = "tiles-background"; dip.order = 100000; dip.rect = {0, 0, 1, 1};
+    dip.hasFillColor = true; dip.fillColor = "#FFFFFF"; dip.opacity = std::min(1.f, p * 2.f);
+    const float in = p <= .5f ? 0.f : (p - .5f) * 2.f;
+    return planOf({layerFor("take-out:route:44", "44", outTile, 1.f, 1), layerFor("take-out:route:45", "45", {.5f, 0, .5f, .5f}, 1.f, 2), dip,
+        layerFor("take-in:route:45", "45", {0, .5f, .5f, .5f}, in, 200001), layerFor("take-in:route:44", "44", inTile, in, 200002)});
+  };
+  const auto render = [&](const CompositorRenderPlan& base) {
+    auto plan = base; graphics.append(plan, false, {video});
+    auto frame = compositor->render(plan, {video}); graphics.observe(frame);
+    return frame.preview.bgra;
+  };
+  const auto bare = [&](const CompositorRenderPlan& plan) { return compositor->render(plan, {video}).preview.bgra; };
+  const auto row = [&]() -> const Json& { return graphics.snapshot().get("instances")->asArray().front(); };
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(command("graphics-instance-create", "plate-a", {{"templateId", "take-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding}, {"fields", Json::Object{{"name", "Ada"}}},
+      {"tile", Json::Object{{"compactTemplateId", "take-tile-compact"}, {"compactTemplateVersion", 1}}}}))
+      << graphics.snapshot().get("lastResult")->stringify();
+  ASSERT_TRUE(command("graphics-instance-trigger", "plate-a", {{"action", "show"}}));
+  const auto settled = fadeAt(0.f);
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (row().getNumber("firstDrawSubmittedFrame") == 0 && std::chrono::steady_clock::now() < limit) {
+    render(settled); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_GT(row().getNumber("firstDrawSubmittedFrame"), 0) << row().stringify();
+  const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+  while (std::chrono::steady_clock::now() < settleBy) { render(settled); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  // Changed pixels, and whether all of them lie inside `rect`.
+  struct Diff { int count = 0; bool allInside = true; };
+  const auto diff = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, CompositorLayerRect rect) {
+    Diff out;
+    if (a.size() != b.size() || a.size() != size_t(kWidth) * kHeight * 4) { out.allInside = false; return out; }
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+      const size_t i = (size_t(y) * kWidth + x) * 4;
+      if (std::abs(int(a[i]) - b[i]) + std::abs(int(a[i + 1]) - b[i + 1]) + std::abs(int(a[i + 2]) - b[i + 2]) <= 6) continue;
+      ++out.count;
+      if (x < rect.x * kWidth - 1 || x > (rect.x + rect.width) * kWidth || y < rect.y * kHeight - 1 || y > (rect.y + rect.height) * kHeight)
+        out.allInside = false;
+    }
+    return out;
+  };
+  // Fade: before the hand-over the plate shows only on the outgoing tile, at
+  // the hand-over nowhere, after it only on the incoming tile.
+  auto d = diff(render(fadeAt(.3f)), bare(fadeAt(.3f)), outTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "fade 0.3: plate outside the outgoing tile";
+  EXPECT_TRUE(render(fadeAt(.5f)) == bare(fadeAt(.5f))) << "fade hand-over: the plate must be invisible";
+  d = diff(render(fadeAt(.7f)), bare(fadeAt(.7f)), inTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "fade 0.7: plate outside the incoming tile";
+  // Dip: fading with the outgoing picture, never over the opaque dip colour.
+  d = diff(render(dipAt(.25f)), bare(dipAt(.25f)), outTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "dip 0.25: plate outside the outgoing tile";
+  EXPECT_TRUE(render(dipAt(.5f)) == bare(dipAt(.5f))) << "a plate floated over the dip colour";
+  d = diff(render(dipAt(.75f)), bare(dipAt(.75f)), inTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "dip 0.75: plate outside the incoming tile";
+}
+
+// P4 Task 4: tile presence fades on real Program pixels, in MediaCore's order
+// (append, render, observeTiles, observe). A person leaving the scene fades
+// their plate out over 200 ms where it was; a person arriving fades it in.
+// Halfway through either fade the plate's contribution is about half; at the
+// end Program is byte-identical to the bare scene (out) or to the settled
+// frame (in). The Program revision never changes.
+TEST(GraphicsCompositionPixel, TilePlatesFadeInAndOutOverTwoHundredMillisecondsAsTheirPersonComesAndGoes) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  double clock = 0;
+  corevideo::graphics::GraphicsInstances graphics{"test-core", [&clock] { return clock; }};
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "tile-fade-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  const auto manifest = [](const std::string& id, const std::string& tileName, int width, int height) {
+    const auto w = std::to_string(width), h = std::to_string(height);
+    return R"({"schemaVersion":1,"templateId":")" + id + R"(","templateVersion":1,"name":")" + id +
+        R"(","family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":)" + w + R"(,"height":)" + h +
+        R"(},"metadata":{"tileName":")" + tileName + R"("},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],)" +
+        R"("fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128}],)" +
+        R"("layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":)" + w + R"(,"height":)" + h + R"(,"fill":{"token":"brand.primary"}},)" +
+        R"({"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":4,"width":)" + std::to_string(width - 24) +
+        R"(,"height":36,"font":{"token":"brand.fontBody"},"fontWeight":600,"fontSize":24,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],)" +
+        R"("animations":{"in":{"type":"none"},"out":{"type":"none"}},"defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+  };
+  const auto installed = [&](const std::string& id) {
+    const auto& rows = graphics.snapshot().get("templates")->asArray();
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.getString("templateId") == id; });
+  };
+  for (const auto& [id, tileName, width, height] : {std::tuple{std::string("fade-tile-full"), std::string("full"), 558, 84},
+                                                     std::tuple{std::string("fade-tile-compact"), std::string("compact"), 396, 54}}) {
+    ASSERT_TRUE(command("graphics-template-install", "installer", {{"manifest", manifest(id, tileName, width, height)}}));
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!installed(id) && std::chrono::steady_clock::now() < limit) { graphics.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    ASSERT_TRUE(installed(id)) << id << " " << graphics.snapshot().get("lastResult")->stringify();
+  }
+  constexpr int kWidth = 320, kHeight = 180;  // the readback size
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none";
+    return layer;
+  };
+  const auto planOf = [&](std::vector<CompositorRenderPlanLayer> layers) {
+    CompositorRenderPlan plan; plan.width = kWidth; plan.height = kHeight;
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    plan.layers.push_back(background);
+    for (auto& layer : layers) plan.layers.push_back(std::move(layer));
+    return plan;
+  };
+  const CompositorLayerRect adaTile{.5f, .5f, .5f, .5f};
+  const auto withAda = planOf({layerFor("route:45", "45", {0, 0, .5f, .5f}), layerFor("route:46", "46", {.5f, 0, .5f, .5f}),
+      layerFor("route:47", "47", {0, .5f, .5f, .5f}), layerFor("route:44", "44", adaTile)});
+  // Without Ada: her quadrant is a plain colour (not a tile), so the plate
+  // fading out there shows against the same kind of picture it sat on.
+  CompositorRenderPlanLayer quadrant;
+  quadrant.layerId = "panel"; quadrant.kind = "background"; quadrant.hasFillColor = true; quadrant.fillColor = "#AA1E14";  // the colour of her picture (BGRA 20, 30, 170)
+  quadrant.rect = adaTile;
+  const auto withoutAda = planOf({layerFor("route:45", "45", {0, 0, .5f, .5f}), layerFor("route:46", "46", {.5f, 0, .5f, .5f}),
+      layerFor("route:47", "47", {0, .5f, .5f, .5f}), quadrant});
+  // One Program tick at the current clock.
+  const auto tick = [&](const CompositorRenderPlan& base) {
+    auto plan = base; graphics.append(plan, false, {video});
+    auto frame = compositor->render(plan, {video});
+    graphics.observeTiles(plan);
+    graphics.observe(frame);
+    return frame.preview.bgra;
+  };
+  const auto bare = [&](const CompositorRenderPlan& plan) { return compositor->render(plan, {video}).preview.bgra; };
+  // The plate's contribution: the summed byte difference from the bare scene.
+  const auto contribution = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    double sum = 0;
+    if (a.size() != b.size()) return -1.0;
+    for (size_t i = 0; i < a.size(); i += 4) sum += std::abs(int(a[i]) - b[i]) + std::abs(int(a[i + 1]) - b[i + 1]) + std::abs(int(a[i + 2]) - b[i + 2]);
+    return sum;
+  };
+  const auto row = [&]() -> const Json& { return graphics.snapshot().get("instances")->asArray().front(); };
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(command("graphics-instance-create", "plate-a", {{"templateId", "fade-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding}, {"fields", Json::Object{{"name", "Ada"}}},
+      {"tile", Json::Object{{"compactTemplateId", "fade-tile-compact"}, {"compactTemplateVersion", 1}}}}))
+      << graphics.snapshot().get("lastResult")->stringify();
+  ASSERT_TRUE(command("graphics-instance-trigger", "plate-a", {{"action", "show"}}));
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (row().getNumber("firstDrawSubmittedFrame") == 0 && std::chrono::steady_clock::now() < limit) {
+    clock += 16; tick(withAda); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_GT(row().getNumber("firstDrawSubmittedFrame"), 0) << row().stringify();
+  clock += 1000;
+  const auto settled = tick(withAda);
+  const double full = contribution(settled, bare(withAda));
+  ASSERT_GT(full, 0) << "the plate never reached Program";
+  const double programRevision = row().getNumber("programRevision");
+  // Ada leaves at T (this tick still draws her plate where it was, then observes her absence).
+  const double leftAt = clock += 16;
+  EXPECT_GT(contribution(tick(withoutAda), bare(withoutAda)), 0.9 * full);
+  clock = leftAt + 100;
+  const double halfOut = contribution(tick(withoutAda), bare(withoutAda));
+  EXPECT_GT(halfOut, 0.35 * full) << "fade out at 100 ms: " << halfOut << " of " << full;
+  EXPECT_LT(halfOut, 0.65 * full) << "fade out at 100 ms: " << halfOut << " of " << full;
+  clock = leftAt + 200;
+  EXPECT_TRUE(tick(withoutAda) == bare(withoutAda)) << "the plate is still visible 200 ms after its person left";
+  // Ada comes back at T2 (that tick has nothing yet; it observes her).
+  clock += 1000;
+  const double backAt = clock;
+  EXPECT_TRUE(tick(withAda) == bare(withAda)) << "a plate popped in before its fade";
+  clock = backAt + 100;
+  const double halfIn = contribution(tick(withAda), bare(withAda));
+  EXPECT_GT(halfIn, 0.35 * full) << "fade in at 100 ms: " << halfIn << " of " << full;
+  EXPECT_LT(halfIn, 0.65 * full) << "fade in at 100 ms: " << halfIn << " of " << full;
+  clock = backAt + 200;
+  EXPECT_TRUE(tick(withAda) == settled) << "the plate is not fully back 200 ms after its person returned";
+  EXPECT_EQ(programRevision, row().getNumber("programRevision"));
 }
 
 #if COREVIDEO_WITH_METAL

@@ -10,6 +10,8 @@
 #include "graphics/GraphicsAutomation.h"
 #include "graphics/GraphicsSlots.h"
 #include "graphics/GraphicsSceneTies.h"
+#include "graphics/GraphicsTileNames.h"
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <deque>
@@ -20,6 +22,11 @@
 
 namespace corevideo::graphics {
 class GraphicsTemplate;
+
+// Core graphics capacities (graphics operate P4): a Tile names group of up to
+// 16 plates beside 16 ordinary graphics. Revision keys are 3 per instance
+// (draft, cue, Program); nodes are 32 per instance on average.
+inline constexpr std::size_t kMaxGraphicsInstances = 32, kMaxRevisionKeys = 96, kMaxTemplateNodes = 1024;
 
 // Serialized by the core control owner. Render plans contain values/immutable
 // revisions only; raster workers never mutate this state. Compatibility looks
@@ -78,6 +85,21 @@ class GraphicsInstances {
   // move to a scene other than the armed graphics-cut-ties scene drops that
   // suppression. publish() then projects which tied rows the cut would enter.
   void observePreviewScene(const std::string& previewSceneId);
+  // Tile plates (P4 Task 4, GraphicsInstancesTileNames.cpp): MediaCore calls
+  // this once per Program render tick with the Program plan after the Tiles
+  // wall advance. It records each plate's tile presence (state, variant, the
+  // last placed rect) and stamps presence changes, which fade the plate in or
+  // out over kTileNameFadeMs without touching its Program revision. Publishes
+  // only when a plate's state, variant or drawn changes. Allocation-free.
+  // `frames` (the tick's video frames, as given to append): a plate whose tile
+  // is in the plan but whose bound generation has no content frame is hidden
+  // (append draws nothing), so it is published undrawn and a later leave has
+  // nothing to fade. Null: frames are not checked (tests of placement only).
+  void observeTiles(const modules::CompositorRenderPlan& programPlan,
+                    const std::vector<modules::VideoFrame>* frames = nullptr);
+  // The tile presence fade: 0 -> 1 over kTileNameFadeMs after the tile
+  // appeared (present), 1 -> 0 after it went away.
+  static double tileFadeAlpha(bool present, double changedMs, double now);
   // Private monitor input, not an instance mutation, cue or Program revision.
   std::optional<modules::CompositorOverlayContent> authoringPreview(const rpc::Json& draft, bool* busy = nullptr);
   // Compile time of the last adopted private authoring revision (Designer timing).
@@ -102,6 +124,11 @@ class GraphicsInstances {
     std::shared_ptr<const GraphicsAsset> image;
     std::optional<GraphicsPlacement> placement;
     bool fieldsReady = false;
+    // Tile plates (P4): the compact copy of this revision, built from the
+    // instance's tile binding (buildCompactRevision) with the same number and
+    // its own content hash. Its hash is part of this revision's hash, so a
+    // compact change is a content change. Null for every other graphic.
+    std::shared_ptr<const Revision> compact;
   };
   struct Instance {
     std::string id, templateId, scope, label;
@@ -120,6 +147,43 @@ class GraphicsInstances {
     rpc::Json clockRequestedConfiguration;
     std::shared_ptr<const rpc::Json> clockSample;
     std::shared_ptr<const GraphicsPreparedResource> draftResource, cueResource, programResource;
+    // Tile plates (P4): the `tile` binding (null for every other graphic) and
+    // the prepared compact copy of each revision. A plate revision is ready only
+    // when both its full and compact resources are prepared. pendingCueResource
+    // holds a pending cue's full resource while its compact is still preparing.
+    std::optional<GraphicsTileBinding> tile;
+    // Tile presence (P4 Task 4), written by observeTiles. present = the plate's
+    // tile is shown in Program's plan; changedMs = when presence last changed
+    // (stamped so the fade alpha is continuous; far in the past when a scene
+    // change or another tile ends the fade at once); lastRect/lastVariant =
+    // where and which copy the plate was placed while present; lastOpacity =
+    // its tile's effective opacity then (a leave fades from it); lastTileRect /
+    // lastClip = its tile's rect and clip (a fading plate stays inside them).
+    // observed: observeTiles has seen it at least once (the first observation
+    // is not a change). observedCut: cutSequence_ at the last observation, so a
+    // scene change in between is told apart from a leave within a scene.
+    // drawn: the last value observeTiles compared for publication.
+    struct TileState {
+      std::string state = "not-bound";
+      TileVariant variant = TileVariant::None;
+      bool present = false;
+      double changedMs = -1e18;
+      modules::CompositorLayerRect lastRect{};
+      TileVariant lastVariant = TileVariant::None;
+      double lastOpacity = 1.0;
+      modules::CompositorLayerRect lastTileRect{}, lastClip{};
+      bool lastHasClip = false;
+      // stalled: present, but its bound generation has no content frame this
+      // tick, so append() hides it (published undrawn; a leave fades nothing).
+      bool stalled = false;
+      uint64_t observedCut = 0;
+      bool observed = false, drawn = false;
+    } tileState;
+    // A whileUndrawn Program update waiting for preparation: adopted only if
+    // the plate is still undrawn when it is ready (acceptPreparedUpdate).
+    bool updateWhileUndrawn = false;
+    std::shared_ptr<const GraphicsPreparedResource> draftCompactResource, cueCompactResource, programCompactResource;
+    std::shared_ptr<const GraphicsPreparedResource> pendingCueResource, pendingCueCompactResource;
     std::string cuePreparation = "unprepared", cueWarning;
     bool cued = false, showPending = false, updatePending = false;
     bool rideTake = true;
@@ -166,7 +230,7 @@ class GraphicsInstances {
     // that exit reaches hidden (advanceAnimations -> completeSlotWaits).
     std::string slotWaitFor;
     std::shared_ptr<const Revision> slotWaitRevision;
-    std::shared_ptr<const GraphicsPreparedResource> slotWaitResource;
+    std::shared_ptr<const GraphicsPreparedResource> slotWaitResource, slotWaitCompactResource;
     // The slot the wait claimed. The wait presents into it even if the slot
     // metadata changes meanwhile (a slot change applies from the next Show).
     GraphicsSlot slotWaitSlot = GraphicsSlot::Free;
@@ -189,7 +253,31 @@ class GraphicsInstances {
   // template-thumbnail. Returns the refusal reason, or "" on success.
   std::string seedRevision(const std::string& templateId, double version, Revision& revision) const;
   static void hashRevision(const std::string& templateId, Revision& revision);
+  // Tile plates (P4): seeds `out` from the compact template (seedRevision), then
+  // copies the full revision's templateFields (only the field ids the compact
+  // template declares), palette, binding, sourceId, speed and animations, and
+  // hashes it. Returns "" or the refusal: template-not-found, template-family
+  // (not a lower third), or invalid-fields-or-style.
+  std::string buildCompactRevision(const Revision& full, const GraphicsTileBinding&, Revision& out) const;
+  // The cue's full resource is prepared, and its compact too when it has one.
+  static bool cueReady(const Instance&);
+  // A pending cue whose full and compact resources are both prepared becomes the cue.
+  void promotePendingCue(Instance&);
   modules::CompositorRenderPlanLayer layer(const Instance&, const Revision&, int width, int height) const;
+  // Tile plates (P4 Task 4). The placement of a plate revision in `tile`
+  // (full, compact or none) and the prepared size of the chosen copy.
+  struct PlatePlacement { TilePlacement placement; modules::CompositorLayerRect size{}; const GraphicsPlacement* anchor = nullptr; };
+  static PlatePlacement placePlate(const Revision&, const modules::CompositorRenderPlanLayer& tile, int width, int height);
+  // drawn (Global Constraints): a Program revision, not suspended off screen,
+  // and its tile present or still fading out. Unobserved counts as drawn.
+  bool tileDrawn(const Instance&, double now) const;
+  // Shown while its tile is absent: on Program but nothing on screen (armed),
+  // so its entrance runs at once instead of waiting for a first composition.
+  static bool tileArmed(const Instance&);
+  // graphics-group-trigger: show or hide every member of a Tile names group.
+  bool applyGroupTrigger(const std::string& requestId, const rpc::Json& body);
+  // The canvas rect layer() gives a revision (its prepared size). Allocation-free.
+  static modules::CompositorLayerRect revisionRect(const Revision&, int width, int height);
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);
   void publish();
   // Returns false when the slot refuses this Show (reason in slotRefusal).
@@ -210,6 +298,7 @@ class GraphicsInstances {
   bool completeSlotWaits();
   // claimed: the slot a completed wait claimed; otherwise the instance's own slot.
   void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>,
+               std::shared_ptr<const GraphicsPreparedResource> compactResource,
                std::optional<GraphicsSlot> claimed = std::nullopt);
   void evict(Instance& occupant, const std::string& by, const std::string& via);
   void suspend(Instance& target, const std::string& by);
@@ -234,7 +323,7 @@ class GraphicsInstances {
   struct CutPlan {
     std::vector<std::string> enter, exit, hold, release, clear;
     // Tied rows on Program that remain on air through the cut: not played out by a suppressing (PlayOutOthers) layout and not displaced by a
-    // rider in an interacting slot.
+    // rider or an entering tie in an interacting slot.
     std::vector<std::string> stay;
     std::map<std::string, std::string> refused;
   };
@@ -285,6 +374,8 @@ class GraphicsInstances {
   // Instances replaced / suspended by the command being applied; reported on
   // its result and operation record, cleared at the start of apply().
   std::vector<std::string> lastReplaced_, lastSuspended_;
+  // graphics-group-trigger's {shown, hidden, refused}; merged into the result.
+  rpc::Json lastGroupResult_;
   GraphicsSlotSettings slotSettings_;
   uint64_t showSequence_ = 0;
   uint64_t cueSequence_ = 0;

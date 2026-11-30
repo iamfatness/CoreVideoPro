@@ -65,7 +65,11 @@ public static class GraphicsOperateWords
     public const string HiddenUntilNextCut = "hidden until the next cut into its scenes";
     /// <summary>A Preview chip for a tied graphic the next cut will bring: "with Interview".</summary>
     public static string WithScene(string scene) => $"with {scene}";
-    public const string NotArmed = "Not armed: the core holds 8 graphics. Remove one or untie a row.";
+    /// <summary>The core's graphics instance cap (native <c>kMaxGraphicsInstances</c>, GraphicsInstances.h; 32 since P4).
+    /// The shell never enforces it: the core answers <c>instance-capacity</c>. Only the operator words quote it.</summary>
+    public const int CoreGraphicsCapacity = 32;
+    /// <summary>The lasting note of a tied row the core could not arm because it holds <see cref="CoreGraphicsCapacity"/> graphics.</summary>
+    public const string NotArmed = "Not armed: the core holds 32 graphics. Remove one or untie a row.";
     public const string Scenes = "Scenes";
     public const string AllScenes = "All scenes";
     public const string OnlyIn = "Only in";

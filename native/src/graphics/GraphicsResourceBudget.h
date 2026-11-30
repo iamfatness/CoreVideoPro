@@ -76,7 +76,7 @@ class GraphicsResourceBudget {
     catch (...) { state_->cpu.fetch_sub(cpuBytes); throw; }
   }
   explicit GraphicsResourceBudget(uint64_t cpuBytes = 128ull * 1024 * 1024,
-      uint64_t gpuBytes = 256ull * 1024 * 1024, uint64_t producers = 2,uint64_t residentCount=16)
+      uint64_t gpuBytes = 256ull * 1024 * 1024, uint64_t producers = 2,uint64_t residentCount=96)
       : state_(std::make_shared<State>(cpuBytes, gpuBytes, producers,residentCount)) {}
 
   std::shared_ptr<Lease> tryReserve(uint64_t cpuBytes, uint64_t gpuBytes,std::string resourceKey={},bool countResident=true) {

@@ -638,6 +638,7 @@ struct CompositorRenderPlanLayer {
   std::shared_ptr<const graphics::GraphicsPreparedResource> graphicsPreparedResource;
   std::string graphicsBoundParticipantId;
   uint64_t graphicsBoundSourceGeneration = 0;
+  std::string graphicsTileLayerId; // P4: the tile layer a plate rides
 };
 
 struct CompositorRenderPlan {

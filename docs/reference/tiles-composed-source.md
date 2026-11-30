@@ -272,10 +272,20 @@ the tiles themselves. A shown/suppressed flip (a tile crossing the threshold
 during a reflow) still appears or disappears with the reflow rather than
 animating; that is a known, accepted pop.
 
+**Smart tile plates (graphics operate P4) ride the wall the same way, minus
+the scale.** A graphics layer whose `graphicsTileLayerId` starts `tile:` is a
+plate placed by `GraphicsInstances::append` against the member's SETTLED
+rect. `applyLatest` moves it with `followTilePlate` (offset from the anchored
+corner, or centre on a centred axis, kept) and multiplies its opacity by the
+tile's alpha, but never resizes it: its raster is prepared at one size and
+the compositors (D3D11 and Metal) gain no new field (P4 ruling 3). For one
+wall animation a plate can overhang a tile that is growing in; it is faded by
+that tile's alpha meanwhile. See `docs/reference/graphics-playout.md`.
+
 **While a raster is preparing, the previous one is drawn, never a bare bar.**
 The overlay raster cache keys on band PIXEL SIZE, so one reflow resizes every
 band and sends every name back to "preparing" at once, and the raster queue
-is bounded (one serial worker, 32 queued, 64 resident). `holdLastRaster` on
+is bounded (one serial worker, 32 queued, 128 resident). `holdLastRaster` on
 `CompositorOverlayContent` (set only for name lines) makes
 `D3D11CompositorAdapter::drawOverlayLayer` keep the last ready raster per
 resolved layer id (`compositor/OverlayRasterRetention.h`, pruned after 120

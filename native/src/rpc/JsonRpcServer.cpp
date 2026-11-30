@@ -467,7 +467,7 @@ Json JsonRpcServer::handle(const Json& request) {
       hasType(request, "graphics-automation-configure") || hasType(request, "graphics-automation-control") || hasType(request, "graphics-authority-set") || hasType(request, "graphics-instance-remove") || hasType(request, "graphics-program-clear") ||
       hasType(request, "graphics-clock-control") || hasType(request, "graphics-template-install") || hasType(request, "graphics-template-list") ||
       hasType(request, "graphics-template-remove") || hasType(request, "graphics-slots-configure") ||
-      hasType(request, "graphics-cut-ties") ||
+      hasType(request, "graphics-cut-ties") || hasType(request, "graphics-group-trigger") ||
       hasType(request, "graphics-template-thumbnail")) {
     return success(id, Json::Object{{"snapshot", mediaCore_.applyCommands(commandBatch(request))}});
   }

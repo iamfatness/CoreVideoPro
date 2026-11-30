@@ -6,11 +6,23 @@ namespace CoreVideoPro.MediaCore.Services;
 /// plus a note per row (what changes, or why it stays).</summary>
 public sealed record LayoutTieOffer(string LayoutId, string LayoutName, string SceneId, IReadOnlyList<string> RowIdsToTie, IReadOnlyList<string> Notes);
 
+/// <summary>A shot layout the migration does not offer, with the reason the dialog lists it under (final review I4).</summary>
+public sealed record LayoutTieNotOffered(string LayoutId, string LayoutName, string SceneId, string Note);
+
 /// <summary>Graphics operate P3 Task 8 (ruling 12): the layouts-to-scene-ties migration. Pure. The shell offers it per layout, unchecked, and
 /// applies it only on "Convert selected"; it never touches Program. Rows that are not single-instance, rows with layout values, and rows
-/// that hide in the scene stay in the layout and say why.</summary>
+/// that hide in the scene stay in the layout and say why. A layout with <see cref="ShotLayout.PlayOutOthers"/> is never offered (final
+/// review I4): its own Take suppresses every tie entry (ruling 4), so a row moved from it to a tie would stop appearing on that very Take.
+/// It is listed as <see cref="PlaysOutOthersNote"/> instead.</summary>
 public static class GraphicsSceneTieMigration
 {
+    public const string PlaysOutOthersNote = "not offered: this layout plays out other graphics";
+
+    /// <summary>The PlayOutOthers layouts that have rows the migration would otherwise convert, in layout order, for the dialog to list.</summary>
+    public static IReadOnlyList<LayoutTieNotOffered> NotOffered(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts) =>
+        layouts.Where(l => l.PlayOutOthers && Plan(rows, l with { PlayOutOthers = false }, null) is { Convert.Count: > 0 })
+            .Select(l => new LayoutTieNotOffered(l.Id, l.Name, l.SceneId, PlaysOutOthersNote)).ToArray();
+
     /// <summary>Every layout that has at least one convertible row, in layout order. <paramref name="sceneNames"/> only words the notes
     /// (the scene id when absent).</summary>
     public static IReadOnlyList<LayoutTieOffer> Offers(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts,
@@ -60,7 +72,7 @@ public static class GraphicsSceneTieMigration
 
     private static LayoutPlan? Plan(IReadOnlyList<GraphicsPlaylistRow> rows, ShotLayout layout, IReadOnlyDictionary<string, string>? sceneNames)
     {
-        if (layout.SceneId.Length == 0) return null;
+        if (layout.SceneId.Length == 0 || layout.PlayOutOthers) return null;
         var scene = SceneName(layout.SceneId, sceneNames);
         var convert = new List<GraphicsPlaylistRow>(); var untied = new List<string>(); var kept = new List<string>();
         foreach (var id in layout.RowIds)

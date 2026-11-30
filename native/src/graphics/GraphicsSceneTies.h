@@ -19,10 +19,14 @@ namespace corevideo::graphics {
 // so it can never be an instance id.
 inline constexpr std::string_view kSceneHold = "@scene";
 inline constexpr std::size_t kMaxTiedScenes = 16;
+// The shell's rail position of a tied row (final review I1). Entering ties are
+// ordered by it; instance rack order only breaks ties between equal values.
+inline constexpr int kMaxTieOrder = 65535;
 
 struct GraphicsSceneTies {
   std::set<std::string> sceneIds, exceptSceneIds;
   bool followScene = false;
+  int tieOrder = 0;
   bool scoped() const { return !sceneIds.empty(); }
   bool ties(const std::string& sceneId) const { return sceneIds.count(sceneId) != 0; }
   bool excepts(const std::string& sceneId) const { return exceptSceneIds.count(sceneId) != 0; }
@@ -45,7 +49,7 @@ inline bool readList(const rpc::Json& body, const char* key, std::set<std::strin
 }
 }  // namespace scene_ties_detail
 
-// Reads `scope`, `sceneId`, `sceneIds`, `exceptSceneIds` and `followScene` from
+// Reads `scope`, `sceneId`, `sceneIds`, `exceptSceneIds`, `followScene` and `tieOrder` from
 // an instance create or a tie-metadata update. Fully replaces `scope` and
 // `out` only on success. Returns "" or "invalid-scope".
 //  - scene: a non-empty sceneId or a non-empty sceneIds, never both; a sceneId
@@ -70,6 +74,13 @@ inline std::string readGraphicsSceneTies(const rpc::Json& body, std::string& sco
   if (const auto* value = body.get("followScene")) {
     if (!value->isBool()) return refused;
     ties.followScene = value->asBool();
+  }
+  // Absent = 0; otherwise an integer 0..kMaxTieOrder.
+  if (const auto* value = body.get("tieOrder")) {
+    if (!value->isNumber()) return refused;
+    const double order = value->asNumber();
+    if (!(order >= 0 && order <= kMaxTieOrder) || double(int(order)) != order) return refused;
+    ties.tieOrder = int(order);
   }
   if (requested == "scene") {
     if (!sceneId.empty() && !ties.sceneIds.empty()) return refused;

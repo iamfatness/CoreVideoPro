@@ -85,6 +85,13 @@ public sealed partial class GraphicsPlayoutControl
             foreach (var note in offer.Notes)
                 panel.Children.Add(new TextBlock { Text = note, FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(28, 0, 0, 0) });
         }
+        // Final review I4: a PlayOutOthers layout's own Take keeps every tie off, so it is listed, never offered.
+        foreach (var skipped in GraphicsSceneTieMigration.NotOffered(studio.GraphicsLibrary.Document.Playlist, studio.GraphicsLibrary.Document.ShotLayouts))
+        {
+            var scene = names.TryGetValue(skipped.SceneId, out var name) ? name : skipped.SceneId;
+            panel.Children.Add(new TextBlock { Tag = "offer-not-offered", Text = $"{skipped.LayoutName} ({scene}): {skipped.Note}.", FontSize = 12,
+                Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+        }
         // Escape and the close button both mean "Not now": the only persisted choice is the explicit "Don't ask again".
         var dialog = new ContentDialog
         {

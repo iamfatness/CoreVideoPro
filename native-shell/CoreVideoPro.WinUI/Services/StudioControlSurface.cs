@@ -570,7 +570,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if (!await _vm.GraphicsLibrary.SaveRowTiesAsync(rowId, ties).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 // Arm the core with the saved ties. Program is unchanged; the ties apply from the next cut.
                 var armed = await _vm.GraphicsPlayout.ArmTiedRowsAsync().ConfigureAwait(true);
-                return TiesArmReply(armed, rowId, _vm.GraphicsPlayout.NotArmedRowIds().Select(id => (id, _vm.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray());
+                return TiesArmReply(armed, rowId, _vm.GraphicsPlayout.NotArmedRowIds().Select(id => (id, _vm.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray(),
+                    _vm.GraphicsPlayout.SavedRowArmFailure(rowId));
             }
             case "graphics.slots.settings.set":
             {
@@ -902,9 +903,15 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     /// <summary>The words a successful graphics.playlist.ties.set carries (the control surface's reply text is the operator-facing note).</summary>
     public const string TiesSavedNote = "Saved. Program is unchanged; the ties apply from the next cut.";
     /// <summary>The reply to a saved tie set. The note when the core took the saved row's ties; "Saved, but not armed (name)" with the core's
-    /// reason when it refused that row; another row's refusal is never blamed on the saved row (it is listed as data on a success).</summary>
-    internal static ControlInvokeResult TiesArmReply(NativeGraphicsOperationResult armed, string savedRowId, IReadOnlyList<(string Id, string Name)> notArmed)
+    /// reason when it refused that row; another row's refusal is never blamed on the saved row (it is listed as data on a success). When the
+    /// saved row itself failed to arm for any other reason (<paramref name="savedRowFailure"/>, from
+    /// <see cref="GraphicsPlayoutService.ArmFailure"/>), the reply is "Saved, but not ready: name: reason" even while another row is
+    /// capacity-unarmed (final review T6).</summary>
+    internal static ControlInvokeResult TiesArmReply(NativeGraphicsOperationResult armed, string savedRowId, IReadOnlyList<(string Id, string Name)> notArmed,
+        (string Name, string Reason)? savedRowFailure = null)
     {
+        if (savedRowFailure is { } failure && notArmed.All(r => r.Id != savedRowId))
+            return ControlInvokeResult.Fail($"Saved, but not ready: {failure.Name}: {failure.Reason}");
         if (notArmed.Any(r => r.Id == savedRowId))
             return ControlInvokeResult.Fail($"Saved, but not armed ({string.Join(", ", notArmed.Select(r => r.Name))}): " + armed.Reason);
         if (!armed.Accepted && notArmed.Count == 0) return ControlInvokeResult.Fail("Saved, but not armed: " + armed.Reason);
