@@ -16,7 +16,7 @@ public sealed record GraphicsShowExportContext(IReadOnlyList<NativeGraphicsTempl
 public sealed record GraphicsShowExportDefinition(string Path, JsonElement Definition, string PackageRoot);
 
 /// <summary><see cref="Path"/> is the package entry (assets/&lt;sha&gt;.&lt;real extension&gt;). <see cref="SourcePath"/> is the file as the
-/// definition or design names it, relative to <see cref="PackageRoot"/>; a root of "" means the session asset root.</summary>
+/// definition or design names it, relative to <see cref="PackageRoot"/>; an empty root resolves only the built-in logo (see GraphicsPackageWriter.OpenAsset); real files need a real root.</summary>
 public sealed record GraphicsShowExportAsset(string Path, string Sha256, string PackageRoot, string SourcePath);
 
 /// <summary>One feed's address as the export summary lists it, with whether it will be left out of the file.</summary>

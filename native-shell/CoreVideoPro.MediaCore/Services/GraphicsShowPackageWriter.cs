@@ -100,6 +100,14 @@ public static partial class GraphicsShowPackageWriter
                 if (output.Length > GraphicsShowPackageFormat.MaxArchiveBytes) throw new InvalidDataException("The export is too large (over 64 MiB compressed).");
                 output.Flush(true);
             }
+            // Re-open what was written and hold it to the limits the reader will apply, so a file the reader would refuse is never moved into place.
+            using (var check = ZipFile.OpenRead(temporary))
+            {
+                if (check.Entries.Count > GraphicsShowPackageFormat.MaxEntries) throw new InvalidDataException("The export has too many items to import safely. Nothing was written.");
+                foreach (var entry in check.Entries)
+                    if (GraphicsShowPackageFormat.ExceedsRatio(entry.Length, entry.CompressedLength))
+                        throw new InvalidDataException($"{entry.FullName} compresses too far to import safely. Nothing was written.");
+            }
             ct.ThrowIfCancellationRequested();
             GraphicsPackageReader.NoReparse(destination);
             if (!overwrite && File.Exists(destination)) throw new InvalidDataException("A file already exists there; choose another name.");

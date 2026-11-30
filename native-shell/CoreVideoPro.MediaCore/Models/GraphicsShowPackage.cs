@@ -15,6 +15,8 @@ public static class GraphicsShowPackageFormat
     public const int MaxManifestBytes = 1 << 20, MaxShowBytes = GraphicsDocumentStore.ByteLimit, MaxTemplateBytes = 256 * 1024, MaxAssetBytes = 16 << 20;
     public const int MaxRatio = 200, RatioFloorBytes = 64 * 1024, MaxShowNameLength = 80;
     public const string ManifestPath = "manifest.json", ShowPath = "show.json";
+    /// <summary>The one ratio rule, shared by the writer (checks its own output) and the reader: over 64 KiB declared and over 200x compressed is refused.</summary>
+    public static bool ExceedsRatio(long declaredBytes, long compressedBytes) => declaredBytes > RatioFloorBytes && declaredBytes > MaxRatio * Math.Max(1L, compressedBytes);
     /// <summary>Image extensions an asset entry may have. The real extension is kept (a template installed from an older
     /// .cvgraphics file keeps assets/&lt;sha&gt;.jpeg in its definition), so a definition's text always matches the package path.</summary>
     public static readonly IReadOnlyList<string> AssetExtensions = [".png", ".jpg", ".jpeg"];

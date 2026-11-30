@@ -147,6 +147,20 @@ public sealed class GraphicsShowPackageWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task HighlyRepetitiveEntryIsRefusedBecauseTheReaderWould()
+    {
+        var (plan, _) = PlanWithImage();
+        var repetitive = plan with { Definitions = [new GraphicsShowExportDefinition("templates/flat-v1.json", Json("{\"x\":\"" + new string((char)121, 200 * 1024) + "\"}"), "")] };
+        File.WriteAllText(Dest(), "keep me");
+        var ex = await Assert.ThrowsAsync<InvalidDataException>(() => GraphicsShowPackageWriter.WriteAsync(repetitive, Dest(), true));
+        Assert.Equal("templates/flat-v1.json compresses too far to import safely. Nothing was written.", ex.Message);
+        Assert.Equal("keep me", File.ReadAllText(Dest()));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+        Assert.True(GraphicsShowPackageFormat.ExceedsRatio(70_000, 10));
+        Assert.False(GraphicsShowPackageFormat.ExceedsRatio(60_000, 1));
+    }
+
+    [Fact]
     public async Task RefusedPlanIsNotWritten()
     {
         var (plan, _) = PlanWithImage();
