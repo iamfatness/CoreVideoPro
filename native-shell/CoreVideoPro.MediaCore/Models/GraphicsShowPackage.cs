@@ -15,6 +15,9 @@ public static class GraphicsShowPackageFormat
     public const int MaxManifestBytes = 1 << 20, MaxShowBytes = GraphicsDocumentStore.ByteLimit, MaxTemplateBytes = 256 * 1024, MaxAssetBytes = 16 << 20;
     public const int MaxRatio = 200, RatioFloorBytes = 64 * 1024, MaxShowNameLength = 80;
     public const string ManifestPath = "manifest.json", ShowPath = "show.json";
+    /// <summary>Image extensions an asset entry may have. The real extension is kept (a template installed from an older
+    /// .cvgraphics file keeps assets/&lt;sha&gt;.jpeg in its definition), so a definition's text always matches the package path.</summary>
+    public static readonly IReadOnlyList<string> AssetExtensions = [".png", ".jpg", ".jpeg"];
     public static string TemplatePath(string id, int version) => $"templates/{id}-v{version}.json";
 }
 
@@ -54,9 +57,11 @@ public sealed record GraphicsShowPackageFeed(string Id, string Name, string Form
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphicsFeedMapping? Mapping { get; init; }
 
-    /// <summary>The definition this feed becomes on import: disabled, no credential, empty address when left out.</summary>
-    public GraphicsFeedDefinition ToDefinition() =>
-        new(Id, Name, Format, Endpoint ?? "", KeyColumn, false, PollSeconds, 0) { Mapping = Mapping };
+    /// <summary>The definition this feed becomes on import, one the document store accepts: disabled, no credential, and
+    /// <paramref name="generation"/> at least 1. A left-out address becomes an empty endpoint flagged
+    /// <see cref="GraphicsFeedDefinition.AddressNeeded"/> ("address needed").</summary>
+    public GraphicsFeedDefinition ToDefinition(long generation = 1) =>
+        new(Id, Name, Format, Endpoint ?? "", KeyColumn, false, PollSeconds, generation < 1 ? 1 : generation) { Mapping = Mapping, AddressNeeded = AddressLeftOut || Endpoint is null };
 }
 
 public sealed record GraphicsShowPackageDesign(string DesignId, string Name, string Family, string TemplateId, int TemplateVersion,

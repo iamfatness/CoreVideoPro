@@ -15,7 +15,9 @@ public sealed record GraphicsShowExportContext(IReadOnlyList<NativeGraphicsTempl
 
 public sealed record GraphicsShowExportDefinition(string Path, JsonElement Definition, string PackageRoot);
 
-public sealed record GraphicsShowExportAsset(string Path, string Sha256, string PackageRoot);
+/// <summary><see cref="Path"/> is the package entry (assets/&lt;sha&gt;.&lt;real extension&gt;). <see cref="SourcePath"/> is the file as the
+/// definition or design names it, relative to <see cref="PackageRoot"/>; a root of "" means the session asset root.</summary>
+public sealed record GraphicsShowExportAsset(string Path, string Sha256, string PackageRoot, string SourcePath);
 
 /// <summary>One feed's address as the export summary lists it, with whether it will be left out of the file.</summary>
 public sealed record GraphicsShowFeedAddress(string FeedId, string Name, string Address, bool LeaveOutAddress);
@@ -106,7 +108,7 @@ public static class GraphicsShowExport
             definitions.Add(new(path, design.Definition, root));
             packageDesigns.Add(new(design.DesignId, design.Name, design.Family, design.TemplateId, design.TemplateVersion, path, design.Assets, design.UpdatedAt));
             foreach (var asset in design.Assets)
-                if (!AddAsset(assets, asset.Sha256, Path.GetExtension(asset.RelativePath), root)) return Refused(options, context, $"The design {design.Name} has an image entry that is not valid.");
+                if (!AddAsset(assets, asset.Sha256, Path.GetExtension(asset.RelativePath), root, asset.RelativePath)) return Refused(options, context, $"The design {design.Name} has an image entry that is not valid.");
             if (!CollectDefinitionAssets(design.Definition, root, assets)) return Refused(options, context, $"The design {design.Name} has an image entry that is not valid.");
         }
         foreach (var pin in pins)
@@ -217,18 +219,19 @@ public static class GraphicsShowExport
         {
             if (asset.ValueKind != JsonValueKind.Object || !asset.TryGetProperty("file", out var file) || file.ValueKind != JsonValueKind.String ||
                 !asset.TryGetProperty("sha256", out var hash) || hash.ValueKind != JsonValueKind.String) return false;
-            if (!AddAsset(assets, hash.GetString()!, Path.GetExtension(file.GetString()!), root)) return false;
+            if (!AddAsset(assets, hash.GetString()!, Path.GetExtension(file.GetString()!), root, file.GetString()!)) return false;
         }
         return true;
     }
 
-    private static bool AddAsset(Dictionary<string, GraphicsShowExportAsset> assets, string sha, string extension, string root)
+    private static bool AddAsset(Dictionary<string, GraphicsShowExportAsset> assets, string sha, string extension, string root, string sourcePath)
     {
         sha = sha.ToLowerInvariant();
         extension = extension.ToLowerInvariant();
-        if (extension == ".jpeg") extension = ".jpg";
-        if (sha.Length != 64 || !sha.All(Uri.IsHexDigit) || extension is not (".png" or ".jpg")) return false;
-        assets.TryAdd(sha, new($"assets/{sha}{extension}", sha, root));
+        if (sha.Length != 64 || !sha.All(Uri.IsHexDigit) || !GraphicsShowPackageFormat.AssetExtensions.Contains(extension)) return false;
+        // Keyed by the package path: the same bytes under two extensions are two entries, so no definition loses its reference.
+        var path = $"assets/{sha}{extension}";
+        assets.TryAdd(path, new(path, sha, root, sourcePath));
         return true;
     }
 }
@@ -329,7 +332,8 @@ public static class GraphicsShowPackageHash
                     if (!ignoredTopLevelKeys.Contains(property.Name, StringComparer.Ordinal)) property.WriteTo(writer);
                 writer.WriteEndObject();
             }
-            element = JsonDocument.Parse(stream.ToArray()).RootElement;
+            using var filtered = JsonDocument.Parse(stream.ToArray());
+            return Sha256Hex(Canonical(filtered.RootElement));
         }
         return Sha256Hex(Canonical(element));
     }

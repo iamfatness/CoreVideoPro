@@ -104,7 +104,13 @@ public sealed class GraphicsShowExportTests
         var pin = new GraphicsSavedTemplate("custom-card", 2, "mh", Json($$"""{"assets":[{"file":"assets/{{Hash1}}.jpeg","sha256":"{{Hash1}}"}]}"""), "C:/pkg");
         var plan = Select(new GraphicsShowDocument { Playlist = [Row("one", "custom-card", 2)], Templates = [pin] });
         Assert.Equal("templates/custom-card-v2.json", plan.Content.Templates.Single().DefinitionPath);
-        Assert.Equal($"assets/{Hash1}.jpg", plan.Assets.Single().Path);
+        var asset = plan.Assets.Single();
+        Assert.Equal($"assets/{Hash1}.jpeg", asset.Path);
+        Assert.Equal($"assets/{Hash1}.jpeg", asset.SourcePath);
+        // The definition text is untouched and every reference in it resolves to a package entry.
+        var definition = plan.Definitions.Single().Definition;
+        Assert.Equal($"assets/{Hash1}.jpeg", definition.GetProperty("assets")[0].GetProperty("file").GetString());
+        Assert.All(definition.GetProperty("assets").EnumerateArray(), a => Assert.Contains(plan.Assets, x => x.Path == a.GetProperty("file").GetString()));
         Assert.Equal("C:/pkg", plan.Assets.Single().PackageRoot);
         Assert.Contains(plan.Manifest.Items, i => i.Key == "template:custom-card@2");
     }
@@ -292,5 +298,37 @@ public sealed class GraphicsShowExportTests
         var withPath = Row("one") with { ImagePath = "C:/x.png" };
         Assert.Null(GraphicsShowPackageRows.ForExport(withPath).ImagePath);
         Assert.Null(GraphicsShowPackageRows.ForImport(withPath).ImagePath);
+    }
+
+    [Fact]
+    public async Task EveryImportedFeedRoundTripsThroughTheDocumentStore()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "cvp-p5-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var open = new GraphicsFeedDefinition("news", "News", "rss", "https://example.com/rss", "id");
+            var secret = new GraphicsFeedDefinition("scores", "Scores", "custom-json", "https://api.example.com/x?api_key=K", "id", true) { CredentialReference = Guid32 };
+            var rows = new[] { Row("one") with { DataBinding = new GraphicsDataBinding("scores", "id", ["a"], null, 5, 1) },
+                Row("two") with { DataBinding = new GraphicsDataBinding("news", "id", ["a"], null, 5, 1) } };
+            var plan = Select(new GraphicsShowDocument { Playlist = rows, Feeds = [open, secret] });
+            var imported = plan.Content.Feeds.Select(f => f.ToDefinition()).ToList();
+            Assert.All(imported, f => { Assert.True(f.Valid()); Assert.False(f.Enabled); Assert.Null(f.CredentialReference); });
+            Assert.True(imported.Single(f => f.Id == "scores").AddressNeeded);
+            Assert.False(imported.Single(f => f.Id == "news").AddressNeeded);
+            var path = Path.Combine(dir, "graphics.json");
+            var store = new GraphicsDocumentStore(path);
+            await store.LoadAsync();
+            await store.SaveAsync(new GraphicsShowDocument { Feeds = imported });
+            var loaded = (await new GraphicsDocumentStore(path).LoadAsync()).Document;
+            Assert.Equal(2, loaded.Feeds.Count);
+            var back = loaded.Feeds.Single(f => f.Id == "scores");
+            Assert.True(back.AddressNeeded);
+            Assert.Equal("", back.Endpoint);
+            // An address-needed feed can never be enabled, and a feed with an address is no longer address-needed.
+            Assert.False((back with { Enabled = true }).Valid());
+            Assert.False((back with { Endpoint = "https://example.com/x" }).Valid());
+        }
+        finally { Directory.Delete(dir, true); }
     }
 }
