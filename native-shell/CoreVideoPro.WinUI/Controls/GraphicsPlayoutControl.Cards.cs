@@ -317,7 +317,8 @@ public sealed partial class GraphicsPlayoutControl
         if (_attached is not { } studio) return "The show is not available.";
         if (!await studio.GraphicsLibrary.SaveRowTiesAsync(rowId, ties)) return studio.GraphicsLibrary.Status;
         var armed = await studio.GraphicsPlayout.ArmTiedRowsAsync();
-        var reply = StudioControlSurface.TiesArmReply(armed, rowId, studio.GraphicsPlayout.NotArmedRowIds().Select(id => (id, studio.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray());
+        var reply = StudioControlSurface.TiesArmReply(armed, rowId, studio.GraphicsPlayout.NotArmedRowIds().Select(id => (id, studio.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray(),
+            studio.GraphicsPlayout.SavedRowArmFailure(rowId));
         _status.Text = reply.Ok ? StudioControlSurface.TiesSavedNote : reply.Error ?? "";
         Refresh();
         return null;

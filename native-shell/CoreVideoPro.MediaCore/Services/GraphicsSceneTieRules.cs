@@ -17,20 +17,37 @@ public static class GraphicsSceneTieRules
         return null;
     }
 
-    /// <summary>The tie fields to send on <c>graphics.instance.create</c> / the tie-metadata update for this row.</summary>
-    public static (string Scope, IReadOnlyList<string> SceneIds, IReadOnlyList<string> ExceptSceneIds, bool FollowScene) Wire(GraphicsPlaylistRow row) =>
-        row.SceneTies is not { } ties ? ("global", [], [], false)
-        : ties.Mode == GraphicsSceneTies.Only ? ("scene", Ids(ties), [], true)
-        : ("global", [], Ids(ties), false);
+    /// <summary>The tie fields to send on <c>graphics.instance.create</c> / the tie-metadata update for this row. <paramref name="railOrder"/> is
+    /// the row's position in the playlist: an "Only in" row sends it as <c>tieOrder</c> so the core enters tied rows in rail order (final
+    /// review I1), which is the order <see cref="Conflicts"/> and <see cref="LayoutHint"/> promise. Other rows send 0.</summary>
+    public static (string Scope, IReadOnlyList<string> SceneIds, IReadOnlyList<string> ExceptSceneIds, bool FollowScene, int TieOrder) Wire(GraphicsPlaylistRow row, int railOrder = 0) =>
+        row.SceneTies is not { } ties ? ("global", [], [], false, 0)
+        : ties.Mode == GraphicsSceneTies.Only ? ("scene", Ids(ties), [], true, Math.Clamp(railOrder, 0, MaxTieOrder))
+        : ("global", [], Ids(ties), false, 0);
 
-    /// <summary>True when the core instance already carries exactly this row's ties (ordinal sets, so the core's sorting is irrelevant).</summary>
-    public static bool SameWire(GraphicsPlaylistRow row, NativeGraphicsInstance instance)
+    /// <summary>The core's bound on <c>tieOrder</c> (GraphicsSceneTies.h kMaxTieOrder).</summary>
+    public const int MaxTieOrder = 65535;
+
+    /// <summary>True when the core instance already carries exactly this row's ties and rail order (ordinal sets, so the core's sorting is irrelevant).</summary>
+    public static bool SameWire(GraphicsPlaylistRow row, NativeGraphicsInstance instance, int railOrder = 0)
     {
-        var wire = Wire(row);
+        var wire = Wire(row, railOrder);
         // A snapshot that predates scope (fixtures) reads as global.
         return (instance.Scope.Length == 0 ? "global" : instance.Scope) == wire.Scope && instance.FollowScene == wire.FollowScene &&
-            SameSet(instance.SceneIds, wire.SceneIds) && SameSet(instance.ExceptSceneIds, wire.ExceptSceneIds);
+            instance.TieOrder == wire.TieOrder && SameSet(instance.SceneIds, wire.SceneIds) && SameSet(instance.ExceptSceneIds, wire.ExceptSceneIds);
     }
+
+    /// <summary>Why a playlist save with this row is refused because of its scene ties, in words the operator can act on, or null. An
+    /// "Only in" row that gained a names list or became a Guest row (Builder, Names list...) cannot keep "Only in" (final review I3).</summary>
+    public static string? SaveRefusal(GraphicsPlaylistRow row)
+    {
+        if (row.SceneTies is not { Mode: GraphicsSceneTies.Only }) return null;
+        if (row.HasVariants) return NamesListNeedsExcept;
+        if (row.Kind == GraphicsPlaylistRow.Guest) return GuestNeedsExcept;
+        return null;
+    }
+    public const string NamesListNeedsExcept = "Rows with a names list can only use All except. Change the scenes first.";
+    public const string GuestNeedsExcept = "Guest rows can only use All except. Change the scenes first.";
 
     /// <summary>The rows tied "only in" this scene, in playlist order (the scene menu's "Graphics tied to this scene").</summary>
     public static IReadOnlyList<(string RowId, string Name)> RowsTiedTo(string sceneId, IReadOnlyList<GraphicsPlaylistRow> rows) =>

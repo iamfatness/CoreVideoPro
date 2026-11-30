@@ -557,7 +557,7 @@ public sealed partial class GraphicsPlayoutService
         if (configureClock) await ConfigureClock(row, existing, cancellation);
         // P3: tie metadata travels alone too (graphics-scene-tie-must-be-separate), before P2's slot update and the cue refresh.
         // It never touches Program: ties apply from the next cut.
-        if (!GraphicsSceneTieRules.SameWire(row, existing)) {
+        if (!GraphicsSceneTieRules.SameWire(row, existing, RailOrder(row.Id))) {
             var tied = await SyncTies(row, existing, epoch, cancellation);
             if (!tied.Accepted) return tied;
             existing = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;

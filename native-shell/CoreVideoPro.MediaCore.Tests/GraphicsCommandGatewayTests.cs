@@ -7,6 +7,20 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class GraphicsCommandGatewayTests
 {
+    /// <summary>P3 final review M1: a raw NUL byte in a source file (written for '\0') makes grep and diff tools treat the file as binary
+    /// and hides the line in reviews. No graphics source in the shells or the core carries one.</summary>
+    [Fact]
+    public void GraphicsSourcesCarryNoRawNulByte()
+    {
+        var roots = new[] { "native-shell", "native/src/graphics", "native/tests", "mac-shell/Sources" }.Select(r => Path.Combine(ControlRepoPaths.Root, r)).Where(Directory.Exists);
+        var offenders = roots.SelectMany(root => Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories))
+            .Where(path => Path.GetExtension(path) is ".cs" or ".cpp" or ".h" or ".swift" && !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
+                !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Where(path => Array.IndexOf(File.ReadAllBytes(path), (byte)0) >= 0)
+            .Select(path => Path.GetRelativePath(ControlRepoPaths.Root, path)).ToArray();
+        Assert.True(offenders.Length == 0, "Raw NUL byte in: " + string.Join(", ", offenders));
+    }
+
     [Fact]
     public async Task PublicGraphicsCommandCannotClaimTheSocialReviewClient()
     {

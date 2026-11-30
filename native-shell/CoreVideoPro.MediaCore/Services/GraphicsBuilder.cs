@@ -68,7 +68,11 @@ public static partial class GraphicsBuilder
     }
 
     /// <summary>The row a finished draft saves as. <paramref name="existing"/> keeps its id (so
-    /// shot layouts that name it survive) and its chosen image path.</summary>
+    /// shot layouts that name it survive), its chosen image path, its slot settings (P2) and its
+    /// scene ties (P3): the Builder and a design re-pin edit the graphic, never where it plays
+    /// (final review I3). Ties a changed row can no longer keep (an "Only in" row that gained a
+    /// names list or became a Guest row) are kept as they are, so the playlist save refuses with
+    /// <see cref="GraphicsSceneTieRules.SaveRefusal"/> instead of silently dropping them.</summary>
     public static GraphicsPlaylistRow RowFrom(GraphicsBuilderKind kind, NativeGraphicsTemplate template, NativeGraphicsDraft draft,
         string name, string hotkey, int playOutAfterMs, bool followSources, IReadOnlyList<GraphicsPlaylistRow> rows, GraphicsPlaylistRow? existing = null,
         NativeGraphicsAnimations? motion = null, IReadOnlyList<GraphicsPlaylistVariant>? variants = null, NativeGraphicsClockConfiguration? clock = null,
@@ -94,6 +98,10 @@ public static partial class GraphicsBuilder
             MotionSpeed = motionSpeed is { } speed && speed != 1 && GraphicsPlaylistRow.ValidSpeed(speed) ? speed : null,
             Placement = draft.Placement is { IsValid: true } p && !PlacementEquals(p, template.DefaultPlacement) ? p : null,
             Clock = hasClock && clock is { IsValid: true } ? clock : null,
+            // A Tile names slot belongs to Tile names rows only; any other kept slot stays.
+            Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : null,
+            Stack = existing?.Stack ?? false,
+            SceneTies = existing?.SceneTies,
         };
     }
 

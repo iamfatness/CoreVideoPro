@@ -162,7 +162,8 @@ public static class GraphicsPlayoutActions
                 if (StudioControlSurface.TiesSetRefusal(playout.Row(rowId), mode, Str(args, 2), studio.GraphicsTieSceneNames, out var ties) is { } bad) return bad;
                 if (!await studio.GraphicsLibrary.SaveRowTiesAsync(rowId, ties)) return ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
                 var armed = await playout.ArmTiedRowsAsync();
-                return StudioControlSurface.TiesArmReply(armed, rowId, playout.NotArmedRowIds().Select(id => (id, playout.Row(id)?.Name ?? id)).ToArray());
+                return StudioControlSurface.TiesArmReply(armed, rowId, playout.NotArmedRowIds().Select(id => (id, playout.Row(id)?.Name ?? id)).ToArray(),
+                    playout.SavedRowArmFailure(rowId));
             }
             case SlotSettingsSet: // P2: saves the show's slot settings, then sends them to the core
             {

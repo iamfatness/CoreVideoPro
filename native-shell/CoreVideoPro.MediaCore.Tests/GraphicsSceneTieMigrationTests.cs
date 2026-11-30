@@ -119,4 +119,26 @@ public sealed class GraphicsSceneTieMigrationTests
         var layout = new ShotLayout { Id = "l", Name = "L", SceneId = "intro", RowIds = ["a"] };
         Assert.Empty(GraphicsSceneTieMigration.Offers(rows, [layout], Names));
     }
+
+    [Fact] public void APlayOutOthersLayoutIsListedButNeverOffered()
+    {
+        // Final review I4: its own Take suppresses every tie entry, so a row moved to a tie would vanish from that very Take.
+        var rows = Rows();
+        var layouts = new List<ShotLayout> {
+            new() { Id = "open", Name = "Interview open", SceneId = "interview", RowIds = ["title"], PlayOutOthers = true },
+            new() { Id = "plain", Name = "Plain", SceneId = "intro", RowIds = ["logo"] } };
+        var offers = GraphicsSceneTieMigration.Offers(rows, layouts, Names);
+        Assert.DoesNotContain(offers, o => o.LayoutId == "open");
+        Assert.Single(offers, o => o.LayoutId == "plain");
+        var skipped = Assert.Single(GraphicsSceneTieMigration.NotOffered(rows, layouts));
+        Assert.Equal("open", skipped.LayoutId);
+        Assert.Equal("not offered: this layout plays out other graphics", skipped.Note);
+        // Even if asked, Apply leaves it and its rows untouched.
+        var result = GraphicsSceneTieMigration.Apply(rows, layouts, new HashSet<string> { "open" }, Names);
+        Assert.Equal(["title"], result.Layouts.Single(l => l.Id == "open").RowIds);
+        Assert.Null(result.Rows.Single(r => r.Id == "title").SceneTies);
+        Assert.Empty(result.Log);
+        // A PlayOutOthers layout with nothing convertible (no scene) is not listed.
+        Assert.Empty(GraphicsSceneTieMigration.NotOffered(rows, [new ShotLayout { Id = "clean", Name = "Clean", SceneId = "", PlayOutOthers = true }]));
+    }
 }

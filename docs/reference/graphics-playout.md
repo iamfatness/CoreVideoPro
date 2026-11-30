@@ -1164,7 +1164,20 @@ the shell only saves the tie and shows it.
   cuts between its scenes and shows again on the next entry. The rail says "hidden in this scene" for an instance the core holds
   with the `"@scene"` token.
 - **Take riders win.** The graphics a Take presents (the ordinary Take's cued rows, or a layout's rows) beat entering ties in
-  interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take.
+  interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take. A
+  Design workspace cue scoped to a scene keeps its meaning when it rides a Take: it shows if the Take goes into its scene and is
+  held otherwise, and Preview draws it on exactly those scenes.
+- **Rail order decides.** Among tied rows that would enter the same slot, the one higher in the rail enters. The shell sends each
+  "Only in" row's playlist position as `tieOrder` on create and with every tie update; a rail move re-sends it on the next arm, so
+  Manage's conflict line and the layout hint name the row the core will enter.
+- **Armed rows stay current.** An armed "Only in" row's hidden instance is what the next cut enters, so an edit, a palette change or a
+  design re-pin while it is off air reaches that instance on the next arm (the arm key includes a hash of the row and its palette;
+  `Ensure` sends a cue-target update). An instance on Program or cued is never touched by the arm.
+- **Edits keep ties.** Saving a tied row in the Builder or re-saving its design keeps its scene ties and slot settings. Adding a names
+  list to an "Only in" row (or making it a Guest row) is refused before saving: "Rows with a names list can only use All except.
+  Change the scenes first." (`GraphicsSceneTieRules.SaveRefusal`).
+- **ties.set reply.** `graphics.playlist.ties.set` answers "Saved, but not ready: <row>: <reason>" when the saved row failed to arm for
+  a reason other than capacity, even while another row is capacity-unarmed.
 - **Limits.** Web page, Caption and Guest rows cannot be tied (they have per-show or per-person content); automation
   triggers are refused on a row tied to more than one scene, with the reason. A tied row is armed as a hidden instance, inside
   the eight-instance cap per bus. When the cap is full the row stays saved and shows a lasting "Not armed" note; the shell
@@ -1244,7 +1257,7 @@ Reconciliation, in the core:
 
 Manage's layout editor shows a hint under each layout: "Also brings {names}, tied to {scene}." or, with `PlayOutOthers`, "Taking this layout keeps {names} (tied to {scene}) off for that Take." (`GraphicsSceneTieRules.LayoutHint`).
 
-**The migration offer is never silent.** `GraphicsSceneTieMigration.Offers` lists each layout with a row that could travel with its scene (single-instance, no layout `RowSettings`, not hidden in that scene, not already tied to it). Manage shows a dismissible notice, "Shot layouts can travel as scene ties.", with Review, once the one-time Tile names migration has run and until "Don't ask again" (`SceneTieOfferDismissed` on the document, additive). Review opens "Scene ties from shot layouts": one UNCHECKED box per layout with its notes, and the buttons "Convert selected", "Don't ask again" and "Not now" (Escape is "Not now"). Nothing converts until "Convert selected", which saves rows, layouts and the flag in one `SavePlaylistAsync`, logs each line to `launch.log` ("graphics: scene tie migration: ..."), then arms the tied rows. Converting never touches Program or Preview. Each accepted layout keeps its scene, hotkey, `PlayOutOthers` and the rows that stay (with the reason in the note).
+**The migration offer is never silent.** `GraphicsSceneTieMigration.Offers` lists each layout with a row that could travel with its scene (single-instance, no layout `RowSettings`, not hidden in that scene, not already tied to it). Manage shows a dismissible notice, "Shot layouts can travel as scene ties.", with Review, once the one-time Tile names migration has run and until "Don't ask again" (`SceneTieOfferDismissed` on the document, additive). Review opens "Scene ties from shot layouts": one UNCHECKED box per layout with its notes, and the buttons "Convert selected", "Don't ask again" and "Not now" (Escape is "Not now"). Nothing converts until "Convert selected", which saves rows, layouts and the flag in one `SavePlaylistAsync`, logs each line to `launch.log` ("graphics: scene tie migration: ..."), then arms the tied rows. Converting never touches Program or Preview. Each accepted layout keeps its scene, hotkey, `PlayOutOthers` and the rows that stay (with the reason in the note). A layout with `PlayOutOthers` is never offered (its own Take suppresses every tie entry, so a converted row would vanish from that very Take); the dialog lists it as "<layout> (<scene>): not offered: this layout plays out other graphics." (`GraphicsSceneTieMigration.NotOffered`).
 
 ### Data-aware Shot Layouts
 

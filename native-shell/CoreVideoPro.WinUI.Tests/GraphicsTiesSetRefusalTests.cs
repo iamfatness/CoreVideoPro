@@ -81,6 +81,18 @@ public sealed class GraphicsTiesSetRefusalTests
         Assert.Contains("Logo", reply.Data);
     }
 
+    [Fact] public void TheSavedRowsOwnFailureIsNotHiddenByAnotherRowsCapacityRefusal()
+    {
+        // Final review T6: row b is capacity-unarmed, and the saved row a failed for another reason. Not "Saved".
+        var reply = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = GraphicsOperateWords.NotArmed }, "a", [("b", "Logo")],
+            ("Show title", "graphics-preparation-failed"));
+        Assert.False(reply.Ok);
+        Assert.Equal("Saved, but not ready: Show title: graphics-preparation-failed", reply.Error);
+        // The saved row's own capacity refusal keeps its words.
+        var capacity = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = GraphicsOperateWords.NotArmed }, "a", [("a", "Show title")], null);
+        Assert.Equal("Saved, but not armed (Show title): " + GraphicsOperateWords.NotArmed, capacity.Error);
+    }
+
     [Fact] public void ARefusalThatIsNotCapacityIsStillReportedHonestly()
     {
         var reply = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = "required-field-empty" }, "a", NoRows);

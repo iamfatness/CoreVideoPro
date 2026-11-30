@@ -121,8 +121,8 @@ public static class GraphicsCommandRequest
     {
         ["graphics.automation.configure"] = ["configuration","expectedAutomationRevision"], ["graphics.automation.control"] = ["action","mode","expectedAutomationRevision","expectedActivationRevision"],
         ["graphics.authority.set"] = ["family", "authority"],
-        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
-        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene"],
+        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"],
+        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder"],
         ["graphics.instance.cue"] = ["rideTake", "cueOwner"], ["graphics.instance.trigger"] = ["action", "target", "cueOwner"],
         ["graphics.clock.control"] = ["action","configuration","expectedClockRevision"],
         ["graphics.slots.configure"] = ["replaceTiming", "lowerThirdSuspendsTileNames"],
@@ -182,6 +182,8 @@ public static class GraphicsCommandRequest
                 if(property.Name is "stack" or "lowerThirdSuspendsTileNames" && property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error=property.Name=="stack"?"invalid-slot":"invalid-slot-settings"; return false; }
                 if (property.Name is "sceneIds" or "exceptSceneIds") { if (!ValidSceneList(property.Value)) { error = "invalid-scope"; return false; } continue; }
                 if (property.Name == "followScene") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-scope"; return false; } continue; }
+                // P3 final review I1: the row's rail position, an integer 0..65535 (GraphicsSceneTies.h kMaxTieOrder).
+                if (property.Name == "tieOrder") { if (!Integer(property.Value, 0) || property.Value.GetDouble() > GraphicsSceneTieRules.MaxTieOrder) { error = "invalid-scope"; return false; } continue; }
                 if (property.Name == "suppressEntries") { if (property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { error = "invalid-cut-ties"; return false; } continue; }
                 if(property.Name is "includeThumbnails" or "rideTake" or "stack" or "lowerThirdSuspendsTileNames") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
                 if (property.Name == "retainSubjects")
@@ -236,7 +238,7 @@ public static class GraphicsCommandRequest
                 if (!TieScopeValid(body, Text(body, "scope"))) return false;
             }
             if (action == "graphics.instance.update" && (body.TryGetProperty("scope", out _) || body.TryGetProperty("sceneId", out _) || body.TryGetProperty("sceneIds", out _) ||
-                body.TryGetProperty("exceptSceneIds", out _) || body.TryGetProperty("followScene", out _)))
+                body.TryGetProperty("exceptSceneIds", out _) || body.TryGetProperty("followScene", out _) || body.TryGetProperty("tieOrder", out _)))
             {
                 // The tie-metadata form (P3) fully replaces the tie fields; the core refuses it mixed with anything else.
                 var scope = body.TryGetProperty("scope", out _) ? Text(body, "scope") : observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.Scope ?? "";
@@ -362,7 +364,7 @@ public static class GraphicsCommandRequest
         if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > GraphicsSceneTies.MaxScenes) return false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in list.EnumerateArray())
-            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } id || Encoding.UTF8.GetByteCount(id) > 256 || id.Contains(' ') || !seen.Add(id)) return false;
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } id || Encoding.UTF8.GetByteCount(id) > 256 || id.Contains('\0') || !seen.Add(id)) return false;
         return true;
     }
 

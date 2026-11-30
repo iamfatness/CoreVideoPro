@@ -15,6 +15,14 @@ public sealed partial class GraphicsPlayoutService
     private NativeGraphicsOperationResult _lastArm = new() { Accepted = true, Reason = "Tied graphics are armed." };
     /// <summary>Rows the core refused to arm for capacity, with the words shown on the row until a later arm succeeds (a lasting state, not the 6 s flash).</summary>
     private readonly Dictionary<string, string> _notArmed = new(StringComparer.Ordinal);
+    /// <summary>Rows the last arm could not make ready for a reason other than capacity, with the core's words (final review T6). Replaced on
+    /// every arm that runs.</summary>
+    private readonly Dictionary<string, string> _armFailures = new(StringComparer.Ordinal);
+
+    /// <summary>Why the last arm could not make this row ready (not capacity: that is <see cref="NotArmedReason"/>), or null.</summary>
+    public string? ArmFailure(string rowId) { lock (_armGate) return _armFailures.GetValueOrDefault(rowId); }
+    /// <summary>The saved row's own non-capacity arm failure, named, for the ties.set reply; null when it armed (or is only capacity-unarmed).</summary>
+    public (string Name, string Reason)? SavedRowArmFailure(string rowId) => ArmFailure(rowId) is { } reason ? (Row(rowId)?.Name ?? rowId, reason) : null;
 
     /// <summary>The lasting "Not armed" note of a tied row the core could not take (its 8-instance cap), or null once it is armed.</summary>
     public string? NotArmedReason(string rowId) { lock (_armGate) return _notArmed.GetValueOrDefault(rowId); }
@@ -45,24 +53,51 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The scene the core says Preview holds (what a "with ..." chip is with); "" before the core reports ties.</summary>
     public string TiePreviewSceneId => (_observedGraphics ?? _observe())?.SceneTies?.PreviewSceneId ?? "";
 
-    private static void AddTieFields(Dictionary<string, object?> body, GraphicsPlaylistRow row)
+    /// <summary>The row's rail position (its playlist index), which an "Only in" row sends as <c>tieOrder</c> (final review I1).</summary>
+    internal int RailOrder(string rowId)
     {
-        var wire = GraphicsSceneTieRules.Wire(row);
+        var rows = Playlist;
+        for (var i = 0; i < rows.Count; i++) if (rows[i].Id == rowId) return i;
+        return 0;
+    }
+
+    private void AddTieFields(Dictionary<string, object?> body, GraphicsPlaylistRow row)
+    {
+        var wire = GraphicsSceneTieRules.Wire(row, RailOrder(row.Id));
         body["scope"] = wire.Scope; body["sceneId"] = "";
         body["sceneIds"] = wire.SceneIds; body["exceptSceneIds"] = wire.ExceptSceneIds; body["followScene"] = wire.FollowScene;
+        if (wire.TieOrder > 0) body["tieOrder"] = wire.TieOrder;
     }
 
     /// <summary>Send the row's ties alone, with <c>target:"cue"</c> (the core refuses them mixed with anything else). A full replacement:
-    /// an untied row sends global with no exceptions. Never bumps Program.</summary>
+    /// an untied row sends global with no exceptions, and the rail order always travels (absent resets it to 0). Never bumps Program.</summary>
     private Task<NativeGraphicsOperationResult> SyncTies(GraphicsPlaylistRow row, NativeGraphicsInstance existing, string epoch, CancellationToken cancellation)
     {
-        var wire = GraphicsSceneTieRules.Wire(row);
+        var wire = GraphicsSceneTieRules.Wire(row, RailOrder(row.Id));
         return Send("graphics.instance.update", new() { ["instanceId"] = existing.InstanceId, ["expectedRevision"] = existing.Revision, ["target"] = "cue",
-            ["scope"] = wire.Scope, ["sceneIds"] = wire.SceneIds, ["exceptSceneIds"] = wire.ExceptSceneIds, ["followScene"] = wire.FollowScene }, cancellation);
+            ["scope"] = wire.Scope, ["sceneIds"] = wire.SceneIds, ["exceptSceneIds"] = wire.ExceptSceneIds, ["followScene"] = wire.FollowScene,
+            ["tieOrder"] = wire.TieOrder }, cancellation);
     }
 
-    private static string TiesKey(IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        string.Join(';', rows.Select(r => r.Id + (r.SceneTies is { } ties ? ":" + ties.Mode + ":" + string.Join(',', ties.Scenes.Select(s => s.SceneId)) : ":-")));
+    /// <summary>The arm key's row part: ties in playlist order (so a rail move re-sends <c>tieOrder</c>) and, for an "Only in" row, the content
+    /// its armed hidden instance must carry (final review C2): the row itself and the palette it resolves to. An edit, a palette change or a
+    /// design re-pin changes the key, so the next arm refreshes the off-air instance before the next cut can enter it.</summary>
+    private string TiesKey(IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        string.Join(';', rows.Select(r => r.Id + (r.SceneTies is { } ties ? ":" + ties.Mode + ":" + string.Join(',', ties.Scenes.Select(s => s.SceneId)) : ":-")
+            + (r.SceneTies is { Mode: GraphicsSceneTies.Only } ? ":" + ContentKey(r) : "")));
+
+    private string ContentKey(GraphicsPlaylistRow row)
+    {
+        var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);
+        var text = System.Text.Json.JsonSerializer.Serialize(row, Json) + "|" +
+            string.Join(',', palette.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value));
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];
+    }
+
+    /// <summary>An armed tied instance nothing has put on Program or Preview: not presented, no Show pending, not cued. Only these take a
+    /// content refresh from the arm; Program's copy changes only through Show or Update on air, and a cue through Cue.</summary>
+    private static bool ArmedOffAir(NativeGraphicsInstance instance) =>
+        instance.ProgramRevision == 0 && !instance.ShowPending && instance.CueRevision == 0 && !instance.Cued && instance.CueOwner.Length == 0;
 
     /// <summary>The arm key: core epoch and ties; while a row is not armed, also how many instances the core holds, so freeing capacity
     /// (the count drops) tries again and a core that is still full does not.</summary>
@@ -93,6 +128,7 @@ public sealed partial class GraphicsPlayoutService
             if (noop) return _lastArm;
             NativeGraphicsOperationResult first = new() { Accepted = true, Reason = "Tied graphics are armed. Program is unchanged." };
             var retry = false; // anything but the core's capacity answer may be transient: the next change tries again
+            lock (_armGate) _armFailures.Clear();
             foreach (var row in Playlist.ToArray())
             {
                 var armsHidden = row.SceneTies is { Mode: GraphicsSceneTies.Only } && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null;
@@ -104,10 +140,17 @@ public sealed partial class GraphicsPlayoutService
                     if (!ensured.Accepted) { var capacity = NoteArmFailure(row, ensured); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensured; }
                     continue;
                 }
-                foreach (var instance in instances.Where(i => !GraphicsSceneTieRules.SameWire(row, i)))
+                var order = RailOrder(row.Id);
+                foreach (var instance in instances)
                 {
-                    var synced = await SyncTies(row, instance, epoch, cancellation);
-                    if (!synced.Accepted) { retry |= !NoteArmFailure(row, synced); if (first.Accepted) first = synced; }
+                    // Final review C2: the armed hidden instance of an "Only in" row is what the next cut enters, so it takes the row's current
+                    // fields, palette and design (Ensure: a cue-target update of its draft) while nothing has it on Program or Preview. An
+                    // instance on air or cued is left alone: Program changes only through Show or Update on air, Preview through Cue.
+                    NativeGraphicsOperationResult result;
+                    if (armsHidden && ArmedOffAir(instance)) result = await Ensure(EntryFor(row), cancellation);
+                    else if (!GraphicsSceneTieRules.SameWire(row, instance, order)) result = await SyncTies(row, instance, epoch, cancellation);
+                    else continue;
+                    if (!result.Accepted) { retry |= !NoteArmFailure(row, result); if (first.Accepted) first = result; }
                 }
             }
             ClearArmed(Current(epoch));
@@ -139,7 +182,7 @@ public sealed partial class GraphicsPlayoutService
     {
         var capacity = result.Reason.Contains("instance-capacity", StringComparison.Ordinal);
         if (capacity) lock (_armGate) _notArmed[row.Id] = GraphicsOperateWords.NotArmed;
-        else lock (_refusals) SetRefusal(row.Id, result.Reason);
+        else { lock (_armGate) _armFailures[row.Id] = result.Reason; lock (_refusals) SetRefusal(row.Id, result.Reason); }
         RefusalChanged?.Invoke(row.Id);
         return capacity;
     }
