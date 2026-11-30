@@ -104,6 +104,7 @@ source items. A Menu key press on a multiview monitor tile hit-tests the tile ce
 - Row menu (rail, Manage): **Tie to scene ▸** with *All scenes* (checked when untied) and one item per scene (checked when the row's
   Only ties contain it). On an All except row, or a row that cannot be tied, the scene items are disabled and carry the reason.
   Action ids go through `graphics.playlist.ties.set`.
+- Row menu **Export…** (access key E): opens the Export dialog for that graphic (Choose graphics, the row ticked). **Tie to scene ▸**'s access key moved from E to I so the two do not clash (P5).
 - Scene button menu: **Graphics tied to this scene ▸** lists rows tied only to that scene; choosing one opens it in Graphics,
   Manage (`edit://`). Absent when no row is tied.
 - Keyboard: the Menu key opens the row menu; focus stays on the row after the strip refreshes.

@@ -62,6 +62,7 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 
 ### Added
 
+- **Show graphics export and import.** Manage has Export… and Import…, and the row menu has Export…: a show's graphics (rows, hotkeys, slots, scene ties, palette, layouts, designs with their images, data bindings) travel in one `.cvpgraphics` file. Import is a per-item review (New, Same name, Same content; Add, Replace, Skip), scenes are matched by name with Drop tie for the rest, the current graphics are backed up first (`backups\before-import-*.cvpgraphics` plus a `.bak`), and Program never changes (a replaced on-air graphic turns amber). Sign-ins, feed tokens, font files and the built-in packs are never included. The checksums detect damage, not who made the file. Adds `graphics.show.export` and `graphics.show.import`, which only touch the graphics folder's `exports` folder. The Tie to scene menu access key moved from E to I.
 - **Scene-tied graphics.** Tie a graphic to scenes (Tie to scene in the row menu or Manage Scenes: Only in, or All except) and a cut
   between scenes brings it and takes it away. One core decision covers a Take, Auto, a multiview solo and a layout Take. Preview shows
   "with <scene>" before the Take, an operator Hide holds until the next entry, and the Take's own graphics win. Purple scene badges

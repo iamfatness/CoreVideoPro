@@ -1172,6 +1172,65 @@ the shell only saves the tie and shows it.
 - **Layouts.** A layout that names a scene still works; see "Shot layouts and scene ties (P3)". Manage offers, never forces,
   converting layout rows into scene ties.
 
+## Show graphics file (.cvpgraphics) (P5)
+
+**Manage → Export… / Import…** (and the row menu's **Export…**) move a show's graphics between PCs as one `.cvpgraphics` file.
+Code: `GraphicsShowPackageWriter` / `GraphicsShowPackageReader` (format, `GraphicsShowPackageFormat`), `GraphicsShowExport` (what goes in),
+`GraphicsShowImportPlanner` (the review), `GraphicsShowFileService` (preview, apply, backup), `GraphicsShowControl` (control API).
+Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` package is a different format and is unchanged.
+
+- **Format 1.** A zip, `format: "cvpgraphics"`, `formatVersion: 1`. Entries, and nothing else (no directory entries):
+  `manifest.json` (1 MiB), `show.json` (2 MiB, the document limit), `templates/<id>-v<n>.json` (256 KiB each),
+  `assets/<64 hex>.png|.jpg|.jpeg` (16 MiB each; the real extension is kept). The manifest lists every entry with its SHA-256 and byte
+  count and is written last. The file is written to a temporary name and moved into place, so a failure leaves an existing file alone.
+- **Limits** (one set, `GraphicsShowPackageFormat`, used by writer and reader): 64 MiB compressed, 256 MiB expanded, 512 entries,
+  256 assets; an entry over 64 KiB declared and over 200 times its compressed size is refused. The writer reopens its own output and
+  refuses anything the reader would refuse. A newer `formatVersion` is refused whole.
+- **The reader treats the file as hostile.** Only `GraphicsShowPackageReader` opens one. Bytes are counted while reading (a header size is
+  never trusted); every entry must be in the manifest with a matching hash and every declared entry present; JSON depth is 32, duplicate
+  keys and unknown members are refused; no archive path is ever used as a filesystem path (assets are stored by their verified hash
+  under the image folder, without following links). Only `GraphicsShowPackageException` leaves the reader; the real inner exception is
+  logged and kept as `InnerException` so a reader bug is not hidden as "damaged".
+- **Honest integrity.** The hashes detect damage and partial edits. They do not say who made the file. Nothing in the app or these
+  docs calls it signed or authored; import only a file from someone you trust.
+- **Never in a file:** feed bearer tokens and their `CredentialReference`, a feed's `Enabled`, `ImagePath` (a local path), row
+  thumbnails, the built-in packs and curated built-ins (referenced by template id, version and pack id/version, never copied), font
+  files, saved cues, the Studio lower-third assignment, style presets, brand, source overrides, automation rules, social review state.
+- **What is in it.** Rows (with slot, stack, hotkey, scene ties), designs and pinned templates the rows use with their images, the
+  datasets, feeds and Sources columns they bind, palette and slot settings, and a `{sceneId, sceneName}` table. Whole show also carries
+  every shot layout; picked graphics carry none. Row kinds pass through `GraphicsShowPackageRows` (export and import hooks): that is
+  where P4's Tile names row strips or remaps anything that names this PC's sources or scenes.
+- **Fonts (format 1 = references).** Export lists each literal font family in the exported designs as `pack`, `windows` or
+  `left-out`. A left-out family needs **Export without these fonts** (API `withoutFonts:true`); no font file is ever copied.
+- **Feeds.** The export summary lists every feed address. An address that looks like it holds a secret (key, token, secret, sig, auth,
+  password, apikey, access_token in the query or user info) gets **Leave out address** ticked by default; the feed then imports
+  disabled with "address needed". Every imported feed is disabled. A feed that had a sign-in imports with "Authorize {Feed} on this PC.".
+- **Import review.** Items are matched by name (trimmed, case-insensitive), never by id: status **New**, **Same name** or **Same content**;
+  choice **Add**, **Replace**, **Skip** (**Keep current** for palette and slots). Add renames on a clash ("Name (2)"); Replace keeps
+  the target's id so layouts and hotkeys stay valid; Same content defaults to Skip. Datasets, feeds and columns follow the rows that need
+  them, by id, and are never replaced (different content arrives as a renamed copy). Designs are listed under Templates; a replaced
+  design re-pins the target rows to a new version. A missing pack refuses only the items that need it. Palette and slot settings
+  default to Replace only when this show has none saved, otherwise Keep current. A hotkey held by another row or layout here keeps the
+  target's key and the incoming one is dropped with a note. Importing the same file twice changes nothing ("Nothing to import", no backup).
+  A show near its limits (rows, designs, pins, layouts, "The image store holds 256 files; this import needs {total}.") is refused
+  before any write. Import needs the media core running when the file or the show uses built-in templates.
+- **Scene mapping.** Package scenes are matched to this PC's scenes by unique name. An unmatched scene defaults to **Drop tie**; the
+  list shows every row and layout that uses it. Dropping a row's last scene unties it; a dropped layout scene becomes "no scene change".
+- **Backup before apply.** The current graphics are written first to
+  `<graphics folder>\backups\before-import-<yyyyMMdd-HHmmss>.cvpgraphics` (the whole show, same writer) and the raw document is
+  copied beside the document as `<document>.import-<yyyyMMdd-HHmmss>.bak` (`<graphics folder>` is the folder of the graphics document).
+  If either fails, nothing is imported. The success line names the backup. Rollback: Import the backup file and choose Replace for
+  what you want back, or copy the `.bak` over the document with the app closed.
+- **Stale show and one save.** Preview returns the show's revision; apply refuses with "The show changed while you were reviewing this
+  import. Preview again." if the document moved. Apply stages images, installs designs and saves the document once.
+- **Program never changes.** Import never triggers, never updates with `target: "program"` and never sends Update on air for the palette.
+  A replaced row on air turns amber and a changed design needs **Show** again (P1); a replaced palette reaches Program only on
+  **Update on air**. Tied rows are armed hidden (P3). While an import applies, Cancel, Close and Escape are held.
+- **Control API confinement.** The control paths (HTTP, OSC) accept no free file paths. Export takes a plain `fileName` and always
+  writes into `<graphics folder>\exports\`, never overwriting (" (2)", " (3)"). Import reads only a file inside `exports\` (a bare name or
+  a full path that resolves inside it, no junction or symlink on the way). A file elsewhere is refused with "Put the file in {exports}
+  to import it remotely." The in-app dialogs keep full file pickers.
+
 ## Tile names row (stub until P4)
 
 The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) exists so layouts and slot settings can refer to it. In P2 it is
@@ -1477,10 +1536,22 @@ guest entry is `Bindings` of those variables to a source (today `name` and
 | `graphics.layout.take` | `layoutId` (cue, then Take) |
 | `graphics.playlist.ties.set` | `rowId`, `mode` (`only` / `except`, blank = untie), `sceneIds` (comma-separated, 1 to 16); saves the row's ties and arms them; Program unchanged, ties apply from the next cut. Replies "Saved, but not armed (name)" when the core could not arm |
 | `graphics.cut.ties` | `sceneId`, `suppressEntries` (what a layout sends before its Take; blank scene clears) |
+| `graphics.show.export` | `fileName` (plain name, optional; `.cvpgraphics` added; written to `<graphics folder>\exports`, never overwrites), `showName` (1 to 80, default "Show graphics"), `rowIds` (comma-separated; blank = whole show), `withoutFonts` (bool); replies the path and item count; Program unchanged |
+| `graphics.show.import` | `path` (a file name in `exports\`), `apply` (bool; default dry run), `packageSha256` (required with `apply`, from the preview), `choicesJson` (`{"items":{key:add\|replace\|skip},"palette":replace\|keep,"slotSettings":replace\|keep,"scenes":{packageSceneId:targetSceneId\|drop}}`); a dry run returns the plan and `packageSha256`; apply backs up first and never changes Program |
 
 Read actions return `{"ok":true,"data":...}` over HTTP. OSC feedback adds
 `graphics/onProgramCount`, `graphics/onPreviewCount`, `graphics/automationMode`,
 `graphics/automationArmed` and per row `graphics/row/<id>/onProgram|onPreview|hotkey|name`.
+
+Show graphics file over the API (the file must be in `<graphics folder>\exports`; arguments are positional, in the table's order).
+Preview first; apply carries the `packageSha256` the preview returned, and the shell refuses an apply if the show changed since:
+
+```powershell
+function Cvp($action, $argv) { Invoke-RestMethod http://127.0.0.1:8011/invoke -Method Post -ContentType 'application/json' -Body (@{action=$action; args=$argv} | ConvertTo-Json -Compress) }
+$p = Cvp 'graphics.show.import' @('night-show.cvpgraphics')                        # dry run: the plan and packageSha256
+$p.data.packageSha256                                                               # read the plan; adjust choicesJson if needed
+Cvp 'graphics.show.import' @('night-show.cvpgraphics', 'true', $p.data.packageSha256)   # apply
+```
 
 ### OSC and Stream Deck
 
