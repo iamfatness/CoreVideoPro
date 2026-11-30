@@ -141,6 +141,36 @@ public sealed partial class GraphicsWorkspaceLibrary
         return await Save(Document with { Playlist = rows.ToArray() }, "Slot saved. Program and Preview are unchanged.", cancellation);
     }
 
+    /// <summary>P3: set one row's scene ties (null = All scenes). Saved only; Program and Preview are unchanged and the ties apply from the
+    /// next cut. The caller arms the core (<see cref="GraphicsPlayoutService.ArmTiedRowsAsync"/>).</summary>
+    public async Task<bool> SaveRowTiesAsync(string rowId, GraphicsSceneTies? ties, CancellationToken cancellation = default)
+    {
+        await LoadAsync();
+        var rows = Document.Playlist.ToList(); var index = rows.FindIndex(r => r.Id == rowId);
+        if (index < 0) return Fail("That playlist row no longer exists.");
+        if (ties is not null && GraphicsSceneTieRules.Refusal(rows[index], ties.Mode) is { } refusal) return Fail(refusal + " Previous scenes retained.");
+        var changed = rows[index] with { SceneTies = ties };
+        if (!changed.IsValid) return Fail("Those scenes are not valid for this row. Previous scenes retained.");
+        rows[index] = changed;
+        return await Save(Document with { Playlist = rows.ToArray() }, "Saved. Program is unchanged; the ties apply from the next cut.", cancellation);
+    }
+
+    /// <summary>P3: refresh every tied row's stored scene names from the live scenes (a rename, or a save). Scenes that are gone keep their
+    /// stored name. Writes nothing when no name changed; never touches Program.</summary>
+    public async Task<bool> RefreshSceneTieNamesAsync(IReadOnlyDictionary<string, string> liveNames, CancellationToken cancellation = default)
+    {
+        await LoadAsync();
+        var changed = false;
+        var rows = Document.Playlist.Select(row => {
+            if (row.SceneTies is not { } ties) return row;
+            var refreshed = GraphicsSceneTieRules.WithNames(ties, liveNames);
+            if (refreshed.Scenes.SequenceEqual(ties.Scenes)) return row;
+            changed = true; return row with { SceneTies = refreshed };
+        }).ToArray();
+        if (!changed) return true;
+        return await Save(Document with { Playlist = rows }, "Scene names refreshed. Program is unchanged.", cancellation);
+    }
+
     /// <summary>P2: save the show's slot settings (replace timing, Lower third over Tile names). The caller sends them to the core.</summary>
     public async Task<bool> SaveSlotSettingsAsync(GraphicsSlotSettings settings, CancellationToken cancellation = default)
     {

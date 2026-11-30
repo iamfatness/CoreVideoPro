@@ -57,4 +57,20 @@ public static class GraphicsOperateWords
     public const string SlotFreeFixed = "Free";
     /// <summary>The slot picker's automatic choice, naming the family default it resolves to.</summary>
     public static string Automatic(string slotLabel) => $"Automatic ({slotLabel})";
+
+    // ---- scene ties (P3) ---------------------------------------------------------------------
+    /// <summary>A held chip whose hold is the core's scene hold ("@scene"): the graphic is excepted from the scene Program is in.</summary>
+    public const string HiddenInThisScene = "hidden in this scene";
+    /// <summary>A row note: an operator Hide holds a tied graphic down until Program next enters one of its scenes.</summary>
+    public const string HiddenUntilNextCut = "hidden until the next cut into its scenes";
+    /// <summary>A Preview chip for a tied graphic the next cut will bring: "with Interview".</summary>
+    public static string WithScene(string scene) => $"with {scene}";
+    public const string NotArmed = "Not armed: the core holds 8 graphics. Remove one or untie a row.";
+    public const string Scenes = "Scenes";
+    public const string AllScenes = "All scenes";
+    public const string OnlyIn = "Only in";
+    public const string AllExcept = "All except";
+    public const string TieToScene = "Tie to scene";
+    public const string TiedToThisScene = "Graphics tied to this scene";
+    public const string NoneTied = "None tied";
 }

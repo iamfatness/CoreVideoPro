@@ -1,0 +1,61 @@
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Services;
+using Xunit;
+
+namespace CoreVideoPro.WinUI.Tests;
+
+/// <summary>Graphics operate P3 Task 6: graphics.playlist.ties.set validates in the documented order and builds the ties from the live scene names.</summary>
+public sealed class GraphicsTiesSetRefusalTests
+{
+    private static readonly IReadOnlyDictionary<string, string> Scenes = new Dictionary<string, string> { ["interview"] = "Interview", ["panel"] = "Panel", ["slides"] = "Slides" };
+    private static GraphicsPlaylistRow Title => new() { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Show title", TemplateId = "centered-title", TemplateVersion = 1 };
+    private static GraphicsPlaylistRow Guest => new() { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", TemplateId = "compact-solid", TemplateVersion = 1 };
+
+    [Fact] public void TheIdIsSupported() => Assert.Contains("graphics.playlist.ties.set", StudioControlSurface.SupportedActionIds);
+
+    [Fact] public void ABadModeIsRefusedFirst() =>
+        Assert.Equal("mode must be blank, only or except.", StudioControlSurface.TiesSetRefusal(null, "sometimes", "nowhere", Scenes, out _)!.Error);
+
+    [Fact] public void AnUnknownRowIsRefused() =>
+        Assert.Equal("That playlist row does not exist.", StudioControlSurface.TiesSetRefusal(null, "only", "interview", Scenes, out _)!.Error);
+
+    [Fact] public void AnUnknownSceneIsRefused() =>
+        Assert.Equal("scene 'nowhere' is not in this show.", StudioControlSurface.TiesSetRefusal(Title, "only", "interview, nowhere", Scenes, out _)!.Error);
+
+    [Fact] public void MoreThanSixteenScenesAreRefused()
+    {
+        var many = Enumerable.Range(0, 17).ToDictionary(i => "s" + i, i => "Scene " + i);
+        Assert.Equal("Choose at most 16 scenes.", StudioControlSurface.TiesSetRefusal(Title, "except", string.Join(',', many.Keys), many, out _)!.Error);
+    }
+
+    [Fact] public void OnlyInNeedsAScene() =>
+        Assert.Equal("Only in needs at least one scene.", StudioControlSurface.TiesSetRefusal(Title, "only", " , ", Scenes, out _)!.Error);
+
+    [Fact] public void OnlyOnAGuestRowIsRefusedWithTheRuleText()
+    {
+        var refusal = StudioControlSurface.TiesSetRefusal(Guest, "only", "interview", Scenes, out var ties);
+        Assert.Equal(GraphicsSceneTieRules.Refusal(Guest, "only"), refusal!.Error);
+        Assert.Null(ties);
+    }
+
+    [Fact] public void ABlankModeUntiesWithoutLookingAtScenes()
+    {
+        Assert.Null(StudioControlSurface.TiesSetRefusal(Guest, "", "nowhere", Scenes, out var ties));
+        Assert.Null(ties);
+    }
+
+    [Fact] public void AValidSetKeepsOrderDropsDuplicatesAndTakesLiveNames()
+    {
+        Assert.Null(StudioControlSurface.TiesSetRefusal(Title, "only", "panel,interview,panel", Scenes, out var ties));
+        Assert.Equal("only", ties!.Mode);
+        Assert.Equal([new GraphicsSceneTie("panel", "Panel"), new GraphicsSceneTie("interview", "Interview")], ties.Scenes);
+        Assert.True(ties.IsValid);
+    }
+
+    [Fact] public void ExceptIsAllowedOnAGuestRow()
+    {
+        Assert.Null(StudioControlSurface.TiesSetRefusal(Guest, "except", "slides", Scenes, out var ties));
+        Assert.Equal("except", ties!.Mode);
+    }
+}

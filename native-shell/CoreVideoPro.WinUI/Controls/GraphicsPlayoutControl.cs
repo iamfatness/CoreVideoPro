@@ -281,7 +281,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     {
         var strip = _attached?.GraphicsStrip ?? GraphicsStripState.Empty;
         if (strip.OnProgram.Any(i => i.InstanceId == instanceId)) return AirState.Program;
-        return strip.OnPreview.Any(i => i.InstanceId == instanceId) ? AirState.Preview : AirState.Off;
+        // A tied graphic the core only previews ("with <scene>", P3) has no operator cue behind it: its row stays Off, so no Remove cue is offered
+        // for a cue that does not exist; the ON AIR strip carries its chip.
+        return strip.OnPreview.Any(i => i.InstanceId == instanceId && !i.WithScene) ? AirState.Preview : AirState.Off;
     }
     private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Preview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
     private static string Caption(GraphicsPlaylistRow row) => row.Kind switch {

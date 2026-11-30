@@ -53,6 +53,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
         /// <summary>A cued chip's "will replace ..." hint (P2), written in place by the refresh; null on other chips.</summary>
         public TextBlock? Hint { get; set; }
         public GraphicsPlaylistEntry? HintEntry { get; set; }
+        /// <summary>P3: a tied graphic's "with Interview" line on a Preview chip the next cut brings; written in place, null on other chips.</summary>
+        public TextBlock? With { get; set; }
     }
     private readonly Dictionary<string, ChipView> _chipViews = new(StringComparer.Ordinal);
 
@@ -170,7 +172,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         foreach (var (item, air, text) in onAir.Concat(held).Concat(cued))
         {
             var dirty = air && IsDirty(playout, item);
-            var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}:{item.Held}:{item.HeldBy}";
+            var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}:{item.Held}:{item.HeldBy}:{item.WithScene}";
             desired.Add(_chipViews.TryGetValue(item.InstanceId, out var view) && view.Key == key ? view : RailChip(item, air, text, playout, key));
         }
         _chipViews.Clear(); foreach (var view in desired) _chipViews[view.Item.InstanceId] = view;
@@ -196,6 +198,13 @@ public sealed class GraphicsOnAirStripControl : UserControl
                 if (hint.Text != words) { hint.Text = words; ToolTipService.SetToolTip(hint, words.Length == 0 ? null : words); }
                 var want = words.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 if (hint.Visibility != want) hint.Visibility = want;
+            }
+            if (view.With is { } with)
+            {
+                // Set only when the words changed: a Preview scene rename or change never rebuilds the chip.
+                var scene = studio.GraphicsTieSceneNames.TryGetValue(playout.TiePreviewSceneId, out var sceneName) ? sceneName : playout.TiePreviewSceneId;
+                var words = scene.Length == 0 ? "" : GraphicsOperateWords.WithScene(scene);
+                if (with.Text != words) { with.Text = words; ToolTipService.SetToolTip(with, words.Length == 0 ? null : words + ": the next Take brings this graphic with the scene."); }
             }
             var refusal = RefusalOf(playout, view.Item);
             if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
@@ -309,13 +318,21 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (detail.Count > 0) lines.Children.Add(new TextBlock { Text = string.Join(" · ", detail), FontSize = 11, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         if (held)
         {
+            // The core's scene hold ("@scene") arrives already worded: "hidden in this scene", not "hidden under ...".
             var why = item.Held == "waiting" ? (item.HeldBy.Length > 0 ? GraphicsOperateWords.WaitingFor(item.HeldBy) : "waiting for a slot")
+                : item.HeldBy == GraphicsOperateWords.HiddenInThisScene ? item.HeldBy
                 : item.HeldBy.Length > 0 ? GraphicsOperateWords.HiddenUnder(item.HeldBy) : "hidden";
             lines.Children.Add(new TextBlock { Text = why, Tag = "held-reason", FontSize = 11, Foreground = item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         }
         var refusalLine = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal", Visibility = Visibility.Collapsed };
+        TextBlock? withLine = null;
+        if (!onAir && item.WithScene)
+        {
+            withLine = new TextBlock { Tag = "with-scene", FontSize = 11, Foreground = StudioBrushes.Preview, TextTrimming = TextTrimming.CharacterEllipsis };
+            lines.Children.Add(withLine);
+        }
         lines.Children.Add(refusalLine);
-        var view = new ChipView { Key = key, Chip = chip, Item = item, Refusal = refusalLine };
+        var view = new ChipView { Key = key, Chip = chip, Item = item, Refusal = refusalLine, With = withLine };
         if (!onAir && item.Owner == "playlist" && item.RowId.Length > 0)
         {
             // A cued chip says what its Show would replace or hide (P2); the refresh writes the words in place.
@@ -362,11 +379,15 @@ public sealed class GraphicsOnAirStripControl : UserControl
                 show.Click += async (_, _) => { if (!Inert(show)) await Invoke(GraphicsPlayoutActions.PlayIn, target); };
                 buttons.Children.Add(show);
             }
-            var remove = StudioBrushes.ChipButton("✕"); view.Gated.Add(remove);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
-            ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
-            remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
-            buttons.Children.Add(remove);
+            // A tie preview is the core's own (no operator cue behind it), so there is no cue to remove.
+            if (!item.WithScene)
+            {
+                var remove = StudioBrushes.ChipButton("✕"); view.Gated.Add(remove);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
+                ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
+                remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
+                buttons.Children.Add(remove);
+            }
         }
         Grid.SetColumn(buttons, 3); grid.Children.Add(buttons);
         chip.Child = grid;

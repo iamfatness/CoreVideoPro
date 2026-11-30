@@ -10,6 +10,8 @@ using System.Text.Json;
 using GraphicsPlaylistEntry = CoreVideoPro.MediaCore.Models.GraphicsPlaylistEntry;
 using GraphicsPlaylistRow = CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow;
 using GraphicsSlots = CoreVideoPro.MediaCore.Models.GraphicsSlots;
+using GraphicsSceneTie = CoreVideoPro.MediaCore.Models.GraphicsSceneTie;
+using GraphicsSceneTies = CoreVideoPro.MediaCore.Models.GraphicsSceneTies;
 using GraphicsSlotSettings = CoreVideoPro.MediaCore.Models.GraphicsSlotSettings;
 using NativeGraphicsOperationResult = CoreVideoPro.MediaCore.Models.NativeGraphicsOperationResult;
 using ShotLayout = CoreVideoPro.MediaCore.Models.ShotLayout;
@@ -82,7 +84,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.template.select", "graphics.cue.create", "graphics.studio.assign", "graphics.image.import", "graphics.logo.import", "graphics.cue.select", "graphics.cue.action", "graphics.cue.save", "graphics.saved.restore",
         "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.slots.configure", "graphics.cut.ties", "graphics.automation.configure", "graphics.automation.control",
         // Graphics playout (#1076): the ids the Graphics tab, the F-key router and Companion share.
-        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.slots.settings.set", "graphics.playlist.default",
+        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
         "graphics.row.toggle", "graphics.row.update", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
@@ -558,6 +560,18 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return await _vm.GraphicsLibrary.SaveRowSlotAsync(rowId, slot.Length == 0 ? null : slot, stack).ConfigureAwait(true)
                     ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
             }
+            case "graphics.playlist.ties.set":
+            {
+                await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+                var names = _vm.GraphicsTieSceneNames;
+                var rowId = Str(args, 0); var mode = Str(args, 1).Trim().ToLowerInvariant();
+                var row = _vm.GraphicsPlayout.Row(rowId);
+                if (TiesSetRefusal(row, mode, Str(args, 2), names, out var ties) is { } badTies) return badTies;
+                if (!await _vm.GraphicsLibrary.SaveRowTiesAsync(rowId, ties).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+                // Arm the core with the saved ties. Program is unchanged; the ties apply from the next cut.
+                var armed = await _vm.GraphicsPlayout.ArmTiedRowsAsync().ConfigureAwait(true);
+                return armed.Accepted ? ControlInvokeResult.WithData(JsonSerializer.Serialize(new { note = TiesSavedNote })) : ControlInvokeResult.Fail("Saved, but the core did not take the ties yet: " + armed.Reason);
+            }
             case "graphics.slots.settings.set":
             {
                 var settings = new GraphicsSlotSettings { ReplaceTiming = Str(args, 0).Trim(), LowerThirdSuspendsTileNames = args.Count > 1 && args[1] is bool suspends && suspends };
@@ -875,6 +889,25 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     internal static ControlInvokeResult? SlotSetRefusal(string slot) =>
         slot.Length == 0 || (GraphicsSlots.All.Contains(slot, StringComparer.Ordinal) && slot != GraphicsSlots.TileNames) ? null
             : ControlInvokeResult.Fail("slot must be blank or one of: " + string.Join(", ", GraphicsSlots.All.Where(s => s != GraphicsSlots.TileNames)) + ".");
+    /// <summary>The words a successful graphics.playlist.ties.set carries (the control surface's reply text is the operator-facing note).</summary>
+    public const string TiesSavedNote = "Saved. Program is unchanged; the ties apply from the next cut.";
+    /// <summary>graphics.playlist.ties.set validation, in the documented order: mode, row, scenes in this show, at most 16, "Only in" needs one,
+    /// then the row rules. Null when valid; <paramref name="ties"/> is null for an untie (blank mode) and the names come from the live scenes.</summary>
+    internal static ControlInvokeResult? TiesSetRefusal(GraphicsPlaylistRow? row, string mode, string sceneIdsText, IReadOnlyDictionary<string, string> sceneNames, out GraphicsSceneTies? ties)
+    {
+        ties = null;
+        if (mode.Length > 0 && mode is not (GraphicsSceneTies.Only or GraphicsSceneTies.Except)) return ControlInvokeResult.Fail("mode must be blank, only or except.");
+        if (row is null) return ControlInvokeResult.Fail("That playlist row does not exist.");
+        if (mode.Length == 0) return null;
+        var ids = sceneIdsText.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var id in ids)
+            if (!sceneNames.ContainsKey(id)) return ControlInvokeResult.Fail($"scene '{id}' is not in this show.");
+        if (ids.Length > GraphicsSceneTies.MaxScenes) return ControlInvokeResult.Fail($"Choose at most {GraphicsSceneTies.MaxScenes} scenes.");
+        if (ids.Length == 0) return ControlInvokeResult.Fail(mode == GraphicsSceneTies.Only ? "Only in needs at least one scene." : "All except needs at least one scene.");
+        if (GraphicsSceneTieRules.Refusal(row, mode) is { } refusal) return ControlInvokeResult.Fail(refusal);
+        ties = new GraphicsSceneTies { Mode = mode, Scenes = ids.Select(id => new GraphicsSceneTie(id, sceneNames[id])).ToArray() };
+        return null;
+    }
     /// <summary>The refusal every graphics row action gives for an unknown rowId (the graphics.playIn text).</summary>
     /// <summary>P1 Task 10 review: graphics.graphic.toggle keeps its id and parameter but is graphics.row.toggle (its id
     /// argument is a playlist row id). The retired overlay list is no longer reachable from the control API.</summary>
@@ -928,7 +961,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     private IReadOnlyList<ControlGraphicsPlaylistRow> ControlPlaylist() =>
         _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs,
             _vm.GraphicsStrip.OnProgram.Any(i => i.RowId == r.Id), _vm.GraphicsStrip.OnPreview.Any(i => i.RowId == r.Id), _vm.GraphicsPlayout.RowDirtyOnAir(r.Id),
-            _vm.GraphicsPlayout.EffectiveSlot(r), _vm.GraphicsStrip.Held.Any(i => i.RowId == r.Id))).ToArray();
+            _vm.GraphicsPlayout.EffectiveSlot(r), _vm.GraphicsStrip.Held.Any(i => i.RowId == r.Id),
+            r.SceneTies?.Mode ?? "", r.SceneTies?.Scenes.Select(t => t.SceneId).ToArray())).ToArray();
 
     private string PlaylistJson() => JsonSerializer.Serialize(new
     {

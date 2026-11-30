@@ -180,7 +180,9 @@ public sealed partial class GraphicsPlayoutService
     public string HintOf(GraphicsPlaylistEntry entry)
     {
         var outcome = OutcomeOf(entry);
-        var parts = new List<string>(3);
+        var parts = new List<string>(4);
+        // P3: an operator Hide holds a tied graphic down until Program next enters its scenes (core tieHold).
+        if ((_observedGraphics ?? _observe())?.Instances.Any(i => i.InstanceId == InstanceIdFor(entry) && i.TieHold.Length > 0) == true) parts.Add(GraphicsOperateWords.HiddenUntilNextCut);
         if (outcome.Replaces.Count > 0) parts.Add(GraphicsOperateWords.WillReplace(string.Join(", ", outcome.Replaces.Select(i => i.Label))));
         if (outcome.Hides.Count > 0) parts.Add(GraphicsOperateWords.WillHide(string.Join(", ", outcome.Hides.Select(i => i.Label))));
         if (outcome.HeldUnder.Length > 0) parts.Add(GraphicsOperateWords.StaysHiddenUnder(outcome.HeldUnder));

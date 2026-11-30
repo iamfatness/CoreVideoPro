@@ -897,6 +897,97 @@
           }
         ]
       }
+    },
+    {
+      "name": "graphics-playlist-ties-set-unknown-scene-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.ties.set\", \"args\": [\"title\", \"only\", \"nowhere\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "scene 'nowhere' is not in this show."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "scene 'nowhere' is not in this show."
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.ties.set",
+            "args": [
+              "title",
+              "only",
+              "nowhere"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-ties-set-only-on-guest-row-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.ties.set\", \"args\": [\"guest\", \"only\", \"interview\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "Guest name shows more than one graphic; use All except."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "Guest name shows more than one graphic; use All except."
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.ties.set",
+            "args": [
+              "guest",
+              "only",
+              "interview"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-ties-set-valid-set-succeeds",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.ties.set\", \"args\": [\"title\", \"only\", \"interview,panel\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.ties.set",
+            "args": [
+              "title",
+              "only",
+              "interview,panel"
+            ]
+          }
+        ]
+      }
     }
   ],
   "snapshot": [

@@ -17,6 +17,9 @@ public sealed partial class StudioViewModel
     /// <summary>The bridge's last typed core snapshot, for refusal detail only (never for decisions).</summary>
     public CoreVideoPro.MediaCore.Models.NativeMediaCoreStateSnapshot? LastCoreSnapshotForDiagnostics => _bridge.LastSnapshot;
 
+    /// <summary>Live scene id to name for the scenes of this show (internal solo scenes excluded): what a tie may name, and the names it stores.</summary>
+    internal IReadOnlyDictionary<string, string> GraphicsTieSceneNames => CaptureSceneNames();
+
     public GraphicsPlayoutService GraphicsPlayout => _graphicsPlayout ??= CreateGraphicsPlayout();
     public GraphicsStripState GraphicsStrip => GraphicsPlayout.Strip;
     public string GraphicsPlayoutStatus => GraphicsPlayout.Status;
@@ -40,16 +43,22 @@ public sealed partial class StudioViewModel
             OnPropertyChanged(nameof(CanTake));
             TakeCommand.NotifyCanExecuteChanged();
         };
-        service.StripChanged += (_, _) => OnPropertyChanged(nameof(GraphicsStrip));
+        service.StripChanged += (_, _) => { OnPropertyChanged(nameof(GraphicsStrip)); ArmTiedRows(service); }; // the strip signature carries the core epoch: a respawned core re-arms
+        GraphicsLibrary.Changed += (_, _) => ArmTiedRows(service); // a save or a reload: ArmTiedRowsAsync is a no-op until the ties or the epoch changed
         // Thumbnails ask again whenever a row, its template, its Sources text or the show palette can have changed.
         GraphicsLibrary.Changed += (_, _) => RequestRowThumbnails();
         _ = GraphicsThumbnails;
         ShowInputEditors.CollectionChanged += OnShowInputEditorsChangedForPlayout;
-        _ = GraphicsLibrary.LoadAsync();
+        _ = GraphicsLibrary.LoadAsync().ContinueWith(_ => ArmTiedRows(service), TaskScheduler.Default); // after the library loads
         service.Observe(_bridge.LastSnapshot?.Graphics);
         RefreshGuestEntries(service);
         return service;
     }
+
+    /// <summary>P3: make the core carry the show's scene ties (hidden instances for "only in" rows, tie metadata for the rest). Quiet and
+    /// idempotent per (core epoch, ties); never cues, shows or hides.</summary>
+    private static void ArmTiedRows(GraphicsPlayoutService service) =>
+        _ = service.ArmTiedRowsAsync().ContinueWith(task => { if (task.IsFaulted) LaunchLog.Write("graphics: arming tied rows failed: " + task.Exception?.GetBaseException().Message); }, TaskScheduler.Default);
 
     // ---- P2 Task 10: rail and Manage row thumbnails ----------------------------------------------
     private GraphicsRowThumbnails? _graphicsThumbnails;

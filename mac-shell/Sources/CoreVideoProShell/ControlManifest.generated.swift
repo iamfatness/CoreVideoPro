@@ -425,6 +425,13 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.playlist.ties.set", title: "Set graphics row scene ties", description: "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "mode", type: .string, required: false, description: "blank = untie, or only | except"),
+                ControlParam(name: "sceneIds", type: .string, required: false, description: "Comma-separated scene ids (1 to 16); required for only and except"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.slots.settings.set", title: "Set graphics slot settings", description: "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.", params: [
                 ControlParam(name: "replaceTiming", type: .string, required: true, description: "overlap | wait"),
                 ControlParam(name: "lowerThirdSuspendsTileNames", type: .bool, required: true, description: nil),

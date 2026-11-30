@@ -27,7 +27,8 @@ public static class GraphicsSceneTieRules
     public static bool SameWire(GraphicsPlaylistRow row, NativeGraphicsInstance instance)
     {
         var wire = Wire(row);
-        return instance.Scope == wire.Scope && instance.FollowScene == wire.FollowScene &&
+        // A snapshot that predates scope (fixtures) reads as global.
+        return (instance.Scope.Length == 0 ? "global" : instance.Scope) == wire.Scope && instance.FollowScene == wire.FollowScene &&
             SameSet(instance.SceneIds, wire.SceneIds) && SameSet(instance.ExceptSceneIds, wire.ExceptSceneIds);
     }
 

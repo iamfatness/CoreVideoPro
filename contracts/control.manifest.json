@@ -1205,6 +1205,31 @@
       ]
     },
     {
+      "Id": "graphics.playlist.ties.set",
+      "Title": "Set graphics row scene ties",
+      "Description": "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.",
+      "OscAddress": "/cvp/graphics/playlist/ties/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "mode",
+          "Type": "string",
+          "Required": false,
+          "Description": "blank = untie, or only | except"
+        },
+        {
+          "Name": "sceneIds",
+          "Type": "string",
+          "Required": false,
+          "Description": "Comma-separated scene ids (1 to 16); required for only and except"
+        }
+      ]
+    },
+    {
       "Id": "graphics.slots.settings.set",
       "Title": "Set graphics slot settings",
       "Description": "Save the show\u0027s slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.",

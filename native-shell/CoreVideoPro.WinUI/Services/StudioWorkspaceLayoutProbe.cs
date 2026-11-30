@@ -853,6 +853,67 @@ internal static class StudioWorkspaceLayoutProbe
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-slots-held-1600x900.png"));
                 checks.Add($"{check}: a lower third suspended under the Sponsor card keeps a dimmed chip after the on-air Sponsor chip that reads 'held' and 'hidden under Sponsor card', keeps Hide, and the ON AIR count says '1 on air · 1 held'");
             }
+            // rail-tie-preview-chip-says-with-scene (P3 Task 6): a tied graphic the next cut brings sits on Preview as "with <scene>", has no
+            // cue to remove, and a tie hold is the row's "hidden until the next cut into its scenes" note. Core state only.
+            {
+                const string check = "rail-tie-preview-chip-says-with-scene";
+                var tiePreviewScene = studio.GraphicsTieSceneNames.FirstOrDefault();
+                var headlineId = GraphicsPlayoutService.InstanceIdFor("slots-headline", ""); var plainId = GraphicsPlayoutService.InstanceIdFor("slots-plain", "");
+                NativeGraphicsState Ties(bool hold) => new()
+                {
+                    CoreEpoch = "rail-probe",
+                    SceneTies = new NativeGraphicsSceneTies("", tiePreviewScene.Key ?? "", null, null),
+                    Instances =
+                    [
+                        new NativeGraphicsInstance { InstanceId = headlineId, Label = "Headline", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = [tiePreviewScene.Key ?? "x"], FollowScene = true, TiePreview = true },
+                        new NativeGraphicsInstance { InstanceId = plainId, Label = "Plain note", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = ["elsewhere"], FollowScene = true, TieHold = hold ? "hidden-until-entry" : "" },
+                    ],
+                };
+                studio.GraphicsPlayout.Observe(Ties(hold: false));
+                await Task.Delay(200); page.UpdateLayout();
+                var chip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == headlineId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
+                var expected = GraphicsOperateWords.WithScene(tiePreviewScene.Value ?? "");
+                if (chip is null) failures.Add($"{check}: no Preview chip for the tied Headline graphic");
+                else
+                {
+                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    if (!words.Contains(expected)) failures.Add($"{check}: the Preview chip reads [{string.Join(" | ", words)}], expected '{expected}'");
+                    if (Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == "✕")) failures.Add($"{check}: a tie preview offers Remove cue");
+                }
+                var chipBefore = chip;
+                studio.GraphicsPlayout.Observe(Ties(hold: true));
+                await Task.Delay(200); page.UpdateLayout();
+                var chipAfter = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == headlineId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
+                if (chipBefore is null || !ReferenceEquals(chipBefore, chipAfter)) failures.Add($"{check}: a tie hold on another row rebuilt the Preview chip");
+                var hints = Texts(rail, "slot-hint").Where(Visible).Select(t => t.Text).ToArray();
+                if (!hints.Contains(GraphicsOperateWords.HiddenUntilNextCut)) failures.Add($"{check}: no row note reads '{GraphicsOperateWords.HiddenUntilNextCut}' (visible: [{string.Join(" | ", hints)}])");
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-preview-with-chip.png"));
+                checks.Add($"{check}: a tied graphic the core marks tiePreview shows a Preview chip reading '{expected}' with no Remove cue, and a tie hold adds the row note '{GraphicsOperateWords.HiddenUntilNextCut}' without rebuilding the chip");
+            }
+            // rail-held-scene-chip-says-hidden-in-this-scene (P3 Task 6): the core's "@scene" hold is the chip's own words, not "hidden under ...".
+            {
+                const string check = "rail-held-scene-chip-says-hidden-in-this-scene";
+                var logoId = GraphicsPlayoutService.InstanceIdFor("slots-plain", "");
+                studio.GraphicsPlayout.Observe(new NativeGraphicsState
+                {
+                    CoreEpoch = "rail-probe",
+                    Instances = [new NativeGraphicsInstance { InstanceId = logoId, Label = "Plain note", TemplateId = "probe", Revision = 3, ProgramRevision = 3, Visibility = "visible", SuspendedBy = ["@scene"] }],
+                });
+                await Task.Delay(200); page.UpdateLayout();
+                var chip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == logoId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
+                if (chip is null) failures.Add($"{check}: no held chip for the scene-held graphic");
+                else
+                {
+                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    if (!words.Contains(GraphicsOperateWords.HiddenInThisScene)) failures.Add($"{check}: the held chip reads [{string.Join(" | ", words)}], expected '{GraphicsOperateWords.HiddenInThisScene}'");
+                    if (words.Any(t => t.StartsWith("hidden under", StringComparison.Ordinal))) failures.Add($"{check}: the held chip says 'hidden under ...'");
+                    if (!Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
+                }
+                if (studio.GraphicsStrip.OnProgram.Count != 0) failures.Add($"{check}: a scene-held graphic counts as on Program");
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-held-in-this-scene-chip.png"));
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-scene-ties-held-1600x900.png"));
+                checks.Add($"{check}: an instance the core holds with suspendedBy [\"@scene\"] keeps a dimmed held chip reading '{GraphicsOperateWords.HiddenInThisScene}' with Hide, and never counts as on Program");
+            }
             studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
             await Task.Delay(150); page.UpdateLayout();
         }

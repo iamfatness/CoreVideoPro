@@ -16,10 +16,11 @@ public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string
 /// (any other instance, e.g. a Design workspace cue). OnAirSinceUtc and AutoOutDeadlineUtc are
 /// shell-observed (first seen on Program; the deadline the shell armed), not core-reported. Held (P2) is "" for a graphic
 /// on Program or Preview, "suspended" (under a Full screen or a Lower third) or "waiting" (for an exit to finish);
-/// HeldBy is the label of the first suspender or of the graphic it waits for.</summary>
+/// HeldBy is the label of the first suspender or of the graphic it waits for ("hidden in this scene" for the core's "@scene" hold).
+/// WithScene (P3) marks a Preview chip the core shows only because the next cut brings it (tiePreview): "with &lt;scene&gt;".</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
     long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "",
-    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "");
+    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "", bool WithScene = false);
 
 /// <summary>Strip truth derived ONLY from <see cref="NativeGraphicsState.Instances"/>:
 /// never from a locally accepted command. Program = ProgramRevision>0 and not
@@ -410,24 +411,26 @@ public sealed partial class GraphicsPlayoutService
             // A names-list instance has no binding; its line is recoverable from the instance id.
             if (source.Length == 0 && row is { HasVariants: true }) source = VariantSourceIdOf(row, i.InstanceId);
             var held = HeldState(i);
-            var heldBy = held switch { "suspended" when i.SuspendedBy.Count > 0 => LabelOf(i.SuspendedBy[0]), "waiting" when i.SlotWaitFor.Length > 0 => LabelOf(i.SlotWaitFor), _ => "" };
+            var heldBy = held switch { "suspended" when i.SuspendedBy.Count > 0 => i.SuspendedBy[0] == SceneHold ? GraphicsOperateWords.HiddenInThisScene : LabelOf(i.SuspendedBy[0]), "waiting" when i.SlotWaitFor.Length > 0 => LabelOf(i.SlotWaitFor), _ => "" };
             return new(i.InstanceId, StripLabel(i, rows), owner, row?.Id ?? "", source, i.Revision, i.Visibility, i.CuePending, armed.Contains(i.InstanceId), rule?.Id ?? "",
                 _clock.OnAirSinceUtc(i.InstanceId), _clock.DeadlineUtc(i.InstanceId), held, heldBy);
         }
         var next = new GraphicsStripState {
             CoreEpoch = state.CoreEpoch,
             OnProgram = state.Instances.Where(IsOnProgram).Select(Item).Concat(nonInstance.Select(NonInstanceItem)).ToArray(),
-            OnPreview = state.Instances.Where(i => IsOnPreview(i) &&
-                !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(Item).Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
+            // P3: a tied row the next cut brings (core tiePreview, no operator cue) is on Preview "with <scene>"; the core decides, never the shell.
+            OnPreview = state.Instances.Where(i => (IsOnPreview(i) || IsTiePreview(i)) &&
+                !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(i => IsTiePreview(i) ? Item(i) with { WithScene = true } : Item(i)).Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
             Held = state.Instances.Where(IsHeld).Select(Item).ToArray(),
             Auto = state.Instances.Where(i => !i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && rules.Any(r => r.Enabled && r.InstanceId == i.InstanceId)).Select(Item).ToArray(),
             AutomationMode = state.Automation?.Mode ?? "manual", AutomationArmed = state.Automation?.Armed == true
         };
         var signature = next.CoreEpoch + "|" + next.AutomationMode + ":" + next.AutomationArmed + "|" +
-            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}")) +
+            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}")) +
             "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count + ":" + next.Held.Count;
         signature += "|" + string.Join('|', state.Instances.Where(i => i.CrawlPlayback.Length > 0 || RowOf(i.InstanceId, rows)?.DataBinding?.Remote == true)
             .Select(i => $"{i.InstanceId}:{i.CrawlPlayback}:{i.ProgramRevision}:{i.CrawlPendingRevision}:{i.Preparation}:{i.Warning}"));
+        signature += "|" + TieSignature(state);
         if (signature == _stripSignature) return;
         _stripSignature = signature; Strip = next; StripChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -534,6 +537,7 @@ public sealed partial class GraphicsPlayoutService
             if (palette is not null) body["palette"] = palette;
             if (identity is not null) body["binding"] = identity;
             if (_slotsEnabled) { body["slot"] = slot; body["stack"] = stack; }
+            if (row.SceneTies is not null) AddTieFields(body, row); // P3: only a tied row carries tie keys (vectors stay valid)
             var created = await Send("graphics.instance.create", body, cancellation);
             if (!created.Accepted) return created;
             if (created.CurrentRevision < 1 || created.InstanceId != id) return Refuse("The native create result has no matching revision identity.");
@@ -542,6 +546,13 @@ public sealed partial class GraphicsPlayoutService
             return created with { Reason = "Ready." };
         }
         if (configureClock) await ConfigureClock(row, existing, cancellation);
+        // P3: tie metadata travels alone too (graphics-scene-tie-must-be-separate), before P2's slot update and the cue refresh.
+        // It never touches Program: ties apply from the next cut.
+        if (!GraphicsSceneTieRules.SameWire(row, existing)) {
+            var tied = await SyncTies(row, existing, epoch, cancellation);
+            if (!tied.Accepted) return tied;
+            existing = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
+        }
         // P2: slot metadata must travel alone (graphics-slot-metadata-must-be-separate), before the cue refresh. It never
         // bumps the revision and never touches Program: an on-air instance occupies its new slot from its next Show.
         if (_slotsEnabled && (existing.Slot != slot || existing.Stack != stack)) {

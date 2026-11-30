@@ -258,6 +258,19 @@ public sealed class ControlActionRegistryTests
     }
 
     [Fact]
+    public void RegistryExposesTheTiesId()
+    {
+        var s = ControlParamType.String;
+        Assert.True(ControlActionRegistry.TryGet("graphics.playlist.ties.set", out var action), "missing action graphics.playlist.ties.set");
+        Assert.Equal([("rowId", s, true), ("mode", s, false), ("sceneIds", s, false)], action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
+        Assert.Equal(ids.IndexOf("graphics.playlist.slot.set") + 1, ids.IndexOf("graphics.playlist.ties.set"));
+        // An untie needs only the row: mode and sceneIds are optional.
+        Assert.True(ControlActionRegistry.TryBind("graphics.playlist.ties.set", new object?[] { "title" }, out _, out _));
+        Assert.False(ControlActionRegistry.TryBind("graphics.playlist.ties.set", Array.Empty<object?>(), out _, out _));
+    }
+
+    [Fact]
     public void RegistryExposesTheSlotIds()
     {
         var s = ControlParamType.String; var b = ControlParamType.Bool;
@@ -271,7 +284,7 @@ public sealed class ControlActionRegistryTests
         // The slot ids sit right after graphics.playlist.hotkey.set in the registry (manifest order).
         var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
         var hotkey = ids.IndexOf("graphics.playlist.hotkey.set");
-        Assert.Equal(["graphics.playlist.slot.set", "graphics.slots.settings.set"], ids.Skip(hotkey + 1).Take(2));
+        Assert.Equal(["graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set"], ids.Skip(hotkey + 1).Take(3));
         Assert.True(ControlActionRegistry.TryBind("graphics.playlist.slot.set", new object?[] { "guest" }, out var bound, out _));
         Assert.Equal("guest", bound[0]); Assert.Null(bound[1]); Assert.Null(bound[2]);
         Assert.False(ControlActionRegistry.TryBind("graphics.slots.settings.set", new object?[] { "wait" }, out _, out var error));

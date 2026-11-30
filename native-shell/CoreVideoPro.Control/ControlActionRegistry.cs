@@ -245,6 +245,10 @@ public static class ControlActionRegistry
             new("graphics.playlist.slot.set", "Set graphics row slot", "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.",
                 new[] { new ControlParam("rowId", s, true), new ControlParam("slot", s, false, "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"),
                     new ControlParam("stack", b, false, "Stack instead: neither replaces nor is replaced") }),
+            // Graphics operate P3: scene ties. Saving never changes Program; the ties apply from the next cut.
+            new("graphics.playlist.ties.set", "Set graphics row scene ties", "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("mode", s, false, "blank = untie, or only | except"),
+                    new ControlParam("sceneIds", s, false, "Comma-separated scene ids (1 to 16); required for only and except") }),
             new("graphics.slots.settings.set", "Set graphics slot settings", "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.",
                 new[] { new ControlParam("replaceTiming", s, true, "overlap | wait"), new ControlParam("lowerThirdSuspendsTileNames", b, true) }),
             new("graphics.playlist.default", "Install default graphics playlist", "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.",
