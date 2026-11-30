@@ -99,6 +99,15 @@ The monitor hit-test maps the pointer through the aspect-fit content rect, so le
 source items. A Menu key press on a multiview monitor tile hit-tests the tile centre (`ShowMultiviewHost` passes it), so its
 "source under the pointer" entry is whatever sits at the centre. Sources in this scene ▸ always lists every source.
 
+### Scene ties menus (P3)
+
+- Row menu (rail, Manage): **Tie to scene ▸** with *All scenes* (checked when untied) and one item per scene (checked when the row's
+  Only ties contain it). On an All except row, or a row that cannot be tied, the scene items are disabled and carry the reason.
+  Action ids go through `graphics.playlist.ties.set`.
+- Scene button menu: **Graphics tied to this scene ▸** lists rows tied only to that scene; choosing one opens it in Graphics,
+  Manage (`edit://`). Absent when no row is tied.
+- Keyboard: the Menu key opens the row menu; focus stays on the row after the strip refreshes.
+
 ### Rulings
 
 - **Snapshot is omitted.** There is no still-capture path in the shell or core. Backlog row: Program snapshot.

@@ -62,6 +62,11 @@ build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-accepta
 
 ### Added
 
+- **Scene-tied graphics.** Tie a graphic to scenes (Tie to scene in the row menu or Manage Scenes: Only in, or All except) and a cut
+  between scenes brings it and takes it away. One core decision covers a Take, Auto, a multiview solo and a layout Take. Preview shows
+  "with <scene>" before the Take, an operator Hide holds until the next entry, and the Take's own graphics win. Purple scene badges
+  mark tied rows; shot layouts can be converted to ties through an offer that is never silent. Adds `graphics.playlist.ties.set` and
+  `graphics.cut.ties`.
 - **Graphics slots.** A graphic now claims a place on screen: showing a second Lower third replaces the first, a bug and a clock coexist, and a full-screen card (the Sponsor row) hides the Lower third and restores it when it leaves. Each row has a default slot by kind (override in Manage or the row menu, or Stack instead), the rail says "will replace ..." before every Show, and hidden graphics show as held chips. Two show settings choose overlap or wait when replacing and whether a Lower third hides Tile names. Held rows are reported to Companion and OSC.
 - **Row thumbnails.** Rail and Manage rows show a small picture rendered by the core from the row's template and text. The pictures travel in their own request, fetched only when one changes, so no operator command or status update carries them.
 - **Tile names row (stub).** The row exists but cannot be shown until the per-tile Show lands; layouts with several people on one scene move to it once.

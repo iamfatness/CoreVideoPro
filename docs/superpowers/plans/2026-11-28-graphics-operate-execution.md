@@ -36,6 +36,7 @@ Run the rows a slice touches. A slice's reviewer confirms the gate output is att
 | contracts | `npm run contract:check` | clean (EOL-only diffs reverted) |
 | Companion | `npm test && npm run lint && npm run build` in `companion-module-corevideopro` | pass |
 | show engine | `npm test -w show-engine` | pass |
+| scripts and contracts | `npm run test:scripts` (runs `contracts/control-manifest.test.mjs`, which pins the catalog action count; CI runs it) | 0 failed; a new control action means updating that count |
 
 **Two workers never share a worktree.** The native build directory is per worktree, so the build
 lock isn't contended. At most two native builds run at once, because a build is memory-heavy

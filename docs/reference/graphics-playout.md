@@ -1145,6 +1145,33 @@ it neither replaces nor is replaced.
   ("will replace <graphic>", "hides <graphic> until it ends", "stays hidden under <graphic>"). Shell details are under
   "Shell slots" and "Slots in the operator surfaces" in "One truth for Preview and Program".
 
+## Scene ties (P3)
+
+A graphic can be tied to scenes so a cut between scenes brings it and takes it away. The core decides (see "Rules to keep");
+the shell only saves the tie and shows it.
+
+- **Operator model.** Right-click a row (or the Menu key) and choose **Tie to scene ▸**: *All scenes* (untied), or a scene to toggle
+  it into the row's "Only in" set. Manage Scenes has the same picker, with the mode **Only in** (Shows when Program cuts into one of
+  its scenes, Hides when Program cuts to a scene it does not tie) or **All except** (a global row that is held down in the listed
+  scenes). **Graphics tied to this scene ▸** on a scene button lists the rows tied only there and opens one in Manage. On an
+  All except row the one-click scene items are disabled with the reason; use the picker.
+- **Badge.** A tied row shows a purple scene badge (`#A78BFA`, 6.85:1 on `StudioPanelBrush`) with the scene name, "n scenes" or
+  "except <scene>". Ties are stored by scene id plus name; a removed scene stays listed as "(scene removed)".
+- **Preview "with" chips.** Preview shows what the next cut will bring: a chip "with <scene>" on each row the cut will enter,
+  and the same chip on a tied row that stays. The shell reads the core's per-instance `tiePreview` and `tieStays`; it computes
+  nothing.
+- **Hidden until the next cut.** An operator Hide (or Clear all) on a tied row inside its scenes holds it down: it stays hidden on
+  cuts between its scenes and shows again on the next entry. The rail says "hidden in this scene" for an instance the core holds
+  with the `"@scene"` token.
+- **Take riders win.** The graphics a Take presents (the ordinary Take's cued rows, or a layout's rows) beat entering ties in
+  interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take.
+- **Limits.** Web page, Caption and Guest rows cannot be tied (they have per-show or per-person content); automation
+  triggers are refused on a row tied to more than one scene, with the reason. A tied row is armed as a hidden instance, inside
+  the eight-instance cap per bus. When the cap is full the row stays saved and shows a lasting "Not armed" note; the shell
+  re-arms it (bounded) when capacity changes.
+- **Layouts.** A layout that names a scene still works; see "Shot layouts and scene ties (P3)". Manage offers, never forces,
+  converting layout rows into scene ties.
+
 ## Tile names row (stub until P4)
 
 The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) exists so layouts and slot settings can refer to it. In P2 it is
@@ -1448,6 +1475,8 @@ guest entry is `Bindings` of those variables to a source (today `name` and
 | `graphics.layout.remove` | `layoutId` |
 | `graphics.layout.cue` | `layoutId` (scene to Preview + rows to Preview; refused whole when a scene or row is missing) |
 | `graphics.layout.take` | `layoutId` (cue, then Take) |
+| `graphics.playlist.ties.set` | `rowId`, `mode` (`only` / `except`, blank = untie), `sceneIds` (comma-separated, 1 to 16); saves the row's ties and arms them; Program unchanged, ties apply from the next cut. Replies "Saved, but not armed (name)" when the core could not arm |
+| `graphics.cut.ties` | `sceneId`, `suppressEntries` (what a layout sends before its Take; blank scene clears) |
 
 Read actions return `{"ok":true,"data":...}` over HTTP. OSC feedback adds
 `graphics/onProgramCount`, `graphics/onPreviewCount`, `graphics/automationMode`,
@@ -1532,6 +1561,9 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
   predicts hints from core state; it never evicts, suspends or reorders graphics itself, and a held graphic is never counted on air.
 - Instance capacity is eight per bus: entries are created lazily on Show / Cue and hidden ones are removed; a 10-guest roster
   never pre-creates.
+- Tie decisions live in the core only: one funnel (`observeProgramScene`, fed from `loadSceneGraph` on every cut path) and one
+  decision function (`planCut`). The shell never enters, exits or holds a tied graphic and never infers a cut; it saves ties
+  and renders `tiePreview` / `tieStays` / `sceneTies` from the snapshot.
 - Outputs drill: unaffected (it reads `graphics.coreEpoch` only); never rename an action id, the Companion manifest is
   generated from the registry.
 
