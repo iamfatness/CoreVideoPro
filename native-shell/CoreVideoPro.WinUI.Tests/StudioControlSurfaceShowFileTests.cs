@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Contracts;
@@ -60,7 +61,8 @@ public sealed class StudioControlSurfaceShowFileTests : IDisposable
         var context = new GraphicsShowExportContext([Template()], [], new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", DateTimeOffset.UnixEpoch);
         var plan = GraphicsShowExport.Select(source, new GraphicsShowExportOptions("Test show", null), context);
         Assert.Null(plan.Refusal);
-        var path = Path.Combine(_dir, name);
+        var path = Path.Combine(Folder, "exports", name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
         return path;
     }
@@ -70,23 +72,27 @@ public sealed class StudioControlSurfaceShowFileTests : IDisposable
     // ------------------------------------------------------------ pure seams
 
     [Fact]
-    public void PathRefusals()
+    public void ExportFileNamesAreRefusedWhenTheyCouldEscapeOrAreDevices()
     {
-        const string Message = "path must be an absolute path ending in .cvpgraphics.";
-        Assert.Equal(Message, StudioControlSurface.ShowFilePathRefusal(@"exports\show.cvpgraphics", false));
-        Assert.Equal(Message, StudioControlSurface.ShowFilePathRefusal(Path.Combine(_dir, "show.zip"), false));
-        Assert.Equal(Message, StudioControlSurface.ShowFilePathRefusal("", false));
-        Assert.Equal(Message, StudioControlSurface.ShowFilePathRefusal(@"\\?\C:\x\show.cvpgraphics", false));
-        Assert.Equal(Message, StudioControlSurface.ShowFilePathRefusal(@"\\.\pipe\show.cvpgraphics", false));
-        Assert.Equal(Message, StudioControlSurface.ShowFilePathRefusal(@"\\server\share\show.cvpgraphics", false));
-        var missing = Path.Combine(_dir, "missing.cvpgraphics");
-        Assert.Equal("That file does not exist.", StudioControlSurface.ShowFilePathRefusal(missing, true));
-        Assert.Null(StudioControlSurface.ShowFilePathRefusal(missing, false));
-        File.WriteAllBytes(missing, [1]);
-        Assert.Null(StudioControlSurface.ShowFilePathRefusal(missing, true));
-        // A directory is not a file.
-        Directory.CreateDirectory(Path.Combine(_dir, "dir.cvpgraphics"));
-        Assert.Equal("That file does not exist.", StudioControlSurface.ShowFilePathRefusal(Path.Combine(_dir, "dir.cvpgraphics"), true));
+        const string Message = "fileName must be a plain file name (no folders, no ..) of at most 100 characters.";
+        foreach (var bad in new[] { "a/b", @"a\b", "..", @"..\x", "../x", @"C:\x\y.cvpgraphics", "C:x", "x:stream", "show.cvpgraphics:ads", "CON", "nul.cvpgraphics", "COM1.txt", "lpt9",
+            "a?b", "a*b", "a<b", "trailing.", "a..b", new string('n', 101), "tab\there", @"\\server\share\x", "/etc/x" })
+            Assert.Equal(Message, GraphicsShowControl.ExportFileNameRefusal(bad));
+        foreach (var good in new[] { "", "  ", "My show", "My show.cvpgraphics", "show-2026.11.29", "CONSOLE" })
+            Assert.Null(GraphicsShowControl.ExportFileNameRefusal(good));
+    }
+
+    [Fact]
+    public void ExportDestinationIsInsideExportsAndNeverAnExistingFile()
+    {
+        var exports = Path.Combine(_dir, "x"); Directory.CreateDirectory(exports);
+        Assert.Null(GraphicsShowControl.ExportDestination(exports, ""));
+        Assert.Equal(Path.Combine(exports, "Show.cvpgraphics"), GraphicsShowControl.ExportDestination(exports, "Show"));
+        Assert.Equal(Path.Combine(exports, "Show.cvpgraphics"), GraphicsShowControl.ExportDestination(exports, "Show.CVPGRAPHICS"));
+        File.WriteAllBytes(Path.Combine(exports, "Show.cvpgraphics"), [1]);
+        Assert.Equal(Path.Combine(exports, "Show (2).cvpgraphics"), GraphicsShowControl.ExportDestination(exports, "Show"));
+        File.WriteAllBytes(Path.Combine(exports, "Show (2).cvpgraphics"), [1]);
+        Assert.Equal(Path.Combine(exports, "Show (3).cvpgraphics"), GraphicsShowControl.ExportDestination(exports, "Show.cvpgraphics"));
     }
 
     [Fact]
@@ -145,14 +151,66 @@ public sealed class StudioControlSurfaceShowFileTests : IDisposable
     public async Task ImportRefusals()
     {
         Build();
-        var missing = Path.Combine(_dir, "missing.cvpgraphics");
-        Assert.Equal("That file does not exist.", (await _control.ImportAsync(missing, false, "", "")).Error);
-        Assert.Equal("path must be an absolute path ending in .cvpgraphics.", (await _control.ImportAsync("rel.cvpgraphics", false, "", "")).Error);
+        Assert.Equal("That file does not exist.", (await _control.ImportAsync("missing.cvpgraphics", false, "", "")).Error);
+        Assert.Equal("path must be a file name, or a path inside the exports folder, ending in .cvpgraphics.", (await _control.ImportAsync("rel.zip", false, "", "")).Error);
+        Assert.Equal("path must be a file name, or a path inside the exports folder, ending in .cvpgraphics.", (await _control.ImportAsync(@"\\server\share\x.cvpgraphics", false, "", "")).Error);
         var path = await Package();
         Assert.Equal("apply needs the packageSha256 from the preview.", (await _control.ImportAsync(path, true, "", "")).Error);
         Assert.StartsWith("choicesJson is not valid: ", (await _control.ImportAsync(path, false, "", "{oops")).Error);
         Assert.EndsWith(".", (await _control.ImportAsync(path, false, "", "{\"nope\":1}")).Error!);
         Assert.False(File.Exists(Doc));
+    }
+
+    [Fact]
+    public async Task ImportAcceptsABareNameOrAFullPathInsideExports()
+    {
+        Build();
+        var path = await Package("in.cvpgraphics");
+        Assert.True((await _control.ImportAsync("in.cvpgraphics", false, "", "")).Ok);
+        Assert.True((await _control.ImportAsync(path, false, "", "")).Ok);
+        Assert.True((await _control.ImportAsync(path.Replace('\\', '/'), false, "", "")).Ok);
+    }
+
+    [Fact]
+    public async Task ImportOutsideTheExportsFolderIsRefused()
+    {
+        Build();
+        var inside = await Package("a.cvpgraphics");
+        var outsideDir = Path.Combine(_dir, "elsewhere"); Directory.CreateDirectory(outsideDir);
+        var outside = Path.Combine(outsideDir, "b.cvpgraphics"); File.Copy(inside, outside);
+        var exports = Path.Combine(Folder, "exports");
+        var expected = $"Put the file in {exports} to import it remotely.";
+        Assert.Equal(expected, (await _control.ImportAsync(outside, false, "", "")).Error);
+        Assert.Equal(expected, (await _control.ImportAsync(Path.Combine(exports, "..", "..", "elsewhere", "b.cvpgraphics"), false, "", "")).Error);
+        Assert.Equal(expected, (await _control.ImportAsync(exports + "-sibling" + Path.DirectorySeparatorChar + "b.cvpgraphics", false, "", "")).Error);
+        // A bare name never leaves the folder either.
+        Assert.Equal("path must be a file name, or a path inside the exports folder, ending in .cvpgraphics.", (await _control.ImportAsync("..\\elsewhere\\b.cvpgraphics", false, "", "")).Error);
+    }
+
+    [Fact]
+    public async Task ImportThroughAJunctionInsideExportsIsRefused()
+    {
+        Build();
+        var inside = await Package("a.cvpgraphics");
+        var targetDir = Path.Combine(_dir, "elsewhere"); Directory.CreateDirectory(targetDir);
+        File.Copy(inside, Path.Combine(targetDir, "b.cvpgraphics"));
+        var junction = Path.Combine(Folder, "exports", "link");
+        var made = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{targetDir}\"") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
+        made!.WaitForExit();
+        Assert.True(Directory.Exists(junction), "the test could not create a junction");
+        try
+        {
+            var result = await _control.ImportAsync(Path.Combine(junction, "b.cvpgraphics"), false, "", "");
+            Assert.False(result.Ok);
+            Assert.Equal($"Put the file in {Path.Combine(Folder, "exports")} to import it remotely.", result.Error);
+            // Through a junction that points INTO exports from outside: the path is outside, refused too.
+            var outer = Path.Combine(_dir, "outer-link");
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{outer}\" \"{Path.Combine(Folder, "exports")}\"") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!.WaitForExit();
+            Assert.False((await _control.ImportAsync(Path.Combine(outer, "a.cvpgraphics"), false, "", "")).Ok);
+            Directory.Delete(outer);
+        }
+        finally { Directory.Delete(junction); } // removes the link, not the target
+        Assert.True(File.Exists(Path.Combine(targetDir, "b.cvpgraphics")));
     }
 
     [Fact]
@@ -207,33 +265,37 @@ public sealed class StudioControlSurfaceShowFileTests : IDisposable
     {
         Build();
         await new GraphicsDocumentStore(Doc).SaveAsync(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
-        Assert.Equal("path must be an absolute path ending in .cvpgraphics.", (await _control.ExportAsync(@"exports\show.cvpgraphics", "", "", false)).Error);
-        Assert.Equal("path must be an absolute path ending in .cvpgraphics.", (await _control.ExportAsync(Path.Combine(_dir, "x.zip"), "", "", false)).Error);
+        foreach (var bad in new[] { @"exports\show.cvpgraphics", Path.Combine(_dir, "x.cvpgraphics"), "..", "CON", "a:b" })
+            Assert.Equal("fileName must be a plain file name (no folders, no ..) of at most 100 characters.", (await _control.ExportAsync(bad, "", "", false)).Error);
         Assert.Equal("showName must be 1 to 80 characters.", (await _control.ExportAsync("", new string('n', 81), "", false)).Error);
-        // An existing file is never overwritten.
-        var existing = Path.Combine(_dir, "mine.cvpgraphics"); File.WriteAllBytes(existing, [1, 2, 3]);
-        var refused = await _control.ExportAsync(existing, "", "", false);
-        Assert.False(refused.Ok);
-        Assert.Equal([1, 2, 3], File.ReadAllBytes(existing));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "exports")));
+        Assert.False(File.Exists(Path.Combine(_dir, "x.cvpgraphics")));
     }
 
     [Fact]
-    public async Task ExportToABlankPathWritesIntoTheGraphicsFolderExports()
+    public async Task ExportLandsInExportsWithANonOverwritingName()
     {
         Build();
         await new GraphicsDocumentStore(Doc).SaveAsync(new GraphicsShowDocument { Playlist = [Row("a", "Alpha"), Row("b", "Beta")] });
+        var exports = Path.Combine(Folder, "exports");
+        var first = Data(await _control.ExportAsync("Night show", "", "", false)).GetProperty("path").GetString()!;
+        Assert.Equal(Path.Combine(exports, "Night show.cvpgraphics"), first);
+        var firstBytes = File.ReadAllBytes(first);
+        var second = Data(await _control.ExportAsync("Night show.cvpgraphics", "", "", false)).GetProperty("path").GetString()!;
+        Assert.Equal(Path.Combine(exports, "Night show (2).cvpgraphics"), second);
+        Assert.Equal(firstBytes, File.ReadAllBytes(first)); // the first file is untouched
+        var third = Data(await _control.ExportAsync("Night show", "", "", false)).GetProperty("path").GetString()!;
+        Assert.Equal(Path.Combine(exports, "Night show (3).cvpgraphics"), third);
+        // A blank name writes a generated one, also in exports.
         var reply = Data(await _control.ExportAsync("", "", "", false));
-        var path = reply.GetProperty("path").GetString()!;
-        Assert.StartsWith(Path.Combine(Folder, "exports"), path);
-        Assert.True(File.Exists(path));
+        var generated = reply.GetProperty("path").GetString()!;
+        Assert.Equal(exports, Path.GetDirectoryName(generated));
+        Assert.StartsWith("Show graphics", Path.GetFileName(generated));
         Assert.True(reply.GetProperty("items").GetInt32() > 0);
         Assert.Equal(JsonValueKind.Array, reply.GetProperty("fontsLeftOut").ValueKind);
         Assert.Equal(JsonValueKind.Array, reply.GetProperty("notes").ValueKind);
-        Assert.StartsWith("Show graphics", Path.GetFileName(path));
-        // Picked rows, to an explicit path.
-        var explicitPath = Path.Combine(_dir, "picked.cvpgraphics");
-        var picked = Data(await _control.ExportAsync(explicitPath, "Picked", " b , ", false));
-        Assert.Equal(explicitPath, picked.GetProperty("path").GetString());
-        Assert.Equal("Beta", (await GraphicsShowPackageReader.ReadAsync(explicitPath)).Content.Rows.Single().Name);
+        // Picked rows.
+        var picked = Data(await _control.ExportAsync("Picked", "Picked", " b , ", false)).GetProperty("path").GetString()!;
+        Assert.Equal("Beta", (await GraphicsShowPackageReader.ReadAsync(picked)).Content.Rows.Single().Name);
     }
 }

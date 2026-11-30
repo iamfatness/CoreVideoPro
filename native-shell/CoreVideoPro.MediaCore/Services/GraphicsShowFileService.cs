@@ -40,6 +40,9 @@ public sealed class GraphicsShowFileService
         (_library, _designs, _playout, _assetRoot, _observe, _scenes, _appVersion, _now, _hex6) = (library, designs, playout, assetRoot, observe, scenes, appVersion, now, hex6);
     }
 
+    /// <summary>The graphics folder's <c>exports</c> folder: where an export with no destination writes, and the only place the control API reads from.</summary>
+    public string ExportsFolder => Path.Combine(_library.GraphicsFolder, "exports");
+
     /// <summary>True while an export, preview or apply runs. A second call is refused, never queued.</summary>
     public bool Busy => Volatile.Read(ref _busy) != 0;
     private bool Enter() => Interlocked.CompareExchange(ref _busy, 1, 0) == 0;
@@ -86,7 +89,7 @@ public sealed class GraphicsShowFileService
             {
                 if (destination is null)
                 {
-                    var folder = Path.Combine(_library.GraphicsFolder, "exports");
+                    var folder = ExportsFolder;
                     Directory.CreateDirectory(folder);
                     destination = Path.Combine(folder, $"{GraphicsShowFileNames.Safe(options.ShowName)}-{_now().DateTime:yyyyMMdd-HHmmss}{GraphicsShowPackageFormat.Extension}");
                 }

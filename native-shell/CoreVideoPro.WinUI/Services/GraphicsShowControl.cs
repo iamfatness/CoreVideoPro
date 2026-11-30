@@ -12,7 +12,8 @@ namespace CoreVideoPro.WinUI.Services;
 /// between the preview and the apply is refused ("Preview again") instead of silently re-planned.</para></summary>
 internal sealed class GraphicsShowControl
 {
-    internal const string PathMessage = "path must be an absolute path ending in .cvpgraphics.";
+    internal const string PathMessage = "path must be a file name, or a path inside the exports folder, ending in .cvpgraphics.";
+    internal const string FileNameMessage = "fileName must be a plain file name (no folders, no ..) of at most 100 characters.";
     internal const string MissingFile = "That file does not exist.";
     internal const string NeedsSha = "apply needs the packageSha256 from the preview.";
     internal const string PreviewFirst = "Preview this file first, then apply with the packageSha256 it returns.";
@@ -28,21 +29,73 @@ internal sealed class GraphicsShowControl
 
     // ------------------------------------------------------------ validation (pure)
 
-    /// <summary>Null when the path may be used. The control API takes paths from remote clients, so only a fully qualified local drive path
-    /// ending in <c>.cvpgraphics</c> passes: no relative paths, no UNC (network) paths and no <c>\\?\</c> or <c>\\.\</c> device paths.
-    /// <paramref name="mustExist"/> also requires an existing file.</summary>
-    internal static string? PathRefusal(string? path, bool mustExist)
+    private static readonly string[] Devices = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+
+    /// <summary>Null when <paramref name="name"/> is a plain file name the control API may write: no folders, no drive or stream colon, no "..",
+    /// no characters Windows forbids, no device names, no trailing dot or space, at most 100 characters. Blank is allowed (the service names the file).</summary>
+    internal static string? ExportFileNameRefusal(string? name)
     {
-        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0') || path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal) ||
-            !Path.IsPathFullyQualified(path) || !path.EndsWith(GraphicsShowPackageFormat.Extension, StringComparison.OrdinalIgnoreCase))
-            return PathMessage;
-        if (mustExist)
-        {
-            try { if (!File.Exists(Path.GetFullPath(path))) return MissingFile; }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException) { return PathMessage; }
-        }
+        name = (name ?? "").Trim();
+        if (name.Length == 0) return null;
+        if (name.Length > 100 || name.EndsWith('.') || name.EndsWith(' ') || name.Contains("..", StringComparison.Ordinal) ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Any(char.IsControl) || name.IndexOfAny(['/', '\\', ':']) >= 0)
+            return FileNameMessage;
+        var stem = name.Split('.')[0].TrimEnd();
+        if (Devices.Contains(stem, StringComparer.OrdinalIgnoreCase)) return FileNameMessage;
         return null;
     }
+
+    /// <summary>The destination for an export: always a file directly inside <paramref name="exports"/>, ending in .cvpgraphics, never an existing file
+    /// (" (2)", " (3)" ... is appended). Null means a blank name (the service names the file); "" means every candidate is taken.</summary>
+    internal static string? ExportDestination(string exports, string? name)
+    {
+        name = (name ?? "").Trim();
+        if (name.Length == 0) return null;
+        var stem = name.EndsWith(GraphicsShowPackageFormat.Extension, StringComparison.OrdinalIgnoreCase) ? name[..^GraphicsShowPackageFormat.Extension.Length] : name;
+        if (stem.Length == 0) return null;
+        for (var n = 1; n < 1000; n++)
+        {
+            var candidate = Path.Combine(exports, (n == 1 ? stem : $"{stem} ({n})") + GraphicsShowPackageFormat.Extension);
+            if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+        }
+        return "";
+    }
+
+    /// <summary>Resolves the import's <c>path</c> to a file inside <paramref name="exports"/>. A bare file name means that folder; any other value must be a
+    /// fully qualified local path that, after normalisation (so "..", and mixed slashes cannot escape), lies inside the folder, with no reparse point
+    /// (junction or symlink) on the way from the folder to the file. Returns the full path, or null with the refusal text.</summary>
+    internal static string? ResolveImportPath(string exports, string? input, out string? error)
+    {
+        error = null;
+        input = (input ?? "").Trim();
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(exports));
+        var outside = $"Put the file in {root} to import it remotely.";
+        if (input.Length == 0 || input.Contains('\0') || input.StartsWith(@"\\", StringComparison.Ordinal) || input.StartsWith("//", StringComparison.Ordinal) ||
+            !input.EndsWith(GraphicsShowPackageFormat.Extension, StringComparison.OrdinalIgnoreCase))
+        { error = PathMessage; return null; }
+        string full;
+        try
+        {
+            var bare = input.IndexOfAny(['/', '\\', ':']) < 0;
+            if (!bare && !Path.IsPathFullyQualified(input)) { error = PathMessage; return null; }
+            full = Path.GetFullPath(bare ? Path.Combine(root, input) : input);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException) { error = PathMessage; return null; }
+        if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) { error = outside; return null; }
+        if (!File.Exists(full)) { error = MissingFile; return null; }
+        // Every component from the exports folder down to the file: none may be a junction or symlink.
+        var current = root;
+        foreach (var part in full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar))
+        {
+            current = Path.Combine(current, part);
+            try { if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) { error = outside; return null; } }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = MissingFile; return null; }
+        }
+        return full;
+    }
+
+    private static bool IsReparse(string folder) => Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0;
 
     /// <summary>Parses <c>choicesJson</c>: <c>{"items":{key:choice},"palette","slotSettings","scenes":{packageSceneId:targetSceneId|"drop"}}</c>.
     /// Blank is "no choices" (every default). An unknown top-level key, a wrong type or malformed JSON is an error (the message, without the
@@ -131,17 +184,27 @@ internal sealed class GraphicsShowControl
 
     // ------------------------------------------------------------ actions
 
-    /// <summary><c>graphics.show.export</c>. A blank path writes into the graphics folder's exports. An explicit path is never overwritten.</summary>
-    public async Task<ControlInvokeResult> ExportAsync(string path, string showName, string rowIds, bool withoutFonts)
+    /// <summary><c>graphics.show.export</c>. The control API is reachable without a sign-in, so a caller never chooses a folder: <paramref name="fileName"/>
+    /// is a plain name (blank = a generated one) and the file always lands in the graphics folder's <c>exports</c>, never over an existing file.</summary>
+    public async Task<ControlInvokeResult> ExportAsync(string fileName, string showName, string rowIds, bool withoutFonts)
     {
-        path = (path ?? "").Trim();
-        if (path.Length > 0 && PathRefusal(path, false) is { } badPath) return ControlInvokeResult.Fail(badPath);
+        if (ExportFileNameRefusal(fileName) is { } badName) return ControlInvokeResult.Fail(badName);
         var name = (showName ?? "").Trim();
         if (name.Length == 0) name = DefaultShowName;
         if (name.Length > 80) return ControlInvokeResult.Fail(NameMessage);
+        var exports = _service.ExportsFolder;
+        if (IsReparse(exports) || IsReparse(Path.GetDirectoryName(exports)!)) return ControlInvokeResult.Fail($"The exports folder {exports} is a link; export refused.");
+        string? destination;
+        try
+        {
+            Directory.CreateDirectory(exports);
+            destination = ExportDestination(exports, fileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ControlInvokeResult.Fail($"Couldn't use the exports folder ({ex.Message})."); }
+        if (destination == "") return ControlInvokeResult.Fail("Too many files with that name in the exports folder; choose another name.");
         var rows = (rowIds ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var options = new GraphicsShowExportOptions(name, rows.Length == 0 ? null : rows.Distinct(StringComparer.Ordinal).ToList());
-        var result = await _service.ExportAsync(options, path.Length == 0 ? null : path, overwrite: false, withoutFonts).ConfigureAwait(true);
+        var result = await _service.ExportAsync(options, destination, overwrite: false, withoutFonts).ConfigureAwait(true);
         return ExportReply(result);
     }
 
@@ -149,9 +212,9 @@ internal sealed class GraphicsShowControl
     /// <paramref name="packageSha256"/>. The apply carries the dry run's show fingerprint into the service.</summary>
     public async Task<ControlInvokeResult> ImportAsync(string path, bool apply, string packageSha256, string choicesJson)
     {
-        path = (path ?? "").Trim();
-        if (PathRefusal(path, false) is { } badPath) return ControlInvokeResult.Fail(badPath);
-        if (PathRefusal(path, true) is { } missing) return ControlInvokeResult.Fail(missing);
+        var resolved = ResolveImportPath(_service.ExportsFolder, path, out var pathError);
+        if (resolved is null) return ControlInvokeResult.Fail(pathError!);
+        path = resolved;
         var sha = (packageSha256 ?? "").Trim().ToLowerInvariant();
         if (apply && sha.Length == 0) return ControlInvokeResult.Fail(NeedsSha);
         var choices = ParseChoices(choicesJson, out var error);

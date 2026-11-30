@@ -300,16 +300,16 @@ public sealed class ControlActionRegistryTests
             Assert.True(ControlActionRegistry.TryGet(id, out var action), $"missing action {id}");
             Assert.Equal(expected, action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
         }
-        Params("graphics.show.export", ("path", s, false), ("showName", s, false), ("rowIds", s, false), ("withoutFonts", b, false));
+        Params("graphics.show.export", ("fileName", s, false), ("showName", s, false), ("rowIds", s, false), ("withoutFonts", b, false));
         Params("graphics.show.import", ("path", s, true), ("apply", b, false), ("packageSha256", s, false), ("choicesJson", s, false));
         var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
         Assert.Equal(["graphics.slots.settings.set", "graphics.show.export", "graphics.show.import"], ids.Skip(ids.IndexOf("graphics.slots.settings.set")).Take(3));
         Assert.True(ControlActionRegistry.TryGet("graphics.show.export", out var export));
         Assert.Equal("Export show graphics", export.Title);
-        Assert.Equal("Write the show's graphics to a .cvpgraphics file and return its path. Fonts and sign-ins are never included. Program is unchanged.", export.Description);
+        Assert.Equal("Write the show's graphics to a .cvpgraphics file in the graphics folder's exports and return its path. Fonts and sign-ins are never included. Program is unchanged.", export.Description);
         Assert.True(ControlActionRegistry.TryGet("graphics.show.import", out var import));
         Assert.Equal("Import show graphics", import.Title);
-        Assert.Equal("Preview a .cvpgraphics file (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.", import.Description);
+        Assert.Equal("Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.", import.Description);
         Assert.False(ControlActionRegistry.TryBind("graphics.show.import", Array.Empty<object?>(), out _, out _));
         Assert.True(ControlActionRegistry.TryBind("graphics.show.export", Array.Empty<object?>(), out _, out _));
     }

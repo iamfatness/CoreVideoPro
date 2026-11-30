@@ -890,10 +890,6 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
 
     private GraphicsShowControl? _showControl;
 
-    /// <summary>Null when <paramref name="path"/> may be used for a show graphics file (absolute, local, ending in .cvpgraphics, and an existing file when
-    /// <paramref name="mustExist"/>). The control API takes paths from remote clients.</summary>
-    internal static string? ShowFilePathRefusal(string path, bool mustExist) => GraphicsShowControl.PathRefusal(path, mustExist);
-
     /// <summary>Parses the import's <c>choicesJson</c>; null with <paramref name="error"/> set when it is not valid.</summary>
     internal static GraphicsShowImportChoices? ParseImportChoices(string json, out string? error) => GraphicsShowControl.ParseChoices(json, out error);
 
