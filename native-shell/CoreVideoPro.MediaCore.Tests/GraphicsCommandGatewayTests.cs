@@ -59,6 +59,18 @@ public sealed class GraphicsCommandGatewayTests
         Assert.Equal("graphics-authority-set", Assert.Single(sent).Type);
     }
 
+    /// <summary>Programme final review I3: the core's capacity code never reaches a reply (UI, Companion, the control API): it is the
+    /// operator words with what to do.</summary>
+    [Fact]
+    public async Task TheCoresCapacityRefusalIsReturnedInOperatorWords()
+    {
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed },
+            (commands, _) => Task.FromResult(Ack(commands[0], accepted: false, reason: "instance-capacity")));
+        var refused = await gateway.InvokeAsync("graphics.program.clear", Request("\"channel\":\"all\"", "full"));
+        Assert.False(refused.Accepted);
+        Assert.Equal(GraphicsOperateWords.CapacityFull, refused.Reason);
+    }
+
     private sealed class HeldPackageReader : IGraphicsPackageReader
     {
         public TaskCompletionSource<GraphicsPackageInput> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

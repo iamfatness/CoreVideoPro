@@ -408,6 +408,7 @@ public sealed partial class GraphicsPlayoutService
         AutoConfigureSlots(state);
         ReArmWhenCapacityChanges(state);
         ReArmWhenStaleGoesOffAir(state);
+        ReleaseExitedUnderPressure(state);
         SettleShows(state);
         var rows = Playlist;
         ObserveCaptions();
@@ -453,7 +454,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     // ---- operations -------------------------------------------------------------------
-    public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation), InstanceIdFor(entry));
+    public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation, releaseIdle: true), InstanceIdFor(entry));
     public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
         Row(entry.RowId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, true)
         : Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? CueTileNamesAsync(entry.RowId, cancellation)
@@ -507,8 +508,11 @@ public sealed partial class GraphicsPlayoutService
         return result.Accepted ? result with { Reason = "Preview cleared." } : result;
     }, _observe()?.Instances.Where(i => IsOnPreview(i)).Select(i => i.InstanceId).ToArray());
 
+    /// <param name="releaseIdle">An operator Cue or Show (programme final review I3): when the core refuses the create for its capacity,
+    /// release one hidden, unreferenced row graphic (<see cref="ReleaseIdleAsync"/>) and retry once. Background work (the tie arm, the tile
+    /// sync) never releases: it reports the capacity answer as it is.</param>
     private async Task<NativeGraphicsOperationResult> Ensure(GraphicsPlaylistEntry entry, CancellationToken cancellation,
-        GraphicsLayoutResolver.ResolvedRow? resolved = null, bool configureClock = true)
+        GraphicsLayoutResolver.ResolvedRow? resolved = null, bool configureClock = true, bool releaseIdle = false)
     {
         await _library.LoadAsync();
         if ((resolved?.Row ?? Row(entry.RowId)) is not { } row) return Refuse("That playlist row no longer exists.");
@@ -581,7 +585,11 @@ public sealed partial class GraphicsPlayoutService
             if (tileNames) { body["slotGroup"] = row.Id; body["tile"] = tileWire; }
             if (row.SceneTies is not null) AddTieFields(body, row); // P3: only a tied row carries tie keys (vectors stay valid)
             var created = await Send("graphics.instance.create", body, cancellation);
-            if (!created.Accepted) return created;
+            if (!created.Accepted && releaseIdle && IsCapacity(created) && await ReleaseIdleAsync(id, epoch, cancellation)) {
+                body.Remove("requestId");
+                created = await Send("graphics.instance.create", body, cancellation);
+            }
+            if (!created.Accepted) return releaseIdle && IsCapacity(created) ? created with { Reason = GraphicsOperateWords.CapacityFull } : created;
             if (created.CurrentRevision < 1 || created.InstanceId != id) return Refuse("The native create result has no matching revision identity.");
             RecordAired(epoch, id, created.CurrentRevision, rowFields);
             if (configureClock) await ConfigureClock(row, Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? new() { InstanceId = id, Revision = created.CurrentRevision }, cancellation);
@@ -657,7 +665,7 @@ public sealed partial class GraphicsPlayoutService
         GraphicsLayoutResolver.ResolvedRow? resolved = null, string? owner = null, DateTime? deadline = null,
         List<GraphicsLayoutCue>? attempted = null)
     {
-        var ensured = await Ensure(entry, cancellation, resolved);
+        var ensured = await Ensure(entry, cancellation, resolved, releaseIdle: true);
         if (!ensured.Accepted) return ensured;
         var id = ensured.InstanceId; var revision = ensured.CurrentRevision; var epoch = _epoch;
         var body = new Dictionary<string, object?> { ["instanceId"] = id, ["expectedRevision"] = revision, ["rideTake"] = owner is null };
@@ -691,7 +699,9 @@ public sealed partial class GraphicsPlayoutService
         if (state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is not { } instance) return Refuse("That graphic no longer exists.");
         // A waiting graphic (P2) holds its slot without a Program revision: Hide cancels the wait.
         if (!(instance.ProgramRevision > 0 || instance.ShowPending || instance.Visibility == "waiting-for-slot")) return Refuse("That graphic is not on Program.");
-        return await Send("graphics.instance.trigger", new() { ["instanceId"] = instanceId, ["expectedRevision"] = instance.Revision, ["action"] = "hide" }, cancellation);
+        var hidden = await Send("graphics.instance.trigger", new() { ["instanceId"] = instanceId, ["expectedRevision"] = instance.Revision, ["action"] = "hide" }, cancellation);
+        if (hidden.Accepted) ReleaseAfterExit(instanceId);
+        return hidden;
     }
 
     private async Task<NativeGraphicsOperationResult> Uncue(string instanceId, CancellationToken cancellation)
@@ -770,13 +780,15 @@ public sealed partial class GraphicsPlayoutService
     private bool SetRefusal(string key, string reason) { _refusals[key] = (reason, _utcNow()); return true; }
     private async Task<NativeGraphicsOperationResult> Run(Func<Task<NativeGraphicsOperationResult>> action, params string[]? ids)
     {
-        Mark(ids, +1); Interlocked.Increment(ref _pending); Changed?.Invoke(this, EventArgs.Empty);
+        Mark(ids, +1); MarkUsed(ids); Interlocked.Increment(ref _pending); Changed?.Invoke(this, EventArgs.Empty);
         await _gate.WaitAsync();
         NativeGraphicsOperationResult result;
         try { result = await action(); }
         catch (InvalidOperationException ex) { result = Refuse(ex.Message); }
         catch (OperationCanceledException) { result = Refuse("Graphics playout cancelled. Retry explicitly when ready."); }
         finally { _gate.Release(); Interlocked.Decrement(ref _pending); Mark(ids, -1); }
+        // I3: the core's capacity code never reaches the row, the status line or an API reply.
+        if (!result.Accepted && GraphicsOperateWords.IsCapacityCode(result.Reason)) result = result with { Reason = GraphicsOperateWords.ForOperator(result.Reason) };
         RecordOutcome(ids, result);
         Status = result.Reason; Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty);
         return result;

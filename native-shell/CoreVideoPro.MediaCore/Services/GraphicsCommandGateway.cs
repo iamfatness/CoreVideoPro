@@ -84,7 +84,8 @@ public sealed class GraphicsCommandGateway
             var result = response.Graphics?.Operations.LastOrDefault(r=>r.RequestId==requestId && r.ClientId==clientId) ?? response.Graphics?.LastResult;
             if (response.Graphics?.CoreEpoch != observed.CoreEpoch || result?.RequestId != requestId || (result.ClientId.Length>0 && result.ClientId!=clientId))
                 return Refuse(requestId, "graphics-result-not-correlated");
-            return result;
+            // Programme final review I3: the core's capacity code is never an operator-facing reply (UI, Companion, OSC, the control API).
+            return !result.Accepted && GraphicsOperateWords.IsCapacityCode(result.Reason) ? result with { Reason = GraphicsOperateWords.ForOperator(result.Reason) } : result;
         }
         catch (MediaCoreCommandOverloadedException) { return Refuse(requestId, "graphics-command-overloaded"); }
         finally { Volatile.Write(ref thumbnail ? ref _sendingThumbnail : ref _sending, 0); }

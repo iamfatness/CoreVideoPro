@@ -353,7 +353,7 @@ public sealed partial class GraphicsPlayoutService
     /// <see cref="RefusalVisible"/>. True when it was the capacity answer.</summary>
     private bool NoteArmFailure(GraphicsPlaylistRow row, NativeGraphicsOperationResult result)
     {
-        var capacity = result.Reason.Contains("instance-capacity", StringComparison.Ordinal);
+        var capacity = IsCapacity(result);
         if (capacity) lock (_armGate) _notArmed[row.Id] = GraphicsOperateWords.NotArmed;
         else { lock (_armGate) _armFailures[row.Id] = result.Reason; lock (_refusals) SetRefusal(row.Id, result.Reason); }
         RefusalChanged?.Invoke(row.Id);

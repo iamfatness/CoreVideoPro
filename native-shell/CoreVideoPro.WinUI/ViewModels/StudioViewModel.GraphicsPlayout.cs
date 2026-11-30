@@ -44,6 +44,7 @@ public sealed partial class StudioViewModel
         };
         service.ProgramShowsZoomWindow = ProgramRoutesAZoomWindow;
         service.RetireLegacyNameLine = RetireLegacyNameLineAsync;
+        service.CapacityLog = LaunchLog.Write; // programme final review I3: each idle graphic released to make room is logged
         service.Changed += (_, _) => {
             OnPropertyChanged(nameof(GraphicsPlayoutStatus)); OnPropertyChanged(nameof(GraphicsPlayoutBusy));
             RefreshGuestEntries(service);

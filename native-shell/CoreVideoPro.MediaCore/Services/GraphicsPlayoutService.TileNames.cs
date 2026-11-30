@@ -261,7 +261,7 @@ public sealed partial class GraphicsPlayoutService
         foreach (var plate in PlatesOf(rowId).ToArray()) {
             if (NotStageable(state, plate, InstanceIdFor(rowId, plate.SourceId), ref free) is { } why) { skips.Add(new(plate.SourceId, why)); continue; }
             var result = await Cue(GraphicsTileNames.Entry(row, plate), cancellation);
-            if (!result.Accepted) { skips.Add(new(plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason)); failure ??= result; continue; }
+            if (!result.Accepted) { skips.Add(new(plate.SourceId, IsCapacity(result) ? NoRoomCode : result.Reason)); failure ??= result; continue; }
             last = result; cued++;
         }
         lock (_tileLock) _tileExtraSkips[rowId] = skips; PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
@@ -280,7 +280,7 @@ public sealed partial class GraphicsPlayoutService
         foreach (var plate in PlatesOf(row.Id).ToArray()) {
             if (NotStageable(state, plate, InstanceIdFor(row.Id, plate.SourceId), ref free) is { } why) { skips.Add(new(plate.SourceId, why)); continue; }
             var result = await Ensure(GraphicsTileNames.Entry(row, plate), cancellation);
-            if (!result.Accepted) { skips.Add(new(plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason)); failure ??= result; continue; }
+            if (!result.Accepted) { skips.Add(new(plate.SourceId, IsCapacity(result) ? NoRoomCode : result.Reason)); failure ??= result; continue; }
             ready++;
         }
         lock (_tileLock) _tileExtraSkips[row.Id] = skips; PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
@@ -461,7 +461,7 @@ public sealed partial class GraphicsPlayoutService
         }
         var before = existing?.Revision ?? 0;
         var result = await Ensure(entry, cancellation);
-        if (!result.Accepted) { AddSkip(rowId, plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason); return false; }
+        if (!result.Accepted) { AddSkip(rowId, plate.SourceId, IsCapacity(result) ? NoRoomCode : result.Reason); return false; }
         var changed = result.CurrentRevision != before || existing is null;
         var current = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
         // A new plate, or a person un-hidden, while the group is up (and the operator has not hidden it): shown alone, no group trigger.

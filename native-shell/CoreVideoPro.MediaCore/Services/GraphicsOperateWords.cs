@@ -87,6 +87,13 @@ public static class GraphicsOperateWords
     public const int CoreGraphicsCapacity = 32;
     /// <summary>The lasting note of a tied row the core could not arm because it holds <see cref="CoreGraphicsCapacity"/> graphics.</summary>
     public const string NotArmed = "Not armed: the core holds 32 graphics. Remove one or untie a row.";
+    /// <summary>Programme final review I3: a Cue or Show the core refused for its <see cref="CoreGraphicsCapacity"/>-graphic cap after the
+    /// shell released every idle row graphic it could. Never the raw core code.</summary>
+    public const string CapacityFull = "The show already has 32 graphics loaded. Hide or remove one, then try again.";
+    /// <summary>The core's capacity code (<c>instance-capacity</c>) as operator words (<see cref="CapacityFull"/>); any other reason unchanged.</summary>
+    public static string ForOperator(string reason) => IsCapacityCode(reason) ? CapacityFull : reason;
+    /// <summary>True for the core's capacity refusal, raw (<c>instance-capacity</c>) or already in <see cref="CapacityFull"/> words.</summary>
+    public static bool IsCapacityCode(string reason) => reason.Contains("instance-capacity", StringComparison.Ordinal) || reason == CapacityFull;
     public const string Scenes = "Scenes";
     public const string AllScenes = "All scenes";
     public const string OnlyIn = "Only in";

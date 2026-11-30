@@ -8,7 +8,7 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 /// <summary>Graphics operate P3 Task 6: playout sends scene ties on create and as a separate metadata update, arms "only in" rows as hidden
 /// instances once per (epoch, ties), shows tie cues on the strip and maps the core's "@scene" hold to its label. Playout never decides visibility.</summary>
-public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
+public sealed partial class GraphicsPlayoutSceneTiesTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "cvp-graphics-ties-" + Guid.NewGuid().ToString("N"));
     private readonly List<(string Action, JsonElement Body)> _commands = [];
@@ -103,6 +103,16 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
             case "graphics.instance.cue":
                 var expected = input.GetProperty("expectedRevision").GetInt64();
                 _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = false, Cued = true }) };
+                break;
+            case "graphics.instance.remove":
+                _state = _state with { Instances = _state.Instances.Where(i => i.InstanceId != id).ToArray() };
+                break;
+            case "graphics.instance.trigger":
+                // Show lands on Program; Hide starts the exit (a test finishes it by setting "hidden").
+                _state = input.GetProperty("action").GetString() switch {
+                    "show" => _state with { Instances = Map(i => i with { ProgramRevision = i.Revision, Visibility = "visible", CueRevision = 0, Cued = false }) },
+                    "hide" => _state with { Instances = Map(i => i with { Visibility = "exiting" }) },
+                    _ => _state };
                 break;
         }
         return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "accepted" });
