@@ -233,6 +233,9 @@ class GraphicsInstances {
   // applies. `refused` maps an entry candidate that did not enter to its reason.
   struct CutPlan {
     std::vector<std::string> enter, exit, hold, release, clear;
+    // Tied rows on Program that remain on air through the cut: not played out by a suppressing (PlayOutOthers) layout and not displaced by a
+    // rider in an interacting slot.
+    std::vector<std::string> stay;
     std::map<std::string, std::string> refused;
   };
   CutPlan planCut(const std::string& from, const std::string& to, const std::set<std::string>& riders, bool suppress) const;
@@ -240,7 +243,7 @@ class GraphicsInstances {
   // The riders a Take from the current state would present: the ordinary
   // Take's winners plus every ready layout cue (a non-empty cueOwner).
   std::set<std::string> projectedRiders() const;
-  // publish(): tiePreview_ = planCut(Program, Preview, projectedRiders, nextCut).enter.
+  // publish(): tiePreview_ = planCut(Program, Preview, projectedRiders, nextCut).enter, tieStays_ = its stay.
   void projectPreview();
   // The trigger-hide branch: a suspended graphic already off screen is cleared,
   // anything else plays its own exit. Cancels a pending Show.
@@ -253,6 +256,8 @@ class GraphicsInstances {
   // cut from Program to it, recomputed by publish() and drawn by the Preview pass.
   std::string previewSceneId_;
   std::set<std::string> tiePreview_;
+  // planCut's stay set for the same projected cut, published per instance as tieStays.
+  std::set<std::string> tieStays_;
   uint64_t cutSequence_ = 0;
   // Take precedence (Task 3). cutRiders_/cutSuppress_: what the last Take
   // presented and whether its layout plays out others; consumed by the next

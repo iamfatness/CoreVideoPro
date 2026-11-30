@@ -371,16 +371,16 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         Assert.Null(service.NotArmedReason("title"));
     }
 
-    private static NativeGraphicsInstance OnAirTied(GraphicsPlaylistRow row, params string[] scenes) =>
-        Existing(row, "centered-title", "scene") with { SceneIds = scenes, FollowScene = true, ProgramRevision = 3, Visibility = "visible" };
+    private static NativeGraphicsInstance OnAirTied(GraphicsPlaylistRow row, bool stays, params string[] scenes) =>
+        Existing(row, "centered-title", "scene") with { SceneIds = scenes, FollowScene = true, ProgramRevision = 3, Visibility = "visible", TieStays = stays };
 
-    [Fact] public async Task TiedRowsThatStayOnAirGetAPreviewChipToo()
+    [Fact] public async Task TiedRowsTheCoreSaysStayGetAPreviewChipToo()
     {
         var staying = Title("staying", Only("interview", "panel")); var leaving = Title("leaving", Only("interview")); var entering = Title("entering", Only("panel"));
         var (_, service) = await Build(staying, leaving, entering);
         _state = _state with {
             SceneTies = new NativeGraphicsSceneTies("interview", "panel", null, null),
-            Instances = [OnAirTied(staying, "interview", "panel"), OnAirTied(leaving, "interview"),
+            Instances = [OnAirTied(staying, true, "interview", "panel"), OnAirTied(leaving, false, "interview"),
                 Existing(entering, "centered-title", "scene") with { SceneIds = ["panel"], FollowScene = true, TiePreview = true }] };
         service.Observe(_state);
         Assert.Equal(2, service.Strip.OnProgram.Count);
@@ -392,15 +392,19 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         Assert.DoesNotContain(chips, c => c.InstanceId == IdOf(leaving));
     }
 
-    [Fact] public async Task NothingStaysWhenPreviewIsTheSceneOnAirOrUnknown()
+    [Fact] public async Task TheShellNeverDerivesStaysFromTheScenes()
     {
+        // On air, tied to both the Program and the Preview scene, but the core does not say it stays (a PlayOutOthers layout or a rider
+        // takes it out): no chip. The shell reads tieStays and decides nothing.
         var row = Title("title", Only("interview", "panel"));
         var (_, service) = await Build(row);
-        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "interview", null, null), Instances = [OnAirTied(row, "interview", "panel")] };
+        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "panel", null, null), Instances = [OnAirTied(row, false, "interview", "panel")] };
         service.Observe(_state);
         Assert.Empty(service.Strip.OnPreview);
-        _state = _state with { SceneTies = null }; service.Observe(_state);
-        Assert.Empty(service.Strip.OnPreview);
+        // And a stay the core reports is drawn even when the shell could not have derived it from the scene ids.
+        _state = _state with { SceneTies = null, Instances = [OnAirTied(row, true, "interview")] };
+        service.Observe(_state);
+        Assert.True(Assert.Single(service.Strip.OnPreview).Stays);
     }
 
     [Fact] public async Task StayingChipsChangeTheSignature()
@@ -408,10 +412,56 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         var row = Title("title", Only("interview", "panel"));
         var (_, service) = await Build(row);
         var changes = 0; service.StripChanged += (_, _) => changes++;
-        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "interview", null, null), Instances = [OnAirTied(row, "interview", "panel")] };
+        _state = _state with { Instances = [OnAirTied(row, false, "interview", "panel")] };
         service.Observe(_state); Assert.Equal(1, changes);
-        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "panel", null, null) };
+        _state = _state with { Instances = [OnAirTied(row, true, "interview", "panel")] };
         service.Observe(_state); Assert.Equal(2, changes);
         Assert.True(Assert.Single(service.Strip.OnPreview).Stays);
+    }
+
+    private static async Task Until(Func<bool> done) { for (var i = 0; i < 100 && !done(); i++) await Task.Delay(20); }
+
+    [Fact] public async Task ACoreSnapshotWithFewerInstancesReArmsAnUnarmedRow()
+    {
+        FillCore();
+        var tied = Title("title", Only("interview"));
+        var (_, service) = await Build(tied);
+        Assert.False((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(1, Creates);
+        // Nothing but snapshots from here on: the same count never retries (bounded), a smaller count does.
+        service.Observe(_state); service.Observe(_state);
+        _state = _state with { Instances = [.. _state.Instances.Skip(1).Take(6), Filler(98), Filler(99)] }; // swapped graphics, still 8
+        service.Observe(_state);
+        await Task.Delay(150);
+        Assert.Equal(1, Creates);
+        // A hidden, uncued graphic is removed from outside the playlist (the strip signature does not change): the core holds 7.
+        _state = _state with { Instances = _state.Instances.Skip(1).ToArray() };
+        service.Observe(_state);
+        await Until(() => service.NotArmedReason("title") is null);
+        Assert.Equal(2, Creates);
+        Assert.Null(service.NotArmedReason("title"));
+        Assert.Contains(_state.Instances, i => i.InstanceId == IdOf(tied));
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.cue" or "graphics.instance.trigger");
+    }
+
+    [Fact] public async Task ASnapshotWithFewerInstancesDoesNothingWhenEveryRowIsArmed()
+    {
+        var tied = Title("title", Only("interview"));
+        var (_, service) = await Build(tied);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Clear();
+        _state = _state with { Instances = [] };
+        service.Observe(_state);
+        await Task.Delay(150);
+        Assert.Empty(Commands);
+    }
+
+    [Fact] public async Task NotArmedRowIdsListsOnlyTheRowsTheCoreRefused()
+    {
+        FillCore();
+        var a = Title("a", Only("interview")); var b = Logo(null);
+        var (_, service) = await Build(a, b);
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(["a"], service.NotArmedRowIds());
     }
 }

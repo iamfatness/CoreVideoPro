@@ -143,8 +143,8 @@ public sealed class NativeGraphicsStateTests
         using var response = JsonDocument.Parse("""
             {"ok":true,"snapshot":{"health":null,"profile":null,"graphics":{
               "schemaVersion":1,"coreEpoch":"test-core","instances":[
-                {"instanceId":"a","scope":"scene","sceneId":"","sceneIds":["interview","panel"],"exceptSceneIds":[],"followScene":true,"tieHold":"hidden-until-entry","tieRefusal":"graphics-tie-slot-taken","tiePreview":true},
-                {"instanceId":"b","scope":"global","sceneId":"","sceneIds":[],"exceptSceneIds":["slides"],"followScene":false,"tieHold":"","tieRefusal":"","tiePreview":false},
+                {"instanceId":"a","scope":"scene","sceneId":"","sceneIds":["interview","panel"],"exceptSceneIds":[],"followScene":true,"tieHold":"hidden-until-entry","tieRefusal":"graphics-tie-slot-taken","tiePreview":true,"tieStays":false},
+                {"instanceId":"b","scope":"global","sceneId":"","sceneIds":[],"exceptSceneIds":["slides"],"followScene":false,"tieHold":"","tieRefusal":"","tiePreview":false,"tieStays":true},
                 {"instanceId":"old","scope":"scene","sceneId":"solo"}],
               "sceneTies":{"programSceneId":"interview","previewSceneId":"slides","nextCut":{"sceneId":"slides","suppressEntries":true},
                 "lastCut":{"sequence":3,"fromSceneId":"slides","toSceneId":"interview","entered":["a"],"exited":["x"],"held":["b"],"restored":["c"],"cleared":["d"],"yielded":["e"]}}}}}
@@ -155,6 +155,7 @@ public sealed class NativeGraphicsStateTests
         Assert.Equal(["interview", "panel"], a.SceneIds); Assert.Equal("", a.SceneId); Assert.True(a.FollowScene); Assert.True(a.TiePreview);
         Assert.Equal("hidden-until-entry", a.TieHold); Assert.Equal("graphics-tie-slot-taken", a.TieRefusal);
         Assert.Equal(["slides"], graphics.Instances[1].ExceptSceneIds); Assert.False(graphics.Instances[1].FollowScene);
+        Assert.True(graphics.Instances[1].TieStays); Assert.False(a.TieStays); Assert.False(graphics.Instances[2].TieStays);
         Assert.Equal(["interview", "panel"], a.TiedSceneIds);
         Assert.Equal(["solo"], graphics.Instances[2].TiedSceneIds); Assert.Empty(graphics.Instances[2].SceneIds); Assert.Equal("", graphics.Instances[2].TieHold);
         var ties = graphics.SceneTies!;

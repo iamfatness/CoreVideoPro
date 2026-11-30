@@ -59,13 +59,32 @@ public sealed class GraphicsTiesSetRefusalTests
         Assert.Equal("except", ties!.Mode);
     }
 
-    [Fact] public void ASavedSetThatTheCoreRefusedReportsNotArmedWithTheReason()
+    private static readonly (string Id, string Name)[] NoRows = [];
+
+    [Fact] public void ASavedSetThatTheCoreRefusedNamesItsOwnRow()
     {
-        var refused = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = GraphicsOperateWords.NotArmed });
+        var refused = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = GraphicsOperateWords.NotArmed }, "a", [("a", "Show title")]);
         Assert.False(refused.Ok);
-        Assert.Equal("Saved, but not armed: " + GraphicsOperateWords.NotArmed, refused.Error);
-        var armed = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Accepted = true });
+        Assert.Equal("Saved, but not armed (Show title): " + GraphicsOperateWords.NotArmed, refused.Error);
+        var armed = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Accepted = true }, "a", NoRows);
         Assert.True(armed.Ok);
         Assert.Contains(StudioControlSurface.TiesSavedNote, armed.Data);
+        Assert.DoesNotContain("notArmed", armed.Data);
+    }
+
+    [Fact] public void AnotherRowsRefusalIsNotBlamedOnTheSavedRow()
+    {
+        // Row b could not be armed; row a (just saved) is fine: success for a, and b is named as data.
+        var reply = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = GraphicsOperateWords.NotArmed }, "a", [("b", "Logo")]);
+        Assert.True(reply.Ok);
+        Assert.Contains(StudioControlSurface.TiesSavedNote, reply.Data);
+        Assert.Contains("Logo", reply.Data);
+    }
+
+    [Fact] public void ARefusalThatIsNotCapacityIsStillReportedHonestly()
+    {
+        var reply = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = "required-field-empty" }, "a", NoRows);
+        Assert.False(reply.Ok);
+        Assert.Equal("Saved, but not armed: required-field-empty", reply.Error);
     }
 }

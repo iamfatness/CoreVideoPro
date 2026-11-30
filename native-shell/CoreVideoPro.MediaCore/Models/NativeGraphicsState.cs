@@ -250,6 +250,8 @@ public sealed record NativeGraphicsInstance
     [JsonPropertyName("tieRefusal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TieRefusalWire { get; init; }
     /// <summary>P3: true while Preview is drawing this row because the Take would bring it.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool TiePreview { get; init; }
+    /// <summary>The core says this tied row is on Program and stays on air through the next cut (not played out by a PlayOutOthers layout, not displaced by a rider). The core's own planCut; the shell only displays it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool TieStays { get; init; }
     public string SourceId { get; init; } = "";
     public SourceInstanceIdentity? Binding { get; init; }
     public SourceInstanceIdentity? ProgramBinding { get; init; }

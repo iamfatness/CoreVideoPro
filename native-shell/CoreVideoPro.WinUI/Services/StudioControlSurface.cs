@@ -570,7 +570,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if (!await _vm.GraphicsLibrary.SaveRowTiesAsync(rowId, ties).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 // Arm the core with the saved ties. Program is unchanged; the ties apply from the next cut.
                 var armed = await _vm.GraphicsPlayout.ArmTiedRowsAsync().ConfigureAwait(true);
-                return TiesArmReply(armed);
+                return TiesArmReply(armed, rowId, _vm.GraphicsPlayout.NotArmedRowIds().Select(id => (id, _vm.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray());
             }
             case "graphics.slots.settings.set":
             {
@@ -891,11 +891,17 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             : ControlInvokeResult.Fail("slot must be blank or one of: " + string.Join(", ", GraphicsSlots.All.Where(s => s != GraphicsSlots.TileNames)) + ".");
     /// <summary>The words a successful graphics.playlist.ties.set carries (the control surface's reply text is the operator-facing note).</summary>
     public const string TiesSavedNote = "Saved. Program is unchanged; the ties apply from the next cut.";
-    /// <summary>The reply to a saved tie set: the note when the core took the ties, else an honest "Saved, but not armed" with the core's reason
-    /// (the row will not enter on the next cut until it is armed).</summary>
-    internal static ControlInvokeResult TiesArmReply(NativeGraphicsOperationResult armed) =>
-        armed.Accepted ? ControlInvokeResult.WithData(JsonSerializer.Serialize(new { note = TiesSavedNote }))
-            : ControlInvokeResult.Fail("Saved, but not armed: " + armed.Reason);
+    /// <summary>The reply to a saved tie set. The note when the core took the saved row's ties; "Saved, but not armed (name)" with the core's
+    /// reason when it refused that row; another row's refusal is never blamed on the saved row (it is listed as data on a success).</summary>
+    internal static ControlInvokeResult TiesArmReply(NativeGraphicsOperationResult armed, string savedRowId, IReadOnlyList<(string Id, string Name)> notArmed)
+    {
+        if (notArmed.Any(r => r.Id == savedRowId))
+            return ControlInvokeResult.Fail($"Saved, but not armed ({string.Join(", ", notArmed.Select(r => r.Name))}): " + armed.Reason);
+        if (!armed.Accepted && notArmed.Count == 0) return ControlInvokeResult.Fail("Saved, but not armed: " + armed.Reason);
+        var others = notArmed.Select(r => r.Name).ToArray();
+        return ControlInvokeResult.WithData(others.Length == 0 ? JsonSerializer.Serialize(new { note = TiesSavedNote })
+            : JsonSerializer.Serialize(new { note = TiesSavedNote, notArmed = others }));
+    }
     /// <summary>graphics.playlist.ties.set validation, in the documented order: mode, row, scenes in this show, at most 16, "Only in" needs one,
     /// then the row rules. Null when valid; <paramref name="ties"/> is null for an untie (blank mode) and the names come from the live scenes.</summary>
     internal static ControlInvokeResult? TiesSetRefusal(GraphicsPlaylistRow? row, string mode, string sceneIdsText, IReadOnlyDictionary<string, string> sceneNames, out GraphicsSceneTies? ties)

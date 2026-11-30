@@ -1219,3 +1219,114 @@ TEST(GraphicsSceneTies, CutTiesClearWhenPreviewMovesToAnotherScene) {
   cut(state, "interview");
   EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
 }
+
+// Scene ties (P3 fix round 2): the core decides which tied rows stay on air through the cut. planCut emits the stay set; publish() projects
+// it like tiePreview and each row reports `tieStays`. Not staying: rows a PlayOutOthers layout plays out, and rows that clash with a rider.
+namespace {
+bool tieStays(const GraphicsInstances& state, const std::string& id) {
+  const auto* value = rowFor(state, id).get("tieStays");
+  return value && value->isBool() && value->asBool();
+}
+Ids staying(const GraphicsInstances& state) {
+  Ids out;
+  for (const auto& item : state.snapshot().get("instances")->asArray())
+    if (const auto* value = item.get("tieStays"); value && value->isBool() && value->asBool()) out.push_back(item.getString("instanceId"));
+  std::sort(out.begin(), out.end());
+  return out;
+}
+struct StayCase {
+  std::string name;
+  std::function<void(GraphicsInstances&, double&)> arrange;
+  Ids expected;
+};
+std::vector<StayCase> stayCases() {
+  return {
+      {"plain stay", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         preview(state, "interview");
+       }, Ids{"t"}},
+      {"PlayOutOthers suppresses: not staying", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         preview(state, "interview");
+         ASSERT_TRUE(cutTies(state, {{"sceneId", "interview"}, {"suppressEntries", true}})) << reason(state);
+       }, Ids{}},
+      {"a rider in the slot: not staying", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "lower-third", {"intro", "interview"}));
+         ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+         preview(state, "interview");
+       }, Ids{}},
+      {"a rider in another slot: still staying", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+         preview(state, "interview");
+       }, Ids{"t"}},
+      {"tied to the Program scene only: leaves, not staying", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         preview(state, "interview");
+       }, Ids{}},
+      {"held down by a manual Hide: not present, not staying", [](GraphicsInstances& state, double& now) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         ASSERT_TRUE(trigger(state, "t", "hide")) << reason(state);
+         now = 250; state.observe({});
+         preview(state, "interview");
+       }, Ids{}},
+      {"Preview on the Program scene: nothing stays", [](GraphicsInstances& state, double&) {
+         ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+         cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+         preview(state, "intro");
+       }, Ids{}},
+  };
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, CoreReportsWhichTiedRowsStayThroughTheCut) {
+  for (const auto& item : stayCases()) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    item.arrange(state, now);
+    EXPECT_EQ(sorted(item.expected), staying(state)) << item.name;
+    EXPECT_FALSE(tiePreview(state, "t")) << item.name;  // a staying row never also enters
+  }
+}
+
+TEST(GraphicsSceneTies, RowsReportedStayingAreStillOnAirAfterTheCut) {
+  std::vector<StayCase> cases = stayCases();
+  for (auto& item : previewCases()) cases.push_back({"preview case: " + item.name, item.arrange, {}});
+  for (const auto& item : cases) {
+    double now = 0;
+    GraphicsInstances state{"test-core", [&] { return now; }};
+    item.arrange(state, now);
+    const auto before = staying(state);
+    if (item.name.rfind("preview case", 0) != 0) EXPECT_EQ(sorted(item.expected), before) << item.name;
+    state.promoteCuedForTake();
+    cut(state, "interview");
+    for (const auto& id : before) {
+      EXPECT_EQ("on-air", visibility(state, id)) << item.name << ": " << id;
+      EXPECT_GT(rowFor(state, id).getNumber("programRevision"), 0) << item.name << ": " << id;
+    }
+    for (const auto& id : cutList(state, "exited")) EXPECT_EQ(0, std::count(before.begin(), before.end(), id)) << item.name << ": " << id << " exited";
+  }
+}
+
+TEST(GraphicsSceneTies, StayingIsClearedWhenPreviewMovesOrTheCutHappens) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTied(state, "t", "corner-tr", {"intro", "interview"}));
+  cut(state, "panel"); cut(state, "intro"); drawProgram(state);
+  preview(state, "interview");
+  ASSERT_TRUE(tieStays(state, "t"));
+  preview(state, "panel");
+  EXPECT_FALSE(tieStays(state, "t"));
+  preview(state, "interview");
+  EXPECT_TRUE(tieStays(state, "t"));
+  cut(state, "interview");
+  EXPECT_FALSE(tieStays(state, "t"));  // Preview is now the Program scene
+}

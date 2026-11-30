@@ -63,6 +63,7 @@ void GraphicsInstances::observePreviewScene(const std::string& previewSceneId) {
 
 void GraphicsInstances::projectPreview() {
   tiePreview_.clear();
+  tieStays_.clear();
   if (previewSceneId_.empty() || previewSceneId_ == "unloaded" || previewSceneId_ == programSceneId_ ||
       programSceneId_ == "unloaded")
     return;
@@ -71,6 +72,7 @@ void GraphicsInstances::projectPreview() {
   const auto plan = planCut(programSceneId_, previewSceneId_, projectedRiders(),
                             nextCutSceneId_ == previewSceneId_ && nextCutSuppress_);
   tiePreview_.insert(plan.enter.begin(), plan.enter.end());
+  tieStays_.insert(plan.stay.begin(), plan.stay.end());
 }
 
 
@@ -78,7 +80,9 @@ void GraphicsInstances::projectPreview() {
 // skip every rule here; they meet the entering ties only in the slot
 // arbitration):
 // - follow tie, `to` not tied: present -> exit;
-// - follow tie, `to` tied: present -> stays (no replay); held down by a manual
+// - follow tie, `to` tied: present -> stays (no replay; reported in `stay` unless
+//   the cut suppresses, i.e. a PlayOutOthers layout plays it out, or a rider in
+//   an interacting slot displaces it); held down by a manual
 //   Hide while Program stays inside its set -> stays hidden; else an entry
 //   candidate (a row still playing its exit counts as absent, so a quick cut
 //   back re-enters it);
@@ -93,7 +97,7 @@ void GraphicsInstances::projectPreview() {
 GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, const std::string& to,
                                                       const std::set<std::string>& riders, bool suppress) const {
   CutPlan plan;
-  std::vector<const Instance*> candidates, returning;
+  std::vector<const Instance*> candidates, returning, stayers;
   const auto entryRefusal = [&](const Instance& instance) -> std::string {
     const auto& draft = *instance.draft;
     if (draft.binding && !sources_->contains(*draft.binding)) return "source-identity-changed";
@@ -121,6 +125,8 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
         if (present) plan.exit.push_back(instance.id);
         continue;
       }
+      // On air and untouched by a suspension: it stays through the cut.
+      if (present && instance.program && instance.suspendedBy.empty()) stayers.push_back(item);
       if (present || (instance.tieHiddenUntilEntry && ties.ties(from))) continue;
       if (suppress) {
         plan.refused[instance.id] = "graphics-tie-suppressed-by-layout";
@@ -142,6 +148,11 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
   std::vector<const Instance*> riding;
   for (const auto& id : riders)
     if (const auto found = instances_.find(id); found != instances_.end()) riding.push_back(&found->second);
+  for (const auto* stayer : stayers) {
+    if (suppress) continue;  // a PlayOutOthers layout plays everything it does not carry out
+    if (std::any_of(riding.begin(), riding.end(), [&](const Instance* rider) { return slotsInteract(*rider, *stayer); })) continue;
+    plan.stay.push_back(stayer->id);
+  }
   std::vector<const Instance*> accepted;
   const auto interactsWithEntry = [&](const Instance& instance) {
     return std::any_of(accepted.begin(), accepted.end(), [&](const Instance* entry) { return slotsInteract(*entry, instance); });

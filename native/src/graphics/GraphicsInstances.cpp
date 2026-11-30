@@ -1899,7 +1899,7 @@ void GraphicsInstances::publish() {
       {"sceneIds", sortedIds(instance.ties.sceneIds)}, {"exceptSceneIds", sortedIds(instance.ties.exceptSceneIds)},
       {"followScene", instance.ties.followScene},
       {"tieHold", instance.tieHiddenUntilEntry ? "hidden-until-entry" : ""}, {"tieRefusal", instance.tieRefusal},
-      {"tiePreview", tiePreview_.count(instance.id) != 0},
+      {"tiePreview", tiePreview_.count(instance.id) != 0}, {"tieStays", tieStays_.count(instance.id) != 0},
       {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
       {"occupiedSlot", instance.occupied ? std::string(graphicsSlotName(*instance.occupied)) : std::string{}},
       {"suspendedBy", suspendedIds(instance)},

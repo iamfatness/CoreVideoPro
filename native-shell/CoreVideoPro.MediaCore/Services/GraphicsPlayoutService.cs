@@ -18,7 +18,7 @@ public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string
 /// on Program or Preview, "suspended" (under a Full screen or a Lower third) or "waiting" (for an exit to finish);
 /// HeldBy is the label of the first suspender or of the graphic it waits for ("hidden in this scene" for the core's "@scene" hold).
 /// WithScene (P3) marks a Preview chip that exists because of the next cut's scene ("with &lt;scene&gt;"): an entering tied row the core
-/// marks tiePreview, or (Stays) a tied row on Program that is also tied to the Preview scene and so stays on air through the cut.</summary>
+/// marks tiePreview, or (Stays) a tied row on Program that the core says stays on air through the cut (tieStays).</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
     long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "",
     DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "", bool WithScene = false, bool Stays = false);
@@ -399,6 +399,7 @@ public sealed partial class GraphicsPlayoutService
         PruneAutoShown(state);
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);
         AutoConfigureSlots(state);
+        ReArmWhenCapacityChanges(state);
         SettleShows(state);
         var rows = Playlist;
         ObserveCaptions();
@@ -426,7 +427,7 @@ public sealed partial class GraphicsPlayoutService
             // P3: a tied row the next cut brings (core tiePreview, no operator cue) is on Preview "with <scene>"; the core decides, never the shell.
             OnPreview = state.Instances.Where(i => (IsOnPreview(i) || IsTiePreview(i)) &&
                 !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(i => IsTiePreview(i) ? Item(i) with { WithScene = true } : Item(i))
-                .Concat(state.Instances.Where(i => StaysThroughCut(i, state)).Select(i => Item(i) with { WithScene = true, Stays = true }))
+                .Concat(state.Instances.Where(i => i.TieStays && IsOnProgram(i)).Select(i => Item(i) with { WithScene = true, Stays = true }))
                 .Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
             Held = state.Instances.Where(IsHeld).Select(Item).ToArray(),
             Auto = state.Instances.Where(i => !i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && rules.Any(r => r.Enabled && r.InstanceId == i.InstanceId)).Select(Item).ToArray(),

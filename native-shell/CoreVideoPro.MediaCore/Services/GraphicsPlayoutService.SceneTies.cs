@@ -18,6 +18,19 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>The lasting "Not armed" note of a tied row the core could not take (its 8-instance cap), or null once it is armed.</summary>
     public string? NotArmedReason(string rowId) { lock (_armGate) return _notArmed.GetValueOrDefault(rowId); }
+    /// <summary>The ids of the tied rows the core refused to arm, in playlist order.</summary>
+    public IReadOnlyList<string> NotArmedRowIds() { lock (_armGate) return Playlist.Select(r => r.Id).Where(_notArmed.ContainsKey).ToArray(); }
+    /// <summary>The instance count the last arm (or the last snapshot that asked for one) saw; a snapshot with a different count re-arms while a row is unarmed.</summary>
+    private int _armedCount = -1;
+
+    /// <summary>Called from every snapshot: while a tied row is not armed, a change in the core's instance count (a graphic removed from anywhere,
+    /// not only from the playlist) asks for one bounded re-arm. The same count never asks again, so a core that stays full does not spin.</summary>
+    private void ReArmWhenCapacityChanges(NativeGraphicsState state)
+    {
+        bool ask;
+        lock (_armGate) { ask = _notArmed.Count > 0 && state.CoreEpoch.Length > 0 && state.Instances.Count != _armedCount; if (ask) _armedCount = state.Instances.Count; }
+        if (ask) _ = ArmTiedRowsAsync().ContinueWith(_ => { }, TaskScheduler.Default);
+    }
 
     /// <summary>A tied row the next cut brings: the core marks it <c>tiePreview</c> and no operator cue is behind it.</summary>
     private static bool IsTiePreview(NativeGraphicsInstance instance) => instance.TiePreview && instance.CueRevision == 0;
@@ -31,12 +44,6 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>The scene the core says Preview holds (what a "with ..." chip is with); "" before the core reports ties.</summary>
     public string TiePreviewSceneId => (_observedGraphics ?? _observe())?.SceneTies?.PreviewSceneId ?? "";
-
-    /// <summary>A tied row on Program that is also tied to the Preview scene: the cut keeps it on air. Display only (ruling 8): derived from
-    /// the core's own facts (on Program, follow tie, tied to the scene Preview holds, Preview is not Program), never sent anywhere.</summary>
-    private static bool StaysThroughCut(NativeGraphicsInstance instance, NativeGraphicsState state) =>
-        state.SceneTies is { PreviewSceneId.Length: > 0 } ties && ties.PreviewSceneId != ties.ProgramSceneId &&
-        instance.FollowScene && !instance.TiePreview && IsOnProgram(instance) && instance.TiedSceneIds.Contains(ties.PreviewSceneId, StringComparer.Ordinal);
 
     private static void AddTieFields(Dictionary<string, object?> body, GraphicsPlaylistRow row)
     {
@@ -104,7 +111,7 @@ public sealed partial class GraphicsPlayoutService
                 }
             }
             ClearArmed(Current(epoch));
-            lock (_armGate) { _lastArm = first; _armedKey = retry ? "" : ArmKey(Current(epoch)); }
+            lock (_armGate) { _lastArm = first; _armedKey = retry ? "" : ArmKey(Current(epoch)); _armedCount = Current(epoch).Instances.Count; }
             return first;
         }
         catch (InvalidOperationException ex) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse(ex.Message); }

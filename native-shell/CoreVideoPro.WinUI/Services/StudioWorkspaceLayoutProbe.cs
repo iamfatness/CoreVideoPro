@@ -867,7 +867,7 @@ internal static class StudioWorkspaceLayoutProbe
                     [
                         // Ruling 8: a tied row on air in the Program scene and tied to the Preview scene stays on air; it gets a Preview chip too.
                         new NativeGraphicsInstance { InstanceId = sponsorId, Label = "Sponsor card", TemplateId = "probe", Revision = 1, ProgramRevision = 1, Visibility = "visible", Scope = "scene",
-                            SceneIds = ["program-scene", tiePreviewScene.Key ?? "x"], FollowScene = true },
+                            SceneIds = ["program-scene", tiePreviewScene.Key ?? "x"], FollowScene = true, TieStays = true },
                         new NativeGraphicsInstance { InstanceId = headlineId, Label = "Headline", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = [tiePreviewScene.Key ?? "x"], FollowScene = true, TiePreview = true },
                         new NativeGraphicsInstance { InstanceId = plainId, Label = "Plain note", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = ["elsewhere"], FollowScene = true, TieHold = hold ? "hidden-until-entry" : "" },
                     ],
