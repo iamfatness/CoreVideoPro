@@ -186,6 +186,28 @@ public sealed class GraphicsDocumentStore
             }, cancellation).ConfigureAwait(false);
         } finally { _owner.Release(); }
     }
+    /// <summary>Always writes a copy of the document to <c>&lt;name&gt;.&lt;tag&gt;-&lt;yyyyMMddHHmmss&gt;.bak</c> beside it (<c>-2</c>, <c>-3</c> when that
+    /// name exists), never overwriting, and returns its path. When no document is on disk yet (a clean profile) the copy is an empty show, so there is
+    /// always something to roll back to. Throws when the copy cannot be written, so the caller does not go on without it.</summary>
+    public async Task<string> BackupCopyAsync(string tag, DateTime localNow, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(tag) || tag.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new ArgumentException("Invalid backup tag.", nameof(tag));
+        await _owner.WaitAsync(ct).ConfigureAwait(false);
+        try {
+            return await Task.Run(() => {
+                var directory = Path.GetDirectoryName(_path)!; var name = Path.GetFileName(_path);
+                Directory.CreateDirectory(directory);
+                var stem = Path.Combine(directory, $"{name}.{tag}-{localNow:yyyyMMddHHmmss}");
+                var backup = stem + ".bak";
+                for (var n = 2; File.Exists(backup); n++) backup = $"{stem}-{n}.bak";
+                if (File.Exists(_path)) File.Copy(_path, backup, false);   // never overwrites
+                else using (var file = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    file.Write(JsonSerializer.SerializeToUtf8Bytes(new GraphicsShowDocument(), Options)); file.Flush(true);
+                }
+                return backup;
+            }, ct).ConfigureAwait(false);
+        } finally { _owner.Release(); }
+    }
     private static byte[]? Read(string path)
     {
         if (!File.Exists(path)) return null;

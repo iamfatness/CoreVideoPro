@@ -30,7 +30,12 @@ public static class GraphicsShowFileWords
     public static string NoHotkey(string row, string key, string other) => $"{row}: {key} is used by {other} here; no hotkey set.";
     public static string NeedsTemplate(string row, string design) => $"{row} needs the template {design}.";
     public static string TooMany(int count, string things, int max) => $"This import would give the show {count} {things}; a show holds {max}. Skip {count - max}.";
-    public static string CacheFull(int files) => $"The graphics image folder is full ({files} files). Remove unused designs, then import again.";
+    /// <summary>The one full-cache sentence, used by the planner, the service and the UI. <paramref name="total"/> = files already stored plus the new ones.</summary>
+    public static string CacheFull(int total) => $"The image store holds 256 files; this import needs {total}.";
+    public static string WouldImport(int changes) => $"{changes} items would be imported.";
+    public const string AlreadyRunning = "A show graphics export or import is already running.";
+    public const string LibraryReadOnly = "This graphics library is read-only. Original retained. Nothing was imported.";
+    public static string CouldNotWrite(string reason) => $"Couldn't write the file ({reason}).";
     public static string Different(string id, int version) => $"A different template {id} v{version} is installed here.";
     public static string ReplacedAlready(string name) => $"{name}: another incoming item already replaces the same one here, so this one was added as a copy.";
     public static string LayoutLostRow(string layout, string row) => $"{layout}: {row} is not imported, so the layout no longer shows it.";

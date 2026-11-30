@@ -475,6 +475,8 @@ public sealed partial class GraphicsWorkspaceSession
         catch (Exception ex) when (ex is not OutOfMemoryException) { ImportStatus = ex.Message; return false; }
         finally { ImportBusy = false; Changed?.Invoke(this, EventArgs.Empty); }
     }
+    /// <summary>The graphics image folder this session uses (the show file service stages imported images there).</summary>
+    public string AssetRootPath => AssetRoot;
     private string AssetRoot => _assetRoot ?? Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT") ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics");
 
