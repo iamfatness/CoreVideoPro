@@ -55,39 +55,25 @@ public static class TileNamesSceneMigration
         return (ReferenceEquals(current, rows) ? rows : current, migrated, log);
     }
 
-    /// <summary><c>scene.tiles.names.set</c>; the switch means "Tile names applies in this scene" and never narrows a row silently.
-    /// On: no row creates one (Only this scene); an all-scenes row is already on (no change); an Only row gains the scene; an All except
-    /// row has the scene removed from its list. Off: no row changes nothing; an all-scenes row becomes All except this scene; an Only row
-    /// loses the scene (when that empties it, it becomes All except this scene rather than the all-scenes row an empty list would mean);
-    /// an All except row gains the scene. A full list (16 scenes) is left as it is.</summary>
+    /// <summary><c>scene.tiles.names.set</c>. The switch means exactly "a cut into this scene enters the Tile names row", which only an
+    /// "Only in" row that lists the scene does. On: no row creates one (Only this scene); an Only row gains the scene; an untied or All
+    /// except row (neither enters on a cut) becomes Only this scene, and nothing wider. Off: an Only row loses the scene (when that empties
+    /// it, the row becomes untied: manual Show only); any other row already reads off and is left as it is. A full list (16 scenes) is left
+    /// as it is.</summary>
     public static IReadOnlyList<GraphicsPlaylistRow> ToggleTie(IReadOnlyList<GraphicsPlaylistRow> rows, string sceneId, string sceneName, bool on, Func<string> defaultTileNameTemplate)
     {
-        var row = rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
-        if (on) return Add(rows, sceneId, sceneName, defaultTileNameTemplate, narrowAllScenes: false) ?? rows;
-        if (row is null) return rows;
-        var tie = new GraphicsSceneTie(sceneId, Clamp(sceneName));
-        var ties = row.SceneTies;
-        GraphicsSceneTies? next;
-        if (ties is null) next = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [tie] };
-        else if (ties.Mode == GraphicsSceneTies.Except)
-        {
-            if (ties.Scenes.Any(s => s.SceneId == sceneId) || ties.Scenes.Count >= GraphicsSceneTies.MaxScenes) return rows;
-            next = ties with { Scenes = [.. ties.Scenes, tie] };
-        }
-        else
-        {
-            var kept = ties.Scenes.Where(s => s.SceneId != sceneId).ToArray();
-            if (kept.Length == ties.Scenes.Count) return rows;
-            next = kept.Length == 0 ? new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [tie] } : ties with { Scenes = kept };
-        }
-        return Replace(rows, row, row with { SceneTies = next });
+        if (on) return Add(rows, sceneId, sceneName, defaultTileNameTemplate) ?? rows;
+        if (rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { SceneTies: { Mode: GraphicsSceneTies.Only } ties } row) return rows;
+        var kept = ties.Scenes.Where(s => s.SceneId != sceneId).ToArray();
+        if (kept.Length == ties.Scenes.Count) return rows;
+        return Replace(rows, row, row with { SceneTies = kept.Length == 0 ? null : ties with { Scenes = kept } });
     }
 
-    /// <summary>True when Tile names applies in this scene by its row: all scenes (null ties), the scene is in an Only list, or an All except
-    /// list does not hold it. No row reads false. This is the Sources switch and <c>previewTilesNamesOn</c>.</summary>
+    /// <summary>True exactly when a cut into this scene enters the Tile names row: the row is "Only in" and lists the scene. An untied row
+    /// (manual Show only), an "All except" row (global) and no row read false. This is the Sources switch and <c>previewTilesNamesOn</c>.</summary>
     public static bool Tied(IReadOnlyList<GraphicsPlaylistRow> rows, string sceneId) =>
-        rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is { } row &&
-        (row.SceneTies is not { } ties || ties.Scenes.Any(s => s.SceneId == sceneId) == (ties.Mode == GraphicsSceneTies.Only));
+        rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is { SceneTies: { Mode: GraphicsSceneTies.Only } ties } &&
+        ties.Scenes.Any(s => s.SceneId == sceneId);
 
     /// <summary>Scenes whose legacy per-tile name line (<c>NameEachTile</c>) can be turned off now, after the migration flag is set. A scene is
     /// covered only when a cut into it would enter the row: the Tile names row lists it in Only (an untied row enters on no cut, and an All
@@ -107,8 +93,8 @@ public static class TileNamesSceneMigration
     public static bool WaitsForTileNamesMigration(bool p2Running, bool p2Attempted, bool p2Flag, int playlistCount, int layoutCount) =>
         p2Running || !p2Flag && !p2Attempted && playlistCount > 0 && layoutCount > 0;
 
-    /// <summary>Adds the scene to the Only ties (creating the row), or removes it from an except list. Null when the Only list is full.</summary>
-    private static IReadOnlyList<GraphicsPlaylistRow>? Add(IReadOnlyList<GraphicsPlaylistRow> rows, string sceneId, string sceneName, Func<string> defaultTileNameTemplate, bool narrowAllScenes = true)
+    /// <summary>Adds the scene to the Only ties, creating the row; an untied or All except row becomes Only this scene. Null when the Only list is full.</summary>
+    private static IReadOnlyList<GraphicsPlaylistRow>? Add(IReadOnlyList<GraphicsPlaylistRow> rows, string sceneId, string sceneName, Func<string> defaultTileNameTemplate)
     {
         var row = rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
         var tie = new GraphicsSceneTie(sceneId, Clamp(sceneName));
@@ -119,13 +105,7 @@ public static class TileNamesSceneMigration
             return [.. rows, new GraphicsPlaylistRow { Id = id, Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = defaultTileNameTemplate(), TemplateVersion = 1,
                 SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [tie] } }];
         }
-        if (row.SceneTies is { Mode: GraphicsSceneTies.Except } except)
-        {
-            var kept = except.Scenes.Where(s => s.SceneId != sceneId).ToArray();
-            return kept.Length == except.Scenes.Count ? rows : Replace(rows, row, row with { SceneTies = kept.Length == 0 ? null : except with { Scenes = kept } });
-        }
-        if (row.SceneTies is null && !narrowAllScenes) return rows;   // an all-scenes row already applies here
-        var scenes = row.SceneTies?.Scenes ?? [];
+        var scenes = row.SceneTies is { Mode: GraphicsSceneTies.Only } only ? only.Scenes : [];
         if (scenes.Any(s => s.SceneId == sceneId)) return rows;
         if (scenes.Count >= GraphicsSceneTies.MaxScenes) return null;
         return Replace(rows, row, row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [.. scenes, tie] } });

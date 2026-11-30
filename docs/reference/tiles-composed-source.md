@@ -202,10 +202,11 @@ guard works" from "every tick refuses `Conflict` while quietly taking the
 registry mutex 60x/s").
 
 > **Retired by P4 (2026-11, ruling 10).** The per-tile name line below is no longer reachable from the shell. "Name each tile" is
-> now the Tile names row (graphics rail). `scene.tiles.names.set` keeps its id; the switch means "Tile names applies in this scene":
-> on adds the scene to the row's "Only in" ties (creating the row when absent; an all-scenes row is already on; an "All except" row has
-> the scene removed from its list), off removes it (an all-scenes row, or an Only row that empties, becomes "All except" this scene),
-> and the operator's action also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same effective state.
+> now the Tile names row (graphics rail). `scene.tiles.names.set` keeps its id; the switch means exactly "a cut into this scene enters
+> the Tile names row", which only an "Only in" row that lists the scene does (an untied row, which is manual Show only, and an
+> "All except" row read off in every scene). On adds the scene to the row's Only ties (creating the row when absent; an untied or
+> All except row becomes Only this scene, nothing wider); off removes it (the last one leaves the row untied). The operator's action
+> also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same state.
 > A one-time, flag-guarded migration (`NameEachTileMigrated`, `TileNamesSceneMigrationRunner`, backup tag `pre-name-each-tile`, one
 > document write, logged in `launch.log`, not run on a read-only EngineHost console) turns each scene that had the option on into a
 > tie. An untied ("All scenes") Tile names row enters on no cut, so it becomes "Only in" the migrated scenes, and the Manage notice

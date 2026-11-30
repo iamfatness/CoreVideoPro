@@ -19,38 +19,40 @@ public sealed class TileNamesSceneMigrationEffectiveTests : IDisposable
     private static (string, string, bool)[] Scenes(params (string, string, bool)[] s) => s;
     private static (string, string, bool)[] On(params string[] ids) => ids.Select(id => (id, id, true)).ToArray();
 
-    // ---- I3 ----
+    // ---- round 3: the switch means "a cut into this scene enters the row" ----
     [Fact]
-    public void AnAllScenesRowReadsOnAndOnIsANoOp()
+    public void AnUntiedRowReadsOffAndOnMakesItOnlyThisScene()
     {
         var all = new[] { Row("tn", GraphicsPlaylistRow.TileNames) };
-        Assert.True(TileNamesSceneMigration.Tied(all, "s1"));
-        Assert.Same(all, TileNamesSceneMigration.ToggleTie(all, "s1", "One", true, Style));
+        Assert.False(TileNamesSceneMigration.Tied(all, "s1"));
+        var on = TileNamesSceneMigration.ToggleTie(all, "s1", "One", true, Style);
+        Assert.Equal(GraphicsSceneTies.Only, on.Single().SceneTies!.Mode);
+        Assert.Equal([("s1", "One")], on.Single().SceneTies!.Scenes.Select(s => (s.SceneId, s.SceneName)));
+        Assert.True(TileNamesSceneMigration.Tied(on, "s1")); Assert.False(TileNamesSceneMigration.Tied(on, "s2"));
+        Assert.True(on.Single().IsValid);
     }
 
     [Fact]
-    public void OffOnAnAllScenesRowBecomesAllExceptThisScene()
+    public void OffOnAnUntiedOrAllExceptRowChangesNothing()
     {
         var all = new[] { Row("tn", GraphicsPlaylistRow.TileNames) };
-        var off = TileNamesSceneMigration.ToggleTie(all, "s1", "One", false, Style);
-        var ties = off.Single().SceneTies!;
-        Assert.Equal(GraphicsSceneTies.Except, ties.Mode);
-        Assert.Equal([("s1", "One")], ties.Scenes.Select(s => (s.SceneId, s.SceneName)));
-        Assert.False(TileNamesSceneMigration.Tied(off, "s1")); Assert.True(TileNamesSceneMigration.Tied(off, "s2"));
-        Assert.True(off.Single().IsValid);
-    }
-
-    [Fact]
-    public void OffOnAnExceptRowAddsTheSceneAndOnAnOnlyRowAddsIt()
-    {
+        Assert.Same(all, TileNamesSceneMigration.ToggleTie(all, "s1", "One", false, Style));
         var except = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("except", "s9")) };
-        Assert.Equal(["s9", "s1"], TileNamesSceneMigration.ToggleTie(except, "s1", "One", false, Style).Single().SceneTies!.Scenes.Select(s => s.SceneId));
+        Assert.Same(except, TileNamesSceneMigration.ToggleTie(except, "s1", "One", false, Style));
+        Assert.False(TileNamesSceneMigration.Tied(except, "s1"));
+    }
+
+    [Fact]
+    public void OnAnOnlyRowAddsTheSceneAndTheLastOffUntiesTheRow()
+    {
         var only = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("only", "s9")) };
         Assert.False(TileNamesSceneMigration.Tied(only, "s1"));
-        Assert.Equal(["s9", "s1"], TileNamesSceneMigration.ToggleTie(only, "s1", "One", true, Style).Single().SceneTies!.Scenes.Select(s => s.SceneId));
+        var on = TileNamesSceneMigration.ToggleTie(only, "s1", "One", true, Style);
+        Assert.Equal(["s9", "s1"], on.Single().SceneTies!.Scenes.Select(s => s.SceneId));
+        var off = TileNamesSceneMigration.ToggleTie(TileNamesSceneMigration.ToggleTie(on, "s1", "One", false, Style), "s9", "Nine", false, Style);
+        Assert.Null(off.Single().SceneTies);
     }
 
-    // Round 2 N2: an untied row enters on no cut, so the migration converts it to Only in the named scenes, and says so.
     [Fact]
     public void AnUntiedRowBecomesOnlyInTheNamedScenesAndALogLineSaysSo()
     {
