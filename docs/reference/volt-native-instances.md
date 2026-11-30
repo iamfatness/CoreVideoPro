@@ -58,7 +58,15 @@ reference (`template-in-use`, decided by the instance owner first) and unknown v
 (`template-not-found`); `template-library-busy` is retryable. Verified encoded assets stay
 in the content-addressed pool.
 The catalog includes the exact definition and canonical SHA-256 for lossless
-save/export; shell reconstruction of omitted defaults is not authoritative.
+save/export; shell reconstruction of omitted defaults is not authoritative. Each
+declarative catalog row IS the exact document plus only the core's own keys
+(`runtime`, `thumbnail`, `packageRoot`, `pack`, `builtIn`, `tileName`,
+`manifestHash`), sent once; there is no separate `definition` copy (P4 final review
+I3 halved every graphics reply). The shells rebuild the exact document by dropping
+exactly those keys (`NativeGraphicsTemplateCatalogConverter.CoreKeys`, Mac
+`GraphicsState.coreCatalogKeys`); a template document may not carry them, and
+`GraphicsTemplateRegistry.CatalogRowIsTheDocumentPlusOnlyTheCoresKeys` pins the
+set. A `definition` field, when an older core sends one, still wins.
 
 `graphics.template.install` also accepts a local `packagePath` ZIP/`.cvgraphics`
 archive through the shell/API gateway. A separate bounded input worker validates

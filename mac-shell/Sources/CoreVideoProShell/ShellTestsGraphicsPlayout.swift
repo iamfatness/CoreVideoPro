@@ -114,6 +114,7 @@ extension ShellTests {
     static var graphicsPlayoutCases: [(String, () -> Void)] {
         [
             ("graphics-playout/vectors", testGraphicsPlayoutVectors),
+            ("graphics-playout/catalog-row-is-the-document", testGraphicsCatalogRowIsTheDocument),
             ("graphics-playout/show-new-row", testGraphicsShowNewRowTranscript),
             ("graphics-playout/show-existing-unchanged", testGraphicsShowExistingUnchanged),
             ("graphics-playout/show-existing-changed-updates-cue-copy", testGraphicsShowExistingChanged),
@@ -153,6 +154,24 @@ extension ShellTests {
     }
 
     // ── vectors ────────────────────────────────────────────────────────────
+
+    /// P4 final review I3: the core sends each template document once (the row itself, no duplicate `definition`); the exact document is
+    /// the row without the core's keys, an explicit `definition` still wins, and a compatibility preset has none.
+    static func testGraphicsCatalogRowIsTheDocument() {
+        let document: JSONObject = ["schemaVersion": 1, "templateId": "t", "templateVersion": 2, "name": "T", "family": "lower-third",
+                                    "metadata": ["tileName": "full"], "fields": [["id": "name", "type": "string"]], "layers": [] as [Any]]
+        var row = document
+        for (key, value) in ["runtime": "declarative", "thumbnail": ["state": "pending"], "packageRoot": "/p", "pack": ["id": "p"],
+                             "builtIn": true, "tileName": "full", "manifestHash": "ab"] as JSONObject { row[key] = value }
+        var explicit = row; explicit["definition"] = ["templateId": "exact"]
+        let preset: JSONObject = ["templateId": "broadcast", "templateVersion": 1, "runtime": "compatibility"]
+        let state = GraphicsState(node: ["schemaVersion": 1, "coreEpoch": "e", "templates": [row, explicit, preset]])
+        expectEqual(state.templates.count, 3, "three catalog rows")
+        expectEqual((state.templates[0].definition as NSDictionary?)?.isEqual(to: document), true, "the row without the core's keys is the document")
+        expectEqual(state.templates[0].fields.map(\.id), ["name"], "fields still read from the row")
+        expectEqual(state.templates[1].definition?["templateId"] as? String, "exact", "an explicit definition wins")
+        expectEqual(state.templates[2].definition == nil, true, "a compatibility preset has no definition")
+    }
 
     static func testGraphicsPlayoutVectors() {
         var checked = 0

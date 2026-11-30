@@ -139,10 +139,13 @@ void GraphicsTemplateRegistry::publishLocked() {
   for (const auto& preset : {"compact-solid", "minimal-accent", "broadcast"})
     catalog.emplace_back(Json::Object{{"templateId", preset}, {"templateVersion", 1}, {"name", preset}, {"family", "lower-third"}, {"runtime", "compatibility"},{"thumbnail",thumbnail({preset,1})}});
   for (const auto& [key, definition] : definitions_) {
+    // The row IS the exact package document plus the core's own keys below
+    // (runtime, thumbnail, packageRoot, pack, builtIn, tileName, manifestHash),
+    // sent once. A document may not carry any of those keys, so the shells
+    // rebuild the exact document for save/export by dropping exactly them (P4
+    // final review I3: the old duplicate `definition` copy doubled every
+    // graphics reply). Keep the shells' key lists in step when adding a key.
     auto row = definition->document().asObject(); row["runtime"] = "declarative";
-    // Exact package document for save/export. Typed UI descriptors cannot
-    // reconstruct omitted defaults or round-trip arbitrary metadata faithfully.
-    row["definition"] = definition->document();
     row["thumbnail"]=thumbnail(key);
     const auto origin = origins_.find(key); if (origin != origins_.end()) row["packageRoot"] = origin->second;
     // Built-in style pack templates (slice 11) say which pack they belong to.

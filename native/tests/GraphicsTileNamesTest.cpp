@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1630,4 +1631,91 @@ TEST(GraphicsTileNames, GroupShowLeavesExcludedMembersAloneEvenWhileTheyExit) {
   body = groupRequest("tile-row", "show").get("graphics")->asObject(); body["excludeIds"] = thirtyThree;
   EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
   EXPECT_EQ("invalid-group-trigger", reason(state));
+}
+
+// ---- P4 final review I2: a direct cut into a tied scene ----
+
+// A tied Tile names row keeps its plates pre-created and hidden whatever Program
+// and Preview show (the shell's ruling). The core enters tied graphics only at a
+// cut and only if they exist, so a cut that never passed Preview (Magic Scene,
+// OHG, multiview solo, scene.*, a quick Take) must find the plates and enter them.
+TEST(GraphicsTileNames, DirectCutIntoATiedSceneEntersPlatesThatWerePreCreatedHidden) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  for (const auto& [id, person] : std::vector<std::pair<std::string, int>>{{"a44", 44}, {"b45", 45}}) {
+    auto body = fullPlateBody(bindingOf(state, "zoom:" + std::to_string(person)), "Guest " + std::to_string(person));
+    body["scope"] = "scene"; body["sceneIds"] = Json::Array{"interview"}; body["followScene"] = true;
+    ASSERT_TRUE(state.apply(requestFor(id, "graphics-instance-create", body))) << reason(state);
+  }
+  state.observeProgramScene("opening", true);  // the first scene load is not a cut
+  EXPECT_EQ("hidden", rowFor(state, "a44").getString("visibility"));
+  EXPECT_EQ("hidden", rowFor(state, "b45").getString("visibility"));
+  // Straight to Program: no Preview observation of "interview" ever happened.
+  state.observeProgramScene("interview", true);
+  const auto* cut = state.snapshot().get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(cut && cut->isObject());
+  EXPECT_EQ((std::vector<std::string>{"a44", "b45"}), idsOf(cut->get("entered")));
+  const auto frames = framesFor({44, 45});
+  for (const auto& id : {"a44", "b45"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a44", "b45"}) composed(state, id);
+  state.observeTiles(withAda());
+  for (const auto& id : {"a44", "b45"}) {
+    EXPECT_NE("hidden", rowFor(state, id).getString("visibility")) << id;
+    EXPECT_EQ(rowFor(state, id).getNumber("revision"), rowFor(state, id).getNumber("programRevision")) << id;
+    EXPECT_TRUE(tileOfRow(state, id).get("drawn")->asBool()) << id;
+  }
+  clock = 1000;
+  EXPECT_EQ(2u, platesIn(appended(state, withAda(), frames)).size());
+}
+
+// ---- P4 final review I3: each template document is sent once ----
+
+// A declarative catalog row is the template document plus only the core's own
+// keys. The shells rebuild the exact document by dropping exactly these keys
+// (NativeGraphicsTemplateCatalogConverter.CoreKeys, GraphicsState.coreCatalogKeys):
+// a new core key must be added there too, or save/export would carry it.
+TEST(GraphicsTemplateRegistry, CatalogRowIsTheDocumentPlusOnlyTheCoresKeys) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(loadPacks(state));
+  const std::set<std::string> documentKeys{"schemaVersion", "templateId", "templateVersion", "name", "family", "canvas", "bounds",
+      "fields", "layers", "animations", "brandTokens", "assets", "metadata", "defaultPlacement"};
+  const std::set<std::string> coreKeys{"runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "manifestHash"};
+  size_t declarative = 0;
+  for (const auto& row : state.snapshot().get("templates")->asArray()) {
+    if (row.getString("runtime") != "declarative") continue;
+    ++declarative;
+    EXPECT_EQ(nullptr, row.get("definition")) << row.getString("templateId") << ": the document is sent once";
+    for (const auto& [key, _] : row.asObject())
+      EXPECT_TRUE(documentKeys.count(key) || coreKeys.count(key)) << row.getString("templateId") << ": unexpected catalog key " << key;
+    for (const char* key : {"schemaVersion", "templateId", "templateVersion", "name", "family"}) EXPECT_NE(nullptr, row.get(key)) << key;
+  }
+  EXPECT_GE(declarative, 70u);
+}
+
+// Measurement (no budget asserted): what every graphics reply and status poll
+// serializes for the shipped catalog, and how long the stringify takes.
+TEST(GraphicsTemplateRegistry, CatalogSnapshotBench) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(loadPacks(state));
+  constexpr int runs = 50;
+  size_t rows = 0, templateBytes = 0, snapshotBytes = 0;
+  double snapshotUs = 0, templatesUs = 0, wholeUs = 0;
+  for (int i = 0; i < runs; ++i) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto snapshot = state.snapshot();
+    const auto t1 = std::chrono::steady_clock::now();
+    const auto* templates = snapshot.get("templates");
+    templateBytes = templates->stringify().size();
+    const auto t2 = std::chrono::steady_clock::now();
+    snapshotBytes = snapshot.stringify().size();
+    const auto t3 = std::chrono::steady_clock::now();
+    rows = templates->asArray().size();
+    snapshotUs += std::chrono::duration<double, std::micro>(t1 - t0).count();
+    templatesUs += std::chrono::duration<double, std::micro>(t2 - t1).count();
+    wholeUs += std::chrono::duration<double, std::micro>(t3 - t2).count();
+  }
+  std::printf("[catalog-snapshot-bench] rows=%zu templatesBytes=%zu templatesStringifyUs=%.1f snapshotBytes=%zu snapshotStringifyUs=%.1f snapshotCopyUs=%.1f (mean of %d)\n",
+      rows, templateBytes, templatesUs / runs, snapshotBytes, wholeUs / runs, snapshotUs / runs, runs);
+  EXPECT_GT(templateBytes, 0u);
 }

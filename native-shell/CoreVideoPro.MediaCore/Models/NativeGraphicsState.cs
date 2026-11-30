@@ -25,6 +25,9 @@ public sealed record NativeGraphicsState
     public IReadOnlyList<NativeGraphicsSource> Sources { get; init; } = [];
     public string SourceBindingStatus { get; init; } = "unavailable";
     public NativeGraphicsResourceBudget? ResourceBudgetAtStatePublication { get; init; }
+    /// <summary>The catalog. Each declarative row is the template document plus the core's own keys, sent once (P4 final review I3); the
+    /// converter keeps the row so <see cref="NativeGraphicsTemplate.Definition"/> can give the exact document back.</summary>
+    [JsonConverter(typeof(NativeGraphicsTemplateCatalogConverter))]
     public IReadOnlyList<NativeGraphicsTemplate> Templates { get; init; } = [];
     public IReadOnlyList<NativeGraphicsTemplateInstall> TemplateInstalls { get; init; } = [];
     public long EncodedTemplateAssetBytes { get; init; }
@@ -145,7 +148,14 @@ public sealed record NativeGraphicsTemplate
     [JsonPropertyName("tileName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TileNameWire { get; init; }
     public string Runtime { get; init; } = "";
     public string ManifestHash { get; init; } = "";
-    public JsonElement? Definition { get; init; }
+    private JsonElement? _definition;
+    private JsonElement? _catalogRow;
+    /// <summary>The exact package document (save, export, reinstall, equality checks). A core that sends <c>definition</c> (older cores, the
+    /// contract fixtures) has it used as given; the current core sends the document once, as the row itself, and this is that row without
+    /// the core's own keys (<see cref="NativeGraphicsTemplateCatalogConverter.CoreKeys"/>), built on first read. Compatibility presets: null.</summary>
+    public JsonElement? Definition { get => _definition ??= NativeGraphicsTemplateCatalogConverter.DocumentOf(_catalogRow, Runtime); init => _definition = value; }
+    /// <summary>The raw catalog row this template was read from (set by <see cref="NativeGraphicsTemplateCatalogConverter"/>).</summary>
+    [JsonIgnore] internal JsonElement? CatalogRow { get => _catalogRow; init => _catalogRow = value; }
     public string PackageRoot { get; init; } = "";
     public JsonElement? Canvas { get; init; }
     public JsonElement? Bounds { get; init; }
@@ -161,6 +171,52 @@ public sealed record NativeGraphicsTemplate
     public bool BuiltIn { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
 }
+/// <summary>Reads the catalog keeping each row (so <see cref="NativeGraphicsTemplate.Definition"/> can be rebuilt from it); writes it as a
+/// plain list.</summary>
+public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IReadOnlyList<NativeGraphicsTemplate>>
+{
+    /// <summary>The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A template
+    /// document may not carry any of them (the core refuses unknown top-level keys), so dropping them gives the document back exactly.
+    /// Pinned on the core side by GraphicsTemplateRegistry.CatalogRowIsTheDocumentPlusOnlyTheCoresKeys.</summary>
+    public static readonly IReadOnlySet<string> CoreKeys = new HashSet<string>(StringComparer.Ordinal) { "runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "manifestHash" };
+
+    public override IReadOnlyList<NativeGraphicsTemplate> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return [];
+        if (reader.TokenType != JsonTokenType.StartArray) throw new JsonException("templates must be an array");
+        var list = new List<NativeGraphicsTemplate>();
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) {
+            var row = JsonElement.ParseValue(ref reader);
+            if (row.ValueKind != JsonValueKind.Object) throw new JsonException("a template row must be an object");
+            var template = row.Deserialize<NativeGraphicsTemplate>(options) ?? throw new JsonException("a template row is null");
+            list.Add(row.TryGetProperty("definition", out _) ? template : template with { CatalogRow = row });
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<NativeGraphicsTemplate> value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        foreach (var template in value) JsonSerializer.Serialize(writer, template, options);
+        writer.WriteEndArray();
+    }
+
+    /// <summary>The template document inside a declarative catalog row: every key but the core's own, in the row's order. Null for no row
+    /// or a compatibility preset.</summary>
+    public static JsonElement? DocumentOf(JsonElement? row, string runtime)
+    {
+        if (row is not { ValueKind: JsonValueKind.Object } value || runtime != "declarative") return null;
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer)) {
+            writer.WriteStartObject();
+            foreach (var property in value.EnumerateObject()) if (!CoreKeys.Contains(property.Name)) property.WriteTo(writer);
+            writer.WriteEndObject();
+        }
+        using var document = JsonDocument.Parse(buffer.WrittenMemory);
+        return document.RootElement.Clone();
+    }
+}
+
 public sealed record NativeGraphicsThumbnail
 {
     public string State { get; init; }="not-requested";
