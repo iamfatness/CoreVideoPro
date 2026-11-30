@@ -19,6 +19,12 @@ public sealed class GraphicsTemplateCatalogCacheTests
     private static NativeGraphicsTemplate Template(string id, int version, string name) =>
         NativeGraphicsTemplateCatalogConverter.ReadRow(JsonDocument.Parse(FullRow(id, version, name)).RootElement.Clone(), Web);
 
+    private static NativeGraphicsState SummaryWithPacks(string epoch, long revision, object[] packs, params object[] rows) =>
+        JsonSerializer.Deserialize<NativeGraphicsState>(JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, coreEpoch = epoch, templatesRevision = revision, templatesByFetch = true, templates = rows, templatePacks = packs
+        }, Web), Web)!;
+
     private static NativeGraphicsState Summary(string epoch, long revision, params (string Id, long Revision)[] rows) =>
         JsonSerializer.Deserialize<NativeGraphicsState>(JsonSerializer.Serialize(new
         {
@@ -32,22 +38,29 @@ public sealed class GraphicsTemplateCatalogCacheTests
         public readonly ConcurrentDictionary<string, (long Revision, string Name)> Rows = new();
         public readonly ConcurrentQueue<IReadOnlyList<NativeGraphicsTemplateKey>> Fetches = new();
         public readonly ConcurrentQueue<NativeGraphicsTemplateCatalogFetchResult> Refusals = new();
-        public Task<NativeGraphicsTemplateCatalogFetchResult> Fetch(IReadOnlyList<NativeGraphicsTemplateKey> keys, CancellationToken _)
+        /// <summary>When set, the fetch with this 1-based number waits for it.</summary>
+        public (int Call, TaskCompletionSource Gate)? Hold;
+        public async Task<NativeGraphicsTemplateCatalogFetchResult> Fetch(IReadOnlyList<NativeGraphicsTemplateKey> keys, CancellationToken _)
         {
             Fetches.Enqueue(keys);
-            if (Refusals.TryDequeue(out var refusal)) return Task.FromResult(refusal);
+            if (Hold is { } hold && Fetches.Count == hold.Call) await hold.Gate.Task;
+            return Answer(keys);
+        }
+        private NativeGraphicsTemplateCatalogFetchResult Answer(IReadOnlyList<NativeGraphicsTemplateKey> keys)
+        {
+            if (Refusals.TryDequeue(out var refusal)) return refusal;
             var found = keys.Where(key => Rows.ContainsKey(key.TemplateId)).Select(key =>
                 new NativeGraphicsTemplateCatalogEntry(key, Rows[key.TemplateId].Revision, Template(key.TemplateId, 1, Rows[key.TemplateId].Name))).ToList();
-            return Task.FromResult(new NativeGraphicsTemplateCatalogFetchResult
+            return new NativeGraphicsTemplateCatalogFetchResult
             {
                 Accepted = true, Templates = found, Missing = keys.Where(key => !Rows.ContainsKey(key.TemplateId)).ToList()
-            });
+            };
         }
     }
 
     private static readonly List<TimeSpan> NoDelays = [];
     private static GraphicsTemplateCatalogCache CacheFor(FakeCore core, Func<bool>? yieldTo = null, List<TimeSpan>? waits = null) =>
-        new(core.Fetch, yieldTo, wait => { (waits ?? NoDelays).Add(wait); return Task.Delay(1); });
+        new(core.Fetch, yieldTo, (wait, _) => { lock (waits ?? NoDelays) (waits ?? NoDelays).Add(wait); return Task.Delay(1); });
 
     [Fact]
     public void AFullCatalogPassesThroughUntouchedAndNothingIsFetched()
@@ -123,7 +136,7 @@ public sealed class GraphicsTemplateCatalogCacheTests
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (waits.Count < 3 && DateTime.UtcNow < deadline) await Task.Delay(5);
         Assert.Empty(core.Fetches);                              // nothing sent while the operator lane is busy
-        Assert.All(waits.ToArray(), wait => Assert.Equal(GraphicsTemplateCatalogCache.YieldDelay, wait));
+        lock (waits) Assert.All(waits.ToArray(), wait => Assert.Equal(GraphicsTemplateCatalogCache.YieldDelay, wait));
         Volatile.Write(ref busy, false);
         await cache.Idle;
         Assert.Single(core.Fetches);
@@ -137,11 +150,11 @@ public sealed class GraphicsTemplateCatalogCacheTests
         for (var i = 0; i < 4; i++) core.Refusals.Enqueue(NativeGraphicsTemplateCatalogFetchResult.Refuse("template-catalog-fetch-failed: timeout"));
         var waits = new List<TimeSpan>();
         var logged = new List<string>();
-        var cache = new GraphicsTemplateCatalogCache(core.Fetch, delay: wait => { waits.Add(wait); return Task.CompletedTask; }, log: logged.Add);
+        var cache = new GraphicsTemplateCatalogCache(core.Fetch, delay: (wait, _) => { waits.Add(wait); return Task.CompletedTask; }, log: logged.Add);
         cache.Apply(Summary("e", 1, ("a", 1)));
         await cache.Idle;
         Assert.Equal(new[] { 1.0, 4, 16, 16 }, waits.Select(wait => wait.TotalSeconds));
-        Assert.Single(logged);
+        Assert.Equal(2, logged.Count);   // the first failure, and the switch to every 16 s (review M2)
         Assert.Equal(5, core.Fetches.Count);
         Assert.Single(cache.Apply(Summary("e", 1, ("a", 1)))!.Templates);
     }
@@ -165,6 +178,122 @@ public sealed class GraphicsTemplateCatalogCacheTests
         cache.Apply(summary);
         await cache.Idle;
         return Assert.Single(cache.Apply(summary)!.Templates).Name;
+    }
+
+    // ---- F.0 fix I1: the summary is the authority for existence; full rows join as a whole ----
+
+    [Fact]
+    public async Task EveryListedTemplateIsInTheSummaryFromTheFirstSnapshotAndCompleteSaysWhenTheRowsAreIn()
+    {
+        var core = new FakeCore();
+        core.Rows["a"] = (1, "A1"); core.Rows["b"] = (1, "B1");
+        var cache = CacheFor(core);
+        var first = cache.Apply(Summary("e", 1, ("a", 1), ("b", 1)))!;
+        Assert.Empty(first.Templates);
+        Assert.False(first.TemplatesComplete);
+        Assert.Equal(new[] { "a", "b" }, first.TemplateSummary.Select(t => t.TemplateId));
+        Assert.All(first.TemplateSummary, t => Assert.True(t.SummaryOnly));
+        Assert.True(first.HasTemplate("b", 1));
+        Assert.Equal("declarative", first.SummaryOf("a", 1)!.Runtime);
+        await cache.Idle;
+        var done = cache.Apply(Summary("e", 1, ("a", 1), ("b", 1)))!;
+        Assert.True(done.TemplatesComplete);
+        Assert.All(done.TemplateSummary, t => Assert.False(t.SummaryOnly));
+        // A moved row: still listed and published (stale), but the catalog is not complete until it is refetched.
+        core.Hold = (core.Fetches.Count + 1, new TaskCompletionSource());
+        core.Rows["b"] = (2, "B2");
+        var moving = cache.Apply(Summary("e", 2, ("a", 1), ("b", 2)))!;
+        Assert.False(moving.TemplatesComplete);
+        Assert.Equal(new[] { "A1", "B1" }, moving.Templates.Select(t => t.Name));
+        core.Hold.Value.Gate.SetResult();
+        await cache.Idle;
+        Assert.True(cache.Apply(Summary("e", 2, ("a", 1), ("b", 2)))!.TemplatesComplete);
+    }
+
+    [Fact]
+    public async Task AddedRowsJoinTheCatalogTogetherSoNoConsumerSeesHalfAPack()
+    {
+        var core = new FakeCore();
+        core.Rows["a"] = (1, "A1");
+        var cache = CacheFor(core);
+        cache.Apply(Summary("e", 1, ("a", 1)));
+        await cache.Idle;
+        var pack = Enumerable.Range(0, 10).Select(i => ($"news-{i}", 2L)).ToArray();
+        foreach (var (id, _) in pack) core.Rows[id] = (2, id);
+        var gate = new TaskCompletionSource();
+        core.Hold = (core.Fetches.Count + 2, gate);           // the second page of the pack waits
+        var summary = Summary("e", 2, [("a", 1), .. pack]);
+        cache.Apply(summary);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (core.Fetches.Count < 3 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        var half = cache.Apply(summary)!;                     // page one (8 rows) is in, page two is not
+        Assert.Equal(new[] { "a" }, half.Templates.Select(t => t.TemplateId));
+        Assert.Equal(11, half.TemplateSummary.Count);
+        Assert.False(half.TemplatesComplete);
+        gate.SetResult();
+        await cache.Idle;
+        var whole = cache.Apply(summary)!;
+        Assert.Equal(11, whole.Templates.Count);
+        Assert.True(whole.TemplatesComplete);
+    }
+
+    [Fact]
+    public void SummaryRowsCarryTheirPackSoTileNamesPickTheRowsOwnPackBeforeAnythingIsFetched()
+    {
+        var core = new FakeCore();
+        var gate = new TaskCompletionSource();
+        core.Hold = (1, gate);
+        var cache = CacheFor(core);
+        object Row(string id, string? tileName = null) => tileName is null
+            ? new { templateId = id, templateVersion = 1, revision = 1, builtIn = true }
+            : new { templateId = id, templateVersion = 1, revision = 1, builtIn = true, tileName };
+        var packs = new object[]
+        {
+            new { id = "news", name = "News", genre = "news", version = "1", state = "ready", templates = new[] { "news-lower-third", "news-tile-name", "news-tile-name-compact" } },
+            new { id = "minimal-line", name = "Minimal line", genre = "minimal", version = "1", state = "ready", templates = new[] { "minimal-line-tile-name", "minimal-line-tile-name-compact" } },
+        };
+        var state = cache.Apply(SummaryWithPacks("e", 1, packs, Row("minimal-line-tile-name", "full"), Row("minimal-line-tile-name-compact", "compact"),
+            Row("news-lower-third"), Row("news-tile-name", "full"), Row("news-tile-name-compact", "compact")))!;
+        Assert.Empty(state.Templates);
+        Assert.Equal("news", state.SummaryOf("news-lower-third", 1)!.Pack!.Id);
+        var row = new GraphicsPlaylistRow { Id = "names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "news-lower-third", TemplateVersion = 1 };
+        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+        Assert.Equal(("news-tile-name", "news-tile-name-compact"), (pair.Full, pair.Compact));
+        gate.SetResult();
+    }
+
+    [Fact]
+    public async Task ANewEpochCancelsARetryWaitSoTheNewCoresCatalogFillsAtOnce()
+    {
+        var core = new FakeCore();
+        core.Rows["a"] = (1, "A1");
+        for (var i = 0; i < 3; i++) core.Refusals.Enqueue(NativeGraphicsTemplateCatalogFetchResult.Refuse("template-catalog-fetch-failed: timeout"));
+        var cache = new GraphicsTemplateCatalogCache(core.Fetch, delay: (wait, token) => Task.Delay(wait == GraphicsTemplateCatalogCache.RetryDelays[0] ? wait : TimeSpan.FromSeconds(60), token));
+        cache.Apply(Summary("old", 1, ("a", 1)));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (core.Fetches.Count < 2 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.Equal(2, core.Fetches.Count);                  // now in the long (4 s → 60 s here) wait
+        while (core.Refusals.TryDequeue(out _)) { }
+        var started = DateTime.UtcNow;
+        cache.Apply(Summary("new", 1, ("a", 1)));
+        await cache.Idle.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
+        Assert.Single(cache.Apply(Summary("new", 1, ("a", 1)))!.Templates);
+    }
+
+    [Fact]
+    public async Task ArrivalIsAnnouncedOncePerFillNotOncePerPage()
+    {
+        var core = new FakeCore();
+        var rows = Enumerable.Range(0, 20).Select(i => ($"t{i:00}", 1L)).ToArray();
+        foreach (var (id, _) in rows) core.Rows[id] = (1, id);
+        var cache = CacheFor(core);
+        var arrivals = 0;
+        cache.CatalogArrived += () => Interlocked.Increment(ref arrivals);
+        cache.Apply(Summary("e", 1, rows));
+        await cache.Idle;
+        Assert.Equal(3, core.Fetches.Count);
+        Assert.Equal(1, arrivals);
     }
 
     [Fact]

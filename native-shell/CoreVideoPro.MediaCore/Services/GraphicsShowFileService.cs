@@ -34,14 +34,33 @@ public sealed class GraphicsShowFileService
     private readonly string _appVersion;
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<string> _hex6;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private int _busy;
+    /// <summary>F.0 fix I1: how long export and import wait for the template catalog to finish filling before saying it is still loading.</summary>
+    public static readonly TimeSpan CatalogWait = TimeSpan.FromSeconds(2);
 
     public GraphicsShowFileService(GraphicsWorkspaceLibrary library, GraphicsDesignService designs, GraphicsPlayoutService playout, Func<string> assetRoot,
         Func<NativeGraphicsState?> observe, Func<IReadOnlyDictionary<string, string>> scenes, string appVersion, Func<DateTimeOffset> now, Func<string> hex6,
-        long cacheByteLimit = DefaultCacheByteLimit)
+        long cacheByteLimit = DefaultCacheByteLimit, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         (_library, _designs, _playout, _assetRoot, _observe, _scenes, _appVersion, _now, _hex6) = (library, designs, playout, assetRoot, observe, scenes, appVersion, now, hex6);
         _cacheByteLimit = cacheByteLimit;
+        _delay = delay ?? ((wait, token) => Task.Delay(wait, token));
+    }
+
+    /// <summary>F.0 fix I1: the observed state once its template catalog is complete, waiting at most <see cref="CatalogWait"/> (in 50 ms
+    /// steps). Returns the last state seen; the caller says "still loading" when it is still incomplete. No core: returned at once.</summary>
+    private async Task<NativeGraphicsState?> CatalogAsync(CancellationToken ct)
+    {
+        var waited = TimeSpan.Zero;
+        var state = _observe();
+        while (state is { TemplatesComplete: false } && waited < CatalogWait)
+        {
+            await _delay(TimeSpan.FromMilliseconds(50), ct);
+            waited += TimeSpan.FromMilliseconds(50);
+            state = _observe();
+        }
+        return state;
     }
 
     /// <summary>The graphics folder's <c>exports</c> folder: where an export with no destination writes, and the only place the control API reads from.</summary>
@@ -62,14 +81,12 @@ public sealed class GraphicsShowFileService
     public async Task<GraphicsShowExportPlan> PlanExportAsync(GraphicsShowExportOptions options)
     {
         await _library.LoadAsync();
-        return WithRoots(GraphicsShowExport.Select(_library.Document, options, Context()));
+        return WithRoots(GraphicsShowExport.Select(_library.Document, options, Context(await CatalogAsync(CancellationToken.None))));
     }
 
-    private GraphicsShowExportContext Context()
-    {
-        var state = _observe();
-        return new(state?.Templates ?? [], state?.TemplatePacks ?? [], _scenes(), _library.EffectivePalette, _appVersion, _now());
-    }
+    private GraphicsShowExportContext Context(NativeGraphicsState? state) =>
+        new(state?.Templates ?? [], state?.TemplatePacks ?? [], _scenes(), _library.EffectivePalette, _appVersion, _now(),
+            CatalogLoading: state is { TemplatesComplete: false });
 
     /// <summary>The export plan carries each image's package root as the design recorded it. A design without one keeps its images in the session image
     /// folder; the writer opens them from there when the file exists. An image that is nowhere stays empty (only the built-in logo resolves without a root).</summary>
@@ -122,8 +139,10 @@ public sealed class GraphicsShowFileService
             GraphicsShowPackage package;
             try { package = await GraphicsShowPackageReader.ReadAsync(path, ct); }
             catch (GraphicsShowPackageException ex) { return new(false, ex.Message, null, null); }
-            if (CoreNeeded(package)) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
-            var plan = GraphicsShowImportPlanner.Plan(package, new(_library.Document, _observe()?.Templates ?? [], _scenes(), _hex6, CachedAssets(out _)), choices);
+            var state = await CatalogAsync(ct);
+            if (CoreNeeded(package, state)) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
+            if (state is { TemplatesComplete: false }) return new(false, GraphicsShowFileWords.CatalogLoading, null, null);
+            var plan = GraphicsShowImportPlanner.Plan(package, new(_library.Document, state?.Templates ?? [], _scenes(), _hex6, CachedAssets(out _)), choices);
             var revision = ShowRevision(_library.Document);
             return plan.Blocking.Count > 0
                 ? new(false, string.Join(" ", plan.Blocking), null, plan) { ShowRevision = revision }
@@ -137,8 +156,8 @@ public sealed class GraphicsShowFileService
         GraphicsShowPackageHash.Sha256Hex(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, GraphicsDocumentStore.JsonOptions));
 
     /// <summary>The package names built-in templates and the live catalog holds none (the core is down): its style packs cannot be checked.</summary>
-    private bool CoreNeeded(GraphicsShowPackage package) =>
-        package.Manifest.BuiltInTemplates.Count > 0 && (_observe()?.Templates is not { Count: > 0 });
+    private static bool CoreNeeded(GraphicsShowPackage package, NativeGraphicsState? state) =>
+        package.Manifest.BuiltInTemplates.Count > 0 && (state?.TemplateSummary is not { Count: > 0 });
 
     private List<string> CachedAssets(out long bytes)
     {
@@ -172,11 +191,13 @@ public sealed class GraphicsShowFileService
         if (!string.Equals(package.PackageSha256, expected, StringComparison.OrdinalIgnoreCase)) return new(false, GraphicsShowFileWords.FileChanged, null, null);
         // The core is needed when the package, or the show it is imported into (the backup writes its built-in references), uses built-in templates.
         var original = _library.Document;
-        if (CoreNeeded(package) || (_observe()?.Templates is not { Count: > 0 } && GraphicsBuiltInTemplates.NeedsCatalog(original))) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
+        var state = await CatalogAsync(ct);
+        if (CoreNeeded(package, state) || (state?.TemplateSummary is not { Count: > 0 } && GraphicsBuiltInTemplates.NeedsCatalog(original))) return new(false, GraphicsShowFileWords.CoreNeeded, null, null);
+        if (state is { TemplatesComplete: false }) return new(false, GraphicsShowFileWords.CatalogLoading, null, null);
         if (expectedShowRevision is not null && !string.Equals(ShowRevision(original), expectedShowRevision, StringComparison.Ordinal))
             return new(false, GraphicsShowFileWords.ShowChanged, null, null);
         var cached = CachedAssets(out var cachedBytes);
-        var plan = GraphicsShowImportPlanner.Plan(package, new(original, _observe()?.Templates ?? [], _scenes(), _hex6, cached), choices);
+        var plan = GraphicsShowImportPlanner.Plan(package, new(original, state?.Templates ?? [], _scenes(), _hex6, cached), choices);
         if (plan.Blocking.Count > 0 || plan.Result is null)
             return new(false, plan.Blocking.Count > 0 ? string.Join(" ", plan.Blocking) : GraphicsShowFileWords.Unreadable, null, plan);
         if (plan.Changes == 0) return new(true, GraphicsShowFileWords.NothingToImport, null, plan);
@@ -194,7 +215,7 @@ public sealed class GraphicsShowFileService
         string backupPath;
         try
         {
-            var whole = WithRoots(GraphicsShowExport.Select(original, new GraphicsShowExportOptions("Before import", null), Context()));
+            var whole = WithRoots(GraphicsShowExport.Select(original, new GraphicsShowExportOptions("Before import", null), Context(state)));
             if (whole.Refusal is { } refusal) throw new InvalidDataException(refusal);
             var folder = Path.Combine(_library.GraphicsFolder, "backups");
             Directory.CreateDirectory(folder);

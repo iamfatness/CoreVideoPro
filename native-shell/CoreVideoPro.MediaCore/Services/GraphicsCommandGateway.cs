@@ -246,7 +246,8 @@ public static class GraphicsCommandRequest
             if (action == "graphics.instance.create")
             {
                 if (!(Template(Text(body, "templateId")) && Number(body, "templateVersion") == 1) &&
-                    !observed.Templates.Any(t => t.TemplateId == Text(body, "templateId") && t.TemplateVersion == Number(body, "templateVersion") && t.Runtime == "declarative")) return false;
+                    // F.0 fix I1: installed means the core lists it now (the summary), whether or not its full row has been fetched.
+                    !observed.TemplateSummary.Any(t => t.TemplateId == Text(body, "templateId") && t.TemplateVersion == Number(body, "templateVersion") && t.Runtime == "declarative")) return false;
                 if (!TieScopeValid(body, Text(body, "scope"))) return false;
             }
             if (action == "graphics.instance.update" && (body.TryGetProperty("scope", out _) || body.TryGetProperty("sceneId", out _) || body.TryGetProperty("sceneIds", out _) ||
@@ -271,6 +272,8 @@ public static class GraphicsCommandRequest
                     !image.TryGetProperty("templateVersion",out var imageVersion) || !Integer(imageVersion,1) || imageVersion.GetDouble()>int.MaxValue ||
                     !image.TryGetProperty("assetId",out var asset) || asset.ValueKind!=JsonValueKind.String) return false;
                 var package=observed.Templates.FirstOrDefault(t=>t.TemplateId==imageId.GetString() && t.TemplateVersion==imageVersion.GetDouble());
+                // F.0 fix I1: listed but not fetched yet: say so rather than call the package unavailable.
+                if(package is null && observed.TemplateSummary.Any(t=>t.TemplateId==imageId.GetString() && t.TemplateVersion==imageVersion.GetDouble())) {error=GraphicsShowFileWords.CatalogLoading;return false;}
                 if(package?.Definition is not { } definition || !definition.TryGetProperty("assets",out var assets) || !assets.EnumerateArray().Any(a=>a.GetProperty("id").GetString()==asset.GetString())) {error="graphics-image-package-unavailable";return false;}
             }
             if (body.TryGetProperty("binding", out var binding))
@@ -317,13 +320,17 @@ public static class GraphicsCommandRequest
             {
                 if (fields.ValueKind != JsonValueKind.Object) return false;
                 var instance = observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"));
-                var template = observed.Templates.FirstOrDefault(t => t.TemplateId ==
-                    (NamesItsTemplate(action) ? Text(body, "templateId") : instance?.TemplateId) &&
-                    t.TemplateVersion == (body.TryGetProperty("templateVersion",out _) ? Number(body,"templateVersion") : instance?.TemplateVersion));
+                var fieldsTemplateId = NamesItsTemplate(action) ? Text(body, "templateId") : instance?.TemplateId;
+                double? fieldsVersion = body.TryGetProperty("templateVersion",out _) ? Number(body,"templateVersion") : instance?.TemplateVersion;
+                var template = observed.Templates.FirstOrDefault(t => t.TemplateId == fieldsTemplateId && t.TemplateVersion == fieldsVersion);
+                // F.0 fix I1: a declarative template the core lists whose full row is still being fetched: the field names and values go
+                // to the core, whose validation is authoritative, instead of being refused here as compatibility fields.
+                var unfetched = template is null && observed.TemplateSummary.Any(t => t.TemplateId == fieldsTemplateId && t.TemplateVersion == fieldsVersion && t.Runtime == "declarative");
                 var fieldNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var field in fields.EnumerateObject())
                 {
                     if (!fieldNames.Add(field.Name)) return false;
+                    if (unfetched) continue;
                     if (template?.Runtime == "declarative")
                     {
                         var descriptor = template.Fields.FirstOrDefault(f => f.Id == field.Name);
@@ -338,7 +345,7 @@ public static class GraphicsCommandRequest
                 if (style.ValueKind != JsonValueKind.Object) return false;
                 var templateId = NamesItsTemplate(action) ? Text(body, "templateId") :
                     observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.TemplateId;
-                var declarative = observed.Templates.Any(t => t.TemplateId == templateId && t.Runtime == "declarative");
+                var declarative = observed.TemplateSummary.Any(t => t.TemplateId == templateId && t.Runtime == "declarative");
                 var current = observed.Instances.FirstOrDefault(i => i.InstanceId == Text(body, "instanceId"))?.Style
                     ?? LowerThirdAppearance.FromPreset(Text(body, "templateId"));
                 var merged = JsonSerializer.SerializeToElement(current, JsonOptions).EnumerateObject()

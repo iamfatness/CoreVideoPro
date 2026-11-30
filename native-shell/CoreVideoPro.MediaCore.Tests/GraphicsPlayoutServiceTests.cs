@@ -122,6 +122,37 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
     private IEnumerable<string> Actions => Commands.Select(c => c.Action);
     private IEnumerable<JsonElement> Bodies(string action) => Commands.Where(c => c.Action == action).Select(c => c.Body);
 
+    /// <summary>F.0 fix I1: right after a core restart or an install, the summary lists a template whose full row is still being fetched.
+    /// An operator press never waits for that fetch and never reinstalls it: it uses the show's own pin and goes straight to the core.</summary>
+    [Fact] public async Task CueOfAListedTemplateWhoseRowIsStillBeingFetchedNeitherReinstallsNorWaits()
+    {
+        const string pinned = "design-guest-a1b2c3";
+        var row = new GraphicsPlaylistRow { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", TemplateId = pinned, TemplateVersion = 1 };
+        await new GraphicsDocumentStore(Path.Combine(_directory, "show.json")).SaveAsync(new GraphicsShowDocument {
+            Playlist = [row], Templates = [new GraphicsSavedTemplate(pinned, 1, Hash(pinned), JsonSerializer.SerializeToElement(new { templateId = pinned, templateVersion = 1 }))] });
+        var listed = Template(pinned, "lower-third", "declarative") with { SummaryOnly = true };
+        _state = _state with { TemplateSummary = [.. _state.Templates, listed], TemplatesComplete = false };
+        var (_, service) = Build();
+        var result = await service.EnsureInstanceAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.True(result.Accepted, result.Reason);
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.template.install" or "graphics.template.list" or "graphics.template.remove");
+        Assert.Empty(_delays);
+        Assert.Contains(_state.Instances, i => i.TemplateId == pinned);
+    }
+
+    [Fact] public async Task CueOfAListedTemplateWithNoPinWhileRowsArriveSaysGraphicsAreStillLoading()
+    {
+        var row = new GraphicsPlaylistRow { Id = "lt", Kind = GraphicsPlaylistRow.Guest, Name = "News lower third", TemplateId = "news-lower-third", TemplateVersion = 1 };
+        await new GraphicsDocumentStore(Path.Combine(_directory, "show.json")).SaveAsync(new GraphicsShowDocument { Playlist = [row] });
+        _state = _state with { TemplateSummary = [.. _state.Templates, Template("news-lower-third", "lower-third", "declarative") with { SummaryOnly = true, BuiltIn = true }], TemplatesComplete = false };
+        var (_, service) = Build();
+        var result = await service.EnsureInstanceAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(result.Accepted);
+        Assert.Equal("News lower third: " + GraphicsShowFileWords.CatalogLoading, result.Reason);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.template.install");
+        Assert.DoesNotContain("not installed", result.Reason);
+    }
+
     [Fact] public async Task PlaylistReinstallEvictsUnusedDesignVersionsWhenTheLibraryIsFull()
     {
         const string pinned = "design-guest-a1b2c3";

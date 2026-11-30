@@ -24,6 +24,7 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
     private int _packages;
     private GraphicsShowFileService _service = null!;
     private Func<NativeGraphicsState?>? _observeHook;
+    private int _catalogWaits;
     private Action? _nowHook;
 
     public GraphicsShowFileServiceTests() { Directory.CreateDirectory(_dir); Directory.CreateDirectory(Folder); }
@@ -121,7 +122,8 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
         var designs = new GraphicsDesignService(library, Invoke, observe, (_, _) => Task.CompletedTask, () => _utc, () => "abc123");
         var playout = new GraphicsPlayoutService(library, Invoke, observe, (span, _) => { _utc += span; return Task.CompletedTask; }, () => _utc);
         _service = new GraphicsShowFileService(library, designs, playout, () => AssetRoot, observe, () => scenes ?? new Dictionary<string, string>(),
-            "1.2.3", () => { _nowHook?.Invoke(); return _clock; }, () => (++_hex).ToString("x6"), _cacheByteLimit);
+            "1.2.3", () => { _nowHook?.Invoke(); return _clock; }, () => (++_hex).ToString("x6"), _cacheByteLimit,
+            (_, _) => { _catalogWaits++; return Task.CompletedTask; });
         return (library, playout);
     }
 
@@ -165,6 +167,69 @@ public sealed class GraphicsShowFileServiceTests : IDisposable
         ? Directory.GetFiles(_dir, "*", SearchOption.AllDirectories).Where(f => !f.StartsWith(Src, StringComparison.Ordinal) && !Path.GetFileName(f).StartsWith("pkg-", StringComparison.Ordinal))
             .Select(f => f + ":" + new FileInfo(f).Length).Order(StringComparer.Ordinal).ToArray() : [];
     private (string Action, JsonElement Body)[] Commands { get { lock (_commands) return [.. _commands]; } }
+
+    // ------------------------------------------------------------------ F.0 fix I1: the catalog still filling
+
+    /// <summary>What an opted-in core's state looks like while the shell is still fetching rows: the summary lists every template, the
+    /// full rows published so far are only <paramref name="visible"/>, and the catalog is not complete.</summary>
+    private NativeGraphicsState Filling(params string[] visible) =>
+        _state with { Templates = _state.Templates.Where(t => visible.Contains(t.TemplateId)).ToArray(), TemplateSummary = _state.Templates, TemplatesComplete = false };
+
+    private static GraphicsShowDocument PinnedBuiltInShow() => new()
+    {
+        Playlist = [Row("a", "Alpha")],
+        // An ordinary playlist save pins every installed template it sees, the curated centered-title included.
+        Templates = [new GraphicsSavedTemplate("centered-title", 1, new string('c', 64), Json("{\"templateId\":\"centered-title\",\"templateVersion\":1}"))],
+    };
+
+    [Fact]
+    public async Task ExportWhileTheCatalogFillsWaitsThenReferencesTheBuiltInNeverCopiesItsPin()
+    {
+        await SaveTarget(PinnedBuiltInShow());
+        Build();
+        _observeHook = () => _catalogWaits < 3 ? Filling("compact-solid") : _state;
+        var plan = await _service.PlanExportAsync(new GraphicsShowExportOptions("Filling", null));
+        Assert.Null(plan.Refusal);
+        Assert.Equal(3, _catalogWaits);
+        Assert.Contains(plan.Manifest.BuiltInTemplates, t => t.TemplateId == "centered-title");
+        Assert.DoesNotContain(plan.Content.Templates, t => t.TemplateId == "centered-title");
+    }
+
+    [Fact]
+    public async Task ExportWhileTheCatalogIsStillFillingAfterTheWaitSaysSoNeverTemplateGoneOrAPinCopy()
+    {
+        await SaveTarget(PinnedBuiltInShow());
+        Build();
+        _observeHook = () => Filling("compact-solid");
+        var result = await _service.ExportAsync(new GraphicsShowExportOptions("Filling", null), null, false, false);
+        Assert.False(result.Ok);
+        Assert.Equal(GraphicsShowFileWords.CatalogLoading, result.Message);
+        Assert.Equal(40, _catalogWaits);  // 2 s in 50 ms steps, then the honest refusal
+        Assert.False(Directory.Exists(_service.ExportsFolder) && Directory.EnumerateFiles(_service.ExportsFolder).Any());
+        var noPins = new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] };
+        await SaveTarget(noPins);
+        Build();
+        _observeHook = () => Filling("compact-solid");
+        Assert.Equal(GraphicsShowFileWords.CatalogLoading, (await _service.ExportAsync(new GraphicsShowExportOptions("Filling", null), null, false, false)).Message);
+    }
+
+    [Fact]
+    public async Task ImportPreviewWhileTheCatalogFillsNeverReportsAFalseNeedsPack()
+    {
+        await SaveTarget(new GraphicsShowDocument { Playlist = [Row("a", "Alpha")] });
+        Build();
+        var (path, _) = await Package(new GraphicsShowDocument { Playlist = [Row("n", "New")] }); // references the built-in centered-title
+        _observeHook = () => Filling("compact-solid");
+        var loading = await _service.PreviewAsync(path, null);
+        Assert.False(loading.Ok);
+        Assert.Equal(GraphicsShowFileWords.CatalogLoading, loading.Message);
+        Assert.Null(loading.Plan);
+        _catalogWaits = 0;
+        _observeHook = () => _catalogWaits < 2 ? Filling("compact-solid") : _state;
+        var ready = await _service.PreviewAsync(path, null);
+        Assert.True(ready.Ok, ready.Message);
+        Assert.Empty(ready.Plan!.Blocking);
+    }
 
     // ------------------------------------------------------------------ export
 

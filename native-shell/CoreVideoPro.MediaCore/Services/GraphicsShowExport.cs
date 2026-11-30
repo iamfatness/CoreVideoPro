@@ -11,7 +11,9 @@ public sealed record GraphicsShowExportOptions(string ShowName, IReadOnlyCollect
     IReadOnlyDictionary<string, bool>? LeaveOutAddress = null);
 
 public sealed record GraphicsShowExportContext(IReadOnlyList<NativeGraphicsTemplate> Catalog, IReadOnlyList<NativeGraphicsPackStatus> Packs,
-    IReadOnlyDictionary<string, string> LiveSceneNames, GraphicsPalette EffectivePalette, string AppVersion, DateTimeOffset Now);
+    IReadOnlyDictionary<string, string> LiveSceneNames, GraphicsPalette EffectivePalette, string AppVersion, DateTimeOffset Now,
+    // F.0 fix I1: the shell is still fetching template rows the core lists (NativeGraphicsState.TemplatesComplete false).
+    bool CatalogLoading = false);
 
 public sealed record GraphicsShowExportDefinition(string Path, JsonElement Definition, string PackageRoot);
 
@@ -83,6 +85,9 @@ public static class GraphicsShowExport
             {
                 if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design)
                 { if (!designs.Contains(design)) designs.Add(design); continue; }
+                // F.0 fix I1: with rows still arriving, "not in the catalog" proves nothing (a pack template would be copied as a pin, or
+                // called gone). Say so instead; the file service has already waited briefly.
+                if (context.CatalogLoading) return Refused(options, context, GraphicsShowFileWords.CatalogLoading);
                 // Built-ins before pins: an ordinary playlist save pins every installed template it sees, curated looks and pack templates included,
                 // and those are referenced (with their pack), never copied.
                 var entry = context.Catalog.FirstOrDefault(t => t.TemplateId == id && t.TemplateVersion == version);

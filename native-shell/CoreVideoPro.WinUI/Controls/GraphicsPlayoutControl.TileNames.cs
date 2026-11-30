@@ -58,7 +58,7 @@ public sealed partial class GraphicsPlayoutControl
     /// so it is never listed. What the row does is said in one line.</summary>
     private void AddTileNamesFields(GraphicsPlaylistRow row, string id)
     {
-        var catalog = _attached?.GraphicsWorkspace.State?.Templates ?? [];
+        var catalog = _attached?.GraphicsWorkspace.State?.TemplateSummary ?? [];
         var templates = catalog.Where(t => t.TileName == "full")
             .OrderBy(t => t.Pack?.Name ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         var chosen = GraphicsTileNames.Templates(row, catalog).Chosen;

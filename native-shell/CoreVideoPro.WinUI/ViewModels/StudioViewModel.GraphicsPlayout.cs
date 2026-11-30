@@ -211,7 +211,7 @@ public sealed partial class StudioViewModel
 
     /// <summary>The Tile names style a new row gets: the pack most playlist rows use, else minimal-line.</summary>
     internal string GraphicsDefaultTileNameTemplate() =>
-        TileNamesSceneMigration.DefaultTileNameTemplate(_graphicsPlayout?.Playlist ?? [], _bridge.LastSnapshot?.Graphics?.Templates ?? []);
+        TileNamesSceneMigration.DefaultTileNameTemplate(_graphicsPlayout?.Playlist ?? [], _bridge.LastSnapshot?.Graphics?.TemplateSummary ?? []);
 
     /// <summary>The Sources "Name each tile" switch: the same tie change as <c>scene.tiles.names.set</c>; a refusal lands in the status line.</summary>
     private async Task SetTilesNamesFromUiAsync(bool enabled)

@@ -425,15 +425,23 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   graphics reply to the WinUI shell. `MediaCoreSupervisor` opts in at the handshake (`graphicsCatalog: "fetch"`); the snapshot then
   carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision, builtIn?,
   tileName?}`). `GraphicsTemplateCatalogCache` (MediaCore, owned by `MediaCoreBridgeService`) puts the full rows back into
-  `NativeGraphicsState.Templates` in `SyncCoreAsync`, before `PublishSnapshot` and before the reply reaches the caller, so every
-  consumer (Designer, Builder, packs, export/import, tile names, playout, the gateway) reads the full catalog exactly as before and
-  none of them changed. Rows whose summary revision moved are fetched with `graphics-template-catalog-fetch` (8 per request, see
+  `NativeGraphicsState.Templates` in `SyncCoreAsync`, before `PublishSnapshot` and before the reply reaches the caller, and consumers that
+  need template documents (Designer, Builder, packs, export/import, row fields, thumbnails) read them there. **Existence is the summary (fix I1):** `NativeGraphicsState.TemplateSummary` lists
+  every template the core lists in that snapshot (the fetched full row, or a summary-only row with id, version, revision, runtime,
+  builtIn, tileName and the pack from `templatePacks`), and "is it installed / built in / a tile-name template / which pack" reads it,
+  never `Templates`: the gateway's create check, Cue's installed check, tile names and the default tile-name style. `Templates` is
+  published as a whole: rows added since the last complete fill (cold start, respawn, install, pack load) join together once all have
+  arrived, so no consumer sees half a pack; `TemplatesComplete` says every listed row is fetched at its current revision. An operator
+  Cue never waits for the fetch and never reinstalls a template the summary lists: it uses the show's pin (or a compatibility preset's
+  known shape) and the core validates; with neither it says "Graphics are still loading. Try again in a moment." P5 export, import
+  preview and import apply wait up to 2 s for `TemplatesComplete`, then refuse with that same sentence, never "template gone", a
+  silent pin copy or a false "needs pack". Rows whose summary revision moved are fetched with `graphics-template-catalog-fetch` (8 per request, see
   `volt-native-instances.md`) on a background loop that never sends while an operator command is waiting or in flight
   (`MediaCoreSyncScheduler.CommandActive`); operator commands never wait for it. A moved row keeps its previous full row until the new
-  one arrives; a row never fetched yet (cold start, new epoch, a fresh install) is left out until it arrives, never shown without its
-  fields and layers; a row the summary drops is gone at once. Arrival triggers one immediate poll so the rows show without waiting for
-  the timer. A failed fetch retries after 1, 4 and 16 s, then every 16 s (logged once to `media-core.log`). A new core epoch, or the
-  core stopping, drops the cache. The **Mac shell does not opt in** and still reads the full catalog from every snapshot (option (b)
+  one arrives; a row never fetched yet (cold start, new epoch, a fresh install) stays out of `Templates` until its whole added set
+  arrives, never shown without its fields and layers; a row the summary drops is gone at once. Arrival triggers one immediate poll so the rows show without waiting for
+  the timer (once per fill, not per page). A failed fetch is logged to `media-core.log`, then retried after 1, 4 and 16 s and every
+  16 s after that. A new core epoch, or the core stopping, drops the cache and cancels any retry wait. The **Mac shell does not opt in** and still reads the full catalog from every snapshot (option (b)
   of F.0; the Swift catalog readers and their scripted-core tests were left untouched). The control API's raw `native.graphics`
   observation shows the summary rows for an opted-in core.
 - **Row thumbnails (shell, P2).** `GraphicsRowThumbnails` (MediaCore) asks for each playlist row's picture and

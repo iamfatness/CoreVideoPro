@@ -46,6 +46,8 @@ public static class GraphicsShowFileWords
     public static string ImportStopped(string reason) => $"The import stopped ({reason}).";
     public static string AfterSave(string reason) => $"The import is saved, but a follow-up step failed: {reason}";
     /// <summary>Export with no live catalog: built-in templates and style pack templates cannot be told apart from the show's own.</summary>
+    /// <summary>F.0 fix I1: the shell is still fetching the core's template rows (cold start, core restart, a new install or pack).</summary>
+    public const string CatalogLoading = "Graphics are still loading. Try again in a moment.";
     public const string CoreNeededForExport = "Start the media core so CoreVideo Pro can check which templates ship with it and which style packs the show uses. Nothing was exported.";
     /// <summary>An incoming row whose graphic a row here already drives (one Caption, one Tile names, one Web page per browser source, one row per feed).</summary>
     public static string OneRowDrivesGraphic(string row, string what, string holder) =>

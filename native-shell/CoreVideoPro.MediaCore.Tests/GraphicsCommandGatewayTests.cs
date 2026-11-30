@@ -82,6 +82,20 @@ public sealed class GraphicsCommandGatewayTests
         Assert.Equal("C:/verified-cache", input.GetProperty("packageRoot").GetString());
         Assert.Equal("{\"schemaVersion\":1}", input.GetProperty("manifest").GetString());
     }
+    /// <summary>F.0 fix I1: a template the core lists (summary) whose full row is still being fetched is installed: create is accepted and
+    /// its fields go to the core, which validates them.</summary>
+    [Fact]
+    public void CreateForAnInstalledTemplateWhoseRowIsStillBeingFetchedIsAccepted()
+    {
+        var request = Request("\"templateId\":\"corporate-lower-third\",\"templateVersion\":1,\"scope\":\"global\",\"fields\":{\"name\":\"Guest\",\"role\":\"Host\"}");
+        var filling = Observed with { Templates = [], TemplatesComplete = false,
+            TemplateSummary = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true, SummaryOnly = true }] };
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", request, filling, out var command, out _, out var error), error);
+        Assert.Equal("Host", command!.ExtensionData!["graphics"].GetProperty("fields").GetProperty("role").GetString());
+        var gone = filling with { TemplateSummary = [] };
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", request, gone, out _, out _, out _));
+    }
+
     [Fact]
     public void DeclarativeTemplateMustBeAdvertisedAndCannotAcceptIgnoredCompatibilitySliders()
     {

@@ -117,7 +117,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         {
             // A Tile names row thumbnails its FULL template (the row's own, or its pack's pair when it has not chosen one) with the first
             // plate's name, else a sample name, so the row shows its look before anybody is routed.
-            var pair = GraphicsTileNames.Templates(row, state.Templates);
+            var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
             (templateId, version) = (pair.Full, pair.FullVersion);
             representative = firstPlate is { } plate ? GraphicsTileNames.Entry(row, plate) : new GraphicsPlaylistEntry(row.Id, "zoom:sample", SampleTileName, "");
             row = row with { FollowSources = true, Image = null }; // the plate's text is the person's, never the row's own fields

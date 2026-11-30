@@ -522,7 +522,7 @@ public sealed partial class GraphicsPlayoutService
         if (tileNames) {
             var plate = PlatesOf(row.Id).FirstOrDefault(p => p.SourceId == entry.SourceId);
             if (plate is null) return Refuse(entry.SourceId.Length == 0 ? NobodyNamedReason : $"{row.Name}: nobody is named for that source.");
-            var pair = GraphicsTileNames.Templates(row, state.Templates);
+            var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
             (templateId, version) = plate.HasTitle ? (pair.Full, pair.FullVersion) : (pair.Compact, pair.CompactVersion);
             (compactId, compactVersion) = (pair.Compact, pair.CompactVersion);
             if (existingPlate is not null && (existingPlate.TemplateId != templateId || existingPlate.TemplateVersion != version)) {
@@ -538,6 +538,15 @@ public sealed partial class GraphicsPlayoutService
         if (templateId.Length == 0) return Refuse($"{row.Name} has no graphic yet. Choose an image or template for it first.");
         var pin = _library.Document.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
         var installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
+        if (installed is null && state.HasTemplate(templateId, version)) {
+            // F.0 fix I1: the core lists it (the summary is current) but its full row is still being fetched. An operator press never
+            // waits for that and never reinstalls: it uses the shell's own pin, or the preset's known shape, and the core validates.
+            installed = pin is not null ? NativeGraphicsTemplateCatalogConverter.FromDocument(pin.Definition, pin.ManifestHash, pin.PackageRoot, Json)
+                : GraphicsBuiltInTemplates.Compatibility.Contains(templateId) && version == 1
+                    ? new NativeGraphicsTemplate { TemplateId = templateId, TemplateVersion = 1, Name = templateId, Family = "lower-third", Runtime = "compatibility" }
+                    : null;
+            if (installed is null) return Refuse($"{row.Name}: {GraphicsShowFileWords.CatalogLoading}");
+        }
         if (installed is null && pin is not null) {
             // A full library evicts unused design versions first (the same evictor as the design lifecycle).
             var (landed, refusal) = await GraphicsTemplateInstall.RunAsync(Send, () => Current(epoch), _delay, _utcNow,
@@ -547,7 +556,7 @@ public sealed partial class GraphicsPlayoutService
             installed = landed;
         }
         if (installed is null) return Refuse($"{row.Name}: template {templateId} v{version} is not installed in this core. Open it in Design to import it.");
-        if (pin is not null && pin.ManifestHash != installed.ManifestHash) return Refuse($"{row.Name}: the installed template differs from its saved pin. Program is unchanged.");
+        if (pin is not null && !installed.BodyFromPin && pin.ManifestHash != installed.ManifestHash) return Refuse($"{row.Name}: the installed template differs from its saved pin. Program is unchanged.");
         state = Current(epoch);
         var declarative = installed.Runtime == "declarative";
         // The row's own resolved fields are the operator-edit baseline of this revision (Update.cs RecordAired);
@@ -812,6 +821,7 @@ public sealed partial class GraphicsPlayoutService
 /// one version, retries the install once.</summary>
 internal static class GraphicsTemplateInstall
 {
+    private static readonly JsonSerializerOptions InstallJson = new(JsonSerializerDefaults.Web);
     public const string LibraryFull = "The graphics library is full. Delete designs you no longer use, or remove graphics from the playlist.";
 
     public static async Task<(NativeGraphicsTemplate? Installed, NativeGraphicsOperationResult? Refusal)> RunAsync(
@@ -840,6 +850,9 @@ internal static class GraphicsTemplateInstall
             if (!listed.Accepted) return (null, listed);
             var state = current();
             installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
+            // F.0 fix I1: once the core lists it, the manifest just installed is its document; never wait for the catalog fetch.
+            if (installed is null && state.HasTemplate(templateId, version))
+                installed = NativeGraphicsTemplateCatalogConverter.FromDocument(JsonDocument.Parse(manifest).RootElement.Clone(), "", packageRoot, InstallJson);
             if (installed is null && state.TemplateInstalls.FirstOrDefault(i => i.RequestId == requestId && i.State == "failed") is { } failed)
                 return (null, new() { RequestId = requestId, Reason = failed.Reason == "template-library-capacity" ? LibraryFull : $"The template could not be installed ({failed.Reason})." });
         } while (installed is null && utcNow() < limit);

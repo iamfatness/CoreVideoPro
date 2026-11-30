@@ -29,6 +29,23 @@ public sealed record NativeGraphicsState
     /// converter keeps the row so <see cref="NativeGraphicsTemplate.Definition"/> can give the exact document back.</summary>
     [JsonConverter(typeof(NativeGraphicsTemplateCatalogConverter))]
     public IReadOnlyList<NativeGraphicsTemplate> Templates { get; init; } = [];
+    private IReadOnlyList<NativeGraphicsTemplate>? _templateSummary;
+    /// <summary>F.0 fix I1: every template the core lists in THIS snapshot, always current. Decide "is it installed / built in / which
+    /// version / a tile-name template / which pack" from this, never from <see cref="Templates"/>. For a core that sends the full catalog
+    /// this is <see cref="Templates"/>. For an opted-in core (<see cref="Services.GraphicsTemplateCatalogCache"/>) each entry is the
+    /// fetched full row when the shell has one, otherwise a summary-only row (<see cref="NativeGraphicsTemplate.SummaryOnly"/>: id,
+    /// version, revision, runtime, builtIn, tileName and pack, no fields, layers or definition).</summary>
+    [JsonIgnore] public IReadOnlyList<NativeGraphicsTemplate> TemplateSummary { get => _templateSummary ?? Templates; init => _templateSummary = value; }
+    /// <summary>F.0 fix I1: false while the shell is still fetching full rows the summary lists (cold start, core respawn, an install, a
+    /// pack load) or rows whose revision moved. While false, <see cref="Templates"/> is the last complete catalog the shell had (rows
+    /// added since are not in it yet; removed rows are gone). A consumer that needs template documents (export, import) waits briefly
+    /// and then says "Graphics are still loading"; existence decisions use <see cref="TemplateSummary"/> and never wait.</summary>
+    [JsonIgnore] public bool TemplatesComplete { get; init; } = true;
+    /// <summary>The core lists this template version (from <see cref="TemplateSummary"/>).</summary>
+    public bool HasTemplate(string templateId, int templateVersion) => SummaryOf(templateId, templateVersion) is not null;
+    /// <summary>This template version as the core lists it now (<see cref="TemplateSummary"/>), full or summary-only.</summary>
+    public NativeGraphicsTemplate? SummaryOf(string templateId, int templateVersion) =>
+        TemplateSummary.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == templateVersion);
     public IReadOnlyList<NativeGraphicsTemplateInstall> TemplateInstalls { get; init; } = [];
     public long EncodedTemplateAssetBytes { get; init; }
     public long EncodedTemplateAssetLimit { get; init; }
@@ -179,6 +196,13 @@ public sealed record NativeGraphicsTemplate
     public NativeGraphicsTemplatePack? Pack { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool BuiltIn { get; init; }
+    /// <summary>F.0 fix I1: a <see cref="NativeGraphicsState.TemplateSummary"/> row built from the core's summary (no fields, layers or
+    /// definition), or a body the shell supplied from its own pin while the core's full row is still being fetched
+    /// (<see cref="BodyFromPin"/>).</summary>
+    [JsonIgnore] public bool SummaryOnly { get; init; }
+    /// <summary>F.0 fix I1: the document is the shell's saved pin (or the manifest it just installed), not the core's fetched row; the
+    /// manifest hash is the pin's and was not checked against the core.</summary>
+    [JsonIgnore] public bool BodyFromPin { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
 }
 /// <summary>Reads the catalog keeping each row (so <see cref="NativeGraphicsTemplate.Definition"/> can be rebuilt from it); writes it as a
@@ -217,6 +241,11 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
         foreach (var template in value) JsonSerializer.Serialize(writer, template, options);
         writer.WriteEndArray();
     }
+
+    /// <summary>F.0 fix I1: a declarative template built from a document the shell holds (a saved pin, or the manifest it just installed), for
+    /// an operator press that must not wait for the catalog fetch. <see cref="NativeGraphicsTemplate.Definition"/> is that document.</summary>
+    public static NativeGraphicsTemplate FromDocument(JsonElement document, string manifestHash, string packageRoot, JsonSerializerOptions options) =>
+        ReadRow(document, options) with { Runtime = "declarative", ManifestHash = manifestHash, PackageRoot = packageRoot, BodyFromPin = true };
 
     /// <summary>The template document inside a declarative catalog row: every key but the core's own, in the row's order. Null for no row
     /// or a compatibility preset.</summary>
