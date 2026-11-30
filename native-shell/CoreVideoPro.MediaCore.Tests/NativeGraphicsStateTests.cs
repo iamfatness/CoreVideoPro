@@ -29,6 +29,23 @@ public sealed class NativeGraphicsStateTests
         Assert.Equal("Example", template.ExtensionData!["metadata"].GetProperty("publisher").GetString());
     }
     [Fact]
+    public void ParsesTilePlateState()
+    {
+        using var response = JsonDocument.Parse("""
+            {"ok":true,"snapshot":{"health":null,"profile":null,"graphics":{
+              "schemaVersion":1,"coreEpoch":"test-core","instances":[
+                {"instanceId":"plate","tile":{"compactTemplateId":"news-signal-tile-name-compact","compactTemplateVersion":1,"state":"shown","variant":"compact","drawn":true}},
+                {"instanceId":"plain","tile":null}],
+              "templates":[{"templateId":"news-signal-tile-name","templateVersion":1,"name":"N","family":"lower-third","runtime":"declarative","tileName":"full"}]}}}
+            """);
+        var wire = CoreProtocolParser.TryParseWireState(response); Assert.NotNull(wire);
+        var graphics = NativeMediaCoreStateMapper.MapNativeWireStateToSnapshot(0, 0, wire).Graphics!;
+        var tile = graphics.Instances.Single(i => i.InstanceId == "plate").Tile!;
+        Assert.Equal(("news-signal-tile-name-compact", 1, "shown", "compact", true), (tile.CompactTemplateId, tile.CompactTemplateVersion, tile.State, tile.Variant, tile.Drawn));
+        Assert.Null(graphics.Instances.Single(i => i.InstanceId == "plain").Tile);
+        Assert.Equal("full", Assert.Single(graphics.Templates).TileName);
+    }
+    [Fact]
     public void DraftAcceptedCuePendingCueAndProgramStayDistinctAcrossTheActualWireMapper()
     {
         using var response = JsonDocument.Parse("""

@@ -140,6 +140,9 @@ public sealed record NativeGraphicsTemplate
     public int TemplateVersion { get; init; }
     public string Name { get; init; } = "";
     public string Family { get; init; } = "";
+    /// <summary>P4: "full" or "compact" on a tile-name template, else "".</summary>
+    [JsonIgnore] public string TileName { get => TileNameWire ?? ""; init => TileNameWire = string.IsNullOrEmpty(value) ? null : value; }
+    [JsonPropertyName("tileName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TileNameWire { get; init; }
     public string Runtime { get; init; } = "";
     public string ManifestHash { get; init; } = "";
     public JsonElement? Definition { get; init; }
@@ -213,6 +216,9 @@ public sealed record NativeGraphicsSource
     public bool VideoOn { get; init; }
 }
 
+/// <summary>State is shown, not-in-scene, one-up, too-small or not-bound; Variant is full, compact or "".</summary>
+public sealed record NativeGraphicsTile(string CompactTemplateId, int CompactTemplateVersion, string State, string Variant, bool Drawn);
+
 public sealed record NativeGraphicsInstance
 {
     public string Label {get;init;}="";
@@ -256,6 +262,9 @@ public sealed record NativeGraphicsInstance
     /// <summary>The core says this tied row is on Program and stays on air through the next cut (not played out by a PlayOutOthers layout, not displaced by a rider). The core's own planCut; the shell only displays it.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool TieStays { get; init; }
     public string SourceId { get; init; } = "";
+    /// <summary>P4: the core's tile-plate state for a plate instance; null on every other instance.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NativeGraphicsTile? Tile { get; init; }
     public SourceInstanceIdentity? Binding { get; init; }
     public SourceInstanceIdentity? ProgramBinding { get; init; }
     public string BindingState { get; init; } = "unbound";

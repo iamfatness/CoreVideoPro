@@ -73,7 +73,7 @@ public sealed class GraphicsSceneTiesModelTests : IDisposable
     }
 
     [Fact]
-    public void OnlyTiesRefusedOnGuestNamesListWebPageCaptionAndTileNames()
+    public void OnlyTiesRefusedOnGuestNamesListWebPageAndCaption()
     {
         var variants = new[] { new GraphicsPlaylistVariant { Id = "v1", Name = "One" } };
         GraphicsPlaylistRow Row(string kind, IReadOnlyList<GraphicsPlaylistVariant>? v = null) => new() { Id = "r", Name = "Row", Kind = kind, Variants = v ?? [], SceneTies = Interview };
@@ -81,9 +81,17 @@ public sealed class GraphicsSceneTiesModelTests : IDisposable
         Assert.Equal("Row shows more than one graphic; use All except.", GraphicsSceneTieRules.Refusal(Row(GraphicsPlaylistRow.Title, variants), GraphicsSceneTies.Only));
         Assert.Equal("Web page and Caption rows follow no scene yet.", GraphicsSceneTieRules.Refusal(Row(GraphicsPlaylistRow.WebPage), GraphicsSceneTies.Except));
         Assert.Equal("Web page and Caption rows follow no scene yet.", GraphicsSceneTieRules.Refusal(Row(GraphicsPlaylistRow.Caption), GraphicsSceneTies.Only));
-        Assert.Equal("Tile names follow scenes with smart tile names.", GraphicsSceneTieRules.Refusal(Row(GraphicsPlaylistRow.TileNames), GraphicsSceneTies.Except));
         Assert.Null(GraphicsSceneTieRules.Refusal(Row(GraphicsPlaylistRow.Logo), GraphicsSceneTies.Only));
         Assert.False(Row(GraphicsPlaylistRow.Guest).IsValid);
+    }
+
+    [Fact]
+    public void TileNamesRowAcceptsOnlyAndExcept()
+    {
+        var row = new GraphicsPlaylistRow { Id = "r", Name = "Tiles", Kind = GraphicsPlaylistRow.TileNames, SceneTies = Interview };
+        Assert.Null(GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only));
+        Assert.Null(GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Except));
+        Assert.True(row.IsValid); Assert.True((row with { SceneTies = Interview with { Mode = GraphicsSceneTies.Except } }).IsValid);
     }
 
     [Fact]

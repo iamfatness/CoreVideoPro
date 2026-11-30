@@ -6,12 +6,11 @@ namespace CoreVideoPro.MediaCore.Services;
 /// The shell configures and displays; the core decides what enters and exits on a cut.</summary>
 public static class GraphicsSceneTieRules
 {
-    /// <summary>Why this row cannot take these ties, or null. "Only in" is for single-instance rows; Web page, Caption and Tile names
-    /// rows have no core instance a cut could drive yet.</summary>
+    /// <summary>Why this row cannot take these ties, or null. "Only in" is for single-instance rows; Web page and Caption rows have no
+    /// core instance a cut could drive. A Tile names row is one group and takes both modes (P4).</summary>
     public static string? Refusal(GraphicsPlaylistRow row, string mode)
     {
         if (row.IsNonInstance) return "Web page and Caption rows follow no scene yet.";
-        if (row.Kind == GraphicsPlaylistRow.TileNames) return "Tile names follow scenes with smart tile names.";
         if (mode == GraphicsSceneTies.Only && (row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants))
             return $"{row.Name} shows more than one graphic; use All except.";
         return null;

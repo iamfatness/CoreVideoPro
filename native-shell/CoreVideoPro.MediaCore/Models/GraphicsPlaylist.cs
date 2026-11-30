@@ -15,9 +15,13 @@ public sealed record GraphicsPlaylistRow
     /// <summary>P1 Task 11: the two rows that are not native graphics instances. A Web page row shows a browser source as the
     /// downstream key (a scene route layer); a Caption row pushes a caption cue. Neither has a template or a Preview stage.</summary>
     public const string WebPage = "webPage", Caption = "caption";
-    /// <summary>P2 Task 8: the Tile names row, one group graphic (one plate per tile, P4). In P2 it is a configurable stub:
-    /// Show is refused with <see cref="GraphicsTileNamesStub.NotYet"/> and no instance is ever created.</summary>
+    /// <summary>The Tile names row: one group graphic, one plate per named person (P4). P2 shipped it as a stub
+    /// (<see cref="GraphicsTileNamesStub"/>, still the Show path until the P4 playout lands); the row carries style, slot, scene ties and
+    /// <see cref="HiddenSourceIds"/>. <see cref="GraphicsTileNames"/> decides who gets a plate.</summary>
     public const string TileNames = "tileNames";
+    /// <summary>P4 ruling 13: persisted per-person exclusion ("Hide tile name"), valid on a Tile names row only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? HiddenSourceIds { get; init; }
     public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption, TileNames];
     public const string CaptionTextField = "text", CaptionSpeakerField = "speaker";
     /// <summary>Why a second row cannot drive a Web page's browser source or the caption track (P1 final review I1): Duplicate
@@ -96,9 +100,12 @@ public sealed record GraphicsPlaylistRow
     /// <summary>The kind-specific rules: a Web page needs its browser source; a Web page or Caption row has no template, no
     /// image, no names list, no data binding, no auto Play Out; no other kind carries a browser source.</summary>
     private bool ValidKindShape() => Kind == WebPage ? ValidBrowserSourceId(BrowserSourceId) && NoGraphicParts()
-        : BrowserSourceId is null && (Kind != TileNames || ValidTileNamesShape()) && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
+        : BrowserSourceId is null && (Kind != TileNames ? HiddenSourceIds is null : ValidTileNamesShape()) && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
     /// <summary>Tile names: the fixed slot (or automatic), never stacked, no names list, no data binding, no image, no feed.</summary>
-    private bool ValidTileNamesShape() => (Slot is null || Slot == GraphicsSlots.TileNames) && !Stack && !HasVariants && DataBinding is null && Image is null && Feed is null;
+    private bool ValidTileNamesShape() => (Slot is null || Slot == GraphicsSlots.TileNames) && !Stack && !HasVariants && DataBinding is null && Image is null && Feed is null && ValidHiddenSourceIds();
+    /// <summary>P4 ruling 13: at most 64 unique ids of 1-128 chars, and only on a Tile names row.</summary>
+    private bool ValidHiddenSourceIds() => HiddenSourceIds is null || Kind == TileNames && HiddenSourceIds.Count <= 64 &&
+        HiddenSourceIds.All(id => id is { Length: > 0 and <= 128 }) && HiddenSourceIds.Distinct(StringComparer.Ordinal).Count() == HiddenSourceIds.Count;
     private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
     public static bool ValidVariants(IReadOnlyList<GraphicsPlaylistVariant>? variants) => variants is not null && variants.Count <= 64 &&
         variants.All(v => v is { IsValid: true }) && variants.Select(v => v.Id).Distinct(StringComparer.Ordinal).Count() == variants.Count;

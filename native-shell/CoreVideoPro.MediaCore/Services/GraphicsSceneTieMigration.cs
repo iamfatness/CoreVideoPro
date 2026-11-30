@@ -91,6 +91,8 @@ public static class GraphicsSceneTieMigration
 
     private static string? KeptReason(GraphicsPlaylistRow row, ShotLayout layout, string scene)
     {
+        // A layout-carried Tile names row stays in its layout: the P3 offer never ties it (the Tile names tie is the operator's or the Name-each-tile migration's).
+        if (row.Kind == GraphicsPlaylistRow.TileNames) return "Tile names";
         if (GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is not null)
             return row.IsNonInstance ? "it is a Web page or Caption row" : row.Kind == GraphicsPlaylistRow.TileNames ? "Tile names" : "it shows more than one graphic";
         if (layout.RowSettings.ContainsKey(row.Id)) return "it has values set by this layout";
