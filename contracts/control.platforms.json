@@ -92,6 +92,8 @@
     {"id": "graphics.playlist.slot.set", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playlist.ties.set", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.slots.settings.set", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.show.export", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "graphics.show.import", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playlist.default", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.playIn", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.toPreview", "mac": "blocked", "blockedOn": "GFX"},

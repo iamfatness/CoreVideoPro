@@ -2,7 +2,11 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-public sealed record GraphicsShowExportResult(bool Ok, string Message, string? Path, IReadOnlyList<GraphicsShowFontRef> FontsLeftOut, IReadOnlyList<string> Notes);
+public sealed record GraphicsShowExportResult(bool Ok, string Message, string? Path, IReadOnlyList<GraphicsShowFontRef> FontsLeftOut, IReadOnlyList<string> Notes)
+{
+    /// <summary>How many items the written file holds (rows, layouts, designs, datasets and the rest); 0 when nothing was written.</summary>
+    public int ItemCount { get; init; }
+}
 
 public sealed record GraphicsShowImportResult(bool Ok, string Message, string? BackupPath, GraphicsShowImportPlan? Plan)
 {
@@ -87,7 +91,7 @@ public sealed class GraphicsShowFileService
                     destination = Path.Combine(folder, $"{GraphicsShowFileNames.Safe(options.ShowName)}-{_now().DateTime:yyyyMMdd-HHmmss}{GraphicsShowPackageFormat.Extension}");
                 }
                 var manifest = await GraphicsShowPackageWriter.WriteAsync(plan, destination, overwrite, ct);
-                return new(true, GraphicsShowFileWords.Exported(manifest.Items.Count, Path.GetFileName(destination)), destination, leftOut, plan.Notes);
+                return new(true, GraphicsShowFileWords.Exported(manifest.Items.Count, Path.GetFileName(destination)), destination, leftOut, plan.Notes) { ItemCount = manifest.Items.Count };
             }
             catch (Exception ex) when (Honest(ex))
             {

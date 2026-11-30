@@ -438,6 +438,22 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.show.export", title: "Export show graphics", description: "Write the show's graphics to a .cvpgraphics file and return its path. Fonts and sign-ins are never included. Program is unchanged.", params: [
+                ControlParam(name: "path", type: .string, required: false, description: "Absolute path ending in .cvpgraphics; blank = the graphics folder's exports"),
+                ControlParam(name: "showName", type: .string, required: false, description: "1 to 80 characters; default Show graphics"),
+                ControlParam(name: "rowIds", type: .string, required: false, description: "Comma-separated playlist row ids; blank = the whole show"),
+                ControlParam(name: "withoutFonts", type: .bool, required: false, description: "Export without the fonts the file cannot carry"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.show.import", title: "Import show graphics", description: "Preview a .cvpgraphics file (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.", params: [
+                ControlParam(name: "path", type: .string, required: true, description: "Absolute path ending in .cvpgraphics"),
+                ControlParam(name: "apply", type: .bool, required: false, description: "true = apply; default is a dry-run preview"),
+                ControlParam(name: "packageSha256", type: .string, required: false, description: "Required when apply: the packageSha256 the preview returned"),
+                ControlParam(name: "choicesJson", type: .string, required: false, description: "{\"items\":{key:add|replace|skip},\"palette\":replace|keep,\"slotSettings\":replace|keep,\"scenes\":{packageSceneId:targetSceneId|drop}}"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.playlist.default", title: "Install default graphics playlist", description: "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.", params: [
                 ControlParam(name: "starterId", type: .string, required: false, description: "Show starter id; default is the first starter"),
             ]),

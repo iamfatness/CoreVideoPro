@@ -988,6 +988,72 @@
           }
         ]
       }
+    },
+    {
+      "name": "graphics-show-export-relative-path-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.show.export\", \"args\": [\"exports\\\\show.cvpgraphics\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "path must be an absolute path ending in .cvpgraphics."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "path must be an absolute path ending in .cvpgraphics."
+        },
+        "invocations": [
+          {
+            "action": "graphics.show.export",
+            "args": [
+              "exports\\show.cvpgraphics",
+              null,
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-show-import-missing-file-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.show.import\", \"args\": [\"C:\\\\gfx-missing\\\\show.cvpgraphics\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "That file does not exist."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "That file does not exist."
+        },
+        "invocations": [
+          {
+            "action": "graphics.show.import",
+            "args": [
+              "C:\\gfx-missing\\show.cvpgraphics",
+              null,
+              null,
+              null
+            ]
+          }
+        ]
+      }
     }
   ],
   "snapshot": [
