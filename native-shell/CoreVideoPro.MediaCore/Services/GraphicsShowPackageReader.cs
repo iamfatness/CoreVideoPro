@@ -26,12 +26,10 @@ public sealed record GraphicsShowPackage(GraphicsShowManifest Manifest, Graphics
 public static partial class GraphicsShowPackageReader
 {
     private const string TemplatesPrefix = "templates/";
+    private const int MaxPinnedTemplates = 16, MaxTemplateEntries = GraphicsDesignIds.MaxDesigns + MaxPinnedTemplates;
 
-    [GeneratedRegex(@"^templates/[a-z][a-z0-9-]{0,63}-v[1-9][0-9]{0,5}\.json\z", RegexOptions.CultureInvariant)]
-    private static partial Regex TemplateName();
-
-    [GeneratedRegex(@"^assets/(?<sha>[0-9a-f]{64})(?<ext>\.(png|jpg|jpeg))\z", RegexOptions.CultureInvariant)]
-    private static partial Regex AssetName();
+    private static Regex TemplateName() => GraphicsShowPackageFormat.TemplateEntry;
+    private static Regex AssetName() => GraphicsShowPackageFormat.AssetEntry;
 
     private static readonly JsonSerializerOptions Lenient = new(GraphicsDocumentStore.JsonOptions) { MaxDepth = 32 };
     private static readonly JsonSerializerOptions Strict = new(GraphicsDocumentStore.JsonOptions)
@@ -44,12 +42,21 @@ public static partial class GraphicsShowPackageReader
     public static Task<GraphicsShowPackage> ReadAsync(string path, CancellationToken ct = default) => ReadAsync(path, null, ct);
 
     internal static Task<GraphicsShowPackage> ReadAsync(string path, ReadCounter? counter, CancellationToken ct = default) =>
-        Task.Run(() => Read(path, counter, ct), ct);
+        Task.Run(() => Guarded(() => Read(path, counter, ct)), ct);
 
     /// <summary>Copies the named assets to <c>&lt;assetRoot&gt;/assets/&lt;sha&gt;.&lt;ext&gt;</c> after re-hashing the whole file against
     /// <paramref name="expectedPackageSha256"/>. Returns how many files were newly written; a same-hash file already there is kept.</summary>
     public static Task<int> StageAssetsAsync(string path, string expectedPackageSha256, IReadOnlyCollection<string> assetPaths, string assetRoot,
-        CancellationToken ct = default) => Task.Run(() => Stage(path, expectedPackageSha256, assetPaths, assetRoot, ct), ct);
+        CancellationToken ct = default) => Task.Run(() => Guarded(() => Stage(path, expectedPackageSha256, assetPaths, assetRoot, ct)), ct);
+
+    /// <summary>Only <see cref="GraphicsShowPackageException"/> (or cancellation) ever leaves a public member: anything unexpected from
+    /// a hostile file or the filesystem becomes the honest "damaged or can't be read" sentence. Temp files are cleaned in their own finally.</summary>
+    private static T Guarded<T>(Func<T> work)
+    {
+        try { return work(); }
+        catch (Exception ex) when (ex is not (GraphicsShowPackageException or OperationCanceledException))
+        { throw new GraphicsShowPackageException(GraphicsShowFileWords.Unreadable); }
+    }
 
     // ------------------------------------------------------------------ read
 
@@ -107,13 +114,22 @@ public static partial class GraphicsShowPackageReader
         if (showBytes is null) throw Damaged(GraphicsShowPackageFormat.ShowPath);
 
         // 6. show.json: strict members, then each object checked.
-        var (raw, content) = ParseShow(showBytes);
+        GraphicsShowPackageContent raw, content;
+        Dictionary<string, JsonElement> definitions;
+        try
+        {
+            (raw, content) = ParseShow(showBytes);
 
-        // 7. Definitions and the images they name.
-        var definitions = CheckDefinitions(content, templateBytes, assetHashes);
+            // 7. Definitions and the images they name.
+            definitions = CheckDefinitions(content, templateBytes, assetHashes);
 
-        // 8. Item hashes recomputed from the content.
-        CheckItems(manifest, raw, definitions);
+            // 8. Item hashes recomputed from the content.
+            CheckItems(manifest, raw, definitions);
+        }
+        catch (Exception ex) when (ex is not (GraphicsShowPackageException or OperationCanceledException))
+        {
+            throw Damaged(GraphicsShowPackageFormat.ShowPath); // e.g. a null where a model validator expects a string
+        }
 
         return new(manifest, content, definitions, assetHashes, packageSha);
     }
@@ -155,12 +171,14 @@ public static partial class GraphicsShowPackageReader
         if (all.Count > GraphicsShowPackageFormat.MaxEntries) throw Damaged(fileName);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list = new List<ZipArchiveEntry>(all.Count);
-        var assets = 0;
+        int assets = 0, templates = 0;
         foreach (var entry in all)
         {
             var name = entry.FullName;
             if (!SafeName(name) || !PlainFile(entry) || !seen.Add(name) || !KnownShape(name)) throw Damaged(name);
             if (AssetName().IsMatch(name) && ++assets > GraphicsShowPackageFormat.MaxAssets) throw Damaged(name);
+            // At most one definition per design and per pinned template: refuse before any is decompressed.
+            if (TemplateName().IsMatch(name) && ++templates > MaxTemplateEntries) throw Damaged(name);
             list.Add(entry);
         }
         return list;
@@ -268,7 +286,7 @@ public static partial class GraphicsShowPackageReader
         if (document.RootElement.ValueKind != JsonValueKind.Object) throw Damaged(name);
         // A feed's sign-in and on/off state never travel. A hand-built file that carries them still imports, without them.
         var node = JsonNode.Parse(document.RootElement.GetRawText(), null, DocumentOptions)!;
-        if (node["feeds"] is JsonArray feeds)
+        foreach (var feeds in ((JsonObject)node).Where(p => p.Key.Equals("feeds", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value).OfType<JsonArray>().ToList())
             foreach (var feed in feeds.OfType<JsonObject>())
                 foreach (var key in feed.Select(p => p.Key).Where(k => k.Equals("credentialReference", StringComparison.OrdinalIgnoreCase) ||
                              k.Equals("enabled", StringComparison.OrdinalIgnoreCase)).ToList())
@@ -283,6 +301,7 @@ public static partial class GraphicsShowPackageReader
 
     private static bool ValidContent(GraphicsShowPackageContent c)
     {
+        if (!RequiredStrings(c)) return false;
         if (c.Rows is not { Count: <= 64 } || c.Rows.Any(r => r is null || !r.IsValid) || !Unique(c.Rows.Select(r => r.Id))) return false;
         if (c.ShotLayouts is not { Count: <= 32 } || c.ShotLayouts.Any(l => l is null || !l.IsValid) || !Unique(c.ShotLayouts.Select(l => l.Id))) return false;
         if (c.Palette is { IsValid: false } || c.SlotSettings is { IsValid: false }) return false;
@@ -298,13 +317,26 @@ public static partial class GraphicsShowPackageReader
                     EmptyObject, d.Assets, d.UpdatedAt)) ||
                 d.DefinitionPath != GraphicsShowPackageFormat.TemplatePath(d.TemplateId, d.TemplateVersion)) ||
             !Unique(c.Designs.Select(d => d.DesignId)) || !Unique(c.Designs.Select(d => d.TemplateId))) return false;
-        if (c.Templates is not { Count: <= 16 } || c.Templates.Any(t => t is null || !GraphicsDesignIds.IsNativeId(t.TemplateId) || t.TemplateVersion < 1 ||
+        if (c.Templates is not { Count: <= MaxPinnedTemplates } || c.Templates.Any(t => t is null || !GraphicsDesignIds.IsNativeId(t.TemplateId) || t.TemplateVersion < 1 ||
                 t.ManifestHash is not { Length: 64 } || !t.ManifestHash.All(Uri.IsHexDigit) ||
                 t.DefinitionPath != GraphicsShowPackageFormat.TemplatePath(t.TemplateId, t.TemplateVersion)) ||
             !Unique(c.Templates.Select(t => t.DefinitionPath)) ||
             c.Templates.Any(t => c.Designs.Any(d => d.TemplateId == t.TemplateId))) return false;
         return true;
     }
+
+    /// <summary>Nulls where the model validators expect strings are refused here, before any validator dereferences them.</summary>
+    private static bool RequiredStrings(GraphicsShowPackageContent c) =>
+        (c.Rows is null || c.Rows.All(r => r is null || (r.Id is not null && r.Kind is not null && r.Name is not null &&
+            (r.Variants is null || r.Variants.All(v => v is null || v.Id is not null && v.Name is not null))))) &&
+        (c.ShotLayouts is null || c.ShotLayouts.All(l => l is null || (l.Id is not null && l.Name is not null &&
+            (l.RowIds is null || l.RowIds.All(id => id is not null)) && (l.RowSettings is null || l.RowSettings.Values.All(v => v is not null))))) &&
+        (c.Feeds is null || c.Feeds.All(f => f is null || f.Id is not null && f.Name is not null && f.Format is not null && f.KeyColumn is not null)) &&
+        (c.DataSources is null || c.DataSources.All(d => d is null || d.Id is not null && d.Name is not null)) &&
+        (c.SourceColumns is null || c.SourceColumns.All(s => s is null || s.Id is not null && s.Label is not null)) &&
+        (c.Designs is null || c.Designs.All(d => d is null || d.DesignId is not null && d.Name is not null && d.Family is not null &&
+            d.TemplateId is not null && d.DefinitionPath is not null && (d.Assets is null || d.Assets.All(a => a is null || a.AssetId is not null && a.Sha256 is not null && a.RelativePath is not null)))) &&
+        (c.Templates is null || c.Templates.All(t => t is null || t.TemplateId is not null && t.ManifestHash is not null && t.DefinitionPath is not null));
 
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
 
@@ -458,8 +490,13 @@ public static partial class GraphicsShowPackageReader
 
     private static bool SameHash(string file, string sha)
     {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-        return Convert.ToHexString(SHA256.HashData(stream)).Equals(sha, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+            return Convert.ToHexString(SHA256.HashData(stream)).Equals(sha, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new GraphicsShowPackageException(GraphicsShowFileWords.CouldNotRead(ex.Message)); }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -468,6 +505,8 @@ public static partial class GraphicsShowPackageReader
     {
         try { GraphicsPackageReader.NoReparse(path); }
         catch (InvalidDataException ex) { throw new GraphicsShowPackageException(ex.Message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new GraphicsShowPackageException(GraphicsShowFileWords.CouldNotRead(ex.Message)); }
     }
 
     private static JsonDocument ParseJson(byte[] bytes, string name)

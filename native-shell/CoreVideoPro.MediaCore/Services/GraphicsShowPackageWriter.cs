@@ -12,8 +12,8 @@ public static partial class GraphicsShowPackageWriter
 {
     private static readonly DateTimeOffset EntryTime = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    [GeneratedRegex("^assets/[0-9a-f]{64}\\.(png|jpg|jpeg)$")] private static partial Regex AssetPathPattern();
-    [GeneratedRegex("^templates/[A-Za-z0-9._-]+-v[0-9]+\\.json$")] private static partial Regex TemplatePathPattern();
+    private static Regex AssetPathPattern() => GraphicsShowPackageFormat.AssetEntry;
+    private static Regex TemplatePathPattern() => GraphicsShowPackageFormat.TemplateEntry;
 
     public static Task<GraphicsShowManifest> WriteAsync(GraphicsShowExportPlan plan, string destination, bool overwrite, CancellationToken ct = default) =>
         Task.Run(() => Write(plan, destination, overwrite, ct), ct);

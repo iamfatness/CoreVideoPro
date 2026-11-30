@@ -719,4 +719,124 @@ public sealed class GraphicsShowPackageReaderTests : IDisposable
         await Assert.ThrowsAsync<GraphicsShowPackageException>(() =>
             GraphicsShowPackageReader.StageAssetsAsync(path, package.PackageSha256, [PngPath], "relative-root"));
     }
+
+    // ---------------------------------------------------------------- fix round 1: nothing but GraphicsShowPackageException escapes
+
+    [Fact]
+    public async Task RefusesNullMembersAsDamaged()
+    {
+        var (path, _) = await GoodAsync();
+        await AssertDamaged(Repack(path, EditEntry("show.json", EditJson(n => n["rows"]![0]!["id"] = null)), name: "a.cvpgraphics"), "show.json");
+        await AssertDamaged(Repack(path, EditEntry("show.json", EditJson(n => n["shotLayouts"]![0]!["rowIds"] = new JsonArray((JsonNode?)null))), name: "b.cvpgraphics"), "show.json");
+        await AssertDamaged(Repack(path, EditEntry("show.json", EditJson(n => n["rows"]![0]!["variants"] = new JsonArray(new JsonObject
+            { ["id"] = null, ["name"] = "Guest", ["title"] = "", ["cells"] = new JsonObject() }))), name: "c.cvpgraphics"), "show.json");
+        await AssertDamaged(Repack(path, EditEntry("show.json", EditJson(n => n["rows"]![0] = null)), name: "d.cvpgraphics"), "show.json");
+    }
+
+    /// <summary>Every JSON value in show.json (scalars and containers), replaced by null in turn: the reader either reads the file or
+    /// refuses it with <see cref="GraphicsShowPackageException"/>. Nothing else may escape.</summary>
+    [Fact]
+    public async Task NullingAnyShowValueOnlyEverRefusesCleanly()
+    {
+        var (path, _) = await GoodAsync();
+        var show = Entries(path).Single(e => e.Name == "show.json").Bytes;
+        static IEnumerable<(JsonNode Parent, string? Key, int Index)> Slots(JsonNode node)
+        {
+            if (node is JsonObject o)
+                foreach (var (key, value) in o.ToList())
+                {
+                    yield return (o, key, -1);
+                    if (value is not null) foreach (var inner in Slots(value)) yield return inner;
+                }
+            else if (node is JsonArray a)
+                for (var i = 0; i < a.Count; i++)
+                {
+                    yield return (a, null, i);
+                    if (a[i] is { } value) foreach (var inner in Slots(value)) yield return inner;
+                }
+        }
+        var count = Slots(JsonNode.Parse(show)!).Count();
+        Assert.True(count > 50, $"only {count} values");
+        var refused = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var root = JsonNode.Parse(show)!;
+            var (parent, key, index) = Slots(root).ElementAt(i);
+            if (key is not null) parent[key] = null; else parent[index] = null;
+            var bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+            var hostile = Repack(path, EditEntry("show.json", _ => bytes), name: $"null-{i}.cvpgraphics");
+            try { await GraphicsShowPackageReader.ReadAsync(hostile); }
+            catch (GraphicsShowPackageException) { refused++; }
+            File.Delete(hostile);
+        }
+        Assert.True(refused > 0);
+    }
+
+    [Fact]
+    public async Task StageAssetsSurfacesALockedDestinationAndLeavesNoTempFile()
+    {
+        var (path, _) = await GoodAsync();
+        var package = await GraphicsShowPackageReader.ReadAsync(path);
+        var assetRoot = P("stage-locked");
+        var folder = Path.Combine(assetRoot, "assets");
+        Directory.CreateDirectory(folder);
+        var existing = Path.Combine(assetRoot, PngPath);
+        File.WriteAllBytes(existing, PngBytes);
+        using (new FileStream(existing, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var ex = await Assert.ThrowsAsync<GraphicsShowPackageException>(() =>
+                GraphicsShowPackageReader.StageAssetsAsync(path, package.PackageSha256, [PngPath], assetRoot));
+            Assert.StartsWith("Couldn't read the file", ex.Message);
+        }
+        Assert.Empty(Directory.GetFiles(folder, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task StageAssetsSurfacesAMoveFailureAndLeavesNoTempFile()
+    {
+        var (path, _) = await GoodAsync();
+        var package = await GraphicsShowPackageReader.ReadAsync(path);
+        var assetRoot = P("stage-blocked");
+        var folder = Path.Combine(assetRoot, "assets");
+        Directory.CreateDirectory(Path.Combine(assetRoot, PngPath)); // a folder squats on the image's name
+        await Assert.ThrowsAsync<GraphicsShowPackageException>(() =>
+            GraphicsShowPackageReader.StageAssetsAsync(path, package.PackageSha256, [PngPath], assetRoot));
+        Assert.Empty(Directory.GetFiles(folder, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task UnreadableFileIsRefusedNotThrownRaw()
+    {
+        var (path, _) = await GoodAsync();
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var ex = await Refused(path);
+            Assert.StartsWith("Couldn't read the file", ex.Message);
+        }
+        var missing = await Refused(P("missing.cvpgraphics"));
+        Assert.StartsWith("Couldn't read the file", missing.Message);
+    }
+
+    [Fact]
+    public async Task RefusesMoreTemplateEntriesThanAShowCanUse()
+    {
+        var names = Enumerable.Range(0, GraphicsDesignIds.MaxDesigns + 16 + 1).Select(i => $"templates/t{i}-v1.json").ToList();
+        await AssertDamaged(Zip("templates.cvpgraphics", names.Select(n => (n, new byte[] { 1 }))), names[^1]);
+    }
+
+    [Fact]
+    public async Task StripsCredentialsUnderACaseVariantFeedsKey()
+    {
+        var (path, _) = await GoodAsync();
+        var hostile = Repack(path, EditEntry("show.json", EditJson(n =>
+        {
+            var o = n.AsObject();
+            var feeds = o["feeds"]!; o.Remove("feeds");
+            foreach (var feed in feeds.AsArray()) feed!["CredentialReference"] = Guid32;
+            o["Feeds"] = feeds;
+        })));
+        var package = await GraphicsShowPackageReader.ReadAsync(hostile);
+        Assert.DoesNotContain(Guid32, Ser(package.Content));
+        Assert.All(package.Content.Feeds, f => Assert.Null(f.ToDefinition().CredentialReference));
+    }
 }

@@ -15,6 +15,7 @@ public static class GraphicsShowFileWords
     public static string NewerFormat(int format) => $"This file was made by a newer CoreVideo Pro (format {format}). Update this app to import it.";
     public const string TooLarge = "The file is larger than 64 MiB.";
     public const string Expands = "The file expands too far to be a show graphics file.";
+    public const string Unreadable = "This file is damaged or can't be read.";
     public const string ChooseFile = "Choose a full path to a .cvpgraphics file.";
     public const string ChooseAssetFolder = "Choose a full path for the graphics image folder.";
     public static string AssetNeedsRepair(string name) => $"A graphics asset on this PC needs repair: {name}.";

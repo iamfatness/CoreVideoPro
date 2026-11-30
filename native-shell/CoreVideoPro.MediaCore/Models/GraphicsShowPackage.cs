@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using CoreVideoPro.MediaCore.Services;
 
 namespace CoreVideoPro.MediaCore.Models;
@@ -21,6 +22,10 @@ public static class GraphicsShowPackageFormat
     /// .cvgraphics file keeps assets/&lt;sha&gt;.jpeg in its definition), so a definition's text always matches the package path.</summary>
     public static readonly IReadOnlyList<string> AssetExtensions = [".png", ".jpg", ".jpeg"];
     public static string TemplatePath(string id, int version) => $"templates/{id}-v{version}.json";
+    /// <summary>The one template entry shape (writer and reader): native template id, version 1..999999. Anchored with \z.</summary>
+    public static readonly Regex TemplateEntry = new(@"^templates/[a-z][a-z0-9-]{0,63}-v[1-9][0-9]{0,5}\.json\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    /// <summary>The one asset entry shape (writer and reader): assets/&lt;64 lowercase hex&gt; plus one of <see cref="AssetExtensions"/>.</summary>
+    public static readonly Regex AssetEntry = new(@"^assets/(?<sha>[0-9a-f]{64})(?<ext>\.(png|jpg|jpeg))\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 }
 
 public sealed record GraphicsShowManifestEntry(string Path, string Sha256, long Bytes);
