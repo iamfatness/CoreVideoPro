@@ -85,6 +85,16 @@ class GraphicsInstances {
   // move to a scene other than the armed graphics-cut-ties scene drops that
   // suppression. publish() then projects which tied rows the cut would enter.
   void observePreviewScene(const std::string& previewSceneId);
+  // Tile plates (P4 Task 4, GraphicsInstancesTileNames.cpp): MediaCore calls
+  // this once per Program render tick with the Program plan after the Tiles
+  // wall advance. It records each plate's tile presence (state, variant, the
+  // last placed rect) and stamps presence changes, which fade the plate in or
+  // out over kTileNameFadeMs without touching its Program revision. Publishes
+  // only when a plate's state, variant or drawn changes. Allocation-free.
+  void observeTiles(const modules::CompositorRenderPlan& programPlan);
+  // The tile presence fade: 0 -> 1 over kTileNameFadeMs after the tile
+  // appeared (present), 1 -> 0 after it went away.
+  static double tileFadeAlpha(bool present, double changedMs, double now);
   // Private monitor input, not an instance mutation, cue or Program revision.
   std::optional<modules::CompositorOverlayContent> authoringPreview(const rpc::Json& draft, bool* busy = nullptr);
   // Compile time of the last adopted private authoring revision (Designer timing).
@@ -137,6 +147,25 @@ class GraphicsInstances {
     // when both its full and compact resources are prepared. pendingCueResource
     // holds a pending cue's full resource while its compact is still preparing.
     std::optional<GraphicsTileBinding> tile;
+    // Tile presence (P4 Task 4), written by observeTiles. present = the plate's
+    // tile is shown in Program's plan; changedMs = when presence last changed
+    // (stamped so the fade alpha is continuous); lastRect/lastVariant = where
+    // and which copy the plate was placed while present (a plate whose tile
+    // left fades out there). observed: observeTiles has seen it at least once
+    // (the first observation is not a change). drawn: the last value
+    // observeTiles compared for publication.
+    struct TileState {
+      std::string state = "not-bound";
+      TileVariant variant = TileVariant::None;
+      bool present = false;
+      double changedMs = -1e18;
+      modules::CompositorLayerRect lastRect{};
+      TileVariant lastVariant = TileVariant::None;
+      bool observed = false, drawn = false;
+    } tileState;
+    // A whileUndrawn Program update waiting for preparation: adopted only if
+    // the plate is still undrawn when it is ready (acceptPreparedUpdate).
+    bool updateWhileUndrawn = false;
     std::shared_ptr<const GraphicsPreparedResource> draftCompactResource, cueCompactResource, programCompactResource;
     std::shared_ptr<const GraphicsPreparedResource> pendingCueResource, pendingCueCompactResource;
     std::string cuePreparation = "unprepared", cueWarning;
@@ -219,6 +248,18 @@ class GraphicsInstances {
   // A pending cue whose full and compact resources are both prepared becomes the cue.
   void promotePendingCue(Instance&);
   modules::CompositorRenderPlanLayer layer(const Instance&, const Revision&, int width, int height) const;
+  // Tile plates (P4 Task 4). The placement of a plate revision in `tile`
+  // (full, compact or none) and the prepared size of the chosen copy.
+  struct PlatePlacement { TilePlacement placement; modules::CompositorLayerRect size{}; const GraphicsPlacement* anchor = nullptr; };
+  static PlatePlacement placePlate(const Revision&, const modules::CompositorRenderPlanLayer& tile, int width, int height);
+  // drawn (Global Constraints): a Program revision, not suspended off screen,
+  // and its tile present or still fading out. Unobserved counts as drawn.
+  bool tileDrawn(const Instance&, double now) const;
+  // Shown while its tile is absent: on Program but nothing on screen (armed),
+  // so its entrance runs at once instead of waiting for a first composition.
+  static bool tileArmed(const Instance&);
+  // graphics-group-trigger: show or hide every member of a Tile names group.
+  bool applyGroupTrigger(const std::string& requestId, const rpc::Json& body);
   // The canvas rect layer() gives a revision (its prepared size). Allocation-free.
   static modules::CompositorLayerRect revisionRect(const Revision&, int width, int height);
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);
@@ -317,6 +358,8 @@ class GraphicsInstances {
   // Instances replaced / suspended by the command being applied; reported on
   // its result and operation record, cleared at the start of apply().
   std::vector<std::string> lastReplaced_, lastSuspended_;
+  // graphics-group-trigger's {shown, hidden, refused}; merged into the result.
+  rpc::Json lastGroupResult_;
   GraphicsSlotSettings slotSettings_;
   uint64_t showSequence_ = 0;
   uint64_t cueSequence_ = 0;

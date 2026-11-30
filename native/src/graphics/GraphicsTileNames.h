@@ -79,6 +79,9 @@ inline constexpr double kTileNamePxEpsilon = 1e-3;
 // A plate's prepared size at the 1080-line reference.
 struct TilePlateSize { double widthPx = 0, heightPx = 0; };
 enum class TileVariant { None, Full, Compact };
+inline const char* tileVariantName(TileVariant variant) {
+  return variant == TileVariant::Full ? "full" : variant == TileVariant::Compact ? "compact" : "";
+}
 struct TilePlacement {
   TileVariant variant = TileVariant::None;
   modules::CompositorLayerRect rect{0.f, 0.f, 0.f, 0.f};

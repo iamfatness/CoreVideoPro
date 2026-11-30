@@ -983,3 +983,438 @@ TEST(GraphicsTileNames, TakeWipeTieRidesTheIncomingTileInsideItsReveal) {
   EXPECT_NEAR(.3f, plates[0]->clipRect.width, 1e-6);
   EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
 }
+
+// ---- Task 4: tile presence and fades, graphics-group-trigger, whileUndrawn ----
+
+namespace {
+corevideo::modules::ZoomEngineParticipant guestNumber(int id, int64_t generation = 1) {
+  auto participant = tileGuest();
+  participant.id = id; participant.displayName = "Guest " + std::to_string(id); participant.sourceGeneration = generation;
+  return participant;
+}
+std::vector<corevideo::modules::VideoFrame> framesFor(const std::vector<int>& ids, uint64_t generation = 1) {
+  std::vector<corevideo::modules::VideoFrame> frames;
+  for (const int id : ids) {
+    auto frame = tileFrames().front();
+    frame.participantId = std::to_string(id); frame.sourceGeneration = generation;
+    frames.push_back(frame);
+  }
+  return frames;
+}
+// Routes these people, installs both tile-name templates.
+bool peopleReady(GraphicsInstances& state, const std::vector<int>& ids) {
+  std::vector<corevideo::modules::ZoomEngineParticipant> roster;
+  for (const int id : ids) roster.push_back(guestNumber(id));
+  state.observeSources(roster, 7, framesFor(ids));
+  return installCompact(state) && installFull(state);
+}
+Json bindingOf(const GraphicsInstances& state, const std::string& sourceId) {
+  for (const auto& source : state.snapshot().get("sources")->asArray())
+    if (source.get("identity")->getString("sourceId") == sourceId) return *source.get("identity");
+  return Json{};
+}
+bool createPlate(GraphicsInstances& state, const std::string& id, int person, const std::string& group = "tile-row") {
+  auto body = fullPlateBody(bindingOf(state, "zoom:" + std::to_string(person)), "Guest " + std::to_string(person));
+  body["slotGroup"] = group;
+  return state.apply(requestFor(id, "graphics-instance-create", body));
+}
+Json groupRequest(const std::string& slotGroup, const std::string& action) {
+  static int sequence = 0;
+  return Json::Object{{"type", "graphics-group-trigger"}, {"graphics", Json::Object{
+      {"schemaVersion", 1}, {"requestId", "group-request-" + std::to_string(++sequence)}, {"clientId", "test-client"},
+      {"coreEpoch", "test-core"}, {"slotGroup", slotGroup}, {"action", action}}}};
+}
+std::vector<std::string> idsOf(const Json* list) {
+  std::vector<std::string> out;
+  if (list && list->isArray()) for (const auto& item : list->asArray()) out.push_back(item.asString());
+  return out;
+}
+const Json& lastResult(const GraphicsInstances& state) { return *state.snapshot().get("lastResult"); }
+CompositorRenderPlan appended(const GraphicsInstances& state, const CompositorRenderPlan& source,
+                              const std::vector<corevideo::modules::VideoFrame>& frames = tileFrames()) {
+  auto plan = source;
+  state.append(plan, false, frames);
+  return plan;
+}
+// Ada (44) beside 45: a multi-up. Without Ada: 45 beside 46. A one-up: Ada full with a tiny picture-in-picture.
+const auto kAdaTile = px(960, 0, 960, 540);
+CompositorRenderPlan withAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:44", "44", kAdaTile)}); }
+CompositorRenderPlan withoutAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(960, 0, 960, 540))}); }
+CompositorRenderPlan oneUp() { return planOf({video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))}); }
+const Json& tileOfRow(const GraphicsInstances& state, const std::string& id) { return *rowFor(state, id).get("tile"); }
+// The compositor's first composition of a plate: its entrance starts.
+void composed(GraphicsInstances& state, const std::string& id) {
+  ProgramFrame frame;
+  frame.frameNumber = 1;
+  frame.graphicsFacts.push_back({id, uint64_t(rowFor(state, id).getNumber("programRevision")), "composition-eligible", "", nullptr});
+  state.observe(frame);
+}
+Json::Object renameBody(const GraphicsInstances& state, const std::string& id, const std::string& name) {
+  return Json::Object{{"target", "program"}, {"expectedRevision", rev(state, id)}, {"whileUndrawn", true},
+                      {"fields", Json::Object{{"name", name}}}};
+}
+}  // namespace
+
+TEST(GraphicsTileNames, PlateFadesInWhenItsPersonAppearsAndOutWhenTheyLeave) {
+  double clock = -5000;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) << reason(state);
+  state.observeTiles(withoutAda());
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}})));
+  prepareAll(state, "plate-a", tileFrames());
+  const double programRevision = rowFor(state, "plate-a").getNumber("programRevision");
+  ASSERT_GT(programRevision, 0);
+  clock = -10;
+  state.observeTiles(withoutAda());
+  EXPECT_TRUE(platesIn(appended(state, withoutAda())).empty());
+  // The group is on air; Ada appears at 0.
+  clock = 0;
+  state.observeTiles(withAda());
+  EXPECT_EQ("shown", tileOfRow(state, "plate-a").getString("state"));
+  clock = 100;
+  auto plan = appended(state, withAda());
+  auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_NEAR(0.5, plates[0]->opacity, 1e-5);
+  EXPECT_EQ("tile:44", plates[0]->graphicsTileLayerId);
+  const auto placed = plates[0]->rect;
+  clock = 200;
+  plan = appended(state, withAda());
+  plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
+  EXPECT_EQ(programRevision, rowFor(state, "plate-a").getNumber("programRevision"));
+  // Ada leaves at 1000: the plate fades out where it was.
+  clock = 1000;
+  state.observeTiles(withoutAda());
+  EXPECT_EQ("not-in-scene", tileOfRow(state, "plate-a").getString("state"));
+  EXPECT_TRUE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  clock = 1100;
+  plan = appended(state, withoutAda());
+  plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_NEAR(0.5, plates[0]->opacity, 1e-5);
+  EXPECT_NEAR(placed.x, plates[0]->rect.x, 1e-6);
+  EXPECT_NEAR(placed.y, plates[0]->rect.y, 1e-6);
+  EXPECT_EQ("test-tile-full", templateOf(*plates[0]));
+  EXPECT_TRUE(plates[0]->graphicsTileLayerId.empty());
+  EXPECT_EQ(0u, plates[0]->graphicsBoundSourceGeneration);  // drawn unbound: its person's picture has gone
+  clock = 1200;
+  EXPECT_TRUE(platesIn(appended(state, withoutAda())).empty());
+  state.observeTiles(withoutAda());
+  EXPECT_FALSE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  // Presence never changes Program content.
+  state.observe({});
+  EXPECT_EQ(programRevision, rowFor(state, "plate-a").getNumber("programRevision"));
+  EXPECT_EQ("on-air", rowFor(state, "plate-a").getString("visibility"));
+}
+
+TEST(GraphicsTileNames, ShowWhileTheTileIsPresentPlaysOnlyTheEntrance) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) << reason(state);
+  state.observeTiles(withAda());
+  clock = 5000;
+  state.observeTiles(withAda());
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}})));
+  prepareAll(state, "plate-a", tileFrames());
+  ASSERT_GT(rowFor(state, "plate-a").getNumber("programRevision"), 0);
+  // The first drawn frame: no presence fade, only the template's entrance.
+  const auto plan = appended(state, withAda());
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
+  EXPECT_TRUE(plates[0]->graphicsAwaitingEntrance);
+  EXPECT_NEAR(1.0, GraphicsInstances::tileFadeAlpha(true, -1e18, clock), 1e-12);
+  EXPECT_NEAR(0.0, GraphicsInstances::tileFadeAlpha(false, -1e18, clock), 1e-12);
+  EXPECT_NEAR(0.25, GraphicsInstances::tileFadeAlpha(true, 1000, 1050), 1e-12);
+  EXPECT_NEAR(0.75, GraphicsInstances::tileFadeAlpha(false, 1000, 1050), 1e-12);
+}
+
+TEST(GraphicsTileNames, OneUpKeepsTheGroupArmedAndTheNextMultiUpCutShowsIt) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "plate-a", 44)) << reason(state);
+  state.observeTiles(oneUp());
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  prepareAll(state, "plate-a", framesFor({44, 45}));
+  clock = 1000;
+  state.observe({});
+  state.observeTiles(oneUp());
+  EXPECT_EQ("one-up", tileOfRow(state, "plate-a").getString("state"));
+  EXPECT_EQ("", tileOfRow(state, "plate-a").getString("variant"));
+  EXPECT_FALSE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  EXPECT_EQ("on-air", rowFor(state, "plate-a").getString("visibility"));
+  EXPECT_TRUE(platesIn(appended(state, oneUp(), framesFor({44, 45}))).empty());
+  // The next multi-up cut: shown, and it fades in (the entrance already ran).
+  clock = 2000;
+  state.observeTiles(withAda());
+  EXPECT_EQ("shown", tileOfRow(state, "plate-a").getString("state"));
+  EXPECT_EQ("full", tileOfRow(state, "plate-a").getString("variant"));
+  EXPECT_TRUE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  clock = 2100;
+  const auto plan = appended(state, withAda(), framesFor({44, 45}));
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_NEAR(0.5, plates[0]->opacity, 1e-5);
+}
+
+TEST(GraphicsTileNames, RejoinWithANewGenerationNeverDrawsTheOldPlate) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) << reason(state);
+  state.observeTiles(withAda());
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}})));
+  prepareAll(state, "plate-a", tileFrames());
+  clock = 1000;
+  state.observeTiles(withAda());
+  ASSERT_EQ("shown", tileOfRow(state, "plate-a").getString("state"));
+  // Ada rejoins: the same participant id with a new source generation.
+  const auto rejoined = framesFor({44}, 2);
+  state.observeSources({guestNumber(44, 2)}, 7, rejoined);
+  state.observeTiles(withAda());
+  EXPECT_EQ("not-bound", tileOfRow(state, "plate-a").getString("state"));
+  EXPECT_FALSE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  for (const double at : {1000.0, 1100.0, 1300.0}) {
+    clock = at;
+    EXPECT_TRUE(platesIn(appended(state, withAda(), rejoined)).empty()) << at;
+  }
+}
+
+TEST(GraphicsTileNames, GroupTriggerShowsAndHidesEveryMemberAtomically) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45, 46}));
+  const std::vector<std::string> ids{"p44", "p45", "p46"};
+  for (size_t i = 0; i < ids.size(); ++i) ASSERT_TRUE(createPlate(state, ids[i], 44 + int(i))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("other", "graphics-instance-create", solidBody("Other")))) << reason(state);
+  const auto frames = framesFor({44, 45, 46});
+  const auto threeUp = planOf({video("tile:44", "44", px(0, 0, 960, 540)), video("tile:45", "45", px(960, 0, 960, 540)),
+      video("tile:46", "46", px(0, 540, 960, 540))});
+  state.observeTiles(threeUp);
+  // Not prepared yet: accepted as pending Shows, then presented on readiness.
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  EXPECT_EQ("graphics-group-triggered", reason(state));
+  EXPECT_EQ(ids, idsOf(lastResult(state).get("shown")));
+  for (const auto& id : ids) prepareAll(state, id, frames);
+  for (const auto& id : ids) EXPECT_GT(rowFor(state, id).getNumber("programRevision"), 0) << id;
+  for (const auto& id : ids) composed(state, id);
+  EXPECT_EQ(0, rowFor(state, "other").getNumber("programRevision"));
+  // Hide: every member plays its exit in the same apply.
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "hide"))) << reason(state);
+  EXPECT_EQ(ids, idsOf(lastResult(state).get("hidden")));
+  for (const auto& id : ids) EXPECT_EQ("exiting", rowFor(state, id).getString("visibility")) << id;
+  // The operation record carries the lists too.
+  const auto& operations = state.snapshot().get("operations")->asArray();
+  EXPECT_EQ(ids, idsOf(operations.back().get("hidden")));
+  clock = 1000;
+  state.observe({});
+  for (const auto& id : ids) EXPECT_EQ(0, rowFor(state, id).getNumber("programRevision")) << id;
+  // Prepared drafts: one apply puts all three on Program, and the next append draws three plates.
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  EXPECT_EQ(ids, idsOf(lastResult(state).get("shown")));
+  ASSERT_NE(nullptr, lastResult(state).get("refused"));
+  EXPECT_TRUE(lastResult(state).get("refused")->asObject().empty());
+  for (const auto& id : ids) EXPECT_GT(rowFor(state, id).getNumber("programRevision"), 0) << id;
+  EXPECT_EQ(3u, platesIn(appended(state, threeUp, frames)).size());
+}
+
+TEST(GraphicsTileNames, GroupTriggerShapes) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(peopleReady(state, {44}));
+  ASSERT_TRUE(createPlate(state, "plate-a", 44)) << reason(state);
+  EXPECT_FALSE(state.apply(groupRequest("nobody", "show")));
+  EXPECT_EQ("graphics-group-empty", reason(state));
+  EXPECT_FALSE(state.apply(groupRequest("tile-row", "cue")));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+  auto body = groupRequest("tile-row", "show").get("graphics")->asObject();
+  body.erase("slotGroup");
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+  body = groupRequest("tile-row", "show").get("graphics")->asObject(); body["instanceId"] = "plate-a";
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+  body = groupRequest("tile-row", "show").get("graphics")->asObject(); body["slotGroup"] = "";
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+  body = groupRequest("tile-row", "show").get("graphics")->asObject(); body["unknown"] = true;
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+  EXPECT_EQ("unsupported-request-field", reason(state));
+  EXPECT_EQ(0, rowFor(state, "plate-a").getNumber("programRevision"));
+  EXPECT_FALSE(rowFor(state, "plate-a").get("showPending")->asBool());
+}
+
+TEST(GraphicsTileNames, GroupShowReplacesAnotherGroupAndIsSuspendedByALowerThird) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(state.apply(requestFor("slots", "graphics-slots-configure", {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", true}})));
+  ASSERT_TRUE(createPlate(state, "a44", 44, "row-a")) << reason(state);
+  ASSERT_TRUE(createPlate(state, "b45", 45, "row-b")) << reason(state);
+  const auto frames = framesFor({44, 45});
+  const auto twoUp = planOf({video("tile:44", "44", px(0, 0, 960, 540)), video("tile:45", "45", px(960, 0, 960, 540))});
+  state.observeTiles(twoUp);
+  ASSERT_TRUE(state.apply(groupRequest("row-a", "show"))) << reason(state);
+  prepareAll(state, "a44", frames);
+  composed(state, "a44");
+  ASSERT_EQ("tile-names", rowFor(state, "a44").getString("occupiedSlot"));
+  // Another group replaces it.
+  ASSERT_TRUE(state.apply(groupRequest("row-b", "show"))) << reason(state);
+  prepareAll(state, "b45", frames);
+  EXPECT_EQ("tile-names", rowFor(state, "b45").getString("occupiedSlot"));
+  EXPECT_EQ("b45", rowFor(state, "a44").getString("replacedBy"));
+  EXPECT_EQ("exiting", rowFor(state, "a44").getString("visibility"));
+  // Prepared, so the next group Show replaces at once and says so on the result.
+  clock = 1000;
+  state.observe({});
+  ASSERT_TRUE(state.apply(groupRequest("row-a", "show"))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{"a44"}, idsOf(lastResult(state).get("shown")));
+  EXPECT_EQ(std::vector<std::string>{"b45"}, idsOf(lastResult(state).get("replacedInstanceIds")));
+  // A Lower third suspends the group (lowerThirdSuspendsTileNames).
+  auto lower = solidBody("Lower");
+  lower["slot"] = "lower-third";
+  ASSERT_TRUE(state.apply(requestFor("lt", "graphics-instance-create", lower))) << reason(state);
+  readyFor(state, "lt", uint64_t(rev(state, "lt")));
+  ASSERT_TRUE(state.apply(requestFor("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "lt")}}))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{"lt"}, idsOf(rowFor(state, "a44").get("suspendedBy")));
+  clock = 2000;
+  state.observe({});
+  state.observeTiles(twoUp);
+  EXPECT_FALSE(tileOfRow(state, "a44").get("drawn")->asBool());
+}
+
+TEST(GraphicsTileNames, WhileUndrawnUpdateIsRefusedOnceThePlateIsDrawn) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "plate-a", 44)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  state.observeTiles(oneUp());
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  prepareAll(state, "plate-a", frames);
+  clock = 1000;
+  state.observeTiles(oneUp());
+  const double before = rowFor(state, "plate-a").getNumber("programRevision");
+  ASSERT_GT(before, 0);
+  ASSERT_FALSE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  // Armed: a rename reaches Program directly.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update", renameBody(state, "plate-a", "Ada Lovelace")))) << reason(state);
+  prepareAll(state, "plate-a", frames);
+  const double renamed = rowFor(state, "plate-a").getNumber("programRevision");
+  EXPECT_GT(renamed, before);
+  EXPECT_EQ("Ada Lovelace", rowFor(state, "plate-a").get("programFields")->getString("name"));
+  // Drawn: refused, Program untouched.
+  clock = 2000;
+  state.observeTiles(withAda());
+  ASSERT_TRUE(tileOfRow(state, "plate-a").get("drawn")->asBool());
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-update", renameBody(state, "plate-a", "Grace"))));
+  EXPECT_EQ("graphics-plate-drawn", reason(state));
+  EXPECT_EQ(renamed, rowFor(state, "plate-a").getNumber("programRevision"));
+  // Fading out still counts as drawn; once the fade has ended it is undrawn again.
+  clock = 3000;
+  state.observeTiles(oneUp());
+  clock = 3100;
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-update", renameBody(state, "plate-a", "Grace"))));
+  EXPECT_EQ("graphics-plate-drawn", reason(state));
+  clock = 3200;
+  EXPECT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update", renameBody(state, "plate-a", "Grace")))) << reason(state);
+  // A non-plate refuses whileUndrawn.
+  ASSERT_TRUE(state.apply(requestFor("plain", "graphics-instance-create", solidBody("Plain")))) << reason(state);
+  EXPECT_FALSE(state.apply(requestFor("plain", "graphics-instance-update", renameBody(state, "plain", "B"))));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+}
+
+TEST(GraphicsTileNames, WhileUndrawnRenameThatBecomesDrawnBeforeItIsReadyIsNotAdopted) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "plate-a", 44)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  state.observeTiles(oneUp());
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  prepareAll(state, "plate-a", frames);
+  clock = 1000;
+  state.observeTiles(oneUp());
+  const double before = rowFor(state, "plate-a").getNumber("programRevision");
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update", renameBody(state, "plate-a", "Ada Lovelace")))) << reason(state);
+  // A multi-up cut draws the plate before the rename is prepared: Program keeps the old name.
+  state.observeTiles(withAda());
+  prepareAll(state, "plate-a", frames);
+  EXPECT_EQ(before, rowFor(state, "plate-a").getNumber("programRevision"));
+  EXPECT_EQ("Guest 44", rowFor(state, "plate-a").get("programFields")->getString("name"));
+  EXPECT_NE(before, rev(state, "plate-a"));  // the draft carries it, for Update
+}
+
+TEST(GraphicsTileNames, WhileUndrawnWithNoProgramKeepsAPendingShowAndAirsTheNewName) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "plate-a", 44)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  state.observeTiles(withAda());
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  ASSERT_TRUE(rowFor(state, "plate-a").get("showPending")->asBool());
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update", renameBody(state, "plate-a", "Ada Lovelace")))) << reason(state);
+  EXPECT_TRUE(rowFor(state, "plate-a").get("showPending")->asBool());
+  prepareAll(state, "plate-a", frames);
+  EXPECT_EQ(rev(state, "plate-a"), rowFor(state, "plate-a").getNumber("programRevision"));
+  EXPECT_EQ("Ada Lovelace", rowFor(state, "plate-a").get("programFields")->getString("name"));
+}
+
+TEST(GraphicsTileNames, WhileUndrawnDuringASlotWaitAirsTheNewName) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(state.apply(requestFor("slots", "graphics-slots-configure", {{"replaceTiming", "wait"}, {"lowerThirdSuspendsTileNames", true}})));
+  ASSERT_TRUE(createPlate(state, "a44", 44, "row-a")) << reason(state);
+  ASSERT_TRUE(createPlate(state, "b45", 45, "row-b")) << reason(state);
+  const auto frames = framesFor({44, 45});
+  const auto twoUp = planOf({video("tile:44", "44", px(0, 0, 960, 540)), video("tile:45", "45", px(960, 0, 960, 540))});
+  state.observeTiles(twoUp);
+  ASSERT_TRUE(state.apply(groupRequest("row-a", "show"))) << reason(state);
+  prepareAll(state, "a44", frames);
+  composed(state, "a44");
+  clock = 1000;
+  state.observe({});
+  ASSERT_TRUE(state.apply(groupRequest("row-b", "show"))) << reason(state);
+  prepareAll(state, "b45", frames);
+  ASSERT_EQ("a44", rowFor(state, "b45").getString("slotWaitFor"));
+  ASSERT_EQ(0, rowFor(state, "b45").getNumber("programRevision"));
+  // Renamed while it waits: the wait airs the new name, never the old one.
+  ASSERT_TRUE(state.apply(requestFor("b45", "graphics-instance-update", renameBody(state, "b45", "Grace Hopper")))) << reason(state);
+  prepareAll(state, "b45", frames);
+  clock = 2000;
+  state.observe({});
+  EXPECT_EQ(rev(state, "b45"), rowFor(state, "b45").getNumber("programRevision"));
+  EXPECT_EQ("Grace Hopper", rowFor(state, "b45").get("programFields")->getString("name"));
+}
+
+TEST(GraphicsTileNames, TileStateIsPublishedOnChangeOnly) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) << reason(state);
+  state.observeTiles(withAda());
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}})));
+  prepareAll(state, "plate-a", tileFrames());
+  clock = 1000;
+  state.observe({});
+  state.observeTiles(withAda());
+  ASSERT_EQ("shown", tileOfRow(state, "plate-a").getString("state"));
+  const auto published = state.snapshot().stringify();
+  for (int call = 0; call < 10; ++call) {
+    clock += 16;
+    state.observeTiles(withAda());
+  }
+  EXPECT_EQ(published, state.snapshot().stringify());
+  state.observeTiles(withoutAda());
+  EXPECT_NE(published, state.snapshot().stringify());
+}

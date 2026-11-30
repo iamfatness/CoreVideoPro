@@ -1601,8 +1601,12 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
   The tiles are scanned once per pass into a fixed index array (no allocation). Measured (Release, owner dev box, P4 Task 3):
   the whole Program `append()` with 32 plates on a 16-up took 47-51 us per frame against 36-39 us for 32 ordinary bound lower
   thirds on the same plan, so placement adds about 11-13 us (`[tile-names-placement]` in
-  `GraphicsTileNames.ThirtyTwoPlatesOnASixteenUpPlaceWithinTheFrameBudget`). The state
-  word (`shown`, `one-up`, ...) and the 200 ms presence fade are Task 4.
+  `GraphicsTileNames.ThirtyTwoPlatesOnASixteenUpPlaceWithinTheFrameBudget`). Tile presence (P4 Task 4,
+  `observeTiles`, once per Program tick): each plate's `tile.state` (`shown`, `not-in-scene`, `one-up`, `too-small`,
+  `not-bound`), `variant` and `drawn`; joins, leaves and one-up/multi-up cuts fade the plate over 200 ms without touching
+  its Program revision, and only Show and Hide play the pack's entrance and exit. `graphics-group-trigger` shows or hides a
+  whole group in one apply, and `whileUndrawn` renames reach Program only while the plate is not drawn. Wire and rules:
+  `volt-native-instances.md`, "Tile plates (P4)".
 - Tie decisions live in the core only: one funnel (`observeProgramScene`, fed from `loadSceneGraph` on every cut path) and one
   decision function (`planCut`). The shell never enters, exits or holds a tied graphic and never infers a cut; it saves ties
   and renders `tiePreview` / `tieStays` / `sceneTies` from the snapshot.

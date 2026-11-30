@@ -11173,3 +11173,109 @@ TEST(MediaCoreCommand, PreviewSceneDrivesTheTiePreview) {
   rig.core->renderDisplayTick();
   EXPECT_EQ(0u, rig.observed->visible.count("t"));  // Program never shows it
 }
+
+// Tile plates (P4 Task 4): a real render tick prepares two plates, observes
+// their tiles in the Program plan after the Tiles advance, and draws both.
+namespace {
+class TilePlateCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "tile-plate-test"; }
+  bool supportsGraphicsInstances() const override { return true; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+    for (const auto& layer : plan.graphicsPreparations) {
+      auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+      resource->native = std::make_shared<int>(1);
+      // The content hash tells a plate's compact copy from its full plate.
+      frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource,
+          layer.overlay.graphicsContentHash, layer.overlay.hasGraphicsContentHash});
+    }
+    visible.clear();
+    for (const auto& layer : plan.layers)
+      if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+    return frame;
+  }
+  std::set<std::string> visible;
+};
+const char* kTilePlateCompactManifest = R"({"schemaVersion":1,"templateId":"test-tile-compact","templateVersion":1,"name":"Test tile compact",
+  "family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":400,"height":56},
+  "metadata":{"tileName":"compact"},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],
+  "fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128}],
+  "layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":400,"height":56,"fill":{"token":"brand.primary"}},
+    {"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":8,"width":376,"height":40,"font":{"token":"brand.fontBody"},
+     "fontWeight":600,"fontSize":28,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],
+  "animations":{"in":{"type":"none"},"out":{"type":"none"}},
+  "defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+}  // namespace
+
+TEST(MediaCoreCommand, TilePlatesFollowProgramThroughARealRenderTick) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<TilePlateCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  (void)core.connectCaptureDevice("aja-io-1");  // the stub's second camera
+  const auto route = [](const std::string& id, const std::string& device, double x) {
+    return Json::Object{{"routeId", id}, {"mode", "capture-input"}, {"captureDeviceId", device},
+        {"rect", Json::Object{{"x", x}, {"y", 0}, {"width", 0.5}, {"height", 0.5}}}};
+  };
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "two-up"},
+          {"routes", Json::Array{route("left", "decklink-1", 0), route("right", "aja-io-1", 0.5)}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, Json::Object body) {
+    body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "tile-plate-test"; body["requestId"] = "tile-plate-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  const auto identityOf = [&](const Json& state, const std::string& sourceId) -> Json {
+    for (const auto& source : state.get("graphics")->get("sources")->asArray())
+      if (source.get("identity")->getString("sourceId") == sourceId) return *source.get("identity");
+    return Json{};
+  };
+  Json state;
+  for (int tick = 0; tick < 200; ++tick) {
+    core.renderDisplayTick();
+    state = core.sessionState();
+    if (!identityOf(state, "capture:decklink-1").isNull() && !identityOf(state, "capture:aja-io-1").isNull()) break;
+  }
+  ASSERT_FALSE(identityOf(state, "capture:decklink-1").isNull()) << state.get("graphics")->get("sources")->stringify();
+  ASSERT_FALSE(identityOf(state, "capture:aja-io-1").isNull());
+  ASSERT_TRUE(send("graphics-template-install", {{"manifest", std::string(kTilePlateCompactManifest)}})
+      .get("graphics")->get("lastResult")->get("accepted")->asBool());
+  bool installed = false;
+  // The core also loads the built-in packs on the template worker at startup.
+  const auto installDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (!installed && std::chrono::steady_clock::now() < installDeadline) {
+    core.renderDisplayTick();
+    for (const auto& row : core.sessionState().get("graphics")->get("templates")->asArray())
+      installed = installed || row.getString("templateId") == "test-tile-compact";
+    if (!installed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(installed) << core.sessionState().get("graphics")->get("templateInstalls")->stringify();
+  for (const auto& [id, source] : {std::pair<std::string, std::string>{"plate-left", "capture:decklink-1"},
+                                   std::pair<std::string, std::string>{"plate-right", "capture:aja-io-1"}}) {
+    const auto created = send("graphics-instance-create", {{"instanceId", id}, {"templateId", "transparent-name"},
+        {"templateVersion", 1}, {"scope", "global"}, {"slot", "tile-names"}, {"slotGroup", "tile-row"},
+        {"binding", identityOf(state, source)}, {"fields", Json::Object{{"name", id}}},
+        {"tile", Json::Object{{"compactTemplateId", "test-tile-compact"}, {"compactTemplateVersion", 1}}},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    ASSERT_TRUE(created.get("graphics")->get("lastResult")->get("accepted")->asBool())
+        << created.get("graphics")->get("lastResult")->stringify();
+  }
+  const auto shown = send("graphics-group-trigger", {{"slotGroup", "tile-row"}, {"action", "show"}});
+  const auto* result = shown.get("graphics")->get("lastResult");
+  ASSERT_TRUE(result->get("accepted")->asBool()) << result->stringify();
+  EXPECT_EQ(2u, result->get("shown")->asArray().size());
+  core.renderDisplayTick();
+  core.renderDisplayTick();
+  EXPECT_EQ((std::set<std::string>{"plate-left", "plate-right"}), observed->visible);
+  for (const auto& row : core.sessionState().get("graphics")->get("instances")->asArray()) {
+    EXPECT_EQ("shown", row.get("tile")->getString("state")) << row.getString("instanceId");
+    EXPECT_TRUE(row.get("tile")->get("drawn")->asBool()) << row.getString("instanceId");
+  }
+}

@@ -420,6 +420,12 @@ bool GraphicsInstances::finish(const std::string& id, bool accepted, const std::
     if (!lastSuspended_.empty()) result["suspendedInstanceIds"] = list(lastSuspended_);
     lastResult_ = std::move(result);
   }
+  if (lastGroupResult_.isObject()) {
+    // graphics-group-trigger (P4): the per-member lists on the result and the operation record.
+    auto result = lastResult_.asObject();
+    for (const auto& [key, value] : lastGroupResult_.asObject()) result[key] = value;
+    lastResult_ = std::move(result);
+  }
   if (!pendingFingerprint_.empty()) {
     operations_.push_back({pendingClient_, id, std::move(pendingFingerprint_), lastResult_,monotonicMs_()});
     if (operations_.size() > 256) operations_.pop_front();
@@ -433,7 +439,7 @@ bool GraphicsInstances::apply(const Json& command) {
   updateClocks();
   advanceAnimations();
   pendingFingerprint_.clear(); pendingClient_.clear(); pendingInstance_.clear(); pendingThumbnailKey_.clear();
-  lastReplaced_.clear(); lastSuspended_.clear();
+  lastReplaced_.clear(); lastSuspended_.clear(); lastGroupResult_ = Json{};
   const auto type = command.getString("type");
   const auto* body = command.get("graphics");
   if (!body || !body->isObject()) return finish("", false, "missing-graphics-request");
@@ -458,7 +464,8 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-template-remove", {"templateId", "templateVersion"}},
       {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"}},
       {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}},
-      {"graphics-cut-ties", {"sceneId", "suppressEntries"}}};
+      {"graphics-cut-ties", {"sceneId", "suppressEntries"}},
+      {"graphics-group-trigger", {"slotGroup", "action"}}};
   const auto allowed = actionKeys.find(type);
   if (allowed == actionKeys.end()) return finish(requestId, false, "unsupported-graphics-command");
   for (const auto& [key, value] : body->asObject()) {
@@ -472,7 +479,7 @@ bool GraphicsInstances::apply(const Json& command) {
     else if(key=="rideTake") {if(!value.isBool()) return finish(requestId,false,"invalid-ride-take");}
     else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
     else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
-    else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-slot-group");}
+    else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,type=="graphics-group-trigger"?"invalid-group-trigger":"invalid-slot-group");}
     // Tile plates (P4): the shape here, the rest in readGraphicsTileBinding.
     else if(key=="tile") {if(!value.isNull() && !value.isObject()) return finish(requestId,false,"invalid-tile-binding");}
     else if(key=="whileUndrawn") {if(!value.isBool()) return finish(requestId,false,"invalid-tile-binding");}
@@ -683,6 +690,11 @@ bool GraphicsInstances::apply(const Json& command) {
     nextCutSuppress_ = suppress->asBool();
     return finish(requestId, true, "graphics-cut-ties-set");
   }
+  if (type == "graphics-group-trigger") {
+    // Tile plates (P4): show or hide a whole Tile names group in one apply
+    // (GraphicsInstancesTileNames.cpp). No instanceId.
+    return applyGroupTrigger(requestId, *body);
+  }
   const auto id = body->getString("instanceId");
   if (!validId(id)) return finish(requestId, false, "invalid-instance-id");
   if (socialReviewId(id)) {
@@ -831,13 +843,19 @@ bool GraphicsInstances::apply(const Json& command) {
   if (type == "graphics-instance-update") {
     const auto target = body->getString("target");
     if (target != "cue" && target != "program") return finish(requestId, false, "invalid-target");
-    // whileUndrawn (P4): only on a Program update. Until tile presence lands
-    // (Task 4) any Program presence counts as drawn, so it never reaches a
-    // plate that might be on screen.
-    if (const auto* whileUndrawn = body->get("whileUndrawn"); whileUndrawn && whileUndrawn->asBool()) {
-      if (target != "program") return finish(requestId, false, "invalid-tile-binding");
-      if (instance.program) return finish(requestId, false, "graphics-plate-drawn");
+    // whileUndrawn (P4 ruling 6): a tile plate's rename that reaches Program
+    // only while nothing of the plate is on screen. Only on a plate's Program
+    // update; refused while the plate is drawn (its tile present or fading).
+    const auto* whileUndrawnValue = body->get("whileUndrawn");
+    const bool whileUndrawn = whileUndrawnValue && whileUndrawnValue->asBool();
+    if (whileUndrawn) {
+      if (target != "program" || !instance.tile) return finish(requestId, false, "invalid-tile-binding");
+      if (tileDrawn(instance, monotonicMs_())) return finish(requestId, false, "graphics-plate-drawn");
     }
+    // With no Program revision it is the P3 C2 undrawn refresh (one mechanism):
+    // it replaces the draft only and keeps a pending Show or cut entry, so the
+    // Show that is waiting airs the new name.
+    const bool refreshUndrawn = whileUndrawn && !instance.program;
     if(instance.clock) if(const auto* fields=body->get("fields")) if(const auto* time=fields->get("time"))
       if(time->stringify()!=instance.draft->templateFields.get("time")->stringify()) return finish(requestId,false,"clock-time-controlled");
     Revision revision = *instance.draft;
@@ -900,6 +918,7 @@ bool GraphicsInstances::apply(const Json& command) {
         sameDefinition(revision.definition,old.definition) && revision.placement == old.placement && revision.entrance == old.entrance && revision.exit == old.exit && revision.layerMotion == old.layerMotion && revision.speed == old.speed && revision.templateFields.stringify() == old.templateFields.stringify()) {
       if (target == "program" && instance.program && instance.program != instance.draft) {
         instance.updatePending = true;
+        instance.updateWhileUndrawn = whileUndrawn;
         if (instance.readyRevision == instance.draft->number) {
           acceptPreparedUpdate(instance);
         }
@@ -923,7 +942,17 @@ bool GraphicsInstances::apply(const Json& command) {
     // revision, so a cue-target refresh of an undrawn entering row keeps the
     // entry; it re-prepares and still enters on readiness, with its original
     // stamp. An entry the edit makes unshowable is refused with the reason.
-    const bool keepsSceneEntry = instance.showPending && instance.showByScene && target == "cue" && !instance.program;
+    // An undrawn plate's rename (whileUndrawn, P4) is the same refresh. A slot
+    // wait becomes a pending Show of the renamed draft, keeping its request
+    // stamp: on readiness it claims its slot again (and waits again while the
+    // exit it waited on still runs), so the waiting Show airs the new name.
+    if (refreshUndrawn && !instance.slotWaitFor.empty()) {
+      cancelSlotWait(instance);
+      instance.occupied.reset();
+      instance.showPending = true;
+    }
+    const bool keepsSceneEntry = instance.showPending && !instance.program &&
+        ((instance.showByScene && target == "cue") || refreshUndrawn);
     instance.showPending = keepsSceneEntry && revision.fieldsReady;
     if (keepsSceneEntry && !revision.fieldsReady) instance.tieRefusal = "required-field-empty";
     instance.crawlBoundaryMs.reset();
@@ -933,6 +962,7 @@ bool GraphicsInstances::apply(const Json& command) {
     instance.readyRevision = 0;
     instance.warning = instance.draft->fieldsReady ? "" : "required-field-empty";
     instance.updatePending = target == "program" && instance.program != nullptr;
+    instance.updateWhileUndrawn = whileUndrawn && instance.updatePending;
     return finish(requestId, true, "revision-accepted");
   }
   if (type == "graphics-instance-cue") {
@@ -1115,9 +1145,6 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     if (tiles.fillsOverflow) return resolvePersonTile(frameId, people, allLayers);
     return resolvePersonTile(frameId, people, fills);
   };
-  static const GraphicsPlacement kTilePlateFallbackPlacement = [] {
-    GraphicsPlacement p; p.anchor = "lower-left"; p.x = kTileNameMinInsetPx; p.y = -kTileNameMinInsetPx; p.scale = 1; return p;
-  }();
   for (const auto* item : orderedInstances()) {
     const auto& instance=*item;
     if (!preview && scope != ScopePass::Scene) {
@@ -1199,31 +1226,53 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     // Tile plates (P4): the tile layer this plate rides, decided every frame.
     const modules::CompositorRenderPlanLayer* tile = nullptr;
     float tileOpacity = 1.f;
+    // Program only: the tile presence fade (Task 4). A plate whose tile has
+    // gone fades out where it was last placed (fadingOut), never on a tile.
+    double presenceAlpha = 1.0;
+    bool fadingOut = false;
+    PlatePlacement plate;
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
       const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
       if (std::any_of(frames.begin(), frames.end(), [&](const auto& video) {
         return video.participantId == raw && video.hasContent() && video.sourceGeneration != uint64_t(revision->binding->generation);
       })) continue;
-      const auto frame = std::find_if(frames.begin(), frames.end(), [&](const auto& video) {
+      const bool hasFrame = std::any_of(frames.begin(), frames.end(), [&](const auto& video) {
         return video.participantId == raw && video.sourceGeneration == uint64_t(revision->binding->generation) && video.hasContent();
       });
-      if (frame == frames.end()) continue;
       if (revision->compact) {
         // A plate rides only its person's participant-video tile (never a
         // screen share, clip or fill), and only in a multi-up scene
-        // (ruling 4). Not drawn otherwise; Task 4 records why.
+        // (ruling 4).
         scanTiles();
-        if (!tiles.multiUp) continue;
-        const auto resolved = findPersonTile(raw);
-        tile = resolved.layer;
-        if (!tile) continue;
-        // Mid-transition the plate fades with the copy of the tile it rides
-        // and changes copy at zero opacity (resolvePersonTile): never drawn
-        // over a dip colour or a vanishing picture, never snapping.
-        tileOpacity = float(resolved.opacity);
-        if (!(tileOpacity > 0.001f)) continue;
-      } else if (std::none_of(plan.layers.begin(), plan.layers.end(), [&](const auto& video) {
+        if (hasFrame && tiles.multiUp) {
+          const auto resolved = findPersonTile(raw);
+          tile = resolved.layer;
+          // Mid-transition the plate fades with the copy of the tile it rides
+          // and changes copy at zero opacity (resolvePersonTile): never drawn
+          // over a dip colour or a vanishing picture, never snapping.
+          tileOpacity = float(resolved.opacity);
+          if (tile && !(tileOpacity > 0.001f)) continue;
+          if (tile) {
+            // Full, compact or none from the tile's size; the plate keeps its
+            // prepared size and only moves (ruling 3).
+            plate = placePlate(*revision, *tile, plan.width, plan.height);
+            if (plate.placement.variant == TileVariant::None) tile = nullptr;  // "too-small"
+          }
+        }
+        if (!preview) {
+          // Joins, leaves and one-up <-> multi-up cuts fade over kTileNameFadeMs
+          // (ruling 2). A plate observeTiles has not seen yet follows its tile.
+          const auto& presence = instance.tileState;
+          if (tile) presenceAlpha = presence.observed ? tileFadeAlpha(presence.present, presence.changedMs, now) : 1.0;
+          else if (presence.observed && presence.lastVariant != TileVariant::None) {
+            presenceAlpha = tileFadeAlpha(presence.present, presence.changedMs, now);
+            fadingOut = true;
+          }
+          if (!(presenceAlpha > 0.001)) continue;
+        }
+        if (!tile && !fadingOut) continue;
+      } else if (!hasFrame || std::none_of(plan.layers.begin(), plan.layers.end(), [&](const auto& video) {
         // Match the compositor's explicit frame selector, not a source label
         // that can remain unchanged while a routed participant is replaced.
         return !video.hasOverlayContent && video.opacity > 0 && (video.kind == "participant-video" || video.kind == "screen-share") && video.participantId == raw;
@@ -1231,38 +1280,34 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     const Revision* drawn = revision.get();
     const std::shared_ptr<const GraphicsPreparedResource>* drawnResource = &resource;
-    const GraphicsPlacement* tileAnchor = nullptr;
-    TilePlacement placement;
-    modules::CompositorLayerRect drawnRect{};
-    if (tile) {
-      // Full, compact or none from the tile's size; the plate keeps its
-      // prepared size and only moves (ruling 3).
-      const auto fullRect = revisionRect(*revision, plan.width, plan.height);
-      const auto compactRect = revisionRect(*revision->compact, plan.width, plan.height);
-      const auto sizeOf = [&](const modules::CompositorLayerRect& r) {
-        return TilePlateSize{double(r.width) * kTileNameReferenceLines * canvasAspect, double(r.height) * kTileNameReferenceLines};
-      };
-      tileAnchor = revision->placement ? &*revision->placement : &kTilePlateFallbackPlacement;
-      placement = placeTileName(tile->rect, canvasAspect, sizeOf(fullRect), sizeOf(compactRect), *tileAnchor,
-                                tileNameDecorationInsetPx(*tile, plan.height));
-      if (placement.variant == TileVariant::None) continue;  // "too-small": nothing is drawn
-      if (placement.variant == TileVariant::Compact) {
+    if (tile || fadingOut) {
+      const auto variant = tile ? plate.placement.variant : instance.tileState.lastVariant;
+      if (variant == TileVariant::Compact) {
         drawn = revision->compact.get();
         drawnResource = compactResource;
-        drawnRect = compactRect;
-      } else {
-        drawnRect = fullRect;
       }
     }
     auto content = layer(instance, *drawn, plan.width, plan.height);
     content.graphicsPreparedResource = *drawnResource;
     if (tile) {
-      content.rect = {placement.rect.x, placement.rect.y, drawnRect.width, drawnRect.height};
+      content.rect = {plate.placement.rect.x, plate.placement.rect.y, plate.size.width, plate.size.height};
       // The wall animation (TilesPlanAnimation::applyLatest) moves the plate
       // with this tile, keeping its offset from the anchored corner.
       content.graphicsTileLayerId = tile->layerId;
-      content.overlay.keyPosition = tileAnchor->anchor;
+      content.overlay.keyPosition = plate.anchor->anchor;
       if (tile->hasClipRect) { content.hasClipRect = true; content.clipRect = tile->clipRect; }
+    } else if (fadingOut) {
+      // Where it was last placed, at its prepared size; it rides no tile.
+      const auto& last = instance.tileState.lastRect;
+      content.rect.x = last.x; content.rect.y = last.y;
+      content.overlay.keyPosition = (revision->placement ? revision->placement->anchor : std::string("lower-left"));
+      // Its person's picture has left this pass, so the compositor's
+      // bound-subject gate (drawn only after its subject's frame) would drop it
+      // at once. The fade-out is drawn unbound: the binding is still in the
+      // catalog and no frame of another generation exists (checked above), so
+      // it can never land on a rejoined person, and it lasts kTileNameFadeMs.
+      content.graphicsBoundParticipantId.clear();
+      content.graphicsBoundSourceGeneration = 0;
     }
     if (content.graphicsPreparedResource && content.graphicsPreparedResource->crawl) {
       const auto& playback = *content.graphicsPreparedResource->crawl;
@@ -1298,7 +1343,9 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     int highest=-1;
     for (const auto& existing:plan.layers) if(!existing.hasOverlayContent || !existing.overlay.isCaption) highest=std::max(highest,existing.order);
     content.order=highest+1;
-    if (tile) content.opacity *= tileOpacity;  // after motion, which may assign opacity
+    // After motion, which may assign opacity.
+    if (tile) content.opacity *= float(double(tileOpacity) * presenceAlpha);
+    else if (fadingOut) content.opacity *= float(presenceAlpha);
     plan.layers.push_back(std::move(content)); inserted=true;
   }
   if(inserted) {
@@ -1558,6 +1605,13 @@ void GraphicsInstances::setProgramRevision(Instance& instance, const std::shared
 }
 
 void GraphicsInstances::acceptPreparedUpdate(Instance& instance) {
+  // A whileUndrawn rename (P4) is adopted only if the plate is still undrawn
+  // now that it is prepared; a plate drawn meanwhile keeps its Program name and
+  // the draft waits for Update.
+  if (instance.updateWhileUndrawn) {
+    instance.updateWhileUndrawn = false;
+    if (tileDrawn(instance, monotonicMs_())) { instance.updatePending = false; return; }
+  }
   if (instance.programResource && instance.programResource->crawl &&
       instance.draftResource && instance.draftResource->crawl &&
       sameDefinition(instance.program->definition, instance.draft->definition)) {
@@ -1860,7 +1914,7 @@ void GraphicsInstances::restore(Instance& instance) {
   // graphic replays its own entrance. One whose Program revision was never
   // drawn (shown under a Full screen, or updated while suspended) waits for
   // composition first, like any first Show.
-  if (instance.firstDrawSubmittedFrame == 0 && entranceDurationMs(*instance.program) > 0) {
+  if (instance.firstDrawSubmittedFrame == 0 && entranceDurationMs(*instance.program) > 0 && !tileArmed(instance)) {
     instance.timeline.clear(); instance.layered.clear();
     instance.awaitingEntrance = true;
     instance.visibility = "awaiting-composition";
@@ -1924,7 +1978,9 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
     if (motionPhase(instance, now) != "exiting") { instance.timeline.clear(); instance.layered.clear(); }
     instance.visibility = motionPhase(instance, now);
   } else {
-    if (starting && entranceDurationMs(*revision) > 0) instance.awaitingEntrance = true;
+    // An armed tile plate (its tile absent, P4) is never composed until its tile
+    // appears, so its entrance starts at once; the tile's arrival fades it in.
+    if (starting && entranceDurationMs(*revision) > 0 && !tileArmed(instance)) instance.awaitingEntrance = true;
     if (instance.awaitingEntrance) instance.visibility = "awaiting-composition";
     else startEntrance(instance, monotonicMs_());
   }
@@ -2190,6 +2246,7 @@ void GraphicsInstances::publish() {
     Json::Array ids; for (const auto& id : instance.suspendedBy) ids.emplace_back(id); return ids;  // std::set: sorted
   };
   Json::Array rows;
+  const double now = monotonicMs_();
   for (const auto* item : orderedInstances()) {
     const auto& instance=*item;
     const auto& a = instance.draft->appearance;
@@ -2238,12 +2295,14 @@ void GraphicsInstances::publish() {
       {"preparation", instance.preparation}, {"cued", instance.cued}, {"rideTake", instance.rideTake}, {"showPending", instance.showPending},
       {"preparedResource", resourceState(instance.draftResource)}, {"programResource", resourceState(instance.programResource)},
       {"readyRevision", double(instance.readyRevision)},
-      // Tile plates (P4): state/variant/drawn are filled by tile presence (Task 4).
+      // Tile plates (P4): tile presence from observeTiles; drawn = visible or fading.
       {"tile", instance.tile ? Json{Json::Object{{"compactTemplateId", instance.tile->compactTemplateId},
-          {"compactTemplateVersion", instance.tile->compactTemplateVersion}, {"state", "not-bound"}, {"variant", ""}, {"drawn", false}}} : Json{}},
+          {"compactTemplateVersion", instance.tile->compactTemplateVersion}, {"state", instance.tileState.state},
+          {"variant", tileVariantName(instance.tileState.variant)}, {"drawn", tileDrawn(instance, now)}}} : Json{}},
       {"visibility", !instance.program ? (instance.slotWaitFor.empty() ? "hidden" : "waiting-for-slot") :
           !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
-          instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 ? "entering" : instance.visibility},
+          // An armed plate (on Program, its tile absent) is on air, not entering.
+          instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 && !(instance.tile && !tileDrawn(instance, now)) ? "entering" : instance.visibility},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},
