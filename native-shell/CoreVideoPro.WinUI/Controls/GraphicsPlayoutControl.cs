@@ -89,7 +89,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         _addCaption.Click += async (_, _) => await AddCaptionRowAsync();
         _addTileNames.Click += async (_, _) => await AddTileNamesRowAsync();
-        ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per tile. It does nothing on air until smart tile names arrive. One per show.");
+        ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per person in multi-up scenes.");
         ToolTipService.SetToolTip(_addCaption, "Add the Caption row: text pushed to the caption track. One per show.");
         ToolTipService.SetToolTip(_addWeb, "Add a web page (a browser source) as a downstream key you can Show and Hide like any other row.");
         _addWeb.Flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
@@ -276,7 +276,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         GraphicsRowFields.Typeable(row, studio.GraphicsWorkspace.State, studio.GraphicsLibrary.Document.Templates, row.Kind == GraphicsPlaylistRow.Guest ? null : TitleFieldKey(row));
 
     // ---- state ---------------------------------------------------------------------------
-    private enum AirState { Off, Preview, Program, TiePreview }
+    /// <summary><see cref="Armed"/> (P4, ruling 5): a Tile names group that is up with nothing drawn (a one-up, no multi-up scene). It is its own
+    /// rail state, never on air: a hollow red dot, and a press still hides it.</summary>
+    private enum AirState { Off, Preview, Program, TiePreview, Armed }
     private AirState StateOf(string instanceId)
     {
         var strip = _attached?.GraphicsStrip ?? GraphicsStripState.Empty;
@@ -286,13 +288,22 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (strip.OnPreview.Any(i => i.InstanceId == instanceId && !i.WithScene)) return AirState.Preview;
         return strip.OnPreview.Any(i => i.InstanceId == instanceId) ? AirState.TiePreview : AirState.Off;
     }
-    private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Preview or AirState.TiePreview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
+    /// <summary>The state of a Tile names row from the strip: its plates drawn (Program), up but undrawn (Armed), or cued. Never from the row's own id.</summary>
+    private AirState TileRowState(string rowId)
+    {
+        var strip = _attached?.GraphicsStrip ?? GraphicsStripState.Empty;
+        if (strip.OnProgram.Any(i => i.RowId == rowId)) return AirState.Program;
+        if (GraphicsPlayoutService.RowArmed(strip, rowId)) return AirState.Armed;
+        if (strip.OnPreview.Any(i => i.RowId == rowId && !i.WithScene)) return AirState.Preview;
+        return strip.OnPreview.Any(i => i.RowId == rowId) ? AirState.TiePreview : AirState.Off;
+    }
+    private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Armed => Transparent, AirState.Preview or AirState.TiePreview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
     private static string Caption(GraphicsPlaylistRow row) => row.Kind switch {
         GraphicsPlaylistRow.Guest => row.FollowSources ? "Guest · names from Sources" : "Guest",
         GraphicsPlaylistRow.Title => row.HasVariants ? $"Names list · {row.Variants.Count} · hotkey steps through" : "Title", GraphicsPlaylistRow.Logo => "Logo", GraphicsPlaylistRow.LiveBug => "Live bug",
         GraphicsPlaylistRow.Sponsor => row.TemplateId.Length == 0 && row.Image is null ? "Sponsor card · no image yet" : "Sponsor card",
         GraphicsPlaylistRow.WebPage => "Web page · downstream key", GraphicsPlaylistRow.Caption => "Caption",
-        GraphicsPlaylistRow.TileNames => "Tile names · arrives with smart tile names", _ => row.Kind };
+        GraphicsPlaylistRow.TileNames => "Tile names", _ => row.Kind };
 
     /// <summary>True while any instance of the row is on Program or Preview (Manage refuses to remove it then).</summary>
     private bool RowIsAir(string rowId)
@@ -721,7 +732,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         card.Tag = row.Id;
         Grid.SetColumn(text, 1 + shift); head.Children.Add(text);
         if (!multi) {
-            var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption };
+            var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption, TileRow = row.Kind == GraphicsPlaylistRow.TileNames };
             view.Instances.Add(instance);
             if (!IsManage) { instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(instance.Dot, 2 + shift); head.Children.Add(instance.Dot); }
             FrameworkElement actions = IsManage ? ManageButtons(row, view) : ActionButtons(view, instance); Grid.SetColumn(actions, buttonColumn); head.Children.Add(actions);
@@ -744,6 +755,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             view.Instances[0].Hint = HintLine(new Thickness(46, 0, 0, 0));
             body.Children.Add(view.Instances[0].Hint!);
         }
+        // P4 Task 9: a Tile names row lists its people (name, origin, flags, tile state, Fix name…, Hide tile name) in an expander.
+        if (row.Kind == GraphicsPlaylistRow.TileNames) body.Children.Add(TilePeopleExpander(view, row));
         // The refusal line is always present and written in place (collapsed while there is none).
         view.Refusal = new TextBlock { Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0), Visibility = Visibility.Collapsed };
         body.Children.Add(view.Refusal);
@@ -1101,7 +1114,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             }
             _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Ctrl+Shift+F12 clears all (it asks first when something is on Program).", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
-            if (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames) return; // no design of its own to open
+            if (row.IsNonInstance) return; // no design of its own to open (a Tile names row opens its template)
             var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
             ToolTipService.SetToolTip(design, "Switch to Design to change the look. Program and Preview are unchanged.");
             design.Click += (_, _) => _attached?.OpenGraphicInDesign(id);

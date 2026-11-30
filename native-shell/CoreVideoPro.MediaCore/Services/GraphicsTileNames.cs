@@ -19,6 +19,22 @@ public sealed record GraphicsTileNamePlate(string SourceId, int SlotNumber, stri
 /// <summary><paramref name="Reason"/> is "no-name", "hidden" or "over-limit".</summary>
 public sealed record GraphicsTileNameSkip(string SourceId, string Reason);
 
+/// <summary>One person of the people list. <paramref name="Reason"/> is "", "no-name", "hidden", "over-limit", or a staging reason ("video-off",
+/// "no-room", or the core's words); <paramref name="TileState"/> is the core's tile state of their plate ("" when none).</summary>
+public sealed record GraphicsTilePerson(string SourceId, int SlotNumber, string Label, string Name, string Origin, IReadOnlyList<string> Flags,
+    string TileState, bool Hidden, string Reason)
+{
+    public bool HasName => Name.Length > 0;
+    /// <summary>The name, or the slot label for a person with none.</summary>
+    public string Display => Name.Length > 0 ? Name : Label;
+    public string OriginText => Origin switch { "sources" => GraphicsOperateWords.OriginSources, "zoom" => GraphicsOperateWords.OriginZoom, _ => "" };
+    public IReadOnlyList<string> FlagTexts => [.. Flags.Select(GraphicsTileNames.FlagText).Where(t => t.Length > 0)];
+    public string TileStateText => GraphicsTileNames.TileStateText(TileState);
+    public string ReasonText => Reason switch { "" => "", "no-name" => GraphicsOperateWords.NoName, _ => GraphicsPlayoutService.TileSkipText(Reason) };
+    /// <summary>Everything the row shows, as one string: a row is rewritten in place only when this changes.</summary>
+    public string Signature => string.Join('\u001f', SourceId, Display, OriginText, string.Join(',', Flags), TileStateText, Hidden ? "1" : "0", ReasonText);
+}
+
 /// <summary>P4 smart tile names: who gets a plate and what it says. Pure; the shell feeds it the routed people.</summary>
 public static class GraphicsTileNames
 {
@@ -38,17 +54,57 @@ public static class GraphicsTileNames
         var hidden = new HashSet<string>(hiddenSourceIds ?? [], StringComparer.Ordinal);
         foreach (var c in candidates.Where(c => c.IsPerson).OrderBy(c => c.SlotNumber).ThenBy(c => c.SourceId, StringComparer.Ordinal))
         {
-            var sources = c.SourcesName?.Trim() ?? ""; var zoom = c.ZoomName?.Trim() ?? "";
-            string name, title, origin;
-            if (sources.Length > 0) (name, title, origin) = (sources, c.SourcesTitle?.Trim() ?? "", "sources");
-            else if (!c.NeedsSourcesName && zoom.Length > 0) (name, title, origin) = (zoom, "", "zoom"); // ruling 7: Zoom role labels never become titles
-            else { skipped.Add(new(c.SourceId, "no-name")); continue; }
+            if (Pick(c) is not var (name, title, origin)) { skipped.Add(new(c.SourceId, "no-name")); continue; }
             if (hidden.Contains(c.SourceId)) { skipped.Add(new(c.SourceId, "hidden")); continue; }
             if (plates.Count >= MaxPlates) { skipped.Add(new(c.SourceId, "over-limit")); continue; }
             plates.Add(new(c.SourceId, c.SlotNumber, name, title, origin, JunkFlags(name)));
         }
         return (plates, skipped);
     }
+
+    /// <summary>Sources name and title first, else the Zoom name (no title: ruling 7), else null (no plate).</summary>
+    private static (string Name, string Title, string Origin)? Pick(GraphicsTileNameCandidate c)
+    {
+        var sources = c.SourcesName?.Trim() ?? ""; var zoom = c.ZoomName?.Trim() ?? "";
+        if (sources.Length > 0) return (sources, c.SourcesTitle?.Trim() ?? "", "sources");
+        if (!c.NeedsSourcesName && zoom.Length > 0) return (zoom, "", "zoom"); // ruling 7: Zoom role labels never become titles
+        return null;
+    }
+
+    /// <summary>Every routed person for the rail and Manage people list, in slot order, each with what the operator needs to see: the name
+    /// and where it came from, the junk flags, the core's tile state, and the honest reason when the person has no plate (no name, hidden,
+    /// over the limit, or a reason found while staging such as video off or no room). Pure: <paramref name="stagingReasons"/> is by source id,
+    /// <paramref name="tileState"/> reads the core's tile state of that person's plate ("" when it has none).</summary>
+    public static IReadOnlyList<GraphicsTilePerson> People(IEnumerable<GraphicsTileNameCandidate> candidates, IReadOnlyCollection<string> hiddenSourceIds,
+        IReadOnlyDictionary<string, string> stagingReasons, Func<string, string> tileState)
+    {
+        var hidden = new HashSet<string>(hiddenSourceIds ?? [], StringComparer.Ordinal);
+        var people = new List<GraphicsTilePerson>(); var plates = 0;
+        foreach (var c in candidates.Where(c => c.IsPerson).OrderBy(c => c.SlotNumber).ThenBy(c => c.SourceId, StringComparer.Ordinal))
+        {
+            var label = c.SlotNumber is >= 1 and < 1000 ? "Input " + c.SlotNumber : c.SourceId;
+            if (Pick(c) is not var (name, _, origin)) { people.Add(new(c.SourceId, c.SlotNumber, label, "", "", [], "", false, "no-name")); continue; }
+            var flags = JunkFlags(name);
+            if (hidden.Contains(c.SourceId)) { people.Add(new(c.SourceId, c.SlotNumber, label, name, origin, flags, "", true, "hidden")); continue; }
+            if (plates >= MaxPlates) { people.Add(new(c.SourceId, c.SlotNumber, label, name, origin, flags, "", false, "over-limit")); continue; }
+            plates++;
+            var reason = stagingReasons.TryGetValue(c.SourceId, out var why) ? why : "";
+            people.Add(new(c.SourceId, c.SlotNumber, label, name, origin, flags, reason.Length > 0 ? "" : tileState(c.SourceId), false, reason));
+        }
+        return people;
+    }
+
+    /// <summary>Ruling 12 (best effort): true when a routed source that is a screen capture has "Zoom" in its name. The shell lists what
+    /// Program routes; raw SDK feeds carry no Zoom name overlays, so only a window capture can burn Zoom's names in.</summary>
+    public static bool ProgramShowsZoomWindow(IEnumerable<(bool IsScreen, string Name)> programSources) =>
+        programSources.Any(s => s.IsScreen && (s.Name ?? "").Contains("Zoom", StringComparison.OrdinalIgnoreCase));
+
+    public static string TileStateText(string state) => state switch
+    {
+        "too-small" => GraphicsOperateWords.TileTooSmall,
+        "not-in-scene" => GraphicsOperateWords.NotInThisScene,
+        _ => "", // shown, one-up (armed: said by the chip), not-bound
+    };
 
     public static IReadOnlyList<string> JunkFlags(string name)
     {

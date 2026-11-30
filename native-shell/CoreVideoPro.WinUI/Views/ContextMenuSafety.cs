@@ -10,6 +10,8 @@ internal static class ContextMenuSafety
     {
         "transport.take", "transport.ftb.toggle", "graphics.playIn", "graphics.playOut", "graphics.row.toggle", "graphics.row.update",
         "graphics.palette.updateOnAir", "graphics.layout.take", "local.scene.take",
+        // A plate on air leaves (or returns) with its own exit: Hide tile name / Show tile name, labelled as such.
+        "graphics.tileNames.person.set",
     };
 
     /// <summary>The only labels a Program-changing item may start with.</summary>

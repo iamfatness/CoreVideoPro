@@ -6,9 +6,10 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace CoreVideoPro.WinUI.Controls;
 
-/// <summary>Graphics operate P2 Task 8: the Tile names row stub's Manage controls (Add, template picker) and the dismissible notice that
-/// lists the shot layouts the one-time migration changed. Show on the row is the group Show (P4); with nobody named it is refused
-/// with <see cref="GraphicsPlayoutService.NobodyNamedReason"/>, inline on the row.</summary>
+/// <summary>Graphics operate P2 Task 8 and P4 Task 9: the Tile names row's Manage controls (Add, the tile name style picker) and the
+/// dismissible notice that lists the shot layouts the one-time migration changed. Show on the row is the group Show; with nobody named it is
+/// refused with <see cref="GraphicsPlayoutService.NobodyNamedReason"/>, inline on the row. The people list is in
+/// <c>GraphicsPlayoutControl.TilePeople.cs</c>.</summary>
 public sealed partial class GraphicsPlayoutControl
 {
     private readonly Border _migrationNotice = new() { Tag = "tile-names-migration-notice", Visibility = Visibility.Collapsed, Background = StudioBrushes.Field,
@@ -52,25 +53,45 @@ public sealed partial class GraphicsPlayoutControl
         _selectedKey = id; _listSignature = ""; Refresh();
     }
 
-    /// <summary>The Tile names inspector: a template picker limited to lower-third templates (P4 draws the plates with it), and what the row does today.</summary>
+    /// <summary>The Tile names inspector: a "Tile name style" picker that lists only the full tile name templates (<c>tileName: "full"</c>), grouped
+    /// by pack with the pack's name as a heading, and "Choose a tile name style" until the row has one. The compact plate is the same pack's,
+    /// so it is never listed. What the row does is said in one line.</summary>
     private void AddTileNamesFields(GraphicsPlaylistRow row, string id)
     {
-        var templates = (_attached?.GraphicsWorkspace.State?.Templates ?? []).Where(t => t.Family == "lower-third")
-            .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-        var picker = new ComboBox { Header = "Plate template", HorizontalAlignment = HorizontalAlignment.Stretch, Tag = "tile-names-template",
-            ItemsSource = new[] { "No template yet" }.Concat(templates.Select(t => t.Name)).ToArray() };
-        var index = row.TemplateId.Length == 0 ? 0 : Array.FindIndex(templates, t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion) + 1;
-        picker.SelectedIndex = index > 0 || row.TemplateId.Length == 0 ? index : -1; // a pin the catalog no longer lists stays unselected
-        ToolTipService.SetToolTip(picker, "The lower-third look the name plates will use. Saved now; nothing is shown yet.");
+        var catalog = _attached?.GraphicsWorkspace.State?.Templates ?? [];
+        var templates = catalog.Where(t => t.TileName == "full")
+            .OrderBy(t => t.Pack?.Name ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        var chosen = GraphicsTileNames.Templates(row, catalog).Chosen;
+        // Pack headings are disabled items between the groups, so the list reads by pack and a heading can never be picked.
+        var entries = new List<NativeGraphicsTemplate?>(); var items = new List<ComboBoxItem>();
+        string? pack = null;
+        foreach (var template in templates)
+        {
+            var packName = template.Pack?.Name is { Length: > 0 } name ? name : "Other";
+            if (packName != pack)
+            {
+                pack = packName; entries.Add(null);
+                items.Add(new ComboBoxItem { Content = packName, IsEnabled = false, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Tag = "tile-names-pack" });
+            }
+            entries.Add(template); items.Add(new ComboBoxItem { Content = template.Name, Tag = template.TemplateId });
+        }
+        var picker = new ComboBox { Header = "Tile name style", HorizontalAlignment = HorizontalAlignment.Stretch, Tag = "tile-names-template", PlaceholderText = GraphicsOperateWords.ChooseTileNameStyle,
+            ItemsSource = items };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker, "Tile name style");
+        var index = chosen ? entries.FindIndex(t => t is not null && t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion) : -1;
+        if (chosen && index < 0) index = entries.FindIndex(t => t is not null && t.TemplateId == row.TemplateId); // a version the catalog replaced
+        picker.SelectedIndex = index; // -1 shows the "Choose a tile name style" prompt
+        ToolTipService.SetToolTip(picker, "The look of the name plates. Each pack has a full plate and a compact one for small tiles; the compact one follows this choice.");
         picker.SelectionChanged += (_, _) =>
         {
-            if (_loading || picker.SelectedIndex < 0) return;
-            var chosen = picker.SelectedIndex == 0 ? null : templates[picker.SelectedIndex - 1];
-            if ((chosen?.TemplateId ?? "") == row.TemplateId && (chosen?.TemplateVersion ?? 0) == row.TemplateVersion) return;
-            _ = SaveRowAsync(id, r => r with { TemplateId = chosen?.TemplateId ?? "", TemplateVersion = chosen?.TemplateVersion ?? 0 });
+            if (_loading || picker.SelectedIndex < 0 || picker.SelectedIndex >= entries.Count || entries[picker.SelectedIndex] is not { } picked) return;
+            if (picked.TemplateId == row.TemplateId && picked.TemplateVersion == row.TemplateVersion) return;
+            _ = SaveRowAsync(id, r => r with { TemplateId = picked.TemplateId, TemplateVersion = picked.TemplateVersion });
         };
         _inspector.Children.Add(picker);
-        _inspector.Children.Add(new TextBlock { Text = "Tile names put one name plate on each tile. They arrive with smart tile names; until then Show on this row does nothing.",
+        _inspector.Children.Add(new TextBlock { Text = chosen
+                ? "One name plate per person in multi-up scenes. Names come from Sources first, then Zoom. A plate on air takes a renamed person with Update."
+                : "Pick a style. Until you do, plates use the Minimal line style (or this pack's). One name plate per person in multi-up scenes.",
             FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
     }
 }

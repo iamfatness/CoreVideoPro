@@ -78,6 +78,13 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// <summary>The Guest row's routed entries (the first of its own is the one thumbnailed). Set once by the shell.</summary>
     public Func<IReadOnlyList<GraphicsPlaylistEntry>>? GuestEntries { get; set; }
 
+    /// <summary>A Tile names row's first plate (P4 Task 9): the person whose name its thumbnail shows, null while nobody is named (the
+    /// thumbnail then shows a sample name). One representative plate, not one thumbnail per person: a plate's content hash includes its
+    /// compact copy, so a per-person key would never match what Program draws anyway. Set once by the shell.</summary>
+    public Func<string, GraphicsTileNamePlate?>? FirstTilePlate { get; set; }
+    /// <summary>The name a Tile names thumbnail shows while nobody is routed.</summary>
+    public const string SampleTileName = "Ada Otieno";
+
     /// <summary>A refusal that will not be retried soon, with its row id and the core's reason: a permanent refusal (until the row
     /// changes), or a busy refusal whose bounded backoff ran out (parked until a new epoch or the library becomes ready). Raised once
     /// per refused body, from the background loop, so the shell can log it and a diagnostic can name it.</summary>
@@ -101,14 +108,29 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// Fields are the ones Show would send (Sources text, mappings, row values); compatibility looks add <c>style</c>, declarative
     /// ones the already resolved <paramref name="palette"/>, and an image row its <c>image</c>.</summary>
     public static Dictionary<string, object?>? RequestFor(GraphicsPlaylistRow row, NativeGraphicsState state, GraphicsShowDocument document,
-        IReadOnlyDictionary<string, string>? palette, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null)
+        IReadOnlyDictionary<string, string>? palette, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null, GraphicsTileNamePlate? firstPlate = null)
     {
-        if (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames) return null;
-        var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
+        if (row.IsNonInstance) return null;
+        var tiles = row.Kind == GraphicsPlaylistRow.TileNames;
+        string templateId; int version; GraphicsPlaylistEntry representative;
+        if (tiles)
+        {
+            // A Tile names row thumbnails its FULL template (the row's own, or its pack's pair when it has not chosen one) with the first
+            // plate's name, else a sample name, so the row shows its look before anybody is routed.
+            var pair = GraphicsTileNames.Templates(row, state.Templates);
+            (templateId, version) = (pair.Full, pair.FullVersion);
+            representative = firstPlate is { } plate ? GraphicsTileNames.Entry(row, plate) : new GraphicsPlaylistEntry(row.Id, "zoom:sample", SampleTileName, "");
+            row = row with { FollowSources = true, Image = null }; // the plate's text is the person's, never the row's own fields
+        }
+        else
+        {
+            templateId = row.Image?.TemplateId ?? row.TemplateId; version = row.Image?.TemplateVersion ?? row.TemplateVersion;
+            representative = Representative(row, guestEntries);
+        }
         if (templateId.Length == 0) return null;
         if (state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is not { } installed) return null;
         var declarative = installed.Runtime == "declarative";
-        var values = GraphicsLayoutResolver.CueFields(row, Representative(row, guestEntries), declarative, declarative ? installed.Fields : [], document.SourceColumns);
+        var values = GraphicsLayoutResolver.CueFields(row, representative, declarative, declarative ? installed.Fields : [], document.SourceColumns);
         var body = new Dictionary<string, object?> {
             ["subjectId"] = SubjectFor(row.Id), ["templateId"] = templateId, ["templateVersion"] = version,
             // Sorted, so the same values always make the same body and an unchanged row is never re-asked.
@@ -258,7 +280,8 @@ public sealed class GraphicsRowThumbnails : IDisposable
         {
             if (wanted.Count >= MaxRows) break;
             var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);   // used only by a declarative template
-            if (RequestFor(row, state, document, palette, guests) is not { } request) continue;
+            var firstPlate = row.Kind == GraphicsPlaylistRow.TileNames ? FirstTilePlate?.Invoke(row.Id) : null;
+            if (RequestFor(row, state, document, palette, guests, firstPlate) is not { } request) continue;
             wanted.Add((row, SubjectFor(row.Id), JsonSerializer.Serialize(request, Json), request));
         }
         var keep = wanted.Select(w => w.Subject).ToHashSet(StringComparer.Ordinal);
@@ -406,6 +429,12 @@ public sealed class GraphicsRowThumbnails : IDisposable
         return wanted;
     }
 
+    /// <summary>A fetch refusal worth retrying: a busy one, or the gateway's "thumbnail-fetch-failed: ..." (a timeout or an I/O failure on
+    /// the pipe), which says nothing about the picture itself.</summary>
+    private static bool IsTransientFetch(string reason) =>
+        TransientReasons.Contains(reason, StringComparer.Ordinal) || reason.StartsWith(FetchFailedPrefix, StringComparison.Ordinal);
+    public const string FetchFailedPrefix = "thumbnail-fetch-failed";
+
     private async Task FetchPixelsAsync(CancellationToken cancellation)
     {
         if (_fetch is null) return;
@@ -424,10 +453,11 @@ public sealed class GraphicsRowThumbnails : IDisposable
         List<string>? changed = null; var refused = ""; var refusedRow = "";
         lock (_gate)
         {
-            if (!result.Accepted && TransientReasons.Contains(result.Reason, StringComparer.Ordinal))
+            if (!result.Accepted && IsTransientFetch(result.Reason))
             {
-                // Busy (the cosmetic lane yielded to an operator, or the command lane is full): 1 s, 4 s, 16 s, then parked (and logged once)
-                // until a new epoch or the library becoming ready re-arms it. The rows keep their placeholder meanwhile.
+                // Busy (the cosmetic lane yielded to an operator, or the command lane is full) or a fetch that timed out or failed in
+                // transit: 1 s, 4 s, 16 s, then parked (and logged once) until a new epoch or the library becoming ready re-arms it. The
+                // rows keep the picture they show meanwhile, never blanked and never marked as "no picture for this revision".
                 var tries = (_fetchBusy?.Tries ?? -1) + 1;
                 var parked = tries >= TransientBackoff.Count;
                 _fetchBusy = (tries, parked ? TimeSpan.MaxValue : _now() + TransientBackoff[tries], parked);

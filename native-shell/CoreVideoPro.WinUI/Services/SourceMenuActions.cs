@@ -18,9 +18,17 @@ internal static class SourceMenuActions
         var sourceId = input.IsAssigned && input.SourceId is { Length: > 0 } id ? id : null;
         var channel = input.SourceId is { Length: > 0 } source
             ? EditTargetResolver.AudioChannel(source, studio.AudioParticipantRows.Select(r => r.Id).ToList()) : null;
-        return new SourceMenuContext(sourceId, input.DisplayName, input.SlotNumber, input.IsAssigned, input.IsDisplayNameEditable,
+        return WithTileNames(studio, new SourceMenuContext(sourceId, input.DisplayName, input.SlotNumber, input.IsAssigned, input.IsDisplayNameEditable,
             input.ShowIsoToggle, input.IsoEnabled, channel, sceneId, routeId,
-            sceneId is not null && string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal));
+            sceneId is not null && string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal)));
+    }
+
+    /// <summary>Adds what the menu's Fix name (for tile names)… and Hide / Show tile name items need (P4 Task 9): the Tile names row, whether
+    /// it hides this person, and why the items are off for a source that is not a person. Every Source menu context goes through here.</summary>
+    public static SourceMenuContext WithTileNames(StudioViewModel studio, SourceMenuContext context)
+    {
+        var (row, rowId, hidden, reason) = studio.TileNameMenuState(context.SourceId);
+        return context with { TileNamesRow = row, TileNamesRowId = rowId, TileNameHidden = hidden, TileNamesReason = reason };
     }
 
     /// <summary>The handler table <see cref="ContextMenuDispatcher.InvokeAsync"/> takes. <paramref name="input"/> finds a Show Input by slot number.</summary>
@@ -31,6 +39,7 @@ internal static class SourceMenuActions
         [SourceMenuBuilder.Rename] = args => RenameAsync(studio, root, Slot(args) is { } s ? input(s) : null),
         [SourceMenuBuilder.Grade] = args => { if (Slot(args) is { } s && input(s) is { } row) SourceGradeLauncher.Open(studio, row); return Task.CompletedTask; },
         [SourceMenuBuilder.Iso] = args => { if (Slot(args) is { } s && input(s) is { } row) row.IsoEnabled = !row.IsoEnabled; return Task.CompletedTask; },
+        [SourceMenuBuilder.FixTileName] = args => args is [string sourceId, ..] ? TileNameFix.AskAsync(studio, root, sourceId, studio.TileNameCurrent(sourceId)) : Task.CompletedTask,
         [SourceMenuBuilder.RemoveFromScene] = args =>
         {
             if (args is [string sceneId, string routeId] && studio.RemovePreviewSceneRoute(sceneId, routeId) is { } refusal) studio.CommandStatus = refusal;

@@ -23,6 +23,8 @@ public sealed partial class GraphicsPlayoutControl
         public required string InstanceId { get; init; }
         public required object?[] Target { get; init; }
         public bool NoCue { get; init; }
+        /// <summary>The Tile names row's own instance: its state is the group's (drawn, armed, cued), and Hide is the group's.</summary>
+        public bool TileRow { get; init; }
         public Ellipse? Dot { get; set; }
         public Button? Cue { get; set; }
         public Button? Primary { get; set; }
@@ -68,6 +70,8 @@ public sealed partial class GraphicsPlayoutControl
         public bool Syncing { get; set; }
         /// <summary>Focusable parts by a role that is stable across a rebuild, so focus can follow a rebuilt card.</summary>
         public Dictionary<string, UIElement> Focusables { get; } = new(StringComparer.Ordinal);
+        /// <summary>A Tile names row's people list (P4 Task 9); null on every other row. Written in place by source id.</summary>
+        public TilePeopleView? People { get; set; }
     }
 
     private readonly Dictionary<string, RowView> _rowViews = new(StringComparer.Ordinal);
@@ -159,8 +163,14 @@ public sealed partial class GraphicsPlayoutControl
         if (!ReferenceEquals(view.Card.BorderBrush, border)) view.Card.BorderBrush = border;
         foreach (var instance in view.Instances)
         {
-            var state = StateOf(instance.InstanceId);
-            if (instance.Dot is { } dot && instance.Shown != state) dot.Fill = DotBrush(state);
+            var state = instance.TileRow ? TileRowState(row.Id) : StateOf(instance.InstanceId);
+            if (instance.Dot is { } dot && instance.Shown != state)
+            {
+                dot.Fill = DotBrush(state);
+                // Armed is a hollow red dot: up, but not on air.
+                dot.Stroke = state == AirState.Armed ? StudioBrushes.Air : null; dot.StrokeThickness = state == AirState.Armed ? 1.5 : 0;
+                ToolTipService.SetToolTip(dot, state == AirState.Armed ? "Armed: the tile names are up but nothing is drawn yet (no multi-up scene). Not on air." : null);
+            }
             ApplyButtons(instance, state, playout.IsPending(instance.InstanceId));
             instance.Shown = state;
             if (instance.Line is { } line)
@@ -174,6 +184,7 @@ public sealed partial class GraphicsPlayoutControl
         view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (IsRail) UpdateSlotHints(view, row, playout);
         if (view.Thumb is not null) ShowThumbnail(view, row.Id, clearWhenGone: false);
+        if (view.People is not null) SyncTilePeople(view, row, playout);
         if (view.SlotBox is not null) SyncSlotControls(view, row, playout);
         if (view.ScenesButton is { } scenes)
         {
@@ -436,7 +447,12 @@ public sealed partial class GraphicsPlayoutControl
         {
             if (Inert(instance.Primary)) return;
             // The label the operator saw decides the action (Tag is written together with the label).
-            if (instance.Primary.Tag is AirState.Program) await Invoke(GraphicsPlayoutActions.PlayOut, instance.InstanceId);
+            if (instance.Primary.Tag is AirState.Program or AirState.Armed)
+            {
+                // A Tile names row hides as a group (an armed one too: a press hides it); every other row hides its own instance.
+                if (instance.TileRow) await Invoke(GraphicsPlayoutActions.RowToggle, instance.Target[0], "", GraphicsRowToggle.DirectionHide);
+                else await Invoke(GraphicsPlayoutActions.PlayOut, instance.InstanceId);
+            }
             else await Invoke(GraphicsPlayoutActions.PlayIn, instance.Target);
         };
         instance.Remove = Make(IsRail ? "✕" : GraphicsOperateWords.RemoveCue, "remove");
@@ -459,7 +475,7 @@ public sealed partial class GraphicsPlayoutControl
         if (view.Primary is not { } primary) return;
         SetVisible(view.Cue, state is AirState.Off or AirState.TiePreview && !view.NoCue, primary);
         SetVisible(view.Remove, state == AirState.Preview, primary);
-        var label = state == AirState.Program ? GraphicsOperateWords.Hide : GraphicsOperateWords.Show;
+        var label = state is AirState.Program or AirState.Armed ? GraphicsOperateWords.Hide : GraphicsOperateWords.Show;
         if (primary.Content as string != label) primary.Content = label;
         primary.Tag = state;
         foreach (var button in new[] { view.Cue, primary, view.Remove })

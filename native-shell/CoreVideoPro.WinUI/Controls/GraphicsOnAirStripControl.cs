@@ -1,4 +1,5 @@
 using GraphicsPlaylistEntry = CoreVideoPro.MediaCore.Models.GraphicsPlaylistEntry;
+using GraphicsPlaylistRow = CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
@@ -43,8 +44,18 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private sealed class ChipView
     {
         public required string Key { get; init; }
+        /// <summary>The chip's identity across refreshes: the instance id, or for a grouped Tile names chip its row and state, so a person
+        /// joining or leaving never makes a new chip.</summary>
+        public required string Id { get; init; }
         public required Border Chip { get; init; }
-        public required GraphicsStripItem Item { get; init; }
+        public required GraphicsStripItem Item { get; set; }
+        /// <summary>A grouped Tile names chip's title (rewritten in place when the count changes), its people list and the plates it stands for.</summary>
+        public TextBlock? Title { get; set; }
+        public StackPanel? People { get; set; }
+        public Dictionary<string, TextBlock> PersonLines { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyList<GraphicsStripItem> Members { get; set; } = [];
+        public bool Armed { get; set; }
+        public string PeopleSignature { get; set; } = ""; 
         public required TextBlock Refusal { get; init; }
         public List<Button> Gated { get; } = [];
         public Button? Update { get; set; }
@@ -57,10 +68,14 @@ public sealed class GraphicsOnAirStripControl : UserControl
         public TextBlock? With { get; set; }
     }
     private readonly Dictionary<string, ChipView> _chipViews = new(StringComparer.Ordinal);
+    /// <summary>One chip to draw: the strip item (for a Tile names group, its first plate carrying the count), where it is shown, and the plates it stands for.</summary>
+    private sealed record Entry(GraphicsStripItem Item, bool OnAir, string Text, bool Group, bool Armed, string Place, IReadOnlyList<GraphicsStripItem> Members);
 
     private string _armedKey = "";
     /// <summary>A tied graphic that stays on air through the next cut has two chips (ON AIR and its Preview "with ..." chip): the id alone is not unique.</summary>
     private static string ViewKey(GraphicsStripItem item) => (item.Stays ? "stay:" : "") + item.InstanceId;
+    /// <summary>The identity of a chip: a grouped Tile names chip is its row plus where it sits (on air, held, cued or armed).</summary>
+    private static string ChipId(GraphicsStripItem item, bool group, string place) => group ? GraphicsTileNamesChip.ChipKey(item) + ":" + place : ViewKey(item);
     /// <summary>Chips built since the control was created (the probe reads it to prove a state refresh rebuilt nothing).</summary>
     internal int ChipBuildsForProbe { get; private set; }
     private DispatcherQueueTimer? _tick;
@@ -158,12 +173,23 @@ public sealed class GraphicsOnAirStripControl : UserControl
     {
         var strip = studio.GraphicsStrip;
         var playout = studio.GraphicsPlayout;
-        _verticalClearAll.IsEnabled = strip.OnProgram.Count + strip.Held.Count > 0 && !strip.OnProgram.Concat(strip.Held).Any(i => playout.IsPending(i.InstanceId));
+        _verticalClearAll.IsEnabled = strip.OnProgram.Count + strip.Held.Count + strip.Armed.Count > 0 && !strip.OnProgram.Concat(strip.Held).Concat(strip.Armed).Any(i => playout.IsPending(i.InstanceId));
         if (studio.GraphicsPlayoutStatus.Length > 0 && studio.GraphicsPlayoutStatus != _status.Text) Report(studio.GraphicsPlayoutStatus);
-        var onAir = strip.OnProgram.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
+        // P4 Task 9: the plates of one Tile names row are ONE chip ("Tile names · 4 people"), keyed by the row.
+        Func<string, GraphicsPlaylistRow?> rowOf = playout.Row;
+        Entry[] Entries(IEnumerable<GraphicsStripItem> source, bool air, string place, bool armedGroup = false)
+        {
+            var items = source.ToArray();
+            return [.. GraphicsTileNamesChip.Group(items, rowOf).Select(i => GraphicsTileNamesChip.IsPlate(i, rowOf)
+                ? new Entry(armedGroup ? i with { Label = GraphicsTileNamesChip.Text(0, armed: true) } : i, air, "", true, armedGroup, place, [.. items.Where(m => m.RowId == i.RowId)])
+                : new Entry(i, air, CurrentText(studio, i), false, false, place, []))];
+        }
+        var onAir = Entries(strip.OnProgram, true, "air");
         // Held chips (P2) follow the on-air ones: off air, but still the operator's to Hide. They count as presented, not as cued.
-        var held = strip.Held.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
-        var cued = strip.OnPreview.Where(i => (i.Stays || strip.OnProgram.All(p => p.InstanceId != i.InstanceId)) && strip.Held.All(h => h.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
+        var held = Entries(strip.Held, true, "held");
+        var cued = Entries(strip.OnPreview.Where(i => (i.Stays || strip.OnProgram.All(p => p.InstanceId != i.InstanceId)) && strip.Held.All(h => h.InstanceId != i.InstanceId)), false, "cue");
+        // Armed (ruling 5): a group that is up with nothing drawn. Not on air, not counted as on air; a red outline only.
+        var armed = Entries(strip.Armed.Where(i => strip.OnProgram.All(p => p.RowId != i.RowId)), false, "armed", armedGroup: true);
         // A chip's key is its structure. Times are not in it: the tick rewrites them in place. Whether a time exists (and the
         // armed deadline itself) is, so a newly armed auto-hide adds its line. Pending and refusals are written in place.
         if (_signature.Length == 0) { _chipViews.Clear(); _armedKey = ""; }
@@ -172,13 +198,19 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused));
         IReadOnlyDictionary<string, string>? tieNames = null; // read once per refresh, only if a "with ..." chip exists
         var desired = new List<ChipView>();
-        foreach (var (item, air, text) in onAir.Concat(held).Concat(cued))
+        foreach (var (item, air, text, group, isArmed, place, members) in onAir.Concat(held).Concat(cued).Concat(armed))
         {
-            var dirty = air && IsDirty(playout, item);
-            var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}:{item.Held}:{item.HeldBy}:{item.WithScene}";
-            desired.Add(_chipViews.TryGetValue(ViewKey(item), out var view) && view.Key == key ? view : RailChip(item, air, text, playout, key));
+            var dirty = air && (group ? playout.RowDirtyOnAir(item.RowId) : IsDirty(playout, item));
+            var id = ChipId(item, group, place);
+            // A grouped chip's key leaves out everything that changes with who is drawn (label, count, plates, revision): those are
+            // written in place below, so a person joining or leaving never rebuilds the chip under keyboard focus.
+            var key = group ? $"g:{place}:{item.RowId}:{item.Owner}:{dirty}:{item.Held}:{item.HeldBy}:{item.AutoOutArmed}"
+                : $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}:{item.Held}:{item.HeldBy}:{item.WithScene}";
+            if (_chipViews.TryGetValue(id, out var view) && view.Key == key) { view.Item = item; view.Members = members; }
+            else view = RailChip(item, air, text, playout, key, id, group, isArmed, members);
+            desired.Add(view);
         }
-        _chipViews.Clear(); foreach (var view in desired) _chipViews[ViewKey(view.Item)] = view;
+        _chipViews.Clear(); foreach (var view in desired) _chipViews[view.Id] = view;
         var wanted = desired.Select(v => (UIElement)v.Chip).ToList();
         for (var i = _chips.Children.Count - 1; i >= 0; i--) if (!wanted.Contains(_chips.Children[i])) _chips.Children.RemoveAt(i);
         for (var i = 0; i < wanted.Count; i++)
@@ -191,7 +223,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
         foreach (var view in desired)
         {
             if (view.Since is { } since && view.Hides is { } hides) _timed.Add((view.Item, since, hides));
-            var pending = playout.IsPending(view.Item.InstanceId);
+            var pending = view.Title is not null ? playout.IsRowPending(view.Item.RowId) : playout.IsPending(view.Item.InstanceId);
+            if (view.Title is { } title) SyncGroupChip(view, title, playout);
             foreach (var button in view.Gated) Gate(button, pending);
             if (view.Update is { } update) Gate(update, playout.IsRowPending(view.Item.RowId));
             if (view.Hint is { } hint && view.HintEntry is { } entry)
@@ -221,8 +254,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
             if (_chipViews.ContainsValue(focusedChip)) focused.Focus(FocusState.Programmatic);
             else if (desired.FirstOrDefault()?.Gated.FirstOrDefault(b => b.IsEnabled) is { } next) next.Focus(FocusState.Programmatic);
         }
-        _verticalEmpty.Visibility = onAir.Length + held.Length + cued.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        var count = onAir.Length + held.Length + cued.Length == 0 ? "" : $"{onAir.Length} on air" + (held.Length > 0 ? $" · {held.Length} held" : "") + (cued.Length > 0 ? $" · {cued.Length} cued" : "");
+        _verticalEmpty.Visibility = onAir.Length + held.Length + cued.Length + armed.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Armed is counted apart from on air: the tally and this count read drawn plates only (ruling 5).
+        var count = onAir.Length + held.Length + cued.Length + armed.Length == 0 ? "" : $"{onAir.Length} on air" + (held.Length > 0 ? $" · {held.Length} held" : "") + (cued.Length > 0 ? $" · {cued.Length} cued" : "") + (armed.Length > 0 ? $" · {armed.Length} armed" : "");
         if (_verticalCount.Text != count) _verticalCount.Text = count;
         var armedKey = strip.AutomationArmed ? strip.AutomationMode + "|" + string.Join(",", strip.Auto.Select(a => a.Label)) : "";
         if (armedKey != _armedKey)
@@ -280,9 +314,10 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var playout = studio.GraphicsPlayout;
         var live = studio.GraphicsStrip.OnProgram.FirstOrDefault(i => i.InstanceId == item.InstanceId) ?? item;
         var row = live.RowId.Length > 0 ? playout.Row(live.RowId) : null;
-        // This strip lives in the rail, so Edit text… selects the row in the rail's EDIT section (inRail).
-        return GraphicsRowMenuBuilder.BuildChipItems(row, IsDirty(playout, live), live.AutoOutArmed, live.InstanceId, inRail: true,
-            designId: row is null ? null : studio.GraphicsDesignForRow(row)?.DesignId);
+        // This strip lives in the rail, so Edit text… selects the row in the rail's EDIT section (inRail). A Tile names chip is the group's.
+        var group = row is { Kind: CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow.TileNames };
+        return GraphicsRowMenuBuilder.BuildChipItems(row, group ? playout.RowDirtyOnAir(row!.Id) : IsDirty(playout, live), live.AutoOutArmed, live.InstanceId, inRail: true,
+            designId: row is null ? null : studio.GraphicsDesignForRow(row)?.DesignId, tileNamesGroup: group);
     }
 
     /// <summary>Runs a chip menu item through the shared <see cref="ContextMenuDispatcher"/>: Hide and Update go to their control
@@ -300,21 +335,24 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (ContextMenuDispatcher.RouteOf(menuItem.ActionId) == ContextMenuRoute.Playout) Refresh();
     }
 
-    private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key)
+    private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key, string id, bool group, bool isArmed, IReadOnlyList<GraphicsStripItem> members)
     {
         ChipBuildsForProbe++;
         var held = item.Held.Length > 0;
-        // Held (P2): waiting for a slot is pending (amber, not on air); suspended is dim. Never the red of Program.
-        var accent = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Dim) : onAir ? StudioBrushes.Air : StudioBrushes.Preview;
+        // Held (P2): waiting for a slot is pending (amber, not on air); suspended is dim. Never the red of Program. An armed Tile names group
+        // (P4) is up but not on air: the red outline only, a hollow dot.
+        var accent = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Dim) : onAir || isArmed ? StudioBrushes.Air : StudioBrushes.Preview;
         var chip = new Border { Tag = item.InstanceId, Background = StudioBrushes.SurfaceRaised, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 6, 6, 6) };
         if (held) chip.Opacity = 0.75;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, (held ? "Held: " : onAir ? "On air: " : "Cued: ") + item.Label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, (held ? "Held: " : isArmed ? "Armed: " : onAir ? "On air: " : "Cued: ") + item.Label);
         var grid = new Grid { ColumnSpacing = 8 };
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) grid.ColumnDefinitions.Add(new() { Width = width });
-        grid.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
+        grid.Children.Add(isArmed ? new Ellipse { Width = 8, Height = 8, Stroke = accent, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center }
+            : new Ellipse { Width = 8, Height = 8, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
         var lines = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-        lines.Children.Add(new TextBlock { Text = item.Label, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis });
+        var titleBlock = new TextBlock { Text = item.Label, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
+        lines.Children.Add(titleBlock);
         var detail = new List<string>();
         if (text.Length > 0) detail.Add(text);
         if (item.Owner != "playlist") detail.Add(item.Owner);
@@ -336,8 +374,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
             lines.Children.Add(withLine);
         }
         lines.Children.Add(refusalLine);
-        var view = new ChipView { Key = key, Chip = chip, Item = item, Refusal = refusalLine, With = withLine };
-        if (!onAir && item.Owner == "playlist" && item.RowId.Length > 0)
+        var view = new ChipView { Key = key, Id = id, Chip = chip, Item = item, Refusal = refusalLine, With = withLine, Members = members, Armed = isArmed };
+        if (group) { view.Title = titleBlock; GroupPeople(view, lines); }
+        if (!onAir && !group && item.Owner == "playlist" && item.RowId.Length > 0)
         {
             // A cued chip says what its Show would replace or hide (P2); the refresh writes the words in place.
             view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
@@ -369,8 +408,19 @@ public sealed class GraphicsOnAirStripControl : UserControl
                 buttons.Children.Add(update);
             }
             var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); view.Gated.Add(hide);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + item.Label);
-            hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + (group ? "tile names" : item.Label));
+            // A grouped chip's Hide is the group's, read from the chip as it is now (never the plate it was built from).
+            if (group) hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
+            else hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); };
+            buttons.Children.Add(hide);
+        }
+        else if (isArmed)
+        {
+            // Armed: a press hides it (a toggle treats armed as up), so the chip's one button is Hide.
+            var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); view.Gated.Add(hide);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " tile names");
+            ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet; they are waiting for a multi-up scene.");
+            hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
             buttons.Children.Add(hide);
         }
         else
@@ -379,7 +429,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             {
                 var show = StudioBrushes.ChipButton(GraphicsOperateWords.Show); view.Gated.Add(show);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(show, GraphicsOperateWords.Show + " " + item.Label);
-                object?[] target = item.SourceId.Length == 0 ? [item.RowId] : [item.RowId, item.SourceId];
+                object?[] target = item.SourceId.Length == 0 || group ? [item.RowId] : [item.RowId, item.SourceId];
                 show.Click += async (_, _) => { if (!Inert(show)) await Invoke(GraphicsPlayoutActions.PlayIn, target); };
                 buttons.Children.Add(show);
             }
@@ -389,15 +439,53 @@ public sealed class GraphicsOnAirStripControl : UserControl
                 var remove = StudioBrushes.ChipButton("✕"); view.Gated.Add(remove);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
                 ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
-                remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
+                // A grouped chip removes the cue of every plate it stands for, as it is now.
+                if (group) remove.Click += async (_, _) => { if (Inert(remove)) return; foreach (var member in view.Members.ToArray()) await Invoke(GraphicsPlayoutActions.PreviewRemove, member.InstanceId); };
+                else remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
                 buttons.Children.Add(remove);
             }
         }
         Grid.SetColumn(buttons, 3); grid.Children.Add(buttons);
         chip.Child = grid;
-        if (onAir) ContextMenuRenderer.Attach(chip, () => ChipMenuItems(item), menuItem => RunChipMenuAsync(item, menuItem, chip));
-        ToolTipService.SetToolTip(lines, $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
+        if (onAir) ContextMenuRenderer.Attach(chip, () => ChipMenuItems(view.Item), menuItem => RunChipMenuAsync(view.Item, menuItem, chip));
+        ToolTipService.SetToolTip(lines, group
+            ? (isArmed ? "Tile names are up but nothing is drawn: there is no multi-up scene on Program. Not on air." : "One name plate per person in this multi-up scene. Hide takes them all down.")
+            : $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
         return view;
+    }
+
+    /// <summary>The grouped chip's expandable people list (names only: the people list with Fix name… is the row's, under SHOW GRAPHICS).</summary>
+    private static void GroupPeople(ChipView view, StackPanel lines)
+    {
+        var list = new StackPanel { Spacing = 2, Padding = new Thickness(0, 2, 0, 0) };
+        var expander = new Expander { Tag = "tile-names-chip-people", Header = new TextBlock { Text = "People", FontSize = 11, Foreground = StudioBrushes.Muted }, Content = list,
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 4, 8, 6), MinHeight = 0 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander, "People with tile names");
+        view.People = list; lines.Children.Add(expander);
+    }
+
+    /// <summary>Writes a grouped chip's title and people in place: only the text that changed, and a person's line is added or removed, never the chip.</summary>
+    private void SyncGroupChip(ChipView view, TextBlock title, GraphicsPlayoutService playout)
+    {
+        var label = view.Item.Label;
+        if (title.Text != label) title.Text = label;
+        if (view.People is not { } list) return;
+        var names = playout.PlatesOf(view.Item.RowId).ToDictionary(p => p.SourceId, p => p.Name, StringComparer.Ordinal);
+        var ordered = view.Members.Select(m => (m.SourceId, Name: names.TryGetValue(m.SourceId, out var n) && n.Length > 0 ? n : m.SourceId)).ToArray();
+        var signature = string.Join('|', ordered.Select(o => o.SourceId + "=" + o.Name));
+        if (signature == view.PeopleSignature) return;
+        view.PeopleSignature = signature;
+        var keep = ordered.Select(o => o.SourceId).ToHashSet(StringComparer.Ordinal);
+        foreach (var gone in view.PersonLines.Keys.Where(k => !keep.Contains(k)).ToArray()) { list.Children.Remove(view.PersonLines[gone]); view.PersonLines.Remove(gone); }
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            if (!view.PersonLines.TryGetValue(ordered[i].SourceId, out var line))
+            {
+                line = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
+                view.PersonLines[ordered[i].SourceId] = line; list.Children.Insert(Math.Min(i, list.Children.Count), line);
+            }
+            if (line.Text != ordered[i].Name) line.Text = ordered[i].Name;
+        }
     }
 
     /// <summary>Rewrites only the time strings (Text set only when it changed; nothing else is touched).</summary>

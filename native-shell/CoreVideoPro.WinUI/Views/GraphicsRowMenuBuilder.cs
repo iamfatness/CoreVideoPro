@@ -91,7 +91,7 @@ internal static class GraphicsRowMenuBuilder
     /// chip with no playlist row (a Design workspace cue): it can still be hidden. In the rail (<paramref name="inRail"/>) Edit text…
     /// selects the row in the rail's EDIT section; anywhere else it jumps to the row's editor through <c>ui.edit.open</c>.</summary>
     public static IReadOnlyList<GraphicsMenuItem> BuildChipItems(GraphicsPlaylistRow? row, bool dirty, bool autoHideArmed,
-        string instanceId = "", bool inRail = true, string? designId = null)
+        string instanceId = "", bool inRail = true, string? designId = null, bool tileNamesGroup = false)
     {
         object?[] rowTarget = [row?.Id ?? ""];
         var editText = row is null ? Off("Edit text…", EditText, "T", "not a playlist row")
@@ -99,7 +99,9 @@ internal static class GraphicsRowMenuBuilder
             : On("Edit text…", ContextMenuDispatcher.EditOpen, "T") with { Args = [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.GraphicRow, row.Id)] };
         return
         [
-            On(GraphicsOperateWords.Hide, GraphicsPlayoutActions.PlayOut, "H") with { Args = [instanceId] },
+            // The grouped Tile names chip (P4 Task 9) hides the whole group, never one plate.
+            tileNamesGroup && row is not null ? On(GraphicsOperateWords.Hide, GraphicsPlayoutActions.RowToggle, "H") with { Argument = GraphicsRowToggle.DirectionHide, Args = [row.Id, "", GraphicsRowToggle.DirectionHide] }
+                : On(GraphicsOperateWords.Hide, GraphicsPlayoutActions.PlayOut, "H") with { Args = [instanceId] },
             (row is not null && dirty ? On(GraphicsOperateWords.Update, GraphicsPlayoutActions.RowUpdate, "U")
                 : Off(GraphicsOperateWords.Update, GraphicsPlayoutActions.RowUpdate, "U", row is null ? "not a playlist row" : "no edits to send")) with { Args = rowTarget },
             editText,

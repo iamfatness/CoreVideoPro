@@ -795,6 +795,227 @@ internal static class StudioWorkspaceLayoutProbe
                 }
                 checks.Add($"{check}: Show on the Tile names row with nobody named shows the plain reason inline and puts nothing on Program or Preview");
             }
+            // ---- P4 Task 9: Tile names on the rail: people list, grouped ON AIR chip, armed state, Source menu items ----
+            {
+                const string rowId = "slots-tile-names";
+                var originalWidth = studio.GraphicsRailWidth;
+                GraphicsTileNameCandidate[] people =
+                [
+                    new("zoom:ada", 1, true, false, "Ada Otieno", "Head of Product", null),
+                    new("zoom:ben", 2, true, false, null, "", "Ben's iPhone"),   // Zoom's own name, a device name: flagged
+                    new("zoom:chi", 3, true, false, "Chi Nwosu", "", null),      // named, but her tile is too small
+                    new("zoom:dana", 4, true, false, null, "", null),            // no name at all: listed, with Fix name…
+                ];
+                NativeGraphicsInstance Plate(string person, string label, bool drawn, string tileState) => new()
+                {
+                    InstanceId = GraphicsPlayoutService.InstanceIdFor(rowId, "zoom:" + person), Label = label, TemplateId = "probe", SourceId = "zoom:" + person, Slot = GraphicsSlots.TileNames, SlotGroup = rowId,
+                    Revision = 1, ProgramRevision = 1, Visibility = "visible", Tile = new NativeGraphicsTile("probe-compact", 1, tileState, drawn ? "full" : "", drawn),
+                };
+                NativeGraphicsState TileState(bool drawn) => Slots(1, held: false) with { Instances = [.. Slots(1, held: false).Instances,
+                    Plate("ada", "Tile names · Ada Otieno", drawn, drawn ? "shown" : "one-up"), Plate("ben", "Tile names · Ben's iPhone", drawn, drawn ? "shown" : "one-up"),
+                    Plate("chi", "Tile names · Chi Nwosu", false, drawn ? "too-small" : "one-up")] };
+                var tileCard = () => Card(rowId);
+                string[] Chips() => Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => Visible(t) && t.Text.StartsWith("Tile names ·", StringComparison.Ordinal)).Select(t => t.Text).ToArray();
+                Microsoft.UI.Xaml.Controls.Border? Person(string source) => tileCard() is { } c ? Descendants(c).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == "tile-person:zoom:" + source) : null;
+                string[] Words(DependencyObject root) => Descendants(root).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                Microsoft.UI.Xaml.Controls.Button? Fix(string source) => Person(source) is { } b ? Descendants(b).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(x => x.Content as string == GraphicsOperateWords.FixName) : null;
+                static double Luminance(Windows.UI.Color c) { static double F(byte v) { var x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); } return 0.2126 * F(c.R) + 0.7152 * F(c.G) + 0.0722 * F(c.B); }
+                static double Contrast(Brush a, Brush b) { var (x, y) = (Luminance(((SolidColorBrush)a).Color), Luminance(((SolidColorBrush)b).Color)); if (x < y) (x, y) = (y, x); return (x + 0.05) / (y + 0.05); }
+
+                // The refusal the Show check above left on this row expires after six seconds; wait it out so the pictures show the row as it is.
+                await Task.Delay(GraphicsPlayoutService.RefusalVisible + TimeSpan.FromMilliseconds(400));
+                async Task Shoot(string name)
+                {
+                    // The chip's people list and the row's: open, scrolled into view, then the rail and the row card as two pictures.
+                    foreach (var e in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().Where(x => x.Tag as string == "tile-names-chip-people")) e.IsExpanded = true;
+                    tileCard()?.StartBringIntoView();
+                    await Task.Delay(500); page.UpdateLayout();
+                    await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, name + ".png"));
+                    if (tileCard() is { } cardToShoot) await ReviewImageWriter.SaveAsync(cardToShoot, Path.Combine(evidence, name + "-row.png"));
+                }
+                async Task ShootChip(string name)
+                {
+                    // The grouped ON AIR chip on its own (the rail picture is scrolled to the row), with its people list open.
+                    var title = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => Visible(t) && t.Text.StartsWith("Tile names ·", StringComparison.Ordinal));
+                    var chip = title is null ? null : AncestorsOf(title).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.CornerRadius.TopLeft >= 8);
+                    if (chip is null) { failures.Add($"tile names chip picture: no grouped chip to capture for {name}"); return; }
+                    await ReviewImageWriter.SaveAsync(chip, Path.Combine(evidence, name + ".png"));
+                }
+                studio.GraphicsRailWidth = 380;
+                studio.GraphicsPlayout.Observe(TileState(drawn: true));
+                await Task.Delay(250); page.UpdateLayout();
+                studio.GraphicsPlayout.ObserveTileNames(people);   // after the strip tick: the view model's own roster sync has nothing to say in this probe
+                slotPlayout.ExpandTilePeopleForProbe(rowId, true);
+                await Task.Delay(300); page.UpdateLayout();
+
+                // rail-tile-names-people-list: every routed person is listed with origin, flag, tile state and reason; Fix name… on each.
+                {
+                    const string check = "rail-tile-names-people-list";
+                    foreach (var who in new[] { "ada", "ben", "chi", "dana" })
+                        if (Person(who) is not { } row || !Visible(row)) failures.Add($"{check}: {who} is not listed");
+                    var ada = Person("ada") is { } a ? Words(a) : [];
+                    var ben = Person("ben") is { } b ? Words(b) : [];
+                    var chi = Person("chi") is { } c ? Words(c) : [];
+                    var dana = Person("dana") is { } d ? Words(d) : [];
+                    if (!ada.Contains("Ada Otieno") || !ada.Contains(GraphicsOperateWords.OriginSources) || ada.Contains(GraphicsOperateWords.TileTooSmall) || ada.Contains(GraphicsOperateWords.NotInThisScene)) failures.Add($"{check}: Ada reads [{string.Join(" | ", ada)}], expected her name, from Sources and no tile state (shown)");
+                    if (!ben.Contains("Ben's iPhone") || !ben.Contains(GraphicsOperateWords.OriginZoom) || !ben.Contains(GraphicsTileNames.FlagText(GraphicsTileNames.DeviceName))) failures.Add($"{check}: Ben reads [{string.Join(" | ", ben)}], expected from Zoom and 'Looks like a device name'");
+                    if (!chi.Contains(GraphicsOperateWords.TileTooSmall)) failures.Add($"{check}: Chi reads [{string.Join(" | ", chi)}], expected 'tile too small'");
+                    if (!dana.Contains(GraphicsOperateWords.NoName)) failures.Add($"{check}: Dana reads [{string.Join(" | ", dana)}], expected 'no name'");
+                    foreach (var who in new[] { "ada", "ben", "chi", "dana" })
+                        if (Fix(who) is not { } fix || !Visible(fix) || !fix.IsEnabled || !fix.IsTabStop) failures.Add($"{check}: {who} has no visible, enabled, tabbable Fix name… button");
+                    var header = tileCard() is { } hc ? Words(hc).FirstOrDefault(t => t.StartsWith("People ·", StringComparison.Ordinal)) : null;
+                    var headerBlock = tileCard() is { } hb ? Descendants(hb).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => t.Text.StartsWith("People ·", StringComparison.Ordinal)) : null;
+                    if (header is null || !header.Contains("4") || !header.Contains("1 flagged") || !header.Contains("1 no name") || headerBlock?.IsTextTrimmed == true) failures.Add($"{check}: the expander header reads '{header}', expected 4 people, 1 flagged, 1 no name, none of it cut off");
+                    checks.Add($"{check}: the expander lists Ada (from Sources, shown), Ben's iPhone (from Zoom, 'Looks like a device name'), Chi ('tile too small') and Dana ('no name'), each with a tabbable Fix name… button, and its header counts them");
+                }
+                // rail-tile-names-grouped-chip: four plates, three drawn... two drawn here; one chip, one count.
+                {
+                    const string check = "rail-tile-names-grouped-chip";
+                    var chipTexts = Chips();
+                    if (!chipTexts.SequenceEqual(["Tile names · 2 people"])) failures.Add($"{check}: ON AIR shows [{string.Join(" | ", chipTexts)}], expected one chip reading 'Tile names · 2 people'");
+                    var guestStillThere = Words(rail).Contains("Guest name · Ada");
+                    if (!guestStillThere) failures.Add($"{check}: grouping the plates lost the Guest chip");
+                    await Shoot("rail-tile-names-380");
+                    await ShootChip("rail-tile-names-chip-380");
+                    var chipNames = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().Where(x => x.Tag as string == "tile-names-chip-people").SelectMany(x => Descendants(x).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).Select(t => t.Text).ToArray();
+                    if (!chipNames.Contains("Ada Otieno") || !chipNames.Contains("zoom:ben") && !chipNames.Any(n => n.Contains("Ben"))) failures.Add($"{check}: the chip's people list reads [{string.Join(" | ", chipNames)}], expected Ada and Ben");
+                    checks.Add($"{check}: the drawn plates of the Tile names row are ONE ON AIR chip reading 'Tile names · 2 people' (not one chip per person)");
+                }
+                // rail-tile-names-minimum-width: the same list at the rail's minimum width (300) still reads and keeps its buttons.
+                {
+                    const string check = "rail-tile-names-minimum-width";
+                    studio.GraphicsRailWidth = 300;
+                    await Task.Delay(300); page.UpdateLayout();
+                    if (Math.Abs(rail.ActualWidth - 300) > 1) failures.Add($"{check}: the rail is {rail.ActualWidth:F0} px, expected 300");
+                    foreach (var who in new[] { "ada", "ben", "chi", "dana" })
+                    {
+                        if (Fix(who) is not { } fix || !Visible(fix)) { failures.Add($"{check}: {who}'s Fix name… is not visible at 300 px"); continue; }
+                        var panel = Person(who)!;
+                        var panelRight = panel.TransformToVisual(rail).TransformPoint(new(0, 0)).X + panel.ActualWidth;
+                        // Every button of the person sits wholly inside its own row and the rail (a clipped "Hide tile nam" is a failure).
+                        foreach (var button in Descendants(panel).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible))
+                        {
+                            var at = button.TransformToVisual(rail).TransformPoint(new(0, 0));
+                            if (at.X < -1 || at.X + button.ActualWidth > rail.ActualWidth + 1 || at.X + button.ActualWidth > panelRight + 1)
+                                failures.Add($"{check}: {who}'s '{button.Content}' leaves its row or the rail at 300 px (x {at.X:F0}..{at.X + button.ActualWidth:F0}, row ends {panelRight:F0}, rail {rail.ActualWidth:F0})");
+                        }
+                    }
+                    if (Person("ben") is { } ben && Descendants(ben).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.TransformToVisual(rail).TransformPoint(new(0, 0)).X + Math.Min(t.ActualWidth, rail.ActualWidth) > rail.ActualWidth + 1))
+                        failures.Add($"{check}: Ben's words run past the rail at 300 px");
+                    if (tileCard() is { } wide && Descendants(wide).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => t.Text.StartsWith("People ·", StringComparison.Ordinal)) is { IsTextTrimmed: true } cut)
+                        failures.Add($"{check}: the expander header '{cut.Text}' is cut off at 300 px");
+                    await Shoot("rail-tile-names-300");
+                    studio.GraphicsRailWidth = 380;
+                    await Task.Delay(250); page.UpdateLayout();
+                    checks.Add($"{check}: at the minimum rail width (300) every person keeps a visible Fix name… button inside the rail and no line runs past it");
+                }
+                // rail-tile-names-keeps-rows-and-focus: a snapshot tick rewrites words in place; focus on a button survives.
+                {
+                    const string check = "rail-tile-names-keeps-rows-and-focus";
+                    var adaRow = Person("ada"); var fixAda = Fix("ada");
+                    var builds = slotPlayout.CardBuildsForProbe;
+                    var focused = fixAda?.Focus(FocusState.Programmatic) == true && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot) == fixAda;
+                    if (!focused) failures.Add($"{check}: Fix name… did not take focus (it is not reachable by keyboard)");
+                    for (var tick = 0; tick < 6; tick++)
+                    {
+                        var next = TileState(drawn: true) with { Instances = [.. TileState(drawn: true).Instances.Select(i => i with { Revision = 2 + tick, ProgramRevision = 2 + tick })] };
+                        studio.GraphicsPlayout.Observe(next);
+                        studio.GraphicsPlayout.ObserveTileNames(people);
+                        await Task.Delay(60); page.UpdateLayout();
+                    }
+                    if (!ReferenceEquals(adaRow, Person("ada")) || !ReferenceEquals(fixAda, Fix("ada"))) failures.Add($"{check}: six strip ticks replaced Ada's row or her Fix name… button");
+                    if (slotPlayout.CardBuildsForProbe != builds) failures.Add($"{check}: six strip ticks rebuilt {slotPlayout.CardBuildsForProbe - builds} row card(s)");
+                    if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot) != fixAda) failures.Add($"{check}: focus left Fix name… across the refresh");
+                    // A person who joins is inserted; one who leaves is removed; the others keep their elements.
+                    var benRow = Person("ben");
+                    studio.GraphicsPlayout.ObserveTileNames([.. people, new GraphicsTileNameCandidate("zoom:eli", 5, true, false, "Eli Park", "", null)]);
+                    await Task.Delay(120); page.UpdateLayout();
+                    if (Person("eli") is null) failures.Add($"{check}: a person who joined is not listed");
+                    if (!ReferenceEquals(benRow, Person("ben"))) failures.Add($"{check}: a join replaced another person's row");
+                    studio.GraphicsPlayout.ObserveTileNames(people);
+                    await Task.Delay(120); page.UpdateLayout();
+                    if (Person("eli") is not null) failures.Add($"{check}: a person who left is still listed");
+                    checks.Add($"{check}: six strip ticks keep every row card, Ada's row and her Fix name… button (focus stays on it); a join inserts one row and a leave removes one, the rest untouched");
+                }
+                // rail-tile-names-contrast: flag chips and muted words on the panel colours, 4.5:1.
+                {
+                    const string check = "rail-tile-names-contrast";
+                    var pairs = new (string Name, Brush Fore, Brush Back)[]
+                    {
+                        ("flag chip text on its chip", Controls.StudioBrushes.Pending, Controls.StudioBrushes.SurfaceRaised),
+                        ("flag chip text on StudioPanelBrush", Controls.StudioBrushes.Pending, Controls.StudioBrushes.Panel),
+                        ("flag chip text on a person row", Controls.StudioBrushes.Pending, Controls.StudioBrushes.Field),
+                        ("origin words on a person row", Controls.StudioBrushes.Muted, Controls.StudioBrushes.Field),
+                        ("name on a person row", Controls.StudioBrushes.Text, Controls.StudioBrushes.Field),
+                    };
+                    foreach (var (name, fore, back) in pairs)
+                        if (Contrast(fore, back) < 4.5) failures.Add($"{check}: {name} is {Contrast(fore, back):F2}:1, below 4.5:1");
+                    checks.Add($"{check}: flag chip text is " + string.Join(", ", pairs.Take(3).Select(p => $"{Contrast(p.Fore, p.Back):F1}:1 {p.Name.Replace("flag chip text on ", "on ")}")) + " (needs 4.5:1)");
+                }
+                // rail-tile-names-armed: up with nothing drawn reads armed, with the red outline only; it is not counted as on air.
+                {
+                    const string check = "rail-tile-names-armed";
+                    studio.GraphicsPlayout.Observe(TileState(drawn: false));
+                    await Task.Delay(250); page.UpdateLayout();
+                    studio.GraphicsPlayout.ObserveTileNames(people);
+                    await Task.Delay(250); page.UpdateLayout();
+                    var chipTexts = Chips();
+                    if (!chipTexts.SequenceEqual([GraphicsOperateWords.TileNamesArmed])) failures.Add($"{check}: ON AIR shows [{string.Join(" | ", chipTexts)}], expected the armed chip");
+                    var count = Words(rail).FirstOrDefault(t => System.Text.RegularExpressions.Regex.IsMatch(t, @"^\d+ on air")) ?? "";
+                    if (!count.Contains("1 armed") || count.Contains("people")) failures.Add($"{check}: the ON AIR count reads '{count}', expected the armed group counted apart from on air");
+                    if (studio.GraphicsStrip.OnProgram.Any(i => i.RowId == rowId)) failures.Add($"{check}: an armed plate is counted on Program");
+                    if (!GraphicsPlayoutService.RowArmed(studio.GraphicsStrip, rowId)) failures.Add($"{check}: the strip does not report the row armed");
+                    var armedChip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => t.Text == GraphicsOperateWords.TileNamesArmed && Visible(t));
+                    var outline = armedChip is null ? null : AncestorsOf(armedChip).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.CornerRadius.TopLeft >= 8);
+                    if (outline?.BorderBrush is not SolidColorBrush armedBrush || Controls.StudioBrushes.Air is not SolidColorBrush air || armedBrush.Color != air.Color) failures.Add($"{check}: the armed chip is not outlined in the red of StudioBrushes.Air");
+                    var dots = tileCard() is { } tc ? Descendants(tc).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Where(e => e.Stroke is not null).ToArray() : [];
+                    if (dots.Length == 0) failures.Add($"{check}: the Tile names row shows no hollow armed dot");
+                    var primary = tileCard() is { } pc ? Descendants(pc).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "primary:" + GraphicsPlayoutService.InstanceIdFor(rowId, "")) : null;
+                    if (primary?.Content as string != GraphicsOperateWords.Hide) failures.Add($"{check}: the row's button reads '{primary?.Content}' while armed, expected Hide (a press hides it)");
+                    await Shoot("rail-tile-names-armed-380");
+                    await ShootChip("rail-tile-names-armed-chip-380");
+                    checks.Add($"{check}: with the group up and nothing drawn the chip reads 'Tile names · armed (no multi-up scene)' outlined in red, the row shows a hollow dot and Hide, and the ON AIR count says '1 armed', never on air");
+                }
+                // source-menu-tile-names: the Source menu's items, rendered through the real renderer (a flyout is not capturable, so its items are hosted in a presenter).
+                {
+                    const string check = "source-menu-tile-names";
+                    var contexts = new (string Title, SourceMenuContext Context)[]
+                    {
+                        ("A person with a tile name", new("zoom:ada", "Ada Otieno", 1, true, true, true, false, "p1", TileNamesRow: true, TileNamesRowId: rowId)),
+                        ("A person whose tile name is hidden", new("zoom:ada", "Ada Otieno", 1, true, true, true, false, "p1", TileNamesRow: true, TileNameHidden: true, TileNamesRowId: rowId)),
+                        ("No Tile names row", new("zoom:ada", "Ada Otieno", 1, true, true, true, false, "p1")),
+                    };
+                    var host = new Microsoft.UI.Xaml.Controls.StackPanel { Spacing = 12, Padding = new Thickness(12), Background = Controls.StudioBrushes.Background, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                    var allItems = new List<string>();
+                    foreach (var (title, context) in contexts)
+                    {
+                        var flyout = new Microsoft.UI.Xaml.Controls.MenuFlyout();
+                        ContextMenuRenderer.Render(flyout, SourceMenuBuilder.BuildItems(context), _ => Task.CompletedTask);
+                        var presenter = new Microsoft.UI.Xaml.Controls.MenuFlyoutPresenter { MinWidth = 330 };
+                        foreach (var item in flyout.Items.ToArray()) { flyout.Items.Remove(item); presenter.Items.Add(item); }
+                        allItems.AddRange(presenter.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase>().OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Select(i => title + ": " + i.Text + (i.IsEnabled ? "" : " [disabled]")));
+                        host.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock { Text = title, FontSize = 11, Foreground = Controls.StudioBrushes.Muted });
+                        host.Children.Add(presenter);
+                    }
+                    if (page.Content is Microsoft.UI.Xaml.Controls.Panel root)
+                    {
+                        root.Children.Add(host);
+                        await Task.Delay(300); page.UpdateLayout();
+                        await ReviewImageWriter.SaveAsync(host, Path.Combine(evidence, "source-menu-tile-names.png"));
+                        root.Children.Remove(host);
+                    }
+                    else failures.Add($"{check}: the Studio page has no panel to host the menu capture");
+                    string[] expected = ["Fix name (for tile names)…", "Hide tile name", "Show tile name", "No Tile names row"];
+                    foreach (var word in expected)
+                        if (!allItems.Any(i => i.Contains(word))) failures.Add($"{check}: no rendered item reads '{word}' (items: {string.Join(" | ", allItems)})");
+                    if (allItems.Count(i => i.Contains("No Tile names row") && i.Contains("[disabled]")) != 2) failures.Add($"{check}: without a Tile names row both tile name items should read 'No Tile names row' and be disabled");
+                    checks.Add($"{check}: the Source menu renders Fix name (for tile names)…, Hide tile name / Show tile name, and both disabled with 'No Tile names row' when the show has none");
+                }
+
+                studio.GraphicsRailWidth = originalWidth;
+                studio.GraphicsPlayout.Observe(Slots(2, held: false)); await Task.Delay(120); studio.GraphicsPlayout.Observe(Slots(1, held: false));
+                await Task.Delay(150); page.UpdateLayout();
+            }
             // rail-hint-says-will-replace-guest-name
             {
                 const string check = "rail-hint-says-will-replace-guest-name";
@@ -1298,6 +1519,11 @@ internal static class StudioWorkspaceLayoutProbe
             host.TileRects = originalTiles;
             page.UpdateLayout();
         }
+    }
+
+    private static IEnumerable<DependencyObject> AncestorsOf(DependencyObject child)
+    {
+        for (var parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(child); parent is not null; parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent)) yield return parent;
     }
 
     private static bool Visible(FrameworkElement e)

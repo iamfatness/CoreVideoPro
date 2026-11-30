@@ -172,4 +172,14 @@ public sealed class GraphicsTileNamesTests
         var back = JsonSerializer.Deserialize<GraphicsPlaylistRow>(JsonSerializer.Serialize(row, GraphicsDocumentStore.JsonOptions), GraphicsDocumentStore.JsonOptions)!;
         Assert.Equal(row.HiddenSourceIds, back.HiddenSourceIds);
     }
+
+    [Fact]
+    public void ProgramShowsAZoomWindowOnlyForAScreenSourceNamedZoom()
+    {
+        Assert.True(GraphicsTileNames.ProgramShowsZoomWindow([(true, "Zoom Meeting"), (false, "Cam")]));
+        Assert.True(GraphicsTileNames.ProgramShowsZoomWindow([(true, "my zoom window")]));
+        Assert.False(GraphicsTileNames.ProgramShowsZoomWindow([(false, "Zoom Meeting")])); // not a screen source
+        Assert.False(GraphicsTileNames.ProgramShowsZoomWindow([(true, "Slides")]));
+        Assert.False(GraphicsTileNames.ProgramShowsZoomWindow([]));
+    }
 }

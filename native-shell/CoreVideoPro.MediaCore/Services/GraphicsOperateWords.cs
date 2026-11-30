@@ -8,6 +8,21 @@ public static class GraphicsOperateWords
 {
     /// <summary>P4 ruling 8: a Shot Layout holding a Lower third row and Tile names while "Lower third hides tile names" is on.</summary>
     public const string LayoutLowerThirdWithTileNames = "This layout puts a lower third and tile names up together while 'Lower third hides tile names' is on. Remove one, or turn that off.";
+    // ---- P4 Task 9: Tile names (smart tile names) --------------------------------------------------------------------
+    /// <summary>The grouped ON AIR chip: "Tile names · 4 people" (one plate per person that is drawn).</summary>
+    public static string TileNamesPeople(int drawn) => drawn == 1 ? "Tile names · 1 person" : $"Tile names · {drawn} people";
+    /// <summary>The grouped chip while the group is up but nothing is drawn (a one-up, no multi-up scene): armed, never on air.</summary>
+    public const string TileNamesArmed = "Tile names · armed (no multi-up scene)";
+    public const string OriginSources = "from Sources", OriginZoom = "from Zoom";
+    public const string TileTooSmall = "tile too small", NotInThisScene = "not in this scene", NoName = "no name";
+    public const string FixName = "Fix name…", ShowTileName = "Show tile name", HideTileName = "Hide tile name";
+    /// <summary>The Source menu's entry (it also names what the fix is for) and the reason it is disabled without a Tile names row.</summary>
+    public const string FixNameForTileNames = "Fix name (for tile names)…";
+    public const string NoTileNamesRow = "No Tile names row";
+    public const string ChooseTileNameStyle = "Choose a tile name style";
+    /// <summary>Ruling 12: best effort, once per session, on a successful Tile names Show while Program routes a Zoom window capture.</summary>
+    public const string BurnedInZoomNames = "This scene shows a Zoom window. If it shows Zoom's own names, turn them off in Zoom so names don't show twice.";
+
     public const string Cue = "Cue";
     public const string RemoveCue = "Remove cue";
     public const string Show = "Show";

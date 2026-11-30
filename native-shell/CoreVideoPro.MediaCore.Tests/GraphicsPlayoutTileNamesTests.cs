@@ -792,4 +792,64 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Equal(15, service.PreparedLayout!.Cues.Count);
         Assert.True(service.PreparedLayout.Cues.Count + 17 <= GraphicsPlayoutService.CoreInstanceCap); // so the guarded Take never exceeds the core cap
     }
+
+    // ---- P4 Task 9: people list and burned-in notice ----------------------------------------------------------------
+    [Fact] public async Task TilePeopleListsEveryRoutedPersonWithOriginFlagsTileStateAndTheirReason()
+    {
+        SetSources("Ada", "Iphone");
+        var (library, service) = await Build();
+        var ghost = new GraphicsTileNameCandidate("zoom:ghost", 3, true, false, null, "", null);
+        var hidden = new GraphicsTileNameCandidate("zoom:bob", 4, true, false, "Bob", "", null);
+        var iphone = new GraphicsTileNameCandidate("zoom:iphone", 2, true, false, "Ada's iPhone", "", null);
+        Assert.True(await library.SavePlaylistAsync([Row.WithHiddenSource("zoom:bob")]));
+        service.ObserveTileNames([Person("Ada", 1), iphone, ghost, hidden]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Change("Ada", i => i with { Tile = i.Tile! with { State = "shown", Drawn = true } }); Change("Iphone", i => i with { Tile = i.Tile! with { State = "too-small", Drawn = false } });
+        service.Observe(_state);
+        var people = service.TilePeople("tile-names");
+        Assert.Equal(["zoom:ada", "zoom:iphone", "zoom:ghost", "zoom:bob"], people.Select(p => p.SourceId));
+        Assert.Equal(("Ada", "from Sources", "", ""), (people[0].Name, people[0].OriginText, people[0].TileStateText, people[0].ReasonText));
+        Assert.Equal(["Looks like a device name"], people[1].FlagTexts);
+        Assert.Equal("tile too small", people[1].TileStateText);
+        Assert.Equal(("", "no name"), (people[2].Name, people[2].ReasonText));
+        Assert.True(people[3].Hidden); Assert.Equal("Bob", people[3].Name); Assert.Equal("tile name hidden", people[3].ReasonText);
+    }
+
+    [Fact] public async Task TilePeopleNamesAZoomOnlyPersonFromZoomAndAVideoOffPersonWithTheCoresReason()
+    {
+        SetSources("Ada"); // Bo has no source in the core: video off
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), new("zoom:bo", 2, true, false, null, "", "Bo Zed")]);
+        await service.ShowTileNamesAsync("tile-names");
+        var people = service.TilePeople("tile-names");
+        Assert.Equal(("Bo Zed", "from Zoom"), (people[1].Name, people[1].OriginText));
+        Assert.Equal(GraphicsPlayoutService.TileSkipText(GraphicsPlayoutService.VideoOffCode), people[1].ReasonText);
+    }
+
+    [Fact] public async Task TheBurnedInNoticeShowsOnceWhenProgramRoutesAZoomWindowAndIsARefusalForSixSeconds()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build();
+        var asked = 0; service.ProgramShowsZoomWindow = () => { asked++; return true; };
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Equal(GraphicsOperateWords.BurnedInZoomNames, service.Refusal("tile-names"));
+        Assert.Equal(GraphicsOperateWords.BurnedInZoomNames, service.NewestRefusal());
+        await service.HideTileNamesAsync("tile-names");
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Equal(1, asked); // once per session
+    }
+
+    [Fact] public async Task NoBurnedInNoticeWithoutAZoomWindowAndTheCheckKeepsAskingUntilItFinds()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build();
+        var window = false; service.ProgramShowsZoomWindow = () => window;
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Null(service.Refusal("tile-names"));
+        await service.HideTileNamesAsync("tile-names"); window = true;
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Equal(GraphicsOperateWords.BurnedInZoomNames, service.Refusal("tile-names"));
+    }
 }

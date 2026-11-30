@@ -41,6 +41,7 @@ public sealed partial class StudioViewModel
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
             BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this)
         };
+        service.ProgramShowsZoomWindow = ProgramRoutesAZoomWindow;
         service.Changed += (_, _) => {
             OnPropertyChanged(nameof(GraphicsPlayoutStatus)); OnPropertyChanged(nameof(GraphicsPlayoutBusy));
             RefreshGuestEntries(service);
@@ -68,7 +69,9 @@ public sealed partial class StudioViewModel
     private GraphicsRowThumbnails? _graphicsThumbnails;
     /// <summary>The row thumbnails the core rendered for the playlist (one request per content; see <see cref="GraphicsRowThumbnails"/>).</summary>
     public GraphicsRowThumbnails GraphicsThumbnails => _graphicsThumbnails ??= WireThumbnails(new GraphicsRowThumbnails(GraphicsLibrary, InvokeGraphicsActionAsync,
-        () => _bridge.LastSnapshot?.Graphics, fetch: FetchGraphicsThumbnailsAsync) { GuestEntries = () => GuestEntries });
+        () => _bridge.LastSnapshot?.Graphics, fetch: FetchGraphicsThumbnailsAsync) { GuestEntries = () => GuestEntries,
+        // A Tile names row thumbnails its full template with its first plate's name (one representative plate, P4 Task 9).
+        FirstTilePlate = rowId => GraphicsPlayout.PlatesOf(rowId).FirstOrDefault() });
     /// <summary>The row id whose thumbnail changed; always raised on the UI thread. The rail and Manage write only that row's Image.</summary>
     public event Action<string>? GraphicsThumbnailChanged;
 
@@ -223,6 +226,34 @@ public sealed partial class StudioViewModel
         return people;
     }
 
+    /// <summary>What the Source menu's tile name items need for <paramref name="sourceId"/> (P4 Task 9): whether the show has a Tile names row
+    /// and the source is a person it can name, that row's id, whether it hides this person, and why the items are off for a source that
+    /// is not a person. Read when a menu opens; no I/O.</summary>
+    internal (bool Row, string? RowId, bool Hidden, string? Reason) TileNameMenuState(string? sourceId)
+    {
+        var row = GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        if (row is null || sourceId is not { Length: > 0 }) return (false, null, false, null);
+        if (!TileNameCandidates().Any(c => c.SourceId == sourceId)) return (false, row.Id, false, "Not a person with a tile name");
+        return (true, row.Id, row.HiddenSourceIds?.Contains(sourceId, StringComparer.Ordinal) == true, null);
+    }
+
+    /// <summary>The name Fix name… starts from: the Sources name the operator typed, else the Zoom name, else empty.</summary>
+    internal string TileNameCurrent(string sourceId) =>
+        TileNameCandidates().FirstOrDefault(c => c.SourceId == sourceId) is { } c ? (c.SourcesName is { Length: > 0 } sources ? sources : c.ZoomName ?? "") : "";
+
+    /// <summary>Ruling 12 (best effort): does Program route a screen capture whose name contains "Zoom"? Raw SDK feeds carry no Zoom name
+    /// overlays, so a window capture is the only way Zoom's own names get burned in.</summary>
+    private bool ProgramRoutesAZoomWindow()
+    {
+        var sources = new List<(bool IsScreen, string Name)>();
+        foreach (var route in ProgramSceneRoutes)
+        {
+            if (route.Mode == SourceRouteMode.None || !route.Visible || route.ShowInputSlotNumber is not { } slot) continue;
+            if (ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot) is { } editor) sources.Add((editor.Kind == ShowInputKind.Screen, editor.DisplayName ?? ""));
+        }
+        return GraphicsTileNames.ProgramShowsZoomWindow(sources);
+    }
+
     /// <summary>After <see cref="RefreshGuestEntries"/>: hand the service the routed people and let it keep its plates in step. Signature-gated
     /// (people, hidden people, and what the strip shows of the plates), and the sync runs off the press path.</summary>
     private void RefreshTileNames(GraphicsPlayoutService? service)
@@ -242,6 +273,7 @@ public sealed partial class StudioViewModel
         if (signature == _tileNamesSignature) return;
         _tileNamesSignature = signature;
         service.ObserveTileNames(people);
+        RequestRowThumbnails(); // the first plate's name is on the Tile names row's thumbnail
         _ = service.SyncTileNamesAsync().ContinueWith(task => { if (task.IsFaulted) LaunchLog.Write("graphics: Tile names sync failed: " + task.Exception?.GetBaseException().Message); }, TaskScheduler.Default);
     }
 

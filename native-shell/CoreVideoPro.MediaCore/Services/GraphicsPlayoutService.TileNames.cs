@@ -91,6 +91,34 @@ public sealed partial class GraphicsPlayoutService
     public static bool RowArmed(GraphicsStripState strip, string rowId) =>
         strip.Armed.Any(i => i.RowId == rowId) && !strip.OnProgram.Any(i => i.RowId == rowId);
 
+    /// <summary>The people list of a Tile names row (rail expander and Manage): every routed person in slot order with origin, junk flags, the
+    /// core's tile state of their plate and, for a person with no plate, why. Read from what the shell last observed; cheap, no I/O.</summary>
+    public IReadOnlyList<GraphicsTilePerson> TilePeople(string rowId)
+    {
+        if (TileRow(rowId) is not { } row) return [];
+        Dictionary<string, string> staging;
+        lock (_tileLock) staging = (_tileExtraSkips.GetValueOrDefault(rowId) ?? []).GroupBy(s => s.SourceId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Reason, StringComparer.Ordinal);
+        var state = Observed();
+        string TileState(string sourceId) => state?.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(rowId, sourceId))?.Tile?.State ?? "";
+        return GraphicsTileNames.People(_tileCandidates, row.HiddenSourceIds ?? [], staging, TileState);
+    }
+
+    /// <summary>Ruling 12: does Program route a screen capture named like a Zoom window? Set by the shell (it knows the routes); null = never warn.
+    /// Asked on a successful Tile names Show until it has warned once this session.</summary>
+    public Func<bool>? ProgramShowsZoomWindow { get; set; }
+    private bool _burnedInWarned;
+
+    /// <summary>The one-time burned-in names notice, through the P1 refusal path (row line, rail footer, 6 s). It changes nothing.</summary>
+    private void WarnBurnedInNames(string rowId)
+    {
+        if (_burnedInWarned || ProgramShowsZoomWindow is not { } check) return;
+        bool shows; try { shows = check(); } catch (Exception ex) when (ex is not OutOfMemoryException) { return; }
+        if (!shows) return;
+        _burnedInWarned = true;
+        bool changed; lock (_refusals) changed = SetRefusal(rowId, GraphicsOperateWords.BurnedInZoomNames);
+        if (changed) RefusalChanged?.Invoke(rowId);
+    }
+
     public IReadOnlyList<GraphicsTileNamePlate> PlatesOf(string rowId) { lock (_tileLock) return _tileByRow.TryGetValue(rowId, out var entry) ? entry.Plates : []; }
 
     // ---- who ---------------------------------------------------------------------------
@@ -123,8 +151,12 @@ public sealed partial class GraphicsPlayoutService
     private string[] TileIds(string rowId) => [InstanceIdFor(rowId, ""), .. PlatesOf(rowId).Select(p => InstanceIdFor(rowId, p.SourceId))];
 
     /// <summary>Show: Ensure every plate (creating the missing ones), then ONE <c>graphics.group.trigger show</c>. Nobody named is a plain refusal.</summary>
-    public Task<NativeGraphicsOperationResult> ShowTileNamesAsync(string rowId, CancellationToken cancellation = default) =>
-        TrackShow(InstanceIdFor(rowId, ""), () => Run(() => ShowTileNames(rowId, cancellation), TileIds(rowId)));
+    public async Task<NativeGraphicsOperationResult> ShowTileNamesAsync(string rowId, CancellationToken cancellation = default)
+    {
+        var result = await TrackShow(InstanceIdFor(rowId, ""), () => Run(() => ShowTileNames(rowId, cancellation), TileIds(rowId)));
+        if (result.Accepted) WarnBurnedInNames(rowId);
+        return result;
+    }
 
     /// <summary>Hide: one <c>graphics.group.trigger hide</c>. Each plate plays its own pack exit.</summary>
     public Task<NativeGraphicsOperationResult> HideTileNamesAsync(string rowId, CancellationToken cancellation = default) =>

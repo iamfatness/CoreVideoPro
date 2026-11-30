@@ -297,4 +297,20 @@ public sealed class GraphicsRowMenuBuilderTests
         Assert.Equal("Choose scenes…", choose.Text);
         Assert.Equal(new object?[] { "edit://graphic-row/t" }, choose.Args);
     }
+
+    [Fact]
+    public void TileNamesRowOffersShowHideAndEditDesign()
+    {
+        var row = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "talk-studio-tile-name", TemplateVersion = 1 };
+        var off = GraphicsRowMenuBuilder.BuildItems(row, onProgram: false, onPreview: false, dirty: false);
+        var show = off.Single(i => i.Text == "Show");
+        Assert.True(show.Enabled); Assert.Equal("graphics.row.toggle", show.ActionId); Assert.Equal(["tile-names", "", "show"], show.Args);
+        var on = GraphicsRowMenuBuilder.BuildItems(row, onProgram: true, onPreview: false, dirty: false);
+        Assert.Equal(["tile-names", "", "hide"], on.Single(i => i.Text == "Hide").Args);
+        var design = off.Single(i => i.Text == "Edit design…");
+        Assert.True(design.Enabled);
+        Assert.Equal(["tile-names"], design.Args);   // no saved design: the builder opens the row's template
+        Assert.Empty(ContextMenuSafety.Violations(off.Concat(on)));
+        Assert.Equal("Tile names rows always use the Tile names slot", off.Single(i => i.Text == "Slot").DisabledReason);
+    }
 }

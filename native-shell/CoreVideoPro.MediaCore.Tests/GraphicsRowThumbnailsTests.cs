@@ -56,9 +56,12 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, Reason = "thumbnail-queued", ThumbnailKey = Hash(content) });
     }
 
+    private Action? _onFetch;
+
     private Task<NativeGraphicsThumbnailFetchResult> Fetch(IReadOnlyList<string> keys, CancellationToken cancellation)
     {
         lock (_sent) _fetches.Add([.. keys]);
+        _onFetch?.Invoke();
         if (_fetchReplies.Count > 0) return Task.FromResult(_fetchReplies.Dequeue());
         var found = keys.Where(_pixels.ContainsKey).ToArray();
         return Task.FromResult(new NativeGraphicsThumbnailFetchResult { Accepted = true,
@@ -579,5 +582,82 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         thumbnails.Observe(_state); await thumbnails.WhenIdleAsync();
         Assert.Equal(5, Fetches.Length);
         Assert.NotNull(thumbnails.Bytes("title"));
+    }
+
+    private static NativeGraphicsTemplate TileTemplate(string id, string kind) => new() {
+        TemplateId = id, TemplateVersion = 1, Name = id, Family = "lower-third", Runtime = "declarative", TileName = kind, ManifestHash = id,
+        Pack = new() { Id = "talk-studio", Name = "Talk studio" },
+        Fields = (kind == "full" ? new[] { "name", "title" } : new[] { "name" }).Select(f => new NativeGraphicsTemplateField { Id = f, Type = "string" }).ToArray() };
+
+    [Fact]
+    public async Task TileNamesRowThumbnailsItsTemplateWithTheFirstName()
+    {
+        _state = _state with { Templates = [.. _state.Templates, TileTemplate("talk-studio-tile-name", "full"), TileTemplate("talk-studio-tile-name-compact", "compact")] };
+        var tiles = new GraphicsPlaylistRow { Id = "tiles", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "talk-studio-tile-name", TemplateVersion = 1 };
+        var document = new GraphicsShowDocument();
+        var plate = new GraphicsTileNamePlate("zoom:ada", 1, "Ada Lovelace", "Analyst", "sources", []);
+
+        var named = GraphicsRowThumbnails.RequestFor(tiles, _state, document, null, firstPlate: plate)!;
+        Assert.Equal("row-tiles", named["subjectId"]);
+        Assert.Equal("talk-studio-tile-name", named["templateId"]);   // the full template, never the compact one
+        var fields = (JsonElement)named["fields"]!;
+        Assert.Equal("Ada Lovelace", fields.GetProperty("name").GetString());
+        Assert.Equal("Analyst", fields.GetProperty("title").GetString());
+
+        // Nobody routed yet: the sample name, so the row still shows its look.
+        var sample = (JsonElement)GraphicsRowThumbnails.RequestFor(tiles, _state, document, null)!["fields"]!;
+        Assert.Equal("Ada Otieno", sample.GetProperty("name").GetString());
+
+        // A row that has not chosen a tile name style shows its pack's (here the fallback pack has none installed: no request).
+        Assert.Null(GraphicsRowThumbnails.RequestFor(tiles with { TemplateId = "" }, _state, document, null));
+
+        // And the loop asks for it, with the first plate the shell names.
+        var thumbnails = await Build(tiles);
+        thumbnails.FirstTilePlate = rowId => rowId == "tiles" ? plate : null;
+        thumbnails.Request([tiles]); await thumbnails.WhenIdleAsync();
+        var send = Assert.Single(Sent);
+        Assert.Equal("Ada Lovelace", send.Body.GetProperty("fields").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task TimedOutFetchKeepsThePreviousPictureAndBacksOff()
+    {
+        var thumbnails = await Build(Title);
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        var key = KeyOfBody(Sent[0].Body);
+        thumbnails.Observe(With([Ready("row-title", key)])); await thumbnails.WhenIdleAsync();
+        var before = thumbnails.Bytes("title");
+        Assert.NotNull(before);
+        Assert.Single(Fetches);
+
+        // The core re-renders the key (a new picture revision); the next two fetches time out.
+        _fetchReplies.Enqueue(new() { Accepted = false, Reason = "thumbnail-fetch-failed: The operation has timed out." });
+        _fetchReplies.Enqueue(new() { Accepted = false, Reason = "thumbnail-fetch-failed: The operation has timed out." });
+        var refusals = new List<(string, string)>(); thumbnails.Refused += (row, why) => { lock (refusals) refusals.Add((row, why)); };
+        thumbnails.Observe(With([Ready("row-title", key, Png(160, 90))]));
+        await thumbnails.WhenIdleAsync();
+
+        Assert.Equal(1 + 3, Fetches.Length);   // two timeouts, then the retry that works
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4)], Backoffs);   // the I5 backoff: 1 s, then 4 s
+        Assert.Empty(refusals);   // it never parked, so nothing was logged as refused
+        var after = thumbnails.Bytes("title");
+        Assert.NotNull(after);   // the picture never blanked
+        Assert.NotSame(before, after);   // and the retry brought the new one
+    }
+
+    [Fact]
+    public async Task TimedOutFetchShowsThePreviousPictureWhileItWaits()
+    {
+        var thumbnails = await Build(Title);
+        thumbnails.Request([Title]); await thumbnails.WhenIdleAsync();
+        var key = KeyOfBody(Sent[0].Body);
+        thumbnails.Observe(With([Ready("row-title", key)])); await thumbnails.WhenIdleAsync();
+        var before = thumbnails.Bytes("title");
+        var seen = new List<byte[]?>();
+        _onFetch = () => { lock (seen) seen.Add(thumbnails.Bytes("title")); };
+        for (var i = 0; i < 4; i++) _fetchReplies.Enqueue(new() { Accepted = false, Reason = "thumbnail-fetch-failed: The operation has timed out." });
+        thumbnails.Observe(With([Ready("row-title", key, Png(160, 90))])); await thumbnails.WhenIdleAsync();
+        Assert.Equal(4, seen.Count);
+        Assert.All(seen, picture => Assert.Same(before, picture));   // at every retry the old picture still shows
     }
 }

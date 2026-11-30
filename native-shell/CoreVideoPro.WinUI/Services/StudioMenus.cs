@@ -28,9 +28,9 @@ internal static class StudioMenus
         if (tile.Role != "source") { e.Flyout.Items.Clear(); return; }
         var slot = tile.Slot + 1;
         var input = studio.ShowInputEditors.FirstOrDefault(i => i.SlotNumber == slot);
-        var context = input is not null
+        var context = SourceMenuActions.WithTileNames(studio, input is not null
             ? SourceMenuActions.ContextFor(studio, input) with { SourceId = MultiviewTileMenuBuilder.SourceIdFor(tile) }
-            : new SourceMenuContext(MultiviewTileMenuBuilder.SourceIdFor(tile), tile.Label, slot, false, false, false, false, null);
+            : new SourceMenuContext(MultiviewTileMenuBuilder.SourceIdFor(tile), tile.Label, slot, false, false, false, false, null));
         // An empty tile (no source) keeps its slot for Rename etc., but Edit source... and Send to Preview are disabled (no made-up id).
         ContextMenuRenderer.Render(e.Flyout, MultiviewTileMenuBuilder.BuildItems(context), async item =>
         {

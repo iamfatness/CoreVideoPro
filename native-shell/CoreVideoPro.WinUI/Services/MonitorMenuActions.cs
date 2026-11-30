@@ -43,8 +43,8 @@ internal static class MonitorMenuActions
         var id = CanonicalSourceId(route, n => Input(n)?.SourceId);
         var name = route.DisplayName.Length > 0 ? route.DisplayName : id ?? FallbackName(route);
         var reason = id is null && FollowsRule(route) ? SourceMenuBuilder.FollowsRuleReason : null;
-        return new SourceMenuContext(id, name, route.ShowInputSlotNumber, false, false, false, false, null, sceneId, route.Id,
-            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal), reason);
+        return SourceMenuActions.WithTileNames(studio, new SourceMenuContext(id, name, route.ShowInputSlotNumber, false, false, false, false, null, sceneId, route.Id,
+            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal), reason));
     }
 
     /// <summary>The canonical source id of a scene layer (<see cref="EditTargetResolver.SourceIdForRoute"/>), or null when no real
