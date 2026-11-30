@@ -62,6 +62,8 @@ internal sealed class GraphicsShowImportDialog
         };
         _dialog.Resources["ContentDialogMaxWidth"] = 760d;
         _dialog.PrimaryButtonClick += OnImport;
+        // While apply runs neither Cancel, Escape nor a Hide may close the review: the import finishes and the dialog must still show its outcome (the backup file).
+        _dialog.Closing += (_, args) => { if (_applying) args.Cancel = true; };
         _dialog.Opened += (_, _) => Reflect();
         Sync(_plan);
     }
@@ -288,7 +290,9 @@ internal sealed class GraphicsShowImportDialog
             _dialog.PrimaryButtonText = ImportingText; _dialog.IsPrimaryButtonEnabled = false; _dialog.IsSecondaryButtonEnabled = false;
             _result.Text = ImportingText; _result.Foreground = StudioBrushes.Muted; _result.Visibility = Visibility.Visible;
             foreach (var control in Choosers) control.IsEnabled = false;
+            SetCloseEnabled(false);
             while (_planning) await Task.Delay(20);
+            if (ApplyGateForProbe is { } gate) await gate.Task;
             var applied = await _studio.GraphicsShowFile.ApplyAsync(_path, _plan.PackageSha256, CurrentChoices(), _showRevision);
             foreach (var control in Choosers) control.IsEnabled = true;
             if (applied.Ok) { AppliedMessage = applied.Message; args.Cancel = false; return; }
@@ -301,11 +305,33 @@ internal sealed class GraphicsShowImportDialog
         }
         finally
         {
-            _applying = false; _dialog.PrimaryButtonText = restore; _dialog.IsSecondaryButtonEnabled = false;
+            _applying = false; _dialog.PrimaryButtonText = restore; SetCloseEnabled(true);
             deferral.Complete();
         }
         // A refused apply leaves the dialog open: preview again so the screen shows the show as it is now.
         await ReplanAsync();
+    }
+
+    /// <summary>The probe holds apply here to prove Cancel/Hide cannot close the review mid-apply. Null in production.</summary>
+    internal TaskCompletionSource? ApplyGateForProbe { get; set; }
+    internal bool IsApplyingForProbe => _applying;
+    internal bool CloseEnabledForProbe => FindButton("CloseButton") is not { IsEnabled: false };
+
+    private void SetCloseEnabled(bool enabled) { if (FindButton("CloseButton") is { } close) close.IsEnabled = enabled; }
+
+    private Button? FindButton(string name)
+    {
+        static Button? Walk(DependencyObject node, string name)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is Button b && b.Name == name) return b;
+                if (Walk(child, name) is { } found) return found;
+            }
+            return null;
+        }
+        return _dialog.IsLoaded ? Walk(_dialog, name) : null;
     }
 
     private Button? FindPrimary()

@@ -151,7 +151,15 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(review.ImportEnabled, "Import is disabled for a New row: " + review.BlockingText);
             var apply = review.Dialog.PrimaryButtonText == "Import" ? Descendants(review.Dialog).OfType<Button>().FirstOrDefault(b => b.Name == "PrimaryButton") : null;
             Require(apply is not null, "The review has no Import button");
+            // import-review-cannot-close-while-applying: hold apply, then try Close (Hide, the path Escape takes) mid-apply.
+            review.ApplyGateForProbe = new TaskCompletionSource();
             Invoke(apply!);
+            await Eventually(() => review.IsApplyingForProbe, () => "The review never started applying");
+            await Task.Delay(100);
+            Require(!review.CloseEnabledForProbe, "The Cancel button stayed enabled while the import was applying");
+            review.Dialog.Hide(); await Task.Delay(250);
+            Require(review.Dialog.IsLoaded && playout.ImportDialogForProbe is not null && !open.IsCompleted, "Close during apply closed the review");
+            review.ApplyGateForProbe.SetResult();
             await open;
             var after = library.Document;
             Require(!ReferenceEquals(after, beforeApply) && after.Playlist.Any(r => r.Name == "Ghost tied" && r.SceneTies is null), "Import did not add Ghost tied untied: " + playout.ShowFileStatusForProbe);
@@ -165,6 +173,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             studio.GraphicsActionObserverForProbe = null;
             playout.Refresh(); page.UpdateLayout(); await Task.Delay(150);
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-import-success-status.png"));
+            checks.Add("import-review-cannot-close-while-applying: with apply held, Cancel is disabled and Hide (the Escape path) leaves the review open; once apply finishes the review closes and the status line names the backup");
             checks.Add($"import-apply-writes-backup-and-leaves-program: Import added the row untied, wrote {Path.GetFileName(backups[0])} before saving, the status line names it and says nothing on Program changed; no graphics.instance.trigger or palette update on air was sent (sent: {(actions.Count == 0 ? "nothing" : string.Join(", ", actions.Distinct()))}); the Program scene '{programScene}' and the strip are unchanged");
 
             // import-review-blocked-import-shows-reason: a needed design set to Skip.
