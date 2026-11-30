@@ -95,6 +95,10 @@ public sealed class GraphicsDocumentStore
     private bool _loaded, _readOnly, _recovered, _olderOnDisk;
     private string _fingerprint = "";
     public GraphicsDocumentStore(string path) => _path = Path.GetFullPath(path);
+    /// <summary>The full path of the document this store owns (the graphics folder is its directory).</summary>
+    public string DocumentPath => _path;
+    /// <summary>The document's JSON options (camelCase, depth 32); show packages serialize through the same options.</summary>
+    public static JsonSerializerOptions JsonOptions => Options;
 
     public async Task<GraphicsDocumentLoad> LoadAsync(CancellationToken cancellation = default)
     {

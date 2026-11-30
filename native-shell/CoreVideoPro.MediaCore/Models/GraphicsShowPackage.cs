@@ -1,0 +1,78 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CoreVideoPro.MediaCore.Services;
+
+namespace CoreVideoPro.MediaCore.Models;
+
+/// <summary>The show graphics file format (P5): <c>.cvpgraphics</c>, one zip. Limits and paths are the contract
+/// between the writer, the reader and the planner. Hashes detect damage and partial edits; they do not prove authorship.</summary>
+public static class GraphicsShowPackageFormat
+{
+    public const string Extension = ".cvpgraphics", Format = "cvpgraphics";
+    public const int Version = 1;
+    public const long MaxArchiveBytes = 64L << 20, MaxExpandedBytes = 256L << 20;
+    public const int MaxEntries = 512, MaxAssets = 256;
+    public const int MaxManifestBytes = 1 << 20, MaxShowBytes = GraphicsDocumentStore.ByteLimit, MaxTemplateBytes = 256 * 1024, MaxAssetBytes = 16 << 20;
+    public const int MaxRatio = 200, RatioFloorBytes = 64 * 1024, MaxShowNameLength = 80;
+    public const string ManifestPath = "manifest.json", ShowPath = "show.json";
+    public static string TemplatePath(string id, int version) => $"templates/{id}-v{version}.json";
+}
+
+public sealed record GraphicsShowManifestEntry(string Path, string Sha256, long Bytes);
+
+/// <summary><see cref="Kind"/> is row, layout, design, template, dataset, feed, sourceColumn, palette or slotSettings.
+/// <see cref="Key"/> is "{kind}:{id}"; palette and slotSettings use their own names; a template is "template:{id}@{version}".</summary>
+public sealed record GraphicsShowManifestItem(string Key, string Kind, string Name, string ContentHash);
+
+public sealed record GraphicsShowSceneRef(string SceneId, string SceneName);
+
+/// <summary><see cref="PackId"/> null = a curated built-in.</summary>
+public sealed record GraphicsShowTemplateRef(string TemplateId, int TemplateVersion, string? PackId, string? PackVersion);
+
+/// <summary><see cref="Source"/> is pack, windows or left-out.</summary>
+public sealed record GraphicsShowFontRef(string Family, string Source, string? PackId, string? PackVersion);
+
+public sealed record GraphicsShowManifest
+{
+    public string Format { get; init; } = GraphicsShowPackageFormat.Format;
+    public int FormatVersion { get; init; } = GraphicsShowPackageFormat.Version;
+    public string AppVersion { get; init; } = "";
+    public string ShowName { get; init; } = "";
+    public DateTimeOffset ExportedAt { get; init; }
+    public IReadOnlyList<GraphicsShowManifestEntry> Entries { get; init; } = [];
+    public IReadOnlyList<GraphicsShowManifestItem> Items { get; init; } = [];
+    public IReadOnlyList<GraphicsShowSceneRef> Scenes { get; init; } = [];
+    public IReadOnlyList<GraphicsShowTemplateRef> BuiltInTemplates { get; init; } = [];
+    public IReadOnlyList<GraphicsShowFontRef> Fonts { get; init; } = [];
+}
+
+/// <summary>A feed as it travels. Never carries a credential, and is never enabled. When <see cref="AddressLeftOut"/> is
+/// true the address is not in the package (<see cref="Endpoint"/> is null): the feed arrives disabled with "address needed".</summary>
+public sealed record GraphicsShowPackageFeed(string Id, string Name, string Format, string? Endpoint, string KeyColumn, bool AddressLeftOut,
+    int PollSeconds = 15)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsFeedMapping? Mapping { get; init; }
+
+    /// <summary>The definition this feed becomes on import: disabled, no credential, empty address when left out.</summary>
+    public GraphicsFeedDefinition ToDefinition() =>
+        new(Id, Name, Format, Endpoint ?? "", KeyColumn, false, PollSeconds, 0) { Mapping = Mapping };
+}
+
+public sealed record GraphicsShowPackageDesign(string DesignId, string Name, string Family, string TemplateId, int TemplateVersion,
+    string DefinitionPath, IReadOnlyList<GraphicsDesignAsset> Assets, DateTimeOffset UpdatedAt);
+
+public sealed record GraphicsShowPackageTemplate(string TemplateId, int TemplateVersion, string ManifestHash, string DefinitionPath);
+
+public sealed record GraphicsShowPackageContent
+{
+    public IReadOnlyList<GraphicsPlaylistRow> Rows { get; init; } = [];
+    public IReadOnlyList<ShotLayout> ShotLayouts { get; init; } = [];
+    public GraphicsPalette? Palette { get; init; }
+    public GraphicsSlotSettings? SlotSettings { get; init; }
+    public IReadOnlyList<GraphicsShowPackageDesign> Designs { get; init; } = [];
+    public IReadOnlyList<GraphicsShowPackageTemplate> Templates { get; init; } = [];
+    public IReadOnlyList<GraphicsDataSource> DataSources { get; init; } = [];
+    public IReadOnlyList<GraphicsShowPackageFeed> Feeds { get; init; } = [];
+    public IReadOnlyList<GraphicsSourceColumn> SourceColumns { get; init; } = [];
+}
