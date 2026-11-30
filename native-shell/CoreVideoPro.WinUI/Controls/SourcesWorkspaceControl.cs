@@ -183,6 +183,8 @@ public sealed partial class SourcesWorkspaceControl : UserControl, IEditRevealSu
         _inspector.Visibility = State.InspectorOpen ? Visibility.Visible : Visibility.Collapsed;
         _picker.Tag = State.SelectedInput; ApplyColumns(); RefreshGraphicsColumns();
     }
+    /// <summary>Probe: the inspector is open, visible and measured, whichever layout (side column or stacked) the width chose.</summary>
+    internal bool InspectorVisibleForProbe => State.InspectorOpen && _inspector.Visibility == Visibility.Visible && _inspector.ActualHeight > 0 && _inspector.ActualWidth > 0;
     private void LayoutWorkspace()
     {
         var side = State.InspectorOpen && ActualWidth >= 1500;

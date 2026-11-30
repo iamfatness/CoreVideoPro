@@ -58,7 +58,19 @@ internal static class EditNavigationProbe
         Require(result.Ok, "Source edit link refused: " + result.Error);
         await Eventually(() => Descendants(stage).OfType<SourcesWorkspaceControl>().Any(w => w.IsLoaded));
         var workspace = Descendants(stage).OfType<SourcesWorkspaceControl>().Single();
-        await Eventually(() => workspace.State.InspectorOpen);
+        await Eventually(() => workspace.State.InspectorOpen, () => "edit-source: inspector never opened; status='" + studio.CommandStatus + "' tab=" + studio.ActiveTab
+            + " window=" + window.AppWindow.Size.Width + "x" + window.AppWindow.Size.Height + " stage=" + stage.ActualWidth + "x" + stage.ActualHeight
+            + " workspaceWidth=" + workspace.ActualWidth + " sources=[" + string.Join(",", studio.ShowInputEditors.Select(i => i.SlotNumber + "=" + i.SourceId)) + "]");
+        // Layout-independent: whatever width the display gave the workspace, Edit leaves the inspector open and visible.
+        await Eventually(() => workspace.InspectorVisibleForProbe, () => "edit-source: inspector open but not visible at width " + workspace.ActualWidth);
+        var naturalWidth = workspace.Width;
+        foreach (var narrow in new[] { 900d, 1200d, 1600d })
+        {
+            workspace.Width = narrow; workspace.UpdateLayout();
+            await Eventually(() => workspace.InspectorVisibleForProbe, () => "edit-source-inspector-visible-in-narrow-and-wide-layouts: hidden at forced width " + narrow);
+        }
+        workspace.Width = naturalWidth; workspace.UpdateLayout();
+        checks.Add("edit-source-inspector-visible-in-narrow-and-wide-layouts (900/1200/1600 forced widths)");
         var row = Descendants(workspace).OfType<SourcesTableRowControl>().Single(r => r.Input.SourceId == "capture:synthetic-camera");
         await Eventually(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == row || Ancestors(f).Contains(row)));
         Require(studio.ActiveTab == StudioTab.Inputs, "edit-source-opens-sources-with-row-selected-and-inspector-open: wrong tab " + studio.ActiveTab);
@@ -637,8 +649,8 @@ internal static class EditNavigationProbe
 
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject node)
     { for (var p = VisualTreeHelper.GetParent(node); p is not null; p = VisualTreeHelper.GetParent(p)) yield return p; }
-    private static async Task Eventually(Func<bool> condition)
-    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 15000) throw new InvalidOperationException("Edit navigation condition timed out after 15 s"); await Task.Delay(20); } }
+    private static async Task Eventually(Func<bool> condition, Func<string>? describe = null)
+    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 15000) throw new InvalidOperationException("Edit navigation condition timed out after 15 s" + (describe is null ? "" : ": " + describe())); await Task.Delay(20); } }
     private static async Task<bool> Settles(Func<bool> condition)
     { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 3000) return false; await Task.Delay(20); } return true; }
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

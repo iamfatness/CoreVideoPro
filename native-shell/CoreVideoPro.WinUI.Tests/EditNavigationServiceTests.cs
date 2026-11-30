@@ -59,7 +59,7 @@ public sealed class EditNavigationServiceTests
         var result = await nav.OpenAsync(new EditLink(EditTargetKind.Source, "zoom:a"));
         Assert.True(result.Ok, result.Error);
         Assert.Equal(StudioTab.Inputs, host.ActiveTab);
-        Assert.Equal(["zoom:a"], surface.Revealed);
+        Assert.Equal(["input-1"], surface.Revealed);
         Assert.True(nav.CanGoBack);
         Assert.Equal("Back to Studio", nav.BackLabel);
     }
@@ -193,6 +193,16 @@ public sealed class EditNavigationServiceTests
     }
 
     [Fact]
+    public async Task PendingSourceRevealSurvivesTheSourceIdVanishingBeforeTheSurfaceRegisters()
+    {
+        var host = new FakeHost(); var nav = new EditNavigationService(host);
+        Assert.True((await nav.OpenAsync(new EditLink(EditTargetKind.Source, "capture:cam"))).Ok);
+        host.Inputs[1] = (2, null); // a roster refresh drops the source while Sources is still loading
+        var surface = new FakeSurface(EditTargetKind.Source); nav.Register(surface);
+        Assert.Equal(["input-2"], surface.Revealed);
+    }
+
+    [Fact]
     public async Task PendingIdIsDeliveredOnRegisterAndOnlyOnce()
     {
         var host = new FakeHost(); var nav = new EditNavigationService(host);
@@ -201,11 +211,11 @@ public sealed class EditNavigationServiceTests
         Assert.Empty(audio.Revealed); // another kind does not consume it
         var surface = new FakeSurface(EditTargetKind.Source);
         nav.Register(surface);
-        Assert.Equal(["zoom:a"], surface.Revealed);
+        Assert.Equal(["input-1"], surface.Revealed);
         nav.Unregister(surface);
         nav.Register(surface);
         var other = new FakeSurface(EditTargetKind.Source); nav.Register(other);
-        Assert.Equal(["zoom:a"], surface.Revealed);
+        Assert.Equal(["input-1"], surface.Revealed);
         Assert.Empty(other.Revealed);
     }
 

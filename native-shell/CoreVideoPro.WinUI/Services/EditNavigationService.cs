@@ -139,8 +139,12 @@ public sealed partial class EditNavigationService : ObservableObject
         // 1. Validate first: an unknown target is refused and nothing changes.
         switch (link.Kind)
         {
-            case EditTargetKind.Source when _host.ResolveSourceSlot(id) is null:
-                return Refuse($"No Show Input holds '{id}'.");
+            case EditTargetKind.Source:
+                // The validated slot is the identity. A roster refresh between validation and delivery (a pending reveal waits
+                // for the Sources surface to register) can rename or clear the source id; addressing the slot never goes stale.
+                if (_host.ResolveSourceSlot(id) is not { } slot) return Refuse($"No Show Input holds '{id}'.");
+                revealId = "input-" + slot;
+                break;
             case EditTargetKind.Scene when !_host.SceneExists(id):
                 return Refuse($"No scene '{id}'.");
             case EditTargetKind.GraphicRow when !_host.RowExists(id):
