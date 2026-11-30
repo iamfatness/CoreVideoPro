@@ -175,12 +175,24 @@ public sealed record NativeGraphicsTemplate
     [JsonPropertyName("tileName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TileNameWire { get; init; }
     public string Runtime { get; init; } = "";
     public string ManifestHash { get; init; } = "";
-    private JsonElement? _definition;
+    /// <summary>The built document, published once (review: the lazy cache was a torn struct write when two threads read it at once).</summary>
+    private sealed class DefinitionCell(JsonElement? value) { public readonly JsonElement? Value = value; }
+    private DefinitionCell? _definition;
     private JsonElement? _catalogRow;
     /// <summary>The exact package document (save, export, reinstall, equality checks). A core that sends <c>definition</c> (older cores, the
     /// contract fixtures) has it used as given; the current core sends the document once, as the row itself, and this is that row without
-    /// the core's own keys (<see cref="NativeGraphicsTemplateCatalogConverter.CoreKeys"/>), built on first read. Compatibility presets: null.</summary>
-    public JsonElement? Definition { get => _definition ??= NativeGraphicsTemplateCatalogConverter.DocumentOf(_catalogRow, Runtime); init => _definition = value; }
+    /// the core's own keys (<see cref="NativeGraphicsTemplateCatalogConverter.CoreKeys"/>), built on first read and published atomically, so
+    /// concurrent readers (the operator scheduler, the catalog lane, export) all see one complete document. Compatibility presets: null.</summary>
+    public JsonElement? Definition
+    {
+        get
+        {
+            if (Volatile.Read(ref _definition) is { } cell) return cell.Value;
+            var built = new DefinitionCell(NativeGraphicsTemplateCatalogConverter.DocumentOf(_catalogRow, Runtime));
+            return (Interlocked.CompareExchange(ref _definition, built, null) ?? built).Value;
+        }
+        init => _definition = new DefinitionCell(value);
+    }
     /// <summary>The raw catalog row this template was read from (set by <see cref="NativeGraphicsTemplateCatalogConverter"/>).</summary>
     [JsonIgnore] internal JsonElement? CatalogRow { get => _catalogRow; init => _catalogRow = value; }
     public string PackageRoot { get; init; } = "";
@@ -243,9 +255,18 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
     }
 
     /// <summary>F.0 fix I1: a declarative template built from a document the shell holds (a saved pin, or the manifest it just installed), for
-    /// an operator press that must not wait for the catalog fetch. <see cref="NativeGraphicsTemplate.Definition"/> is that document.</summary>
-    public static NativeGraphicsTemplate FromDocument(JsonElement document, string manifestHash, string packageRoot, JsonSerializerOptions options) =>
-        ReadRow(document, options) with { Runtime = "declarative", ManifestHash = manifestHash, PackageRoot = packageRoot, BodyFromPin = true };
+    /// an operator press that must not wait for the catalog fetch. <see cref="NativeGraphicsTemplate.Definition"/> is that document.
+    /// The document never carries the core's keys (<see cref="CoreKeys"/>), so <c>pack</c>, <c>builtIn</c> and <c>tileName</c> come from
+    /// <paramref name="summary"/>, the always-current summary row (programme final review I1): without the pack a pack template would
+    /// air with the playout default entrance instead of its own motion (<see cref="Services.GraphicsBuilder.EffectiveMotion"/>).</summary>
+    public static NativeGraphicsTemplate FromDocument(JsonElement document, string manifestHash, string packageRoot, JsonSerializerOptions options, NativeGraphicsTemplate? summary)
+    {
+        var template = ReadRow(document, options);
+        return template with {
+            Runtime = "declarative", ManifestHash = manifestHash, PackageRoot = packageRoot, BodyFromPin = true,
+            Family = template.Family.Length > 0 ? template.Family : summary?.Family ?? "",
+            Pack = summary?.Pack, BuiltIn = summary?.BuiltIn ?? false, TileName = summary?.TileName ?? "" };
+    }
 
     /// <summary>The template document inside a declarative catalog row: every key but the core's own, in the row's order. Null for no row
     /// or a compatibility preset.</summary>

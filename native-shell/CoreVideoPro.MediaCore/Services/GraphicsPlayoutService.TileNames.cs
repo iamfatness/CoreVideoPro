@@ -513,6 +513,6 @@ public sealed partial class GraphicsPlayoutService
         return PlateFields(plate, instance).Any(p => !(onAir.TryGetValue(p.Key, out var value) && JsonElement.DeepEquals(value, p.Value)));
     }
 
-    private static NativeGraphicsTemplate? Installed(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state) =>
-        IsTileNamesRow(row) ? state.Templates.FirstOrDefault(t => t.TemplateId == instance.TemplateId && t.TemplateVersion == instance.TemplateVersion) : Installed(row, state);
+    private NativeGraphicsTemplate? Installed(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state) =>
+        IsTileNamesRow(row) ? Playable(instance.TemplateId, instance.TemplateVersion, state) : Installed(row, state);
 }

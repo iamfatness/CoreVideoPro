@@ -194,11 +194,8 @@ public sealed partial class GraphicsPlayoutService
         return InstanceIdFor(single) == instanceId ? single : null;
     }
 
-    private static NativeGraphicsTemplate? Installed(GraphicsPlaylistRow row, NativeGraphicsState state)
-    {
-        var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
-        return templateId.Length == 0 ? null : state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
-    }
+    private NativeGraphicsTemplate? Installed(GraphicsPlaylistRow row, NativeGraphicsState state) =>
+        Playable(row.Image?.TemplateId ?? row.TemplateId, row.Image?.TemplateVersion ?? row.TemplateVersion, state);
 
     private Dictionary<string, JsonElement>? WantedFields(GraphicsPlaylistRow row, NativeGraphicsInstance instance, NativeGraphicsState state) =>
         Installed(row, instance, state) is { } installed && EntryOf(row, instance.InstanceId) is { } entry ? RowFields(row, entry, installed) : null;

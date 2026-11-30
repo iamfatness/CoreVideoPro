@@ -37,11 +37,14 @@ public sealed partial class GraphicsPlayoutService
         return (row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants || row.Kind == GraphicsPlaylistRow.TileNames) && instance.Fields.Name.Length > 0 ? row.Name + " · " + instance.Fields.Name : row.Name;
     }
 
-    /// <summary>The installed template a row plays (its image package or its template), or null.</summary>
-    private static NativeGraphicsTemplate? RowTemplate(GraphicsPlaylistRow row, NativeGraphicsState? state)
+    /// <summary>The installed template a row plays (its image package or its template), or null. While the full row is being fetched
+    /// it is the pin-built body, else the summary row (family, pack, tileName), so the "will replace" hint and Companion's slot never
+    /// fall back to the default slot in that window (programme final review I1).</summary>
+    private NativeGraphicsTemplate? RowTemplate(GraphicsPlaylistRow row, NativeGraphicsState? state)
     {
+        if (state is null) return null;
         var templateId = row.Image?.TemplateId ?? row.TemplateId; var version = row.Image?.TemplateVersion ?? row.TemplateVersion;
-        return templateId.Length == 0 ? null : state?.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
+        return Playable(templateId, version, state) ?? (templateId.Length == 0 ? null : state.SummaryOf(templateId, version));
     }
 
     /// <summary>The slot fields a row sends: its chosen slot (or the family default) and Stack instead. A stacked row keeps

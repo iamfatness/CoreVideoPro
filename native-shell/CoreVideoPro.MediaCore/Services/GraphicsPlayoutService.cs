@@ -537,16 +537,8 @@ public sealed partial class GraphicsPlayoutService
         }
         if (templateId.Length == 0) return Refuse($"{row.Name} has no graphic yet. Choose an image or template for it first.");
         var pin = _library.Document.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
-        var installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
-        if (installed is null && state.HasTemplate(templateId, version)) {
-            // F.0 fix I1: the core lists it (the summary is current) but its full row is still being fetched. An operator press never
-            // waits for that and never reinstalls: it uses the shell's own pin, or the preset's known shape, and the core validates.
-            installed = pin is not null ? NativeGraphicsTemplateCatalogConverter.FromDocument(pin.Definition, pin.ManifestHash, pin.PackageRoot, Json)
-                : GraphicsBuiltInTemplates.Compatibility.Contains(templateId) && version == 1
-                    ? new NativeGraphicsTemplate { TemplateId = templateId, TemplateVersion = 1, Name = templateId, Family = "lower-third", Runtime = "compatibility" }
-                    : null;
-            if (installed is null) return Refuse($"{row.Name}: {GraphicsShowFileWords.CatalogLoading}");
-        }
+        var installed = Playable(templateId, version, state);
+        if (installed is null && state.HasTemplate(templateId, version)) return Refuse($"{row.Name}: {GraphicsShowFileWords.CatalogLoading}");
         if (installed is null && pin is not null) {
             // A full library evicts unused design versions first (the same evictor as the design lifecycle).
             var (landed, refusal) = await GraphicsTemplateInstall.RunAsync(Send, () => Current(epoch), _delay, _utcNow,
@@ -789,6 +781,23 @@ public sealed partial class GraphicsPlayoutService
         Status = result.Reason; Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty);
         return result;
     }
+    /// <summary>The template a press plays: the core's full row, or, while that row is still being fetched (F.0 fix I1: cold start,
+    /// respawn, an install), a body the shell supplies itself without waiting: its own pin, or a compatibility preset's known shape.
+    /// Either way the pack, builtIn and tileName keys come from the always-current summary (programme final review I1), so a pack
+    /// template plays its own motion, Update on air knows its fields and the slot default reads its family. Null when the core does
+    /// not list it, or lists it with no body the shell holds (callers then say graphics are still loading).</summary>
+    private NativeGraphicsTemplate? Playable(string templateId, int version, NativeGraphicsState state)
+    {
+        if (templateId.Length == 0) return null;
+        if (state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is { } full) return full;
+        if (state.SummaryOf(templateId, version) is not { } summary) return null;
+        if (_library.Document.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is { } pin)
+            return NativeGraphicsTemplateCatalogConverter.FromDocument(pin.Definition, pin.ManifestHash, pin.PackageRoot, Json, summary);
+        return GraphicsBuiltInTemplates.Compatibility.Contains(templateId) && version == 1
+            ? new NativeGraphicsTemplate { TemplateId = templateId, TemplateVersion = 1, Name = templateId, Family = summary.Family.Length > 0 ? summary.Family : "lower-third",
+                Runtime = "compatibility", Pack = summary.Pack, BuiltIn = summary.BuiltIn, TileName = summary.TileName }
+            : null;
+    }
     private NativeGraphicsState Available() => _observe() is { } state && state.CoreEpoch.Length > 0 ? state : throw new InvalidOperationException("Native Graphics is unavailable.");
     private NativeGraphicsState Current(string epoch) => _observe() is { } state && state.CoreEpoch == epoch
         ? state : throw new InvalidOperationException("Native core changed. Graphics playout cancelled; no automatic replay.");
@@ -852,7 +861,7 @@ internal static class GraphicsTemplateInstall
             installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
             // F.0 fix I1: once the core lists it, the manifest just installed is its document; never wait for the catalog fetch.
             if (installed is null && state.HasTemplate(templateId, version))
-                installed = NativeGraphicsTemplateCatalogConverter.FromDocument(JsonDocument.Parse(manifest).RootElement.Clone(), "", packageRoot, InstallJson);
+                installed = NativeGraphicsTemplateCatalogConverter.FromDocument(JsonDocument.Parse(manifest).RootElement.Clone(), "", packageRoot, InstallJson, state.SummaryOf(templateId, version));
             if (installed is null && state.TemplateInstalls.FirstOrDefault(i => i.RequestId == requestId && i.State == "failed") is { } failed)
                 return (null, new() { RequestId = requestId, Reason = failed.Reason == "template-library-capacity" ? LibraryFull : $"The template could not be installed ({failed.Reason})." });
         } while (installed is null && utcNow() < limit);
