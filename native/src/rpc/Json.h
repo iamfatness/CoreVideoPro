@@ -47,8 +47,14 @@ class Json {
   [[nodiscard]] bool asBool(bool fallback = false) const;
   [[nodiscard]] double asNumber(double fallback = 0) const;
   [[nodiscard]] const std::string& asString() const;
-  [[nodiscard]] const Array& asArray() const;
-  [[nodiscard]] const Object& asObject() const;
+  // On an lvalue the container is borrowed. On a temporary it is returned by
+  // value (sharing the element leases), so `for (auto& x : f().asArray())`
+  // stays valid: a reference into a temporary Json dies at the end of the
+  // range-init expression in C++20 and the loop would read freed memory.
+  [[nodiscard]] const Array& asArray() const&;
+  [[nodiscard]] Array asArray() const&&;
+  [[nodiscard]] const Object& asObject() const&;
+  [[nodiscard]] Object asObject() const&&;
 
   [[nodiscard]] const Json* get(const std::string& key) const;
   [[nodiscard]] std::string getString(const std::string& key, std::string fallback = "") const;

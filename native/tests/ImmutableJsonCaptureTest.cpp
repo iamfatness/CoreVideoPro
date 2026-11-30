@@ -1,5 +1,7 @@
 #include "rpc/Json.h"
 #include <gtest/gtest.h>
+#include <type_traits>
+#include <utility>
 
 using corevideo::rpc::Json;
 TEST(ImmutableJsonCapture, CopiesLeaseTheSameTreeAndEditingACopyCannotChangeCapturedValues) {
@@ -46,4 +48,32 @@ TEST(ImmutableJsonCapture, StringEscapingIsUnchangedForEveryByteValue) {
   EXPECT_EQ("\"abc\"", Json("abc").stringify());
   EXPECT_EQ("\"\\\"\"", Json("\"").stringify());
   EXPECT_EQ("{\"a\\nb\":\"x\\u0001\"}",Json(Json::Object{{"a\nb", "x\x01"}}).stringify());
+}
+
+// A temporary's container comes back by value, so a range-for over
+// f().asArray() owns what it iterates on every compiler (C++20 destroys the
+// range-init temporary before the loop body; a borrowed reference dangled and
+// segfaulted the GCC/glibc stub build, GraphicsInstanceThumbnails.EvictionReleasesTheBudget).
+static_assert(std::is_same_v<decltype(std::declval<Json>().asArray()), Json::Array>);
+static_assert(std::is_same_v<decltype(std::declval<const Json>().asArray()), Json::Array>);
+static_assert(std::is_same_v<decltype(std::declval<Json>().asObject()), Json::Object>);
+static_assert(std::is_same_v<decltype(std::declval<const Json&>().asArray()), const Json::Array&>);
+static_assert(std::is_same_v<decltype(std::declval<const Json&>().asObject()), const Json::Object&>);
+TEST(ImmutableJsonCapture, RangeForOverATemporaryOwnsItsContainer) {
+  const auto make = [] {
+    Json::Array rows;
+    for (int i = 0; i < 16; ++i) rows.emplace_back(Json::Object{{"state", "ready"}, {"n", i}});
+    return Json(std::move(rows));
+  };
+  int seen = 0;
+  for (const auto& row : make().asArray()) {
+    EXPECT_EQ("ready", row.getString("state"));
+    EXPECT_EQ(double(seen++), row.getNumber("n"));
+  }
+  EXPECT_EQ(16, seen);
+  size_t keys = 0;
+  for (const auto& [key, value] : Json(Json::Object{{"a", 1}, {"b", 2}}).asObject()) keys += key.size() + size_t(value.asNumber());
+  EXPECT_EQ(5u, keys);
+  const Json lvalue = make();
+  EXPECT_EQ(&lvalue.asArray(), &lvalue.asArray()) << "an lvalue still borrows, copying nothing";
 }

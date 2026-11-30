@@ -158,7 +158,9 @@ TEST(GraphicsInstanceThumbnails, EvictionReleasesTheBudget) {
     // Charged the base64 text the snapshot carries, not the PNG bytes (final review I1).
     EXPECT_EQ(32 * GraphicsInstanceThumbnails::base64Size(pngSize), budget.counters().cpuBytes);
     // Every published subject still shows its picture: eviction took an unpublished entry.
-    for (const auto& row : cache.snapshot().asArray()) EXPECT_EQ("ready", row.getString("state"));
+    const auto snapshot = cache.snapshot();  // held: the rows outlive the loop
+    ASSERT_EQ(16u, snapshot.asArray().size());
+    for (const auto& row : snapshot.asArray()) EXPECT_EQ("ready", row.getString("state"));
     EXPECT_EQ("thumbnail-cached", cache.submit(jobFor("subject-x", "key-33")));
   }
   EXPECT_EQ(0u, budget.counters().cpuBytes);

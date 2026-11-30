@@ -277,8 +277,10 @@ bool Json::isObject() const { return std::holds_alternative<ObjectValue>(value_)
 bool Json::asBool(bool fallback) const { return isBool() ? std::get<bool>(value_) : fallback; }
 double Json::asNumber(double fallback) const { return isNumber() ? std::get<double>(value_) : fallback; }
 const std::string& Json::asString() const { return isString() ? (*std::get<StringValue>(value_)) : kEmptyString; }
-const Json::Array& Json::asArray() const { return isArray() ? (*std::get<ArrayValue>(value_)) : kEmptyArray; }
-const Json::Object& Json::asObject() const { return isObject() ? (*std::get<ObjectValue>(value_)) : kEmptyObject; }
+const Json::Array& Json::asArray() const& { return isArray() ? (*std::get<ArrayValue>(value_)) : kEmptyArray; }
+Json::Array Json::asArray() const&& { return static_cast<const Json&>(*this).asArray(); }
+const Json::Object& Json::asObject() const& { return isObject() ? (*std::get<ObjectValue>(value_)) : kEmptyObject; }
+Json::Object Json::asObject() const&& { return static_cast<const Json&>(*this).asObject(); }
 
 const Json* Json::get(const std::string& key) const {
   if (!isObject()) return nullptr;
