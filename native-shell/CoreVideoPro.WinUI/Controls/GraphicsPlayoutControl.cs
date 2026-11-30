@@ -131,7 +131,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             // Manage puts the show's slot settings under the header (P2).
             var headerHost = new StackPanel { Spacing = 8 };
             headerHost.Children.Add(_header);
-            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(MigrationNoticeBar()); }
+            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); }
             left.Children.Add(headerHost);
             // Shot layouts sit under the Preview/Program strip, above the playlist.
             Grid.SetRow(_layouts, 1); left.Children.Add(_layouts);
@@ -314,6 +314,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
+        _tieNames = studio.GraphicsTieSceneNames;
+        SyncTieConflicts(studio, rows);
         RefreshList(studio, rows, entries, subject, libraryBusy);
         RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); ApplyDirtyMarks(playout); SyncSlotSettings(studio);
     }
@@ -674,7 +676,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var columns = new List<GridLength> { GridLength.Auto };
         if (shift == 1) columns.Add(GridLength.Auto);
         columns.AddRange([new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto]);
-        if (IsManage) columns.Add(GridLength.Auto);
+        if (IsManage) { columns.Add(GridLength.Auto); columns.Add(GridLength.Auto); } // the slot column, then the Scenes column (P3)
         foreach (var width in columns) head.ColumnDefinitions.Add(new() { Width = width });
         var buttonColumn = columns.Count - 1;
         head.Children.Add(StudioBrushes.HotkeyBadge(row.Hotkey));
@@ -691,6 +693,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             view.Badge = badge; view.BadgeText = badgeText;
             Grid.SetColumn(badge, 1); nameLine.Children.Add(badge);
             text.Children.Add(nameLine);
+            // The purple scene badge (P3) sits on its own line right under the name and slot badge: the 380 px rail clips a third badge in the
+            // name line. It is collapsed (no height) until the refresh gives it text.
+            var (tieBadge, tieText) = SceneTieBadge();
+            view.TieBadge = tieBadge; view.TieBadgeText = tieText; tieBadge.HorizontalAlignment = HorizontalAlignment.Left;
+            text.Children.Add(tieBadge);
         }
         else text.Children.Add(nameBlock);
         var line = IsRail && CurrentText(row) is { Length: > 0 } current ? current : Caption(row);
@@ -709,7 +716,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             Grid.SetColumn(count, 2 + shift); head.Children.Add(count);
             if (IsManage) { var manage = ManageButtons(row, view); Grid.SetColumn(manage, buttonColumn); head.Children.Add(manage); }
         }
-        if (IsManage) { var slotColumn = SlotColumn(view, row); Grid.SetColumn(slotColumn, 3 + shift); head.Children.Add(slotColumn); }
+        if (IsManage)
+        {
+            var slotColumn = SlotColumn(view, row); Grid.SetColumn(slotColumn, 3 + shift); head.Children.Add(slotColumn);
+            var scenesColumn = ScenesColumn(view, row); Grid.SetColumn(scenesColumn, 4 + shift); head.Children.Add(scenesColumn);
+        }
         body.Children.Add(head);
         // A row's hint (rail): what its Show would replace or hide. A Guest or names row puts one under each guest line instead.
         if (IsRail && !multi && view.Instances.Count == 1)
@@ -756,7 +767,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
         return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.RowUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
-            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row));
+            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row), studio.GraphicsTieScenes);
     }
 
     /// <summary>Runs a row menu item through the shared <see cref="ContextMenuDispatcher"/>. Edit text, the builder fallback of Edit

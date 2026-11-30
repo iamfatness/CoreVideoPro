@@ -13,6 +13,28 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         Instances = [new() { InstanceId = "featured", TemplateId = "compact-solid", TemplateVersion = 1, Revision = 1, Scope = "global",
             Fields = new() { Name = "Ada", Title = "" }, Style = new() { NameSize = 64 } }] };
     [Fact]
+    public async Task RenamingASceneRewritesOnlyItsStoredNameAndNeverTouchesNative()
+    {
+        var session = new GraphicsWorkspaceSession((_, _, _) => throw new InvalidOperationException("A rename cannot touch native output"), () => State);
+        session.Observe(State);
+        var library = new GraphicsWorkspaceLibrary(new(DocumentPath), session); await library.LoadAsync();
+        var rows = new[]
+        {
+            new GraphicsPlaylistRow { Id = "a", Kind = GraphicsPlaylistRow.Title, Name = "A", SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("s1", "Old"), new("s2", "Other")] } },
+            new GraphicsPlaylistRow { Id = "b", Kind = GraphicsPlaylistRow.Title, Name = "B" },
+        };
+        Assert.True(await library.SavePlaylistAsync(rows));
+        Assert.True(await library.RefreshSceneTieNamesAsync("s1", "New"));
+        var saved = (await new GraphicsDocumentStore(DocumentPath).LoadAsync()).Document.Playlist;
+        Assert.Equal(["New", "Other"], saved[0].SceneTies!.Scenes.Select(x => x.SceneName));
+        Assert.Null(saved[1].SceneTies);
+        var stamp = File.GetLastWriteTimeUtc(DocumentPath);
+        await Task.Delay(30);
+        Assert.True(await library.RefreshSceneTieNamesAsync("s1", "New")); // nothing differs: no write
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(DocumentPath));
+    }
+
+    [Fact]
     public async Task LegacyMigrationCopiesExactBlanksStylesAndUnknownBrandWithoutNativeActions()
     {
         var session=new GraphicsWorkspaceSession((_,_,_)=>throw new InvalidOperationException("Migration cannot touch native output"),()=>State);

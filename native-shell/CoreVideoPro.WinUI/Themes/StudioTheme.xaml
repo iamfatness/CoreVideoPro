@@ -13,6 +13,7 @@
     <SolidColorBrush x:Key="StudioLine2Brush" Color="#0DFFFFFF" />       <!-- line2 subtle divider -->
     <!-- Status tokens (LOAD-BEARING - encode live-production state). -->
     <SolidColorBrush x:Key="StudioLiveBrush" Color="#22C86E" />          <!-- live green -->
+    <SolidColorBrush x:Key="StudioSceneTieBrush" Color="#A78BFA" />      <!-- scene ties (P3), 4.5:1 on StudioPanelBrush -->
     <SolidColorBrush x:Key="StudioProgramBrush" Color="#E8A41F" />       <!-- pgm amber -->
     <SolidColorBrush x:Key="StudioWarningBrush" Color="#E8A41F" />       <!-- pgm alias -->
     <SolidColorBrush x:Key="StudioAirBrush" Color="#E5433F" />           <!-- air red - on-air, record -->

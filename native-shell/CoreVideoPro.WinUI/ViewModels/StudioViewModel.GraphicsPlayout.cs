@@ -19,6 +19,8 @@ public sealed partial class StudioViewModel
 
     /// <summary>Live scene id to name for the scenes of this show (internal solo scenes excluded): what a tie may name, and the names it stores.</summary>
     internal IReadOnlyDictionary<string, string> GraphicsTieSceneNames => CaptureSceneNames();
+    /// <summary>The scenes a tie can name, in rail order (the picker and the Tie to scene menu).</summary>
+    internal IReadOnlyList<(string SceneId, string Name)> GraphicsTieScenes => [.. VisibleScenes.Select(scene => (scene.Id, scene.Name))];
 
     public GraphicsPlayoutService GraphicsPlayout => _graphicsPlayout ??= CreateGraphicsPlayout();
     public GraphicsStripState GraphicsStrip => GraphicsPlayout.Strip;

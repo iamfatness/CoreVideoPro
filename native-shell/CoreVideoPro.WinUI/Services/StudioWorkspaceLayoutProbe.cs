@@ -924,6 +924,150 @@ internal static class StudioWorkspaceLayoutProbe
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-scene-ties-held-1600x900.png"));
                 checks.Add($"{check}: an instance the core holds with suspendedBy [\"@scene\"] keeps a dimmed held chip reading '{GraphicsOperateWords.HiddenInThisScene}' with Hide, and never counts as on Program");
             }
+            // ---- P3 Task 7: purple scene badges, the tie notes and chips, and the scene menu's tied rows ----
+            {
+                var tieProgram = studio.ActiveSceneId;
+                var tied = await studio.GraphicsLibrary.SaveRowTiesAsync("slots-headline", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] })
+                    && await studio.GraphicsLibrary.SaveRowTiesAsync("slots-sponsor", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview"), new("intro", "Intro"), new("panel", "Panel")] })
+                    && await studio.GraphicsLibrary.SaveRowTiesAsync("slots-plain", new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [new("speaker-slides", "Speaker + Slides")] });
+                if (!tied) failures.Add("rail scene ties: could not seed the tied rows: " + studio.GraphicsLibrary.Status);
+                studio.GraphicsPlayout.Observe(Slots(40, held: false));
+                await Task.Delay(250); page.UpdateLayout();
+                Microsoft.UI.Xaml.Controls.Border[] SceneBadges(string rowId) => Card(rowId) is { } card ? Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag as string == "scene-badge" && Visible(b)).ToArray() : [];
+                string[] SceneBadgeTexts(string rowId) => SceneBadges(rowId).SelectMany(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).Select(t => t.Text).ToArray();
+                // rail-scene-badge-purple-only-in-interview
+                {
+                    const string check = "rail-scene-badge-purple-only-in-interview";
+                    var badgeTexts = SceneBadgeTexts("slots-headline");
+                    if (!badgeTexts.SequenceEqual(["Interview"])) failures.Add($"{check}: the Headline row's scene badge reads [{string.Join(", ", badgeTexts)}], expected Interview");
+                    var more = SceneBadgeTexts("slots-sponsor");
+                    if (!more.SequenceEqual(["Interview +2"])) failures.Add($"{check}: the Sponsor card's scene badge reads [{string.Join(", ", more)}], expected 'Interview +2'");
+                    if (SceneBadgeTexts("slots-guest").Length != 0) failures.Add($"{check}: an untied row shows a scene badge");
+                    var badgeText = SceneBadges("slots-headline").SelectMany(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).FirstOrDefault();
+                    if (badgeText is null || badgeText.Foreground is not SolidColorBrush fg || Controls.StudioBrushes.SceneTie is not SolidColorBrush purple || fg.Color != purple.Color)
+                        failures.Add($"{check}: the badge text is not drawn in StudioBrushes.SceneTie");
+                    if (BadgesOf("slots-headline") is not ["LT"]) failures.Add($"{check}: the slot badge is no longer first on the Headline row ([{string.Join(", ", BadgesOf("slots-headline"))}])");
+                    await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-badges-interview.png"));
+                    checks.Add($"{check}: a row tied only in Interview wears a purple (StudioBrushes.SceneTie) badge reading 'Interview' after its slot badge, a three-scene tie reads 'Interview +2', and an untied row has none");
+                }
+                // rail-scene-badge-not-in-slides + scene-rename-refreshes-tie-names
+                {
+                    const string check = "rail-scene-badge-not-in-slides";
+                    if (!studio.TryRenameScene("speaker-slides", "Slides", out var renameError)) failures.Add($"{check}: could not rename the probe scene: {renameError}");
+                    await Task.Delay(300); page.UpdateLayout();
+                    var badgeTexts = SceneBadgeTexts("slots-plain");
+                    if (!badgeTexts.SequenceEqual(["not in Slides"])) failures.Add($"{check}: the Plain note's scene badge reads [{string.Join(", ", badgeTexts)}], expected 'not in Slides'");
+                    await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-badges-not-in-slides.png"));
+                    checks.Add($"{check}: a row tied 'All except' a scene wears the badge 'not in Slides' with the live scene name");
+                    const string rename = "scene-rename-refreshes-tie-names";
+                    var deadline = Stopwatch.StartNew();
+                    while (deadline.Elapsed < TimeSpan.FromSeconds(5) && studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-plain").SceneTies?.Scenes[0].SceneName != "Slides") await Task.Delay(50);
+                    var stored = studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-plain").SceneTies?.Scenes[0].SceneName;
+                    if (stored != "Slides") failures.Add($"{rename}: the row's stored scene name is '{stored}' after the rename, expected 'Slides'");
+                    if (studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-headline").SceneTies?.Scenes[0].SceneName != "Interview") failures.Add($"{rename}: a rename of another scene changed the Headline tie's name");
+                    if (studio.ActiveSceneId != tieProgram) failures.Add($"{rename}: the rename changed Program");
+                    checks.Add($"{rename}: renaming a scene rewrites its stored name on the rows tied to it (Speaker + Slides -> Slides), leaves other ties alone and does not touch Program");
+                }
+                // rail-tie-badge-refresh-does-not-rebuild-rows
+                {
+                    const string check = "rail-tie-badge-refresh-does-not-rebuild-rows";
+                    var builds = slotPlayout.CardBuildsForProbe; var cardBefore = Card("slots-headline"); var badgeBefore = SceneBadges("slots-headline").SingleOrDefault();
+                    for (var tick = 0; tick < 10; tick++) { studio.GraphicsPlayout.Observe(Slots(41 + tick, held: false)); await Task.Delay(40); }
+                    page.UpdateLayout();
+                    if (slotPlayout.CardBuildsForProbe != builds) failures.Add($"{check}: ten strip ticks rebuilt {slotPlayout.CardBuildsForProbe - builds} row card(s)");
+                    if (!ReferenceEquals(cardBefore, Card("slots-headline"))) failures.Add($"{check}: the row container changed identity across ten strip ticks");
+                    if (badgeBefore is null || !ReferenceEquals(badgeBefore, SceneBadges("slots-headline").SingleOrDefault()) || SceneBadgeTexts("slots-headline") is not ["Interview"]) failures.Add($"{check}: the scene badge element changed or lost its text across the ticks");
+                    checks.Add($"{check}: ten strip ticks keep the row container and the scene badge element (no card rebuilt) and the badge still reads 'Interview'");
+                }
+                // rail-preview-chip-says-with-interview, rail-held-chip-hidden-in-this-scene, rail-row-note-hidden-until-next-cut
+                {
+                    var headlineTie = GraphicsPlayoutService.InstanceIdFor("slots-headline", "");
+                    NativeGraphicsState TieState(string tieHold, bool preview, bool sceneHeld) => new()
+                    {
+                        CoreEpoch = "rail-probe",
+                        SceneTies = new NativeGraphicsSceneTies("panel", "interview", null, null),
+                        Instances =
+                        [
+                            new NativeGraphicsInstance { InstanceId = headlineTie, Label = "Headline", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = ["interview"], FollowScene = true, TiePreview = preview, TieHold = tieHold },
+                            .. sceneHeld ? new[] { new NativeGraphicsInstance { InstanceId = sponsorId, Label = "Sponsor card", TemplateId = "probe", Revision = 3, ProgramRevision = 3, Visibility = "visible", SuspendedBy = ["@scene"] } } : [],
+                        ],
+                    };
+                    studio.GraphicsPlayout.Observe(TieState("", preview: true, sceneHeld: false));
+                    await Task.Delay(250); page.UpdateLayout();
+                    const string chipCheck = "rail-preview-chip-says-with-interview";
+                    var chip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == headlineTie && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
+                    var words = chip is null ? [] : Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    if (!words.Contains("with Interview")) failures.Add($"{chipCheck}: the Preview chip reads [{string.Join(" | ", words)}], expected 'with Interview'");
+                    if (chip is not null && Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == "✕")) failures.Add($"{chipCheck}: the tie preview chip has a ✕");
+                    await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-with-interview-chip.png"));
+                    checks.Add($"{chipCheck}: a tied graphic the core marks tiePreview for Interview shows a Preview chip reading 'with Interview' with no ✕");
+
+                    studio.GraphicsPlayout.Observe(TieState("hidden-until-entry", preview: false, sceneHeld: true));
+                    await Task.Delay(250); page.UpdateLayout();
+                    const string heldCheck = "rail-held-chip-hidden-in-this-scene";
+                    var held = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == sponsorId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
+                    var heldWords = held is null ? [] : Descendants(held).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    if (!heldWords.Contains("hidden in this scene")) failures.Add($"{heldCheck}: the held chip reads [{string.Join(" | ", heldWords)}], expected 'hidden in this scene'");
+                    checks.Add($"{heldCheck}: an instance the core holds with \"@scene\" keeps a held chip reading 'hidden in this scene'");
+
+                    const string noteCheck = "rail-row-note-hidden-until-next-cut";
+                    var notes = Card("slots-headline") is { } headlineCard ? Texts(headlineCard, "slot-hint").Where(Visible).Select(t => t.Text).ToArray() : [];
+                    if (!notes.Contains("hidden until the next cut into its scenes")) failures.Add($"{noteCheck}: the Headline row's note reads [{string.Join(" | ", notes)}], expected 'hidden until the next cut into its scenes'");
+                    await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-row-note-and-held.png"));
+                    checks.Add($"{noteCheck}: a tied row whose instance reports tieHold hidden-until-entry shows the dim note 'hidden until the next cut into its scenes' under the row");
+                    studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
+                    await Task.Delay(150); page.UpdateLayout();
+                }
+                // scene-menu-graphics-tied-lists-rows-and-edits-the-row: the scene button's menu lists the rows tied to its scene and edits the row.
+                {
+                    const string check = "scene-menu-graphics-tied-lists-rows-and-edits-the-row";
+                    var withLogo = studio.GraphicsLibrary.Document.Playlist.Append(new GraphicsPlaylistRow { Id = "logo", Kind = GraphicsPlaylistRow.Title, Name = "Logo" }).ToArray();
+                    if (!await studio.GraphicsLibrary.SavePlaylistAsync(withLogo)
+                        || !await studio.GraphicsLibrary.SaveRowTiesAsync("logo", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] }))
+                        failures.Add($"{check}: could not seed the Logo row: {studio.GraphicsLibrary.Status}");
+                    await Task.Delay(200);
+                    var sceneButton = Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.CommandParameter as string == "interview" && b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout);
+                    if (sceneButton is null) failures.Add($"{check}: the Interview scene button has no menu");
+                    else
+                    {
+                        var flyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)sceneButton.ContextFlyout;
+                        flyout.ShowAt(sceneButton);
+                        var wait = Stopwatch.StartNew();
+                        Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem? sub = null;
+                        while (wait.Elapsed < TimeSpan.FromSeconds(5) && !((sub = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene")) is { IsLoaded: true })) await Task.Delay(50);
+                        if (sub is null) failures.Add($"{check}: the Interview scene menu has no 'Graphics tied to this scene' submenu (items: {string.Join(" | ", flyout.Items.Select(i => (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase)?.GetType().Name + ":" + (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItem)?.Text))})");
+                        else
+                        {
+                            var names = sub.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().Select(i => i.Text).ToArray();
+                            if (!new[] { "Headline…", "Sponsor card…", "Logo…" }.All(names.Contains) || names.Length != 3)
+                                failures.Add($"{check}: the submenu lists [{string.Join(" | ", names)}], expected the rows tied to Interview (Headline, Sponsor card, Logo)");
+                            ((Microsoft.UI.Xaml.Automation.Provider.IExpandCollapseProvider)Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(sub).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.ExpandCollapse)).Expand();
+                            await Task.Delay(500);
+                            var popupIndex = 0;
+                            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot))
+                                if (popup.IsOpen && popup.Child is FrameworkElement popupContent && popupContent.ActualHeight > 0 && popupContent.ActualWidth > 0)
+                                    await ReviewImageWriter.SaveAsync(popupContent, Path.Combine(evidence, $"studio-scene-menu-graphics-tied-popup{popupIndex++}.png"));
+                            var logoItem = sub.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutItem>().FirstOrDefault(i => i.Text == "Logo…");
+                            if (logoItem is null) failures.Add($"{check}: no 'Logo…' item");
+                            else
+                            {
+                                var tabBefore = studio.ActiveTab;
+                                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(logoItem).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                                var edit = Stopwatch.StartNew();
+                                while (edit.Elapsed < TimeSpan.FromSeconds(8) && !(studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Overlays && studio.GraphicsMode == StudioViewModel.GraphicsModeManage)) await Task.Delay(50);
+                                if (studio.ActiveTab != CoreVideoPro.WinUI.Models.StudioTab.Overlays || studio.GraphicsMode != StudioViewModel.GraphicsModeManage)
+                                    failures.Add($"{check}: choosing 'Logo…' did not open Graphics, Manage (tab {studio.ActiveTab}, mode {studio.GraphicsMode}; was {tabBefore})");
+                                if (studio.ActiveSceneId != tieProgram) failures.Add($"{check}: the Edit jump changed Program");
+                                studio.EditNavigation.Back();
+                                studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Studio;
+                                await Task.Delay(400); page.UpdateLayout();
+                            }
+                        }
+                        if (flyout.IsOpen) flyout.Hide();
+                    }
+                    checks.Add($"{check}: the Interview scene button's menu has 'Graphics tied to this scene' listing the rows tied only in Interview, and choosing 'Logo…' opens that row in Graphics, Manage (edit://graphic-row/logo) without changing Program");
+                }
+            }
             studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
             await Task.Delay(150); page.UpdateLayout();
         }

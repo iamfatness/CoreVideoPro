@@ -454,6 +454,8 @@ internal static class StudioBrushes
     public static Brush Text => Lookup("StudioTextBrush", 0xE9, 0xED, 0xEF);
     public static Brush Muted => Lookup("StudioMutedBrush", 0x8B, 0x94, 0x9B);
     public static Brush Dim => Lookup("StudioDimBrush", 0x5C, 0x65, 0x6B);
+    /// <summary>Scene ties (P3): the purple of the rail and Manage scene badges.</summary>
+    public static Brush SceneTie => Lookup("StudioSceneTieBrush", 0xA7, 0x8B, 0xFA);
     public static FontFamily Mono => Application.Current?.Resources.TryGetValue("StudioMonoFont", out var font) == true && font is FontFamily family ? family : new FontFamily("Consolas");
 
     private static Brush Lookup(string key, byte r, byte g, byte b) =>

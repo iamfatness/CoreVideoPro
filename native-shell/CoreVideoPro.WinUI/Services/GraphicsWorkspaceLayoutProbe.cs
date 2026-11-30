@@ -1163,6 +1163,78 @@ internal static class GraphicsWorkspaceLayoutProbe
                 "The probe could not put the slot choices back");
             checks.Add("manage-slot-change-leaves-program-unchanged: choosing a slot, Stack instead, When replacing and Lower third hides tile names saves them in the show; the picker and row card are not rebuilt and Program and Preview are exactly as before");
         }
+        // ---- P3 Task 7: Manage's Scenes column, the tie picker and the conflicts line ----
+        {
+            var tieOriginal = studio.GraphicsLibrary.Document.Playlist.ToArray();
+            static System.Text.Json.JsonElement TitleText(string value) => System.Text.Json.JsonSerializer.SerializeToElement(value);
+            var docRow = new GraphicsPlaylistRow { Id = "probe-doc", Kind = GraphicsPlaylistRow.Title, Name = "Document", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = TitleText("Doc") } };
+            var noteRow = new GraphicsPlaylistRow { Id = "probe-note", Kind = GraphicsPlaylistRow.Title, Name = "Note", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = TitleText("Note") } };
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. tieOriginal, docRow, noteRow]), "The probe could not save the tie rows: " + studio.GraphicsLibrary.Status);
+            await Eventually(() => playout.ScenesButtonForProbe("probe-doc") is { ActualHeight: > 0 }, "Manage has no Scenes column button on the Document row");
+            Require(playout.ScenesButtonForProbe("probe-doc")!.Content as string == GraphicsOperateWords.AllScenes, "An untied row's Scenes button does not read 'All scenes'");
+            var actions = new List<string>(); studio.GraphicsActionObserverForProbe = action => actions.Add(action);
+            var programScene = studio.ActiveSceneId;
+            string TieProgramFacts() => string.Join("|", studio.GraphicsStrip.OnProgram.Concat(studio.GraphicsStrip.OnPreview).Concat(studio.GraphicsStrip.Held).Select(i => $"{i.InstanceId}:{i.Revision}:{i.Visibility}")) + "#" + studio.GraphicsStrip.OnProgram.Count;
+            var factsBefore = TieProgramFacts();
+            async Task<GraphicsSceneTiePicker> OpenPicker(string rowId)
+            {
+                Invoke(playout.ScenesButtonForProbe(rowId)!);
+                await Eventually(() => playout.OpenPickerForProbe is { IsLoaded: true }, "The Scenes button did not open the tie picker");
+                return playout.OpenPickerForProbe!;
+            }
+            async Task ClosePicker(GraphicsSceneTiePicker picker)
+            {
+                Invoke(Descendants(picker).OfType<Button>().Single(b => b.Tag as string == "tie-cancel"));
+                await Eventually(() => playout.OpenPickerForProbe is null, "Cancel did not close the tie picker");
+            }
+            // manage-tie-picker-guest-only-in-disabled-with-reason: a Guest row cannot be tied "only in"; the picker says why and offers All except.
+            {
+                var guestPicker = await OpenPicker("probe-strap");
+                Require(!guestPicker.ModeForProbe(GraphicsSceneTies.Only).IsEnabled && guestPicker.ModeForProbe(GraphicsSceneTies.Except).IsEnabled && guestPicker.ModeForProbe("").IsEnabled,
+                    "The Guest row's picker does not disable only 'Only in'");
+                Require(Descendants(guestPicker).OfType<TextBlock>().Any(t => t.Tag as string == "tie-refusal" && t.Text.Contains("use All except", StringComparison.Ordinal)),
+                    "The Guest row's picker shows no inline refusal naming All except");
+                await ReviewImageWriter.SaveAsync(guestPicker, Path.Combine(directory, "graphics-manage-tie-picker-guest.png"));
+                await ClosePicker(guestPicker);
+                checks.Add("manage-tie-picker-guest-only-in-disabled-with-reason: a Guest row's tie picker greys 'Only in', keeps All scenes and All except, and shows the refusal 'use All except' inline");
+            }
+            // manage-tie-picker-only-in-saves-scene-id-and-name
+            {
+                var picker = await OpenPicker("probe-doc");
+                picker.ModeForProbe(GraphicsSceneTies.Only).IsChecked = true;
+                Require(picker.SceneBoxForProbe("interview") is { IsEnabled: true }, "'Only in' did not enable the scene boxes");
+                picker.SceneBoxForProbe("interview")!.IsChecked = true;
+                await Task.Delay(100);
+                await ReviewImageWriter.SaveAsync(picker, Path.Combine(directory, "graphics-manage-tie-picker.png"));
+                Invoke(picker.SaveForProbe);
+                await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-doc").SceneTies is
+                    { Mode: GraphicsSceneTies.Only, Scenes: [{ SceneId: "interview", SceneName: "Interview" }] }, () => $"Save did not store Only in Interview (status '{studio.GraphicsLibrary.Status}', error '{picker.ErrorForProbe}')");
+                await Eventually(() => playout.OpenPickerForProbe is null, "Save did not close the tie picker");
+                await Eventually(() => playout.ScenesButtonForProbe("probe-doc")!.Content as string == "Interview", () => $"The Scenes button reads '{playout.ScenesButtonForProbe("probe-doc")!.Content}', expected 'Interview'");
+                checks.Add("manage-tie-picker-only-in-saves-scene-id-and-name: choosing Only in and ticking Interview saves {mode only, scene id interview, name Interview} on the row and the Scenes button reads 'Interview'");
+            }
+            // manage-tie-change-leaves-program-unchanged
+            {
+                await Task.Delay(300);
+                Require(!actions.Contains("graphics.instance.trigger"), "A tie edit sent graphics.instance.trigger (sent: " + string.Join(", ", actions) + ")");
+                Require(studio.ActiveSceneId == programScene && TieProgramFacts() == factsBefore, "A tie edit moved Program: '" + factsBefore + "' -> '" + TieProgramFacts() + "'");
+                checks.Add("manage-tie-change-leaves-program-unchanged: saving ties sent no graphics.instance.trigger (sent: " + (actions.Count == 0 ? "nothing" : string.Join(", ", actions.Distinct())) + "), the Program scene and the strip are exactly as before");
+            }
+            // manage-tie-conflict-line-names-both-rows
+            {
+                Require(await studio.GraphicsLibrary.SaveRowTiesAsync("probe-note", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] }), "The probe could not tie the Note row: " + studio.GraphicsLibrary.Status);
+                await Eventually(() => playout.TieConflictsForProbe.Contains("Document", StringComparison.Ordinal) && playout.TieConflictsForProbe.Contains("Note", StringComparison.Ordinal),
+                    () => $"The conflicts line reads '{playout.TieConflictsForProbe}'");
+                var line = playout.TieConflictsForProbe;
+                Require(line.Contains("Interview", StringComparison.Ordinal) && line.Contains("only Document enters", StringComparison.Ordinal), "The conflicts line does not name the scene and the winning row: " + line);
+                await Task.Delay(150); page.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-tie-scenes-column.png"));
+                checks.Add("manage-tie-conflict-line-names-both-rows: two 'Only in Interview' rows in the Lower third slot show '" + line + "' under the header");
+            }
+            studio.GraphicsActionObserverForProbe = null;
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(tieOriginal), "The probe could not restore its playlist after the tie checks: " + studio.GraphicsLibrary.Status);
+            playout.SelectRow("probe-strap"); await Task.Delay(150); page.UpdateLayout();
+        }
         // ---- P2 Task 8: the one-time Tile names migration lists the layouts it changed ----
         {
             // manage-migration-notice-lists-changed-layouts: a show saved before Tile names (a Guest layout on a scene that routes two or more

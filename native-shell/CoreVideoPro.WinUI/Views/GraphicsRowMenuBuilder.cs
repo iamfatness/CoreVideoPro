@@ -35,7 +35,7 @@ public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enable
 internal static class GraphicsRowMenuBuilder
 {
     public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Remove = "local.remove",
-        StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot";
+        StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
     public const string OnAirReason = "On air: hide it first";
     /// <summary>Why Duplicate is disabled on a Web page or Caption row: one row drives one key or the caption track (P1 final review I1).</summary>
     public const string OneRowReason = GraphicsPlaylistRow.OneRowDrivesThisGraphic;
@@ -47,7 +47,7 @@ internal static class GraphicsRowMenuBuilder
     /// <paramref name="designId"/> is the row's saved design (<c>StudioViewModel.GraphicsDesignForRow</c>): Edit design… then jumps to it
     /// through <c>ui.edit.open</c>, so Back works; without one it keeps P1's builder fallback.</summary>
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(GraphicsPlaylistRow row, bool onProgram, bool onPreview, bool dirty, string? designId = null,
-        string effectiveSlot = GraphicsSlots.Free)
+        string effectiveSlot = GraphicsSlots.Free, IReadOnlyList<(string SceneId, string Name)>? scenes = null)
     {
         object?[] target = [row.Id];
         var cue = (row.Kind == GraphicsPlaylistRow.Caption ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "a caption has no Preview")
@@ -60,8 +60,8 @@ internal static class GraphicsRowMenuBuilder
             i < 9 ? (i + 1).ToString() : new[] { "A", "B", "C" }[i - 9], k, Args: [row.Id, k])).ToList();
         hotkeys.Add(new GraphicsMenuItem("None" + (row.Hotkey.Length == 0 ? "  ✓" : ""), GraphicsPlayoutActions.HotkeySet, true, null, false, "N", "", Args: [row.Id, ""]));
         var direction = onProgram ? GraphicsRowToggle.DirectionHide : GraphicsRowToggle.DirectionShow;
-        return
-        [
+        var items = new List<GraphicsMenuItem>
+        {
             On(onProgram ? GraphicsOperateWords.Hide : GraphicsOperateWords.Show, GraphicsPlayoutActions.RowToggle, onProgram ? "H" : "S") with
                 { Argument = direction, Args = [row.Id, "", direction] },
             cue,
@@ -69,6 +69,9 @@ internal static class GraphicsRowMenuBuilder
             On("Edit text…", EditText, "T") with { Args = target },
             DesignItem(row, designId),
             SlotItem(row, effectiveSlot),
+        };
+        if (scenes is not null) items.Add(TieItem(row, scenes));
+        items.AddRange([
             new GraphicsMenuItem("Hotkey", HotkeyParent, true, null, false, "K", null, hotkeys),
             new GraphicsMenuItem("", null, true, null, true),
             (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames ? Off("Duplicate", Duplicate, "P", OneRowReason) : On("Duplicate", Duplicate, "P")) with { Args = target },
@@ -76,7 +79,8 @@ internal static class GraphicsRowMenuBuilder
             (onProgram ? Off("Remove…", Remove, "R", OnAirReason)
                 : onPreview ? Off("Remove…", Remove, "R", "Cued: remove the cue first")
                 : On("Remove…", Remove, "R")) with { Args = target }
-        ];
+        ]);
+        return items;
     }
 
     /// <summary>The on-air chip menu: Hide, Update, Edit text, Edit design, Stop auto-hide. <paramref name="row"/> is null for a
@@ -120,6 +124,34 @@ internal static class GraphicsRowMenuBuilder
 
         static GraphicsMenuItem Choice(string text, string key, bool isChecked, object?[] args) =>
             new(text, GraphicsPlayoutActions.SlotSet, true, null, false, key, null, Args: args, IsChecked: isChecked);
+    }
+
+    /// <summary>"Tie to scene ▸" (P3): All scenes (checked when untied), one item per scene (checked when the row's Only ties contain it;
+    /// choosing it adds or removes that scene), a separator, then Choose scenes… (the Manage picker, through the row's edit link). Every
+    /// item only saves ties through <c>graphics.playlist.ties.set</c>, so none can change Program. A row that cannot be tied "only in"
+    /// shows the submenu disabled with the reason; All except is chosen in the picker.</summary>
+    private static GraphicsMenuItem TieItem(GraphicsPlaylistRow row, IReadOnlyList<(string SceneId, string Name)> scenes)
+    {
+        var text = GraphicsOperateWords.TieToScene;
+        if (GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is { } reason) return Off(text, TieParent, "E", reason);
+        var only = row.SceneTies is { Mode: GraphicsSceneTies.Only } ties ? ties.Scenes.Select(s => s.SceneId).ToList() : [];
+        var items = new List<GraphicsMenuItem>
+        {
+            new(GraphicsOperateWords.AllScenes, GraphicsPlayoutActions.TiesSet, true, null, false, "A", Args: [row.Id, "", ""], IsChecked: row.SceneTies is null),
+        };
+        var keys = "123456789";
+        for (var i = 0; i < scenes.Count; i++)
+        {
+            var (id, name) = scenes[i];
+            var tied = only.Contains(id);
+            var next = tied ? only.Where(o => o != id).ToList() : [.. only, id];
+            items.Add(new GraphicsMenuItem(name, GraphicsPlayoutActions.TiesSet, true, null, false, i < keys.Length ? keys[i].ToString() : null,
+                Args: next.Count == 0 ? [row.Id, "", ""] : [row.Id, GraphicsSceneTies.Only, string.Join(',', next)], IsChecked: tied));
+        }
+        items.Add(new GraphicsMenuItem("", null, true, null, true));
+        items.Add(new GraphicsMenuItem("Choose scenes…", ContextMenuDispatcher.EditOpen, true, null, false, "C",
+            Args: [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.GraphicRow, row.Id)]));
+        return new GraphicsMenuItem(text, TieParent, true, null, false, "E", null, items);
     }
 
     private static GraphicsMenuItem DesignItem(GraphicsPlaylistRow row, string? designId) => row.IsNonInstance

@@ -155,6 +155,11 @@ public sealed partial class GraphicsWorkspaceLibrary
         return await Save(Document with { Playlist = rows.ToArray() }, "Saved. Program is unchanged; the ties apply from the next cut.", cancellation);
     }
 
+    /// <summary>P3: a scene was renamed: refresh that scene's stored name on every row tied to it. Writes only when a stored name differs;
+    /// never touches Program.</summary>
+    public Task<bool> RefreshSceneTieNamesAsync(string sceneId, string name, CancellationToken cancellation = default) =>
+        RefreshSceneTieNamesAsync(new Dictionary<string, string>(StringComparer.Ordinal) { [sceneId] = name }, cancellation);
+
     /// <summary>P3: refresh every tied row's stored scene names from the live scenes (a rename, or a save). Scenes that are gone keep their
     /// stored name. Writes nothing when no name changed; never touches Program.</summary>
     public async Task<bool> RefreshSceneTieNamesAsync(IReadOnlyDictionary<string, string> liveNames, CancellationToken cancellation = default)

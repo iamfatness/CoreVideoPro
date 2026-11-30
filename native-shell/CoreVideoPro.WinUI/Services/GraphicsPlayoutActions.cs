@@ -16,7 +16,7 @@ public static class GraphicsPlayoutActions
     public const string PlaylistClock = "graphics.playlist.clock";
     public const string PlayIn = "graphics.playIn", ToPreview = "graphics.toPreview", PlayOut = "graphics.playOut",
         PreviewRemove = "graphics.preview.remove", PlayOutAll = "graphics.playOutAll", PreviewClear = "graphics.preview.clear",
-        PlaylistDefault = "graphics.playlist.default", HotkeySet = "graphics.playlist.hotkey.set", SlotSet = "graphics.playlist.slot.set", SlotSettingsSet = "graphics.slots.settings.set",
+        PlaylistDefault = "graphics.playlist.default", HotkeySet = "graphics.playlist.hotkey.set", SlotSet = "graphics.playlist.slot.set", TiesSet = "graphics.playlist.ties.set", SlotSettingsSet = "graphics.slots.settings.set",
         LayoutCue = "graphics.layout.cue", LayoutTake = "graphics.layout.take", LayoutSet = "graphics.layout.set", LayoutRemove = "graphics.layout.remove",
         RowToggle = "graphics.row.toggle", RowUpdate = "graphics.row.update", PaletteUpdateOnAir = "graphics.palette.updateOnAir",
         LayoutCancel = "graphics.layout.cancel", DataPublish = "graphics.data.publish";
@@ -154,6 +154,15 @@ public static class GraphicsPlayoutActions
                 if (slot.Length > 0 && (!GraphicsSlots.All.Contains(slot, StringComparer.Ordinal) || slot == GraphicsSlots.TileNames)) return ControlInvokeResult.Fail($"'{slot}' is not a slot a row can choose.");
                 if (playout.Row(rowId) is null) return ControlInvokeResult.Fail(NoEntry(rowId));
                 return await studio.GraphicsLibrary.SaveRowSlotAsync(rowId, slot.Length == 0 ? null : slot, stack) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
+            }
+            case TiesSet: // P3: saves the row's scene ties and arms the core; Program is unchanged (hosts without a registered surface)
+            {
+                await studio.GraphicsLibrary.LoadAsync();
+                var rowId = Str(args, 0); var mode = Str(args, 1).Trim().ToLowerInvariant();
+                if (StudioControlSurface.TiesSetRefusal(playout.Row(rowId), mode, Str(args, 2), studio.GraphicsTieSceneNames, out var ties) is { } bad) return bad;
+                if (!await studio.GraphicsLibrary.SaveRowTiesAsync(rowId, ties)) return ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
+                var armed = await playout.ArmTiedRowsAsync();
+                return StudioControlSurface.TiesArmReply(armed, rowId, playout.NotArmedRowIds().Select(id => (id, playout.Row(id)?.Name ?? id)).ToArray());
             }
             case SlotSettingsSet: // P2: saves the show's slot settings, then sends them to the core
             {

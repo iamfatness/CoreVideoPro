@@ -1,3 +1,4 @@
+using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.ViewModels;
 using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Xaml;
@@ -12,7 +13,8 @@ internal static class SceneMenuActions
     public static SceneMenuContext ContextFor(StudioViewModel studio, string sceneId) => new(sceneId,
         studio.Scenes.FirstOrDefault(s => s.Id == sceneId)?.Name ?? sceneId,
         string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal),
-        string.Equals(sceneId, studio.PreviewSceneId, StringComparison.Ordinal), studio.SceneRemovalRefusalFor(sceneId));
+        string.Equals(sceneId, studio.PreviewSceneId, StringComparison.Ordinal), studio.SceneRemovalRefusalFor(sceneId),
+        TiedRows: GraphicsSceneTieRules.RowsTiedTo(sceneId, studio.GraphicsPlayout.Playlist));
 
     public static IReadOnlyDictionary<string, Func<IReadOnlyList<object?>, Task>> Handlers(StudioViewModel studio, XamlRoot? root) =>
         new Dictionary<string, Func<IReadOnlyList<object?>, Task>>

@@ -1,4 +1,5 @@
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.Views;
 using Xunit;
@@ -98,7 +99,8 @@ public sealed class GraphicsRowMenuBuilderTests
         {
             GraphicsPlayoutActions.ToPreview, GraphicsPlayoutActions.HotkeySet, GraphicsRowMenuBuilder.EditText, GraphicsRowMenuBuilder.EditDesign,
             GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent,
-            GraphicsRowMenuBuilder.SlotParent, GraphicsPlayoutActions.SlotSet
+            GraphicsRowMenuBuilder.SlotParent, GraphicsPlayoutActions.SlotSet,
+            GraphicsRowMenuBuilder.TieParent, GraphicsPlayoutActions.TiesSet
         };
         var all = new List<GraphicsMenuItem>();
         foreach (var onProgram in new[] { false, true }) foreach (var onPreview in new[] { false, true }) foreach (var dirty in new[] { false, true })
@@ -213,5 +215,44 @@ public sealed class GraphicsRowMenuBuilderTests
         Assert.True(GraphicsRowToggle.Contradicts(plan, GraphicsRowToggle.DirectionHide));
         Assert.False(GraphicsRowToggle.Contradicts(GraphicsRowToggle.Plan(Title(), [""], "", null), GraphicsRowToggle.DirectionHide));
         Assert.False(GraphicsRowToggle.Contradicts(plan, null)); // the control API and hotkeys carry no direction
+    }
+    private static readonly (string SceneId, string Name)[] Scenes = [("interview", "Interview"), ("slides", "Slides"), ("wide", "Wide")];
+
+    [Fact]
+    public void TieToSceneSubmenuChecksTiedScenesAndNeverChangesProgram()
+    {
+        var tied = Title() with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview"), new("wide", "Wide")] } };
+        var items = GraphicsRowMenuBuilder.BuildItems(tied, false, false, false, null, GraphicsSlots.Free, Scenes);
+        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Slot", "Tie to scene", "Hotkey", "", "Duplicate", "Remove…"], items.Select(i => i.Text));
+        var tie = items.Single(i => i.Text == "Tie to scene");
+        Assert.True(tie.Enabled);
+        var kids = tie.Children!;
+        Assert.Equal(["All scenes", "Interview", "Slides", "Wide", "", "Choose scenes…"], kids.Select(i => i.Text));
+        Assert.Equal(["Interview", "Wide"], kids.Where(c => c.IsChecked == true).Select(c => c.Text));
+        Assert.False(kids[0].IsChecked);
+        Assert.Equal(new object?[] { "t", "", "" }, kids[0].Args);
+        // Choosing a tied scene removes it; choosing an untied one adds it. Ids are comma separated.
+        Assert.Equal(new object?[] { "t", "only", "wide" }, kids[1].Args);
+        Assert.Equal(new object?[] { "t", "only", "interview,wide,slides" }, kids[2].Args);
+        Assert.Equal([GraphicsPlayoutActions.TiesSet], kids.Where(c => c.ActionId == GraphicsPlayoutActions.TiesSet).Select(c => c.ActionId).Distinct());
+        Assert.Equal(new object?[] { "edit://graphic-row/t" }, kids[^1].Args);
+        Assert.Equal(ContextMenuDispatcher.EditOpen, kids[^1].ActionId);
+        // Untying the last scene unties the row; an untied row has All scenes checked.
+        var last = Title() with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("slides", "Slides")] } };
+        Assert.Equal(new object?[] { "t", "", "" }, GraphicsRowMenuBuilder.BuildItems(last, false, false, false, null, GraphicsSlots.Free, Scenes).Single(i => i.Text == "Tie to scene").Children![2].Args);
+        Assert.True(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false, null, GraphicsSlots.Free, Scenes).Single(i => i.Text == "Tie to scene").Children![0].IsChecked);
+        // No Program-changing id, whatever the state; no scenes argument, no submenu.
+        Assert.DoesNotContain(GraphicsPlayoutActions.TiesSet, ContextMenuSafety.ProgramChangingIds);
+        Assert.Empty(ContextMenuSafety.Violations(items));
+        Assert.DoesNotContain(GraphicsRowMenuBuilder.BuildItems(tied, false, false, false), i => i.Text == "Tie to scene");
+    }
+
+    [Fact]
+    public void TieToSceneDisabledWithReasonOnAGuestRow()
+    {
+        var item = GraphicsRowMenuBuilder.BuildItems(Guest(), false, false, false, null, GraphicsSlots.Free, Scenes).Single(i => i.Text == "Tie to scene");
+        Assert.False(item.Enabled);
+        Assert.Equal(GraphicsSceneTieRules.Refusal(Guest(), GraphicsSceneTies.Only), item.DisabledReason);
+        Assert.Contains("use All except", item.DisplayText);
     }
 }

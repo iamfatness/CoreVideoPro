@@ -67,6 +67,21 @@ public sealed class SceneMenuBuilderTests
     }
 
     [Fact]
+    public void TiedRowsSubmenuListsRowsAndSaysNoneTiedWhenEmpty()
+    {
+        var items = SceneMenuBuilder.BuildItems(Ctx(tied: [("logo", "Logo"), ("lt", "Lower third")]));
+        var sub = items.Single(i => i.Text == "Graphics tied to this scene");
+        Assert.Equal(["Logo…", "Lower third…"], sub.Children!.Select(c => c.Text));
+        Assert.Equal(["edit://graphic-row/logo"], sub.Children![0].Args);
+        var none = SceneMenuBuilder.BuildItems(Ctx(tied: [])).Single(i => i.Text == "Graphics tied to this scene");
+        var child = Assert.Single(none.Children!);
+        Assert.Equal("None tied", child.Text);
+        Assert.False(child.Enabled);
+        Assert.Equal("tie rows in Graphics, Manage", child.DisabledReason);
+        Assert.Equal("None tied — tie rows in Graphics, Manage", child.DisplayText);
+    }
+
+    [Fact]
     public void NoSafetyViolations()
     {
         bool[] flags = [false, true];

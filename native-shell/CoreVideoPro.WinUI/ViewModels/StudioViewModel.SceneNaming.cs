@@ -45,6 +45,8 @@ public sealed partial class StudioViewModel
         var trimmed = name!.Trim();
         if (scene!.Name == trimmed) return true;
         RenameScene(sceneId, trimmed);
+        // P3: rows tied to this scene keep its new name; a save only, Program is never touched.
+        _ = GraphicsLibrary.RefreshSceneTieNamesAsync(sceneId, trimmed);
         RefreshSceneItems();
         SaveProductionOutputPreferences();
         CommandStatus = $"Scene renamed to {trimmed}";

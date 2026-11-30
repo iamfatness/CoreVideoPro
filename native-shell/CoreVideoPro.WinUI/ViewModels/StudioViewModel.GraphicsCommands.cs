@@ -63,9 +63,15 @@ public sealed partial class StudioViewModel
         return workspace;
     }
 
+    /// <summary>Layout probes only: sees every graphics action id sent to the core (so a probe can prove a tie edit sent no trigger).</summary>
+    internal Action<string>? GraphicsActionObserverForProbe { get; set; }
+
     public Task<NativeGraphicsOperationResult> InvokeGraphicsActionAsync(string action, string request,
-        CancellationToken cancellationToken = default) =>
-        (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).InvokeAsync(action, request, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        GraphicsActionObserverForProbe?.Invoke(action);
+        return (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).InvokeAsync(action, request, cancellationToken);
+    }
 
     /// <summary>Row thumbnail pixels (P2 Task 12) on the same gateway, so they share its cosmetic lane and yield to operator commands.</summary>
     public Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,

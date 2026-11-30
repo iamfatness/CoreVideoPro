@@ -49,6 +49,11 @@ public sealed partial class GraphicsPlayoutControl
         /// <summary>The rail's slot badge ("LT"); null outside the rail. Written in place from the row's effective slot.</summary>
         public Border? Badge { get; set; }
         public TextBlock? BadgeText { get; set; }
+        /// <summary>The rail's purple scene badge ("Interview", "not in Slides"; P3) after the slot badge; written in place only when its text changes.</summary>
+        public Border? TieBadge { get; set; }
+        public TextBlock? TieBadgeText { get; set; }
+        /// <summary>Manage's "Scenes" column button (P3): shows the row's badge text or "All scenes" and opens the tie picker.</summary>
+        public Button? ScenesButton { get; set; }
         /// <summary>The row's 64x36 thumbnail (rail and Manage; null elsewhere), the key it shows now, and the key a decode is running for.
         /// The Image is written in place and only when that key changes; the host never changes size, so the row never jumps.</summary>
         public Image? Thumb { get; set; }
@@ -170,6 +175,16 @@ public sealed partial class GraphicsPlayoutControl
         if (IsRail) UpdateSlotHints(view, row, playout);
         if (view.Thumb is not null) ShowThumbnail(view, row.Id, clearWhenGone: false);
         if (view.SlotBox is not null) SyncSlotControls(view, row, playout);
+        if (view.ScenesButton is { } scenes)
+        {
+            var words = TieWords(row);
+            if (!Equals(scenes.Content, words))
+            {
+                scenes.Content = words;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(scenes, GraphicsOperateWords.Scenes + " " + row.Name + ": " + words);
+                ToolTipService.SetToolTip(scenes, "Scenes: " + words + ". Choose where this graphic shows. Ties apply from the next cut.");
+            }
+        }
         if (view.ManageRemove is { } remove)
         {
             var onAir = RowIsAir(row.Id);
@@ -208,6 +223,17 @@ public sealed partial class GraphicsPlayoutControl
             var wanted = shortLabel.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (badge.Visibility != wanted) badge.Visibility = wanted;
         }
+        if (view.TieBadge is { } tie && view.TieBadgeText is { } tieText)
+        {
+            var words = row.SceneTies is { } ties ? GraphicsSceneTieRules.BadgeText(ties, TieLiveName) : "";
+            if (tieText.Text != words)
+            {
+                tieText.Text = words;
+                ToolTipService.SetToolTip(tie, words.Length == 0 ? null : words + ": " + (row.SceneTies!.Mode == GraphicsSceneTies.Except ? "shows in every scene except these. " : "shows only in these scenes. ") + "Set in Graphics, Manage.");
+            }
+            var wantedTie = words.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (tie.Visibility != wantedTie) tie.Visibility = wantedTie;
+        }
         foreach (var instance in view.Instances)
         {
             if (instance.Hint is not { } hint || instance.Entry is not { } entry) continue;
@@ -225,6 +251,76 @@ public sealed partial class GraphicsPlayoutControl
         var badge = new Border { Tag = "slot-badge", Background = StudioBrushes.Field, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
             Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Child = text };
         return (badge, text);
+    }
+
+    /// <summary>The scene badge (P3): purple text on the shared badge border. Collapsed until the refresh gives it text.</summary>
+    private static (Border Badge, TextBlock Text) SceneTieBadge()
+    {
+        var badge = StudioBrushes.Badge("");
+        badge.Tag = "scene-badge"; badge.Visibility = Visibility.Collapsed;
+        var text = (TextBlock)badge.Child; text.Foreground = StudioBrushes.SceneTie;
+        // The text column is narrow: no letter spacing so "Interview +2" fits, and an ellipsis (with the full words in the tooltip) when it cannot.
+        text.CharacterSpacing = 0; text.TextTrimming = TextTrimming.CharacterEllipsis;
+        return (badge, text);
+    }
+
+    /// <summary>Scene names for one refresh (read once per Refresh, not once per row).</summary>
+    private IReadOnlyDictionary<string, string> _tieNames = new Dictionary<string, string>();
+    private string? TieLiveName(string sceneId) => _tieNames.TryGetValue(sceneId, out var name) ? name : null;
+    /// <summary>The Manage Scenes button's words: the row's badge text, or "All scenes".</summary>
+    private string TieWords(GraphicsPlaylistRow row) => row.SceneTies is { } ties ? GraphicsSceneTieRules.BadgeText(ties, TieLiveName) : GraphicsOperateWords.AllScenes;
+
+    /// <summary>Manage's conflicts line under the header: one line per pair of "only in" rows that share a scene and a slot family.
+    /// Text and visibility are written only when they change.</summary>
+    private readonly TextBlock _tieConflicts = new() { Tag = "tie-conflicts", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+    private const char NL = (char)10;
+    private void SyncTieConflicts(StudioViewModel studio, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        if (!IsManage) return;
+        var lowerThird = (studio.GraphicsLibrary.Document.SlotSettings ?? new GraphicsSlotSettings()).LowerThirdSuspendsTileNames;
+        var text = string.Join(NL, GraphicsSceneTieRules.Conflicts(rows, studio.GraphicsPlayout.EffectiveSlot, lowerThird));
+        if (_tieConflicts.Text != text) _tieConflicts.Text = text;
+        var wanted = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (_tieConflicts.Visibility != wanted) _tieConflicts.Visibility = wanted;
+    }
+
+    /// <summary>Manage's Scenes column (P3): one button that opens <see cref="GraphicsSceneTiePicker"/> in a flyout. The picker is built from
+    /// the row as saved when it opens, so a stale card never edits old ties.</summary>
+    private Button ScenesColumn(RowView view, GraphicsPlaylistRow row)
+    {
+        var button = StudioBrushes.GhostButton(GraphicsOperateWords.AllScenes);
+        button.FontSize = 11; button.MinWidth = 110; button.MinHeight = 28; button.Tag = "scenes-button"; button.VerticalAlignment = VerticalAlignment.Center;
+        view.ScenesButton = button; view.Focusables["scenes"] = button;
+        button.Click += (_, _) => OpenTiePicker(button, row.Id);
+        return button;
+    }
+
+    private Flyout? _tieFlyout;
+    internal GraphicsSceneTiePicker? OpenPickerForProbe { get; private set; }
+    internal Button? ScenesButtonForProbe(string rowId) => _rowViews.TryGetValue(rowId, out var view) ? view.ScenesButton : null;
+    internal string TieConflictsForProbe => _tieConflicts.Visibility == Visibility.Visible ? _tieConflicts.Text : "";
+    private void OpenTiePicker(FrameworkElement anchor, string rowId)
+    {
+        if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return;
+        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        var picker = new GraphicsSceneTiePicker(row, studio.GraphicsTieScenes, ties => SaveTiesAsync(rowId, ties), () => flyout.Hide());
+        flyout.Content = picker;
+        flyout.Closed += (_, _) => { if (ReferenceEquals(_tieFlyout, flyout)) { _tieFlyout = null; OpenPickerForProbe = null; } };
+        _tieFlyout = flyout; OpenPickerForProbe = picker;
+        flyout.ShowAt(anchor);
+    }
+
+    /// <summary>Save, then arm the core with hidden instances. Program is never touched. A save that fails is the picker's error; a save the
+    /// core could not arm stays saved and says so on the status line and the row (the lasting "Not armed" note).</summary>
+    private async Task<string?> SaveTiesAsync(string rowId, GraphicsSceneTies? ties)
+    {
+        if (_attached is not { } studio) return "The show is not available.";
+        if (!await studio.GraphicsLibrary.SaveRowTiesAsync(rowId, ties)) return studio.GraphicsLibrary.Status;
+        var armed = await studio.GraphicsPlayout.ArmTiedRowsAsync();
+        var reply = StudioControlSurface.TiesArmReply(armed, rowId, studio.GraphicsPlayout.NotArmedRowIds().Select(id => (id, studio.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray());
+        _status.Text = reply.Ok ? StudioControlSurface.TiesSavedNote : reply.Error ?? "";
+        Refresh();
+        return null;
     }
 
     /// <summary>One-line hint under a row or guest line (rail only): "will replace ...", "hides ... until it ends", "stays hidden under ...".</summary>

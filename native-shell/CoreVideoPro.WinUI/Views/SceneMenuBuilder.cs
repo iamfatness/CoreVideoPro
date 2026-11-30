@@ -30,10 +30,13 @@ internal static class SceneMenuBuilder
         };
         if (c.TiedRows is { } rows)
         {
-            items.Add(new GraphicsMenuItem("Graphics tied to this scene", null, true, null, false)
+            items.Add(new GraphicsMenuItem(CoreVideoPro.MediaCore.Services.GraphicsOperateWords.TiedToThisScene, null, true, null, false)
             {
-                Children = [.. rows.Select(r => new GraphicsMenuItem($"{r.Name}…", ContextMenuDispatcher.EditOpen, true, null, false)
-                    { Args = [ContextMenuDispatcher.Link(EditTargetKind.GraphicRow, r.RowId)] })],
+                // An empty list is one disabled line that says where to tie rows (P3).
+                Children = rows.Count == 0
+                    ? [new GraphicsMenuItem(CoreVideoPro.MediaCore.Services.GraphicsOperateWords.NoneTied, null, false, "tie rows in Graphics, Manage", false)]
+                    : [.. rows.Select(r => new GraphicsMenuItem($"{r.Name}…", ContextMenuDispatcher.EditOpen, true, null, false)
+                        { Args = [ContextMenuDispatcher.Link(EditTargetKind.GraphicRow, r.RowId)] })],
             });
         }
         items.Add(new GraphicsMenuItem("", null, true, null, true));
