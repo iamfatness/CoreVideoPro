@@ -78,6 +78,18 @@ public static class GraphicsSceneTieRules
         return lines;
     }
 
+    /// <summary>The line under a shot layout in the editor: what its scene's tied graphics do on that Take. Riders (rows in the layout)
+    /// win over ties, so only tied rows the layout does not carry are named. "" when there is nothing to say.</summary>
+    public static string LayoutHint(ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows, Func<string, string> sceneName)
+    {
+        if (layout.SceneId.Length == 0) return "";
+        var tied = rows.Where(r => r.SceneTies is { Mode: GraphicsSceneTies.Only } ties && ties.Scenes.Any(s => s.SceneId == layout.SceneId) &&
+            !layout.RowIds.Contains(r.Id, StringComparer.Ordinal)).Select(r => r.Name).ToArray();
+        if (tied.Length == 0) return "";
+        var names = string.Join(", ", tied); var scene = sceneName(layout.SceneId);
+        return layout.PlayOutOthers ? $"Taking this layout keeps {names} (tied to {scene}) off for that Take." : $"Also brings {names}, tied to {scene}.";
+    }
+
     private static string[] Ids(GraphicsSceneTies ties) => ties.Scenes.Select(s => s.SceneId).ToArray();
     private static bool SameSet(IReadOnlyList<string> a, IReadOnlyList<string> b) =>
         a.Count == b.Count && new HashSet<string>(a, StringComparer.Ordinal).SetEquals(b);

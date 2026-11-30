@@ -60,6 +60,22 @@ public sealed class GraphicsSceneTieRulesTests
         Assert.Empty(GraphicsSceneTieRules.Conflicts(rows, r => r.Id == "a" ? GraphicsSlots.LowerThird : GraphicsSlots.CornerTopRight, true).Where(l => l.StartsWith("Interview", StringComparison.Ordinal)));
         Assert.Empty(GraphicsSceneTieRules.Conflicts(rows, _ => GraphicsSlots.Free, true));
     }
+
+
+    [Fact]
+    public void LayoutHintSaysAlsoBringsOrKeepsOff()
+    {
+        var rows = new[] { Row("title", Ties("only", ("intro", "Intro"))), Row("logo", Ties("only", ("intro", "Intro"))), Row("bug", Ties("only", ("panel", "Panel"))), Row("plain", null) };
+        string Name(string id) => id == "intro" ? "Intro" : id;
+        var ride = new ShotLayout { Id = "l", Name = "L", SceneId = "intro", RowIds = ["logo"] };
+        Assert.Equal("Also brings TITLE, tied to Intro.", GraphicsSceneTieRules.LayoutHint(ride, rows, Name));
+        Assert.Equal("Taking this layout keeps TITLE (tied to Intro) off for that Take.", GraphicsSceneTieRules.LayoutHint(ride with { PlayOutOthers = true }, rows, Name));
+        Assert.Equal("Also brings TITLE, LOGO, tied to Intro.", GraphicsSceneTieRules.LayoutHint(ride with { RowIds = [] }, rows, Name));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { RowIds = ["title", "logo"] }, rows, Name));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { SceneId = "" }, rows, Name));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { SceneId = "interview" }, rows, Name));
+        Assert.Equal("", GraphicsSceneTieRules.LayoutHint(ride with { PlayOutOthers = true, RowIds = ["title", "logo"] }, rows, Name));
+    }
 }
 
 public sealed class GraphicsAutomationTieScopeTests

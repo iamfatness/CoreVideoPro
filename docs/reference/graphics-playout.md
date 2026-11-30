@@ -1205,6 +1205,20 @@ when the scene or a row does not exist; a hotkey held by another layout moves),
 name, sceneId and hotkey; OSC feedback adds
 `graphics/layout/<id>/name|scene|hotkey|onPreview`.
 
+### Shot layouts and scene ties (P3)
+
+A layout that names a scene sends `graphics.cut.ties {sceneId, suppressEntries}` right after it selects that scene to Preview and before it cues any row (the plain path and the guarded `PrepareLayout` path). `suppressEntries` is the layout's `PlayOutOthers`. A refusal refuses the layout: `"{layout}: could not set the scene's tied graphics for this Take: {reason}"`. A layout with no scene sends nothing. Cancelling a prepared layout (`graphics.layout.cancel`) sends `{sceneId:"", suppressEntries:false}`; the core also drops the arm when Preview moves to another scene.
+
+Reconciliation, in the core:
+
+- The layout's own rows are the Take's riders. They win over entering ties in interacting slots (P2's one slot table), and a rider is exempt from that cut's exit rule. The same cut still brings the scene's other tied graphics: the Take is the one-off tie plus the scene's ties.
+- `PlayOutOthers` wins: that Take brings no tied graphic that the layout does not carry. Ties come back on the next ordinary cut into the scene.
+- An ordinary Take (Cue then Take) arms with `suppressEntries:false`; a guarded Take reaches the same rule through `commitLayoutTake`.
+
+Manage's layout editor shows a hint under each layout: "Also brings {names}, tied to {scene}." or, with `PlayOutOthers`, "Taking this layout keeps {names} (tied to {scene}) off for that Take." (`GraphicsSceneTieRules.LayoutHint`).
+
+**The migration offer is never silent.** `GraphicsSceneTieMigration.Offers` lists each layout with a row that could travel with its scene (single-instance, no layout `RowSettings`, not hidden in that scene, not already tied to it). Manage shows a dismissible notice, "Shot layouts can travel as scene ties.", with Review, once the one-time Tile names migration has run and until "Don't ask again" (`SceneTieOfferDismissed` on the document, additive). Review opens "Scene ties from shot layouts": one UNCHECKED box per layout with its notes, and the buttons "Convert selected", "Don't ask again" and "Not now" (Escape is "Not now"). Nothing converts until "Convert selected", which saves rows, layouts and the flag in one `SavePlaylistAsync`, logs each line to `launch.log` ("graphics: scene tie migration: ..."), then arms the tied rows. Converting never touches Program or Preview. Each accepted layout keeps its scene, hotkey, `PlayOutOthers` and the rows that stay (with the reason in the note).
+
 ### Data-aware Shot Layouts
 
 In **Graphics → Manage → Edit layouts**, tick the playlist rows to carry and

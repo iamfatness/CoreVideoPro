@@ -1235,6 +1235,83 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(await studio.GraphicsLibrary.SavePlaylistAsync(tieOriginal), "The probe could not restore its playlist after the tie checks: " + studio.GraphicsLibrary.Status);
             playout.SelectRow("probe-strap"); await Task.Delay(150); page.UpdateLayout();
         }
+        // ---- P3 Task 8: Shot layouts can travel as scene ties (the offer is never silent) ----
+        {
+            var offerRowsBefore = studio.GraphicsLibrary.Document.Playlist.ToArray(); var offerLayoutsBefore = studio.GraphicsLibrary.Document.ShotLayouts.ToArray();
+            var flagBefore = studio.GraphicsLibrary.Document.TileNamesMigrated;
+            var sceneA = studio.Scenes[0]; var sceneB = studio.Scenes[1];
+            static System.Text.Json.JsonElement OfferText(string value) => System.Text.Json.JsonSerializer.SerializeToElement(value);
+            var offerDoc = new GraphicsPlaylistRow { Id = "probe-doc", Kind = GraphicsPlaylistRow.Title, Name = "Document", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Doc") } };
+            var offerNote = new GraphicsPlaylistRow { Id = "probe-note", Kind = GraphicsPlaylistRow.Title, Name = "Note", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Note") },
+                SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie(sceneA.Id, sceneA.Name)] } };
+            ShotLayout[] offerLayouts = [new() { Id = "probe-offer", Name = "Probe offer", SceneId = sceneA.Id, RowIds = ["probe-doc"] },
+                new() { Id = "probe-offer-2", Name = "Probe offer two", SceneId = sceneB.Id, RowIds = ["probe-note"] }];
+            // The flag is set so the Tile names migration has "run"; the offer waits for it.
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. offerRowsBefore, offerDoc, offerNote], offerLayouts, tileNamesMigrated: true, sceneTieOfferDismissed: false), "The probe could not save the offer fixture: " + studio.GraphicsLibrary.Status);
+            page.Width = 1560; page.Height = 772;
+            await Task.Delay(150); playout.Refresh(); page.UpdateLayout();
+            ContentDialog? FindOfferDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen).Select(popup => popup.Child).Where(child => child is not null)
+                .SelectMany(child => Descendants(child).Prepend(child)).OfType<ContentDialog>().FirstOrDefault(d => d.Title as string == GraphicsPlayoutControl.OfferDialogTitle);
+            string DocumentJson() => System.Text.Json.JsonSerializer.Serialize(studio.GraphicsLibrary.Document);
+            string OfferProgramFacts() => string.Join("|", studio.GraphicsStrip.OnProgram.Concat(studio.GraphicsStrip.OnPreview).Concat(studio.GraphicsStrip.Held).Select(i => $"{i.InstanceId}:{i.Revision}:{i.Visibility}")) + "#" + studio.GraphicsStrip.OnProgram.Count;
+            var documentBefore = DocumentJson(); var documentObject = studio.GraphicsLibrary.Document;
+            var programFacts = OfferProgramFacts();
+            var programScene = studio.ActiveSceneId;
+
+            // manage-scene-tie-offer-lists-layouts-unchecked
+            await Eventually(() => playout.OfferNoticeVisibilityForProbe == Visibility.Visible && playout.OfferReviewForProbe is { ActualHeight: > 0 }, "Manage did not show the scene tie notice");
+            Require(Descendants(playout).OfType<TextBlock>().Any(t => t.Text == GraphicsPlayoutControl.OfferNoticeText && t.ActualHeight > 0), "The notice does not say 'Shot layouts can travel as scene ties.'");
+            Invoke(playout.OfferReviewForProbe!);
+            await Eventually(() => FindOfferDialog() is { IsLoaded: true }, "Review did not open 'Scene ties from shot layouts'");
+            var offerDialog = FindOfferDialog()!;
+            var boxes = Descendants(offerDialog).OfType<CheckBox>().ToArray();
+            Require(boxes.Length == 2 && boxes.All(b => b.IsChecked == false), $"The offer should list two unchecked layouts, found {boxes.Length} ({string.Join(",", boxes.Select(b => b.IsChecked))})");
+            Require(boxes[0].Content as string == $"Probe offer ({sceneA.Name})" && boxes[1].Content as string == $"Probe offer two ({sceneB.Name})", "The offer's layout labels are wrong: " + string.Join(" | ", boxes.Select(b => b.Content)));
+            var notes = Descendants(offerDialog).OfType<TextBlock>().Select(t => t.Text).ToArray();
+            Require(notes.Contains($"Document will hide when you cut away from {sceneA.Name}; today it stays up."), "The offer does not carry the 'will hide when you cut away' note for Document: " + string.Join(" | ", notes));
+            foreach (var label in new[] { "Convert selected", "Not now", "Don" + (char)39 + "t ask again" })
+                Require(Descendants(offerDialog).OfType<Button>().Any(b => b.Content as string == label && b.ActualHeight > 0), $"The offer dialog has no '{label}' button");
+            await Task.Delay(100);
+            await ReviewImageWriter.SaveAsync(offerDialog, Path.Combine(directory, "graphics-scene-tie-offer.png"));
+            offerDialog.Hide();
+            await Eventually(() => FindOfferDialog() is null, "Not now did not close the offer");
+            checks.Add("manage-scene-tie-offer-lists-layouts-unchecked: Manage shows 'Shot layouts can travel as scene ties.' with Review; the dialog lists each layout with an unchecked box, its 'will hide when you cut away' note, and the buttons Convert selected, Not now and Don't ask again");
+
+            // scene-tie-offer-never-applies-on-load: the offer, opening it and Not now write nothing (document unchanged) and move nothing on air.
+            Require(ReferenceEquals(documentObject, studio.GraphicsLibrary.Document) && DocumentJson() == documentBefore, "Opening the offer and Not now changed the saved show");
+            Require(studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-doc").SceneTies is null && !studio.GraphicsLibrary.Document.SceneTieOfferDismissed, "The offer applied or dismissed itself");
+            Require(playout.OfferNoticeVisibilityForProbe == Visibility.Visible, "Not now hid the notice for good");
+            checks.Add("scene-tie-offer-never-applies-on-load: loading the show, opening the offer and choosing Not now leave the saved show exactly as it was (same document, no tie, no flag) and the notice stays");
+
+            // manage-layout-hint-also-brings-tied: the layout editor says what the scene's tied graphics do on this layout's Take.
+            Invoke(Button(playout, "Edit layouts"));
+            ContentDialog? editor = null;
+            await Eventually(() => (editor = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen).Select(popup => popup.Child).Where(child => child is not null)
+                .SelectMany(child => Descendants(child).Prepend(child)).OfType<ContentDialog>().FirstOrDefault(d => d.Title as string == "Edit Shot Layout")) is { IsLoaded: true }, "The layout editor did not open");
+            Require(Descendants(editor!).OfType<TextBlock>().Any(t => t.Tag as string == "layout-hint" && t.Visibility == Visibility.Visible && t.Text == $"Also brings Note, tied to {sceneA.Name}."),
+                "The layout editor hint reads '" + string.Join(" | ", Descendants(editor!).OfType<TextBlock>().Where(t => t.Tag as string == "layout-hint").Select(t => t.Text)) + "'");
+            editor!.Hide();
+            await Eventually(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).All(popup => !popup.IsOpen || !Descendants(popup.Child).Prepend(popup.Child).OfType<ContentDialog>().Any()), "The layout editor did not close");
+            await Task.Delay(500); page.UpdateLayout();
+            checks.Add("manage-layout-hint-also-brings-tied: a layout on a scene with a tied row the layout does not carry shows 'Also brings Note, tied to <scene>.' under it in the layout editor");
+
+            // Convert selected: one layout, one save (rows, layouts, flag); Program untouched.
+            Invoke(playout.OfferReviewForProbe!);
+            await Eventually(() => FindOfferDialog() is { IsLoaded: true }, "Review did not reopen");
+            var again = FindOfferDialog()!;
+            Descendants(again).OfType<CheckBox>().First().IsChecked = true;
+            Invoke(Button(again, "Convert selected"));
+            await Eventually(() => studio.GraphicsLibrary.Document.SceneTieOfferDismissed && studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-doc").SceneTies is { Mode: GraphicsSceneTies.Only }, () => $"Convert selected did not save the tie (status '{studio.GraphicsLibrary.Status}')");
+            var converted = studio.GraphicsLibrary.Document;
+            Require(converted.Playlist.Single(r => r.Id == "probe-doc").SceneTies!.Scenes.Single() == new GraphicsSceneTie(sceneA.Id, sceneA.Name), "The converted row is not tied to the layout's scene");
+            Require(converted.ShotLayouts.Single(l => l.Id == "probe-offer").RowIds.Count == 0 && converted.ShotLayouts.Single(l => l.Id == "probe-offer-2").RowIds.SequenceEqual(["probe-note"]), "Convert trimmed the wrong layouts");
+            Require(studio.ActiveSceneId == programScene && OfferProgramFacts() == programFacts, "Converting moved Program or Preview");
+            await Eventually(() => playout.OfferNoticeVisibilityForProbe == Visibility.Collapsed, "The notice stayed after the offer was answered");
+            checks.Add("manage-scene-tie-offer-convert-selected-saves-and-leaves-program: Convert selected on one layout ties its row to the scene, trims only that layout, sets the flag in one save, hides the notice and leaves Program and Preview exactly as before");
+
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(offerRowsBefore, offerLayoutsBefore, tileNamesMigrated: flagBefore, sceneTieOfferDismissed: false), "The probe could not restore the show after the offer checks: " + studio.GraphicsLibrary.Status);
+            await Task.Delay(150); playout.Refresh(); page.UpdateLayout();
+        }
         // ---- P2 Task 8: the one-time Tile names migration lists the layouts it changed ----
         {
             // manage-migration-notice-lists-changed-layouts: a show saved before Tile names (a Guest layout on a scene that routes two or more

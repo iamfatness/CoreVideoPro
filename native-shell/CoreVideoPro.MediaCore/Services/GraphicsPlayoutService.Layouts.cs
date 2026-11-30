@@ -49,13 +49,15 @@ public sealed partial class GraphicsPlayoutService
         _layoutPreparation?.Cancel();
         return await Run(async () =>
         {
+            var cleared = "";
             if (_preparedLayout is { } prepared)
             {
                 _preparedLayout = null;
                 await ReleaseLayoutCues(prepared.CoreEpoch, prepared.AttemptId, prepared.Cues);
+                if (prepared.Layout.SceneId.Length > 0 && _observe()?.CoreEpoch == prepared.CoreEpoch) cleared = await ClearCutTiesAsync();
             }
             ReportLayoutProgress(null);
-            return new() { Accepted = true, Reason = "Shot Layout cue cancelled." };
+            return new() { Accepted = true, Reason = "Shot Layout cue cancelled." + cleared };
         });
     }
 
@@ -79,10 +81,13 @@ public sealed partial class GraphicsPlayoutService
         void Report(string state) => ReportLayoutProgress(new(layout.Id, state, "", progress.ToArray()));
         Report("Preparing");
         var token = preparation.Token;
+        var armedTies = false;
         try
         {
             if (layout.SceneId.Length > 0 && !await sceneSelect(layout.SceneId, token))
                 return Refuse($"{layout.Name}: the selected scene is unavailable.");
+            if (await ArmCutTiesAsync(layout, token) is { } tiesRefused) return tiesRefused;
+            armedTies = layout.SceneId.Length > 0;
             var stamp = previewStamp?.Invoke();
             var deadline = _utcNow().AddSeconds(5);
             for (var index = 0; index < entries.Count; index++)
@@ -113,7 +118,10 @@ public sealed partial class GraphicsPlayoutService
         finally
         {
             if (_preparedLayout?.AttemptId != attemptId)
+            {
                 await ReleaseLayoutCues(epoch, attemptId, cues);
+                if (armedTies && _observe()?.CoreEpoch == epoch) await ClearCutTiesAsync();
+            }
             _layoutPreparation = null;
         }
     }

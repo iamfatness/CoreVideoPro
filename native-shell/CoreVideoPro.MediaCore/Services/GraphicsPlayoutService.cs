@@ -371,6 +371,7 @@ public sealed partial class GraphicsPlayoutService
         }
         if (layout.SceneId.Length > 0 && !await sceneSelect(layout.SceneId, cancellation))
             return Refuse($"{layout.Name}: scene '{layout.SceneId}' is not in this show, so the layout was not cued. Edit the layout to pick a scene.");
+        if (await ArmCutTiesAsync(layout, cancellation) is { } tiesRefused) return tiesRefused;
         var carried = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 0; index < entries.Count; index++) {
             var cued = await Cue(entries[index], cancellation);

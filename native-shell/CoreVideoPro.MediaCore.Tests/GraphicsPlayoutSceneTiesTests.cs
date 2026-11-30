@@ -14,6 +14,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private int _capacity = 8;
+    private string? _refuseCutTies;
     private DateTime? _now;
 
     private static NativeGraphicsTemplate Template(string id, string family, string runtime, params string[] fields) => new() {
@@ -48,6 +49,9 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         NativeGraphicsInstance[] Map(Func<NativeGraphicsInstance, NativeGraphicsInstance> change) => _state.Instances.Select(i => i.InstanceId == id ? change(i) : i).ToArray();
         static string[] Ids(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().Select(x => x.GetString()!).ToArray() : [];
         switch (action) {
+            case "graphics.cut.ties":
+                if (_refuseCutTies is not null) return Task.FromResult(new NativeGraphicsOperationResult { Reason = _refuseCutTies });
+                break;
             case "graphics.instance.create":
                 if (_state.Instances.Count >= _capacity) return Task.FromResult(new NativeGraphicsOperationResult { Reason = "instance-capacity" });
                 _state = _state with { Instances = [.. _state.Instances, new() { InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!,
@@ -463,5 +467,56 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         var (_, service) = await Build(a, b);
         await service.ArmTiedRowsAsync();
         Assert.Equal(["a"], service.NotArmedRowIds());
+    }
+
+    // ---- P3 Task 8: layouts reconcile with ties (PlayOutOthers wins for its Take) ----
+    private async Task<NativeGraphicsOperationResult> CueLayout(GraphicsPlayoutService service, GraphicsWorkspaceLibrary library, ShotLayout layout, List<string> trace)
+    {
+        Assert.True(await library.SaveShotLayoutsAsync([layout]), library.Status);
+        return await service.CueLayoutAsync(layout.Id, (scene, _) => { lock (_commands) _commands.Add(("scene-select:" + scene, default)); trace.Add(scene); return Task.FromResult(true); }, null);
+    }
+
+    [Fact] public async Task CueLayoutWithPlayOutOthersArmsSuppressionForItsScene()
+    {
+        var title = Title("title", Only("intro"));
+        var (library, service) = await Build(title);
+        var result = await CueLayout(service, library, new ShotLayout { Id = "clean-intro", Name = "Clean intro", SceneId = "intro", RowIds = [], PlayOutOthers = true }, []);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal("scene-select:intro", Commands[0].Action);
+        Assert.Equal("graphics.cut.ties", Commands[1].Action);
+        Assert.Equal("intro", Commands[1].Body.GetProperty("sceneId").GetString());
+        Assert.True(Commands[1].Body.GetProperty("suppressEntries").GetBoolean());
+    }
+
+    [Fact] public async Task CueLayoutWithoutPlayOutOthersClearsSuppression()
+    {
+        var plain = Title("plain");
+        var (library, service) = await Build(plain);
+        var result = await CueLayout(service, library, new ShotLayout { Id = "open", Name = "Open", SceneId = "intro", RowIds = ["plain"] }, []);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal("graphics.cut.ties", Commands[1].Action);
+        Assert.False(Commands[1].Body.GetProperty("suppressEntries").GetBoolean());
+        // Before any cue of its own rows.
+        Assert.True(Array.FindIndex(Commands, c => c.Action == "graphics.cut.ties") < Array.FindIndex(Commands, c => c.Action == "graphics.instance.cue"));
+    }
+
+    [Fact] public async Task LayoutWithoutASceneSendsNoCutTies()
+    {
+        var plain = Title("plain");
+        var (library, service) = await Build(plain);
+        var result = await CueLayout(service, library, new ShotLayout { Id = "keep", Name = "Keep", SceneId = "", RowIds = ["plain"], PlayOutOthers = true }, []);
+        Assert.True(result.Accepted, result.Reason);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.cut.ties");
+    }
+
+    [Fact] public async Task ARefusedCutTiesRefusesTheLayoutBeforeAnyCue()
+    {
+        var plain = Title("plain");
+        var (library, service) = await Build(plain);
+        _refuseCutTies = "invalid-cut-ties";
+        var result = await CueLayout(service, library, new ShotLayout { Id = "open", Name = "Open", SceneId = "intro", RowIds = ["plain"] }, []);
+        Assert.False(result.Accepted);
+        Assert.Equal("Open: could not set the scene's tied graphics for this Take: invalid-cut-ties", result.Reason);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.cue");
     }
 }
