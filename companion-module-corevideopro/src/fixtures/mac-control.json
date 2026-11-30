@@ -523,7 +523,7 @@
         "Title" : "Input in-show"
       },
       {
-        "Description" : "Toggle the program lower-third.",
+        "Description" : "Show or hide the Graphics playlist's Guest row for the Program subject.",
         "Id" : "graphics.lowerThird.toggle",
         "OscAddress" : "\/cvp\/graphics\/lowerThird\/toggle",
         "Params" : [
@@ -532,7 +532,7 @@
         "Title" : "Lower-third toggle"
       },
       {
-        "Description" : "Show or hide the program lower-third explicitly.",
+        "Description" : "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.",
         "Id" : "graphics.lowerThird.set",
         "OscAddress" : "\/cvp\/graphics\/lowerThird\/set",
         "Params" : [

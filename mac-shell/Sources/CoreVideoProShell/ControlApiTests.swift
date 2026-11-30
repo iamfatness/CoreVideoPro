@@ -103,7 +103,7 @@ extension ShellTests {
                     "the generated catalog's supported set equals the platform file (regenerate if not)")
         let fileIds = (repoJSON("contracts/control.manifest.json")?["Actions"] as? [[String: Any]] ?? [])
             .compactMap { $0["Id"] as? String }
-        expectEqual(ControlCatalog.all.map(\.action.id), fileIds, "all 110 entries, Windows order")
+        expectEqual(ControlCatalog.all.map(\.action.id), fileIds, "all 127 entries, Windows order")
     }
 
     /// Authoring rule 10: drive every supported id through the REAL dispatcher.
@@ -143,7 +143,12 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 60, "110 - 50 unavailable ids checked (each slice updates this)")
+        // 2026-11-30 (graphics-operate): 127 Windows actions - 50 supported = 77 unavailable (75 blocked + 2 N/A).
+        // +17 blocked vs main: GFX x15 (slots.configure, cut.ties, group.trigger, playlist.slot.set,
+        // playlist.ties.set, slots.settings.set, show.export, show.import, row.toggle, row.update,
+        // tileNames.fixName, tileNames.person.set, palette.updateOnAir, layout.cancel, data.publish),
+        // STU x2 (ui.edit.open, ui.edit.back). Supported stays 50.
+        expectEqual(checked, 77, "127 - 50 unavailable ids checked (each slice updates this)")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")
