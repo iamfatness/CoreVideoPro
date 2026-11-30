@@ -15,6 +15,8 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private string? _refuseProgramWhileUndrawn;
     private int _generation = 1;
+    private string _hideVisibility = "hidden";
+    private TaskCompletionSource? _blockCreate;
     private GraphicsWorkspaceLibrary? _library;
 
     private static NativeGraphicsTemplate Template(string id, string tileName, params string[] fields) => new() {
@@ -49,7 +51,14 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         _state = _state with { Instances = [.. _state.Instances.Select(i => i.InstanceId == PlateId(name) ? change(i) : i)] };
     private void Draw(string name, bool drawn) => Change(name, i => i with { Tile = i.Tile! with { Drawn = drawn } });
 
-    private Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken cancellation)
+    private async Task<NativeGraphicsOperationResult> Invoke(string action, string body, CancellationToken cancellation)
+    {
+        // A one-shot gate on the next create, so a test can hold a sync step in flight.
+        if (action == "graphics.instance.create" && Interlocked.Exchange(ref _blockCreate, null) is { } block) await block.Task;
+        return await InvokeCore(action, body, cancellation);
+    }
+
+    private Task<NativeGraphicsOperationResult> InvokeCore(string action, string body, CancellationToken cancellation)
     {
         var input = JsonDocument.Parse(body).RootElement.Clone(); lock (_commands) _commands.Add((action, input));
         var id = input.TryGetProperty("instanceId", out var rawId) ? rawId.GetString()! : "";
@@ -90,7 +99,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
             }
             case "graphics.group.trigger": {
                 var show = input.GetProperty("action").GetString() == "show"; var group = input.GetProperty("slotGroup").GetString();
-                _state = _state with { Instances = [.. _state.Instances.Select(i => i.SlotGroup == group ? (show ? Shown(i) : i with { Visibility = "hidden" }) : i)] };
+                _state = _state with { Instances = [.. _state.Instances.Select(i => i.SlotGroup == group ? (show ? Shown(i) : i with { Visibility = _hideVisibility }) : i)] };
                 return Task.FromResult(Ok("", 0, "graphics-group-triggered"));
             }
             case "graphics.instance.trigger":
@@ -220,13 +229,13 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Empty(Of("graphics.group.trigger"));
     }
 
-    [Fact] public async Task JoinerWhileNothingIsUpIsOnlyPrepared()
+    [Fact] public async Task RowNotInUseCreatesNothingInTheBackground()
     {
         SetSources("Ada");
         var (_, service) = await Build();
         service.ObserveTileNames([Person("Ada", 1)]);
         await service.SyncTileNamesAsync();
-        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+        Assert.Empty(Commands);
     }
 
     [Fact] public async Task RenameOfADrawnPlateWaitsForUpdate()
@@ -392,5 +401,165 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Empty(Commands); // nothing reached Program by itself
         Assert.True((await service.UpdateRowOnAirAsync("guest")).Accepted);
         Assert.Equal("program", Assert.Single(Of("graphics.instance.update")).Body.GetProperty("target").GetString());
+    }
+
+    // ---- fix round 1 ------------------------------------------------------------------------
+    [Fact] public void NoThreadHopInPlayoutPaths()
+    {
+        // C0: ConfigureAwait(false) would resume UI-event-raising playout code on a pool thread (0xc000027b class).
+        var dir = AppContext.BaseDirectory; while (dir is not null && !Directory.Exists(Path.Combine(dir, "CoreVideoPro.MediaCore", "Services"))) dir = Path.GetDirectoryName(dir);
+        Assert.NotNull(dir);
+        foreach (var file in Directory.GetFiles(Path.Combine(dir!, "CoreVideoPro.MediaCore", "Services"), "GraphicsPlayoutService*.cs"))
+            Assert.DoesNotContain("ConfigureAwait(false)", File.ReadAllText(file));
+    }
+
+    [Fact] public async Task SyncRaisesChangedOnTheCallersContext()
+    {
+        var service = await ShownThree();
+        var threads = new List<int>();
+        service.Changed += (_, _) => threads.Add(Environment.CurrentManagedThreadId);
+        SetSources("Ada", "Bo", "Cy", "Di");
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2), Person("Cy", 3), Person("Di", 4)]);
+        threads.Clear();
+        var caller = Environment.CurrentManagedThreadId;
+        await service.SyncTileNamesAsync();
+        Assert.NotEmpty(threads);
+        // The fake core completes synchronously, so a pass that never hops threads stays on the caller's thread throughout.
+        Assert.All(threads, t => Assert.Equal(caller, t));
+    }
+
+    [Fact] public async Task JoinerDuringTheGroupsExitIsNeverShown()
+    {
+        var service = await ShownThree();
+        _hideVisibility = "exiting";
+        Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
+        Assert.Empty(service.ToggleUp("tile-names")); // an exiting plate is down for intent: the next press is a Show
+        Clear();
+        SetSources("Ada", "Bo", "Cy", "Di");
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2), Person("Cy", 3), Person("Di", 4)]);
+        await service.SyncTileNamesAsync();
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+        // After the exit has ended the group is hidden until the next explicit Show: still no joiner show.
+        _state = _state with { Instances = [.. _state.Instances.Select(i => i with { Visibility = "hidden" })] }; service.Observe(_state);
+        await service.SyncTileNamesAsync();
+        Assert.Empty(Of("graphics.instance.trigger"));
+    }
+
+    [Fact] public async Task ArmedPlateThatIsExitingIsNotArmed()
+    {
+        var service = await ShownThree(drawn: false);
+        _state = _state with { Instances = [.. _state.Instances.Select(i => i with { Visibility = "exiting" })] }; service.Observe(_state);
+        Assert.Empty(service.Strip.Armed);
+        Assert.Empty(service.ToggleUp("tile-names"));
+    }
+
+    [Fact] public async Task DeletingTheRowRemovesItsPlateInstances()
+    {
+        var service = await ShownThree();
+        var other = new GraphicsPlaylistRow { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Title", TemplateId = Full, TemplateVersion = 1 };
+        Assert.True(await _library!.SavePlaylistAsync([other]));
+        service.ObserveTileNames([]);
+        await service.SyncTileNamesAsync();
+        Assert.Equal(3, Of("graphics.instance.remove").Length);
+        Assert.Empty(_state.Instances);
+    }
+
+    [Fact] public async Task IdleRowReleasesItsHiddenPlatesSoOtherRowsHaveRoom()
+    {
+        var service = await ShownThree();
+        Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
+        _state = _state with { Instances = [.. _state.Instances.Select(i => i with { ProgramRevision = 0, Tile = i.Tile! with { Drawn = false } })] }; service.Observe(_state);
+        Clear();
+        await service.SyncTileNamesAsync();
+        Assert.Equal(3, Of("graphics.instance.remove").Length);
+        Assert.Empty(_state.Instances);
+    }
+
+    [Fact] public async Task UnusedRowNeverTakesTheCoresLastInstances()
+    {
+        SetSources("Ada", "Bo", "Cy");
+        _state = _state with { Instances = [.. Enumerable.Range(0, 30).Select(n => new NativeGraphicsInstance { InstanceId = "other-" + n, Revision = 1 })] };
+        var other = new GraphicsPlaylistRow { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Title", TemplateId = Full, TemplateVersion = 1 };
+        var (_, service) = await Build(Row, other);
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2), Person("Cy", 3)]);
+        await service.SyncTileNamesAsync();
+        Assert.Equal(30, _state.Instances.Count);
+        var shown = await service.EnsureInstanceAsync(GraphicsPlayoutService.EntryFor(other));
+        Assert.True(shown.Accepted, shown.Reason);
+    }
+
+    [Fact] public async Task RowTiedToTheCurrentSceneIsArmedInAdvanceButNeverShown()
+    {
+        SetSources("Ada", "Bo");
+        var tied = Row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] } };
+        var (_, service) = await Build(tied);
+        service.CurrentSceneIds = () => ["interview"];
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        await service.SyncTileNamesAsync();
+        Assert.Equal(2, Of("graphics.instance.create").Length);
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+        // Off the tied scene the hidden plates are released again.
+        service.CurrentSceneIds = () => ["other"];
+        Clear();
+        await service.SyncTileNamesAsync();
+        Assert.Equal(2, Of("graphics.instance.remove").Length);
+    }
+
+    [Fact] public async Task CueSkipsRefusedPeopleAndReportsThemHonestly()
+    {
+        SetSources("Ada", "Cy"); // Bo has no live video
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2), Person("Cy", 3)]);
+        var result = await service.CueTileNamesAsync("tile-names");
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(2, Of("graphics.instance.cue").Length);
+        Assert.StartsWith("Cued 2 tile names; 1 skipped: Bo (", result.Reason);
+        Assert.Contains(service.TileSkipped, s => s.SourceId == "zoom:bo" && s.Reason == GraphicsPlayoutService.VideoOffCode);
+        // Only a total failure says failed.
+        _state = _state with { Sources = [], Instances = [] };
+        service.Observe(_state);
+        var failed = await service.CueTileNamesAsync("tile-names");
+        Assert.False(failed.Accepted); Assert.DoesNotContain("nobody on the show", failed.Reason);
+    }
+
+    [Fact] public async Task ShowWithNoRoomAtAllSaysNotEnoughRoomNotNobodyNamed()
+    {
+        SetSources("Ada", "Bo");
+        _state = _state with { Instances = [.. Enumerable.Range(0, 32).Select(n => new NativeGraphicsInstance { InstanceId = "other-" + n, Revision = 1 })] };
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        var result = await service.ShowTileNamesAsync("tile-names");
+        Assert.False(result.Accepted);
+        Assert.Contains("not enough room", result.Reason); Assert.DoesNotContain("nobody on the show", result.Reason);
+        Assert.Empty(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task ShowWhenEveryPersonHasVideoOffSaysSo()
+    {
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1)]); // no sources at all
+        var result = await service.ShowTileNamesAsync("tile-names");
+        Assert.False(result.Accepted); Assert.Contains("video off", result.Reason); Assert.DoesNotContain("nobody on the show", result.Reason);
+    }
+
+    [Fact] public async Task RosterBurstIsCoalescedAndAShowDuringItDoesNotWaitBehindQueuedPasses()
+    {
+        var service = await ShownThree();
+        SetSources("Ada", "Bo", "Cy", "Di");
+        var four = new[] { Person("Ada", 1), Person("Bo", 2), Person("Cy", 3), Person("Di", 4) };
+        service.ObserveTileNames(four);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _blockCreate = gate; // the joiner's create is held in flight
+        var passesBefore = service.TileSyncPasses;
+        var syncs = new List<Task> { service.SyncTileNamesAsync() };
+        for (var n = 0; n < 19; n++) { service.ObserveTileNames(n % 2 == 0 ? four[..3] : four); syncs.Add(service.SyncTileNamesAsync()); }
+        var show = service.ShowTileNamesAsync("tile-names");
+        Assert.False(show.IsCompleted); // waits only for the step in flight
+        gate.SetResult();
+        Assert.True((await show).Accepted);
+        await Task.WhenAll(syncs);
+        Assert.InRange(service.TileSyncPasses - passesBefore, 1, 2);
+        Assert.Single(Of("graphics.instance.create"));
+        Assert.Single(Of("graphics.group.trigger"));
     }
 }

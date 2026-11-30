@@ -36,6 +36,8 @@ public sealed partial class StudioViewModel
         // Guest plates are dirty against the Sources text projected here (Task 6: name changes wait for Update).
         var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics, slotsEnabled: true) {
             AirEntries = () => GuestEntries,
+            // P4: a Tile names row tied to the Program or Preview scene is in use (armed); any other idle row releases its hidden plates.
+            CurrentSceneIds = () => new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).ToArray(),
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
             BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this)
         };
@@ -227,11 +229,15 @@ public sealed partial class StudioViewModel
     {
         if (service is null) return;
         var rows = GraphicsLibrary.Document.Playlist.Where(r => r.Kind == GraphicsPlaylistRow.TileNames).ToArray();
-        if (rows.Length == 0) { if (_tileNamesSignature.Length > 0) { _tileNamesSignature = ""; service.ObserveTileNames([]); } return; }
+        if (rows.Length == 0) {
+            // No Tile names row (never had one, or it was deleted or replaced): one sweep removes any plates it left in the core.
+            if (_tileNamesSignature != "none") { _tileNamesSignature = "none"; service.ObserveTileNames([]); _ = service.SyncTileNamesAsync().ContinueWith(task => { if (task.IsFaulted) LaunchLog.Write("graphics: Tile names sweep failed: " + task.Exception?.GetBaseException().Message); }, TaskScheduler.Default); }
+            return;
+        }
         var people = TileNameCandidates();
         var strip = service.Strip;
         var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}")) + "#" +
-            string.Join('|', rows.Select(r => r.Id + ":" + r.TemplateId + ":" + string.Join(',', r.HiddenSourceIds ?? []))) + "#" +
+            string.Join('|', rows.Select(r => r.Id + ":" + r.TemplateId + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
             strip.OnProgram.Count + ":" + strip.Armed.Count + ":" + strip.Held.Count + ":" + (_bridge.LastSnapshot?.Graphics?.Instances.Count ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "");
         if (signature == _tileNamesSignature) return;
         _tileNamesSignature = signature;

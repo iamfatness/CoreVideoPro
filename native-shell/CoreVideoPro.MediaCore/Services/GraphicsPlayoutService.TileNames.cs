@@ -16,7 +16,7 @@ public sealed partial class GraphicsPlayoutService
     public const string NobodyNamedReason = "Tile names: nobody on the show has a name yet. Fix names in the Tile names list.";
     /// <summary>What a layout holding only Tile names says until Task 8 stages their plates (the P2 layout wording, kept).</summary>
     public const string TileNamesLayoutNotYet = "Tile names arrive with smart tile names; nothing was shown.";
-    public const string NoRoomCode = "no-room";
+    public const string NoRoomCode = "no-room", VideoOffCode = "video-off";
 
     private IReadOnlyList<GraphicsTileNameCandidate> _tileCandidates = [];
     private readonly Dictionary<string, (IReadOnlyList<GraphicsTileNamePlate> Plates, IReadOnlyList<GraphicsTileNameSkip> Skipped)> _tileByRow = new(StringComparer.Ordinal);
@@ -34,6 +34,7 @@ public sealed partial class GraphicsPlayoutService
         "hidden" => "tile name hidden",
         "over-limit" => "more than " + GraphicsTileNames.MaxPlates + " people",
         NoRoomCode => "not enough room for more tile names",
+        VideoOffCode => "its video is off, so it has no tile to name yet",
         _ => reason,
     };
 
@@ -42,17 +43,17 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>Armed (ruling 5): the group is up but this plate's tile is not drawn (a one-up, no multi-up scene, a stalled camera).
     /// A plate with a Program revision that is not held and not on its way out. Never counts for tally.</summary>
     public static bool IsArmed(NativeGraphicsInstance instance) =>
-        instance.Tile is { Drawn: false } && instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "building-out") && !IsHeld(instance);
+        instance.Tile is { Drawn: false } && instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "exiting") && !IsHeld(instance);
 
     /// <summary>What a toggle treats as up: on Program or held, and for a Tile names row also armed (a press hides it).</summary>
     public IReadOnlyList<GraphicsStripItem> ToggleUp(string rowId) =>
-        Row(rowId) is { Kind: GraphicsPlaylistRow.TileNames } ? RowUp(rowId).Concat(Strip.Armed.Where(i => i.RowId == rowId)).DistinctBy(i => i.InstanceId).ToArray() : RowUp(rowId);
+        Row(rowId) is { Kind: GraphicsPlaylistRow.TileNames } ? RowUp(rowId).Concat(Strip.Armed.Where(i => i.RowId == rowId)).Where(i => i.Visibility != "exiting").DistinctBy(i => i.InstanceId).ToArray() : RowUp(rowId);
 
     /// <summary>True when the row's group is armed (Companion/OSC flag <c>armed</c>): a plate is armed and none is drawn.</summary>
     public static bool RowArmed(GraphicsStripState strip, string rowId) =>
         strip.Armed.Any(i => i.RowId == rowId) && !strip.OnProgram.Any(i => i.RowId == rowId);
 
-    public IReadOnlyList<GraphicsTileNamePlate> PlatesOf(string rowId) => _tileByRow.TryGetValue(rowId, out var entry) ? entry.Plates : [];
+    public IReadOnlyList<GraphicsTileNamePlate> PlatesOf(string rowId) { lock (_tileLock) return _tileByRow.TryGetValue(rowId, out var entry) ? entry.Plates : []; }
 
     // ---- who ---------------------------------------------------------------------------
     /// <summary>The routed people now (the view model's candidates). Resolves every Tile names row's plates with its hidden people.</summary>
@@ -66,8 +67,10 @@ public sealed partial class GraphicsPlayoutService
     private void RecomputeTilePlates()
     {
         var rows = Playlist.Where(IsTileNamesRow).ToArray();
-        foreach (var gone in _tileByRow.Keys.Where(k => rows.All(r => r.Id != k)).ToArray()) { _tileByRow.Remove(gone); _tileExtraSkips.Remove(gone); }
-        foreach (var row in rows) _tileByRow[row.Id] = GraphicsTileNames.Resolve(_tileCandidates, row.HiddenSourceIds ?? []);
+        lock (_tileLock) {
+            foreach (var gone in _tileByRow.Keys.Where(k => rows.All(r => r.Id != k)).ToArray()) { _tileByRow.Remove(gone); _tileExtraSkips.Remove(gone); }
+            foreach (var row in rows) _tileByRow[row.Id] = GraphicsTileNames.Resolve(_tileCandidates, row.HiddenSourceIds ?? []);
+        }
         PublishTileSkips(rows);
     }
 
@@ -75,7 +78,7 @@ public sealed partial class GraphicsPlayoutService
     {
         var first = rows.FirstOrDefault();
         TilePlates = first is null ? [] : PlatesOf(first.Id);
-        TileSkipped = first is null ? [] : [.. (_tileByRow.TryGetValue(first.Id, out var e) ? e.Skipped : []), .. _tileExtraSkips.GetValueOrDefault(first.Id) ?? []];
+        lock (_tileLock) TileSkipped = first is null ? [] : [.. (_tileByRow.TryGetValue(first.Id, out var e) ? e.Skipped : []), .. _tileExtraSkips.GetValueOrDefault(first.Id) ?? []];
     }
 
     // ---- Show / Hide / Cue / toggle ------------------------------------------------------
@@ -112,14 +115,24 @@ public sealed partial class GraphicsPlayoutService
         if (TileRow(rowId) is not { } row) return Refuse("That playlist row is not a Tile names row.");
         if (PlatesOf(rowId).Count == 0) return Refuse(NobodyNamedReason);
         var ready = await EnsurePlates(row, cancellation);
-        if (ready.Ready == 0) return ready.Failure ?? Refuse(NobodyNamedReason);
+        if (ready.Ready == 0) return ready.Failure ?? Refuse(NoneStageableReason(ready.Skips));
         var state = Available(); _epoch = state.CoreEpoch;
+        _tileGroupDown.Remove(rowId); // an explicit Show: the group's intent is up again
         var sent = await Send("graphics.group.trigger", new() { ["slotGroup"] = rowId, ["action"] = "show" }, cancellation);
         if (!sent.Accepted) return sent;
         lock (_showsInFlight) foreach (var id in PlatesOf(rowId).Select(p => InstanceIdFor(rowId, p.SourceId))) _showsAwaitingProgram[id] = (_utcNow(), _epoch);
         var note = TileSkipped.Count(s => s.Reason == NoRoomCode) is var noRoom and > 0 ? $" {noRoom} could not be shown: {TileSkipText(NoRoomCode)}." : "";
         return sent with { Reason = $"Tile names shown for {Plural(ready.Ready)}.{note}" };
         static string Plural(int n) => n == 1 ? "1 person" : n + " people";
+    }
+
+    /// <summary>The true reason nothing could be staged: every person skipped for room, every one for video, or a mix.</summary>
+    private static string NoneStageableReason(IReadOnlyList<GraphicsTileNameSkip> skips)
+    {
+        var reasons = skips.Select(s => s.Reason).Distinct(StringComparer.Ordinal).ToArray();
+        if (reasons.Length == 0) return NobodyNamedReason;
+        if (reasons.Length == 1) return reasons[0] == VideoOffCode ? "Tile names: the named people have their video off, so there is no tile to name yet." : "Tile names: " + TileSkipText(reasons[0]) + ".";
+        return "Tile names: none could be shown (" + string.Join("; ", reasons.Select(TileSkipText)) + ").";
     }
 
     private async Task<NativeGraphicsOperationResult> HideTileNames(string rowId, CancellationToken cancellation)
@@ -129,6 +142,7 @@ public sealed partial class GraphicsPlayoutService
         lock (_showsInFlight) foreach (var id in TileIds(rowId)) _showsAwaitingProgram.Remove(id);
         var sent = await Send("graphics.group.trigger", new() { ["slotGroup"] = rowId, ["action"] = "hide" }, cancellation);
         if (!sent.Accepted && sent.Reason == "graphics-group-empty") return new() { Accepted = true, Reason = "Tile names are not up." };
+        if (sent.Accepted) _tileGroupDown.Add(rowId); // down until the next explicit Show: a joiner during or after the exit is never shown
         return sent.Accepted ? sent with { Reason = "Tile names hidden." } : sent;
     }
 
@@ -137,108 +151,215 @@ public sealed partial class GraphicsPlayoutService
         await _library.LoadAsync();
         if (TileRow(rowId) is not { } row) return Refuse("That playlist row is not a Tile names row.");
         if (PlatesOf(rowId).Count == 0) return Refuse(NobodyNamedReason);
-        NativeGraphicsOperationResult last = Refuse(NobodyNamedReason); var cued = 0;
+        // Per person, like Show: cue everyone who can be cued, skip the rest with their own reasons, never stop half way.
+        var skips = new List<GraphicsTileNameSkip>(); NativeGraphicsOperationResult? failure = null; var cued = 0; NativeGraphicsOperationResult last = Refuse(NobodyNamedReason);
+        var state = Available(); var free = CoreInstanceCap - state.Instances.Count;
         foreach (var plate in PlatesOf(rowId).ToArray()) {
-            last = await Cue(GraphicsTileNames.Entry(row, plate), cancellation);
-            if (!last.Accepted) return last;
-            cued++;
+            if (NotStageable(state, plate, InstanceIdFor(rowId, plate.SourceId), ref free) is { } why) { skips.Add(new(plate.SourceId, why)); continue; }
+            var result = await Cue(GraphicsTileNames.Entry(row, plate), cancellation);
+            if (!result.Accepted) { skips.Add(new(plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason)); failure ??= result; continue; }
+            last = result; cued++;
         }
-        return last with { Reason = cued == 1 ? "1 name plate cued; it rides the next Take." : $"{cued} name plates cued; they ride the next Take." };
+        lock (_tileLock) _tileExtraSkips[rowId] = skips; PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
+        if (cued == 0) return failure ?? Refuse(NoneStageableReason(skips));
+        var names = PlatesOf(rowId).ToDictionary(p => p.SourceId, p => p.Name, StringComparer.Ordinal);
+        var skipped = skips.Count == 0 ? "" : $"; {skips.Count} skipped: " + string.Join(", ", skips.Select(s => $"{(names.GetValueOrDefault(s.SourceId) is { Length: > 0 } n ? n : s.SourceId)} ({TileSkipText(s.Reason)})"));
+        return last with { Reason = (cued == 1 ? "Cued 1 tile name" : $"Cued {cued} tile names") + skipped + (skips.Count == 0 ? "; they ride the next Take." : ".") };
     }
 
     /// <summary>Ensure each plate within the core's instance cap: as many as fit, each person left out gets an honest reason. A plate that
-    /// already exists needs no room. Returns how many are ready and the first refusal (for the case where none is).</summary>
-    private async Task<(int Ready, NativeGraphicsOperationResult? Failure)> EnsurePlates(GraphicsPlaylistRow row, CancellationToken cancellation)
+    /// already exists needs no room. Returns how many are ready, the skips and the first refusal (for the case where none is).</summary>
+    private async Task<(int Ready, IReadOnlyList<GraphicsTileNameSkip> Skips, NativeGraphicsOperationResult? Failure)> EnsurePlates(GraphicsPlaylistRow row, CancellationToken cancellation)
     {
         var skips = new List<GraphicsTileNameSkip>(); NativeGraphicsOperationResult? failure = null; var ready = 0;
         var state = Available(); var free = CoreInstanceCap - state.Instances.Count;
         foreach (var plate in PlatesOf(row.Id).ToArray()) {
-            var id = InstanceIdFor(row.Id, plate.SourceId);
-            if (state.Instances.All(i => i.InstanceId != id)) {
-                if (free <= 0) { skips.Add(new(plate.SourceId, NoRoomCode)); continue; }
-                free--;
-            }
+            if (NotStageable(state, plate, InstanceIdFor(row.Id, plate.SourceId), ref free) is { } why) { skips.Add(new(plate.SourceId, why)); continue; }
             var result = await Ensure(GraphicsTileNames.Entry(row, plate), cancellation);
             if (!result.Accepted) { skips.Add(new(plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason)); failure ??= result; continue; }
             ready++;
         }
-        _tileExtraSkips[row.Id] = skips; PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
-        return (ready, failure);
+        lock (_tileLock) _tileExtraSkips[row.Id] = skips; PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
+        return (ready, skips, failure);
     }
 
     // ---- who changed: roster and names ---------------------------------------------------
-    /// <summary>Keep plates in step with the roster and the names, serialized by the playout gate (never on the press path). Joiners while
-    /// the group is up are shown alone; a rename of a drawn plate becomes a draft (the row turns amber), of an armed plate goes to
-    /// Program guarded by <c>whileUndrawn</c>; a person who left is removed once their plate is not presented; a hidden person's plate
-    /// is hidden with its own exit.</summary>
-    public async Task SyncTileNamesAsync(CancellationToken cancellation = default)
+    /// <summary>Passes the background sync has run (coalesced: a burst of roster changes is one running pass plus at most one more).</summary>
+    public int TileSyncPasses { get; private set; }
+    private readonly object _syncLock = new();
+    private bool _syncRunning, _syncDirty;
+    private TaskCompletionSource? _syncDone;
+    private readonly HashSet<string> _tileGroupDown = new(StringComparer.Ordinal);
+    private readonly object _tileLock = new();
+    /// <summary>The Program and Preview scene ids (set by the view model): a Tile names row tied to one of them is "in use" (armed), so
+    /// its plates are pre-created; otherwise its hidden plates are released so other rows have room in the core's 32 instances.</summary>
+    public Func<IReadOnlyCollection<string>>? CurrentSceneIds { get; set; }
+
+    /// <summary>Keep plates in step with the roster and the names. Coalesced: one running pass and at most one pending (latest state wins).
+    /// The pass runs on the caller's context (no thread hop: it raises UI events) and takes the playout gate one step at a time (one
+    /// plate, or one sweep), so an operator Show or Hide waits at most for the step in flight, never for queued passes. Joiners while the
+    /// group is up are shown alone; a rename of a drawn plate becomes a draft (the row turns amber), of an armed plate goes to Program
+    /// guarded by <c>whileUndrawn</c>; a person who left is removed once their plate is not presented; a hidden person's plate is
+    /// hidden with its own exit; a row not in use holds no hidden plates; a deleted row's plates are removed.</summary>
+    public Task SyncTileNamesAsync(CancellationToken cancellation = default)
     {
-        if (Playlist.All(r => !IsTileNamesRow(r)) || _observe() is not { CoreEpoch.Length: > 0 }) return;
-        await _gate.WaitAsync(cancellation).ConfigureAwait(false);
-        var changed = false;
-        try {
-            foreach (var row in Playlist.Where(IsTileNamesRow).ToArray())
-                changed |= await SyncRow(row, cancellation);
+        TaskCompletionSource done;
+        lock (_syncLock) {
+            _syncDirty = true;
+            if (_syncRunning) return _syncDone!.Task;
+            _syncRunning = true; done = _syncDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
-        catch (InvalidOperationException ex) { Status = ex.Message; changed = true; }
-        catch (OperationCanceledException) { }
-        finally { _gate.Release(); }
+        _ = SyncLoop(done, cancellation);
+        return done.Task;
+    }
+
+    private async Task SyncLoop(TaskCompletionSource done, CancellationToken cancellation)
+    {
+        try {
+            while (true) {
+                lock (_syncLock) { if (!_syncDirty) { _syncRunning = false; break; } _syncDirty = false; }
+                TileSyncPasses++;
+                await SyncPass(cancellation);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { lock (_syncLock) _syncRunning = false; }
+        finally { done.TrySetResult(); }
+    }
+
+    private async Task SyncPass(CancellationToken cancellation)
+    {
+        if (_observe() is not { CoreEpoch.Length: > 0 }) return;
+        await _library.LoadAsync();
+        RecomputeTilePlates();
+        var changed = await Step(SweepOrphans, cancellation);
+        foreach (var row in Playlist.Where(IsTileNamesRow).ToArray()) {
+            lock (_tileLock) _tileExtraSkips[row.Id] = [];
+            foreach (var plate in PlatesOf(row.Id).ToArray())
+                changed |= await Step(token => SyncPlate(row.Id, plate.SourceId, token), cancellation);
+            changed |= await Step(token => SweepLeavers(row.Id, token), cancellation);
+            PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
+        }
         Observe(_observe());
         if (changed) Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private async Task<bool> SyncRow(GraphicsPlaylistRow row, CancellationToken cancellation)
+    /// <summary>One unit of sync work under the playout gate. A core change or an unavailable core ends the step quietly (it is
+    /// background work: never an operator-facing status).</summary>
+    private async Task<bool> Step(Func<CancellationToken, Task<bool>> work, CancellationToken cancellation)
     {
-        await _library.LoadAsync();
-        RecomputeTilePlates();
-        var state = Available(); var epoch = _epoch = state.CoreEpoch; var changed = false;
-        var prefix = InstancePrefix + row.Id + "-";
-        NativeGraphicsInstance[] Mine(NativeGraphicsState s) => [.. s.Instances.Where(i => i.Tile is not null && i.InstanceId.StartsWith(prefix, StringComparison.Ordinal))];
-        var mine = Mine(state);
-        var groupUp = mine.Any(i => IsPresented(i) || IsArmed(i)) || ShowsPending(row.Id).Count > 0;
-        var plates = PlatesOf(row.Id).ToArray(); var skips = new List<GraphicsTileNameSkip>();
-        var free = CoreInstanceCap - state.Instances.Count;
-        foreach (var plate in plates) {
-            var id = InstanceIdFor(row.Id, plate.SourceId); var entry = GraphicsTileNames.Entry(row, plate);
-            var existing = mine.FirstOrDefault(i => i.InstanceId == id);
-            if (existing is null) {
-                if (free <= 0) { skips.Add(new(plate.SourceId, NoRoomCode)); continue; }
-                free--;
-            }
-            else if (IsArmed(existing) && ProgramTextDiffers(existing, plate)) {
-                // Ruling 6: an undrawn plate takes the rename straight to Program; the core refuses once it is drawn.
-                var wanted = PlateFields(plate, existing);
-                var guarded = await Send("graphics.instance.update", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision, ["target"] = "program",
-                    ["whileUndrawn"] = true, ["fields"] = JsonSerializer.SerializeToElement(wanted, Json) }, cancellation);
-                if (guarded.Accepted) { changed = true; if (guarded.CurrentRevision > 0 && Installed(row, existing, state) is { } installed) RecordAired(epoch, id, guarded.CurrentRevision, RowFields(row, entry, installed)); continue; }
-                // graphics-plate-drawn (or any refusal): the draft path, the row turns amber and waits for Update.
-            }
-            var before = existing?.Revision ?? 0;
-            var result = await Ensure(entry, cancellation);
-            if (!result.Accepted) { skips.Add(new(plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason)); continue; }
-            changed |= result.CurrentRevision != before || existing is null;
-            var current = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
-            // A new plate, or a person un-hidden, while the group is up: shown alone (no group trigger, the others are untouched).
-            if (groupUp && current is not null && current.Visibility == "hidden" && !current.ShowPending && !IsArmed(current) && !IsPresented(current) && !ShowsPending(row.Id).Contains(id)) {
-                var shown = await Send("graphics.instance.trigger", new() { ["instanceId"] = id, ["expectedRevision"] = current.Revision, ["action"] = "show" }, cancellation);
-                if (shown.Accepted) { lock (_showsInFlight) _showsAwaitingProgram[id] = (_utcNow(), epoch); changed = true; }
-            }
+        await _gate.WaitAsync(cancellation);
+        try { return await work(cancellation); }
+        catch (InvalidOperationException) { return false; }
+        catch (OperationCanceledException) { return false; }
+        finally { _gate.Release(); }
+    }
+
+    private NativeGraphicsInstance[] PlatesInCore(NativeGraphicsState state, string rowId) =>
+        [.. state.Instances.Where(i => i.Tile is not null && i.InstanceId.StartsWith(InstancePrefix + rowId + "-", StringComparison.Ordinal))];
+
+    /// <summary>Up for group intent: drawn or armed and not on its way out. The core reports <c>exiting</c> while a plate leaves.</summary>
+    private static bool IsUp(NativeGraphicsInstance i) => (IsPresented(i) || IsArmed(i)) && i.Visibility != "exiting";
+
+    private bool GroupUp(string rowId, IEnumerable<NativeGraphicsInstance> mine)
+    {
+        var all = mine as NativeGraphicsInstance[] ?? [.. mine];
+        // The operator's Hide holds the group down while its plates exit; once none is exiting the intent is spent.
+        if (_tileGroupDown.Contains(rowId)) { if (all.Any(i => i.Visibility == "exiting")) return false; _tileGroupDown.Remove(rowId); }
+        return all.Any(IsUp) || ShowsPending(rowId).Count > 0;
+    }
+
+    /// <summary>The row is in use when its plates are on air, armed or cued, a Show is pending, or it is tied to the Program or Preview scene.</summary>
+    private bool RowInUse(GraphicsPlaylistRow row, IEnumerable<NativeGraphicsInstance> mine)
+    {
+        if (mine.Any(i => IsUp(i) || i.CueRevision > 0 || i.ShowPending) || ShowsPending(row.Id).Count > 0) return true;
+        if (row.SceneTies is not { } ties || CurrentSceneIds?.Invoke() is not { } current) return false;
+        var tied = ties.Scenes.Select(t => t.SceneId).ToHashSet(StringComparer.Ordinal);
+        return ties.Mode == GraphicsSceneTies.Only ? current.Any(tied.Contains) : current.Any(id => !tied.Contains(id));
+    }
+
+    /// <summary>Plates whose Tile names row no longer exists (deleted or replaced) are removed.</summary>
+    private async Task<bool> SweepOrphans(CancellationToken cancellation)
+    {
+        var state = Available(); _epoch = state.CoreEpoch; var rows = Playlist.Where(IsTileNamesRow).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var changed = false;
+        foreach (var orphan in state.Instances.Where(i => i.Tile is not null && i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && !rows.Contains(i.SlotGroup)).ToArray()) {
+            var removed = await Send("graphics.instance.remove", new() { ["instanceId"] = orphan.InstanceId, ["expectedRevision"] = orphan.Revision }, cancellation);
+            changed |= removed.Accepted;
         }
-        // People no longer plates: left, unassigned, hidden or renamed to nothing.
-        var hiddenIds = (row.HiddenSourceIds ?? []).ToHashSet(StringComparer.Ordinal);
-        foreach (var leaver in Mine(Current(epoch)).Where(i => plates.All(p => InstanceIdFor(row.Id, p.SourceId) != i.InstanceId))) {
+        return changed;
+    }
+
+    /// <summary>The honest per-person reason a plate cannot be staged now, or null: no live video to bind, or no free core instance.</summary>
+    private static string? NotStageable(NativeGraphicsState state, GraphicsTileNamePlate plate, string id, ref int free)
+    {
+        if (state.Instances.Any(i => i.InstanceId == id)) return null;
+        if (!state.Sources.Any(s => s.VideoOn && s.Identity?.SourceId == plate.SourceId)) return VideoOffCode;
+        if (free <= 0) return NoRoomCode;
+        free--; return null;
+    }
+
+    private async Task<bool> SyncPlate(string rowId, string sourceId, CancellationToken cancellation)
+    {
+        if (TileRow(rowId) is not { } row || PlatesOf(rowId).FirstOrDefault(p => p.SourceId == sourceId) is not { } plate) return false;
+        var state = Available(); var epoch = _epoch = state.CoreEpoch;
+        var mine = PlatesInCore(state, rowId);
+        var id = InstanceIdFor(rowId, sourceId); var entry = GraphicsTileNames.Entry(row, plate);
+        var existing = mine.FirstOrDefault(i => i.InstanceId == id);
+        var inUse = RowInUse(row, mine);
+        if (!inUse) {
+            // Not on air, cued or tied to the current scenes: release a hidden plate so other rows have room.
+            if (existing is not null && !IsPresented(existing) && !IsArmed(existing) && !existing.ShowPending && existing.Visibility != "exiting") {
+                var released = await Send("graphics.instance.remove", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision }, cancellation);
+                return released.Accepted;
+            }
+            if (existing is null) return false;
+        }
+        var groupUp = GroupUp(rowId, mine);
+        var free = CoreInstanceCap - state.Instances.Count;
+        if (NotStageable(state, plate, id, ref free) is { } why) { AddSkip(rowId, plate.SourceId, why); return false; }
+        if (existing is not null && IsArmed(existing) && ProgramTextDiffers(existing, plate)) {
+            // Ruling 6: an undrawn plate takes the rename straight to Program; the core refuses once it is drawn.
+            var guarded = await Send("graphics.instance.update", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision, ["target"] = "program",
+                ["whileUndrawn"] = true, ["fields"] = JsonSerializer.SerializeToElement(PlateFields(plate, existing), Json) }, cancellation);
+            if (guarded.Accepted) { if (guarded.CurrentRevision > 0 && Installed(row, existing, state) is { } installed) RecordAired(epoch, id, guarded.CurrentRevision, RowFields(row, entry, installed)); return true; }
+            // graphics-plate-drawn (or any refusal): the draft path, the row turns amber and waits for Update.
+        }
+        var before = existing?.Revision ?? 0;
+        var result = await Ensure(entry, cancellation);
+        if (!result.Accepted) { AddSkip(rowId, plate.SourceId, result.Reason == "instance-capacity" ? NoRoomCode : result.Reason); return false; }
+        var changed = result.CurrentRevision != before || existing is null;
+        var current = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
+        // A new plate, or a person un-hidden, while the group is up (and the operator has not hidden it): shown alone, no group trigger.
+        if (groupUp && current is not null && current.Visibility == "hidden" && !current.ShowPending && !IsArmed(current) && !IsPresented(current) && !ShowsPending(rowId).Contains(id)) {
+            var shown = await Send("graphics.instance.trigger", new() { ["instanceId"] = id, ["expectedRevision"] = current.Revision, ["action"] = "show" }, cancellation);
+            if (shown.Accepted) { lock (_showsInFlight) _showsAwaitingProgram[id] = (_utcNow(), epoch); changed = true; }
+        }
+        return changed;
+    }
+
+    private void AddSkip(string rowId, string sourceId, string reason)
+    {
+        lock (_tileLock) { if (!_tileExtraSkips.TryGetValue(rowId, out var list)) _tileExtraSkips[rowId] = list = []; if (list.All(s => s.SourceId != sourceId)) list.Add(new(sourceId, reason)); }
+    }
+
+    /// <summary>People no longer plates: left, unassigned, hidden or renamed to nothing.</summary>
+    private async Task<bool> SweepLeavers(string rowId, CancellationToken cancellation)
+    {
+        if (TileRow(rowId) is not { } row) return false;
+        var state = Available(); _epoch = state.CoreEpoch; var changed = false;
+        var plates = PlatesOf(rowId); var hiddenIds = (row.HiddenSourceIds ?? []).ToHashSet(StringComparer.Ordinal);
+        foreach (var leaver in PlatesInCore(state, rowId).Where(i => plates.All(p => InstanceIdFor(rowId, p.SourceId) != i.InstanceId))) {
             var source = leaver.Binding?.SourceId ?? "";
-            if ((IsPresented(leaver) || IsArmed(leaver)) && hiddenIds.Contains(source)) {
+            if ((IsPresented(leaver) || IsArmed(leaver)) && leaver.Visibility != "exiting" && hiddenIds.Contains(source)) {
                 var hidden = await Send("graphics.instance.trigger", new() { ["instanceId"] = leaver.InstanceId, ["expectedRevision"] = leaver.Revision, ["action"] = "hide" }, cancellation);
                 changed |= hidden.Accepted;
             }
-            else if (!IsPresented(leaver) && !IsArmed(leaver) && !leaver.ShowPending && leaver.Visibility != "building-out") {
+            else if (!IsPresented(leaver) && !IsArmed(leaver) && !leaver.ShowPending && leaver.Visibility != "exiting") {
                 var removed = await Send("graphics.instance.remove", new() { ["instanceId"] = leaver.InstanceId, ["expectedRevision"] = leaver.Revision }, cancellation);
                 changed |= removed.Accepted;
             }
             // Presented otherwise (their tile is still drawn, or fading): left to the core, removed after the group's next Hide.
         }
-        _tileExtraSkips[row.Id] = skips; PublishTileSkips(Playlist.Where(IsTileNamesRow).ToArray());
         return changed;
     }
 
@@ -246,7 +367,7 @@ public sealed partial class GraphicsPlayoutService
     private static Dictionary<string, JsonElement> PlateFields(GraphicsTileNamePlate plate, NativeGraphicsInstance instance)
     {
         var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["name"] = JsonSerializer.SerializeToElement(plate.Name) };
-        if (plate.HasTitle && !instance.TemplateId.EndsWith("-compact", StringComparison.Ordinal)) fields["title"] = JsonSerializer.SerializeToElement(plate.Title);
+        if (!instance.TemplateId.EndsWith("-compact", StringComparison.Ordinal)) fields["title"] = JsonSerializer.SerializeToElement(plate.Title); // a cleared title is sent as "".
         return fields;
     }
 

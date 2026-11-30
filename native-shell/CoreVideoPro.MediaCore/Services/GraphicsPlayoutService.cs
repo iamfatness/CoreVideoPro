@@ -522,7 +522,7 @@ public sealed partial class GraphicsPlayoutService
             (templateId, version) = plate.HasTitle ? (pair.Full, pair.FullVersion) : (pair.Compact, pair.CompactVersion);
             (compactId, compactVersion) = (pair.Compact, pair.CompactVersion);
             if (existingPlate is not null && (existingPlate.TemplateId != templateId || existingPlate.TemplateVersion != version)) {
-                if (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending) (templateId, version) = (existingPlate.TemplateId, existingPlate.TemplateVersion);
+                if (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending || existingPlate.CueRevision > 0) (templateId, version) = (existingPlate.TemplateId, existingPlate.TemplateVersion);
                 else {
                     // Not aired: a title added or removed means the other template. Replace the plate (nothing on screen changes).
                     var removed = await Send("graphics.instance.remove", new() { ["instanceId"] = existingPlate.InstanceId, ["expectedRevision"] = existingPlate.Revision }, cancellation);
