@@ -1661,6 +1661,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         Overlays = new OverlaysViewModel(this);
         MagicScene = new global::CoreVideoPro.WinUI.ViewModels.MagicScene.MagicSceneCoordinator(this);
         MagicScene.PropertyChanged += OnMagicScenePropertyChanged;
+        BackUpBeforeTheFirst130Launch(); // programme final review I2: before anything can migrate or write a 1.3-only row
         LoadProductionOutputPreferences();
         InitializeGraphicsCatalog();
         _ = MigrateLegacyOverlaysAsync();

@@ -35,10 +35,13 @@ public sealed partial class StudioViewModel
     public IColourSampler ColourSampler => _colourSampler ??= new GraphicsColourSampler(() => _bridge.Running,
         (commands, cancellation) => _bridge.SyncAsync(commands, cancellationToken: cancellation));
 
+    /// <summary>The show's graphics document: <c>%LOCALAPPDATA%\CoreVideoPro\graphics\default.json</c> (or COREVIDEO_GRAPHICS_DOCUMENT_PATH).</summary>
+    private static string GraphicsDocumentPath => Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH") ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics", "default.json");
+
     private GraphicsWorkspaceLibrary CreateGraphicsLibrary()
     {
-        var documentPath = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH") ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics", "default.json");
+        var documentPath = GraphicsDocumentPath;
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(documentPath), GraphicsWorkspace);
         // Graphics styles slice 1: the app default palette lives beside the show document and is
         // seeded once from the legacy brand kit (a never-edited kit seeds the stock look).

@@ -79,7 +79,7 @@ Windows. The macOS app has its own version line above.
 - **Graphics slots.** A graphic now claims a place on screen: showing a second Lower third replaces the first, a bug and a clock coexist, and a full-screen card (the Sponsor row) hides the Lower third and restores it when it leaves. Each row has a default slot by kind (override in Manage or the row menu, or Stack instead), the rail says "will replace ..." before every Show, and hidden graphics show as held chips. Two show settings choose overlap or wait when replacing and whether a Lower third hides Tile names. Held rows are reported to Companion and OSC.
 - **Row thumbnails.** Rail and Manage rows show a small picture rendered by the core from the row's template and text. The pictures travel in their own request, fetched only when one changes, so no operator command or status update carries them.
 - **Graphics template catalog off the reply path.** On Windows the template library (about 184 KB) no longer rides every graphics command reply and status update; the shell fetches only the templates that changed, in the background, so operator presses are not slowed by it. The Mac shell is unchanged.
-- **Smart tile names.** A Tile names row puts a designed name plate on each named person in a multi-up scene, placed by the core every frame so plates follow swapped tiles and screen shares get none. Plates use the pack's own tile-name style (all seven packs), switch to a compact plate when the tile is under 180 px or the full plate does not fit (a 16-up is compact), and disappear under 90 px. Names come from Sources, then Zoom; junk names (device names, emoji, e-mail) are flagged with Fix name, and Hide tile name removes one person. On a one-up scene the row stays armed and appears on the next multi-up cut. A rename of a plate on air waits for Update on air. Names leave with the picture on any scene change; the 200 ms fade is for joins and leaves inside a scene. Show and Hide are one group command; layouts, scene ties, Companion and OSC (armed) work with the row, and the rail has a People list and one grouped ON AIR chip. "Name each tile" becomes a one-time tie of this row to those scenes (backup `pre-name-each-tile`). The limit on graphics on screen rises from 8 to 32.
+- **Smart tile names.** A Tile names row puts a designed name plate on each named person in a multi-up scene, placed by the core every frame so plates follow swapped tiles and screen shares get none. Plates use the pack's own tile-name style (all seven packs), switch to a compact plate when the tile is under 180 px or the full plate does not fit (a 16-up is compact), and disappear under 90 px. Names come from Sources, then Zoom; junk names (device names, emoji, e-mail) are flagged with Fix name, and Hide tile name removes one person. On a one-up scene the row stays armed and appears on the next multi-up cut. A rename of a plate on air waits for Update on air. Names leave with the picture on any scene change; the 200 ms fade is for joins and leaves inside a scene. Show and Hide are one group command; layouts, scene ties, Companion and OSC (armed) work with the row, and the rail has a People list and one grouped ON AIR chip. "Name each tile" becomes a one-time tie of this row to those scenes (backup `pre-name-each-tile`). The core now holds up to 32 graphics (on air, cued, held or armed), up from 8.
 - **Shot layouts refuse graphics that would hide each other.** A layout whose rows cannot both be on air after one Take (a
   Full screen with a Lower third or Tile names, or a Lower third with Tile names while "Lower third hides tile names" is on) is
   disabled with the reason and refused before its scene is staged, instead of claiming both ride the Take.
@@ -93,6 +93,11 @@ Windows. The macOS app has its own version line above.
   replay of the entrance. Edits stay in Preview until you do.
 - **Web page and Caption rows**, and **Q&A and Headline rows** when the show engine is on, sit in the same list with the same
   buttons. Nothing is shown automatically; a new question waits for Approve, and on air it asks for Update.
+- **A full show never stops on the graphics limit.** Hidden graphics stay loaded in the core, so a busy show can reach its 32. A Cue or
+  Show that would go past it first releases one hidden graphic nothing is using (least recently used first; never one on air, cued,
+  held, automated, tied to the Program or Preview scene, or a Tile names plate in use) and tries again; Hide releases an ordinary
+  graphic after its exit when the core is nearly full. If nothing can be released the refusal says "The show already has 32 graphics
+  loaded. Hide or remove one, then try again." everywhere (rail, Companion, OSC, control API), never the core's code.
 - **Companion** gets a toggle, Cue and Update preset per graphic with red (on Program), green (cued) and amber (update waiting)
   feedback, plus `graphics.row.toggle`, `graphics.row.update`, `graphics.palette.updateOnAir`, `graphics.layout.cancel` and
   `graphics.data.publish` actions.
@@ -107,14 +112,32 @@ Windows. The macOS app has its own version line above.
   only while the core shows its text. Duplicate is not offered on Web page and Caption rows: one row drives one graphic.
 - A second F-key, Companion or API press while a graphic is still coming up hides it once it lands, instead of replaying the
   entrance. Keyboard focus stays on the rail button you pressed while the rail updates.
+- Arming scene-tied graphics (after a core restart, a palette edit or a roster change) no longer makes F-key presses wait for it: a press
+  runs between two arm steps.
+- A style-pack graphic cued while the template library is still loading (just after a start or a core restart) plays its pack's own
+  entrance, not the default fade.
 - **Right-click and jump to edit.** Right-click (or the Menu key) a source row, multiview tile, scene button, graphic row or chip, shot layout, Program or Preview monitor, or audio strip for a menu of what you can do with it, and Edit… takes you to where it is edited. Back (or Alt+Left) returns to Studio as it was, including the scene on Preview. Anything that changes Program says so in its label, such as Hide <name> from Program and Mute (Program audio). Disabled items say why. New `ui.edit.open` and `ui.edit.back` control actions (Windows only). Shift+F10 is still shot layout 10. There is no Snapshot item yet.
 
 ### Upgrade notes
 
-- **Rolling back to v1.2.0 or older needs the pre-Tile names backup.** The Tile names change writes a `tileNames` row, which
-  v1.2.0 cannot read: it would open the graphics document read-only and empty. To roll back, quit CoreVideo Pro, replace
-  `graphics.json` with `graphics.json.pre-tile-names-<yyyyMMddHHmmss>.bak` from the same folder (rename it), then start the older
-  build. Graphics changes made after the upgrade are not in the backup.
+- **The first launch of 1.3.0 keeps a copy of your 1.2 files.** Before any upgrade step or any new kind of graphics row is
+  written, it copies, once:
+  - the graphics document `%LOCALAPPDATA%\CoreVideoPro\graphics\default.json` to `default.json.pre-1.3.0-<yyyyMMddHHmmss>.bak`;
+  - the production settings `production-output-preferences.json` (in the app's local data folder:
+    `%LOCALAPPDATA%\Packages\<CoreVideo Pro package>\LocalState` for the installed app, else `%LOCALAPPDATA%\CoreVideoPro`) to
+    `production-output-preferences.json.pre-1.3.0-<yyyyMMddHHmmss>.bak`.
+
+  Each copy sits beside its original. launch.log lists both paths (`upgrade: pre-1.3.0 backup: ...`), and the first upgrade notice in
+  Manage names them. If a copy cannot be written, the upgrade steps wait and the next launch tries again.
+- **Why you need it to go back.** v1.2.0 cannot read Web page, Caption or Tile names rows. 1.3 creates them by hand, from
+  `graphics.caption.set` (Companion or a script), from a browser overlay, and in the Tile names and Name each tile upgrade steps. With
+  any of them in the document, v1.2.0 opens graphics read-only and empty. 1.3 also removes the converted legacy overlays and the
+  per-scene "Name each tile" option from the production settings.
+- **Rolling back to v1.2.0.** Quit CoreVideo Pro. In each folder above, rename the current file aside (for example to
+  `default.json.1.3`), then rename the `.pre-1.3.0-<yyyyMMddHHmmss>.bak` copy to the original name (`default.json`,
+  `production-output-preferences.json`). Then install and start v1.2.0. Anything you changed in graphics or settings after the
+  upgrade is lost, including every Web page, Caption and Tile names row. The older per-step copies (`default.json.pre-tile-names-*.bak`,
+  `default.json.pre-name-each-tile-*.bak`) were taken later, so use the `pre-1.3.0` copies.
 
 ### Removed
 

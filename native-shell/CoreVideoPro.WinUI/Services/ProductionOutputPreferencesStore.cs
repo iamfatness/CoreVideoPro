@@ -527,6 +527,9 @@ public sealed class FileProductionOutputPreferencesStore : IProductionOutputPref
         _unprotectSecret = unprotectSecret;
     }
 
+    /// <summary>The preferences file (the pre-1.3.0 upgrade backup copies it, programme final review I2).</summary>
+    public string FilePath => _file.Path;
+
     public void Save(ProductionOutputPreferences preferences) => _file.Locked(() =>
     {
         SaveLocked(preferences);

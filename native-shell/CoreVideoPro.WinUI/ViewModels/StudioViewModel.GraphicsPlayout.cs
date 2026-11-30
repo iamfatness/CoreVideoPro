@@ -184,6 +184,7 @@ public sealed partial class StudioViewModel
         if (_tileNamesMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
         var document = GraphicsLibrary.Document;
         if (document.TileNamesMigrated || document.Playlist.Count == 0 || document.ShotLayouts.Count == 0) return;
+        if (!PreUpgradeBackupReady("graphics: Tile names migration")) { _tileNamesMigrationAttempted = true; return; }
         _tileNamesMigrationAttempted = true;
         _ = MigrateTileNamesAsync(document);
     }
@@ -197,7 +198,7 @@ public sealed partial class StudioViewModel
             // and the flag together; every line, including the backup path, goes to launch.log.
             var notice = await GraphicsTileNamesMigration.ApplyAsync(GraphicsLibrary, PersonRoutesInScene,
                 line => LaunchLog.Write("graphics: Tile names migration: " + line), DateTime.Now);
-            if (notice.Length > 0) TileNamesMigrationNotice = notice;
+            if (notice.Length > 0) TileNamesMigrationNotice = WithPreUpgradeBackupNote(notice);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -239,6 +240,7 @@ public sealed partial class StudioViewModel
         }
         if (TileNamesSceneMigration.WaitsForTileNamesMigration(_tileNamesMigrationRunning, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.Playlist.Count, document.ShotLayouts.Count)) return;
         _nameEachTileMigrationAttempted = true;
+        if (!PreUpgradeBackupReady("graphics: Name each tile migration")) return;
         _ = MigrateNameEachTileAsync();
     }
 
@@ -249,7 +251,7 @@ public sealed partial class StudioViewModel
             var scenes = Scenes.Select(s => (s.Id, s.Name, s.DynamicGallery?.NameEachTile ?? false)).ToArray();
             var result = await TileNamesSceneMigrationRunner.RunAsync(GraphicsLibrary, scenes, GraphicsDefaultTileNameTemplate,
                 line => LaunchLog.Write("graphics: Name each tile migration: " + line), DateTime.Now);
-            if (result.Notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? result.Notice : TileNamesMigrationNotice + " " + result.Notice;
+            if (result.Notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? WithPreUpgradeBackupNote(result.Notice) : TileNamesMigrationNotice + " " + WithPreUpgradeBackupNote(result.Notice);
             if (result.Saved) ReconcileLegacyNameLines();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

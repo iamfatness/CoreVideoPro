@@ -17,6 +17,7 @@ public sealed partial class StudioViewModel
     internal async Task MigrateLegacyOverlaysAsync()
     {
         if (_legacyOverlaysMigrated) return;
+        if (!PreUpgradeBackupReady("legacy-overlays")) return;
         try
         {
             await GraphicsLibrary.LoadAsync();
