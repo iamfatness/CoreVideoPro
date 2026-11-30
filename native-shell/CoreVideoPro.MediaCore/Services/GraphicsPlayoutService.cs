@@ -17,10 +17,11 @@ public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string
 /// shell-observed (first seen on Program; the deadline the shell armed), not core-reported. Held (P2) is "" for a graphic
 /// on Program or Preview, "suspended" (under a Full screen or a Lower third) or "waiting" (for an exit to finish);
 /// HeldBy is the label of the first suspender or of the graphic it waits for ("hidden in this scene" for the core's "@scene" hold).
-/// WithScene (P3) marks a Preview chip the core shows only because the next cut brings it (tiePreview): "with &lt;scene&gt;".</summary>
+/// WithScene (P3) marks a Preview chip that exists because of the next cut's scene ("with &lt;scene&gt;"): an entering tied row the core
+/// marks tiePreview, or (Stays) a tied row on Program that is also tied to the Preview scene and so stays on air through the cut.</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
     long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "",
-    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "", bool WithScene = false);
+    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "", bool WithScene = false, bool Stays = false);
 
 /// <summary>Strip truth derived ONLY from <see cref="NativeGraphicsState.Instances"/>:
 /// never from a locally accepted command. Program = ProgramRevision>0 and not
@@ -89,7 +90,11 @@ public sealed partial class GraphicsPlayoutService
     public bool IsRowPending(string rowId) { lock (_pendingIds) return _pendingIds.Keys.Any(id => (RowOf(id)?.Id ?? id) == rowId); }
     /// <summary>The core's refusal text for the newest refused operation on this row (or Design instance id), non-null for
     /// <see cref="RefusalVisible"/> after the refusal; null once it expires or a later operation on the row is accepted.</summary>
-    public string? Refusal(string rowId) { lock (_refusals) return _refusals.TryGetValue(rowId, out var r) && _utcNow() - r.At < RefusalVisible && _utcNow() >= r.At ? r.Text : null; }
+    public string? Refusal(string rowId)
+    {
+        lock (_refusals) if (_refusals.TryGetValue(rowId, out var r) && _utcNow() - r.At < RefusalVisible && _utcNow() >= r.At) return r.Text;
+        return NotArmedReason(rowId); // P3: a tied row the core could not arm keeps its note until it is armed
+    }
     /// <summary>The newest refusal still visible on any row (the rail footer), or null.</summary>
     public string? NewestRefusal() { lock (_refusals) { var now = _utcNow(); return _refusals.Values.Where(r => now - r.At < RefusalVisible).OrderByDescending(r => r.At).Select(r => r.Text).FirstOrDefault(); } }
     /// <summary>Raised (with the row id) when a refusal is recorded or cleared by a later accept. UI re-reads <see cref="Refusal"/>;
@@ -420,13 +425,15 @@ public sealed partial class GraphicsPlayoutService
             OnProgram = state.Instances.Where(IsOnProgram).Select(Item).Concat(nonInstance.Select(NonInstanceItem)).ToArray(),
             // P3: a tied row the next cut brings (core tiePreview, no operator cue) is on Preview "with <scene>"; the core decides, never the shell.
             OnPreview = state.Instances.Where(i => (IsOnPreview(i) || IsTiePreview(i)) &&
-                !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(i => IsTiePreview(i) ? Item(i) with { WithScene = true } : Item(i)).Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
+                !i.InstanceId.StartsWith(GraphicsSocialPlayout.InstancePrefix, StringComparison.Ordinal)).Select(i => IsTiePreview(i) ? Item(i) with { WithScene = true } : Item(i))
+                .Concat(state.Instances.Where(i => StaysThroughCut(i, state)).Select(i => Item(i) with { WithScene = true, Stays = true }))
+                .Concat(NonInstancePreviewRows(rows).Select(NonInstanceItem)).ToArray(),
             Held = state.Instances.Where(IsHeld).Select(Item).ToArray(),
             Auto = state.Instances.Where(i => !i.InstanceId.StartsWith(InstancePrefix, StringComparison.Ordinal) && rules.Any(r => r.Enabled && r.InstanceId == i.InstanceId)).Select(Item).ToArray(),
             AutomationMode = state.Automation?.Mode ?? "manual", AutomationArmed = state.Automation?.Armed == true
         };
         var signature = next.CoreEpoch + "|" + next.AutomationMode + ":" + next.AutomationArmed + "|" +
-            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}")) +
+            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}:{i.Stays}")) +
             "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count + ":" + next.Held.Count;
         signature += "|" + string.Join('|', state.Instances.Where(i => i.CrawlPlayback.Length > 0 || RowOf(i.InstanceId, rows)?.DataBinding?.Remote == true)
             .Select(i => $"{i.InstanceId}:{i.CrawlPlayback}:{i.ProgramRevision}:{i.CrawlPendingRevision}:{i.Preparation}:{i.Warning}"));

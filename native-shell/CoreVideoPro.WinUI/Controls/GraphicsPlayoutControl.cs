@@ -276,16 +276,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         GraphicsRowFields.Typeable(row, studio.GraphicsWorkspace.State, studio.GraphicsLibrary.Document.Templates, row.Kind == GraphicsPlaylistRow.Guest ? null : TitleFieldKey(row));
 
     // ---- state ---------------------------------------------------------------------------
-    private enum AirState { Off, Preview, Program }
+    private enum AirState { Off, Preview, Program, TiePreview }
     private AirState StateOf(string instanceId)
     {
         var strip = _attached?.GraphicsStrip ?? GraphicsStripState.Empty;
         if (strip.OnProgram.Any(i => i.InstanceId == instanceId)) return AirState.Program;
-        // A tied graphic the core only previews ("with <scene>", P3) has no operator cue behind it: its row stays Off, so no Remove cue is offered
-        // for a cue that does not exist; the ON AIR strip carries its chip.
-        return strip.OnPreview.Any(i => i.InstanceId == instanceId && !i.WithScene) ? AirState.Preview : AirState.Off;
+        // A tied graphic the core previews ("with <scene>", P3) has no operator cue behind it: the same Preview dot as a cue (the strip, the
+        // header and Control count it too), but no Remove cue is offered for a cue that does not exist.
+        if (strip.OnPreview.Any(i => i.InstanceId == instanceId && !i.WithScene)) return AirState.Preview;
+        return strip.OnPreview.Any(i => i.InstanceId == instanceId) ? AirState.TiePreview : AirState.Off;
     }
-    private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Preview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
+    private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Preview or AirState.TiePreview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
     private static string Caption(GraphicsPlaylistRow row) => row.Kind switch {
         GraphicsPlaylistRow.Guest => row.FollowSources ? "Guest · names from Sources" : "Guest",
         GraphicsPlaylistRow.Title => row.HasVariants ? $"Names list · {row.Variants.Count} · hotkey steps through" : "Title", GraphicsPlaylistRow.Logo => "Logo", GraphicsPlaylistRow.LiveBug => "Live bug",

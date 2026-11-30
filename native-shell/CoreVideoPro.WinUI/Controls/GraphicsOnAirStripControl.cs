@@ -59,6 +59,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private readonly Dictionary<string, ChipView> _chipViews = new(StringComparer.Ordinal);
 
     private string _armedKey = "";
+    /// <summary>A tied graphic that stays on air through the next cut has two chips (ON AIR and its Preview "with ..." chip): the id alone is not unique.</summary>
+    private static string ViewKey(GraphicsStripItem item) => (item.Stays ? "stay:" : "") + item.InstanceId;
     /// <summary>Chips built since the control was created (the probe reads it to prove a state refresh rebuilt nothing).</summary>
     internal int ChipBuildsForProbe { get; private set; }
     private DispatcherQueueTimer? _tick;
@@ -161,21 +163,22 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var onAir = strip.OnProgram.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
         // Held chips (P2) follow the on-air ones: off air, but still the operator's to Hide. They count as presented, not as cued.
         var held = strip.Held.Select(i => (Item: i, OnAir: true, Text: CurrentText(studio, i))).ToArray();
-        var cued = strip.OnPreview.Where(i => strip.OnProgram.All(p => p.InstanceId != i.InstanceId) && strip.Held.All(h => h.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
+        var cued = strip.OnPreview.Where(i => (i.Stays || strip.OnProgram.All(p => p.InstanceId != i.InstanceId)) && strip.Held.All(h => h.InstanceId != i.InstanceId)).Select(i => (Item: i, OnAir: false, Text: CurrentText(studio, i))).ToArray();
         // A chip's key is its structure. Times are not in it: the tick rewrites them in place. Whether a time exists (and the
         // armed deadline itself) is, so a newly armed auto-hide adds its line. Pending and refusals are written in place.
         if (_signature.Length == 0) { _chipViews.Clear(); _armedKey = ""; }
         _signature = "v";
         var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as UIElement;
         var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused));
+        IReadOnlyDictionary<string, string>? tieNames = null; // read once per refresh, only if a "with ..." chip exists
         var desired = new List<ChipView>();
         foreach (var (item, air, text) in onAir.Concat(held).Concat(cued))
         {
             var dirty = air && IsDirty(playout, item);
             var key = $"{air}:{item.InstanceId}:{item.Label}:{text}:{item.Owner}:{item.RowId}:{item.SourceId}:{item.CuePending}:{item.OnAirSinceUtc?.Ticks}:{item.AutoOutDeadlineUtc?.Ticks}:{dirty}:{item.Revision}:{item.Visibility}:{item.AutoOutArmed}:{item.Held}:{item.HeldBy}:{item.WithScene}";
-            desired.Add(_chipViews.TryGetValue(item.InstanceId, out var view) && view.Key == key ? view : RailChip(item, air, text, playout, key));
+            desired.Add(_chipViews.TryGetValue(ViewKey(item), out var view) && view.Key == key ? view : RailChip(item, air, text, playout, key));
         }
-        _chipViews.Clear(); foreach (var view in desired) _chipViews[view.Item.InstanceId] = view;
+        _chipViews.Clear(); foreach (var view in desired) _chipViews[ViewKey(view.Item)] = view;
         var wanted = desired.Select(v => (UIElement)v.Chip).ToList();
         for (var i = _chips.Children.Count - 1; i >= 0; i--) if (!wanted.Contains(_chips.Children[i])) _chips.Children.RemoveAt(i);
         for (var i = 0; i < wanted.Count; i++)
@@ -202,9 +205,10 @@ public sealed class GraphicsOnAirStripControl : UserControl
             if (view.With is { } with)
             {
                 // Set only when the words changed: a Preview scene rename or change never rebuilds the chip.
-                var scene = studio.GraphicsTieSceneNames.TryGetValue(playout.TiePreviewSceneId, out var sceneName) ? sceneName : playout.TiePreviewSceneId;
+                tieNames ??= studio.GraphicsTieSceneNames;
+                var scene = tieNames.TryGetValue(playout.TiePreviewSceneId, out var sceneName) ? sceneName : playout.TiePreviewSceneId;
                 var words = scene.Length == 0 ? "" : GraphicsOperateWords.WithScene(scene);
-                if (with.Text != words) { with.Text = words; ToolTipService.SetToolTip(with, words.Length == 0 ? null : words + ": the next Take brings this graphic with the scene."); }
+                if (with.Text != words) { with.Text = words; ToolTipService.SetToolTip(with, words.Length == 0 ? null : words + (view.Item.Stays ? ": this graphic stays on air through the next Take." : ": the next Take brings this graphic with the scene.")); }
             }
             var refusal = RefusalOf(playout, view.Item);
             if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
@@ -371,7 +375,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         }
         else
         {
-            if (item.Owner == "playlist" && item.RowId.Length > 0)
+            if (item.Owner == "playlist" && item.RowId.Length > 0 && !item.Stays)
             {
                 var show = StudioBrushes.ChipButton(GraphicsOperateWords.Show); view.Gated.Add(show);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(show, GraphicsOperateWords.Show + " " + item.Label);

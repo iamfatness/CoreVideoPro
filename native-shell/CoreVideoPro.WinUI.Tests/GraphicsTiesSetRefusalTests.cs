@@ -58,4 +58,14 @@ public sealed class GraphicsTiesSetRefusalTests
         Assert.Null(StudioControlSurface.TiesSetRefusal(Guest, "except", "slides", Scenes, out var ties));
         Assert.Equal("except", ties!.Mode);
     }
+
+    [Fact] public void ASavedSetThatTheCoreRefusedReportsNotArmedWithTheReason()
+    {
+        var refused = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Reason = GraphicsOperateWords.NotArmed });
+        Assert.False(refused.Ok);
+        Assert.Equal("Saved, but not armed: " + GraphicsOperateWords.NotArmed, refused.Error);
+        var armed = StudioControlSurface.TiesArmReply(new NativeGraphicsOperationResult { Accepted = true });
+        Assert.True(armed.Ok);
+        Assert.Contains(StudioControlSurface.TiesSavedNote, armed.Data);
+    }
 }

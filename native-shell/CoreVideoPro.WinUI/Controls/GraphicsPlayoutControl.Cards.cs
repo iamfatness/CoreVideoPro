@@ -360,7 +360,7 @@ public sealed partial class GraphicsPlayoutControl
     private void ApplyButtons(InstanceView view, AirState state, bool pending)
     {
         if (view.Primary is not { } primary) return;
-        SetVisible(view.Cue, state == AirState.Off && !view.NoCue, primary);
+        SetVisible(view.Cue, state is AirState.Off or AirState.TiePreview && !view.NoCue, primary);
         SetVisible(view.Remove, state == AirState.Preview, primary);
         var label = state == AirState.Program ? GraphicsOperateWords.Hide : GraphicsOperateWords.Show;
         if (primary.Content as string != label) primary.Content = label;

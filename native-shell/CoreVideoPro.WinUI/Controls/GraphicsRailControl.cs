@@ -191,8 +191,8 @@ public sealed class GraphicsRailControl : UserControl
     {
         if (_attached is not { } studio) return;
         var strip = studio.GraphicsStrip;
-        var cued = strip.OnPreview.Where(i => strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).ToArray();
-        var signature = string.Join('|', strip.OnProgram.Select(i => "p:" + i.InstanceId + ":" + i.Label)) + "#" + string.Join('|', cued.Select(i => "c:" + i.InstanceId + ":" + i.Label));
+        var cued = strip.OnPreview.Where(i => i.Stays || strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).ToArray();
+        var signature = string.Join('|', strip.OnProgram.Select(i => "p:" + i.InstanceId + ":" + i.Label)) + "#" + string.Join('|', cued.Select(i => "c:" + (i.Stays ? "stay:" : "") + i.InstanceId + ":" + i.Label));
         if (signature == _tallySignature) return;
         _tallySignature = signature;
         _tally.Children.Clear(); _tallyIds.Clear();

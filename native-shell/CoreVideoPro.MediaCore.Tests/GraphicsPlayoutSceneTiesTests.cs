@@ -14,6 +14,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private int _capacity = 8;
+    private DateTime? _now;
 
     private static NativeGraphicsTemplate Template(string id, string family, string runtime, params string[] fields) => new() {
         TemplateId = id, TemplateVersion = 1, Name = id, Family = family, Runtime = runtime, ManifestHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id))).ToLowerInvariant(),
@@ -84,7 +85,7 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
     {
         var session = new GraphicsWorkspaceSession(Invoke, Observe); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
-        var service = new GraphicsPlayoutService(library, Invoke, Observe, (_, _) => Task.CompletedTask, () => DateTime.UtcNow, slotsEnabled: true);
+        var service = new GraphicsPlayoutService(library, Invoke, Observe, (_, _) => Task.CompletedTask, () => _now ?? DateTime.UtcNow, slotsEnabled: true);
         Assert.True(await library.SavePlaylistAsync(rows), library.Status);
         Clear();
         return (library, service);
@@ -288,5 +289,129 @@ public sealed class GraphicsPlayoutSceneTiesTests : IDisposable
         Assert.Equal("hidden until the next cut into its scenes", service.HintOf(GraphicsPlayoutService.EntryFor(row)));
         Assert.Equal(GraphicsOperateWords.HiddenUntilNextCut, service.HintOf(GraphicsPlayoutService.EntryFor(row)));
         Assert.Equal("with Interview", GraphicsOperateWords.WithScene("Interview"));
+    }
+
+    private static NativeGraphicsInstance Filler(int n) => new() { InstanceId = "design-" + n, TemplateId = "centered-title", TemplateVersion = 1, Revision = 1, Scope = "global" };
+    private void FillCore() => _state = _state with { Instances = Enumerable.Range(0, 8).Select(Filler).ToArray() };
+    private int Creates => Commands.Count(c => c.Action == "graphics.instance.create");
+
+    [Fact] public async Task ARacingArmReportsTheRefusalNotSuccess()
+    {
+        FillCore();
+        var tied = Title("title", Only("interview"));
+        var (_, service) = await Build(tied);
+        // The save's own Changed arm and the control handler's arm race: whichever runs second must not report success.
+        var results = await Task.WhenAll(service.ArmTiedRowsAsync(), service.ArmTiedRowsAsync());
+        Assert.All(results, r => { Assert.False(r.Accepted); Assert.Equal(GraphicsOperateWords.NotArmed, r.Reason); });
+        Assert.Equal(1, Creates);
+        // And later callers keep getting the truth while the row is still not armed.
+        var again = await service.ArmTiedRowsAsync();
+        Assert.False(again.Accepted);
+        Assert.Equal(1, Creates);
+    }
+
+    [Fact] public async Task NotArmedIsALastingNoteNotASixSecondFlash()
+    {
+        FillCore();
+        _now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        var tied = Title("title", Only("interview"));
+        var (_, service) = await Build(tied);
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(GraphicsOperateWords.NotArmed, service.Refusal("title"));
+        _now += TimeSpan.FromMinutes(10);
+        Assert.Equal(GraphicsOperateWords.NotArmed, service.Refusal("title"));
+        Assert.Equal(GraphicsOperateWords.NotArmed, service.NotArmedReason("title"));
+    }
+
+    [Fact] public async Task FreeingACoreSlotArmsTheRowAndClearsTheNote()
+    {
+        FillCore();
+        var tied = Title("title", Only("interview"));
+        var (_, service) = await Build(tied);
+        var raised = new List<string>(); service.RefusalChanged += raised.Add;
+        Assert.False((await service.ArmTiedRowsAsync()).Accepted);
+        raised.Clear();
+        _state = _state with { Instances = _state.Instances.Skip(1).ToArray() }; // the operator removed one graphic: the core holds 7
+        var result = await service.ArmTiedRowsAsync();
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(2, Creates);
+        Assert.Contains(_state.Instances, i => i.InstanceId == IdOf(tied));
+        Assert.Null(service.NotArmedReason("title"));
+        Assert.Null(service.Refusal("title"));
+        Assert.Contains("title", raised);
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.cue" or "graphics.instance.trigger");
+    }
+
+    [Fact] public async Task AStillFullCoreIsNotRetriedInALoop()
+    {
+        FillCore();
+        var tied = Title("title", Only("interview"));
+        var (_, service) = await Build(tied);
+        for (var i = 0; i < 5; i++) { service.Observe(_state); Assert.False((await service.ArmTiedRowsAsync()).Accepted); }
+        Assert.Equal(1, Creates);
+        // A graphic swapped for another keeps the count at 8: still no new attempt.
+        _state = _state with { Instances = [.. _state.Instances.Skip(1), Filler(99)] };
+        Assert.False((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(1, Creates);
+        // A new epoch is a new core: tried again.
+        _state = _state with { CoreEpoch = "core-b", Instances = Enumerable.Range(0, 8).Select(Filler).ToArray() };
+        Assert.False((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(2, Creates);
+    }
+
+    [Fact] public async Task UntyingANotArmedRowClearsItsNote()
+    {
+        FillCore();
+        var tied = Title("title", Only("interview"));
+        var (library, service) = await Build(tied);
+        await service.ArmTiedRowsAsync();
+        Assert.NotNull(service.NotArmedReason("title"));
+        Assert.True(await library.SavePlaylistAsync([tied with { SceneTies = null }]), library.Status);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Null(service.NotArmedReason("title"));
+    }
+
+    private static NativeGraphicsInstance OnAirTied(GraphicsPlaylistRow row, params string[] scenes) =>
+        Existing(row, "centered-title", "scene") with { SceneIds = scenes, FollowScene = true, ProgramRevision = 3, Visibility = "visible" };
+
+    [Fact] public async Task TiedRowsThatStayOnAirGetAPreviewChipToo()
+    {
+        var staying = Title("staying", Only("interview", "panel")); var leaving = Title("leaving", Only("interview")); var entering = Title("entering", Only("panel"));
+        var (_, service) = await Build(staying, leaving, entering);
+        _state = _state with {
+            SceneTies = new NativeGraphicsSceneTies("interview", "panel", null, null),
+            Instances = [OnAirTied(staying, "interview", "panel"), OnAirTied(leaving, "interview"),
+                Existing(entering, "centered-title", "scene") with { SceneIds = ["panel"], FollowScene = true, TiePreview = true }] };
+        service.Observe(_state);
+        Assert.Equal(2, service.Strip.OnProgram.Count);
+        var chips = service.Strip.OnPreview;
+        Assert.Equal(2, chips.Count);
+        Assert.All(chips, c => Assert.True(c.WithScene));
+        Assert.True(chips.Single(c => c.InstanceId == IdOf(staying)).Stays);
+        Assert.False(chips.Single(c => c.InstanceId == IdOf(entering)).Stays);
+        Assert.DoesNotContain(chips, c => c.InstanceId == IdOf(leaving));
+    }
+
+    [Fact] public async Task NothingStaysWhenPreviewIsTheSceneOnAirOrUnknown()
+    {
+        var row = Title("title", Only("interview", "panel"));
+        var (_, service) = await Build(row);
+        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "interview", null, null), Instances = [OnAirTied(row, "interview", "panel")] };
+        service.Observe(_state);
+        Assert.Empty(service.Strip.OnPreview);
+        _state = _state with { SceneTies = null }; service.Observe(_state);
+        Assert.Empty(service.Strip.OnPreview);
+    }
+
+    [Fact] public async Task StayingChipsChangeTheSignature()
+    {
+        var row = Title("title", Only("interview", "panel"));
+        var (_, service) = await Build(row);
+        var changes = 0; service.StripChanged += (_, _) => changes++;
+        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "interview", null, null), Instances = [OnAirTied(row, "interview", "panel")] };
+        service.Observe(_state); Assert.Equal(1, changes);
+        _state = _state with { SceneTies = new NativeGraphicsSceneTies("interview", "panel", null, null) };
+        service.Observe(_state); Assert.Equal(2, changes);
+        Assert.True(Assert.Single(service.Strip.OnPreview).Stays);
     }
 }

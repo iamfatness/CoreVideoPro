@@ -11,6 +11,13 @@ public sealed partial class GraphicsPlayoutService
     internal const string SceneHold = "@scene";
     private readonly object _armGate = new();
     private string _armedKey = "";
+    /// <summary>The outcome of the arm that <see cref="_armedKey"/> belongs to: a caller that finds the key already armed gets this, not a fresh success.</summary>
+    private NativeGraphicsOperationResult _lastArm = new() { Accepted = true, Reason = "Tied graphics are armed." };
+    /// <summary>Rows the core refused to arm for capacity, with the words shown on the row until a later arm succeeds (a lasting state, not the 6 s flash).</summary>
+    private readonly Dictionary<string, string> _notArmed = new(StringComparer.Ordinal);
+
+    /// <summary>The lasting "Not armed" note of a tied row the core could not take (its 8-instance cap), or null once it is armed.</summary>
+    public string? NotArmedReason(string rowId) { lock (_armGate) return _notArmed.GetValueOrDefault(rowId); }
 
     /// <summary>A tied row the next cut brings: the core marks it <c>tiePreview</c> and no operator cue is behind it.</summary>
     private static bool IsTiePreview(NativeGraphicsInstance instance) => instance.TiePreview && instance.CueRevision == 0;
@@ -24,6 +31,12 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>The scene the core says Preview holds (what a "with ..." chip is with); "" before the core reports ties.</summary>
     public string TiePreviewSceneId => (_observedGraphics ?? _observe())?.SceneTies?.PreviewSceneId ?? "";
+
+    /// <summary>A tied row on Program that is also tied to the Preview scene: the cut keeps it on air. Display only (ruling 8): derived from
+    /// the core's own facts (on Program, follow tie, tied to the scene Preview holds, Preview is not Program), never sent anywhere.</summary>
+    private static bool StaysThroughCut(NativeGraphicsInstance instance, NativeGraphicsState state) =>
+        state.SceneTies is { PreviewSceneId.Length: > 0 } ties && ties.PreviewSceneId != ties.ProgramSceneId &&
+        instance.FollowScene && !instance.TiePreview && IsOnProgram(instance) && instance.TiedSceneIds.Contains(ties.PreviewSceneId, StringComparer.Ordinal);
 
     private static void AddTieFields(Dictionary<string, object?> body, GraphicsPlaylistRow row)
     {
@@ -44,25 +57,33 @@ public sealed partial class GraphicsPlayoutService
     private static string TiesKey(IReadOnlyList<GraphicsPlaylistRow> rows) =>
         string.Join(';', rows.Select(r => r.Id + (r.SceneTies is { } ties ? ":" + ties.Mode + ":" + string.Join(',', ties.Scenes.Select(s => s.SceneId)) : ":-")));
 
+    /// <summary>The arm key: core epoch and ties; while a row is not armed, also how many instances the core holds, so freeing capacity
+    /// (the count drops) tries again and a core that is still full does not.</summary>
+    private string ArmKey(NativeGraphicsState state)
+    {
+        lock (_armGate) return state.CoreEpoch + "|" + TiesKey(Playlist) + (_notArmed.Count > 0 ? "|n" + state.Instances.Count : "");
+    }
+
     /// <summary>Make the core carry every row's ties, once per (core epoch, ties). An "only in" row with no instance gets a HIDDEN one (it counts
-    /// toward the core's 8-instance cap; a refusal shows on the row); an existing instance whose ties differ gets the tie metadata alone.
-    /// Never cues, triggers or shows anything, and never touches Program. A core that respawned is empty under a new epoch and is armed again.</summary>
+    /// toward the core's 8-instance cap); an existing instance whose ties differ gets the tie metadata alone. Never cues, triggers or shows
+    /// anything, and never touches Program. A core that respawned is empty under a new epoch and is armed again. A row the core refuses for
+    /// capacity is "not armed" (a lasting note on the row) until a later arm succeeds; the arm is retried when the core's instance count drops.
+    /// A caller that finds the ties already armed gets the outcome of that arm, so a refusal is never reported as success.</summary>
     public async Task<NativeGraphicsOperationResult> ArmTiedRowsAsync(CancellationToken cancellation = default)
     {
         if (_observe() is not { CoreEpoch.Length: > 0 } observed) return Refuse("Native Graphics is unavailable.");
         await _library.LoadAsync();
         var epoch = observed.CoreEpoch;
-        var key = epoch + "|" + TiesKey(Playlist);
-        // Behind the playout gate, so a caller that arrives while the same ties are being armed waits for that result instead of
-        // reporting success early, and the key is checked against what the earlier operation left.
+        // Behind the playout gate, so a caller that arrives while the same ties are being armed waits for that result.
         await _gate.WaitAsync(cancellation);
-        var noop = false;
+        var noop = false; string key = "";
         try
         {
-            lock (_armGate) { if (_armedKey == key) noop = true; else _armedKey = key; }
-            if (noop) return new() { Accepted = true, Reason = "Tied graphics are armed." };
             var state = Available(); _epoch = state.CoreEpoch;
             if (state.CoreEpoch != epoch) throw new InvalidOperationException("Native core changed. Graphics playout cancelled; no automatic replay.");
+            key = ArmKey(state);
+            lock (_armGate) { if (_armedKey == key) noop = true; }
+            if (noop) return _lastArm;
             NativeGraphicsOperationResult first = new() { Accepted = true, Reason = "Tied graphics are armed. Program is unchanged." };
             var retry = false; // anything but the core's capacity answer may be transient: the next change tries again
             foreach (var row in Playlist.ToArray())
@@ -73,7 +94,7 @@ public sealed partial class GraphicsPlayoutService
                 {
                     if (!armsHidden) continue;
                     var ensured = await Ensure(EntryFor(row), cancellation);
-                    if (!ensured.Accepted) { retry |= !NoteArmFailure(row, ensured); if (first.Accepted) first = ensured; }
+                    if (!ensured.Accepted) { var capacity = NoteArmFailure(row, ensured); retry |= !capacity; if (first.Accepted) first = capacity ? Refuse(GraphicsOperateWords.NotArmed) : ensured; }
                     continue;
                 }
                 foreach (var instance in instances.Where(i => !GraphicsSceneTieRules.SameWire(row, i)))
@@ -82,7 +103,8 @@ public sealed partial class GraphicsPlayoutService
                     if (!synced.Accepted) { retry |= !NoteArmFailure(row, synced); if (first.Accepted) first = synced; }
                 }
             }
-            if (retry) lock (_armGate) { if (_armedKey == key) _armedKey = ""; }
+            ClearArmed(Current(epoch));
+            lock (_armGate) { _lastArm = first; _armedKey = retry ? "" : ArmKey(Current(epoch)); }
             return first;
         }
         catch (InvalidOperationException ex) { lock (_armGate) { if (_armedKey == key) _armedKey = ""; } return Refuse(ex.Message); }
@@ -90,12 +112,27 @@ public sealed partial class GraphicsPlayoutService
         finally { _gate.Release(); if (!noop) Observe(_observe()); }
     }
 
-    /// <summary>The core's 8-instance cap says "Not armed"; any other refusal shows the core's own words. Shown on the row for <see cref="RefusalVisible"/>.
-    /// True when it was the capacity answer (retrying cannot help).</summary>
+    /// <summary>A "Not armed" note ends when its row is armed (an instance exists) or no longer needs arming (deleted, untied, not "only in").</summary>
+    private void ClearArmed(NativeGraphicsState state)
+    {
+        string[] cleared;
+        lock (_armGate)
+        {
+            cleared = _notArmed.Keys.Where(id => Row(id) is not { SceneTies.Mode: GraphicsSceneTies.Only } row
+                || GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is not null
+                || state.Instances.Any(i => RowOf(i.InstanceId)?.Id == id)).ToArray();
+            foreach (var id in cleared) _notArmed.Remove(id);
+        }
+        foreach (var id in cleared) RefusalChanged?.Invoke(id);
+    }
+
+    /// <summary>The core's 8-instance cap becomes the row's lasting "Not armed" note; any other refusal shows the core's own words for
+    /// <see cref="RefusalVisible"/>. True when it was the capacity answer.</summary>
     private bool NoteArmFailure(GraphicsPlaylistRow row, NativeGraphicsOperationResult result)
     {
         var capacity = result.Reason.Contains("instance-capacity", StringComparison.Ordinal);
-        lock (_refusals) SetRefusal(row.Id, capacity ? GraphicsOperateWords.NotArmed : result.Reason);
+        if (capacity) lock (_armGate) _notArmed[row.Id] = GraphicsOperateWords.NotArmed;
+        else lock (_refusals) SetRefusal(row.Id, result.Reason);
         RefusalChanged?.Invoke(row.Id);
         return capacity;
     }

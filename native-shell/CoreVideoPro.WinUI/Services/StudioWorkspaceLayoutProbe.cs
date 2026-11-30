@@ -862,9 +862,12 @@ internal static class StudioWorkspaceLayoutProbe
                 NativeGraphicsState Ties(bool hold) => new()
                 {
                     CoreEpoch = "rail-probe",
-                    SceneTies = new NativeGraphicsSceneTies("", tiePreviewScene.Key ?? "", null, null),
+                    SceneTies = new NativeGraphicsSceneTies("program-scene", tiePreviewScene.Key ?? "", null, null),
                     Instances =
                     [
+                        // Ruling 8: a tied row on air in the Program scene and tied to the Preview scene stays on air; it gets a Preview chip too.
+                        new NativeGraphicsInstance { InstanceId = sponsorId, Label = "Sponsor card", TemplateId = "probe", Revision = 1, ProgramRevision = 1, Visibility = "visible", Scope = "scene",
+                            SceneIds = ["program-scene", tiePreviewScene.Key ?? "x"], FollowScene = true },
                         new NativeGraphicsInstance { InstanceId = headlineId, Label = "Headline", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = [tiePreviewScene.Key ?? "x"], FollowScene = true, TiePreview = true },
                         new NativeGraphicsInstance { InstanceId = plainId, Label = "Plain note", TemplateId = "probe", Revision = 2, Scope = "scene", SceneIds = ["elsewhere"], FollowScene = true, TieHold = hold ? "hidden-until-entry" : "" },
                     ],
@@ -880,6 +883,13 @@ internal static class StudioWorkspaceLayoutProbe
                     if (!words.Contains(expected)) failures.Add($"{check}: the Preview chip reads [{string.Join(" | ", words)}], expected '{expected}'");
                     if (Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == "✕")) failures.Add($"{check}: a tie preview offers Remove cue");
                 }
+                // The staying row: its own "with <scene>" Preview chip next to the on-air one, no Show and no Remove cue, and the header counts both previews.
+                var stayChip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag as string == sponsorId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b))
+                    .FirstOrDefault(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Any(t => Visible(t) && t.Text == expected));
+                if (stayChip is null) failures.Add($"{check}: the tied row that stays on air has no Preview chip reading '{expected}'");
+                else if (Descendants(stayChip).OfType<ButtonBase>().Any(b => Visible(b))) failures.Add($"{check}: the staying chip offers a button");
+                var header = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).FirstOrDefault(t => t.Contains("on air", StringComparison.Ordinal) && t.Contains("cued", StringComparison.Ordinal));
+                if (header != "1 on air · 2 cued") failures.Add($"{check}: the ON AIR header reads '{header}', expected '1 on air · 2 cued' (the entering and the staying tie preview)");
                 var chipBefore = chip;
                 studio.GraphicsPlayout.Observe(Ties(hold: true));
                 await Task.Delay(200); page.UpdateLayout();
@@ -888,7 +898,7 @@ internal static class StudioWorkspaceLayoutProbe
                 var hints = Texts(rail, "slot-hint").Where(Visible).Select(t => t.Text).ToArray();
                 if (!hints.Contains(GraphicsOperateWords.HiddenUntilNextCut)) failures.Add($"{check}: no row note reads '{GraphicsOperateWords.HiddenUntilNextCut}' (visible: [{string.Join(" | ", hints)}])");
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-preview-with-chip.png"));
-                checks.Add($"{check}: a tied graphic the core marks tiePreview shows a Preview chip reading '{expected}' with no Remove cue, and a tie hold adds the row note '{GraphicsOperateWords.HiddenUntilNextCut}' without rebuilding the chip");
+                checks.Add($"{check}: a tied graphic the core marks tiePreview and a tied row that stays on air each show a Preview chip reading '{expected}' with no Remove cue, and a tie hold adds the row note '{GraphicsOperateWords.HiddenUntilNextCut}' without rebuilding the chip");
             }
             // rail-held-scene-chip-says-hidden-in-this-scene (P3 Task 6): the core's "@scene" hold is the chip's own words, not "hidden under ...".
             {
