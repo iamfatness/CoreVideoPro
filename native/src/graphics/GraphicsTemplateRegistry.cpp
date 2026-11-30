@@ -147,6 +147,9 @@ void GraphicsTemplateRegistry::publishLocked() {
     const auto origin = origins_.find(key); if (origin != origins_.end()) row["packageRoot"] = origin->second;
     // Built-in style pack templates (slice 11) say which pack they belong to.
     if (const auto pack = packKeys_.find(key); pack != packKeys_.end()) { row["pack"] = pack->second; row["builtIn"] = true; }
+    // Smart tile names (P4): a tile-name template says which variant it is.
+    if (const auto* metadata = definition->document().get("metadata"); metadata && metadata->isObject())
+      if (const auto variant = metadata->getString("tileName"); variant == "full" || variant == "compact") row["tileName"] = variant;
     std::string hash; static constexpr char hex[] = "0123456789abcdef";
     for (auto byte : definition->hash()) { hash += hex[byte >> 4]; hash += hex[byte & 15]; }
     row["manifestHash"] = std::move(hash); catalog.emplace_back(std::move(row));

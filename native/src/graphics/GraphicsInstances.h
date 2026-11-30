@@ -10,6 +10,7 @@
 #include "graphics/GraphicsAutomation.h"
 #include "graphics/GraphicsSlots.h"
 #include "graphics/GraphicsSceneTies.h"
+#include "graphics/GraphicsTileNames.h"
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -108,6 +109,11 @@ class GraphicsInstances {
     std::shared_ptr<const GraphicsAsset> image;
     std::optional<GraphicsPlacement> placement;
     bool fieldsReady = false;
+    // Tile plates (P4): the compact copy of this revision, built from the
+    // instance's tile binding (buildCompactRevision) with the same number and
+    // its own content hash. Its hash is part of this revision's hash, so a
+    // compact change is a content change. Null for every other graphic.
+    std::shared_ptr<const Revision> compact;
   };
   struct Instance {
     std::string id, templateId, scope, label;
@@ -126,6 +132,13 @@ class GraphicsInstances {
     rpc::Json clockRequestedConfiguration;
     std::shared_ptr<const rpc::Json> clockSample;
     std::shared_ptr<const GraphicsPreparedResource> draftResource, cueResource, programResource;
+    // Tile plates (P4): the `tile` binding (null for every other graphic) and
+    // the prepared compact copy of each revision. A plate revision is ready only
+    // when both its full and compact resources are prepared. pendingCueResource
+    // holds a pending cue's full resource while its compact is still preparing.
+    std::optional<GraphicsTileBinding> tile;
+    std::shared_ptr<const GraphicsPreparedResource> draftCompactResource, cueCompactResource, programCompactResource;
+    std::shared_ptr<const GraphicsPreparedResource> pendingCueResource, pendingCueCompactResource;
     std::string cuePreparation = "unprepared", cueWarning;
     bool cued = false, showPending = false, updatePending = false;
     bool rideTake = true;
@@ -172,7 +185,7 @@ class GraphicsInstances {
     // that exit reaches hidden (advanceAnimations -> completeSlotWaits).
     std::string slotWaitFor;
     std::shared_ptr<const Revision> slotWaitRevision;
-    std::shared_ptr<const GraphicsPreparedResource> slotWaitResource;
+    std::shared_ptr<const GraphicsPreparedResource> slotWaitResource, slotWaitCompactResource;
     // The slot the wait claimed. The wait presents into it even if the slot
     // metadata changes meanwhile (a slot change applies from the next Show).
     GraphicsSlot slotWaitSlot = GraphicsSlot::Free;
@@ -195,6 +208,16 @@ class GraphicsInstances {
   // template-thumbnail. Returns the refusal reason, or "" on success.
   std::string seedRevision(const std::string& templateId, double version, Revision& revision) const;
   static void hashRevision(const std::string& templateId, Revision& revision);
+  // Tile plates (P4): seeds `out` from the compact template (seedRevision), then
+  // copies the full revision's templateFields (only the field ids the compact
+  // template declares), palette, binding, sourceId, speed and animations, and
+  // hashes it. Returns "" or the refusal: template-not-found, template-family
+  // (not a lower third), or invalid-fields-or-style.
+  std::string buildCompactRevision(const Revision& full, const GraphicsTileBinding&, Revision& out) const;
+  // The cue's full resource is prepared, and its compact too when it has one.
+  static bool cueReady(const Instance&);
+  // A pending cue whose full and compact resources are both prepared becomes the cue.
+  void promotePendingCue(Instance&);
   modules::CompositorRenderPlanLayer layer(const Instance&, const Revision&, int width, int height) const;
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);
   void publish();
@@ -216,6 +239,7 @@ class GraphicsInstances {
   bool completeSlotWaits();
   // claimed: the slot a completed wait claimed; otherwise the instance's own slot.
   void present(Instance&, std::shared_ptr<const Revision>, std::shared_ptr<const GraphicsPreparedResource>,
+               std::shared_ptr<const GraphicsPreparedResource> compactResource,
                std::optional<GraphicsSlot> claimed = std::nullopt);
   void evict(Instance& occupant, const std::string& by, const std::string& via);
   void suspend(Instance& target, const std::string& by);

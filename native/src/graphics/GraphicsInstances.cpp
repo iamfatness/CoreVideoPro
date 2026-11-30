@@ -91,7 +91,7 @@ bool GraphicsInstances::templateInUse(const std::string& templateId, int templat
   };
   for (const auto& [_, instance] : instances_)
     for (const auto* revision : {&instance.draft, &instance.cue, &instance.pendingCue, &instance.program, &instance.clockProgramPending})
-      if (uses(*revision)) return true;
+      if (uses(*revision) || (*revision && uses((*revision)->compact))) return true;
   return false;
 }
 
@@ -181,6 +181,38 @@ std::string GraphicsInstances::seedRevision(const std::string& templateId, doubl
       for (const auto& [phase, value] : animations->asObject())
         GraphicsTransition::read(value, phase == "in" ? revision.entrance : revision.exit);
   }
+  return {};
+}
+
+std::string GraphicsInstances::buildCompactRevision(const Revision& full, const GraphicsTileBinding& tile, Revision& out) const {
+  // Tile plates (P4): a declarative lower third from the catalog; the
+  // compatibility looks have no compact form.
+  const auto found = templatesPublication_->definitions.find({tile.compactTemplateId, tile.compactTemplateVersion});
+  if (found == templatesPublication_->definitions.end()) return "template-not-found";
+  if (found->second->document().getString("family") != "lower-third") return "template-family";
+  Revision compact;
+  if (!seedRevision(tile.compactTemplateId, tile.compactTemplateVersion, compact).empty() || !compact.definition) return "template-not-found";
+  // Only the field ids the compact template declares; the rest keep its defaults.
+  auto values = compact.templateFields.isObject() ? compact.templateFields.asObject() : Json::Object{};
+  if (const auto* declared = compact.definition->document().get("fields"); declared && declared->isArray())
+    for (const auto& field : declared->asArray()) {
+      const auto id = field.getString("id");
+      if (full.definition) { if (const auto* value = full.templateFields.get(id)) values[id] = *value; }
+      else if (id == "name") values[id] = full.name;
+      else if (id == "title") values[id] = full.title;
+    }
+  Json merged{std::move(values)};
+  std::string error;
+  if (!compact.definition->validateFields(merged, false, error)) return "invalid-fields-or-style";
+  compact.templateFields = std::move(merged);
+  compact.name = compact.templateFields.getString("name"); compact.title = compact.templateFields.getString("title");
+  compact.fieldsReady = compact.definition->validateFields(compact.templateFields, true, error);
+  compact.palette = full.palette;
+  compact.binding = full.binding; compact.sourceId = full.sourceId;
+  compact.speed = full.speed; compact.entrance = full.entrance; compact.exit = full.exit; compact.layerMotion = full.layerMotion;
+  compact.number = full.number;
+  hashRevision(tile.compactTemplateId, compact);
+  out = std::move(compact);
   return {};
 }
 
@@ -316,6 +348,14 @@ void GraphicsInstances::hashRevision(const std::string& templateId, Revision& re
   if (wholeGraphicMotion) content["wholeGraphicMotion"] = true;
   // Absent for a revision without a palette, so pre-palette identities are unchanged.
   if (!revision.palette.isNull()) content["palette"] = revision.palette;
+  // Tile plates (P4): the compact copy is part of the plate's content. Absent
+  // for every other graphic, so their identities are unchanged.
+  if (revision.compact) {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string compactHash;
+    for (const auto byte : revision.compact->contentHash) { compactHash += hex[byte >> 4]; compactHash += hex[byte & 15]; }
+    content["compact"] = std::move(compactHash);
+  }
   const auto serialized = Json(std::move(content)).stringify();
   revision.contentHash = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size());
   if (revision.definition) {
@@ -330,16 +370,19 @@ void GraphicsInstances::hashRevision(const std::string& templateId, Revision& re
 }
 
 bool GraphicsInstances::revisionCapacity(const std::string& id,const Revision& candidate) const {
-  std::set<std::array<uint8_t,32>> keys;keys.insert(candidate.contentHash);
+  // A tile plate's compact copy is a resident revision of its own (P4).
+  std::set<std::array<uint8_t,32>> keys;
+  const auto add=[&](const Revision& revision) {keys.insert(revision.contentHash);if(revision.compact) keys.insert(revision.compact->contentHash);};
+  add(candidate);
   for(const auto& [instanceId,instance]:instances_) {
-    if(instanceId!=id) keys.insert(instance.draft->contentHash);
-    for(const auto& revision:{instance.cue,instance.pendingCue,instance.program,instance.clockProgramPending}) if(revision) keys.insert(revision->contentHash);
+    if(instanceId!=id) add(*instance.draft);
+    for(const auto& revision:{instance.cue,instance.pendingCue,instance.program,instance.clockProgramPending}) if(revision) add(*revision);
   }
   return keys.size()<=kMaxRevisionKeys;
 }
 
 bool GraphicsInstances::nodeCapacity(const std::string& id,const Revision& candidate) const {
-  const auto count=[](const Revision& revision) -> size_t {
+  const auto nodes=[](const Revision& revision) -> size_t {
     if(!revision.definition) return 8; // conservative legacy primitive bound
     size_t total=0;
     const auto visit=[&](const auto& self,const Json& layers)->void {
@@ -347,6 +390,8 @@ bool GraphicsInstances::nodeCapacity(const std::string& id,const Revision& candi
     };
     visit(visit,*revision.definition->document().get("layers"));return total;
   };
+  // A tile plate carries its compact copy's nodes too (P4).
+  const auto count=[&](const Revision& revision) -> size_t {return nodes(revision)+(revision.compact?nodes(*revision.compact):0);};
   size_t total=0;bool found=false;
   for(const auto& [instanceId,instance]:instances_) {
     size_t maximum=count(*instance.draft);
@@ -400,8 +445,8 @@ bool GraphicsInstances::apply(const Json& command) {
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
-      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup"}},
-      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder"}},
+      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "tile"}},
+      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "tile", "whileUndrawn"}},
       {"graphics-instance-cue", {"rideTake", "cueOwner"}}, {"graphics-instance-trigger", {"action", "target", "cueOwner"}},
       {"graphics-clock-control", {"action","configuration","expectedClockRevision"}},
       {"graphics-instance-remove", {}}, {"graphics-program-clear", {"channel"}},
@@ -426,6 +471,9 @@ bool GraphicsInstances::apply(const Json& command) {
     else if(key=="stack") {if(!value.isBool()) return finish(requestId,false,"invalid-slot");}
     else if(key=="slot") {if(!value.isString() || !parseGraphicsSlot(value.asString())) return finish(requestId,false,"invalid-slot");}
     else if(key=="slotGroup") {if(!value.isString() || !validId(value.asString())) return finish(requestId,false,"invalid-slot-group");}
+    // Tile plates (P4): the shape here, the rest in readGraphicsTileBinding.
+    else if(key=="tile") {if(!value.isNull() && !value.isObject()) return finish(requestId,false,"invalid-tile-binding");}
+    else if(key=="whileUndrawn") {if(!value.isBool()) return finish(requestId,false,"invalid-tile-binding");}
     else if(key=="replaceTiming") {if(!value.isString() || (value.asString()!="overlap" && value.asString()!="wait")) return finish(requestId,false,"invalid-slot-settings");}
     // Scene ties (P3): lists are arrays and followScene a bool; contents are
     // checked by readGraphicsSceneTies.
@@ -570,7 +618,7 @@ bool GraphicsInstances::apply(const Json& command) {
     if(accepted && (action=="disarm" || action=="hold" || action=="set-mode" || action=="hide-automatic")) {
       for(const auto& id:owned) {
         auto& instance=instances_.at(id);instance.showPending=instance.updatePending=false;
-        if(action=="hide-automatic") {endProgramPresence(instance);instance.timeline.clear(); instance.layered.clear();instance.program.reset();instance.programResource.reset();instance.currentlyComposed=false;instance.visibility="hidden";}
+        if(action=="hide-automatic") {endProgramPresence(instance);instance.timeline.clear(); instance.layered.clear();instance.program.reset();instance.programResource.reset(); instance.programCompactResource.reset();instance.currentlyComposed=false;instance.visibility="hidden";}
       }
       if(action=="hide-automatic") automation_.clear();
     }
@@ -584,7 +632,7 @@ bool GraphicsInstances::apply(const Json& command) {
       for(auto& [_,instance]:instances_) {
         const auto definition=instance.draft->definition;
         if((definition?definition->document().getString("family"):"lower-third")!=family) continue;
-        endProgramPresence(instance);instance.program.reset();instance.clockProgramPending.reset();instance.programResource.reset();instance.timeline.clear(); instance.layered.clear();
+        endProgramPresence(instance);instance.program.reset();instance.clockProgramPending.reset();instance.programResource.reset(); instance.programCompactResource.reset();instance.timeline.clear(); instance.layered.clear();
         instance.awaitingEntrance=instance.showPending=instance.updatePending=instance.currentlyComposed=false;instance.visibility="hidden";instance.firstDrawSubmittedFrame=0;
       }
       if(family=="lower-third") automation_.clear();
@@ -603,7 +651,7 @@ bool GraphicsInstances::apply(const Json& command) {
       // scenes stay down until Program next enters their set.
       if (instance.ties.followScene && instance.ties.ties(programSceneId_)) instance.tieHiddenUntilEntry = true;
       endProgramPresence(instance);
-      instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.showPending = instance.updatePending = false;
+      instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
       instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
     }
@@ -667,6 +715,18 @@ bool GraphicsInstances::apply(const Json& command) {
     revision.number = revisionClock_ + 1;
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     if (revision.binding && !sources_->contains(*revision.binding)) return finish(requestId, false, "source-identity-changed");
+    // Tile plates (P4): a Tile names plate bound to a person names a compact
+    // lower third, prepared beside the full plate.
+    if (const auto refusal = readGraphicsTileBinding(*body, instance.stack ? GraphicsSlot::Free : instance.slot,
+                                                     revision.binding.has_value(), instance.tile); !refusal.empty())
+      return finish(requestId, false, refusal);
+    if (instance.tile) {
+      Revision compact;
+      if (const auto refusal = buildCompactRevision(revision, *instance.tile, compact); !refusal.empty())
+        return finish(requestId, false, refusal == "invalid-fields-or-style" ? refusal : "invalid-tile-binding");
+      revision.fieldsReady = revision.fieldsReady && compact.fieldsReady;
+      revision.compact = std::make_shared<const Revision>(std::move(compact));
+    }
     if(!nodeCapacity(id,revision)) return finish(requestId,false,"graphics-bus-node-capacity");
     hashRevision(templateId, revision);
     if(!revisionCapacity(id,revision)) return finish(requestId,false,"graphics-resident-revision-capacity");
@@ -741,8 +801,10 @@ bool GraphicsInstances::apply(const Json& command) {
     // Leaving Tile names drops the group unless one is sent (and refused).
     const auto group=body->get("slotGroup")?body->getString("slotGroup"):slot==GraphicsSlot::TileNames?instance.slotGroup:std::string{};
     if(!group.empty() && slot!=GraphicsSlot::TileNames) return finish(requestId,false,"invalid-slot-group");
-    instance.slot=slot;instance.slotGroup=group;
-    if(const auto* stack=body->get("stack")) instance.stack=stack->asBool();
+    // A tile plate stays an effective Tile names graphic (P4): drop its tile first.
+    const bool stack=body->get("stack")?body->get("stack")->asBool():instance.stack;
+    if(instance.tile && (stack || slot!=GraphicsSlot::TileNames)) return finish(requestId,false,"invalid-tile-binding");
+    instance.slot=slot;instance.slotGroup=group;instance.stack=stack;
     return finish(requestId,true,"graphics-slot-metadata-updated");
   }
   if(!automationApplying_ && (type=="graphics-instance-update" || type=="graphics-instance-cue" || type=="graphics-instance-trigger" || type=="graphics-instance-remove")) {
@@ -767,6 +829,13 @@ bool GraphicsInstances::apply(const Json& command) {
   if (type == "graphics-instance-update") {
     const auto target = body->getString("target");
     if (target != "cue" && target != "program") return finish(requestId, false, "invalid-target");
+    // whileUndrawn (P4): only on a Program update. Until tile presence lands
+    // (Task 4) any Program presence counts as drawn, so it never reaches a
+    // plate that might be on screen.
+    if (const auto* whileUndrawn = body->get("whileUndrawn"); whileUndrawn && whileUndrawn->asBool()) {
+      if (target != "program") return finish(requestId, false, "invalid-tile-binding");
+      if (instance.program) return finish(requestId, false, "graphics-plate-drawn");
+    }
     if(instance.clock) if(const auto* fields=body->get("fields")) if(const auto* time=fields->get("time"))
       if(time->stringify()!=instance.draft->templateFields.get("time")->stringify()) return finish(requestId,false,"clock-time-controlled");
     Revision revision = *instance.draft;
@@ -797,6 +866,20 @@ bool GraphicsInstances::apply(const Json& command) {
     }
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     if (revision.binding && !sources_->contains(*revision.binding)) return finish(requestId, false, "source-identity-changed");
+    // Tile plates (P4): `tile` is content. The compact copy is rebuilt from the
+    // edited revision, so a field, palette, binding or motion edit reaches it.
+    auto tile = instance.tile;
+    if (const auto refusal = readGraphicsTileBinding(*body, effectiveSlot(instance), revision.binding.has_value(), tile); !refusal.empty())
+      return finish(requestId, false, refusal);
+    if (tile && !revision.binding) return finish(requestId, false, "invalid-tile-binding");
+    revision.compact.reset();
+    if (tile) {
+      Revision compact;
+      if (const auto refusal = buildCompactRevision(revision, *tile, compact); !refusal.empty())
+        return finish(requestId, false, refusal == "invalid-fields-or-style" ? refusal : "invalid-tile-binding");
+      revision.fieldsReady = revision.fieldsReady && compact.fieldsReady;
+      revision.compact = std::make_shared<const Revision>(std::move(compact));
+    }
     if (target == "program" && !revision.fieldsReady) return finish(requestId, false, "required-field-empty");
     // Preserve explicit blanks. Same values must not allocate/raster or replay.
     const auto& old = *instance.draft;
@@ -809,7 +892,9 @@ bool GraphicsInstances::apply(const Json& command) {
         a.logoScale == b.logoScale && a.showLogo == b.showLogo && revision.palette.stringify() == old.palette.stringify();
     const bool sameBinding = revision.binding.has_value() == old.binding.has_value() &&
         (!revision.binding || GraphicsSourceCatalog::same(*revision.binding, *old.binding));
-    if (revision.imageReference.stringify()==old.imageReference.stringify() && revision.name == old.name && revision.title == old.title && revision.sourceId == old.sourceId && sameStyle && sameBinding &&
+    const bool sameCompact = revision.compact == old.compact ||
+        (revision.compact && old.compact && revision.compact->contentHash == old.compact->contentHash);
+    if (revision.imageReference.stringify()==old.imageReference.stringify() && revision.name == old.name && revision.title == old.title && revision.sourceId == old.sourceId && sameStyle && sameBinding && sameCompact &&
         sameDefinition(revision.definition,old.definition) && revision.placement == old.placement && revision.entrance == old.entrance && revision.exit == old.exit && revision.layerMotion == old.layerMotion && revision.speed == old.speed && revision.templateFields.stringify() == old.templateFields.stringify()) {
       if (target == "program" && instance.program && instance.program != instance.draft) {
         instance.updatePending = true;
@@ -824,6 +909,12 @@ bool GraphicsInstances::apply(const Json& command) {
     hashRevision(instance.templateId, revision);
     if(!revisionCapacity(id,revision)) return finish(requestId,false,"graphics-resident-revision-capacity");
     revision.number = ++revisionClock_;
+    if (revision.compact) {
+      auto compact = std::make_shared<Revision>(*revision.compact);
+      compact->number = revision.number;
+      revision.compact = std::move(compact);
+    }
+    instance.tile = tile;
     // A pending Show names the accepted revision at trigger time. Editing the
     // cue cannot silently retarget that request to a different revision.
     // Except a cut's tie entry (P3 residual): the cut entered the row, not a
@@ -836,7 +927,7 @@ bool GraphicsInstances::apply(const Json& command) {
     instance.crawlBoundaryMs.reset();
     instance.draft = std::make_shared<const Revision>(std::move(revision));
     instance.preparation = instance.draft->fieldsReady ? "unprepared" : "failed";
-    instance.draftResource.reset();
+    instance.draftResource.reset(); instance.draftCompactResource.reset();
     instance.readyRevision = 0;
     instance.warning = instance.draft->fieldsReady ? "" : "required-field-empty";
     instance.updatePending = target == "program" && instance.program != nullptr;
@@ -854,11 +945,11 @@ bool GraphicsInstances::apply(const Json& command) {
     instance.cueSequence = ++cueSequence_;
     instance.cueWarning.clear();
     if (instance.readyRevision == instance.draft->number && instance.draftResource) {
-      instance.cue = instance.draft; instance.cueResource = instance.draftResource;
+      instance.cue = instance.draft; instance.cueResource = instance.draftResource; instance.cueCompactResource = instance.draftCompactResource;
       instance.cueCrawlClock.restart(monotonicMs_());
-      instance.pendingCue.reset(); instance.cuePreparation = "ready";
+      instance.pendingCue.reset(); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset(); instance.cuePreparation = "ready";
     } else {
-      instance.pendingCue = instance.draft; instance.cuePreparation = "preparing";
+      instance.pendingCue = instance.draft; instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset(); instance.cuePreparation = "preparing";
     }
     return finish(requestId, true, "cue-accepted");
   }
@@ -867,7 +958,7 @@ bool GraphicsInstances::apply(const Json& command) {
     if (action == "show") {
       if (triggerTarget == "cue") {
         if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) return finish(requestId, false, "source-identity-changed");
-        if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) return finish(requestId, false, "cue-not-ready");
+        if (!cueReady(instance)) return finish(requestId, false, "cue-not-ready");
         if (!show(instance, true)) return finish(requestId, false, instance.slotRefusal);
         clearCue(instance);  // Play In from Preview empties Preview; it does not ride the next Take.
         return finish(requestId, true, "cue-show-accepted");
@@ -986,13 +1077,27 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         candidate.layerId = "accepted-cue:" + instance.id;
         candidate.graphicsPreparedResource = instance.cueResource;
         plan.graphicsPreparations.push_back(std::move(candidate));
+        if (instance.cue->compact) {
+          // Tile plates (P4): the compact copy is prepared beside the full one.
+          auto compact = layer(instance, *instance.cue->compact, plan.width, plan.height);
+          compact.layerId = "compact:accepted-cue:" + instance.id;
+          compact.graphicsPreparedResource = instance.cueCompactResource;
+          plan.graphicsPreparations.push_back(std::move(compact));
+        }
       }
       if (instance.clockProgramPending) plan.graphicsPreparations.push_back(layer(instance,*instance.clockProgramPending,plan.width,plan.height));
       if (instance.pendingCue && instance.cuePreparation != "failed" &&
           (!instance.pendingCue->binding || sources_->contains(*instance.pendingCue->binding))) {
-        auto candidate = layer(instance, *instance.pendingCue, plan.width, plan.height);
-        candidate.layerId = "pending-cue:" + instance.id;
-        plan.graphicsPreparations.push_back(std::move(candidate));
+        if (!instance.pendingCueResource) {
+          auto candidate = layer(instance, *instance.pendingCue, plan.width, plan.height);
+          candidate.layerId = "pending-cue:" + instance.id;
+          plan.graphicsPreparations.push_back(std::move(candidate));
+        }
+        if (instance.pendingCue->compact && !instance.pendingCueCompactResource) {
+          auto compact = layer(instance, *instance.pendingCue->compact, plan.width, plan.height);
+          compact.layerId = "compact:pending-cue:" + instance.id;
+          plan.graphicsPreparations.push_back(std::move(compact));
+        }
       }
     }
     // Preparation is private even when the cue belongs to another scene.
@@ -1006,6 +1111,14 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       const int width = int(std::lround(double(candidate.rect.width) * plan.width)), height = int(std::lround(double(candidate.rect.height) * plan.height));
       if (!instance.draftResource || instance.draftResource->width != width || instance.draftResource->height != height)
         plan.graphicsPreparations.push_back(candidate);
+      if (instance.draft->compact) {
+        auto compact = layer(instance, *instance.draft->compact, plan.width, plan.height);
+        const int compactWidth = int(std::lround(double(compact.rect.width) * plan.width)), compactHeight = int(std::lround(double(compact.rect.height) * plan.height));
+        if (!instance.draftCompactResource || instance.draftCompactResource->width != compactWidth || instance.draftCompactResource->height != compactHeight) {
+          compact.layerId = "compact:" + compact.layerId;
+          plan.graphicsPreparations.push_back(std::move(compact));
+        }
+      }
     }
     // Scene ties (P3, plan ruling 7): every instance composes downstream of the
     // scene transition, in the Global pass; graphics play their own exit and
@@ -1097,23 +1210,24 @@ void GraphicsInstances::observeSources(const std::vector<modules::ZoomEnginePart
   if (!sources_->observeSources(roster, sessionEpoch, frames, captureLabel)) return;
   for (auto& [_, instance] : instances_) {
     if (instance.pendingCue && instance.pendingCue->binding && !sources_->contains(*instance.pendingCue->binding)) {
-      instance.pendingCue.reset(); instance.cuePreparation = "failed"; instance.cueWarning = "source-identity-changed";
+      instance.pendingCue.reset(); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset();
+      instance.cuePreparation = "failed"; instance.cueWarning = "source-identity-changed";
     }
     if (instance.cue && instance.cue->binding && !sources_->contains(*instance.cue->binding)) {
-      instance.cue.reset(); instance.cueResource.reset();
+      instance.cue.reset(); instance.cueResource.reset(); instance.cueCompactResource.reset();
       if (!instance.pendingCue) { instance.cuePreparation = "failed"; instance.cueWarning = "source-identity-changed"; }
     }
     const bool draftValid = !instance.draft->binding || sources_->contains(*instance.draft->binding);
     if (!draftValid) {
       instance.showPending = instance.updatePending = false;
-      instance.draftResource.reset(); instance.readyRevision = 0; instance.preparation = "unprepared";
+      instance.draftResource.reset(); instance.draftCompactResource.reset(); instance.readyRevision = 0; instance.preparation = "unprepared";
     }
     if (instance.program && instance.program->binding && !sources_->contains(*instance.program->binding)) {
       // Retire an obsolete subject before composing the changed video. A prior
       // explicit update to a valid replacement remains an explicit reveal intent.
       instance.showPending = instance.showPending || (instance.updatePending && draftValid);
       endProgramPresence(instance);
-      instance.updatePending = false; instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.timeline.clear(); instance.layered.clear();
+      instance.updatePending = false; instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.timeline.clear(); instance.layered.clear();
       instance.visibility = "hidden"; instance.firstDrawSubmittedFrame = 0;
     }
   }
@@ -1148,6 +1262,54 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
       }
       continue;
     }
+    // Tile plates (P4): a compact copy's fact is told apart by its content
+    // hash (the plate's own hash covers the compact's, so they never collide).
+    const auto compactOf=[&](const std::shared_ptr<const Revision>& revision) {
+      return fact.hasRequestedContentHash && revision && revision->number==fact.revision && revision->compact &&
+          revision->compact->contentHash==fact.requestedContentHash;
+    };
+    if (compactOf(instance.draft) || compactOf(instance.cue) || compactOf(instance.pendingCue) || compactOf(instance.program)) {
+      const auto readyFor=[&](const std::shared_ptr<const Revision>& revision) {
+        return fact.state == "ready" && resourceMatches(fact.preparedResource, revision->compact->contentHash);
+      };
+      if (compactOf(instance.cue) && readyFor(instance.cue) && instance.cueCompactResource != fact.preparedResource) {
+        instance.cueCompactResource = fact.preparedResource; changed = true;
+      }
+      if (compactOf(instance.program) && readyFor(instance.program) && instance.programCompactResource != fact.preparedResource) {
+        instance.programCompactResource = fact.preparedResource; changed = true;
+      }
+      if (compactOf(instance.pendingCue)) {
+        if (readyFor(instance.pendingCue)) {
+          instance.pendingCueCompactResource = fact.preparedResource;
+          promotePendingCue(instance); changed = true;
+        } else if (fact.state == "ready" || fact.state == "failed") {
+          instance.cuePreparation = "failed";
+          instance.cueWarning = fact.state == "ready" ? "Graphics preparation reported ready without a matching resource." : fact.reasonText();
+          instance.pendingCue.reset(); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset(); changed = true;
+        }
+      }
+      if (compactOf(instance.draft) && (!instance.draft->binding || sources_->contains(*instance.draft->binding))) {
+        const bool fullReady = resourceMatches(instance.draftResource, instance.draft->contentHash);
+        if (readyFor(instance.draft)) {
+          if (instance.draftCompactResource != fact.preparedResource) changed = true;
+          instance.draftCompactResource = fact.preparedResource;
+          if (fullReady && instance.readyRevision != fact.revision && instance.preparation != "failed") {
+            instance.readyRevision = fact.revision; instance.preparation = "ready"; instance.warning.clear(); changed = true;
+            if (instance.showPending) show(instance, false, true);
+            else if (instance.updatePending) acceptPreparedUpdate(instance);
+          }
+        } else if (fact.state == "ready" || fact.state == "failed") {
+          // A compact that cannot be prepared fails the plate: never "preparing forever".
+          instance.preparation = "failed";
+          instance.warning = fact.state == "ready" ? "Graphics preparation reported ready without a matching resource." : fact.reasonText();
+          instance.showPending = instance.updatePending = false; changed = true;
+        } else if (fullReady && (instance.preparation != fact.state || instance.warning != fact.reasonText())) {
+          // The full plate is ready; the compact's state (e.g. waiting for capacity) is the plate's.
+          instance.preparation = fact.state; instance.warning = fact.reasonText(); changed = true;
+        }
+      }
+      continue;
+    }
     const auto matchesFact=[&](const std::shared_ptr<const Revision>& revision) {
       return revision && (!fact.hasRequestedContentHash || revision->contentHash==fact.requestedContentHash);
     };
@@ -1169,10 +1331,12 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
       if (instance.cuePreparation != state || instance.cueWarning != warning) changed = true;
       instance.cuePreparation = state; instance.cueWarning = warning;
       if (ready) {
-        instance.cue = instance.pendingCue; instance.cueResource = fact.preparedResource;
-        instance.cueCrawlClock.restart(monotonicMs_());
-        instance.pendingCue.reset(); changed = true;
-      } else if (state == "failed") { instance.pendingCue.reset(); changed = true; }
+        // A plate's pending cue also waits for its compact (promotePendingCue).
+        instance.pendingCueResource = fact.preparedResource;
+        promotePendingCue(instance);
+        if (instance.pendingCue) instance.cuePreparation = "preparing";
+        changed = true;
+      } else if (state == "failed") { instance.pendingCue.reset(); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset(); changed = true; }
     }
     if (fact.state == "ready" && instance.program && instance.program->number == fact.revision &&
         resourceMatches(fact.preparedResource, instance.program->contentHash)) {
@@ -1192,9 +1356,14 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
     instance.preparation = fact.state; instance.warning = fact.reasonText();
     if (fact.state == "failed") instance.showPending = instance.updatePending = false;
     if (fact.state != "ready") continue;
-    instance.readyRevision = fact.revision;
     if (instance.draftResource != fact.preparedResource) changed = true;
     instance.draftResource = fact.preparedResource;
+    // Tile plates (P4): ready only once the compact copy is prepared too; its
+    // fact completes the readiness (and any pending Show or Update).
+    if (instance.draft->compact && !resourceMatches(instance.draftCompactResource, instance.draft->compact->contentHash)) {
+      instance.preparation = "preparing"; continue;
+    }
+    instance.readyRevision = fact.revision;
     if (instance.showPending) {
       show(instance, false, true); changed = true;
     } else if (instance.updatePending) {
@@ -1295,6 +1464,7 @@ void GraphicsInstances::acceptPreparedUpdate(Instance& instance) {
   const bool startsCrawl = instance.draftResource && instance.draftResource->crawl;
   setProgramRevision(instance, instance.draft);
   instance.programResource = instance.draftResource;
+  instance.programCompactResource = instance.draftCompactResource;
   instance.updatePending = false;
   instance.firstDrawSubmittedFrame = 0;
   instance.crawlBoundaryMs.reset();
@@ -1316,6 +1486,7 @@ void GraphicsInstances::advanceCrawls() {
       instance.firstDrawSubmittedFrame = 0;
       setProgramRevision(instance, instance.draft);
       instance.programResource = instance.draftResource;
+      instance.programCompactResource = instance.draftCompactResource;
       instance.updatePending = false;
       instance.crawlBoundaryMs.reset();
       changed = true;
@@ -1353,6 +1524,7 @@ bool GraphicsInstances::show(Instance& instance, bool fromCue, bool adoptPending
   if (!adoptPending) stampShowRequest(instance);
   auto revision = fromCue ? instance.cue : instance.draft;
   auto resource = fromCue ? instance.cueResource : instance.draftResource;
+  auto compactResource = fromCue ? instance.cueCompactResource : instance.draftCompactResource;
   const auto claim = claimSlot(instance, adoptPending);
   if (claim == SlotClaim::Refused) {
     instance.showPending = false;  // the refused intent is dropped, never retried later
@@ -1377,10 +1549,11 @@ bool GraphicsInstances::show(Instance& instance, bool fromCue, bool adoptPending
     // Wait timing: accepted, held off Program until the exit it waits on ends.
     instance.slotWaitRevision = std::move(revision);
     instance.slotWaitResource = std::move(resource);
+    instance.slotWaitCompactResource = std::move(compactResource);
     instance.showPending = instance.updatePending = false;
     return true;
   }
-  present(instance, std::move(revision), std::move(resource));
+  present(instance, std::move(revision), std::move(resource), std::move(compactResource));
   return true;
 }
 
@@ -1492,6 +1665,7 @@ void GraphicsInstances::cancelSlotWait(Instance& instance) {
   instance.slotWaitFor.clear();
   instance.slotWaitRevision.reset();
   instance.slotWaitResource.reset();
+  instance.slotWaitCompactResource.reset();
   instance.slotWaitSlot = GraphicsSlot::Free;
 }
 
@@ -1506,6 +1680,7 @@ bool GraphicsInstances::completeSlotWaits() {
     if (awaited != instances_.end() && awaited->second.program && motionPhase(awaited->second, now) == "exiting") continue;
     auto revision = std::move(instance.slotWaitRevision);
     auto resource = std::move(instance.slotWaitResource);
+    auto compactResource = std::move(instance.slotWaitCompactResource);
     const auto claimed = instance.slotWaitSlot;
     cancelSlotWait(instance);
     changed = true;
@@ -1516,7 +1691,7 @@ bool GraphicsInstances::completeSlotWaits() {
     }
     // Into the slot the wait claimed (still held: every way a claim is lost
     // cancels the wait), never a slot set by metadata while it waited.
-    present(instance, std::move(revision), std::move(resource), claimed);
+    present(instance, std::move(revision), std::move(resource), std::move(compactResource), claimed);
   }
   return changed;
 }
@@ -1601,7 +1776,7 @@ void GraphicsInstances::clearProgram(Instance& instance) {
   endProgramPresence(instance);
   instance.crawlBoundaryMs.reset();
   instance.showPending = instance.updatePending = false;
-  instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance = false; instance.programResource.reset();
+  instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance = false; instance.programResource.reset(); instance.programCompactResource.reset();
   instance.timeline.clear(); instance.layered.clear(); instance.visibility = "hidden"; instance.firstDrawSubmittedFrame = 0;
 }
 
@@ -1617,6 +1792,7 @@ void GraphicsInstances::endProgramPresence(Instance& instance) {
 
 void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revision> revision,
                                 std::shared_ptr<const GraphicsPreparedResource> resource,
+                                std::shared_ptr<const GraphicsPreparedResource> compactResource,
                                 std::optional<GraphicsSlot> claimed) {
   const auto slot = claimed ? *claimed : effectiveSlot(instance);
   instance.occupied = slot == GraphicsSlot::Free ? std::nullopt : std::optional<GraphicsSlot>(slot);
@@ -1632,6 +1808,7 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
   const auto family=revision->definition?revision->definition->document().getString("family"):"lower-third";
   if(family=="lower-third" || family=="bug") managedFamilies_.insert(family);
   instance.programResource = std::move(resource);
+  instance.programCompactResource = revision->compact ? std::move(compactResource) : nullptr;
   instance.crawlBoundaryMs.reset();
   if (!instance.suspendedBy.empty()) {
     // Shown under a Full screen (claimSlot rule 4): on Program, suspended, never
@@ -1678,7 +1855,7 @@ std::string GraphicsInstances::unavailableLayoutCue(const std::string& owner,
     if (!instance.cued || instance.cueOwner != owner || instance.pendingCue || !instance.cue ||
         instance.cue->number != cue.revision ||
         (instance.cue->binding && !sources_->contains(*instance.cue->binding)) ||
-        !resourceMatches(instance.cueResource, instance.cue->contentHash))
+        !cueReady(instance))
       return cue.instanceId;
   }
   return {};
@@ -1742,9 +1919,26 @@ bool GraphicsInstances::commitLayoutTake(const std::string& owner,
   return true;
 }
 
+bool GraphicsInstances::cueReady(const Instance& instance) {
+  return instance.cue && resourceMatches(instance.cueResource, instance.cue->contentHash) &&
+      (!instance.cue->compact || resourceMatches(instance.cueCompactResource, instance.cue->compact->contentHash));
+}
+
+void GraphicsInstances::promotePendingCue(Instance& instance) {
+  const auto& pending = instance.pendingCue;
+  if (!pending || !resourceMatches(instance.pendingCueResource, pending->contentHash)) return;
+  if (pending->compact && !resourceMatches(instance.pendingCueCompactResource, pending->compact->contentHash)) return;
+  instance.cue = pending; instance.cueResource = std::move(instance.pendingCueResource);
+  instance.cueCompactResource = pending->compact ? std::move(instance.pendingCueCompactResource) : nullptr;
+  instance.cueCrawlClock.restart(monotonicMs_());
+  instance.pendingCue.reset(); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset();
+  instance.cuePreparation = "ready";
+}
+
 void GraphicsInstances::clearCue(Instance& instance) {
   instance.cueOwner.clear();
   instance.cue.reset(); instance.cueResource.reset(); instance.pendingCue.reset();
+  instance.cueCompactResource.reset(); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset();
   instance.cued = false; instance.cuePreparation = "unprepared"; instance.cueWarning.clear();
 }
 
@@ -1761,7 +1955,7 @@ std::vector<std::string> GraphicsInstances::takeWinnerIds() const {
   for (const auto& [_, instance] : instances_) {
     if (!instance.cued || !instance.rideTake || !instance.cue) continue;
     if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) continue;
-    if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) continue;
+    if (!cueReady(instance)) continue;
     eligible.push_back(&instance);
   }
   // Newest first; each cue rides unless it interacts with one already riding.
@@ -1785,7 +1979,7 @@ std::set<std::string> GraphicsInstances::projectedRiders() const {
   for (const auto& [id, instance] : instances_) {
     if (instance.cueOwner.empty() || !instance.cued || !instance.cue || instance.pendingCue) continue;
     if (instance.cue->binding && !sources_->contains(*instance.cue->binding)) continue;
-    if (!resourceMatches(instance.cueResource, instance.cue->contentHash)) continue;
+    if (!cueReady(instance)) continue;
     riders.insert(id);
   }
   return riders;
@@ -1834,16 +2028,16 @@ bool GraphicsInstances::updateClocks() {
     };
     const auto draft=revise(instance.draft);
     if(draft!=instance.draft) {
-      instance.draft=draft; instance.draftResource.reset(); instance.readyRevision=0; instance.preparation="unprepared";
+      instance.draft=draft; instance.draftResource.reset(); instance.draftCompactResource.reset(); instance.readyRevision=0; instance.preparation="unprepared";
     }
-    if(instance.pendingCue) instance.pendingCue=revise(instance.pendingCue);
+    if(instance.pendingCue) {instance.pendingCue=revise(instance.pendingCue); instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset();}
     else if(instance.cue && instance.cue->templateFields.getString("time")!=text) {
       instance.pendingCue=revise(instance.cue); instance.cuePreparation="unprepared";
     }
     if(instance.program && instance.program->templateFields.getString("time")!=text) instance.clockProgramPending=revise(instance.program);
     if(sample->getString("finishAction")=="hide") {
       endProgramPresence(instance);
-      instance.program.reset(); instance.clockProgramPending.reset(); instance.programResource.reset(); instance.timeline.clear(); instance.layered.clear();
+      instance.program.reset(); instance.clockProgramPending.reset(); instance.programResource.reset(); instance.programCompactResource.reset(); instance.timeline.clear(); instance.layered.clear();
       instance.awaitingEntrance=false; instance.visibility="hidden"; instance.showPending=instance.updatePending=false;
     }
   }
@@ -1870,7 +2064,7 @@ bool GraphicsInstances::advanceAnimations() {
     if (phase != instance.visibility) { instance.visibility = phase; changed = true; }
     if (phase == "hidden" && instance.program && instance.suspendedBy.empty()) {
       endProgramPresence(instance);
-      instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.updatePending = false;
+      instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0; changed = true;
     }
   }
@@ -1937,6 +2131,10 @@ void GraphicsInstances::publish() {
       {"cueResource", resourceState(instance.cueResource)},
       {"preparation", instance.preparation}, {"cued", instance.cued}, {"rideTake", instance.rideTake}, {"showPending", instance.showPending},
       {"preparedResource", resourceState(instance.draftResource)}, {"programResource", resourceState(instance.programResource)},
+      {"readyRevision", double(instance.readyRevision)},
+      // Tile plates (P4): state/variant/drawn are filled by tile presence (Task 4).
+      {"tile", instance.tile ? Json{Json::Object{{"compactTemplateId", instance.tile->compactTemplateId},
+          {"compactTemplateVersion", instance.tile->compactTemplateVersion}, {"state", "not-bound"}, {"variant", ""}, {"drawn", false}}} : Json{}},
       {"visibility", !instance.program ? (instance.slotWaitFor.empty() ? "hidden" : "waiting-for-slot") :
           !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
           instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 ? "entering" : instance.visibility},

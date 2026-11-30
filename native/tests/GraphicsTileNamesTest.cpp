@@ -275,3 +275,255 @@ TEST(GraphicsTileNames, SnapshotGrowsLinearlyWithInstances) {
   EXPECT_LE(s32, s8 * 9 / 2);
   EXPECT_LE(s32, size_t(256 * 1024)) << "over 256 KiB: a coordinator decision (operator-lane latency)";
 }
+
+// ---- Task 2: the tile binding, the compact revision, tileName in the catalog ----
+
+namespace {
+using corevideo::modules::CompositorRenderPlan;
+using corevideo::modules::CompositorRenderPlanLayer;
+
+corevideo::modules::ZoomEngineParticipant tileGuest() {
+  corevideo::modules::ZoomEngineParticipant participant;
+  participant.id = 44; participant.displayName = "Ada"; participant.hasVideo = true; participant.sourceGeneration = 1;
+  return participant;
+}
+std::vector<corevideo::modules::VideoFrame> tileFrames() {
+  corevideo::modules::VideoFrame frame;
+  frame.participantId = "44"; frame.sourceGeneration = 1; frame.sourceEpoch = 1;
+  frame.width = frame.pixelWidth = 1; frame.height = frame.pixelHeight = 1; frame.pixelStride = 4;
+  frame.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 40, 60, 255});
+  return {frame};
+}
+Json sourceBinding(const GraphicsInstances& state) {
+  return *state.snapshot().get("sources")->asArray().front().get("identity");
+}
+const Json* catalogRow(const GraphicsInstances& state, const std::string& id) {
+  for (const auto& item : state.snapshot().get("templates")->asArray()) if (item.getString("templateId") == id) return &item;
+  return nullptr;
+}
+// A compact tile-name template: family lower-third, field `name` only.
+const char* kCompactManifest = R"({"schemaVersion":1,"templateId":"test-tile-compact","templateVersion":1,"name":"Test tile compact",
+  "family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":400,"height":56},
+  "metadata":{"tileName":"compact"},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],
+  "fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128}],
+  "layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":400,"height":56,"fill":{"token":"brand.primary"}},
+    {"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":8,"width":376,"height":40,"font":{"token":"brand.fontBody"},
+     "fontWeight":600,"fontSize":28,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],
+  "animations":{"in":{"type":"fade","durationMs":200,"easing":"ease-out"},"out":{"type":"fade","durationMs":200,"easing":"ease-in"}},
+  "defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+bool installCompact(GraphicsInstances& state) {
+  if (!state.apply(requestFor("installer", "graphics-template-install", {{"manifest", std::string(kCompactManifest)}}))) return false;
+  return waitFor([&] { state.observe({}); return catalogRow(state, "test-tile-compact") != nullptr; }, std::chrono::seconds(5));
+}
+// The state every plate test starts from: one routed Zoom person and the compact template.
+bool plateReady(GraphicsInstances& state) {
+  state.observeSources({tileGuest()}, 7, tileFrames());
+  return installCompact(state);
+}
+Json::Object tileOf(const std::string& id = "test-tile-compact", int version = 1) {
+  return Json::Object{{"compactTemplateId", id}, {"compactTemplateVersion", version}};
+}
+Json::Object plateBody(const GraphicsInstances& state, Json tile) {
+  return Json::Object{{"templateId", "transparent-name"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", sourceBinding(state)},
+      {"fields", Json::Object{{"name", "Ada"}, {"title", "Host"}}}, {"tile", std::move(tile)}};
+}
+std::vector<CompositorRenderPlanLayer> preparations(const GraphicsInstances& state) {
+  CompositorRenderPlan plan; plan.width = 1920; plan.height = 1080;
+  state.append(plan, false, tileFrames());
+  return plan.graphicsPreparations;
+}
+const CompositorRenderPlanLayer* candidate(const std::vector<CompositorRenderPlanLayer>& list, const std::string& layerId) {
+  for (const auto& item : list) if (item.layerId == layerId) return &item;
+  return nullptr;
+}
+void factFor(GraphicsInstances& state, const CompositorRenderPlanLayer& prepared, const std::string& stateName = "ready") {
+  ProgramFrame frame;
+  auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+  resource->native = std::make_shared<int>(1);
+  frame.graphicsFacts.push_back({prepared.graphicsInstanceId, prepared.graphicsRevision, stateName, "",
+      stateName == "ready" ? resource : nullptr, prepared.overlay.graphicsContentHash, prepared.overlay.hasGraphicsContentHash});
+  state.observe(frame);
+}
+std::string hex(const std::array<uint8_t, 32>& hash) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out;
+  for (auto byte : hash) { out += digits[byte >> 4]; out += digits[byte & 15]; }
+  return out;
+}
+}  // namespace
+
+TEST(GraphicsTileNames, TileBindingNeedsTheTileNamesSlotAndASource) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  // A Lower third slot is not a tile plate.
+  auto body = plateBody(state, tileOf());
+  body["slot"] = "lower-third"; body.erase("slotGroup");
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", body)));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  // A plate names its person.
+  body = plateBody(state, tileOf()); body.erase("binding");
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", body)));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  // An empty compact template id.
+  body = plateBody(state, Json::Object{{"compactTemplateId", ""}});
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", body)));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  // Not an object.
+  body = plateBody(state, Json{"test-tile-compact"});
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", body)));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  EXPECT_TRUE(state.snapshot().get("instances")->asArray().empty());
+  // The well-formed plate is created.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf())))) << reason(state);
+  EXPECT_EQ("created-hidden", reason(state));
+  // Stacking (an effectively free slot) or unbinding the person is refused while it has a tile.
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-update", {{"target", "cue"}, {"stack", true}})));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-update", {{"target", "cue"}, {"binding", Json{}}})));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  // tile:null on an ordinary graphic is fine (nothing to bind).
+  ASSERT_TRUE(state.apply(requestFor("plain", "graphics-instance-create",
+      {{"templateId", "transparent-name"}, {"templateVersion", 1}, {"scope", "global"}, {"tile", Json{}}}))) << reason(state);
+  EXPECT_TRUE(rowFor(state, "plain").get("tile")->isNull());
+}
+
+TEST(GraphicsTileNames, CompactTemplateMustResolveAsALowerThird) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  // corner-logo is a curated `bug`.
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf("corner-logo", 1)))));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf("no-such-template", 1)))));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf("test-tile-compact", 2)))));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  EXPECT_TRUE(state.snapshot().get("instances")->asArray().empty());
+}
+
+TEST(GraphicsTileNames, PlateCarriesItsCompactRevisionAndBothArePrepared) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf())))) << reason(state);
+  const auto revision = rev(state, "plate-a");
+  const auto* tile = rowFor(state, "plate-a").get("tile");
+  ASSERT_TRUE(tile && tile->isObject());
+  EXPECT_EQ("test-tile-compact", tile->getString("compactTemplateId"));
+  EXPECT_EQ(1, tile->getNumber("compactTemplateVersion"));
+  EXPECT_EQ("not-bound", tile->getString("state"));
+  EXPECT_EQ("", tile->getString("variant"));
+  EXPECT_FALSE(tile->get("drawn")->asBool());
+  // A Show before preparation waits for both resources.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revision}}))) << reason(state);
+  const auto list = preparations(state);
+  std::vector<std::string> ids;
+  for (const auto& item : list) if (item.layerId.rfind("graphics:", 0) == 0 || item.layerId.rfind("compact:graphics:", 0) == 0) ids.push_back(item.layerId);
+  ASSERT_EQ((std::vector<std::string>{"graphics:plate-a", "compact:graphics:plate-a"}), ids);
+  const auto* full = candidate(list, "graphics:plate-a");
+  const auto* compact = candidate(list, "compact:graphics:plate-a");
+  ASSERT_TRUE(full && compact && full->overlay.graphicsTemplate && compact->overlay.graphicsTemplate);
+  EXPECT_EQ("plate-a", compact->graphicsInstanceId);
+  EXPECT_EQ(uint64_t(revision), compact->graphicsRevision);
+  EXPECT_NE(hex(full->overlay.graphicsContentHash), hex(compact->overlay.graphicsContentHash));
+  EXPECT_EQ("test-tile-compact", compact->overlay.graphicsTemplate->definition->id());
+  ASSERT_EQ(1u, compact->overlay.graphicsTemplate->fields.asObject().size());
+  EXPECT_EQ("Ada", compact->overlay.graphicsTemplate->fields.getString("name"));
+  EXPECT_EQ("Host", full->overlay.graphicsTemplate->fields.getString("title"));
+  // The compact sits at its own bounds, not the full plate's.
+  EXPECT_NEAR(56. / 1080., compact->rect.height, 1e-6);
+  // Full ready alone: not ready, nothing on Program.
+  factFor(state, *full);
+  EXPECT_EQ(0, rowFor(state, "plate-a").getNumber("readyRevision"));
+  EXPECT_EQ(0, rowFor(state, "plate-a").getNumber("programRevision"));
+  EXPECT_NE("ready", rowFor(state, "plate-a").getString("preparation"));
+  // The compact candidate is still offered until its resource is ready.
+  EXPECT_NE(nullptr, candidate(preparations(state), "compact:graphics:plate-a"));
+  // Both ready: the pending Show presents.
+  factFor(state, *compact);
+  EXPECT_EQ(revision, rowFor(state, "plate-a").getNumber("readyRevision"));
+  EXPECT_EQ("ready", rowFor(state, "plate-a").getString("preparation"));
+  EXPECT_EQ(revision, rowFor(state, "plate-a").getNumber("programRevision"));
+}
+
+TEST(GraphicsTileNames, CompactPreparationFailureIsReportedNotPendingForever) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf())))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}})));
+  const auto list = preparations(state);
+  ASSERT_NE(nullptr, candidate(list, "compact:graphics:plate-a"));
+  factFor(state, *candidate(list, "graphics:plate-a"));
+  factFor(state, *candidate(list, "compact:graphics:plate-a"), "failed");
+  EXPECT_EQ("failed", rowFor(state, "plate-a").getString("preparation"));
+  EXPECT_FALSE(rowFor(state, "plate-a").get("showPending")->asBool());
+  EXPECT_EQ(0, rowFor(state, "plate-a").getNumber("programRevision"));
+}
+
+TEST(GraphicsTileNames, FieldUpdateRebuildsTheCompactRevision) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf())))) << reason(state);
+  // A cue keeps revision 1 pending while the draft moves on, so both are offered.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-cue", {{"expectedRevision", rev(state, "plate-a")}}))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "cue"}, {"expectedRevision", rev(state, "plate-a")}, {"fields", Json::Object{{"name", "Grace"}}}}))) << reason(state);
+  EXPECT_EQ("revision-accepted", reason(state));
+  auto list = preparations(state);
+  const auto* before = candidate(list, "compact:pending-cue:plate-a");
+  const auto* after = candidate(list, "compact:graphics:plate-a");
+  ASSERT_TRUE(before && after);
+  EXPECT_NE(hex(before->overlay.graphicsContentHash), hex(after->overlay.graphicsContentHash));
+  EXPECT_EQ("Grace", after->overlay.graphicsTemplate->fields.getString("name"));
+  // A title edit changes the full plate only: the compact has no title.
+  const auto compactBefore = hex(after->overlay.graphicsContentHash);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "cue"}, {"expectedRevision", rev(state, "plate-a")}, {"fields", Json::Object{{"title", "Producer"}}}}))) << reason(state);
+  list = preparations(state);
+  ASSERT_NE(nullptr, candidate(list, "compact:graphics:plate-a"));
+  EXPECT_EQ(compactBefore, hex(candidate(list, "compact:graphics:plate-a")->overlay.graphicsContentHash));
+  // The same tile again is unchanged; tile:null is content and drops the compact.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "cue"}, {"expectedRevision", rev(state, "plate-a")}, {"tile", tileOf()}}))) << reason(state);
+  EXPECT_EQ("unchanged", reason(state));
+  const auto beforeNull = rev(state, "plate-a");
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "cue"}, {"expectedRevision", beforeNull}, {"tile", Json{}}}))) << reason(state);
+  EXPECT_EQ("revision-accepted", reason(state));
+  EXPECT_GT(rev(state, "plate-a"), beforeNull);
+  EXPECT_TRUE(rowFor(state, "plate-a").get("tile")->isNull());
+  EXPECT_EQ(nullptr, candidate(preparations(state), "compact:graphics:plate-a"));
+}
+
+TEST(GraphicsTileNames, CatalogPublishesTileNameFromMetadata) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(installCompact(state));
+  const auto* compact = catalogRow(state, "test-tile-compact");
+  ASSERT_NE(nullptr, compact);
+  EXPECT_EQ("compact", compact->getString("tileName"));
+  const auto* plain = catalogRow(state, "transparent-name");
+  ASSERT_NE(nullptr, plain);
+  EXPECT_EQ(nullptr, plain->get("tileName"));
+}
+
+TEST(GraphicsTileNames, AnInUseCompactTemplateCannotBeRemoved) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf())))) << reason(state);
+  EXPECT_FALSE(state.apply(requestFor("remover", "graphics-template-remove", {{"templateId", "test-tile-compact"}, {"templateVersion", 1}})));
+  EXPECT_EQ("template-in-use", reason(state));
+}
+
+TEST(GraphicsTileNames, WhileUndrawnIsABoolForProgramUpdatesOnly) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", plateBody(state, tileOf())))) << reason(state);
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "program"}, {"expectedRevision", rev(state, "plate-a")}, {"whileUndrawn", "yes"}, {"fields", Json::Object{{"name", "B"}}}})));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  EXPECT_FALSE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "cue"}, {"expectedRevision", rev(state, "plate-a")}, {"whileUndrawn", true}, {"fields", Json::Object{{"name", "B"}}}})));
+  EXPECT_EQ("invalid-tile-binding", reason(state));
+  // Not on Program: the guarded Program update is a draft edit.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update",
+      {{"target", "program"}, {"expectedRevision", rev(state, "plate-a")}, {"whileUndrawn", true}, {"fields", Json::Object{{"name", "B"}}}}))) << reason(state);
+}
