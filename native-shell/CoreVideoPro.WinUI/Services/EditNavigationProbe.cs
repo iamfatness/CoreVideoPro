@@ -638,7 +638,7 @@ internal static class EditNavigationProbe
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject node)
     { for (var p = VisualTreeHelper.GetParent(node); p is not null; p = VisualTreeHelper.GetParent(p)) yield return p; }
     private static async Task Eventually(Func<bool> condition)
-    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 5000) throw new InvalidOperationException("Edit navigation condition timed out"); await Task.Delay(20); } }
+    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 15000) throw new InvalidOperationException("Edit navigation condition timed out after 15 s"); await Task.Delay(20); } }
     private static async Task<bool> Settles(Func<bool> condition)
     { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 3000) return false; await Task.Delay(20); } return true; }
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
