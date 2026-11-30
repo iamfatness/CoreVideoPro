@@ -58,7 +58,9 @@ bool GraphicsInstances::tileDrawn(const Instance& instance, double now) const {
   if (!instance.suspendedBy.empty() && motionPhase(instance, now) == "hidden") return false;
   const auto& tile = instance.tileState;
   if (!tile.observed) return true;  // presence unknown: treated as drawn (the guard stays safe)
-  return tile.present || now - tile.changedMs < kTileNameFadeMs;
+  if (tile.present) return true;
+  // Fading out (and visibly: a plate whose tile faded to nothing has nothing left to fade).
+  return now - tile.changedMs < kTileNameFadeMs && tile.lastOpacity > 0.001;
 }
 
 bool GraphicsInstances::tileArmed(const Instance& instance) {
@@ -81,13 +83,13 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan) 
     std::string_view state = "not-bound";
     TileVariant variant = TileVariant::None;
     modules::CompositorLayerRect rect{};
+    PersonTile person;
     if (revision && revision->binding && sources_->contains(*revision->binding)) {
       if (multiUp < 0) multiUp = isMultiUp(plan) ? 1 : 0;
-      const modules::CompositorRenderPlanLayer* layer = nullptr;
       if (!multiUp) state = "one-up";
-      else if (!(layer = personTile(plan, GraphicsSourceCatalog::frameId(revision->sourceId)))) state = "not-in-scene";
+      else if (!(person = resolvePersonTile(plan, GraphicsSourceCatalog::frameId(revision->sourceId))).layer) state = "not-in-scene";
       else {
-        const auto placed = placePlate(*revision, *layer, plan.width, plan.height);
+        const auto placed = placePlate(*revision, *person.layer, plan.width, plan.height);
         if (placed.placement.variant == TileVariant::None) state = "too-small";
         else {
           state = "shown";
@@ -97,6 +99,9 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan) 
       }
     }
     const bool present = state == "shown";
+    // A Program scene change since the last observation: the plate goes and
+    // comes with its picture, never a fade (review round 1 ruling).
+    const bool cut = tile.observed && tile.observedCut != cutSequence_;
     if (!tile.observed) {
       // The first observation is not a change: a plate seen present before its
       // Show draws at full presence and plays only its entrance.
@@ -104,12 +109,23 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan) 
       tile.present = present;
     } else if (present != tile.present) {
       // Stamped so the alpha continues from where it was (a quick flicker
-      // reverses the fade instead of jumping).
+      // reverses the fade instead of jumping); across a cut, at once.
       const double alpha = tileFadeAlpha(tile.present, tile.changedMs, now);
       tile.present = present;
-      tile.changedMs = present ? now - alpha * kTileNameFadeMs : now - (1.0 - alpha) * kTileNameFadeMs;
+      tile.changedMs = cut ? -1e18 : present ? now - alpha * kTileNameFadeMs : now - (1.0 - alpha) * kTileNameFadeMs;
+    } else if (!present && (cut || tileNameRectOccupied(plan, tile.lastTileRect))) {
+      // A cut, or another tile moving into the vacated rect, ends a fade-out at once.
+      tile.changedMs = -1e18;
     }
-    if (present) { tile.lastRect = rect; tile.lastVariant = variant; }
+    if (present) {
+      tile.lastRect = rect;
+      tile.lastVariant = variant;
+      tile.lastOpacity = std::clamp(person.opacity, 0.0, 1.0);
+      tile.lastTileRect = person.layer->rect;
+      tile.lastHasClip = person.layer->hasClipRect;
+      tile.lastClip = person.layer->clipRect;
+    }
+    tile.observedCut = cutSequence_;
     const bool drawn = tileDrawn(instance, now);
     if (tile.state != state || tile.variant != variant || tile.drawn != drawn) {
       if (tile.state != state) tile.state.assign(state.data(), state.size());  // short words: no allocation

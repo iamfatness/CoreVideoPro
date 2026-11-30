@@ -1039,7 +1039,8 @@ CompositorRenderPlan appended(const GraphicsInstances& state, const CompositorRe
 // Ada (44) beside 45: a multi-up. Without Ada: 45 beside 46. A one-up: Ada full with a tiny picture-in-picture.
 const auto kAdaTile = px(960, 0, 960, 540);
 CompositorRenderPlan withAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:44", "44", kAdaTile)}); }
-CompositorRenderPlan withoutAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(960, 0, 960, 540))}); }
+// Ada's old spot stays empty (another tile moving in would end her fade).
+CompositorRenderPlan withoutAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(0, 540, 960, 540))}); }
 CompositorRenderPlan oneUp() { return planOf({video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))}); }
 const Json& tileOfRow(const GraphicsInstances& state, const std::string& id) { return *rowFor(state, id).get("tile"); }
 // The compositor's first composition of a plate: its entrance starts.
@@ -1417,4 +1418,164 @@ TEST(GraphicsTileNames, TileStateIsPublishedOnChangeOnly) {
   EXPECT_EQ(published, state.snapshot().stringify());
   state.observeTiles(withoutAda());
   EXPECT_NE(published, state.snapshot().stringify());
+}
+
+// ---- Task 4 fix round 1: names leave with the picture on a scene change ----
+// Owner ruling (review round 1): on any Program scene change a plate leaves
+// with its picture (a cut removes it on the cut frame; a mix or dip carries it
+// at its tile's opacity and it never comes back at the end). The 200 ms fade
+// is only for joins and leaves within one scene: drawn while the tile is
+// absent, from its last drawn opacity, at its last rect inside its old tile's
+// clip, and ended at once if another tile moves into that rect.
+
+namespace {
+// Ada on Program, present and settled, in scene "a".
+struct PlateRig {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [this] { return clock; }};
+  std::vector<corevideo::modules::VideoFrame> frames = framesFor({44, 45, 46});
+  bool start(const CompositorRenderPlan& plan) {
+    std::vector<corevideo::modules::ZoomEngineParticipant> roster{guestNumber(44), guestNumber(45), guestNumber(46)};
+    state.observeSources(roster, 7, frames);
+    if (!installCompact(state) || !installFull(state)) return false;
+    state.observeProgramScene("a", true);
+    if (!createPlate(state, "plate-a", 44)) return false;
+    state.observeTiles(plan);
+    if (!state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}}))) return false;
+    prepareAll(state, "plate-a", frames);
+    composed(state, "plate-a");
+    clock += 1000;
+    state.observe({});
+    state.observeTiles(plan);
+    return rowFor(state, "plate-a").getNumber("programRevision") > 0 && tileOfRow(state, "plate-a").getString("state") == "shown";
+  }
+  // One Program tick in MediaCore's order; returns the drawn plate layer (empty layerId when none).
+  CompositorRenderPlanLayer tick(const CompositorRenderPlan& source, const std::vector<corevideo::modules::VideoFrame>* with = nullptr) {
+    clock += 16;
+    auto plan = source;
+    state.append(plan, false, with ? *with : frames);
+    CompositorRenderPlanLayer drawn;
+    for (const auto& layer : plan.layers) if (layer.layerId == "graphics:plate-a") drawn = layer;
+    state.observeTiles(plan);
+    state.observe({});
+    return drawn;
+  }
+};
+bool drawnPlate(const CompositorRenderPlanLayer& layer) { return !layer.layerId.empty(); }
+// Ada in the 2-up of scene "a"; scene "b" is a one-up of 45 with no Ada.
+CompositorRenderPlan sceneA() { return planOf({ordered(video("route:45", "45", px(0, 0, 960, 540)), 1), ordered(video("route:44", "44", kAdaTile), 2)}); }
+CompositorRenderPlan sceneB() { return planOf({ordered(video("route:45", "45", {0, 0, 1, 1}), 1)}); }
+CompositorRenderPlan mixAt(float p) {
+  return planOf({ordered(video("take-out:route:45", "45", px(0, 0, 960, 540), "participant-video", 1.f - p), 1),
+      ordered(video("take-out:route:44", "44", kAdaTile, "participant-video", 1.f - p), 2),
+      ordered(video("take-in:route:45", "45", {0, 0, 1, 1}, "participant-video", p), 100001)});
+}
+CompositorRenderPlan dipAt(float p) {
+  auto dip = video("take-dip:op", "", {0, 0, 1, 1}, "tiles-background", std::min(1.f, p * 2.f));
+  dip.hasFillColor = true; dip.fillColor = "#000000"; dip.participantId.clear(); dip.sourceId.clear();
+  std::vector<CompositorRenderPlanLayer> layers{ordered(video("take-out:route:45", "45", px(0, 0, 960, 540)), 1),
+      ordered(video("take-out:route:44", "44", kAdaTile), 2), ordered(dip, 100000)};
+  if (p > 0.5f) layers.push_back(ordered(video("take-in:route:45", "45", {0, 0, 1, 1}, "participant-video", (p - 0.5f) * 2.f), 200001));
+  return planOf(std::move(layers));
+}
+}  // namespace
+
+TEST(GraphicsTileNames, MixTakeIntoASceneWithoutThePersonNeverFlashesThePlate) {
+  PlateRig rig;
+  ASSERT_TRUE(rig.start(sceneA()));
+  rig.state.observeProgramScene("b", true);  // the Take's scene load: a cut
+  double last = 1.0;
+  for (const float p : {0.1f, 0.3f, 0.5f, 0.7f, 0.9f, 0.97f}) {
+    const auto plate = rig.tick(mixAt(p));
+    ASSERT_TRUE(drawnPlate(plate)) << p;  // the plate rides its tile through the mix
+    EXPECT_NEAR(1.0 - p, plate.opacity, 1e-4) << p;
+    last = plate.opacity;
+  }
+  // The mix is over: Ada is not in scene b. The plate never comes back.
+  for (int frame = 0; frame < 20; ++frame) {
+    const auto plate = rig.tick(sceneB());
+    if (drawnPlate(plate)) EXPECT_LE(plate.opacity, last + 1e-6) << "frame " << frame << " after the mix";
+  }
+  EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
+}
+
+TEST(GraphicsTileNames, DipTakeIntoASceneWithoutThePersonNeverDrawsOverTheDipColour) {
+  PlateRig rig;
+  ASSERT_TRUE(rig.start(sceneA()));
+  rig.state.observeProgramScene("b", true);
+  EXPECT_TRUE(drawnPlate(rig.tick(dipAt(0.25f))));
+  for (const float p : {0.5f, 0.6f, 0.8f, 0.95f}) EXPECT_FALSE(drawnPlate(rig.tick(dipAt(p)))) << p;
+  for (int frame = 0; frame < 20; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(sceneB()))) << "frame " << frame << " after the dip";
+}
+
+TEST(GraphicsTileNames, HardCutRemovesThePlateOnTheCutFrameAndBringsItWithThePicture) {
+  PlateRig rig;
+  ASSERT_TRUE(rig.start(sceneA()));
+  // A cut to a multi-up without Ada: her spot is empty, yet nothing lingers there.
+  const auto withoutHer = planOf({video("route:45", "45", px(0, 0, 960, 540)), video("route:46", "46", px(0, 540, 960, 540))});
+  rig.state.observeProgramScene("b", true);
+  for (int frame = 0; frame < 15; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(withoutHer))) << "frame " << frame << " after the cut";
+  EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
+  // A cut back: the plate arrives with her picture, at full opacity on the cut frame.
+  rig.state.observeProgramScene("a", true);
+  const auto plate = rig.tick(sceneA());
+  ASSERT_TRUE(drawnPlate(plate));
+  EXPECT_NEAR(1.0, plate.opacity, 1e-6);
+}
+
+TEST(GraphicsTileNames, StalledCameraNeverDrawsThePlateUnbound) {
+  PlateRig rig;
+  ASSERT_TRUE(rig.start(withAda()));
+  // Ada's tile stays in the plan, but her camera delivers nothing.
+  const auto stalled = framesFor({45, 46});
+  for (int frame = 0; frame < 30; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(withAda(), &stalled))) << frame;
+  // Her frames come back: the plate follows the tile again, bound.
+  const auto plate = rig.tick(withAda());
+  ASSERT_TRUE(drawnPlate(plate));
+  EXPECT_EQ(1u, plate.graphicsBoundSourceGeneration);
+}
+
+TEST(GraphicsTileNames, LeaveWithinASceneFadesFromItsLastOpacityInsideItsOldTile) {
+  PlateRig rig;
+  auto dimmed = withAda();
+  for (auto& layer : dimmed.layers) if (layer.participantId == "44") {
+    layer.opacity = 0.6f;  // a wall member at 60 %
+    layer.hasClipRect = true; layer.clipRect = px(960, 0, 900, 500);
+  }
+  ASSERT_TRUE(rig.start(dimmed));
+  auto plate = rig.tick(dimmed);
+  ASSERT_TRUE(drawnPlate(plate));
+  EXPECT_NEAR(0.6, plate.opacity, 1e-5);
+  const auto placed = plate.rect;
+  // Ada leaves the wall (no scene change); her spot stays empty.
+  const auto left = planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(0, 540, 960, 540))});
+  plate = rig.tick(left);  // the leave frame: from where it was, at its last opacity
+  ASSERT_TRUE(drawnPlate(plate));
+  EXPECT_NEAR(0.6, plate.opacity, 0.06);
+  const double leftAt = rig.clock;
+  rig.clock = leftAt + 100 - 16;
+  plate = rig.tick(left);
+  ASSERT_TRUE(drawnPlate(plate));
+  EXPECT_NEAR(0.3, plate.opacity, 1e-3);
+  EXPECT_NEAR(placed.x, plate.rect.x, 1e-6);
+  EXPECT_EQ(0u, plate.graphicsBoundSourceGeneration);
+  ASSERT_TRUE(plate.hasClipRect);  // her old tile's clip (inside her old tile)
+  const auto clip = px(960, 0, 900, 500);
+  EXPECT_NEAR(clip.x, plate.clipRect.x, 1e-6);
+  EXPECT_NEAR(clip.width, plate.clipRect.width, 1e-6);
+  EXPECT_NEAR(clip.height, plate.clipRect.height, 1e-6);
+  rig.clock = leftAt + 200 - 16;
+  EXPECT_FALSE(drawnPlate(rig.tick(left)));
+}
+
+TEST(GraphicsTileNames, AnotherTileMovingIntoTheVacatedRectEndsTheFade) {
+  PlateRig rig;
+  ASSERT_TRUE(rig.start(withAda()));
+  const auto left = planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(0, 540, 960, 540))});
+  EXPECT_TRUE(drawnPlate(rig.tick(left)));  // the leave frame
+  EXPECT_TRUE(drawnPlate(rig.tick(left)));  // fading
+  // The wall reflows: 46 slides over Ada's old rect. The fade ends at once.
+  const auto reflowed = planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(700, 0, 960, 540))});
+  for (int frame = 0; frame < 15; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(reflowed))) << frame;
+  EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
 }

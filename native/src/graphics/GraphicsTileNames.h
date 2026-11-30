@@ -269,4 +269,26 @@ inline double tileNameDecorationInsetPx(const modules::CompositorRenderPlanLayer
                                       double(tile.tilesDecoration.radius) * scale);
 }
 
+// Whether another tile now covers part of `rect` (more than 1 % of it): a
+// plate fading out where its person was must never draw over someone else.
+inline bool tileNameRectOccupied(const modules::CompositorRenderPlan& plan, const modules::CompositorLayerRect& rect) {
+  const double aspect = plan.height > 0 ? double(plan.width) / double(plan.height) : 16.0 / 9.0;
+  const double area = double(rect.width) * double(rect.height);
+  if (!(area > 0.0)) return false;
+  for (const auto& layer : plan.layers) {
+    if (!isTileLayer(layer, aspect)) continue;
+    const double w = std::min(double(rect.x) + rect.width, double(layer.rect.x) + layer.rect.width) - std::max(double(rect.x), double(layer.rect.x));
+    const double h = std::min(double(rect.y) + rect.height, double(layer.rect.y) + layer.rect.height) - std::max(double(rect.y), double(layer.rect.y));
+    if (w > 0.0 && h > 0.0 && w * h > 0.01 * area) return true;
+  }
+  return false;
+}
+
+// The intersection of two rects (empty when they do not meet).
+inline modules::CompositorLayerRect tileNameIntersect(const modules::CompositorLayerRect& a, const modules::CompositorLayerRect& b) {
+  const float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+  const float right = std::min(a.x + a.width, b.x + b.width), bottom = std::min(a.y + a.height, b.y + b.height);
+  return {x, y, std::max(0.f, right - x), std::max(0.f, bottom - y)};
+}
+
 }  // namespace corevideo::graphics

@@ -1245,28 +1245,44 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         // screen share, clip or fill), and only in a multi-up scene
         // (ruling 4).
         scanTiles();
-        if (hasFrame && tiles.multiUp) {
+        if (tiles.multiUp) {
           const auto resolved = findPersonTile(raw);
-          tile = resolved.layer;
-          // Mid-transition the plate fades with the copy of the tile it rides
-          // and changes copy at zero opacity (resolvePersonTile): never drawn
-          // over a dip colour or a vanishing picture, never snapping.
-          tileOpacity = float(resolved.opacity);
-          if (tile && !(tileOpacity > 0.001f)) continue;
-          if (tile) {
+          const auto* found = resolved.layer;
+          if (found) {
             // Full, compact or none from the tile's size; the plate keeps its
             // prepared size and only moves (ruling 3).
-            plate = placePlate(*revision, *tile, plan.width, plan.height);
-            if (plate.placement.variant == TileVariant::None) tile = nullptr;  // "too-small"
+            plate = placePlate(*revision, *found, plan.width, plan.height);
+            if (plate.placement.variant == TileVariant::None) found = nullptr;  // "too-small"
+          }
+          if (found) {
+            // Its tile is in the plan: the plate follows it, and only over a
+            // drawn picture (a stalled camera hides the plate; never unbound).
+            if (!hasFrame) continue;
+            // Mid-transition the plate fades with the copy of the tile it rides
+            // and changes copy at zero opacity (resolvePersonTile): never drawn
+            // over a dip colour or a vanishing picture, never snapping.
+            tileOpacity = float(resolved.opacity);
+            if (!(tileOpacity > 0.001f)) continue;
+            tile = found;
           }
         }
         if (!preview) {
-          // Joins, leaves and one-up <-> multi-up cuts fade over kTileNameFadeMs
-          // (ruling 2). A plate observeTiles has not seen yet follows its tile.
+          // Joins and leaves WITHIN a scene fade over kTileNameFadeMs (review
+          // round 1 ruling). Across a Program scene change the plate goes and
+          // comes with its picture: a cut since the last observation means no
+          // fade, and a Take's mix or dip has already faded it with its tile
+          // (the fade-out starts from that last opacity). A plate observeTiles
+          // has not seen yet follows its tile.
           const auto& presence = instance.tileState;
-          if (tile) presenceAlpha = presence.observed ? tileFadeAlpha(presence.present, presence.changedMs, now) : 1.0;
-          else if (presence.observed && presence.lastVariant != TileVariant::None) {
-            presenceAlpha = tileFadeAlpha(presence.present, presence.changedMs, now);
+          const bool cutSinceObserved = presence.observed && presence.observedCut != cutSequence_;
+          if (tile) {
+            presenceAlpha = !presence.observed || cutSinceObserved ? 1.0 : tileFadeAlpha(presence.present, presence.changedMs, now);
+          } else if (presence.observed && !cutSinceObserved && presence.lastVariant != TileVariant::None &&
+                     !tileNameRectOccupied(plan, presence.lastTileRect)) {
+            // The tile is gone from this plan. `present` is still true only on
+            // the leave frame itself (observeTiles flips it after this pass),
+            // so the fade starts there without a blank frame.
+            presenceAlpha = tileFadeAlpha(presence.present, presence.changedMs, now) * presence.lastOpacity;
             fadingOut = true;
           }
           if (!(presenceAlpha > 0.001)) continue;
@@ -1298,9 +1314,13 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       if (tile->hasClipRect) { content.hasClipRect = true; content.clipRect = tile->clipRect; }
     } else if (fadingOut) {
       // Where it was last placed, at its prepared size; it rides no tile.
-      const auto& last = instance.tileState.lastRect;
-      content.rect.x = last.x; content.rect.y = last.y;
+      const auto& presence = instance.tileState;
+      content.rect.x = presence.lastRect.x; content.rect.y = presence.lastRect.y;
       content.overlay.keyPosition = (revision->placement ? revision->placement->anchor : std::string("lower-left"));
+      // Inside its old tile (and that tile's clip), so a reflowing wall never
+      // shows it outside the place it named.
+      content.hasClipRect = true;
+      content.clipRect = presence.lastHasClip ? tileNameIntersect(presence.lastTileRect, presence.lastClip) : presence.lastTileRect;
       // Its person's picture has left this pass, so the compositor's
       // bound-subject gate (drawn only after its subject's frame) would drop it
       // at once. The fade-out is drawn unbound: the binding is still in the

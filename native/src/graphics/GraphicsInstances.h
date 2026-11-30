@@ -149,11 +149,15 @@ class GraphicsInstances {
     std::optional<GraphicsTileBinding> tile;
     // Tile presence (P4 Task 4), written by observeTiles. present = the plate's
     // tile is shown in Program's plan; changedMs = when presence last changed
-    // (stamped so the fade alpha is continuous); lastRect/lastVariant = where
-    // and which copy the plate was placed while present (a plate whose tile
-    // left fades out there). observed: observeTiles has seen it at least once
-    // (the first observation is not a change). drawn: the last value
-    // observeTiles compared for publication.
+    // (stamped so the fade alpha is continuous; far in the past when a scene
+    // change or another tile ends the fade at once); lastRect/lastVariant =
+    // where and which copy the plate was placed while present; lastOpacity =
+    // its tile's effective opacity then (a leave fades from it); lastTileRect /
+    // lastClip = its tile's rect and clip (a fading plate stays inside them).
+    // observed: observeTiles has seen it at least once (the first observation
+    // is not a change). observedCut: cutSequence_ at the last observation, so a
+    // scene change in between is told apart from a leave within a scene.
+    // drawn: the last value observeTiles compared for publication.
     struct TileState {
       std::string state = "not-bound";
       TileVariant variant = TileVariant::None;
@@ -161,6 +165,10 @@ class GraphicsInstances {
       double changedMs = -1e18;
       modules::CompositorLayerRect lastRect{};
       TileVariant lastVariant = TileVariant::None;
+      double lastOpacity = 1.0;
+      modules::CompositorLayerRect lastTileRect{}, lastClip{};
+      bool lastHasClip = false;
+      uint64_t observedCut = 0;
       bool observed = false, drawn = false;
     } tileState;
     // A whileUndrawn Program update waiting for preparation: adopted only if
