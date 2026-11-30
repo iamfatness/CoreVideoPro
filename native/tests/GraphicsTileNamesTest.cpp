@@ -1456,7 +1456,7 @@ struct PlateRig {
     state.append(plan, false, with ? *with : frames);
     CompositorRenderPlanLayer drawn;
     for (const auto& layer : plan.layers) if (layer.layerId == "graphics:plate-a") drawn = layer;
-    state.observeTiles(plan);
+    state.observeTiles(plan, with ? with : &frames);
     state.observe({});
     return drawn;
   }
@@ -1529,6 +1529,8 @@ TEST(GraphicsTileNames, StalledCameraNeverDrawsThePlateUnbound) {
   // Ada's tile stays in the plan, but her camera delivers nothing.
   const auto stalled = framesFor({45, 46});
   for (int frame = 0; frame < 30; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(withAda(), &stalled))) << frame;
+  // Honest tally: a hidden plate is published undrawn (and so takes renames).
+  EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
   // Her frames come back: the plate follows the tile again, bound.
   const auto plate = rig.tick(withAda());
   ASSERT_TRUE(drawnPlate(plate));
@@ -1577,5 +1579,16 @@ TEST(GraphicsTileNames, AnotherTileMovingIntoTheVacatedRectEndsTheFade) {
   // The wall reflows: 46 slides over Ada's old rect. The fade ends at once.
   const auto reflowed = planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(700, 0, 960, 540))});
   for (int frame = 0; frame < 15; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(reflowed))) << frame;
+  EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
+}
+
+TEST(GraphicsTileNames, LeavingAfterACameraStallNeverFlashesThePlate) {
+  PlateRig rig;
+  ASSERT_TRUE(rig.start(withAda()));
+  const auto stalled = framesFor({45, 46});
+  for (int frame = 0; frame < 5; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(withAda(), &stalled))) << frame;
+  // Her tile then leaves the wall (no scene change), still without frames: nothing to fade.
+  const auto left = planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(0, 540, 960, 540))});
+  for (int frame = 0; frame < 15; ++frame) EXPECT_FALSE(drawnPlate(rig.tick(left, &stalled))) << "frame " << frame << " after the leave";
   EXPECT_FALSE(tileOfRow(rig.state, "plate-a").get("drawn")->asBool());
 }

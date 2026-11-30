@@ -91,7 +91,12 @@ class GraphicsInstances {
   // last placed rect) and stamps presence changes, which fade the plate in or
   // out over kTileNameFadeMs without touching its Program revision. Publishes
   // only when a plate's state, variant or drawn changes. Allocation-free.
-  void observeTiles(const modules::CompositorRenderPlan& programPlan);
+  // `frames` (the tick's video frames, as given to append): a plate whose tile
+  // is in the plan but whose bound generation has no content frame is hidden
+  // (append draws nothing), so it is published undrawn and a later leave has
+  // nothing to fade. Null: frames are not checked (tests of placement only).
+  void observeTiles(const modules::CompositorRenderPlan& programPlan,
+                    const std::vector<modules::VideoFrame>* frames = nullptr);
   // The tile presence fade: 0 -> 1 over kTileNameFadeMs after the tile
   // appeared (present), 1 -> 0 after it went away.
   static double tileFadeAlpha(bool present, double changedMs, double now);
@@ -168,6 +173,9 @@ class GraphicsInstances {
       double lastOpacity = 1.0;
       modules::CompositorLayerRect lastTileRect{}, lastClip{};
       bool lastHasClip = false;
+      // stalled: present, but its bound generation has no content frame this
+      // tick, so append() hides it (published undrawn; a leave fades nothing).
+      bool stalled = false;
       uint64_t observedCut = 0;
       bool observed = false, drawn = false;
     } tileState;

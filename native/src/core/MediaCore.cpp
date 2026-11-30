@@ -6253,7 +6253,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
   // Tile plates (P4): presence from the Program plan as rendered, after the
   // Tiles wall advance; the next tick's plates fade from it.
-  graphicsInstances_.observeTiles(renderPlan);
+  graphicsInstances_.observeTiles(renderPlan, &videoFrames);
   graphicsInstances_.observe(producedFrame);
   producedFrame.releaseGraphicsPreparationLeases();
   if (avSyncTraceEnabled() && hasWhiteClapSource(videoFrames, "101")) {

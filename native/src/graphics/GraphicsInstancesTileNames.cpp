@@ -58,7 +58,7 @@ bool GraphicsInstances::tileDrawn(const Instance& instance, double now) const {
   if (!instance.suspendedBy.empty() && motionPhase(instance, now) == "hidden") return false;
   const auto& tile = instance.tileState;
   if (!tile.observed) return true;  // presence unknown: treated as drawn (the guard stays safe)
-  if (tile.present) return true;
+  if (tile.present) return !tile.stalled;  // a stalled camera hides the plate
   // Fading out (and visibly: a plate whose tile faded to nothing has nothing left to fade).
   return now - tile.changedMs < kTileNameFadeMs && tile.lastOpacity > 0.001;
 }
@@ -67,7 +67,7 @@ bool GraphicsInstances::tileArmed(const Instance& instance) {
   return instance.tile && instance.tileState.observed && !instance.tileState.present;
 }
 
-void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan) {
+void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, const std::vector<modules::VideoFrame>* frames) {
   const double now = monotonicMs_();
   int multiUp = -1;  // decided once, on the first plate that needs it
   bool changed = false;
@@ -99,6 +99,21 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan) 
       }
     }
     const bool present = state == "shown";
+    // The same frame rule as append(): a frame of another generation, or none
+    // with content at the bound one, hides the plate while its tile stays.
+    bool stalled = false;
+    if (present && frames) {
+      const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
+      const auto generation = uint64_t(revision->binding->generation);
+      bool current = false;
+      for (const auto& video : *frames) {
+        if (video.participantId != raw || !video.hasContent()) continue;
+        if (video.sourceGeneration != generation) { current = false; break; }
+        current = true;
+      }
+      stalled = !current;
+    }
+    tile.stalled = stalled;
     // A Program scene change since the last observation: the plate goes and
     // comes with its picture, never a fade (review round 1 ruling).
     const bool cut = tile.observed && tile.observedCut != cutSequence_;
@@ -120,7 +135,8 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan) 
     if (present) {
       tile.lastRect = rect;
       tile.lastVariant = variant;
-      tile.lastOpacity = std::clamp(person.opacity, 0.0, 1.0);
+      // Hidden by a stall: nothing on screen, so a leave has nothing to fade.
+      tile.lastOpacity = stalled ? 0.0 : std::clamp(person.opacity, 0.0, 1.0);
       tile.lastTileRect = person.layer->rect;
       tile.lastHasClip = person.layer->hasClipRect;
       tile.lastClip = person.layer->clipRect;
