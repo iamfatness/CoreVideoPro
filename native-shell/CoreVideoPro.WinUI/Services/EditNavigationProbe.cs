@@ -54,6 +54,9 @@ internal static class EditNavigationProbe
 
         // Source: opens Sources (StudioTab.Inputs) on that row with the inspector open.
         var program = studio.ActiveSceneId;
+        // The live studio can drop the synthetic camera once Sources loads (seen on the hosted CI runner), so remember the
+        // slot the edit link resolved to and find the row by slot, not by the source id.
+        var cameraSlot = studio.ShowInputEditors.First(i => i.SourceId == "capture:synthetic-camera").SlotNumber;
         var result = await studio.EditNavigation.OpenAsync(new EditLink(EditTargetKind.Source, "capture:synthetic-camera"));
         Require(result.Ok, "Source edit link refused: " + result.Error);
         await Eventually(() => Descendants(stage).OfType<SourcesWorkspaceControl>().Any(w => w.IsLoaded));
@@ -71,7 +74,7 @@ internal static class EditNavigationProbe
         }
         workspace.Width = naturalWidth; workspace.UpdateLayout();
         checks.Add("edit-source-inspector-visible-in-narrow-and-wide-layouts (900/1200/1600 forced widths)");
-        var row = Descendants(workspace).OfType<SourcesTableRowControl>().Single(r => r.Input.SourceId == "capture:synthetic-camera");
+        var row = Descendants(workspace).OfType<SourcesTableRowControl>().Single(r => r.Input.SlotNumber == cameraSlot);
         await Eventually(() => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(stage.XamlRoot) is DependencyObject f && (f == row || Ancestors(f).Contains(row)));
         Require(studio.ActiveTab == StudioTab.Inputs, "edit-source-opens-sources-with-row-selected-and-inspector-open: wrong tab " + studio.ActiveTab);
         Require(ReferenceEquals(workspace.State.SelectedInput, row.Input), "edit-source: row not selected; selected=" + (workspace.State.SelectedInput?.SourceId ?? "null") + " slot " + workspace.State.SelectedInput?.SlotNumber + " row slot " + row.Input.SlotNumber + " inspector " + workspace.State.InspectorOpen);
