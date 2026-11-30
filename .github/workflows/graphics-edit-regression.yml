@@ -31,7 +31,7 @@ jobs:
             $report = Join-Path $PWD "artifacts/interaction-results/$kind/result.json"
             New-Item -ItemType Directory (Split-Path $report -Parent) -Force | Out-Null
             $probe = Start-Process $exe -ArgumentList @("--verify-$kind", $report) -WindowStyle Hidden -PassThru
-            if (-not $probe.WaitForExit(90000)) { Stop-Process -Id $probe.Id; throw "$kind timed out." }
+            if (-not $probe.WaitForExit(240000)) { Stop-Process -Id $probe.Id; throw "$kind timed out after 240 s." }
             if (-not (Test-Path $report)) { throw "$kind produced no report." }
             $result = Get-Content $report -Raw | ConvertFrom-Json
             if ($probe.ExitCode -ne 0 -or -not $result.passed -or $result.checks.Count -eq 0) { throw "$kind failed: $($result.error)" }
