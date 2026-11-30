@@ -1207,7 +1207,8 @@ function expectedFields(snapshot: ShowSnapshot): Record<string, ControlFieldValu
 /** Every key the projection produced must match a declared template once `{slot}` is expanded. */
 function matchesATemplate(key: string): boolean {
   return OHG_FIELD_TEMPLATES.some((template) => {
-    const pattern = new RegExp(`^${template.replace("{slot}", "\\d+").replace(/\//g, "\\/")}$`);
+    const escaped = template.split("{slot}").map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("\\d+");
+    const pattern = new RegExp(`^${escaped}$`);
     return pattern.test(key);
   });
 }
