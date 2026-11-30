@@ -737,6 +737,7 @@ TEST(GraphicsTileNames, SamePersonInTwoTilesGetsOnePlateOnTheLarger) {
   EXPECT_EQ("graphics:plate-a", plates[0]->layerId);
   EXPECT_EQ("route:44", plates[0]->graphicsTileLayerId);
   EXPECT_TRUE(inside(plates[0]->rect, larger));
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);  // steady duplicates: drawn at full opacity
 }
 
 TEST(GraphicsTileNames, DuringAFadeThePlateRidesTheMostOpaqueLayer) {
@@ -749,6 +750,8 @@ TEST(GraphicsTileNames, DuringAFadeThePlateRidesTheMostOpaqueLayer) {
   ASSERT_EQ(1u, plates.size());
   EXPECT_EQ("incoming:44", plates[0]->graphicsTileLayerId);
   EXPECT_TRUE(inside(plates[0]->rect, incoming));
+  // Drawn at the winner's opacity less the fading runner-up's: 0.7 - 0.3.
+  EXPECT_NEAR(0.4, plates[0]->opacity, 1e-5);
   // personTile agrees, whichever order the layers come in.
   const auto reversed = planOf({video("incoming:44", "44", incoming, "participant-video", .7f),
       video("outgoing:44", "44", px(0, 0, 960, 540), "participant-video", .3f)});
@@ -883,4 +886,100 @@ TEST(GraphicsTileNames, ThirtyTwoPlatesOnASixteenUpPlaceWithinTheFrameBudget) {
   EXPECT_EQ(32u, platesDrawn);
   EXPECT_EQ(32u, graphicsDrawn);
   EXPECT_LT(withPlates, 2000.0) << "a Program tick is 16.7 ms at 60 fps; plates must stay a small share";
+}
+
+// ---- Task 3 fix round 1: Take transitions (review Important 1) ----
+// The combined plan MediaCore::applyTakeTransition builds: outgoing layers
+// first (take-out:, low orders), incoming above (take-in:, orders + 100000).
+
+namespace {
+CompositorRenderPlanLayer ordered(CompositorRenderPlanLayer layer, int order) { layer.order = order; return layer; }
+}  // namespace
+
+TEST(GraphicsTileNames, TakeFadeBetweenDifferentTileSizesHandsOverAtZeroOpacity) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto outgoing = px(0, 0, 960, 540);       // a 4-up tile
+  const auto incoming = px(1280, 720, 640, 360);  // a 9-up tile, smaller
+  const auto planAt = [&](float p) {
+    return programWith(state, {
+        ordered(video("take-out:route:44", "44", outgoing, "participant-video", 1.f - p), 1),
+        ordered(video("take-out:route:45", "45", px(960, 0, 960, 540), "participant-video", 1.f - p), 2),
+        ordered(video("take-in:route:45", "45", px(0, 0, 640, 360), "participant-video", p), 100001),
+        ordered(video("take-in:route:44", "44", incoming, "participant-video", p), 100002)});
+  };
+  for (const float p : {0.1f, 0.3f, 0.45f, 0.55f, 0.7f, 0.9f}) {
+    const auto plan = planAt(p);
+    const auto plates = platesIn(plan);
+    ASSERT_EQ(1u, plates.size()) << p;
+    const bool early = p < 0.5f;
+    EXPECT_EQ(early ? "take-out:route:44" : "take-in:route:44", plates[0]->graphicsTileLayerId) << p;
+    EXPECT_TRUE(inside(plates[0]->rect, early ? outgoing : incoming)) << p;
+    // Fades out on the old copy and in on the new one: |1 - 2p|, so the
+    // change of copy happens at zero opacity (no snap).
+    EXPECT_NEAR(std::abs(1.0 - 2.0 * p), plates[0]->opacity, 1e-5) << p;
+  }
+  EXPECT_TRUE(platesIn(planAt(0.5f)).empty());
+}
+
+TEST(GraphicsTileNames, TakeDipFadesThePlateWithThePictureAndNeverOverTheDipColour) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto outgoing = px(0, 0, 960, 540), incoming = px(960, 540, 960, 540);
+  const auto planAt = [&](float p) {
+    auto dip = video("take-dip:op", "", {0, 0, 1, 1}, "tiles-background", std::min(1.f, p * 2.f));
+    dip.hasFillColor = true; dip.fillColor = "#000000"; dip.participantId.clear(); dip.sourceId.clear();
+    const float in = p <= 0.5f ? 0.f : (p - 0.5f) * 2.f;
+    std::vector<CompositorRenderPlanLayer> layers{
+        ordered(video("take-out:route:44", "44", outgoing), 1),
+        ordered(video("take-out:route:45", "45", px(960, 0, 960, 540)), 2),
+        ordered(dip, 100000)};
+    if (in > 0.f) {
+      layers.push_back(ordered(video("take-in:route:45", "45", px(0, 540, 960, 540), "participant-video", in), 200001));
+      layers.push_back(ordered(video("take-in:route:44", "44", incoming, "participant-video", in), 200002));
+    }
+    return programWith(state, std::move(layers));
+  };
+  // First half: the outgoing picture is covered by the dip; the plate fades with it.
+  const auto first = planAt(0.25f);
+  auto plates = platesIn(first);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("take-out:route:44", plates[0]->graphicsTileLayerId);
+  EXPECT_NEAR(0.5, plates[0]->opacity, 1e-5);
+  // The dip colour is opaque: no plate floats over it.
+  EXPECT_TRUE(platesIn(planAt(0.5f)).empty());
+  // Second half: the plate comes in with the incoming picture.
+  const auto second = planAt(0.75f);
+  plates = platesIn(second);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("take-in:route:44", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, incoming));
+  EXPECT_NEAR(0.5, plates[0]->opacity, 1e-5);
+  // A fill below the tile (a Tiles wall background) never hides it.
+  auto background = video("tiles-bg", "", {0, 0, 1, 1}, "tiles-background"); background.hasFillColor = true;
+  const auto steady = programWith(state, {ordered(background, 0), ordered(video("tile:44", "44", outgoing), 1),
+      ordered(video("tile:45", "45", incoming), 2)});
+  plates = platesIn(steady);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
+}
+
+TEST(GraphicsTileNames, TakeWipeTieRidesTheIncomingTileInsideItsReveal) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto outgoing = px(0, 0, 960, 540), incoming = px(960, 540, 960, 540);  // equal areas, both opaque
+  auto in = ordered(video("take-in:route:44", "44", incoming), 100002);
+  in.hasClipRect = true; in.clipRect = {0.f, 0.f, .3f, 1.f};  // left-to-right reveal at 30 %
+  const auto plan = programWith(state, {ordered(video("take-out:route:44", "44", outgoing), 1),
+      ordered(video("take-out:route:45", "45", px(960, 0, 960, 540)), 2),
+      ordered(video("take-in:route:45", "45", px(0, 540, 960, 540)), 100001), in});
+  const auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  // The topmost copy on a full tie: the incoming one, wiped in with its tile
+  // (it carries the reveal clip), never left over the incoming scene.
+  EXPECT_EQ("take-in:route:44", plates[0]->graphicsTileLayerId);
+  EXPECT_TRUE(inside(plates[0]->rect, incoming));
+  EXPECT_TRUE(plates[0]->hasClipRect);
+  EXPECT_NEAR(.3f, plates[0]->clipRect.width, 1e-6);
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
 }

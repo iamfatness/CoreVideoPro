@@ -1588,8 +1588,11 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
   the pure functions of `graphics/GraphicsTileNames.h`. A plate (a revision with a `compact` copy) draws only when the plan is
   multi-up (`isMultiUp`: two or more tiles, a tile being a visible video layer with a participant or media id, at least 90 px
   tall and under 0.95 of the canvas; no overlay, fill or glow pass), and only on its person's `participant-video` layer
-  (`personTile`: never a screen share; the largest of two; the more opaque within 1 % of area, so a mid-transition frame never
-  doubles it). `placeTileName` picks full (tile at least 180 px tall and the full width plus 2 x inset fits), else compact (at
+  (`resolvePersonTile` / `personTile`: never a screen share; among several copies of the person, the most opaque wins, where a
+  fill above a tile that covers it, such as a dip's colour, multiplies its opacity by (1 - fill opacity); ties go to the larger
+  area, then the topmost layer. The plate is drawn at that copy's effective opacity less a fading runner-up's, so during a fade
+  or dip Take it fades out on the old tile and in on the new one and changes copy at zero opacity, never floating over the dip
+  colour; in a wipe it rides the incoming tile and is wiped in with its reveal clip; in steady state it is opaque). `placeTileName` picks full (tile at least 180 px tall and the full width plus 2 x inset fits), else compact (at
   least 90 px and the compact fits), else nothing (`too-small`), with the inset per axis
   `max(16, |placement.x| or |placement.y|, tilesNameInsetPx(0, border, radius))`, and anchors the plate at the revision's
   placement anchor inside the tile. The plate keeps its prepared size (only x/y change), carries the tile's `clipRect`, names

@@ -1079,11 +1079,14 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
   // first plate that needs them, so placement costs O(layers) once plus a
   // walk of the person-video layers per plate. Indices, not pointers: plates
   // are appended to plan.layers below. No allocation (a fixed index array;
-  // past 128 person-video layers each plate falls back to a full scan).
+  // past 128 person-video layers, or 16 fill layers, each plate falls back to
+  // a full scan). Fill layers are the occluders of resolvePersonTile (a dip).
   struct TileScan {
-    bool done = false, multiUp = false, overflow = false;
+    bool done = false, multiUp = false, overflow = false, fillsOverflow = false;
     std::array<uint16_t, 128> people{};
     size_t count = 0;
+    std::array<uint16_t, 16> fills{};
+    size_t fillCount = 0;
   } tiles;
   const double canvasAspect = plan.height > 0 ? double(plan.width) / double(plan.height) : 16.0 / 9.0;
   const auto scanTiles = [&] {
@@ -1093,20 +1096,24 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     for (size_t index = 0; index < plan.layers.size(); ++index) {
       const auto& candidate = plan.layers[index];
       if (isTileLayer(candidate, canvasAspect)) ++tileCount;
+      if (candidate.hasFillColor && !candidate.hasOverlayContent && candidate.opacity > 0.f) {
+        if (tiles.fillCount < tiles.fills.size() && index <= UINT16_MAX) tiles.fills[tiles.fillCount++] = uint16_t(index);
+        else tiles.fillsOverflow = true;
+      }
       if (candidate.kind != "participant-video" || !tileNameVisibleVideo(candidate)) continue;
       if (tiles.count < tiles.people.size() && index <= UINT16_MAX) tiles.people[tiles.count++] = uint16_t(index);
       else tiles.overflow = true;
     }
     tiles.multiUp = tileCount >= 2;
   };
-  const auto findPersonTile = [&](const std::string& frameId) -> const modules::CompositorRenderPlanLayer* {
-    if (tiles.overflow) return personTile(plan, frameId);
-    const modules::CompositorRenderPlanLayer* best = nullptr;
-    for (size_t i = 0; i < tiles.count; ++i) {
-      const auto& candidate = plan.layers[tiles.people[i]];
-      if (tileNamePersonCandidate(candidate, frameId) && (!best || tileNamePrefer(candidate, *best))) best = &candidate;
-    }
-    return best;
+  const auto findPersonTile = [&](const std::string& frameId) -> PersonTile {
+    const auto allLayers = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
+    const auto people = [&](const auto& visit) { for (size_t i = 0; i < tiles.count; ++i) visit(plan.layers[tiles.people[i]]); };
+    const auto fills = [&](const auto& visit) { for (size_t i = 0; i < tiles.fillCount; ++i) visit(plan.layers[tiles.fills[i]]); };
+    if (tiles.overflow && tiles.fillsOverflow) return resolvePersonTile(frameId, allLayers, allLayers);
+    if (tiles.overflow) return resolvePersonTile(frameId, allLayers, fills);
+    if (tiles.fillsOverflow) return resolvePersonTile(frameId, people, allLayers);
+    return resolvePersonTile(frameId, people, fills);
   };
   static const GraphicsPlacement kTilePlateFallbackPlacement = [] {
     GraphicsPlacement p; p.anchor = "lower-left"; p.x = kTileNameMinInsetPx; p.y = -kTileNameMinInsetPx; p.scale = 1; return p;
@@ -1191,6 +1198,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     if (!revision) continue;
     // Tile plates (P4): the tile layer this plate rides, decided every frame.
     const modules::CompositorRenderPlanLayer* tile = nullptr;
+    float tileOpacity = 1.f;
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
       const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
@@ -1207,8 +1215,14 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         // (ruling 4). Not drawn otherwise; Task 4 records why.
         scanTiles();
         if (!tiles.multiUp) continue;
-        tile = findPersonTile(raw);
+        const auto resolved = findPersonTile(raw);
+        tile = resolved.layer;
         if (!tile) continue;
+        // Mid-transition the plate fades with the copy of the tile it rides
+        // and changes copy at zero opacity (resolvePersonTile): never drawn
+        // over a dip colour or a vanishing picture, never snapping.
+        tileOpacity = float(resolved.opacity);
+        if (!(tileOpacity > 0.001f)) continue;
       } else if (std::none_of(plan.layers.begin(), plan.layers.end(), [&](const auto& video) {
         // Match the compositor's explicit frame selector, not a source label
         // that can remain unchanged while a routed participant is replaced.
@@ -1284,6 +1298,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     int highest=-1;
     for (const auto& existing:plan.layers) if(!existing.hasOverlayContent || !existing.overlay.isCaption) highest=std::max(highest,existing.order);
     content.order=highest+1;
+    if (tile) content.opacity *= tileOpacity;  // after motion, which may assign opacity
     plan.layers.push_back(std::move(content)); inserted=true;
   }
   if(inserted) {

@@ -1663,6 +1663,131 @@ TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTile
   EXPECT_NEAR(box.right + 1, tile->rect.x * kWidth + (16 + 558) * sx, 1.5);
 }
 
+// P4 Task 3 fix round 1: Take transitions on real Program pixels. In a fade
+// between tile sizes the plate fades out on the old tile and in on the new
+// one (nothing at the hand-over); in a dip it is never drawn over the dip
+// colour.
+TEST(GraphicsCompositionPixel, TilePlatesFadeWithTheirTileThroughFadeAndDipTakes) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "tile-take-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  const auto manifest = [](const std::string& id, const std::string& tileName, int width, int height) {
+    const auto w = std::to_string(width), h = std::to_string(height);
+    return R"({"schemaVersion":1,"templateId":")" + id + R"(","templateVersion":1,"name":")" + id +
+        R"(","family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":)" + w + R"(,"height":)" + h +
+        R"(},"metadata":{"tileName":")" + tileName + R"("},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],)" +
+        R"("fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128}],)" +
+        R"("layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":)" + w + R"(,"height":)" + h + R"(,"fill":{"token":"brand.primary"}},)" +
+        R"({"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":4,"width":)" + std::to_string(width - 24) +
+        R"(,"height":36,"font":{"token":"brand.fontBody"},"fontWeight":600,"fontSize":24,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],)" +
+        R"("animations":{"in":{"type":"fade","durationMs":100,"easing":"ease-out"},"out":{"type":"fade","durationMs":100,"easing":"ease-in"}},"defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+  };
+  const auto installed = [&](const std::string& id) {
+    const auto& rows = graphics.snapshot().get("templates")->asArray();
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.getString("templateId") == id; });
+  };
+  for (const auto& [id, tileName, width, height] : {std::tuple{std::string("take-tile-full"), std::string("full"), 558, 84},
+                                                     std::tuple{std::string("take-tile-compact"), std::string("compact"), 396, 54}}) {
+    ASSERT_TRUE(command("graphics-template-install", "installer", {{"manifest", manifest(id, tileName, width, height)}}));
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!installed(id) && std::chrono::steady_clock::now() < limit) { graphics.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    ASSERT_TRUE(installed(id)) << id << " " << graphics.snapshot().get("lastResult")->stringify();
+  }
+  constexpr int kWidth = 320, kHeight = 180;  // the readback size
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect, float opacity, int order) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none"; layer.opacity = opacity; layer.order = order;
+    return layer;
+  };
+  const auto planOf = [&](std::vector<CompositorRenderPlanLayer> layers) {
+    CompositorRenderPlan plan; plan.width = kWidth; plan.height = kHeight;
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    background.order = -1;
+    plan.layers.push_back(background);
+    for (auto& layer : layers) plan.layers.push_back(std::move(layer));
+    return plan;
+  };
+  const CompositorLayerRect outTile{0.f, 0.f, .5f, .5f}, inTile{2.f / 3.f, 2.f / 3.f, 1.f / 3.f, 1.f / 3.f};  // a 4-up tile to a 9-up tile
+  const auto fadeAt = [&](float p) {
+    return planOf({layerFor("take-out:route:44", "44", outTile, 1.f - p, 1), layerFor("take-out:route:45", "45", {.5f, 0, .5f, .5f}, 1.f - p, 2),
+        layerFor("take-in:route:45", "45", {0, .5f, .25f, .25f}, p, 100001), layerFor("take-in:route:44", "44", inTile, p, 100002)});
+  };
+  const auto dipAt = [&](float p) {
+    CompositorRenderPlanLayer dip;
+    dip.layerId = "take-dip:op"; dip.kind = "tiles-background"; dip.order = 100000; dip.rect = {0, 0, 1, 1};
+    dip.hasFillColor = true; dip.fillColor = "#FFFFFF"; dip.opacity = std::min(1.f, p * 2.f);
+    const float in = p <= .5f ? 0.f : (p - .5f) * 2.f;
+    return planOf({layerFor("take-out:route:44", "44", outTile, 1.f, 1), layerFor("take-out:route:45", "45", {.5f, 0, .5f, .5f}, 1.f, 2), dip,
+        layerFor("take-in:route:45", "45", {0, .5f, .5f, .5f}, in, 200001), layerFor("take-in:route:44", "44", inTile, in, 200002)});
+  };
+  const auto render = [&](const CompositorRenderPlan& base) {
+    auto plan = base; graphics.append(plan, false, {video});
+    auto frame = compositor->render(plan, {video}); graphics.observe(frame);
+    return frame.preview.bgra;
+  };
+  const auto bare = [&](const CompositorRenderPlan& plan) { return compositor->render(plan, {video}).preview.bgra; };
+  const auto row = [&]() -> const Json& { return graphics.snapshot().get("instances")->asArray().front(); };
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(command("graphics-instance-create", "plate-a", {{"templateId", "take-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding}, {"fields", Json::Object{{"name", "Ada"}}},
+      {"tile", Json::Object{{"compactTemplateId", "take-tile-compact"}, {"compactTemplateVersion", 1}}}}))
+      << graphics.snapshot().get("lastResult")->stringify();
+  ASSERT_TRUE(command("graphics-instance-trigger", "plate-a", {{"action", "show"}}));
+  const auto settled = fadeAt(0.f);
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (row().getNumber("firstDrawSubmittedFrame") == 0 && std::chrono::steady_clock::now() < limit) {
+    render(settled); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_GT(row().getNumber("firstDrawSubmittedFrame"), 0) << row().stringify();
+  const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+  while (std::chrono::steady_clock::now() < settleBy) { render(settled); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  // Changed pixels, and whether all of them lie inside `rect`.
+  struct Diff { int count = 0; bool allInside = true; };
+  const auto diff = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, CompositorLayerRect rect) {
+    Diff out;
+    if (a.size() != b.size() || a.size() != size_t(kWidth) * kHeight * 4) { out.allInside = false; return out; }
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+      const size_t i = (size_t(y) * kWidth + x) * 4;
+      if (std::abs(int(a[i]) - b[i]) + std::abs(int(a[i + 1]) - b[i + 1]) + std::abs(int(a[i + 2]) - b[i + 2]) <= 6) continue;
+      ++out.count;
+      if (x < rect.x * kWidth - 1 || x > (rect.x + rect.width) * kWidth || y < rect.y * kHeight - 1 || y > (rect.y + rect.height) * kHeight)
+        out.allInside = false;
+    }
+    return out;
+  };
+  // Fade: before the hand-over the plate shows only on the outgoing tile, at
+  // the hand-over nowhere, after it only on the incoming tile.
+  auto d = diff(render(fadeAt(.3f)), bare(fadeAt(.3f)), outTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "fade 0.3: plate outside the outgoing tile";
+  EXPECT_TRUE(render(fadeAt(.5f)) == bare(fadeAt(.5f))) << "fade hand-over: the plate must be invisible";
+  d = diff(render(fadeAt(.7f)), bare(fadeAt(.7f)), inTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "fade 0.7: plate outside the incoming tile";
+  // Dip: fading with the outgoing picture, never over the opaque dip colour.
+  d = diff(render(dipAt(.25f)), bare(dipAt(.25f)), outTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "dip 0.25: plate outside the outgoing tile";
+  EXPECT_TRUE(render(dipAt(.5f)) == bare(dipAt(.5f))) << "a plate floated over the dip colour";
+  d = diff(render(dipAt(.75f)), bare(dipAt(.75f)), inTile);
+  EXPECT_GT(d.count, 0); EXPECT_TRUE(d.allInside) << "dip 0.75: plate outside the incoming tile";
+}
+
 #if COREVIDEO_WITH_METAL
 // Metal graphics backend G2 acceptance through the real core: the Metal core
 // advertises graphics-instances, refuses nothing as backend-not-built, and a

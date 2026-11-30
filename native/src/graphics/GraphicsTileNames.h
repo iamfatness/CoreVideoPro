@@ -130,25 +130,76 @@ inline bool tileNamePersonCandidate(const modules::CompositorRenderPlanLayer& la
   return share > 0.0 && share < kTileNameBackgroundShare;
 }
 
-// Of two candidates of one person, true when `next` should replace `best`:
-// the larger area wins; within 1 % of each other the more opaque one wins (a
-// mid-transition frame carries both scenes' layers of the person).
-inline bool tileNamePrefer(const modules::CompositorRenderPlanLayer& next, const modules::CompositorRenderPlanLayer& best) {
-  const double a = tileNameCanvasShare(next.rect), b = tileNameCanvasShare(best.rect);
-  if (std::abs(a - b) <= 0.01 * std::max(a, b) && next.opacity != best.opacity) return next.opacity > best.opacity;
-  return a > b;
+// Two effective opacities closer than this are a tie.
+inline constexpr double kTileNameOpacityTie = 1e-3;
+
+// A fill layer above `layer` that covers it hides it by its own opacity: a
+// dip transition's colour layer sits over the outgoing scene, whose layers
+// keep opacity 1 underneath (MediaCore applyTakeTransition).
+inline bool tileNameOccludes(const modules::CompositorRenderPlanLayer& fill, const modules::CompositorRenderPlanLayer& layer) {
+  if (!fill.hasFillColor || fill.hasOverlayContent || fill.hasClipRect || !(fill.opacity > 0.f) || fill.order <= layer.order) return false;
+  constexpr float e = 1e-5f;
+  return fill.rect.x <= layer.rect.x + e && fill.rect.y <= layer.rect.y + e &&
+         fill.rect.x + fill.rect.width >= layer.rect.x + layer.rect.width - e &&
+         fill.rect.y + fill.rect.height >= layer.rect.y + layer.rect.height - e;
 }
 
-// The person's tile: the largest participant-video layer of that person,
-// preferring the highest opacity when areas tie within 1 %. Null when none.
-// Height is not required here: a too-small tile is found, then placed as
-// too-small by placeTileName.
+// The tile a plate rides and the opacity it is drawn at.
+struct PersonTile {
+  const modules::CompositorRenderPlanLayer* layer = nullptr;
+  double opacity = 0;  // multiply the plate's own opacity by this
+};
+
+// Resolves the person's tile among the layers `eachCandidate` visits, with the
+// fill layers `eachFill` visits as occluders. Allocation-free.
+// - Effective opacity of a layer: its opacity times (1 - opacity) of every
+//   fill above it that covers it.
+// - The most opaque layer wins; on a tie the larger area (beyond 1 %); on a
+//   tie again the topmost (higher order, then later in the plan). So during a
+//   fade or dip the plate rides the copy the viewer mostly sees, and in a wipe
+//   (equal areas, both opaque) the incoming copy, whose reveal clip the plate
+//   then carries, so it is wiped in with its tile.
+// - Drawn opacity: the winner's effective opacity, less the runner-up's when
+//   the runner-up is itself fading (below 1). The plate therefore fades out
+//   on the old copy and in on the new one and changes copy at zero opacity:
+//   no snap. In steady state (one copy, or duplicates at opacity 1) it is 1.
+template <class Candidates, class Fills>
+PersonTile resolvePersonTile(const std::string& frameId, Candidates&& eachCandidate, Fills&& eachFill) {
+  PersonTile best;
+  double bestArea = 0, runnerUp = 0;
+  eachCandidate([&](const modules::CompositorRenderPlanLayer& layer) {
+    if (!tileNamePersonCandidate(layer, frameId)) return;
+    double opacity = std::clamp(double(layer.opacity), 0.0, 1.0);
+    eachFill([&](const modules::CompositorRenderPlanLayer& fill) {
+      if (tileNameOccludes(fill, layer)) opacity *= 1.0 - std::clamp(double(fill.opacity), 0.0, 1.0);
+    });
+    const double area = tileNameCanvasShare(layer.rect);
+    bool take = false;
+    if (!best.layer) take = true;
+    else if (std::abs(opacity - best.opacity) > kTileNameOpacityTie) take = opacity > best.opacity;
+    else if (std::abs(area - bestArea) > 0.01 * std::max(area, bestArea)) take = area > bestArea;
+    else take = layer.order >= best.layer->order;
+    if (take) {
+      if (best.layer) runnerUp = std::max(runnerUp, best.opacity);
+      best.layer = &layer; best.opacity = opacity; bestArea = area;
+    } else {
+      runnerUp = std::max(runnerUp, opacity);
+    }
+  });
+  if (best.layer && runnerUp < 1.0 - kTileNameOpacityTie) best.opacity = std::max(0.0, best.opacity - runnerUp);
+  return best;
+}
+
+inline PersonTile resolvePersonTile(const modules::CompositorRenderPlan& plan, const std::string& frameId) {
+  const auto each = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
+  return resolvePersonTile(frameId, each, each);
+}
+
+// The person's tile (see resolvePersonTile). Null when none. Height is not
+// required here: a too-small tile is found, then placed as too-small.
 inline const modules::CompositorRenderPlanLayer* personTile(const modules::CompositorRenderPlan& plan,
                                                             const std::string& frameId) {
-  const modules::CompositorRenderPlanLayer* best = nullptr;
-  for (const auto& layer : plan.layers)
-    if (tileNamePersonCandidate(layer, frameId) && (!best || tileNamePrefer(layer, *best))) best = &layer;
-  return best;
+  return resolvePersonTile(plan, frameId).layer;
 }
 
 inline bool tileNameAnchorLeft(const std::string& anchor) { return anchor.find("left") != std::string::npos; }
