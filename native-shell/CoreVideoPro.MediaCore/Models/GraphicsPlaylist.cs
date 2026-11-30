@@ -21,7 +21,20 @@ public sealed record GraphicsPlaylistRow
     public const string TileNames = "tileNames";
     /// <summary>P4 ruling 13: persisted per-person exclusion ("Hide tile name"), valid on a Tile names row only.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<string>? HiddenSourceIds { get; init; }
+    public IReadOnlyList<string>? HiddenSourceIds { get => _hiddenSourceIds; init => _hiddenSourceIds = NormalizeHidden(value); }
+    private readonly IReadOnlyList<string>? _hiddenSourceIds;
+    public const int MaxHiddenSourceIds = 64;
+    /// <summary>Most-recent-first, unique, ids of 1-128 chars, newest 64 kept: an over-cap list on load is trimmed, never invalid.</summary>
+    private static IReadOnlyList<string>? NormalizeHidden(IReadOnlyList<string>? ids)
+    {
+        if (ids is null) return null;
+        var kept = ids.Where(id => id is { Length: > 0 and <= 128 }).Distinct(StringComparer.Ordinal).Take(MaxHiddenSourceIds).ToArray();
+        return kept.Length == 0 ? null : kept;
+    }
+    /// <summary>Hide this person: the id goes first; when the list is full the oldest id drops. Never refuses.</summary>
+    public GraphicsPlaylistRow WithHiddenSource(string sourceId) => this with { HiddenSourceIds = [sourceId, .. HiddenSourceIds ?? []] };
+    /// <summary>Un-hide this person: the id leaves the list.</summary>
+    public GraphicsPlaylistRow WithoutHiddenSource(string sourceId) => this with { HiddenSourceIds = HiddenSourceIds?.Where(id => id != sourceId).ToArray() };
     public static readonly IReadOnlyList<string> Kinds = [Guest, Title, Logo, LiveBug, Sponsor, WebPage, Caption, TileNames];
     public const string CaptionTextField = "text", CaptionSpeakerField = "speaker";
     /// <summary>Why a second row cannot drive a Web page's browser source or the caption track (P1 final review I1): Duplicate
@@ -103,9 +116,8 @@ public sealed record GraphicsPlaylistRow
         : BrowserSourceId is null && (Kind != TileNames ? HiddenSourceIds is null : ValidTileNamesShape()) && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
     /// <summary>Tile names: the fixed slot (or automatic), never stacked, no names list, no data binding, no image, no feed.</summary>
     private bool ValidTileNamesShape() => (Slot is null || Slot == GraphicsSlots.TileNames) && !Stack && !HasVariants && DataBinding is null && Image is null && Feed is null && ValidHiddenSourceIds();
-    /// <summary>P4 ruling 13: at most 64 unique ids of 1-128 chars, and only on a Tile names row.</summary>
-    private bool ValidHiddenSourceIds() => HiddenSourceIds is null || Kind == TileNames && HiddenSourceIds.Count <= 64 &&
-        HiddenSourceIds.All(id => id is { Length: > 0 and <= 128 }) && HiddenSourceIds.Distinct(StringComparer.Ordinal).Count() == HiddenSourceIds.Count;
+    /// <summary>P4 ruling 13: only on a Tile names row (the list itself is bounded by normalization).</summary>
+    private bool ValidHiddenSourceIds() => HiddenSourceIds is null || Kind == TileNames;
     private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
     public static bool ValidVariants(IReadOnlyList<GraphicsPlaylistVariant>? variants) => variants is not null && variants.Count <= 64 &&
         variants.All(v => v is { IsValid: true }) && variants.Select(v => v.Id).Distinct(StringComparer.Ordinal).Count() == variants.Count;

@@ -137,11 +137,39 @@ public sealed class GraphicsTileNamesTests
         GraphicsPlaylistRow Tn(IReadOnlyList<string>? ids) => new() { Id = "tn", Kind = GraphicsPlaylistRow.TileNames, Name = "T", HiddenSourceIds = ids };
         Assert.True(Tn(["a"]).IsValid); Assert.True(Tn(null).IsValid);
         Assert.False(new GraphicsPlaylistRow { Id = "t", Kind = GraphicsPlaylistRow.Title, Name = "T", HiddenSourceIds = ["a"] }.IsValid);
-        Assert.False(Tn(["a", "a"]).IsValid);
-        Assert.False(Tn([""]).IsValid);
-        Assert.False(Tn([new string('x', 129)]).IsValid);
-        Assert.True(Tn([new string('x', 128)]).IsValid);
-        Assert.True(Tn(Enumerable.Range(0, 64).Select(i => $"s{i}").ToArray()).IsValid);
-        Assert.False(Tn(Enumerable.Range(0, 65).Select(i => $"s{i}").ToArray()).IsValid);
+    }
+
+    [Fact]
+    public void WhitespaceOnlyTitleIsNoTitle()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Person("a", 1, "Ada", title: "    ")], None).Plates);
+        Assert.Equal("", plate.Title); Assert.False(plate.HasTitle);
+        var padded = Assert.Single(GraphicsTileNames.Resolve([Person("b", 1, " Bo ", title: " CTO ")], None).Plates);
+        Assert.Equal(("Bo", "CTO"), (padded.Name, padded.Title));
+    }
+
+    [Fact]
+    public void HiddenListIsBoundedAndNeverMakesTheRowUnsaveable()
+    {
+        var row = new GraphicsPlaylistRow { Id = "tn", Kind = GraphicsPlaylistRow.TileNames, Name = "T" };
+        for (var i = 0; i < 65; i++) row = row.WithHiddenSource($"s{i}");
+        Assert.Equal(64, row.HiddenSourceIds!.Count); Assert.Equal("s64", row.HiddenSourceIds[0]); Assert.DoesNotContain("s0", row.HiddenSourceIds);
+        Assert.True(row.IsValid);
+        Assert.Equal(64, row.WithHiddenSource("s10").HiddenSourceIds!.Count); Assert.Equal("s10", row.WithHiddenSource("s10").HiddenSourceIds![0]);
+        var removed = row.WithoutHiddenSource("s64");
+        Assert.Equal(63, removed.HiddenSourceIds!.Count); Assert.DoesNotContain("s64", removed.HiddenSourceIds);
+        Assert.Null(new GraphicsPlaylistRow { Id = "tn", Kind = GraphicsPlaylistRow.TileNames, Name = "T" }.WithHiddenSource("a").WithoutHiddenSource("a").HiddenSourceIds);
+    }
+
+    [Fact]
+    public void OverCapHiddenListLoadsTrimmedToTheNewest64AndSaves()
+    {
+        var ids = string.Join(",", Enumerable.Range(0, 80).Select(i => $"\"s{i}\""));
+        var json = $$"""{"id":"tn","kind":"tileNames","name":"T","hiddenSourceIds":[{{ids}}]}""";
+        var row = JsonSerializer.Deserialize<GraphicsPlaylistRow>(json, GraphicsDocumentStore.JsonOptions)!;
+        Assert.True(row.IsValid); Assert.Equal(64, row.HiddenSourceIds!.Count);
+        Assert.Equal(["s0", "s1"], row.HiddenSourceIds.Take(2).ToArray()); Assert.Equal("s63", row.HiddenSourceIds[^1]);
+        var back = JsonSerializer.Deserialize<GraphicsPlaylistRow>(JsonSerializer.Serialize(row, GraphicsDocumentStore.JsonOptions), GraphicsDocumentStore.JsonOptions)!;
+        Assert.Equal(row.HiddenSourceIds, back.HiddenSourceIds);
     }
 }

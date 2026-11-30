@@ -40,7 +40,7 @@ public static class GraphicsTileNames
         {
             var sources = c.SourcesName?.Trim() ?? ""; var zoom = c.ZoomName?.Trim() ?? "";
             string name, title, origin;
-            if (sources.Length > 0) (name, title, origin) = (sources, c.SourcesTitle ?? "", "sources");
+            if (sources.Length > 0) (name, title, origin) = (sources, c.SourcesTitle?.Trim() ?? "", "sources");
             else if (!c.NeedsSourcesName && zoom.Length > 0) (name, title, origin) = (zoom, "", "zoom"); // ruling 7: Zoom role labels never become titles
             else { skipped.Add(new(c.SourceId, "no-name")); continue; }
             if (hidden.Contains(c.SourceId)) { skipped.Add(new(c.SourceId, "hidden")); continue; }
