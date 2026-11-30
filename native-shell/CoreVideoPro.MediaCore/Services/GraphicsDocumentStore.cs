@@ -95,6 +95,10 @@ public sealed class GraphicsDocumentStore
     private bool _loaded, _readOnly, _recovered, _olderOnDisk;
     private string _fingerprint = "";
     public GraphicsDocumentStore(string path) => _path = Path.GetFullPath(path);
+    /// <summary>The full path of the document this store owns (the graphics folder is its directory).</summary>
+    public string DocumentPath => _path;
+    /// <summary>The document's JSON options (camelCase, depth 32); show packages serialize through the same options.</summary>
+    public static JsonSerializerOptions JsonOptions => Options;
 
     public async Task<GraphicsDocumentLoad> LoadAsync(CancellationToken cancellation = default)
     {
@@ -182,6 +186,28 @@ public sealed class GraphicsDocumentStore
             }, cancellation).ConfigureAwait(false);
         } finally { _owner.Release(); }
     }
+    /// <summary>Always writes a copy of the document to <c>&lt;name&gt;.&lt;tag&gt;-&lt;yyyyMMddHHmmss&gt;.bak</c> beside it (<c>-2</c>, <c>-3</c> when that
+    /// name exists), never overwriting, and returns its path. When no document is on disk yet (a clean profile) the copy is an empty show, so there is
+    /// always something to roll back to. Throws when the copy cannot be written, so the caller does not go on without it.</summary>
+    public async Task<string> BackupCopyAsync(string tag, DateTime localNow, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(tag) || tag.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new ArgumentException("Invalid backup tag.", nameof(tag));
+        await _owner.WaitAsync(ct).ConfigureAwait(false);
+        try {
+            return await Task.Run(() => {
+                var directory = Path.GetDirectoryName(_path)!; var name = Path.GetFileName(_path);
+                Directory.CreateDirectory(directory);
+                var stem = Path.Combine(directory, $"{name}.{tag}-{localNow:yyyyMMddHHmmss}");
+                var backup = stem + ".bak";
+                for (var n = 2; File.Exists(backup); n++) backup = $"{stem}-{n}.bak";
+                if (File.Exists(_path)) File.Copy(_path, backup, false);   // never overwrites
+                else using (var file = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    file.Write(JsonSerializer.SerializeToUtf8Bytes(new GraphicsShowDocument(), Options)); file.Flush(true);
+                }
+                return backup;
+            }, ct).ConfigureAwait(false);
+        } finally { _owner.Release(); }
+    }
     private static byte[]? Read(string path)
     {
         if (!File.Exists(path)) return null;
@@ -198,6 +224,8 @@ public sealed class GraphicsDocumentStore
             foreach (var property in node.EnumerateObject()) { if (!keys.Add(property.Name)) throw new InvalidDataException("Duplicate graphics key."); UniqueKeys(property.Value); }
         } else if (node.ValueKind == JsonValueKind.Array) foreach (var item in node.EnumerateArray()) UniqueKeys(item);
     }
+    /// <summary>The same rules <see cref="SaveAsync"/> applies, for the import planner (P5): throws <see cref="InvalidDataException"/>.</summary>
+    internal static void ValidateForImport(GraphicsShowDocument document) => Validate(document);
     private static void Validate(GraphicsShowDocument document)
     {
         if (document.StudioLowerThird is { } assigned) {
@@ -268,7 +296,7 @@ public sealed class GraphicsDocumentStore
                 template.Definition.ValueKind != JsonValueKind.Object || Encoding.UTF8.GetByteCount(template.Definition.GetRawText()) > 256 * 1024)
                 throw new InvalidDataException("Invalid saved template document.");
     }
-    private static bool ValidDesign(GraphicsDesign? d) => d is not null &&
+    internal static bool ValidDesign(GraphicsDesign? d) => d is not null &&
         d.DesignId is { Length: > 0 and <= 64 } && d.Name is { Length: > 0 and <= GraphicsDesignIds.MaxNameLength } && d.Family is { Length: > 0 and <= 32 } &&
         d.TemplateId is not null && GraphicsDesignIds.IsDesignTemplateId(d.TemplateId) && d.TemplateVersion >= 1 &&
         d.Definition.ValueKind == JsonValueKind.Object && Encoding.UTF8.GetByteCount(d.Definition.GetRawText()) <= 256 * 1024 &&

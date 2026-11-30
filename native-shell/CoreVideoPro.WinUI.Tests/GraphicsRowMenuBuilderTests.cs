@@ -18,7 +18,7 @@ public sealed class GraphicsRowMenuBuilderTests
     public void RowMenuOrderMatchesTheSpec()
     {
         var items = GraphicsRowMenuBuilder.BuildItems(Title(), onProgram: false, onPreview: false, dirty: false);
-        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Slot", "Hotkey", "", "Duplicate", "Remove…"], items.Select(i => i.Text));
+        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Slot", "Hotkey", "", "Duplicate", "Export…", "Remove…"], items.Select(i => i.Text));
         Assert.True(items[7].Separator);
         Assert.Equal("Hide", GraphicsRowMenuBuilder.BuildItems(Title(), true, false, false)[0].Text);
         Assert.Equal(["Hide", "Update", "Edit text…", "Edit design…", "Stop auto-hide"], GraphicsRowMenuBuilder.BuildChipItems(Title(), true, true).Select(i => i.Text));
@@ -98,7 +98,7 @@ public sealed class GraphicsRowMenuBuilderTests
         var harmless = new HashSet<string>
         {
             GraphicsPlayoutActions.ToPreview, GraphicsPlayoutActions.HotkeySet, GraphicsRowMenuBuilder.EditText, GraphicsRowMenuBuilder.EditDesign,
-            GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent,
+            GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Export, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent,
             GraphicsRowMenuBuilder.SlotParent, GraphicsPlayoutActions.SlotSet,
             GraphicsRowMenuBuilder.TieParent, GraphicsPlayoutActions.TiesSet
         };
@@ -112,6 +112,27 @@ public sealed class GraphicsRowMenuBuilderTests
             if (programChanging.TryGetValue(item.ActionId!, out var labels)) Assert.Contains(labels, l => item.Text.StartsWith(l, StringComparison.Ordinal));
             else Assert.Contains(item.ActionId!, harmless);
         }
+    }
+
+    [Fact]
+    public void ExportItemSitsBetweenDuplicateAndRemoveAndIsNotAProgramAction()
+    {
+        foreach (var row in new[] { Title(), Title() with { Kind = GraphicsPlaylistRow.Caption }, Title() with { Kind = GraphicsPlaylistRow.WebPage } })
+            foreach (var onProgram in new[] { false, true })
+            {
+                var items = GraphicsRowMenuBuilder.BuildItems(row, onProgram, false, false, null, GraphicsSlots.Free, Scenes);
+                var texts = items.Select(i => i.Text).ToList();
+                var export = items.Single(i => i.Text == "Export…");
+                Assert.Equal(texts.IndexOf("Duplicate") + 1, texts.IndexOf("Export…"));
+                Assert.Equal(texts.IndexOf("Remove…"), texts.IndexOf("Export…") + 1);
+                Assert.True(export.Enabled, "exporting changes nothing, so it is always enabled");
+                Assert.Equal("local.export", export.ActionId);
+                Assert.Equal("E", export.AccessKey);
+                Assert.Equal(new object?[] { row.Id }, export.Args);
+                Assert.Equal(items.Count(i => !i.Separator), items.Where(i => !i.Separator).Select(i => i.AccessKey).Distinct().Count());
+            }
+        // The Program-changing allow-list of P1 never contains it.
+        Assert.DoesNotContain(GraphicsRowMenuBuilder.Export, new[] { GraphicsPlayoutActions.RowToggle, GraphicsPlayoutActions.PlayOut, GraphicsPlayoutActions.RowUpdate });
     }
 
     private static GraphicsPlaylistRow Guest() => new() { Id = "g", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" };
@@ -223,7 +244,7 @@ public sealed class GraphicsRowMenuBuilderTests
     {
         var tied = Title() with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview"), new("wide", "Wide")] } };
         var items = GraphicsRowMenuBuilder.BuildItems(tied, false, false, false, null, GraphicsSlots.Free, Scenes);
-        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Slot", "Tie to scene", "Hotkey", "", "Duplicate", "Remove…"], items.Select(i => i.Text));
+        Assert.Equal(["Show", "Cue", "Update on air", "Edit text…", "Edit design…", "Slot", "Tie to scene", "Hotkey", "", "Duplicate", "Export…", "Remove…"], items.Select(i => i.Text));
         var tie = items.Single(i => i.Text == "Tie to scene");
         Assert.True(tie.Enabled);
         var kids = tie.Children!;

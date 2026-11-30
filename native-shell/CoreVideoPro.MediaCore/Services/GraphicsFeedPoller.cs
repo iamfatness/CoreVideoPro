@@ -12,6 +12,12 @@ public sealed record GraphicsFeedDefinition(string Id, string Name, string Forma
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CredentialReference { get; init; }
 
+    /// <summary>P5: a feed imported from a show graphics file whose address was left out of the file ("address needed"). It is
+    /// stored disabled with an empty <see cref="Endpoint"/>, and cannot be enabled until the operator enters an address (which saves
+    /// a new definition without this flag). Omitted from the document while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AddressNeeded { get; init; }
+
     public bool Valid() => Id is not null && GraphicsPlaylistRow.ValidId(Id) &&
         Name is { Length: > 0 and <= 128 } && !string.IsNullOrWhiteSpace(Name) &&
         Format is "sheets" or "rss" or "json" or "custom-json" or "wss" && KeyColumn is { Length: > 0 and <= 128 } &&
@@ -19,7 +25,9 @@ public sealed record GraphicsFeedDefinition(string Id, string Name, string Forma
         (CredentialReference is null || Format is ("custom-json" or "wss") &&
             CredentialReference.Length == 32 && Guid.TryParseExact(CredentialReference, "N", out _)) &&
         (Format != "rss" || KeyColumn == "id") && PollSeconds is >= 5 and <= 300 && Generation >= 0 &&
-        Endpoint is { Length: > 0 and <= 2048 } && Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri) &&
+        (AddressNeeded ? !Enabled && Endpoint == "" : ValidEndpoint());
+
+    private bool ValidEndpoint() => Endpoint is { Length: > 0 and <= 2048 } && Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri) &&
         uri.Scheme == (Format == "wss" ? "wss" : Uri.UriSchemeHttps) && uri.Port == 443 && uri.UserInfo.Length == 0 &&
         uri.Fragment.Length == 0 && uri.Host.Length > 0;
 }

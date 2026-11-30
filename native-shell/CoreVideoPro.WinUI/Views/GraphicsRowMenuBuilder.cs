@@ -34,7 +34,7 @@ public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enable
 /// click runs through <see cref="ContextMenuDispatcher"/>, so wording, keys and safety match every other menu.</summary>
 internal static class GraphicsRowMenuBuilder
 {
-    public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Remove = "local.remove",
+    public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Export = "local.export", Remove = "local.remove",
         StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
     /// <summary>Why the scene items of Tie to scene are disabled on an All except row.</summary>
     public const string ExceptReason = "This graphic shows in all scenes except some. Use Choose scenes… to change it.";
@@ -43,7 +43,7 @@ internal static class GraphicsRowMenuBuilder
     public const string OneRowReason = GraphicsPlaylistRow.OneRowDrivesThisGraphic;
     public static readonly IReadOnlyList<string> HotkeyChoices = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
 
-    /// <summary>The row menu, in spec order: Show or Hide, Cue, Update on air, Edit text, Edit design, Slot, Hotkey, separator, Duplicate, Remove.
+    /// <summary>The row menu, in spec order: Show or Hide, Cue, Update on air, Edit text, Edit design, Slot, Hotkey, separator, Duplicate, Export, Remove.
     /// <paramref name="effectiveSlot"/> is the slot the row's next Show claims (<c>GraphicsPlayoutService.EffectiveSlot</c>): it names the family
     /// default in "Automatic (...)" while the row is on Automatic. Slot only saves the choice, so it can never change Program.
     /// <paramref name="designId"/> is the row's saved design (<c>StudioViewModel.GraphicsDesignForRow</c>): Edit design… then jumps to it
@@ -77,6 +77,8 @@ internal static class GraphicsRowMenuBuilder
             new GraphicsMenuItem("Hotkey", HotkeyParent, true, null, false, "K", null, hotkeys),
             new GraphicsMenuItem("", null, true, null, true),
             (row.IsNonInstance || row.Kind == GraphicsPlaylistRow.TileNames ? Off("Duplicate", Duplicate, "P", OneRowReason) : On("Duplicate", Duplicate, "P")) with { Args = target },
+            // Export… (P5) writes a file and changes nothing in the show or on Program, so it is always enabled.
+            On("Export…", Export, "E") with { Args = target },
             // Remove keeps P1's own, more specific confirmation (row name, what is deleted, a blocked-dialog notice), so Confirm stays false.
             (onProgram ? Off("Remove…", Remove, "R", OnAirReason)
                 : onPreview ? Off("Remove…", Remove, "R", "Cued: remove the cue first")
@@ -135,7 +137,7 @@ internal static class GraphicsRowMenuBuilder
     private static GraphicsMenuItem TieItem(GraphicsPlaylistRow row, IReadOnlyList<(string SceneId, string Name)> scenes)
     {
         var text = GraphicsOperateWords.TieToScene;
-        if (GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is { } reason) return Off(text, TieParent, "E", reason);
+        if (GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is { } reason) return Off(text, TieParent, "I", reason);
         var only = row.SceneTies is { Mode: GraphicsSceneTies.Only } ties ? ties.Scenes.Select(s => s.SceneId).ToList() : [];
         var items = new List<GraphicsMenuItem>
         {
@@ -160,7 +162,7 @@ internal static class GraphicsRowMenuBuilder
         items.Add(new GraphicsMenuItem("", null, true, null, true));
         items.Add(new GraphicsMenuItem("Choose scenes…", ContextMenuDispatcher.EditOpen, true, null, false, "C",
             Args: [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.GraphicRow, row.Id)]));
-        return new GraphicsMenuItem(text, TieParent, true, null, false, "E", null, items);
+        return new GraphicsMenuItem(text, TieParent, true, null, false, "I", null, items);
     }
 
     private static GraphicsMenuItem DesignItem(GraphicsPlaylistRow row, string? designId) => row.IsNonInstance

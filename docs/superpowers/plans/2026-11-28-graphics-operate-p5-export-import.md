@@ -48,7 +48,7 @@
     - `manifest.json` (at most 1 MiB);
     - `show.json` (at most 2 MiB, the `GraphicsDocumentStore.ByteLimit`);
     - `templates/<templateId>-v<version>.json` (at most 256 KiB each);
-    - `assets/<64 lowercase hex>.png|.jpg` (at most 16 MiB each).
+    - `assets/<64 lowercase hex>.png|.jpg|.jpeg` (at most 16 MiB each; the real extension is kept, `GraphicsShowPackageFormat.AssetExtensions`).
   - Nothing else; no directory entries.
   - Archive at most 64 MiB compressed and 256 MiB expanded, at most 512 entries and at most 256 assets.
   - An entry whose declared size is over 64 KiB and over 200 times its compressed size is refused.
@@ -301,7 +301,7 @@
      - names follow the existing `GraphicsPackageReader` rules (no `\`, `:`, leading `/`, `.`/`..` segment, trailing space or dot, at most 200 chars);
      - no directory entries and no links or special files (external attributes as in `GraphicsPackageReader`);
      - no duplicates (ordinal ignore case);
-     - only the four name shapes from Global Constraints (`templates/` via `^templates/[a-z][a-z0-9-]{0,63}-v[1-9][0-9]{0,5}\.json$`, `assets/` via `^assets/[0-9a-f]{64}\.(png|jpg)$`);
+     - only the four name shapes from Global Constraints (`templates/` via `^templates/[a-z][a-z0-9-]{0,63}-v[1-9][0-9]{0,5}\.json$`, `assets/` via `^assets/[0-9a-f]{64}\.(png|jpg|jpeg)$`);
      - at most 256 assets.
 
      Any failure → `Damaged`: `"The file is damaged or was changed after export: {entry}."`.

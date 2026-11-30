@@ -84,7 +84,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.template.select", "graphics.cue.create", "graphics.studio.assign", "graphics.image.import", "graphics.logo.import", "graphics.cue.select", "graphics.cue.action", "graphics.cue.save", "graphics.saved.restore",
         "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.slots.configure", "graphics.cut.ties", "graphics.automation.configure", "graphics.automation.control",
         // Graphics playout (#1076): the ids the Graphics tab, the F-key router and Companion share.
-        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.playlist.default",
+        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.show.export", "graphics.show.import", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
         "graphics.row.toggle", "graphics.row.update", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
@@ -580,6 +580,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if (!await _vm.GraphicsLibrary.SaveSlotSettingsAsync(settings).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 return GraphicsResult(await _vm.GraphicsPlayout.ConfigureSlotsAsync(settings).ConfigureAwait(true));
             }
+            // Graphics operate P5: show graphics file. Neither action changes Program; the paths come from remote clients and are validated first.
+            case "graphics.show.export":
+                return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ExportAsync(Str(args, 0), Str(args, 1), Str(args, 2), Bool(args, 3)).ConfigureAwait(true);
+            case "graphics.show.import":
+                return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ImportAsync(Str(args, 0), Bool(args, 1), Str(args, 2), Str(args, 3)).ConfigureAwait(true);
             case "graphics.playlist.default":
             {
                 await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
@@ -883,6 +888,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         scenes = _vm.Scenes.Select(scene => new { id = scene.Id, name = scene.Name }),
         previewSceneId = _vm.PreviewSceneId, activeSceneId = _vm.ActiveSceneId,
     }, PlayoutJson);
+
+    private GraphicsShowControl? _showControl;
+
+    /// <summary>Parses the import's <c>choicesJson</c>; null with <paramref name="error"/> set when it is not valid.</summary>
+    internal static GraphicsShowImportChoices? ParseImportChoices(string json, out string? error) => GraphicsShowControl.ParseChoices(json, out error);
 
     /// <summary>The Tile names playlist kind (P2 Task 8 adds it to the model; until then no row has it).</summary>
     private const string TileNamesKind = "tileNames";

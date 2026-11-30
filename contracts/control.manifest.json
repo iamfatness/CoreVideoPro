@@ -1249,6 +1249,70 @@
       ]
     },
     {
+      "Id": "graphics.show.export",
+      "Title": "Export show graphics",
+      "Description": "Write the show\u0027s graphics to a .cvpgraphics file in the graphics folder\u0027s exports and return its path. Fonts and sign-ins are never included. Program is unchanged.",
+      "OscAddress": "/cvp/graphics/show/export",
+      "Params": [
+        {
+          "Name": "fileName",
+          "Type": "string",
+          "Required": false,
+          "Description": "A plain file name (.cvpgraphics is added); the file is always written into the graphics folder\u0027s exports and never overwrites; blank = a generated name"
+        },
+        {
+          "Name": "showName",
+          "Type": "string",
+          "Required": false,
+          "Description": "1 to 80 characters; default Show graphics"
+        },
+        {
+          "Name": "rowIds",
+          "Type": "string",
+          "Required": false,
+          "Description": "Comma-separated playlist row ids; blank = the whole show"
+        },
+        {
+          "Name": "withoutFonts",
+          "Type": "bool",
+          "Required": false,
+          "Description": "Export without the fonts the file cannot carry"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.show.import",
+      "Title": "Import show graphics",
+      "Description": "Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.",
+      "OscAddress": "/cvp/graphics/show/import",
+      "Params": [
+        {
+          "Name": "path",
+          "Type": "string",
+          "Required": true,
+          "Description": "A file name in the graphics folder\u0027s exports, or a path inside it; files elsewhere are refused"
+        },
+        {
+          "Name": "apply",
+          "Type": "bool",
+          "Required": false,
+          "Description": "true = apply; default is a dry-run preview"
+        },
+        {
+          "Name": "packageSha256",
+          "Type": "string",
+          "Required": false,
+          "Description": "Required when apply: the packageSha256 the preview returned"
+        },
+        {
+          "Name": "choicesJson",
+          "Type": "string",
+          "Required": false,
+          "Description": "{\u0022items\u0022:{key:add|replace|skip},\u0022palette\u0022:replace|keep,\u0022slotSettings\u0022:replace|keep,\u0022scenes\u0022:{packageSceneId:targetSceneId|drop}}"
+        }
+      ]
+    },
+    {
       "Id": "graphics.playlist.default",
       "Title": "Install default graphics playlist",
       "Description": "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.",

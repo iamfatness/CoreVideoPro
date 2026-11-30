@@ -988,6 +988,72 @@
           }
         ]
       }
+    },
+    {
+      "name": "graphics-show-export-relative-path-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.show.export\", \"args\": [\"..\\\\x.cvpgraphics\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "fileName must be a plain file name (no folders, no ..) of at most 100 characters."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "fileName must be a plain file name (no folders, no ..) of at most 100 characters."
+        },
+        "invocations": [
+          {
+            "action": "graphics.show.export",
+            "args": [
+              "..\\x.cvpgraphics",
+              null,
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-show-import-missing-file-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.show.import\", \"args\": [\"missing.cvpgraphics\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "That file does not exist."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "That file does not exist."
+        },
+        "invocations": [
+          {
+            "action": "graphics.show.import",
+            "args": [
+              "missing.cvpgraphics",
+              null,
+              null,
+              null
+            ]
+          }
+        ]
+      }
     }
   ],
   "snapshot": [
