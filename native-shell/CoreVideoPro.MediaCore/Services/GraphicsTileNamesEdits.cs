@@ -45,12 +45,14 @@ public static class GraphicsTileNamesEdits
 
     /// <summary><paramref name="edited"/> with everything that makes <paramref name="existing"/> a Tile names row put back: its id, kind,
     /// hidden people, slot and scene ties; and nothing a Tile names row cannot carry (a names list, Sources following, Stack, an image,
-    /// a data binding, a feed). A row that is not Tile names is returned unchanged.</summary>
+    /// a data binding, a feed, typed text: each plate's text is its person's, and a typed title would show on a person who has none;
+    /// an auto-hide: plates stay until Hide). A row that is not Tile names is returned unchanged.</summary>
     public static GraphicsPlaylistRow Keep(GraphicsPlaylistRow? existing, GraphicsPlaylistRow edited) =>
         existing?.Kind != GraphicsPlaylistRow.TileNames ? edited : edited with {
             Id = existing.Id, Kind = GraphicsPlaylistRow.TileNames, HiddenSourceIds = existing.HiddenSourceIds,
             Slot = existing.Slot, SceneTies = existing.SceneTies, Stack = false, FollowSources = false, Variants = [],
             Image = null, ImagePath = null, DataBinding = null, Feed = null,
+            Fields = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal), SourceMappings = new Dictionary<string, string>(StringComparer.Ordinal), PlayOutAfterMs = 0,
         };
 
     /// <summary>The playlist-save backstop: a row that is the saved Tile names row must still be one (whatever path rebuilt it), and a

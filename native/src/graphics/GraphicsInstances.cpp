@@ -216,6 +216,10 @@ std::string GraphicsInstances::buildCompactRevision(const Revision& full, const 
   compact.name = compact.templateFields.getString("name"); compact.title = compact.templateFields.getString("title");
   compact.fieldsReady = compact.definition->validateFields(compact.templateFields, true, error);
   compact.palette = full.palette;
+  // The row's Size (placement scale) is a style override: the compact plate scales with the full one
+  // (Tile names look editor, 2026-11-30). placePlate takes only its size from the compact rect; the
+  // anchor and insets come from the full revision's placement.
+  compact.placement = full.placement;
   compact.binding = full.binding; compact.sourceId = full.sourceId;
   compact.speed = full.speed; compact.entrance = full.entrance; compact.exit = full.exit; compact.layerMotion = full.layerMotion;
   compact.number = full.number;

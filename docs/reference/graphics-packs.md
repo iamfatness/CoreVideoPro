@@ -180,7 +180,9 @@ stores only the full template; the compact one is the same pack's pair).
 - **Fields:** full = `name` (required, bindable, maxLength 128) and an optional `title`; compact =
   `name`. The title collapses when empty (the Zoom-name fallback has no title).
 - **Placement:** `lower-left` x=16 y=-16 (worship-grace `lower-center` x=0 y=-16), the inset from the
-  tile's corner.
+  tile's corner. The Tile names editor lets the operator move it to any of six tile places and size S/M/L
+  (`GraphicsTileNamesLook`); the placement scale applies to the compact plate too (the core copies the full
+  revision's placement into the compact one).
 - **Motion budget (binding):** 16 full plus 16 compact plates must fit the 64 MiB tile-plate GPU
   budget (`GraphicsTileNames.PlateRastersFitTheGpuBudget`, unconditional). So each template has at most
   5 motion units (stagger units included) or only whole-graphic motion, and a small canvas. Corporate

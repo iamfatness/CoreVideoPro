@@ -1314,6 +1314,36 @@ style…", never converting; Duplicate refuses (`DuplicateRefusal`); an import r
 row by name (it arrives as new); and `SavePlaylistAsync` refuses any save that changes the saved Tile names row's kind or moves
 it to a non-tile-name template (`GraphicsTileNamesEdits.SaveRefusal`), whatever path built the rows.
 
+**Editing the look of tile names (owner requirement 2026-11-30, "edit tile names and the look of those").** Edit on the Tile
+names row (rail EDIT, row menu "Edit design…", Manage, an `edit://` jump, or its chip under YOUR GRAPHICS) opens the Builder's
+**Tile names editor** (`GraphicsBuilder.TileNamesKind`, title "Edit tile names"; its kind tile is shown only then, never offered for a
+new graphic). Pure decisions are `GraphicsTileNamesLook`:
+- **Looks:** only the catalog's full tile name templates, one per pack, all seven at once (`GraphicsTileNamesLook.Looks`, via
+  `TemplatesFor(TileNamesKind)`); ordinary Lower third / Title shelves no longer list tile name plates. Picking another pack keeps the
+  plate's place, size and colour overrides. Nothing is refused after the fact (`TemplateRefusal`/`SaveRefusal` stay as backstops).
+- **Controls a plate honours:** colours by role (row `BrandOverrides` over the show palette; the core copies the palette to the compact);
+  **Place in the tile** (Top/Bottom × Left/Centre/Right; the core reads a plate's placement anchor inside the person's tile and |x|, |y| as
+  insets of at least 16 px, so `GraphicsTileNamesLook.Placement` saves ±16 and `RowFrom` normalizes any drag or safe-area placement,
+  the default saving as no override); **Size** S/M/L (placement scale, applied by the core to the full AND the compact plate:
+  `buildCompactRevision` copies the full revision's placement since this change); **Motion** (Pack default, at most 5 motion units by
+  the pack lint, or a whole-graphic preset, 0 node units, at a speed). Not offered: Typeface / name and second-line sizes (a declarative
+  look takes no `nameSize`; the core ignores `fontFamily` for it), names list, Names from Sources, Second line / Tag (they would leave
+  the tile name looks), Safe area, Hides after (plates stay until Hide), Save & Cue. The fields area says where names come from and
+  points at Fix name.
+- **Saving** keeps kind `tileNames`, id, slot, ties, hidden people and hotkey, and clears typed text (`Keep` now empties `Fields`, Sources
+  mappings and auto-hide: a typed title would otherwise show on a person who has none). GPU budget: 16 full + 16 compact plates of the
+  heaviest pack take 31,623,040 B at size M (native `PlateRastersFitTheGpuBudget`); `BudgetRefusal(scale)` refuses before saving above
+  64 MiB, which no offered size reaches (L = 1.15 → 39.9 MiB at a 1080p canvas).
+- **How plates follow:** the view model's Tile names signature includes `GraphicsTileNamesLook.Signature` (template + version, colour
+  overrides, placement, motion, speed), so a save re-syncs the plates. Not on air: a new look replaces each hidden plate (remove + create
+  with the new pack's full and compact pair); colours, place, size and motion update in place (`Ensure` now sends `placement` for a
+  plate). On air: **colours** go to the drafts and the row turns amber; **Update** carries them to every plate (P1 rule). A **new look,
+  place, size or motion** never goes out on Update (the core keeps a drawn plate's template, and Update never carries a design without
+  its entrance): `RowDesignChangedOnAir` reports it (`TileLookChangedOnAir`), Manage reads "New tile names look: Hide the tile names and
+  Show them again to put it on air" (`GraphicsOperateWords.TileNamesLookShowAgain`), Update is refused with those words, and the next
+  Show after a Hide recreates the plates in the new look. Renames keep their rule: a drawn plate's new name waits for Update; an armed
+  (undrawn) plate takes it at once (ruling 6). Probe: `tile-names-editor` in the graphics layout probe.
+
 **No row leaves silently; no layout dangles.** `GraphicsWorkspaceLibrary.Log` (the shell sets `LaunchLog.Write`) gets a
 `graphics: playlist: …` line for every removed row, kind change, layout that lost a graphic and newly dangling layout reference
 (`GraphicsLayoutReferences.ChangeLog`, run after every successful save). A playlist save that drops a row takes it out of every

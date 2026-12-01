@@ -113,7 +113,9 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             // #1076 slice 3: Design opens on the template-first builder; the old workspace sits behind "Cues & automation".
             Require(studio.IsGraphicsDesignMode && Descendants(page).OfType<GraphicsBuilderControl>().Single().Visibility == Visibility.Visible, "Design toggle did not reveal the builder");
             Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "The Cues & automation workspace is visible before it is chosen");
-            Require(Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().Count(b => b.Tag is GraphicsBuilderKind) == GraphicsBuilder.Kinds.Count, "Builder does not offer every kind of graphic");
+            Require(Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().Count(b => b.Tag is GraphicsBuilderKind && b.Visibility == Visibility.Visible) == GraphicsBuilder.Kinds.Count, "Builder does not offer every kind of graphic");
+            // The Tile names editor's tile is never offered for a new graphic (a show has one Tile names row; Edit on it opens the editor).
+            Require(Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().Single(b => b.Tag == GraphicsBuilder.TileNamesKind).Visibility == Visibility.Collapsed, "Builder offers Tile names as a new graphic");
             await Eventually(() => Descendants(page).OfType<Button>().Any(b => b.Content?.ToString() == "Probe strap"), "Design does not list the stored design under Your designs");
             Require(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "YOUR DESIGNS" && t.ActualHeight > 0), "Design does not show Your designs");
             foreach (var action in new[] { "New design", "Open design", "Duplicate design", "Delete design" })
@@ -192,13 +194,14 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             if(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_PROBE_CATALOG") is {Length:>0} catalogPath)
                 catalog=System.Text.Json.JsonSerializer.Deserialize<NativeGraphicsState>(await File.ReadAllTextAsync(catalogPath),new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!.Templates.ToArray();
             // Graphics styles slice 11: two built-in News pack looks join the fixture so the style strip and the pack knobs are measured.
-            if(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_PROBE_CATALOG") is not {Length:>0}) catalog=[..catalog, ..PackFixture()];
+            if(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_PROBE_CATALOG") is not {Length:>0}) catalog=[..catalog, ..PackFixture(), ..TileNameFixture()];
             studio.GraphicsWorkspace.Observe(new() {CoreEpoch="isolated-layout",SchemaVersion=1,Templates=catalog,
                 TemplatePacks=[new() {Id="news-signal",Name="News: Signal",Genre="news",Version="1.0.0",State="ready",Templates=PackFixture().Select(t=>t.TemplateId).ToArray()}]});
             await Task.Delay(150);page.UpdateLayout();
             await CheckPopulatedBuilderAsync(page, studio, template, checks, directory);
             if(catalog.Any(t=>t.Pack is not null)) await CheckPackBuilderAsync(page, studio, checks, directory);
             if(catalog.Any(t=>t.TemplateId=="compact-solid")) await CheckEditRoundTripAsync(page, studio, checks);
+            if(catalog.Count(t=>t.TileName=="full")>=2) await CheckTileNamesEditorAsync(page, studio, checks, directory);
             var workspace = Descendants(page).OfType<GraphicsWorkspaceControl>().Single();
             await Eventually(()=>Descendants(workspace).OfType<Image>().Count(i=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(i).StartsWith("Show template reference: ",StringComparison.Ordinal) && i.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage {PixelWidth:320})==4);
             foreach(var name in GraphicsShowStarters.All.Select(s=>s.Name)) {
@@ -440,6 +443,112 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             page.Width = width; page.Height = height;
             studio.GraphicsDesignAdvanced = advanced;
         }
+    }
+
+    /// <summary>The seven packs' tile name plates (P4 Task 5): a full look and its compact pair each, shaped like the shipped ones.</summary>
+    private static NativeGraphicsTemplate[] TileNameFixture()
+    {
+        static NativeGraphicsTemplateField Text(string id, string value) => new() { Id = id, Type = "string", MaxLength = 128, Default = System.Text.Json.JsonSerializer.SerializeToElement(value) };
+        var layers = System.Text.Json.JsonSerializer.SerializeToElement(new object[] {
+            new { id = "plate", type = "rect", fill = new { token = "brand.primary" } }, new { id = "accent", type = "rect", fill = new { token = "brand.accent" } },
+            new { id = "name-label", type = "text", color = new { token = "brand.onPrimary" } }, new { id = "title-label", type = "text", color = new { token = "brand.onPrimaryMuted" } } });
+        (string Id, string Name, string Genre)[] packs = [("news-signal", "News: Signal", "news"), ("sports-arena", "Sports: Arena", "sports"), ("worship-grace", "Worship: Grace", "worship"),
+            ("corporate-clarity", "Corporate: Clarity", "corporate"), ("esports-neon", "Esports: Neon", "esports"), ("talk-studio", "Talk: Studio", "talk"), ("minimal-line", "Minimal: Line", "minimal")];
+        return [.. packs.SelectMany(p => {
+            var pack = new NativeGraphicsTemplatePack { Id = p.Id, Name = p.Name, Genre = p.Genre };
+            var anchor = p.Genre == "worship" ? "lower-center" : "lower-left";
+            var full = new NativeGraphicsTemplate { TemplateId = p.Id + "-tile-name", TemplateVersion = 1, Name = p.Name.Split(':')[0] + " tile name", Family = "lower-third", Runtime = "declarative",
+                Pack = pack, BuiltIn = true, TileName = "full", Layers = layers, Bounds = System.Text.Json.JsonSerializer.SerializeToElement(new { width = 560, height = 84 }),
+                DefaultPlacement = new() { Anchor = anchor, X = anchor == "lower-left" ? 16 : 0, Y = -16, Scale = 1 },
+                Animations = new() { In = new() { Type = "fade", DurationMs = 200, Easing = "ease-out" }, Out = new() { Type = "fade", DurationMs = 140, Easing = "ease-in" } },
+                Fields = [Text("name", "Ada Otieno"), Text("title", "Head of Engineering")] };
+            return new[] { full, full with { TemplateId = p.Id + "-tile-name-compact", Name = p.Name.Split(':')[0] + " tile name (compact)", TileName = "compact",
+                Bounds = System.Text.Json.JsonSerializer.SerializeToElement(new { width = 400, height = 52 }), Fields = [Text("name", "Ada Otieno")] } };
+        })];
+    }
+
+    /// <summary>Owner requirement 2026-11-30 ("edit tile names and the look of those"): Edit on the Tile names row opens the Tile names editor
+    /// through the same path as the rail's EDIT, the row menu's Edit design… and Manage (<see cref="StudioViewModel.OpenGraphicInDesign"/>). It lists
+    /// only the seven packs' tile name looks, offers colours, place in the tile, size and motion (no font, names list, Second line or Hides
+    /// after), and saving another pack's look keeps the row a Tile names row whose plates resolve that pack's full and compact templates.</summary>
+    private static async Task CheckTileNamesEditorAsync(OverlaysPage page, StudioViewModel studio, List<string> checks, string directory)
+    {
+        var advanced = studio.GraphicsDesignAdvanced;
+        var width = page.Width; var height = page.Height;
+        var before = studio.GraphicsLibrary.Document.Playlist.ToArray();
+        var ties = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie("probe-panel", "Panel")] };
+        var tileRow = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "talk-studio-tile-name", TemplateVersion = 1,
+            HiddenSourceIds = ["zoom:probe-me"], Slot = GraphicsSlots.TileNames, SceneTies = ties };
+        static bool Shown(DependencyObject? element) { for (; element is not null; element = VisualTreeHelper.GetParent(element)) if (element is UIElement { Visibility: Visibility.Collapsed }) return false; return true; }
+        studio.GraphicsDesignAdvanced = false;
+        try {
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. before.Where(r => r.Kind != GraphicsPlaylistRow.TileNames), tileRow]), "The probe Tile names row was not saved: " + studio.GraphicsLibrary.Status);
+            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            studio.OpenGraphicInDesign(tileRow.Id);
+            await Eventually(() => Descendants(builder).OfType<TextBlock>().Any(t => t.Text == "Edit tile names" && t.ActualHeight > 0), "Edit on the Tile names row did not open the Tile names editor");
+            await Eventually(() => Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown) == 7, () =>
+                $"The Tile names editor shows {Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown)} looks, expected the 7 packs' tile name looks.");
+            var cards = Descendants(builder).OfType<GraphicsTemplateCard>().Where(Shown).ToArray();
+            Require(cards.All(c => c.Template.TileName == "full"), "The Tile names editor lists a look that is not a tile name look: " + string.Join(", ", cards.Where(c => c.Template.TileName != "full").Select(c => c.Template.TemplateId)));
+            Require(cards.Select(c => c.Template.Pack?.Id).Distinct().Count() == 7, "The Tile names editor does not list one look per pack");
+            var form = Descendants(builder).OfType<ScrollViewer>().Single(scroll => scroll.Content is StackPanel && Descendants(scroll).OfType<TextBox>().Any(box => box.Header?.ToString() == "Names list (optional)"));
+            foreach (var hidden in new[] { "Names list (optional)", "Typeface" })
+                Require(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Control>().Where(c => (c as TextBox)?.Header?.ToString() == hidden || (c as ComboBox)?.Header?.ToString() == hidden).All(c => !Shown(c)), $"The Tile names editor shows {hidden}, which a plate does not use.");
+            Require(Descendants(form).OfType<ComboBox>().Where(c => c.Header?.ToString() is "Hides after" or "Position").All(c => !Shown(c)), "The Tile names editor shows Hides after or the nine-anchor Position list.");
+            Require(Descendants(form).OfType<CheckBox>().Where(c => c.Content?.ToString() is "Second line" or "Tag" or "Safe area 90 %").All(c => !Shown(c)), "The Tile names editor offers Second line, Tag or Safe area (they leave the tile name looks or move plates out of the tile).");
+            Require(Descendants(form).OfType<ToggleSwitch>().Where(c => c.Header?.ToString() == "Names from Sources").All(c => !Shown(c)), "The Tile names editor offers Names from Sources.");
+            Require(Descendants(builder).OfType<Button>().Where(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Save and Cue").All(b => !Shown(b)), "The Tile names editor offers Save & Cue.");
+            Require(Descendants(form).OfType<TextBlock>().Any(t => t.Text == "PLACE IN THE TILE" && Shown(t)), "The Tile names editor has no place-in-the-tile control.");
+            static string NameOf(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton b) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b);
+            foreach (var label in GraphicsTileNamesLook.PositionChoices.Select(c => c.Label).Concat(["S", "M", "L"]))
+                Require(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Any(b => NameOf(b) == label && Shown(b) && b.ActualWidth >= 24), $"Tile names control {label} is missing or squeezed.");
+            Require(Descendants(form).OfType<CvColorField>().Count(Shown) >= 3, "The Tile names editor shows no colour roles.");
+            Require(Descendants(form).OfType<ComboBox>().Single(c => c.Header?.ToString() == "Motion").SelectedItem as string == "Pack default", "Tile names motion does not start on Pack default.");
+            Require(Descendants(form).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.NamesNote && Shown(t)), "The Tile names editor does not say where each plate's name comes from.");
+            foreach (var (w, h, suffix) in new[] { (1320d, 640d, "1360x768"), (1840d, 820d, "1080p") })
+            {
+                page.Width = w; page.Height = h; page.UpdateLayout(); await Task.Delay(80); page.UpdateLayout();
+                form.ChangeView(null, 0, null, true); await Task.Delay(40); page.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"graphics-tile-names-editor-{suffix}.png"));
+                form.ChangeView(null, form.ScrollableHeight, null, true); await Task.Delay(60); page.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"graphics-tile-names-editor-bottom-{suffix}.png"));
+            }
+            // Pick another pack's look, Top right, size L, then Save changes.
+            var news = cards.Single(c => c.Template.TemplateId == "news-signal-tile-name");
+            Invoke((Button)FindAncestor<Button>(news)!);
+            await Eventually(() => studio.GraphicsWorkspace.Template?.TemplateId == "news-signal-tile-name", "Choosing the News tile name look did not load it");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Single(b => NameOf(b) == "Top right")).Toggle();
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Single(b => b.Content?.ToString() == "L" && Shown(b))).Toggle();
+            await Eventually(() => studio.GraphicsWorkspace.Draft?.Placement is { Anchor: "upper-right", Scale: 1.15 }, "Top right / L did not place the plate");
+            form.ChangeView(null, 0, null, true); await Task.Delay(60); page.UpdateLayout();
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-tile-names-editor-news-picked.png"));
+            var saveChanges = Descendants(builder).OfType<Button>().Single(b => b.Content?.ToString() == "Save changes");
+            Require(saveChanges.IsEnabled, "Save changes is not enabled after a new look was picked");
+            Invoke(saveChanges);
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == tileRow.Id)?.TemplateId == "news-signal-tile-name", () =>
+                "Saving did not move the Tile names row to the News look: " + studio.GraphicsLibrary.Status);
+            var saved = studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == tileRow.Id);
+            Require(saved.Kind == GraphicsPlaylistRow.TileNames, $"The saved row is a {saved.Kind}, not Tile names");
+            Require(saved.HiddenSourceIds?.SequenceEqual(["zoom:probe-me"]) == true && saved.Slot == GraphicsSlots.TileNames && saved.SceneTies is { Mode: GraphicsSceneTies.Only } savedTies && savedTies.Scenes.Select(t => t.SceneId).SequenceEqual(["probe-panel"]), "The saved row lost its hidden people, slot or ties");
+            Require(saved.Placement is { Anchor: "upper-right", X: -16, Y: 16, Scale: 1.15 }, "The saved plate placement is not Top right / L inside the tile: " + System.Text.Json.JsonSerializer.Serialize(saved.Placement));
+            Require(saved.Fields.Count == 0 && saved.PlayOutAfterMs == 0, "The saved Tile names row carries typed text or an auto-hide");
+            var pair = GraphicsTileNames.Templates(saved, studio.GraphicsWorkspace.State!.Templates);
+            Require(pair is { Full: "news-signal-tile-name", Compact: "news-signal-tile-name-compact", Chosen: true }, $"The plates resolve {pair.Full} / {pair.Compact}, not the News pair");
+            Require(Descendants(builder).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.SavedNote), "The editor does not say how the saved look reaches the plates");
+            Require(studio.GraphicsWorkspace.State?.Instances.Count == 0, "The Tile names editor created native instances.");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-tile-names-editor-saved.png"));
+            checks.Add("tile-names-editor: Edit on the Tile names row opens 'Edit tile names' with only the 7 packs' tile name looks, colours, place in the tile (6), size S/M/L and motion, and no names list, font, Second line, Safe area, Hides after or Save & Cue; picking News + Top right + L and saving keeps kind tileNames, id, slot, ties and hidden people, and the plates resolve news-signal-tile-name / news-signal-tile-name-compact");
+        } finally {
+            await studio.GraphicsLibrary.SavePlaylistAsync(before);
+            if (Descendants(page).OfType<GraphicsBuilderControl>().Single() is var b && Descendants(b).OfType<Button>().FirstOrDefault(x => x.Content?.ToString() == "New graphic") is { } fresh) Invoke(fresh);
+            page.Width = width; page.Height = height;
+            studio.GraphicsDesignAdvanced = advanced;
+        }
+    }
+    private static T? FindAncestor<T>(DependencyObject? element) where T : DependencyObject
+    {
+        for (element = element is null ? null : VisualTreeHelper.GetParent(element); element is not null; element = VisualTreeHelper.GetParent(element)) if (element is T found) return found;
+        return null;
     }
 
     /// <summary>Two looks shaped like the shipped News pack (slice 10/11): built-in, tagged with their pack.</summary>

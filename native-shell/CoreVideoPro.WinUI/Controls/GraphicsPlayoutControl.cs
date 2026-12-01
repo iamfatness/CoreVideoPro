@@ -348,7 +348,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var designChanged = !dirty && rowId.Length > 0 && playout.RowDesignChangedOnAir(rowId);
         if (_editsNote is { } note)
         {
-            var text = designChanged ? GraphicsOperateWords.DesignChangedShowAgain : GraphicsOperateWords.EditsNotOnAir;
+            var text = !designChanged ? GraphicsOperateWords.EditsNotOnAir
+                : playout.Playlist.FirstOrDefault(r => r.Id == rowId)?.Kind == GraphicsPlaylistRow.TileNames ? GraphicsOperateWords.TileNamesLookShowAgain
+                : GraphicsOperateWords.DesignChangedShowAgain;
             if (note.Text != text) note.Text = text;
             note.Visibility = dirty || designChanged ? Visibility.Visible : Visibility.Collapsed;
         }

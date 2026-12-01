@@ -12,6 +12,8 @@ public sealed class GraphicsTemplateCard : UserControl
     private readonly Image _image=new() {MaxWidth=208,Height=90,Stretch=Stretch.Uniform};
     private readonly TextBlock _status=new() {TextWrapping=TextWrapping.Wrap,FontSize=11};
     private readonly NativeGraphicsTemplate _template;
+    /// <summary>The look this card shows (layout probes find a look's card by it).</summary>
+    public NativeGraphicsTemplate Template => _template;
     private readonly bool _current;
     private bool _decoded;
     /// <param name="current">False while the core is still re-rendering this card in a new show palette

@@ -623,7 +623,9 @@ public sealed partial class GraphicsPlayoutService
         var designChanged = existing.TemplateVersion != version || existing.Animations != motion;
         var paletteChanged = declarative && !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(existing.Palette), palette);
         var tileChanged = tileNames && (existing.Tile is null || existing.Tile.CompactTemplateId != compactId || existing.Tile.CompactTemplateVersion != compactVersion);
-        if (!designChanged && !paletteChanged && !tileChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity)) {
+        // A plate's place and size in the tile (Tile names look editor): the draft follows the row. On air it waits for a Show (RowDesignChangedOnAir).
+        var placementChanged = tileNames && !GraphicsBuilder.PlacementEquals(existing.Placement, placement);
+        if (!designChanged && !paletteChanged && !tileChanged && !placementChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity)) {
             RecordAired(epoch, id, existing.Revision, rowFields);
             return new() { Accepted = true, InstanceId = id, CurrentRevision = existing.Revision, Reason = "Ready." };
         }
@@ -634,6 +636,7 @@ public sealed partial class GraphicsPlayoutService
         }
         if (paletteChanged) update["palette"] = palette;
         if (tileChanged) update["tile"] = tileWire;
+        if (placementChanged) update["placement"] = placement;
         if (identity is not null) update["binding"] = identity;
         var updated = await Send("graphics.instance.update", update, cancellation);
         if (!updated.Accepted) return updated;

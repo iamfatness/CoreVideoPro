@@ -23,11 +23,18 @@ public static partial class GraphicsBuilder
         new(SponsorKindId, "Sponsor card", "", "A full-frame image you already have (PNG or JPG).", GraphicsPlaylistRow.Sponsor),
     ];
 
-    public static GraphicsBuilderKind? Kind(string id) => Kinds.FirstOrDefault(k => k.Id == id);
+    /// <summary>The Tile names editor (owner requirement 2026-11-30): only the Tile names row opens it, and it is never offered for a
+    /// new graphic (a show has one Tile names row). Its looks are the catalog's full tile name templates, one per pack
+    /// (<see cref="GraphicsTileNamesLook"/>).</summary>
+    public static GraphicsBuilderKind TileNamesKind { get; } = new("tile-names", "Tile names", "lower-third",
+        "The name plate on each person's tile in a multi-up scene. Pick its look, colours, place in the tile, size and motion.", GraphicsPlaylistRow.TileNames);
 
-    /// <summary>The kind a saved row belongs to, so editing it reopens the right shelf.</summary>
+    public static GraphicsBuilderKind? Kind(string id) => id == TileNamesKind.Id ? TileNamesKind : Kinds.FirstOrDefault(k => k.Id == id);
+
+    /// <summary>The kind a saved row belongs to, so editing it reopens the right shelf. The Tile names row opens the Tile names editor.</summary>
     public static GraphicsBuilderKind KindOf(GraphicsPlaylistRow row, NativeGraphicsState? state)
     {
+        if (row.Kind == GraphicsPlaylistRow.TileNames) return TileNamesKind;
         if (row.Image is not null || (row.Kind == GraphicsPlaylistRow.Sponsor && row.TemplateId.Length == 0)) return Kinds[4];
         var family = state?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion)?.Family
             ?? (row.TemplateId is "compact-solid" or "minimal-accent" or "broadcast" ? "lower-third" : "");
@@ -37,11 +44,14 @@ public static partial class GraphicsBuilder
 
     /// <summary>Installed templates for a kind, newest version of each id, name order. Sponsor
     /// cards are images, never templates. Designs are left out: they are listed once, under Your
-    /// designs (#1087 N3).</summary>
+    /// designs (#1087 N3). Tile name plates are the Tile names editor's only looks and are offered
+    /// nowhere else (a full plate for Tile names; the compact one is never chosen, it follows the pack).</summary>
     public static IReadOnlyList<NativeGraphicsTemplate> TemplatesFor(GraphicsBuilderKind kind, NativeGraphicsState? state)
     {
         if (state is null || kind.Family.Length == 0) return [];
-        return state.Templates.Where(t => t.Family == kind.Family && !GraphicsDesignIds.IsDesignTemplateId(t.TemplateId))
+        var tileNames = kind.Id == TileNamesKind.Id;
+        return state.Templates.Where(t => t.Family == kind.Family && !GraphicsDesignIds.IsDesignTemplateId(t.TemplateId) &&
+                (tileNames ? GraphicsTileNamesEdits.IsFullTileNameTemplate(t) : !GraphicsTileNamesEdits.IsTileNameTemplate(t.TemplateId, [t])))
             .GroupBy(t => t.TemplateId, StringComparer.Ordinal).Select(g => g.OrderByDescending(t => t.TemplateVersion).First())
             .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
@@ -81,8 +91,8 @@ public static partial class GraphicsBuilder
         var list = variants ?? [];
         // A Tile names row stays one (owner bug 2026-11-30): no names list, no Sources following; its kind, hidden people, slot and
         // ties are put back by GraphicsTileNamesEdits.Keep below. Callers refuse a look that is not a tile name style first.
-        var tileNames = existing?.Kind == GraphicsPlaylistRow.TileNames;
-        if (tileNames) { list = []; followSources = false; }
+        var tileNames = existing?.Kind == GraphicsPlaylistRow.TileNames || kind.RowKind == GraphicsPlaylistRow.TileNames;
+        if (tileNames) { list = []; followSources = false; playOutAfterMs = 0; } // plates never auto-hide
         if (list.Count > 0) followSources = false; // a names list is the binding
         if (existing?.Feed is not null) { list = []; followSources = false; } // a feed row's text is the show engine's (KeepBindings)
         var fields = draft.Fields.ValueKind == JsonValueKind.Object
@@ -102,13 +112,23 @@ public static partial class GraphicsBuilder
             SourceMappings = existing?.SourceMappings.Where(mapping => template.Fields.Any(field => field.Id == mapping.Key && GraphicsMappedValues.Eligible(field))).ToDictionary(StringComparer.Ordinal) ?? new(StringComparer.Ordinal),
             FollowSources = rowKind == GraphicsPlaylistRow.Guest, ShowClock = hasClock, Motion = motion, Variants = list,
             MotionSpeed = motionSpeed is { } speed && speed != 1 && GraphicsPlaylistRow.ValidSpeed(speed) ? speed : null,
-            Placement = draft.Placement is { IsValid: true } p && !PlacementEquals(p, template.DefaultPlacement) ? p : null,
+            // A plate placement is an anchor inside the tile, the minimum inset and S / M / L: a frame position from a drag or the
+            // safe-area snap is never saved for Tile names (the core would read x / y as insets inside a small tile).
+            Placement = tileNames ? PlateOverride(draft.Placement, template)
+                : draft.Placement is { IsValid: true } p && !PlacementEquals(p, template.DefaultPlacement) ? p : null,
             Clock = hasClock && clock is { IsValid: true } ? clock : null,
             // A Tile names slot belongs to Tile names rows only; any other kept slot stays.
             Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : null,
             Stack = existing?.Stack ?? false,
             SceneTies = existing?.SceneTies,
         }));
+    }
+
+    private static NativeGraphicsPlacement? PlateOverride(NativeGraphicsPlacement? placement, NativeGraphicsTemplate template)
+    {
+        var plate = GraphicsTileNamesLook.Normalize(placement is { IsValid: true } ? placement : template.DefaultPlacement);
+        var standard = GraphicsTileNamesLook.Normalize(template.DefaultPlacement);
+        return PlacementEquals(plate, standard) ? null : plate;
     }
 
     /// <summary>Rows with <paramref name="row"/> inserted or replaced by id; a new row goes before

@@ -504,6 +504,29 @@ TEST(GraphicsTileNames, FieldUpdateRebuildsTheCompactRevision) {
   EXPECT_EQ(nullptr, candidate(preparations(state), "compact:graphics:plate-a"));
 }
 
+// Tile names look editor (2026-11-30): the row's Size (placement scale) is a style override, so the
+// compact plate takes it too, on create and on a placement update. Before, only the full plate scaled.
+TEST(GraphicsTileNames, CompactPlateTakesThePlacementScaleOfTheFullPlate) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  auto body = plateBody(state, tileOf());
+  body["placement"] = Json::Object{{"anchor", "lower-left"}, {"x", 16}, {"y", -16}, {"scale", 1.25}};
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", body))) << reason(state);
+  // A cue keeps revision 1 pending; a placement update (Size S) moves the draft on, so both are offered.
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-cue", {{"expectedRevision", rev(state, "plate-a")}}))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", rev(state, "plate-a")},
+      {"placement", Json::Object{{"anchor", "upper-right"}, {"x", -16}, {"y", 16}, {"scale", 0.85}}}}))) << reason(state);
+  EXPECT_EQ("revision-accepted", reason(state));
+  const auto list = preparations(state);
+  const auto* created = candidate(list, "compact:pending-cue:plate-a");
+  const auto* updated = candidate(list, "compact:graphics:plate-a");
+  ASSERT_TRUE(created && updated);
+  EXPECT_NEAR(56. * 1.25 / 1080., created->rect.height, 1e-6);
+  EXPECT_NEAR(400. * 1.25 / 1920., created->rect.width, 1e-6);
+  EXPECT_NEAR(56. * 0.85 / 1080., updated->rect.height, 1e-6);
+  EXPECT_NEAR(400. * 0.85 / 1920., updated->rect.width, 1e-6);
+}
+
 TEST(GraphicsTileNames, CatalogPublishesTileNameFromMetadata) {
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(installCompact(state));

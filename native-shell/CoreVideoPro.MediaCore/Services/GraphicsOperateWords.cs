@@ -52,6 +52,9 @@ public static class GraphicsOperateWords
     public const string EditsNotOnAir = "edits not on air";
     /// <summary>Update refused (and EDIT's note) when the row's design changed since it went on air: Update swaps text only.</summary>
     public const string DesignChangedShowAgain = "Design changed: Show again to put it on air";
+    /// <summary>Tile names on air after a new look, place, size or motion (P1/P5 contract: a design change needs a Show, with its entrance).
+    /// Colours and names still go out on Update.</summary>
+    public const string TileNamesLookShowAgain = "New tile names look: Hide the tile names and Show them again to put it on air";
 
     /// <summary>The note shown when a staged change would replace <paramref name="label"/> (P2 copy).</summary>
     public static string WillReplace(string label) => $"will replace {label}";

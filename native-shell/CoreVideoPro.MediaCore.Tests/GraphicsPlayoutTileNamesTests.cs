@@ -75,6 +75,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                 _state = _state with { Instances = [.. _state.Instances, new() {
                     InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!, TemplateVersion = input.GetProperty("templateVersion").GetInt32(),
                     Scope = "global", Palette = input.TryGetProperty("palette", out var pal) ? pal.Clone() : null, Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
+                    Placement = input.TryGetProperty("placement", out var place) && place.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsPlacement>(place, Json) : null,
                     Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
                     Binding = input.TryGetProperty("binding", out var b) && b.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<SourceInstanceIdentity>(b, Json) : null,
                     Slot = input.TryGetProperty("slot", out var slot) ? slot.GetString()! : GraphicsSlots.Free,
@@ -95,7 +96,12 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                 _state = _state with { Instances = Map(i => {
                     var next = i with { Revision = revision,
                         Fields = input.TryGetProperty("fields", out var fields) ? JsonSerializer.Deserialize<NativeGraphicsFields>(fields, Json)! : i.Fields,
-                        Binding = input.TryGetProperty("binding", out var nb) && nb.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<SourceInstanceIdentity>(nb, Json) : i.Binding };
+                        Binding = input.TryGetProperty("binding", out var nb) && nb.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<SourceInstanceIdentity>(nb, Json) : i.Binding,
+                        Palette = input.TryGetProperty("palette", out var np) ? np.Clone() : i.Palette,
+                        Placement = input.TryGetProperty("placement", out var nplace) ? (nplace.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsPlacement>(nplace, Json) : null) : i.Placement,
+                        Animations = input.TryGetProperty("animations", out var na) && na.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsAnimations>(na, Json)! : i.Animations,
+                        Tile = input.TryGetProperty("tile", out var nt) && nt.ValueKind == JsonValueKind.Object && i.Tile is { } tile
+                            ? tile with { CompactTemplateId = nt.GetProperty("compactTemplateId").GetString()!, CompactTemplateVersion = nt.GetProperty("compactTemplateVersion").GetInt32() } : i.Tile };
                     return program ? Shown(next) : next; }) };
                 return Task.FromResult(Ok(id, revision));
             }
@@ -957,5 +963,133 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         service.RetireLegacyNameLine = (_, onProgram, _) => { calls.Add((onProgram, Of("graphics.instance.cue").Length)); return Task.FromResult<string?>(null); };
         await service.CueTileNamesAsync("tile-names");
         Assert.Equal([(false, 0)], calls);
+    }
+
+    // ---- Tile names look editor (owner 2026-11-30: "edit tile names and the look of those") ----
+    private const string NewsFull = "news-signal-tile-name", NewsCompact = "news-signal-tile-name-compact";
+    private void AddNewsPack() => _state = _state with { Templates = [.. _state.Templates,
+        Template(NewsFull, "full", "name", "title") with { Pack = new() { Id = "news-signal", Name = "News: Signal" } },
+        Template(NewsCompact, "compact", "name") with { Pack = new() { Id = "news-signal", Name = "News: Signal" } }] };
+    private static readonly IReadOnlyDictionary<string, string> Navy = new Dictionary<string, string> { [GraphicsPalette.Primary] = "#102030FF" };
+    private static bool OnAirNavy(NativeGraphicsInstance i) =>
+        i.ProgramPalette is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty(GraphicsPalette.Primary, out var v) && v.GetString() == "#102030FF";
+
+    [Fact] public async Task SavingAnotherPacksLookReplacesHiddenPlatesWithThatPacksFullAndCompactInTheSameColoursAndPlace()
+    {
+        AddNewsPack(); SetSources("Ada", "Bo");
+        var (_, service) = await Build(TiedRow);
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2, "")]);
+        await service.SyncTileNamesAsync();
+        Assert.Equal(2, _state.Instances.Count);
+        var placement = GraphicsTileNamesLook.Placement("upper-right", 1.15);
+        Assert.True(await _library!.SavePlaylistAsync([TiedRow with { TemplateId = NewsFull, BrandOverrides = Navy, Placement = placement, MotionSpeed = 1.5 }]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        // Not on air: each plate is replaced at once (a template change needs a new instance in the core).
+        Assert.Equal(2, Of("graphics.instance.remove").Length);
+        var creates = Of("graphics.instance.create");
+        Assert.Equal(2, creates.Length);
+        foreach (var (_, body) in creates) {
+            Assert.Equal(NewsCompact, body.GetProperty("tile").GetProperty("compactTemplateId").GetString());
+            Assert.Equal("#102030FF", body.GetProperty("palette").GetProperty(GraphicsPalette.Primary).GetString());
+            Assert.Equal("upper-right", body.GetProperty("placement").GetProperty("anchor").GetString());
+            Assert.Equal(1.15, body.GetProperty("placement").GetProperty("scale").GetDouble(), 3);
+            Assert.Equal(1.5, body.GetProperty("animations").GetProperty("speed").GetDouble(), 3);
+        }
+        Assert.Equal(NewsFull, Find("Ada").TemplateId);
+        Assert.Equal(NewsCompact, Find("Bo").TemplateId); // no title: the compact look is their full plate too
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task AColourOrPlaceChangeOnTheSameLookUpdatesHiddenPlatesInPlace()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build(TiedRow);
+        service.ObserveTileNames([Person("Ada", 1)]);
+        await service.SyncTileNamesAsync();
+        Assert.True(await _library!.SavePlaylistAsync([TiedRow with { BrandOverrides = Navy, Placement = GraphicsTileNamesLook.Placement("lower-right", .85) }]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        Assert.Empty(Of("graphics.instance.remove")); Assert.Empty(Of("graphics.instance.create"));
+        // (The fake core keeps no tie keys, so a tie-metadata update rides along; the content update is the one with fields.)
+        var update = Assert.Single(Of("graphics.instance.update"), u => u.Body.TryGetProperty("fields", out _)).Body;
+        Assert.Equal("cue", update.GetProperty("target").GetString());
+        Assert.Equal("#102030FF", update.GetProperty("palette").GetProperty(GraphicsPalette.Primary).GetString());
+        Assert.Equal("lower-right", update.GetProperty("placement").GetProperty("anchor").GetString());
+        Assert.Equal("lower-right", Find("Ada").Placement!.Anchor);
+        // Synced again unchanged: no content update is sent.
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        Assert.DoesNotContain(Of("graphics.instance.update"), u => u.Body.TryGetProperty("fields", out _));
+    }
+
+    [Fact] public async Task ColoursOnAirWaitForUpdateWhichCarriesThemToEveryPlate()
+    {
+        var service = await ShownThree();
+        Assert.True(await _library!.SavePlaylistAsync([Row with { BrandOverrides = Navy }]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        // Program unchanged: the drafts take the colours, the row turns amber.
+        var cueUpdates = Of("graphics.instance.update");
+        Assert.Equal(3, cueUpdates.Length);
+        Assert.All(cueUpdates, u => Assert.Equal("cue", u.Body.GetProperty("target").GetString()));
+        Assert.DoesNotContain(_state.Instances, OnAirNavy);
+        service.Observe(_state);
+        Assert.True(service.RowDirtyOnAir("tile-names"));
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.True(updated.Accepted, updated.Reason);
+        var program = Of("graphics.instance.update");
+        Assert.Equal(3, program.Length);
+        Assert.All(program, u => {
+            Assert.Equal("program", u.Body.GetProperty("target").GetString());
+            Assert.Equal("#102030FF", u.Body.GetProperty("palette").GetProperty(GraphicsPalette.Primary).GetString());
+        });
+        Assert.All(_state.Instances, i => Assert.True(OnAirNavy(i)));
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir("tile-names"));
+    }
+
+    [Fact] public async Task ANewLookOnAirNeedsShowAgainNeverAnUpdate()
+    {
+        AddNewsPack();
+        var service = await ShownThree();
+        Assert.True(await _library!.SavePlaylistAsync([Row with { TemplateId = NewsFull, Placement = GraphicsTileNamesLook.Placement("upper-left", 1) }]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        // Program keeps the old look; no plate is removed or replaced while it is drawn.
+        Assert.Empty(Of("graphics.instance.remove")); Assert.Empty(Of("graphics.instance.create"));
+        Assert.All(_state.Instances, i => Assert.Equal(Full, i.TemplateId));
+        service.Observe(_state);
+        Assert.True(service.RowDesignChangedOnAir("tile-names"));
+        Assert.False(service.RowDirtyOnAir("tile-names"));
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.False(updated.Accepted);
+        Assert.Contains(GraphicsOperateWords.TileNamesLookShowAgain, updated.Reason);
+        Assert.DoesNotContain(Of("graphics.instance.update"), u => u.Body.GetProperty("target").GetString() == "program");
+        // Hide, then Show: the plates come back in the new look.
+        Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
+        service.Observe(_state); Clear();
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.All(_state.Instances, i => { Assert.Equal(NewsFull, i.TemplateId); Assert.Equal(NewsCompact, i.Tile!.CompactTemplateId); Assert.Equal("upper-left", i.Placement!.Anchor); });
+        service.Observe(_state);
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+    }
+
+    [Fact] public async Task ARenameOfADrawnPlateStillWaitsForUpdateAfterALookChange()
+    {
+        var service = await ShownThree();
+        Assert.True(await _library!.SavePlaylistAsync([Row with { BrandOverrides = Navy }]), _library.Status);
+        service.ObserveTileNames([Person("Ada Lovelace", 1) with { SourceId = "zoom:ada" }, Person("Bo", 2), Person("Cy", 3)]);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        Assert.All(Of("graphics.instance.update"), u => Assert.Equal("cue", u.Body.GetProperty("target").GetString()));
+        Assert.Equal("Ada", Find("Ada").ProgramFields!.Name);
+        service.Observe(_state);
+        Assert.True(service.RowDirtyOnAir("tile-names"));
+        Assert.True((await service.UpdateRowOnAirAsync("tile-names")).Accepted);
+        Assert.Equal("Ada Lovelace", Find("Ada").ProgramFields!.Name);
     }
 }
