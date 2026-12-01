@@ -151,6 +151,7 @@ public sealed partial class StudioViewModel
         MaybeMigrateTileNames();
         MaybeMigrateNameEachTile();
         MaybeRepairTileNames();
+        MaybeMigrateSoloNames();
         ReconcileLegacyNameLines();
         var tied = GalleryNameEachTile;
         if (tied != _galleryNameTied) { _galleryNameTied = tied; OnPropertyChanged(nameof(GalleryNameEachTile)); }
@@ -211,6 +212,8 @@ public sealed partial class StudioViewModel
 
     // ---- Tile names repair (owner bug 2026-11-30), once per show ---------------------------------
     private bool _tileNamesRepairAttempted;
+    /// <summary>The running (or finished) repair; the solo names step starts only after it completes (never two playlist saves at once).</summary>
+    private Task? _tileNamesRepairTask;
 
     /// <summary>Runs <see cref="GraphicsTileNamesRepair"/> once per show, after the P2 and P4 migrations have finished (all three save the
     /// playlist) and once the template catalog is known (it decides what a tile name style is). Backed up first, logged line by line, never
@@ -232,7 +235,7 @@ public sealed partial class StudioViewModel
         }
         _tileNamesRepairAttempted = true;
         if (!PreUpgradeBackupReady("graphics: Tile names repair")) return;
-        _ = RepairTileNamesAsync(catalog);
+        _tileNamesRepairTask = RepairTileNamesAsync(catalog);
     }
 
     private async Task RepairTileNamesAsync(IReadOnlyList<NativeGraphicsTemplate> catalog)
@@ -378,11 +381,55 @@ public sealed partial class StudioViewModel
         }
     }
 
+    // ---- Solo names (owner ruling 2026-11-30, S6): solo scenes join an "Only in" Tile names row, once ------------
+    private bool _soloNamesMigrationAttempted;
+
+    /// <summary>Runs <see cref="SoloNames.RunAsync"/> once per show, strictly after the Name each tile migration and the Tile names repair have
+    /// finished (each saves the playlist; never two saves at once). Backed up first, logged line by line, noticed in Manage. It never shows
+    /// anything; a tie edit never changes Program before the next cut. A hosted, read-only console does not run it.</summary>
+    internal void MaybeMigrateSoloNames()
+    {
+        if (_soloNamesMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        var document = GraphicsLibrary.Document;
+        if (document.SoloNamesMigrated) return;
+        if (!document.NameEachTileMigrated || _nameEachTileMigrationTask is { IsCompleted: false }) return;
+        if (!(document.TileNamesRepaired && document.TileNamesPlacementNormalized) && _tileNamesRepairTask is not { IsCompleted: true }) return;
+        _soloNamesMigrationAttempted = true;
+        if (_bridge.Supervisor.HostedReadOnly)
+        {
+            LaunchLog.Write("graphics: solo names: not run: this console is a read-only host of a running show. It runs from the first writable console.");
+            return;
+        }
+        if (!PreUpgradeBackupReady("graphics: solo names")) return;
+        _ = MigrateSoloNamesAsync(SoloSceneList());
+    }
+
+    /// <summary>Every scene with whether it is a solo shot (<see cref="SoloNames.IsSoloScene"/>): no Tiles wall, one visible person route.</summary>
+    internal IReadOnlyList<(string SceneId, string SceneName, bool Solo)> SoloSceneList() =>
+        Scenes.Select(scene => (scene.Id, scene.Name, SoloNames.IsSoloScene(scene.DynamicGallery is not null,
+            GetMutableRoutes(scene.Id).Select(r => (r.Mode, r.Visible, SoloNames.IsPersonRoute(r.Mode, r.ParticipantId,
+                r.ShowInputSlotNumber is { } slot ? ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot)?.Kind : null)))))).ToArray();
+
+    private async Task MigrateSoloNamesAsync(IReadOnlyList<(string SceneId, string SceneName, bool Solo)> scenes)
+    {
+        try
+        {
+            var result = await SoloNames.RunAsync(GraphicsLibrary, scenes, line => LaunchLog.Write("graphics: solo names: " + line), DateTime.Now);
+            if (result.Notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? result.Notice : TileNamesMigrationNotice + " " + result.Notice;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"graphics: solo names failed: {ex.Message}");
+        }
+    }
+
     // ---- P4 Task 7: Tile names people ------------------------------------------------------------
     private string _tileNamesSignature = "";
 
     /// <summary>The routed people a Tile names row may name: assigned Show Input slots of a person kind (Zoom participant, UVC, Blackmagic,
-    /// AJA, NDI, SRT, RTMP) in slot order, then Fixed-route Zoom participants in the Program and Preview scenes. The Sources name is
+    /// AJA, NDI, SRT, RTMP) in slot order, then Fixed-route Zoom participants in the Program and Preview scenes, then (solo names ruling S4)
+    /// the people an Active speaker or Spotlight route of those scenes can show (<see cref="SoloNames.FollowRoutePeople"/>), so their plates
+    /// are ready before a speaker change. The Sources name is
     /// only what the operator typed (<c>_sourceDisplayNames</c>); the Zoom name is the participant's own. Screen, Media and Browser
     /// inputs never qualify. The CoreVideo user's own Zoom video is marked <c>IsSelf</c> and the resolver never names it (final review M1).</summary>
     internal IReadOnlyList<GraphicsTileNameCandidate> TileNameCandidates()
@@ -407,6 +454,13 @@ public sealed partial class StudioViewModel
                 if (!seen.Add(sourceId)) continue;
                 people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), Zoom(sourceId), IsSelf: Self(sourceId)));
             }
+        var routes = new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).SelectMany(id => GetMutableRoutes(id!)).ToArray();
+        foreach (var participant in SoloNames.FollowRoutePeople(routes, RoomVideoParticipants))
+        {
+            var sourceId = "zoom:" + participant.Id;
+            if (!seen.Add(sourceId)) continue;
+            people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), participant.Name, IsSelf: participant.IsMe));
+        }
         return people;
     }
 

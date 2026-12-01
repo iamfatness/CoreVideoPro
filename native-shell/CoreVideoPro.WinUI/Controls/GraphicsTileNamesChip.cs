@@ -4,7 +4,7 @@ using CoreVideoPro.MediaCore.Services;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>P4 Task 9: the plates of one Tile names row render as ONE ON AIR chip, "Tile names · 4 people" (red), expandable to the
-/// per-person list, with Hide acting on the group. An armed group (up, nothing drawn) reads "Tile names · armed (no multi-up scene)" with
+/// per-person list, with Hide acting on the group. An armed group (up, nothing drawn) reads "Tile names · armed (nobody on screen)" with
 /// the red outline only: armed is never on air (ruling 5). Pure helpers; <see cref="GraphicsOnAirStripControl"/> draws the chip.</summary>
 internal static class GraphicsTileNamesChip
 {

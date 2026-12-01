@@ -186,7 +186,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.tiles.names.set", title: "Tiles name each tile", description: "Tie the Tile names row to the Preview scene (on) or untie it (off).", params: [
+            action: ControlAction(id: "scene.tiles.names.set", title: "Name people on screen", description: "Name the people on screen in the Preview scene, a Tiles wall or a solo shot: tie the Tile names row to it (on) or untie it (off). Program is unchanged until the next cut.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),

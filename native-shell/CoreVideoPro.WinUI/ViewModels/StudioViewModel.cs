@@ -1755,6 +1755,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         set { if (value == GalleryNameEachTile) return; _ = SetTilesNamesFromUiAsync(value); }
     }
 
+    /// <summary>Solo names (2026-11-30): "Name people on screen" for the Preview scene, Tiles or solo (<c>previewTilesNamesOn</c>).</summary>
+    internal bool PreviewNamesOn => _graphicsPlayout is not null && TileNamesSceneMigration.Tied(_graphicsPlayout.Playlist, PreviewSceneId);
+
     public IReadOnlyList<Participant> RoomVideoParticipants { get; private set; }
 
     // All in-room participants (incl. video-off) for the Sources/Inputs picker.

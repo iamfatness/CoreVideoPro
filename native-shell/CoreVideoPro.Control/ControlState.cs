@@ -65,8 +65,8 @@ public sealed record ControlState
 
     public string ActiveSceneId { get; init; } = string.Empty;
     public string PreviewSceneId { get; init; } = string.Empty;
-    /// <summary>#1073: the Preview Tiles scene's "name each tile" option (<c>scene.tiles.names.set</c>).
-    /// False when Preview is not a Tiles scene.</summary>
+    /// <summary>#1073, P4 ruling 10 and solo names (2026-11-30): "Name people on screen" for the Preview scene (<c>scene.tiles.names.set</c>):
+    /// the Tile names row's "Only in" ties list it. Any scene, Tiles or solo.</summary>
     public bool PreviewTilesNamesOn { get; init; }
     // Native observations are nullable when no running core snapshot is available.
     // The original fields above remain operator/local state for compatibility.

@@ -25,8 +25,8 @@ public sealed class GraphicsTileNamesChipTests
     [Fact]
     public void ArmedReadsArmed()
     {
-        Assert.Equal("Tile names · armed (no multi-up scene)", GraphicsTileNamesChip.Text(0, armed: true));
-        Assert.Equal("Tile names · armed (no multi-up scene)", GraphicsTileNamesChip.Text(5, armed: true));
+        Assert.Equal("Tile names · armed (nobody on screen)", GraphicsTileNamesChip.Text(0, armed: true));
+        Assert.Equal("Tile names · armed (nobody on screen)", GraphicsTileNamesChip.Text(5, armed: true));
     }
 
     [Fact]

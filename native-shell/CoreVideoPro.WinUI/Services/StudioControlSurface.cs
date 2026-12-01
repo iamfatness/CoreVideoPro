@@ -1212,7 +1212,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             CommandStatus = _vm.CommandStatus,
             ActiveSceneId = _vm.ActiveSceneId,
             PreviewSceneId = _vm.PreviewSceneId,
-            PreviewTilesNamesOn = _vm.PreviewScene.DynamicGallery is not null && _vm.GalleryNameEachTile,
+            PreviewTilesNamesOn = _vm.PreviewNamesOn,
             ViewMode = _vm.ViewMode.ToString(),
             MultiviewLayoutMode = _vm.MultiviewLayoutMode,
             MultiviewTileCount = _vm.MultiviewTileCount,

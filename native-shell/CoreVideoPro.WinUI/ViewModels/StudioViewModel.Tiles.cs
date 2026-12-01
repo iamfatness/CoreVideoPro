@@ -144,15 +144,17 @@ public sealed partial class StudioViewModel
         RequireTilesPreview();
         GalleryMembershipMode = enabled ? "eligible" : "manual";
     }
-    /// <summary>#1073 control action <c>scene.tiles.names.set</c>: name each tile on/off
-    /// for the Tiles scene in Preview. P4 ruling 10: that is now the Tile names row's "Only in" tie to the Preview scene (the row is
-    /// created when absent; an All except row has the scene removed from its list). It clears the scene's legacy <c>NameEachTile</c> (an operator action, so a scene the migration skipped can
-    /// still lose it), and a tie edit never changes Program. Refused (like every other Tiles action) when
-    /// Preview is not a Tiles scene.</summary>
-    public async Task SetTilesNames(bool enabled)
+    /// <summary>#1073 control action <c>scene.tiles.names.set</c> ("Name people on screen"): P4 ruling 10 made it the Tile names row's
+    /// "Only in" tie to the Preview scene (the row is created when absent). Solo names (2026-11-30, ruling S5): it now acts on ANY Preview
+    /// scene, Tiles or solo, since Tile names names a solo shot's person too. A tie edit never changes Program before the next cut.</summary>
+    public Task SetTilesNames(bool enabled) => SetSceneNames(PreviewScene.Id, enabled);
+
+    /// <summary>The per-scene names switch for <paramref name="sceneId"/> (Scene menu "Name people on screen", the Sources switch and
+    /// <c>scene.tiles.names.set</c>): adds or removes the scene in the Tile names row's "Only in" ties. It clears the scene's legacy
+    /// <c>NameEachTile</c> line (an operator action, so a scene the migration skipped can still lose it), and never changes Program.</summary>
+    public async Task SetSceneNames(string sceneId, bool enabled)
     {
-        RequireTilesPreview();
-        var scene = PreviewScene;
+        if (Scenes.FirstOrDefault(s => s.Id == sceneId) is not { } scene) throw new InvalidOperationException("That scene no longer exists.");
         await GraphicsLibrary.LoadAsync().ConfigureAwait(true);
         if (GraphicsLibrary.ReadOnly) throw new InvalidOperationException("The graphics show is read-only; Tile names cannot change.");
         var before = GraphicsPlayout.Playlist;
@@ -163,11 +165,11 @@ public sealed partial class StudioViewModel
         if (scene.DynamicGallery is { NameEachTile: true } gallery)
         {
             gallery.NameEachTile = false; SaveProductionOutputPreferences();
-            // The Preview monitor must not keep the line: push the scene now (Program is untouched unless it is the same scene, which the operator just chose).
+            // The monitors must not keep the line: push the scene now (Program is untouched unless it is the same scene, which the operator just chose).
             if (_startupBootstrap.AllowMediaCore && !_bridge.Supervisor.HostedReadOnly) await SyncActiveSceneAsync("tile-names-switch").ConfigureAwait(true);
         }
         OnPropertyChanged(nameof(GalleryNameEachTile));
-        CommandStatus = enabled ? $"Tile names tied to {scene.Name}. Program is unchanged." : $"Tile names untied from {scene.Name}. Program is unchanged.";
+        CommandStatus = enabled ? $"Names people on screen in {scene.Name}. Program is unchanged until the next cut." : $"Stopped naming people on screen in {scene.Name}. Program is unchanged.";
     }
     public void AssignTilesSlot(int slot, string sourceId)
     {

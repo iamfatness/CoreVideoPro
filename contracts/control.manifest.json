@@ -506,8 +506,8 @@
     },
     {
       "Id": "scene.tiles.names.set",
-      "Title": "Tiles name each tile",
-      "Description": "Tie the Tile names row to the Preview scene (on) or untie it (off).",
+      "Title": "Name people on screen",
+      "Description": "Name the people on screen in the Preview scene, a Tiles wall or a solo shot: tie the Tile names row to it (on) or untie it (off). Program is unchanged until the next cut.",
       "OscAddress": "/cvp/scene/tiles/names/set",
       "Params": [
         {

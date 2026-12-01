@@ -14,7 +14,8 @@ internal static class SceneMenuActions
         studio.Scenes.FirstOrDefault(s => s.Id == sceneId)?.Name ?? sceneId,
         string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal),
         string.Equals(sceneId, studio.PreviewSceneId, StringComparison.Ordinal), studio.SceneRemovalRefusalFor(sceneId),
-        TiedRows: GraphicsSceneTieRules.RowsTiedTo(sceneId, studio.GraphicsPlayout.Playlist));
+        TiedRows: GraphicsSceneTieRules.RowsTiedTo(sceneId, studio.GraphicsPlayout.Playlist),
+        NamesOn: TileNamesSceneMigration.Tied(studio.GraphicsPlayout.Playlist, sceneId));
 
     public static IReadOnlyDictionary<string, Func<IReadOnlyList<object?>, Task>> Handlers(StudioViewModel studio, XamlRoot? root) =>
         new Dictionary<string, Func<IReadOnlyList<object?>, Task>>
@@ -27,6 +28,12 @@ internal static class SceneMenuActions
             },
             [SceneMenuBuilder.Duplicate] = args => { if (args is [string id]) studio.DuplicateSceneCommand.Execute(id); return Task.CompletedTask; },
             [SceneMenuBuilder.Remove] = args => { if (args is [string id]) studio.RemoveSceneCommand.Execute(id); return Task.CompletedTask; },
+            [SceneMenuBuilder.Names] = async args =>
+            {
+                if (args is not [string id, bool on]) return;
+                try { await studio.SetSceneNames(id, on); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { studio.CommandStatus = ex.Message; }
+            },
         };
 
     /// <summary>scene.select, then the ordinary Take (the labelled Program change).</summary>
