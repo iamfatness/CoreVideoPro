@@ -84,6 +84,7 @@ public static partial class GraphicsBuilder
         var tileNames = existing?.Kind == GraphicsPlaylistRow.TileNames;
         if (tileNames) { list = []; followSources = false; }
         if (list.Count > 0) followSources = false; // a names list is the binding
+        if (existing?.Feed is not null) { list = []; followSources = false; } // a feed row's text is the show engine's (KeepBindings)
         var fields = draft.Fields.ValueKind == JsonValueKind.Object
             ? draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal)
             : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -91,7 +92,7 @@ public static partial class GraphicsBuilder
         var rowKind = tileNames ? GraphicsPlaylistRow.TileNames
             : kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
         var hasClock = template.Family == "clock" || template.Fields.Any(f => f.Id == "time");
-        return GraphicsTileNamesEdits.Keep(existing, new GraphicsPlaylistRow {
+        return KeepBindings(existing, template, GraphicsTileNamesEdits.Keep(existing, new GraphicsPlaylistRow {
             Id = existing?.Id ?? NewRowId(trimmed, rows),
             Kind = rowKind, Name = trimmed,
             Hotkey = GraphicsPlaylistRow.ValidHotkey(hotkey) ? hotkey : "",
@@ -107,7 +108,7 @@ public static partial class GraphicsBuilder
             Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : null,
             Stack = existing?.Stack ?? false,
             SceneTies = existing?.SceneTies,
-        });
+        }));
     }
 
     /// <summary>Rows with <paramref name="row"/> inserted or replaced by id; a new row goes before
