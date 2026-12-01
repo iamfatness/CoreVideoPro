@@ -5,7 +5,7 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <summary>One person on the Program shot, for the rail's "For this shot" section. <paramref name="TileState"/> is the core's raw plate
 /// state ("" when none); <paramref name="PlateDrawn"/> is true only while a plate is up for them (shown or one-up).</summary>
 public sealed record GraphicsShotPerson(string SourceId, string Name, string Title, string Origin, string TileState, bool PlateDrawn,
-    string? GuestRowId, bool LowerThirdOnAir, IReadOnlyList<string> Flags);
+    string? GuestRowId, bool LowerThirdOnAir, IReadOnlyList<string> Flags, string AsideName = "");
 
 /// <summary>W4 Task 4.3: the people on this shot and their name state. Pure; consumes the W2 people list.</summary>
 public static class GraphicsShotPeople
@@ -27,7 +27,7 @@ public static class GraphicsShotPeople
             if (t.TileState is not ("shown" or "one-up" or "lower-third" or "too-small") && guest is null) continue;
             if (!seen.Add(t.SourceId)) continue;
             ordered.Add((t.SlotNumber, new(t.SourceId, t.Name.Length > 0 ? t.Name : guest?.Label ?? "", guest?.Title ?? "", t.Origin, t.TileState,
-                t.TileState is "shown" or "one-up", guest?.RowId, lowerThirdOnAirFor(t.SourceId), t.Flags)));
+                t.TileState is "shown" or "one-up", guest?.RowId, lowerThirdOnAirFor(t.SourceId), t.Flags, t.AsideName)));
         }
         foreach (var g in guests.Values)
             if (seen.Add(g.SourceId))
@@ -39,7 +39,7 @@ public static class GraphicsShotPeople
     public static string StateText(GraphicsShotPerson p) => p.TileState switch
     {
         "shown" or "one-up" => NameOnTile,
-        "lower-third" => GraphicsOperateWords.NamedByLowerThird,
+        "lower-third" => p.AsideName.Length > 0 ? GraphicsOperateWords.StepsAsideFor(p.AsideName) : GraphicsOperateWords.NamedByLowerThird,
         "too-small" => GraphicsOperateWords.TileTooSmall,
         "not-in-scene" => GraphicsOperateWords.NotInThisScene,
         _ => NoPlate,

@@ -102,4 +102,17 @@ public sealed class GraphicsShotPeopleTests
     public void SummaryNamesOff() =>
         Assert.Equal("Name people on screen is off for this scene.",
             GraphicsShotPeople.Summary(GraphicsShotPeople.OnProgram([P("a", 1, "A", "shown")], [], None), false, false));
+
+    [Fact]
+    public void LowerThirdPersonSaysWhatThePlateStepsAsideFor()
+    {
+        var tp = new GraphicsTilePerson("a", 1, "Slot 1", "Ada", "sources", [], "lower-third", false, "", AsideName: "Headline");
+        var p = Assert.Single(GraphicsShotPeople.OnProgram([tp], [], id => id == "a"));
+        Assert.Equal("Headline", p.AsideName);
+        Assert.Equal("steps aside for Headline", GraphicsShotPeople.StateText(p));
+    }
+
+    [Fact]
+    public void LowerThirdWithoutAReasonKeepsTheGeneralWords() =>
+        Assert.Equal("named by a lower third", GraphicsShotPeople.StateText(new("a", "A", "", "sources", "lower-third", false, null, true, [])));
 }
