@@ -1395,6 +1395,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 4, 3)]), _library.Status);
         service.Observe(_state);
         await service.SyncTileNamesAsync();
+        Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Contains("\"target\":\"program\"", StringComparison.Ordinal));
         Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
         service.Observe(_state); Clear();
         Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
@@ -1408,6 +1409,71 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Equal((DesignCompact, 3), (Find("Bo").TemplateId, Find("Bo").TemplateVersion));
         Draw("Ada", true); Draw("Bo", true); service.Observe(_state);
         Assert.False(service.RowDesignChangedOnAir("tile-names"));
+    }
+
+    /// <summary>Review ruling (task 3.5): a plate that is only cued (on Preview, not on Program) follows a re-pin at once. It is re-created
+    /// on the pinned pair and cued again, so Preview shows the new design and the next Take carries it. Program is untouched.</summary>
+    private async Task<GraphicsPlayoutService> CuedOnDesignV3()
+    {
+        await SeedDesigns(); SetSources("Ada", "Bo");
+        var (_, service) = await Build(Designed(Row, 3, 2));
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo", 2, "")]);
+        Assert.True((await service.CueTileNamesAsync("tile-names")).Accepted);
+        service.Observe(_state); Clear();
+        Assert.All(_state.Instances, i => { Assert.True(i.CueRevision > 0); Assert.Equal(0, i.ProgramRevision); });
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 4, 3)]), _library.Status);
+        service.Observe(_state); Clear();
+        return service;
+    }
+
+    private void AssertCuedOnTheNewDesign()
+    {
+        Assert.Equal((DesignFull, 4), (Find("Ada").TemplateId, Find("Ada").TemplateVersion));
+        Assert.Equal((DesignCompact, 3), (Find("Bo").TemplateId, Find("Bo").TemplateVersion));
+        Assert.All(_state.Instances, i => {
+            Assert.Equal((DesignCompact, 3), (i.Tile!.CompactTemplateId, i.Tile.CompactTemplateVersion));
+            Assert.Equal(i.Revision, i.CueRevision);                                                   // Preview shows this revision: the next Take carries it
+            Assert.Equal(0, i.ProgramRevision);
+        });
+        var cues = Of("graphics.instance.cue");
+        Assert.Equal(2, cues.Length);
+        Assert.All(cues, c => Assert.True(c.Body.GetProperty("rideTake").GetBoolean()));
+        Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Contains("\"target\":\"program\"", StringComparison.Ordinal));
+        Assert.Empty(Of("graphics.group.trigger")); Assert.Empty(Of("graphics.instance.trigger"));
+    }
+
+    [Fact] public async Task ACuedPlateFollowsARepinAtOnceOnPreview()
+    {
+        var service = await CuedOnDesignV3();
+        await service.SyncTileNamesAsync();
+        Assert.Equal(2, Of("graphics.instance.remove").Length);
+        Assert.Equal(2, Of("graphics.instance.create").Length);
+        AssertCuedOnTheNewDesign();
+        service.Observe(_state);
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+    }
+
+    [Fact] public async Task RefreshingTheCueAfterARepinCuesThePlatesOnTheNewDesign()
+    {
+        var service = await CuedOnDesignV3();
+        var refreshed = await service.RefreshRowCueAsync("tile-names");
+        Assert.True(refreshed.Accepted, refreshed.Reason);
+        AssertCuedOnTheNewDesign();
+    }
+
+    [Fact] public async Task ARepinLeavesOnAirPlatesUntouchedUntilShowAgain()
+    {
+        // The cued-plate rule never reaches a plate on Program: it is not re-created, not re-cued, and nothing targets Program.
+        var service = await ShownOnDesignV3();
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 4, 3)]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        Assert.Equal((DesignFull, 3), (Find("Ada").TemplateId, Find("Ada").TemplateVersion));
+        Assert.Equal(2, Find("Ada").Tile!.CompactTemplateVersion);
+        Assert.Empty(Of("graphics.instance.remove")); Assert.Empty(Of("graphics.instance.cue"));
+        Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Contains("\"target\":\"program\"", StringComparison.Ordinal));
+        service.Observe(_state);
+        Assert.True(service.RowDesignChangedOnAir("tile-names"));
     }
 
     [Fact] public async Task ARenameOfAnArmedCompactDesignPlateSendsNoTitle()

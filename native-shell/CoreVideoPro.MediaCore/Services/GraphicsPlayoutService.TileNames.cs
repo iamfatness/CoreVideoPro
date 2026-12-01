@@ -490,10 +490,19 @@ public sealed partial class GraphicsPlayoutService
             // graphics-plate-drawn (or any refusal): the draft path, the row turns amber and waits for Update.
         }
         var before = existing?.Revision ?? 0;
+        // Review ruling (task 3.5): a plate that is only cued (on Preview, not on Program, not a Shot Layout's guarded cue) follows the row at
+        // once. Ensure re-creates it on a re-pinned pair (or updates its draft), and it is cued again with its own Take riding, so Preview
+        // shows what the next Take carries. Program is never touched.
+        var cuedOnly = existing is { CueRevision: > 0, CueOwner.Length: 0, ShowPending: false } && !IsPresented(existing) && !IsArmed(existing);
         var result = await Ensure(entry, cancellation);
         if (!result.Accepted) { AddSkip(rowId, plate.SourceId, IsCapacity(result) ? NoRoomCode : result.Reason); return false; }
         var changed = result.CurrentRevision != before || existing is null;
         var current = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id) ?? existing;
+        if (cuedOnly && current is not null && current.CueRevision != result.CurrentRevision && result.CurrentRevision > 0) {
+            var recued = await Send("graphics.instance.cue", new() { ["instanceId"] = id, ["expectedRevision"] = result.CurrentRevision, ["rideTake"] = existing!.RideTake }, cancellation);
+            if (!recued.Accepted) { AddSkip(rowId, plate.SourceId, recued.Reason); return changed; }
+            return true;
+        }
         // A new plate, or a person un-hidden, while the group is up (and the operator has not hidden it): shown alone, no group trigger.
         if (groupUp && current is not null && current.Visibility == "hidden" && !current.ShowPending && !IsArmed(current) && !IsPresented(current) && !ShowsPending(rowId).Contains(id)) {
             var shown = await Send("graphics.instance.trigger", new() { ["instanceId"] = id, ["expectedRevision"] = current.Revision, ["action"] = "show" }, cancellation);

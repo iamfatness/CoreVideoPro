@@ -1405,9 +1405,13 @@ checks the open plate, then pins both (`TemplateId/Version` = full, `TileCompact
 - **The Update rule for designs.** A new design, or a new version of either pinned design, is a look change: `TileLookChangedOnAir` is true
   when a drawn plate's template version differs from the pair's version for that template, or its `tile` compact version differs from the
   pair's. `RowDesignChangedOnAir` reports it, and Update is refused with `TileNamesLookShowAgain` (checked before the generic pin-moved
-  refusal, so the words are the tile names ones). An aired plate (on Program, held, armed, Show pending or cued) keeps both its template and
-  its compact copy: the core rebuilds Program's compact from the draft on any Update, so moving the draft's `tile` would put the new
-  compact design on air without its entrance. The new design arrives at the next Show after a Hide. **Colours and text still follow
+  refusal, so the words are the tile names ones). An aired plate (on Program, held, armed, Show pending, or cued by a Shot Layout's guarded
+  cue) keeps both its template and its compact copy: the core rebuilds Program's compact from the draft on any Update, so moving the
+  draft's `tile` would put the new compact design on air without its entrance. The new design arrives at the next Show after a Hide.
+  **A plate that is only cued follows at once** (review ruling, task 3.5; the service rule that edits reach Preview at once): it is not on
+  air, so `Ensure` re-creates it on the pinned pair like a hidden plate, and the tile sync (`SyncPlate`) or `RefreshRowCueAsync` cues it
+  again with its own `rideTake`. Preview shows the new design and the next Take carries it; Program is untouched. This matches
+  `GraphicsTileNamesLook.SavedNote` ("Tile names not on air take the new look now"). **Colours and text still follow
   Update**: a palette or `BrandOverrides` change on a designed plate goes to the drafts, the row turns amber, and Update carries
   `palette` and the names to Program.
 - **Start from a look.** Picking a pack look for a designed row is `GraphicsTileNamesLook.FromLook(row, packFull)`: the pack's full

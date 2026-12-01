@@ -544,8 +544,11 @@ public sealed partial class GraphicsPlayoutService
             (compactId, compactVersion) = (pair.Compact, pair.CompactVersion);
             // W3: an aired plate also keeps its compact copy (`tile`). The core rebuilds Program's compact from the draft on Update, so moving
             // the draft to a re-pinned compact design would put the new design on air without its entrance. It waits for Hide and Show
-            // (RowDesignChangedOnAir reports it).
-            var aired = existingPlate is not null && (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending || existingPlate.CueRevision > 0);
+            // (RowDesignChangedOnAir reports it). A plate that is only cued is not aired (review ruling, task 3.5): edits reach Preview at
+            // once, so it is replaced on the pinned pair like a hidden plate and the caller cues it again (SyncPlate, RefreshRowCueAsync,
+            // Cue). A Shot Layout's guarded cue (a cue owner) is left as its layout cued it.
+            var aired = existingPlate is not null && (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending ||
+                existingPlate.CueRevision > 0 && existingPlate.CueOwner.Length > 0);
             if (aired && existingPlate!.Tile is { } airedTile) (compactId, compactVersion) = (airedTile.CompactTemplateId, airedTile.CompactTemplateVersion);
             if (existingPlate is not null && (existingPlate.TemplateId != templateId || existingPlate.TemplateVersion != version)) {
                 if (aired) (templateId, version) = (existingPlate.TemplateId, existingPlate.TemplateVersion);

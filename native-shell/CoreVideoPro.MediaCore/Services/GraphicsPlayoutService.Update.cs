@@ -59,6 +59,7 @@ public sealed partial class GraphicsPlayoutService
         if (instance.Tile is not { } tile || RowOf(instance.InstanceId) is not { } row || !IsTileNamesRow(row)) return false;
         var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
         if (instance.TemplateId != pair.Full && instance.TemplateId != pair.Compact || tile.CompactTemplateId != pair.Compact) return true;
+        // The line above returned for any other template, so a plate that is not on the full template is on the compact one here.
         var pinned = instance.TemplateId == pair.Full ? pair.FullVersion : pair.CompactVersion;
         if (instance.TemplateVersion != pinned || tile.CompactTemplateVersion != pair.CompactVersion) return true;
         if (!GraphicsBuilder.PlacementEquals(instance.Placement, instance.ProgramPlacement)) return true;
@@ -113,7 +114,9 @@ public sealed partial class GraphicsPlayoutService
                 if (instance.ShowPending || UpdatePreparing(instance)) { held++; continue; }
                 var ensured = await Ensure(entry, cancellation, configureClock: !IsOnProgram(instance));
                 if (!ensured.Accepted) return ensured with { Reason = $"{row.Name}: Preview kept its text: {ensured.Reason}" };
-                if (ensured.CurrentRevision == instance.CueRevision) continue;
+                // Read the core again: Ensure may have re-created a cued Tile names plate on a re-pinned design (a new instance whose revision
+                // can equal the old cue revision but is not cued yet).
+                if (Available().Instances.FirstOrDefault(i => i.InstanceId == id)?.CueRevision == ensured.CurrentRevision) continue;
                 var cued = await Send("graphics.instance.cue", new() { ["instanceId"] = id, ["expectedRevision"] = ensured.CurrentRevision, ["rideTake"] = instance.RideTake }, cancellation);
                 if (!cued.Accepted) return cued with { Reason = $"{row.Name}: Preview kept its text: {cued.Reason}" };
                 refreshed++;
