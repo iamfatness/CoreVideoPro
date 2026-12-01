@@ -16,6 +16,28 @@ public sealed record GraphicsFeedMapping(string RowsPointer, GraphicsFeedColumnM
             name.Trim() == name && TryTokens(column.Pointer, out _)) &&
         Columns.Select(column => column.Column).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Columns.Length;
 
+    /// <summary>The Custom API dialog's "Column mappings" box (one <c>column = /pointer</c> per line) and rows pointer as a mapping;
+    /// null when both are empty. Throws <see cref="InvalidDataException"/> with the operator's words for a malformed line.</summary>
+    public static GraphicsFeedMapping? Parse(string rowsPointer, string text)
+    {
+        var columns = new List<GraphicsFeedColumnMapping>();
+        // The box is a multi-line TextBox: its line breaks come back as lone '\r' (review round 1, 2026-11-30).
+        foreach (var raw in GraphicsTextLines.Split(text))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            var equals = line.IndexOf('=');
+            if (equals <= 0 || line.Any(char.IsControl)) throw new InvalidDataException("Enter one column mapping per line as column = /pointer.");
+            columns.Add(new(line[..equals].Trim(), line[(equals + 1)..].Trim()));
+        }
+        var root = rowsPointer.Trim();
+        return root.Length == 0 && columns.Count == 0 ? null : new(root, columns.ToArray());
+    }
+
+    /// <summary>The text the Column mappings box shows for a saved mapping (the round trip of <see cref="Parse"/>).</summary>
+    public static string MappingText(GraphicsFeedMapping? mapping) =>
+        mapping is null ? "" : string.Join("\n", mapping.Columns.Select(column => $"{column.Column} = {column.Pointer}"));
+
     internal static GraphicsLocalData Normalize(string json, string keyColumn, GraphicsFeedMapping? mapping, CancellationToken cancellation)
     {
         try

@@ -620,10 +620,11 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `::sendMutex_` (never reversed). `coreMutex` holds are budgeted sub-ms outside
   sanctioned sites — `core/LockHoldGuardrail` warns (rate-capped) on violations.
 - **A WinUI `TextBox` hands line breaks back as a lone `\r`** (edit round trip, 2026-11-30). Text set
-  with `\r\n` (or typed with Enter, `AcceptsReturn`) reads back with `\r` only, so any parser of a
-  multi-line box must split on `\r`, `\n` and `\r\n` alike. `GraphicsBuilder.ParseNamesList` split on
-  `\n` only and Edit design… then Save changes collapsed a names list to its first name. (The Custom
-  API column-mapping box, `GraphicsBuilderControl.Feeds.ParseMapping`, still splits on `\n` only.)
+  with `\r\n` or `\n` (or typed with Enter, `AcceptsReturn`) reads back with `\r` only. Every parser of a
+  multi-line box splits through `GraphicsTextLines.Split`: the builder's and Manage's names lists
+  (`GraphicsBuilder.ParseNamesList`) and the Custom API column mappings (`GraphicsFeedMapping.Parse`, which
+  also refuses a control character in a line). Both used to split on `\n` only: Save collapsed a names list
+  to its first name and a feed's mappings to one broken mapping.
 - **A playlist instance id belongs to the row with the EXACT or LONGEST matching id**
   (`GraphicsPlayoutService.RowOf`). Duplicate names its copy `<id>-copy`, so a first-prefix match gave
   `playlist-title-copy` to `title`. Any new code mapping an instance id back to a row must use `RowOf`.

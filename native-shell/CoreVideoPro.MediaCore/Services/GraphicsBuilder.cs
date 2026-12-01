@@ -203,7 +203,7 @@ public static partial class GraphicsBuilder
     {
         var result = new List<GraphicsPlaylistVariant>(); var used = new HashSet<string>(StringComparer.Ordinal);
         // A WinUI TextBox hands each line break back as a lone '\r' (edit round trip, 2026-11-30): every break style splits a line.
-        var lines = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var lines = GraphicsTextLines.Split(text);
         var columns = NameListColumns(lines, variableIds);
         var first = true;
         foreach (var raw in lines) {
