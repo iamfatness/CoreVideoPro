@@ -101,7 +101,7 @@ public sealed partial class GraphicsPlayoutControl
             _ = SaveRowAsync(id, r => GraphicsTileNamesLook.FromLook(r, picked));
         };
         _inspector.Children.Add(picker);
-        if (designed) _inspector.Children.Add(new TextBlock { Text = GraphicsTileNamesLook.StartFromLookNote, Tag = "tile-names-start-from-look-note", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+        if (designed) _inspector.Children.Add(new TextBlock { Text = GraphicsTileNamesLook.StartFromLookNote, Tag = "tile-names-start-from-look-note", FontSize = 11, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
         // Design tile names… (W3): the full and compact plates in the Designer, created from this look the first time.
         var design = StudioBrushes.GhostButton(GraphicsTileNamesLook.DesignTileNames);
         design.HorizontalAlignment = HorizontalAlignment.Stretch;

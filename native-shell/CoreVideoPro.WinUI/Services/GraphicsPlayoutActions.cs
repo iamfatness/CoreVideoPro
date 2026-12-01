@@ -20,10 +20,10 @@ public static class GraphicsPlayoutActions
         LayoutCue = "graphics.layout.cue", LayoutTake = "graphics.layout.take", LayoutSet = "graphics.layout.set", LayoutRemove = "graphics.layout.remove",
         RowToggle = "graphics.row.toggle", RowUpdate = "graphics.row.update", PaletteUpdateOnAir = "graphics.palette.updateOnAir",
         LayoutCancel = "graphics.layout.cancel", DataPublish = "graphics.data.publish";
-    /// <summary>Design tile names… (W3): UI only, the <c>local.*</c> pattern. The row menu runs it as its owner's local handler; the control
-    /// surface (and this direct path for hosts without one) opens the Tile names row's full or compact plate in the Designer. Never changes
-    /// Program; the row is unchanged until Save to Tile names.</summary>
-    public const string TileNamesDesign = "local.graphics.tileNames.design";
+    /// <summary>Design tile names… (W3): an operator-UI action like <c>ui.edit.open</c> (coordinator ruling, fix round 1). The row menu, Companion,
+    /// OSC and HTTP all reach it through the control surface (or this direct path for hosts without one): the Tile names row's full or compact
+    /// plate opens in the Designer. Never changes Program; the row is unchanged until Save to Tile names.</summary>
+    public const string TileNamesDesign = "ui.graphics.tileNames.design";
 
     /// <summary>The in-process control surface, registered by MainWindow once it exists.</summary>
     public static Func<string, IReadOnlyList<object?>, CancellationToken, Task<ControlInvokeResult>>? Surface { get; set; }
@@ -189,16 +189,28 @@ public static class GraphicsPlayoutActions
         }
     }
 
-    /// <summary><c>local.graphics.tileNames.design [variant]</c>: the Graphics tab on the Designer with the Tile names row's plate open
-    /// (variant "full", the default, or "compact"). Any other variant is refused.</summary>
-    public static async Task<ControlInvokeResult> OpenTileNamesDesignAsync(StudioViewModel studio, string variant)
+    /// <summary><c>ui.graphics.tileNames.design [variant]</c>: the Tile names row's plate (variant "full", the default, or "compact") opens in the
+    /// Designer, and only then does the shell move to the Graphics tab. A refusal (no Tile names row, an install the core refused, a busy
+    /// editor) moves nothing and is reported where the operator is: the graphics status line every rail and Manage view mirrors
+    /// (<see cref="GraphicsPlayoutService.ReportStatus"/>) and the command status (review I1, fix round 1). Any other variant is refused.</summary>
+    public static Task<ControlInvokeResult> OpenTileNamesDesignAsync(StudioViewModel studio, string variant) =>
+        OpenTileNamesDesignAsync(variant, studio.OpenTileNamesDesignAsync,
+            () => studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Overlays,
+            message => { studio.GraphicsPlayout.ReportStatus(message); studio.CommandStatus = message; });
+
+    /// <summary>The order behind <see cref="OpenTileNamesDesignAsync(StudioViewModel, string)"/>: open first; <paramref name="showGraphics"/> only
+    /// after the plates opened; <paramref name="report"/> every refusal.</summary>
+    internal static async Task<ControlInvokeResult> OpenTileNamesDesignAsync(string variant, Func<string, Task<GraphicsDesignResult>> open, Action showGraphics, Action<string> report)
     {
         variant = variant.Trim().ToLowerInvariant();
         if (variant.Length == 0) variant = GraphicsTileNamesDesigns.FullVariant;
-        if (variant is not (GraphicsTileNamesDesigns.FullVariant or GraphicsTileNamesDesigns.CompactVariant)) return ControlInvokeResult.Fail("variant must be full or compact.");
-        studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Overlays;
-        var result = await studio.OpenTileNamesDesignAsync(variant);
-        return result.Ok ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Message);
+        if (variant is not (GraphicsTileNamesDesigns.FullVariant or GraphicsTileNamesDesigns.CompactVariant)) return Refused("variant must be full or compact.");
+        var result = await open(variant);
+        if (!result.Ok) return Refused(result.Message);
+        showGraphics();
+        return ControlInvokeResult.Success;
+
+        ControlInvokeResult Refused(string message) { report(message); return ControlInvokeResult.Fail(message); }
     }
 
     private static string NoEntry(string rowId) => rowId.Length == 0 ? "Choose a playlist row first." : $"Playlist row '{rowId}' has nothing to play. Add a source in Sources or choose another row.";

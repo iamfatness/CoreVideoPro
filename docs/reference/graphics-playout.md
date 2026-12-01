@@ -1387,12 +1387,16 @@ designed in the Designer like any graphic).** `GraphicsTileNamesDesigns` owns th
 `GraphicsTileNamesDesigns.OpenAsync` (`StudioViewModel.OpenTileNamesDesignAsync`). The plate is **two linked designs**, full and
 compact, switched with `SwitchAsync`, both seeded from the row's current pack look. Save to Tile names checks the open plate, then pins
 both (`TemplateId/Version` = full, `TileCompact` = compact).
-- **Entry points (Task 3.7).** The row menu (rail and Manage) item "Design tile names…" (`local.graphics.tileNames.design`, handled by
-  the row's owner); the "Design tile names…" button in the Manage inspector of the Tile names row (automation id
+- **Entry points (Task 3.7).** The row menu (rail and Manage) item "Design tile names…" (`ui.graphics.tileNames.design`, run through
+  the dispatcher's operator path like any control action); the "Design tile names…" button in the Manage inspector of the Tile names row (automation id
   `TileNamesDesignButton`); the same button at the top of the Tile names look editor (`BuilderTileNamesDesignButton`; refused with the
   way out while the editor holds unsaved look changes, because the Designer takes the private draft). The control action
-  `local.graphics.tileNames.design [variant]` (full by default, or compact; UI only, never changes Program; Mac blocked, STU) opens the
-  same thing from Companion, OSC or HTTP. With no Tile names row it is refused with "There is no Tile names row yet. …".
+  `ui.graphics.tileNames.design [variant]` (full by default, or compact; UI only, never changes Program; Mac blocked, STU) opens the
+  same thing from Companion, OSC or HTTP. It **opens first and moves to the Graphics tab only when the plates opened** (review I1,
+  fix round 1): a refusal (no Tile names row, "There is no Tile names row yet. …"; an install the core refused; a busy editor) leaves
+  the operator where they are, the Studio rail say, and is reported there: on the graphics status line every rail and Manage view
+  mirrors (`GraphicsPlayoutService.ReportStatus`), on the invoking row's own status line (the dispatcher's report) and in the command
+  status. Probe: the refused and the opened row-menu runs from the Studio tab in `tile-names-designer`.
 - **Edit design… stays the look editor.** On the Tile names row, Edit design…, the rail's EDIT and an edit link open the look editor
   even when the row pins designs (`OpenGraphicInDesign` skips the design jump for Tile names; the row menu's Edit design… never carries
   an `edit://design` link for it). The plates themselves are Design tile names….

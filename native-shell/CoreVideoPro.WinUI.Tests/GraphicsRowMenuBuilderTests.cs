@@ -315,7 +315,7 @@ public sealed class GraphicsRowMenuBuilderTests
     }
 
     /// <summary>W3 Task 3.7: the Tile names row's plates are designed in the Designer. The row menu offers Design tile names… (UI only,
-    /// <c>local.graphics.tileNames.design</c>, full plate) right after Edit design…, and only on the Tile names row; Edit design… keeps
+    /// <c>ui.graphics.tileNames.design</c>, full plate, routed to the control action like any Playout id) right after Edit design…, and only on the Tile names row; Edit design… keeps
     /// opening the look editor even when the row pins designs (never an <c>edit://design</c> jump).</summary>
     [Fact]
     public void TileNamesRowOffersDesignTileNamesAndEditDesignStaysTheLookEditor()
@@ -327,9 +327,9 @@ public sealed class GraphicsRowMenuBuilderTests
             Assert.Equal(["Edit text…", "Edit design…", "Design tile names…", "Slot"], items.Select(i => i.Text).SkipWhile(t => t != "Edit text…").Take(4));
             var design = items.Single(i => i.Text == "Design tile names…");
             Assert.True(design.Enabled);                                           // on air too: it only opens the Designer
-            Assert.Equal("local.graphics.tileNames.design", design.ActionId);
+            Assert.Equal("ui.graphics.tileNames.design", design.ActionId);
             Assert.Equal(GraphicsPlayoutActions.TileNamesDesign, design.ActionId);
-            Assert.Equal(ContextMenuRoute.Local, ContextMenuDispatcher.RouteOf(design.ActionId));
+            Assert.Equal(ContextMenuRoute.Playout, ContextMenuDispatcher.RouteOf(design.ActionId));
             Assert.Equal(new object?[] { "full" }, design.Args);
             var edit = items.Single(i => i.Text == "Edit design…");
             Assert.Equal(GraphicsRowMenuBuilder.EditDesign, edit.ActionId);

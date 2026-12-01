@@ -1874,10 +1874,10 @@
       "Params": []
     },
     {
-      "Id": "local.graphics.tileNames.design",
+      "Id": "ui.graphics.tileNames.design",
       "Title": "Design tile names",
-      "Description": "Open the Tile names row\u0027s name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row\u0027s current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Refused when there is no Tile names row.",
-      "OscAddress": "/cvp/local/graphics/tileNames/design",
+      "Description": "Open the Tile names row\u0027s name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row\u0027s current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Opens first and moves to the Graphics tab only when the plates opened; a refusal (no Tile names row, an install refused) moves nothing and is reported on the graphics status line.",
+      "OscAddress": "/cvp/ui/graphics/tileNames/design",
       "Params": [
         {
           "Name": "variant",

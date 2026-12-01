@@ -56,6 +56,8 @@ public sealed partial class GraphicsPlayoutControl
 
     /// <summary>The probe runs a row menu item through the same dispatcher a click does.</summary>
     internal Task RunRowMenuForProbeAsync(string rowId, CoreVideoPro.WinUI.Views.GraphicsMenuItem item) => RunRowMenuAsync(rowId, item, this);
+    /// <summary>This view's own status line (the row menu's refusals land here).</summary>
+    internal string StatusForProbe => _status.Text;
 
     private bool CanOpenShowFileDialog() => _attached is not null && !_showFileDialogOpen && !_offerDialogOpen && XamlRoot is not null;
 

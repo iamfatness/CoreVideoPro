@@ -36,7 +36,9 @@ internal static class GraphicsRowMenuBuilder
 {
     public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Export = "local.export", Remove = "local.remove",
         StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
-    /// <summary>Design tile names… on the Tile names row (W3): the full and compact plates in the Designer. UI only; never changes Program.</summary>
+    /// <summary>Design tile names… on the Tile names row (W3): the full and compact plates in the Designer. A control action
+    /// (<c>ui.graphics.tileNames.design</c>), so the dispatcher's operator path runs it and reports a refusal on the owner's status line. UI only;
+    /// never changes Program.</summary>
     public const string DesignTileNames = GraphicsPlayoutActions.TileNamesDesign;
     /// <summary>Why the scene items of Tie to scene are disabled on an All except row.</summary>
     public const string ExceptReason = "This graphic shows in all scenes except some. Use Choose scenes… to change it.";

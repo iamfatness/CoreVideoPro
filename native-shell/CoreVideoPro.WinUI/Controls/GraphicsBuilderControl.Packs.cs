@@ -75,7 +75,7 @@ public sealed partial class GraphicsBuilderControl
         var designed = tile && Rows.FirstOrDefault(r => r.Id == _editingRowId) is { } row && GraphicsTileNamesLook.HasDesignedPlates(row);
         var entry = tile ? Visibility.Visible : Visibility.Collapsed;
         if (_tileDesignEntry.Visibility != entry) _tileDesignEntry.Visibility = entry;
-        var line = designed ? "This row uses your designed plates. Design tile names… edits them; colours, place, size and motion here still apply."
+        var line = designed ? "This row uses your designed plates."
             : "Or design the full and compact plates yourself, starting from this look.";
         if (_tileDesignLine.Text != line) _tileDesignLine.Text = line;
         var note = designed ? Visibility.Visible : Visibility.Collapsed;
@@ -90,7 +90,7 @@ public sealed partial class GraphicsBuilderControl
     private async Task DesignTileNamesAsync()
     {
         if (_attached is not { } studio) return;
-        if (_dirty) { _status.Text = "Your look changes are not saved. Save changes first (or New graphic to drop them), then Design tile names…."; return; }
+        if (_dirty) { _status.Text = "Your look changes are not saved. Save changes first, then Design tile names…."; return; }
         var result = await studio.OpenTileNamesDesignAsync();
         if (!result.Ok) _status.Text = result.Message;
     }

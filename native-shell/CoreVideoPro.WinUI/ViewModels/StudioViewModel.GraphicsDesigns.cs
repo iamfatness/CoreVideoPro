@@ -72,7 +72,7 @@ public sealed partial class StudioViewModel
 
     public const string NoTileNamesRow = "There is no Tile names row yet. Add one in Graphics → Manage (＋ Tile names), then Design tile names….";
 
-    /// <summary>Design tile names… (row menu, Manage, the look editor, <c>local.graphics.tileNames.design</c>): the Tile names row's
+    /// <summary>Design tile names… (row menu, Manage, the look editor, <c>ui.graphics.tileNames.design</c>): the Tile names row's
     /// <paramref name="variant"/> plate in the Designer, creating the linked pair from the row's current look the first time. The row and
     /// Program are unchanged; the Designer opens through the workflow's Opened event.</summary>
     public async Task<GraphicsDesignResult> OpenTileNamesDesignAsync(string variant = GraphicsTileNamesDesigns.FullVariant)

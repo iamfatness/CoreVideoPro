@@ -29,6 +29,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
         public NativeGraphicsState State { get; private set; }
         public List<string> Actions { get; } = [];
+        /// <summary>True: every install is refused, as a core with a full or failing library would (fix round 1, the refused path).</summary>
+        public bool RefuseInstalls { get; set; }
         public TileDesignProbeCore(NativeGraphicsState catalog)
         {
             var pack = new NativeGraphicsTemplatePack { Id = "news-signal", Name = "News: Signal", Genre = "news" };
@@ -57,6 +59,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             switch (action)
             {
                 case "graphics.template.install": {
+                    if (RefuseInstalls) return Done(requestId, false, "template-install-failed");
                     var definition = JsonDocument.Parse(input.GetProperty("manifest").GetString()!).RootElement.Clone();
                     var variant = definition.TryGetProperty("metadata", out var m) && m.TryGetProperty("tileName", out var t) ? t.GetString() ?? "" : "";
                     var installed = Template(definition, variant, variant == "compact" ? 500_000 : variant == "full" ? 1_200_000 : 0);
@@ -104,9 +107,28 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(menu.SingleOrDefault(i => i.ActionId == GraphicsRowMenuBuilder.DesignTileNames) is { Enabled: true, Text: "Design tile names…" }, "The Tile names row menu has no enabled Design tile names… item");
             Require(!ContextMenuSafety.Violations(menu).Any(), "The Tile names row menu breaks the menu safety rules: " + string.Join(", ", ContextMenuSafety.Violations(menu)));
 
-            // 1. Design tile names… in Manage opens the Designer on the Full plate and creates the linked pair.
             studio.GraphicsMode = StudioViewModel.GraphicsModeManage; await Task.Delay(80); page.UpdateLayout();
             var manage = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
+            // 0. Fix round 1 (review I1): the row menu's Design tile names… from the Studio tab (the rail). A refused open stays on Studio and
+            // says why on the row's status line and the graphics status every rail mirrors; an open that succeeds then moves to Graphics.
+            var designItem = menu.Single(i => i.ActionId == GraphicsRowMenuBuilder.DesignTileNames);
+            core.RefuseInstalls = true;
+            studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Studio;
+            await manage.RunRowMenuForProbeAsync(TileProbeRow, designItem); await Task.Delay(80);
+            Require(studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Studio && !studio.GraphicsDesignerOpen && studio.IsGraphicsManageMode,
+                $"A refused Design tile names… moved the operator (tab {studio.ActiveTab}, designer {studio.GraphicsDesignerOpen}, mode {studio.GraphicsMode})");
+            var refusedWith = studio.CommandStatus;
+            Require(refusedWith.Length > 0 && refusedWith != "Program ready" && manage.StatusForProbe == refusedWith && studio.GraphicsPlayoutStatus == refusedWith,
+                $"The refusal is not on the visible status lines (row '{manage.StatusForProbe}', graphics '{studio.GraphicsPlayoutStatus}', command '{refusedWith}')");
+            Require(Linked().Length == 0 && Row().TileCompact is null, "A refused open left designs or a pin behind");
+            checks.Add($"tile-names-designer-refusal-stays: a refused Design tile names… from the Studio tab stays on Studio and shows \"{refusedWith}\" on the row and graphics status lines");
+            core.RefuseInstalls = false;
+            await manage.RunRowMenuForProbeAsync(TileProbeRow, designItem);
+            await Eventually(() => studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Overlays && studio.GraphicsDesignerOpen && studio.TileNamesDesignVariant == "full" && Linked().Length == 2, () =>
+                $"Design tile names… from the Studio tab did not open the Full plate on Graphics (tab {studio.ActiveTab}, designer {studio.GraphicsDesignerOpen}, variant {studio.TileNamesDesignVariant}, linked {Linked().Length})");
+            studio.GraphicsDesignerOpen = false; studio.GraphicsMode = StudioViewModel.GraphicsModeManage; await Task.Delay(80); page.UpdateLayout();
+
+            // 1. Design tile names… in Manage opens the Designer on the Full plate (the linked pair from step 0, 2 designs).
             await manage.RevealAsync(TileProbeRow); await Task.Delay(120); page.UpdateLayout();
             await Eventually(() => Descendants(manage).OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "TileNamesDesignButton" && VisibleInTree(b) && b.ActualHeight > 0), "Manage shows no Design tile names… button for the Tile names row");
             var entry = ById(manage, "TileNamesDesignButton");
@@ -119,7 +141,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             await Task.Delay(120); designer.UpdateLayout();
             var full = Variant("full"); var compact = Variant("compact");
             Require(full.TileName!.PartnerDesignId == compact.DesignId && compact.TileName!.PartnerDesignId == full.DesignId, "The two designs are not linked to each other");
-            Require(Row().TemplateId == "news-signal-tile-name" && Row().TileCompact is null, "Opening the plates changed the row");
+            Require(Row().TemplateId == "news-signal-tile-name" && Row().TileCompact is null && Linked().Length == 2, "Opening the plates changed the row or made a second pair");
             var fullTab = ById(designer, "DesignerTileVariantFull"); var compactTab = ById(designer, "DesignerTileVariantCompact"); var saveTile = ById(designer, "DesignerSaveToTileNames");
             Require(VisibleInTree(fullTab) && AutomationProperties.GetItemStatus(fullTab) == "Selected" && AutomationProperties.GetItemStatus(compactTab) == "", "The Designer did not open with the Full plate tab selected");
             Require(saveTile.Content as string == "Save to Tile names" && VisibleInTree(saveTile), "The Designer's save action does not read Save to Tile names");
