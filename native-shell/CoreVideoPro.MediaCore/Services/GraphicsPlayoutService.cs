@@ -107,14 +107,20 @@ public sealed partial class GraphicsPlayoutService
     public event Action<string>? RefusalChanged;
     public IReadOnlyList<GraphicsPlaylistRow> Playlist => _library.Document.Playlist;
     public GraphicsPlaylistRow? Row(string rowId) => Playlist.FirstOrDefault(r => r.Id == rowId);
-    /// <summary>The playlist row that created an instance id, or null for a Design/automation instance. An id is the row's own
-    /// (<c>playlist-&lt;row&gt;</c>, exact match first) or one of its sources' (<c>playlist-&lt;row&gt;-&lt;hash&gt;</c>, <see cref="InstanceIdFor(string, string)"/>),
-    /// where the longest matching row id wins. A first-prefix match gave a duplicate's instance <c>playlist-title-copy</c> (and its sources'
-    /// <c>playlist-guest-copy-&lt;hash&gt;</c>) to the original row (edit round trip, 2026-11-30).</summary>
+    /// <summary>The playlist row that created an instance id, or null for a Design/automation instance or a leftover of a removed row.
+    /// Exact, never a prefix guess: the row's own id is <c>playlist-&lt;row&gt;</c>, a source's is <c>playlist-&lt;row&gt;-&lt;12 hex&gt;</c>
+    /// (<see cref="InstanceIdFor(string, string)"/>). A prefix match gave a duplicate's <c>playlist-title-copy</c> to <c>title</c>, and,
+    /// after the copy's row was removed, still lit the original with the copy's leftover (edit round trip, 2026-11-30).</summary>
     public GraphicsPlaylistRow? RowOf(string instanceId) => RowOf(instanceId, Playlist);
-    private static GraphicsPlaylistRow? RowOf(string instanceId, IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        rows.FirstOrDefault(r => instanceId == InstancePrefix + r.Id)
-        ?? rows.Where(r => instanceId.StartsWith(InstancePrefix + r.Id + "-", StringComparison.Ordinal)).MaxBy(r => r.Id.Length);
+    private static GraphicsPlaylistRow? RowOf(string instanceId, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        if (!instanceId.StartsWith(InstancePrefix, StringComparison.Ordinal)) return null;
+        var rest = instanceId[InstancePrefix.Length..];
+        if (rows.FirstOrDefault(r => r.Id == rest) is { } own) return own;
+        if (rest.Length < 14 || rest[^13] != '-' || rest.AsSpan(rest.Length - 12).IndexOfAnyExcept("0123456789abcdef") >= 0) return null;
+        var rowId = rest[..^13];
+        return rows.FirstOrDefault(r => r.Id == rowId);
+    }
     public bool HasGuestRow => Playlist.Any(r => r.Kind == GraphicsPlaylistRow.Guest);
     public IReadOnlyList<ShotLayout> Layouts => _library.Document.ShotLayouts;
     public ShotLayout? Layout(string layoutId) => Layouts.FirstOrDefault(l => l.Id == layoutId);

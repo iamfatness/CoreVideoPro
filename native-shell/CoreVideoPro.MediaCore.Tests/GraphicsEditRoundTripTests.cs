@@ -613,6 +613,67 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
         Assert.Null(GraphicsBuilder.FeedNote(null));
     }
 
+    // ---- review round 2 (the minor list) ---------------------------------------------------------------------------------------
+
+    /// <summary>Round 2 (a): a Q&amp;A question or Headline row re-pinned to a look of another family (a bug design, a clock) took that
+    /// family's kind, and the feed (valid on a Title only) was dropped without a word. A feed row now stays a Title on any look, so its
+    /// feed is always kept.</summary>
+    [Fact] public void AFeedRowKeepsItsFeedOnALookOfAnotherFamily()
+    {
+        var rows = Show();
+        var qa = rows.Single(r => r.Id == "qa-question");
+        var bug = Installed(DesignBug, 2);
+        var design = new GraphicsDesign("d1", "Corner question", "bug", DesignBug, 2, JsonSerializer.SerializeToElement(new { templateId = DesignBug }), [], DateTimeOffset.UnixEpoch);
+        var repinned = GraphicsDesignWorkflow.PlaylistRow(design, bug, new NativeGraphicsDraft(DesignBug, 2, GraphicsBuilder.FieldsElement(qa), qa.Style, GraphicsPlayoutService.Motion), rows, qa);
+        Assert.Equal((GraphicsPlaylistRow.Title, GraphicsPlaylistRow.QuestionFeed), (repinned.Kind, repinned.Feed));
+        Assert.True(repinned.IsValid);
+        var clock = GraphicsBuilder.RowFrom(GraphicsBuilder.Kind("clock")!, Installed(Clock2), new NativeGraphicsDraft(Clock2, 1, GraphicsBuilder.FieldsElement(qa), qa.Style, GraphicsPlayoutService.Motion),
+            qa.Name, "", 0, false, rows, rows.Single(r => r.Id == "headline"));
+        Assert.Equal((GraphicsPlaylistRow.Title, GraphicsPlaylistRow.HeadlineFeed), (clock.Kind, clock.Feed));
+        Assert.True(clock.IsValid);
+    }
+
+    /// <summary>Round 2 (b): a duplicate's graphic left on the core after its row was removed (an import that replaced rows, a show
+    /// from an older build) was credited by the longest-prefix rule to the ORIGINAL row, lighting it on air. Attribution is exact
+    /// now: the leftover is its own chip (no row), Hide clears it, and the original row stays dark.</summary>
+    [Fact] public async Task ARemovedCopysLeftoverGraphicNeverLightsTheOriginal()
+    {
+        var env = await Build("orphan", Show());
+        var (rows, copy, _) = GraphicsPlaylistRules.Duplicate(env.Library.Document.Playlist, "title");
+        Assert.True(await env.Library.SavePlaylistAsync(rows!), env.Library.Status);
+        Assert.True((await env.Playout.PlayInAsync(GraphicsPlayoutService.EntryFor(copy!))).Accepted);
+        var (guestRows, guestCopy, _) = GraphicsPlaylistRules.Duplicate(env.Library.Document.Playlist, "guest");
+        Assert.True(await env.Library.SavePlaylistAsync(guestRows!), env.Library.Status);
+        var guestEntry = new GraphicsPlaylistEntry(guestCopy!.Id, "zoom:ada", "Ada", "CTO");
+        Assert.True((await env.Playout.PlayInAsync(guestEntry)).Accepted);
+        // The copies' rows leave the show while their graphics are still on the core.
+        Assert.True(await env.Library.SavePlaylistAsync(env.Library.Document.Playlist.Where(r => r.Id is not ("title-copy" or "guest-copy")).ToArray()), env.Library.Status);
+        env.Playout.Observe(_state);
+        foreach (var leftover in new[] { "playlist-title-copy", GraphicsPlayoutService.InstanceIdFor(guestEntry) }) {
+            Assert.Null(env.Playout.RowOf(leftover));
+            Assert.Equal("", Assert.Single(env.Playout.Strip.OnProgram, i => i.InstanceId == leftover).RowId);
+        }
+        Assert.Empty(env.Playout.RowUp("title"));
+        Assert.Empty(env.Playout.RowUp("guest"));
+        Assert.True((await env.Playout.PlayOutAsync("playlist-title-copy")).Accepted);  // the leftover chip can still be hidden
+        // The originals' own graphics still belong to them.
+        Assert.Equal("guest", env.Playout.RowOf(GraphicsPlayoutService.InstanceIdFor("guest", "zoom:bo"))?.Id);
+        Assert.Equal("names-list", env.Playout.RowOf(GraphicsPlayoutService.InstanceIdFor("names-list", "variant:ada"))?.Id);
+        Assert.Equal("title", env.Playout.RowOf("playlist-title")?.Id);
+    }
+
+    /// <summary>Round 2 (d): a tab typed or pasted around "=" in a column mapping is whitespace, like a space; any other control
+    /// character, or a tab inside a column name or pointer, is still refused out loud.</summary>
+    [Fact] public void ATabInAMappingLineIsWhitespace()
+    {
+        var parsed = GraphicsFeedMapping.Parse("", "team\t=\t/team/name\r\tscore = /score\t");
+        Assert.Equal(["team", "score"], parsed!.Columns.Select(c => c.Column));
+        Assert.Equal(["/team/name", "/score"], parsed.Columns.Select(c => c.Pointer));
+        Assert.Throws<InvalidDataException>(() => GraphicsFeedMapping.Parse("", "team = /team\tname"));
+        Assert.Throws<InvalidDataException>(() => GraphicsFeedMapping.Parse("", "te\tam = /team"));
+        Assert.Throws<InvalidDataException>(() => GraphicsFeedMapping.Parse("", "team = /team\u0007"));
+    }
+
     // ---- export -> import ------------------------------------------------------------------------------------------------------
     private async Task<Env> ExportImport(Env source)
     {

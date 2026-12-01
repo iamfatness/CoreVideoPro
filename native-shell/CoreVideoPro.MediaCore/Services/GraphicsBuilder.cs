@@ -99,7 +99,10 @@ public static partial class GraphicsBuilder
             ? draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal)
             : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var trimmed = name.Trim(); if (trimmed.Length == 0) trimmed = template.Name; if (trimmed.Length > 128) trimmed = trimmed[..128];
+        // A feed row (Q&A question, Headline) stays a Title on any look: a feed is valid on a Title only, and dropping it silently would
+        // cut the show engine off the row (review round 2).
         var rowKind = tileNames ? GraphicsPlaylistRow.TileNames
+            : existing?.Feed is not null ? GraphicsPlaylistRow.Title
             : kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
         var hasClock = template.Family == "clock" || template.Fields.Any(f => f.Id == "time");
         return KeepBindings(existing, template, GraphicsTileNamesEdits.Keep(existing, new GraphicsPlaylistRow {

@@ -27,8 +27,11 @@ public sealed record GraphicsFeedMapping(string RowsPointer, GraphicsFeedColumnM
             var line = raw.Trim();
             if (line.Length == 0) continue;
             var equals = line.IndexOf('=');
-            if (equals <= 0 || line.Any(char.IsControl)) throw new InvalidDataException("Enter one column mapping per line as column = /pointer.");
-            columns.Add(new(line[..equals].Trim(), line[(equals + 1)..].Trim()));
+            if (equals <= 0) throw new InvalidDataException("Enter one column mapping per line as column = /pointer.");
+            // A tab around "=" is whitespace (Trim takes it); a control character inside a column name or pointer is refused (review round 2).
+            var (column, pointer) = (line[..equals].Trim(), line[(equals + 1)..].Trim());
+            if (column.Any(char.IsControl) || pointer.Any(char.IsControl)) throw new InvalidDataException("Enter one column mapping per line as column = /pointer.");
+            columns.Add(new(column, pointer));
         }
         var root = rowsPointer.Trim();
         return root.Length == 0 && columns.Count == 0 ? null : new(root, columns.ToArray());

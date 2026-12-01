@@ -80,7 +80,10 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 var buildsBefore = manageControl.CardBuildsForProbe;
                 Require(guestImageBefore is not null && guestImageBefore.Source is null, "Manage Guest row has no empty thumbnail before the core publishes");
                 fixture.Thumbnails.Observe(fixture.Publish(thState));
+                // Each row's thumbnail is fetched and decoded on its own, so the rows fill in any order: wait for both before measuring
+                // (the probe used to wait for Guest only and read the declarative row a frame too early, review round 2).
                 await Eventually(() => ImageOf("guest")?.Source is not null, "The Manage Guest row never showed its thumbnail");
+                await Eventually(() => ImageOf("headline")?.Source is not null, "The Manage declarative row shows no thumbnail");
                 page.UpdateLayout();
                 var guestImage = ImageOf("guest")!;
                 var host = Descendants(manageControl.RowCardForProbe("guest")!).OfType<FrameworkElement>().First(e => e.Tag as string == "row-thumbnail-host");

@@ -625,9 +625,11 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   (`GraphicsBuilder.ParseNamesList`) and the Custom API column mappings (`GraphicsFeedMapping.Parse`, which
   also refuses a control character in a line). Both used to split on `\n` only: Save collapsed a names list
   to its first name and a feed's mappings to one broken mapping.
-- **A playlist instance id belongs to the row with the EXACT or LONGEST matching id**
-  (`GraphicsPlayoutService.RowOf`). Duplicate names its copy `<id>-copy`, so a first-prefix match gave
-  `playlist-title-copy` to `title`. Any new code mapping an instance id back to a row must use `RowOf`.
+- **A playlist instance id belongs to a row only by an EXACT match** (`GraphicsPlayoutService.RowOf`):
+  `playlist-<row>` or `playlist-<row>-<12 hex>`. Duplicate names its copy `<id>-copy`, so a prefix match gave
+  `playlist-title-copy` to `title`, and a removed copy's leftover graphic lit the original. A leftover now has no
+  row (its own chip, still hideable). Any new code mapping an instance id back to a row must use `RowOf`; test
+  fixtures must build ids with `InstanceIdFor`.
 - **Edits of a row must keep what the form does not show.** The builder rebuilds a row from its form
   (`GraphicsBuilder.RowFrom`); the feed, data binding, slot, ties, hidden people and per-row colours
   are put back from the saved row (`KeepBindings`, `GraphicsTileNamesEdits.Keep`,
