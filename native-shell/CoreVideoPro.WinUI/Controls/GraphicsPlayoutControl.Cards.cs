@@ -187,7 +187,7 @@ public sealed partial class GraphicsPlayoutControl
                 if (!ReferenceEquals(line.Background, background)) line.Background = background;
             }
         }
-        var refusal = playout.Refusal(row.Id) ?? "";
+        var refusal = GraphicsRailSections.TallyOf(playout, _attached?.GraphicsWorkspace.State, row, DateTimeOffset.UtcNow).Refusal;
         if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
         view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (IsRail) UpdateSlotHints(view, row, playout);

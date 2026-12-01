@@ -36,7 +36,10 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>True when any on-Program instance of the row has edits (text since its airing, or a
     /// stale palette) that Update can put on air.</summary>
-    public bool RowDirtyOnAir(string rowId) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyOnAir(rowId) : Observed() is { } state && OnAirOf(state, rowId).Any(i => Dirty(i, state));
+    public bool RowDirtyOnAir(string rowId) => RowDirtyOnAir(rowId, Observed());
+
+    /// <summary>The same answer against a given observed state (a state with no core epoch means the core is unavailable: nothing is dirty).</summary>
+    public bool RowDirtyOnAir(string rowId, NativeGraphicsState? observed) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyOnAir(rowId) : observed is { CoreEpoch.Length: > 0 } state && OnAirOf(state, rowId).Any(i => Dirty(i, state));
 
     /// <summary>True when an on-Program instance of the row has edits that Update cannot carry because
     /// the draft's design differs from Program's: Show it again instead.</summary>

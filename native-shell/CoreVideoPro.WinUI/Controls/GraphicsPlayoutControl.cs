@@ -284,24 +284,18 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     /// <summary><see cref="Armed"/> (P4, ruling 5): a Tile names group that is up with nothing drawn (a one-up, no multi-up scene). It is its own
     /// rail state, never on air: a hollow red dot, and a press still hides it.</summary>
     private enum AirState { Off, Preview, Program, TiePreview, Armed }
-    private AirState StateOf(string instanceId)
-    {
-        var strip = _attached?.GraphicsStrip ?? GraphicsStripState.Empty;
-        if (strip.OnProgram.Any(i => i.InstanceId == instanceId)) return AirState.Program;
-        // A tied graphic the core previews ("with <scene>", P3) has no operator cue behind it: the same Preview dot as a cue (the strip, the
-        // header and Control count it too), but no Remove cue is offered for a cue that does not exist.
-        if (strip.OnPreview.Any(i => i.InstanceId == instanceId && !i.WithScene)) return AirState.Preview;
-        return strip.OnPreview.Any(i => i.InstanceId == instanceId) ? AirState.TiePreview : AirState.Off;
-    }
+    private AirState StateOf(string instanceId) => AirStateOf(GraphicsRailSections.AirOf(_attached?.GraphicsStrip ?? GraphicsStripState.Empty, i => i.InstanceId == instanceId));
     /// <summary>The state of a Tile names row from the strip: its plates drawn (Program), up but undrawn (Armed), or cued. Never from the row's own id.</summary>
-    private AirState TileRowState(string rowId)
+    private AirState TileRowState(string rowId) => AirStateOf(GraphicsRailSections.AirOf(_attached?.GraphicsStrip ?? GraphicsStripState.Empty, i => i.RowId == rowId, rowId));
+    /// <summary>The rail's dot states from the shared projection. A tied cue ("with &lt;scene&gt;", P3) has no operator cue behind it: the same Preview dot,
+    /// but no Remove cue is offered. Held shows no dot, as before.</summary>
+    private static AirState AirStateOf((GraphicsTileTallyKind Kind, bool Tied) air) => air.Kind switch
     {
-        var strip = _attached?.GraphicsStrip ?? GraphicsStripState.Empty;
-        if (strip.OnProgram.Any(i => i.RowId == rowId)) return AirState.Program;
-        if (GraphicsPlayoutService.RowArmed(strip, rowId)) return AirState.Armed;
-        if (strip.OnPreview.Any(i => i.RowId == rowId && !i.WithScene)) return AirState.Preview;
-        return strip.OnPreview.Any(i => i.RowId == rowId) ? AirState.TiePreview : AirState.Off;
-    }
+        GraphicsTileTallyKind.OnAir => AirState.Program,
+        GraphicsTileTallyKind.Armed => AirState.Armed,
+        GraphicsTileTallyKind.Cued => air.Tied ? AirState.TiePreview : AirState.Preview,
+        _ => AirState.Off,
+    };
     private static Brush DotBrush(AirState state) => state switch { AirState.Program => StudioBrushes.Air, AirState.Armed => Transparent, AirState.Preview or AirState.TiePreview => StudioBrushes.Preview, _ => StudioBrushes.Dim };
     private static string Caption(GraphicsPlaylistRow row) => row.Kind switch {
         GraphicsPlaylistRow.Guest => row.FollowSources ? "Guest · names from Sources" : "Guest",

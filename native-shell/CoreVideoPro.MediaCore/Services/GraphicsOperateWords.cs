@@ -49,6 +49,10 @@ public static class GraphicsOperateWords
 
     public const string OnAirHeader = "ON AIR";
     public const string ShowGraphicsHeader = "SHOW GRAPHICS";
+    public const string ForThisShotHeader = "FOR THIS SHOT";
+    public const string ShowHeader = "SHOW";
+    public const string BrandingHeader = "BRANDING";
+    public const string DataHeader = "DATA";
     public const string ShotLayoutsHeader = "SHOT LAYOUTS";
     public const string EditHeader = "EDIT";
 
