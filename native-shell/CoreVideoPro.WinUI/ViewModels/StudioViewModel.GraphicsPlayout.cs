@@ -51,6 +51,7 @@ public sealed partial class StudioViewModel
             OnPropertyChanged(nameof(CanTake));
             TakeCommand.NotifyCanExecuteChanged();
         };
+        PropertyChanged += (_, change) => { if (change.PropertyName == nameof(ActiveSceneId)) RefreshPeopleOnProgram(); }; // a cut changes who is on Program
         service.StripChanged += (_, _) => { OnPropertyChanged(nameof(GraphicsStrip)); ArmTiedRows(service); RefreshTileNames(service); }; // the strip signature carries the core epoch: a respawned core re-arms
         GraphicsLibrary.Changed += (_, _) => { ArmTiedRows(service); RefreshTileNames(service); }; // a save or a reload: ArmTiedRowsAsync is a no-op until the ties or the epoch changed
         // Thumbnails ask again whenever a row, its template, its Sources text or the show palette can have changed.
@@ -72,15 +73,31 @@ public sealed partial class StudioViewModel
     private GraphicsRowThumbnails? _graphicsThumbnails;
     /// <summary>The row thumbnails the core rendered for the playlist (one request per content; see <see cref="GraphicsRowThumbnails"/>).</summary>
     public GraphicsRowThumbnails GraphicsThumbnails => _graphicsThumbnails ??= WireThumbnails(new GraphicsRowThumbnails(GraphicsLibrary, InvokeGraphicsActionAsync,
-        () => _bridge.LastSnapshot?.Graphics, fetch: FetchGraphicsThumbnailsAsync) { GuestEntries = () => GuestEntries,
+        () => _bridge.LastSnapshot?.Graphics, fetch: FetchGraphicsThumbnailsAsync) { GuestEntries = () => GuestEntries, ProgramSubject = () => ProgramSubjectGuestEntry,
         // A Tile names row thumbnails its full template with its first plate's name (one representative plate, P4 Task 9).
         FirstTilePlate = rowId => GraphicsPlayout.PlatesOf(rowId).FirstOrDefault() });
     /// <summary>The row id whose thumbnail changed; always raised on the UI thread. The rail and Manage write only that row's Image.</summary>
     public event Action<string>? GraphicsThumbnailChanged;
+    /// <summary>A person's picture on Program changed (row id, source id); always raised on the UI thread.</summary>
+    public event Action<string, string>? GraphicsPersonThumbnailChanged;
+
+    /// <summary>The Guest entries routed in the Program scene, then the Tile names plates the core reports shown; at most 16.</summary>
+    public IReadOnlyList<(string RowId, GraphicsPlaylistEntry Entry)> GraphicsPeopleOnProgram => PeopleFeed.Current;
+    private GraphicsPeopleFeed? _peopleFeed;
+    private GraphicsPeopleFeed PeopleFeed => _peopleFeed ??= new(people => _graphicsThumbnails?.RequestPeople(people));
+
+    /// <summary>Recomputes who is on Program and asks the thumbnail service only when that changed. Reads Program, never Preview.</summary>
+    private void RefreshPeopleOnProgram()
+    {
+        if (_graphicsPlayout is not { } service) return;
+        PeopleFeed.Update(GraphicsProgramPeople.Compute(GuestEntriesRoutedIn(ActiveSceneId ?? ""), GraphicsLibrary.Document.Playlist, service.PlatesOf, _bridge.LastSnapshot?.Graphics));
+    }
 
     private GraphicsRowThumbnails WireThumbnails(GraphicsRowThumbnails thumbnails)
     {
         thumbnails.ThumbnailChanged += rowId => RunOnUiThread(() => GraphicsThumbnailChanged?.Invoke(rowId));
+        thumbnails.PersonThumbnailChanged += GraphicsPeopleFeed.OnUiThread(RunOnUiThread, (rowId, sourceId) => GraphicsPersonThumbnailChanged?.Invoke(rowId, sourceId));
+        PeopleFeed.Forget(); // a new service has been told nothing yet
         // Loud, once per refused body: the row keeps its placeholder, and this is why.
         thumbnails.Refused += (rowId, reason) => LaunchLog.Write($"graphics: no thumbnail for row '{rowId}': {reason}");
         return thumbnails;
@@ -495,6 +512,7 @@ public sealed partial class StudioViewModel
     private void RefreshTileNames(GraphicsPlayoutService? service)
     {
         if (service is null) return;
+        RefreshPeopleOnProgram();
         var rows = GraphicsLibrary.Document.Playlist.Where(r => r.Kind == GraphicsPlaylistRow.TileNames).ToArray();
         if (rows.Length == 0) {
             // No Tile names row (never had one, or it was deleted or replaced): one sweep removes any plates it left in the core.
@@ -519,10 +537,11 @@ public sealed partial class StudioViewModel
         var slots = ShowInputEditors.Select(e => new GraphicsRosterSlot(e.SlotNumber, e.SourceId, e.DefaultDisplayName)).ToArray();
         var entries = service.GuestEntries(slots, GraphicsSourceText);
         var signature = string.Join('|', entries.Select(e => $"{e.RowId}:{e.SourceId}:{e.SlotNumber}:{e.Label}:{e.Title}"));
-        if (signature == _guestEntriesSignature) return;
+        if (signature == _guestEntriesSignature) { RefreshPeopleOnProgram(); return; }
         _guestEntriesSignature = signature; GuestEntries = entries;
         OnPropertyChanged(nameof(GuestEntries));
         RequestRowThumbnails();
+        RefreshPeopleOnProgram();
     }
 
     private sealed class BrowserOverlayAirAdapter(StudioViewModel owner) : IBrowserOverlayAir

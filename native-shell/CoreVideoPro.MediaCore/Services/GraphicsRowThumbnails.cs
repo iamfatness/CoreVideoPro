@@ -222,6 +222,13 @@ public sealed class GraphicsRowThumbnails : IDisposable
         lock (_gate) return _decoded.TryGetValue(subject, out var entry) && _acceptedKey.TryGetValue(subject, out var key) && entry.Key == key ? entry.Bytes : null;
     }
 
+    /// <summary>The key <see cref="PersonBytes"/> belongs to, or null when there is none.</summary>
+    public string? PersonKeyOf(string rowId, string sourceId)
+    {
+        var subject = SubjectForPerson(rowId, sourceId);
+        lock (_gate) return _decoded.TryGetValue(subject, out var entry) && entry.Bytes is not null && _acceptedKey.TryGetValue(subject, out var key) && entry.Key == key ? key : null;
+    }
+
     /// <summary>The key <see cref="Bytes"/> belongs to (a stable cache identity for the shell), or null when there is none.</summary>
     public string? KeyOf(string rowId)
     {

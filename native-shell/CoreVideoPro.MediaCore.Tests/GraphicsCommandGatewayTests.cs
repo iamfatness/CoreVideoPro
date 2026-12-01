@@ -143,6 +143,17 @@ public sealed class GraphicsCommandGatewayTests
         Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"style\":{\"fontFamily\":\"Segoe UI\"}"), advertised, out _, out _, out _));
     }
 
+    // W5 Task 5.3 (5.2 review): the retain list is bounded at the gateway to the core's 32 subjects.
+    [Fact]
+    public void ThumbnailRetainAcceptsThirtyTwoSubjectsAndRefusesThirtyThree()
+    {
+        string Retain(int count) => "{\"schemaVersion\":1,\"requestId\":\"thumb-retain\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\",\"retainSubjects\":[" +
+            string.Join(",", Enumerable.Range(0, count).Select(i => "\"row-" + i + "\"")) + "]}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Retain(32), Observed, out _, out _, out _));
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Retain(33), Observed, out _, out _, out var error));
+        Assert.Equal("invalid-thumbnail-retain", error);
+    }
+
     // Row thumbnails are cosmetic: an operator command is never refused or delayed by one, and a thumbnail yields to an operator.
     [Fact]
     public async Task OperatorCommandIsNotRefusedWhileAThumbnailIsInFlightAndThumbnailsYield()

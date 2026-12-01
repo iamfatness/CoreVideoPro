@@ -10,6 +10,8 @@ namespace CoreVideoPro.WinUI.Services;
 internal sealed class GraphicsThumbnailImageCache
 {
     public const int Capacity = 32;
+    /// <summary>The core renders 256x144 thumbnails (W5); decode at exactly that width, never larger.</summary>
+    public const int DecodeWidth = 256;
     /// <summary>One cache for the rail and Manage, so a row that shows in both decodes once.</summary>
     public static GraphicsThumbnailImageCache Shared { get; } = new();
 
@@ -44,7 +46,7 @@ internal sealed class GraphicsThumbnailImageCache
             using var stream = new InMemoryRandomAccessStream();
             using (var writer = new DataWriter(stream.GetOutputStreamAt(0))) { writer.WriteBytes(png); await writer.StoreAsync(); writer.DetachStream(); }
             stream.Seek(0);
-            var bitmap = new BitmapImage();
+            var bitmap = new BitmapImage { DecodePixelWidth = DecodeWidth, DecodePixelType = DecodePixelType.Logical };
             await bitmap.SetSourceAsync(stream);
             Add(key, bitmap);
             return bitmap;
