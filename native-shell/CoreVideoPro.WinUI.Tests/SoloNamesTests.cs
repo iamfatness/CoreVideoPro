@@ -121,7 +121,10 @@ public sealed class SoloNamesTests : IDisposable
         Assert.Equal(GraphicsSceneTies.Except, library.Document.Playlist.Single().SceneTies!.Mode);
         Assert.False(library.Document.SlotSettings!.LowerThirdSuspendsTileNames);
         Assert.Contains(SoloNames.SlotRuleLine, log);
+        Assert.True(library.Document.SoloNamesMigrated2);
         Assert.Contains("Name people on screen is now on for every scene", result.Notice);
+        // Round 2: the notice names the exact control that brings the old rule back.
+        Assert.Contains("check 'Lower third hides tile names' in Graphics > Manage", result.Notice);
         Assert.Contains("Program is unchanged until the next cut.", result.Notice);
         var reloaded = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(path), new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult()), () => State));
         await reloaded.LoadAsync();
@@ -137,6 +140,26 @@ public sealed class SoloNamesTests : IDisposable
         Assert.True(result.Saved); Assert.Equal("", result.Notice);
         Assert.True(library.Document.SoloNamesMigrated);
         Assert.Empty(Backups());
+    }
+
+    [Fact]
+    public async Task AShowThatRanTheFirstBuildsUpgradeGetsTheRoundOneUpgradeOnceMore()
+    {
+        // The first 1.3.0 solo names build set SoloNamesMigrated and tied solo scenes "Only in"; it never converted to All except.
+        var (library, _) = await SavedShow([Row("tn", GraphicsPlaylistRow.TileNames, Ties("only", "wall", "host"))], new GraphicsSlotSettings { LowerThirdSuspendsTileNames = true });
+        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist, soloNamesMigrated: true), library.Status);
+        Assert.True(SoloNames.Needed(library.Document));
+        var result = await SoloNames.RunAsync(library, Scenes(("wall", true), ("host", false), ("panel", false)), Style, _ => { }, new DateTime(2026, 12, 1, 9, 0, 0));
+        Assert.True(result.Saved);
+        Assert.Equal(GraphicsSceneTies.Except, library.Document.Playlist.Single().SceneTies!.Mode);
+        Assert.False(library.Document.SlotSettings!.LowerThirdSuspendsTileNames);
+        Assert.True(library.Document.SoloNamesMigrated2);
+        Assert.False(SoloNames.Needed(library.Document));
+        Assert.Single(Backups());
+        // Idempotent: a second run changes nothing and writes no second backup.
+        var again = await SoloNames.RunAsync(library, Scenes(("wall", true)), Style, _ => { }, new DateTime(2026, 12, 1, 10, 0, 0));
+        Assert.Equal("", again.Notice);
+        Assert.Single(Backups());
     }
 
     // ---- the per-scene switch on an All except row ----

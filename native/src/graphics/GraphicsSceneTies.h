@@ -30,10 +30,6 @@ struct GraphicsSceneTies {
   bool scoped() const { return !sceneIds.empty(); }
   bool ties(const std::string& sceneId) const { return sceneIds.count(sceneId) != 0; }
   bool excepts(const std::string& sceneId) const { return exceptSceneIds.count(sceneId) != 0; }
-  // The scenes a follow-scene row (followScene) enters on a cut: its sceneIds when scoped; every scene but
-  // its exceptSceneIds when global (solo names ruling S12, 2026-11-30: Tile names "Name people on screen"
-  // defaults on for every scene, new ones included, and the operator turns it off per scene).
-  bool follows(const std::string& sceneId) const { return scoped() ? ties(sceneId) : !excepts(sceneId); }
 };
 
 namespace scene_ties_detail {
@@ -58,8 +54,7 @@ inline bool readList(const rpc::Json& body, const char* key, std::set<std::strin
 // `out` only on success. Returns "" or "invalid-scope".
 //  - scene: a non-empty sceneId or a non-empty sceneIds, never both; a sceneId
 //    is stored as a one-element set; no exceptSceneIds.
-//  - global: no sceneId/sceneIds; exceptSceneIds allowed; followScene allowed (follows every scene but the
-//    excepted ones: GraphicsSceneTies::follows).
+//  - global: no sceneId/sceneIds; exceptSceneIds allowed; no followScene.
 inline std::string readGraphicsSceneTies(const rpc::Json& body, std::string& scope, GraphicsSceneTies& out) {
   static const std::string refused = "invalid-scope";
   const auto* scopeValue = body.get("scope");
@@ -92,7 +87,7 @@ inline std::string readGraphicsSceneTies(const rpc::Json& body, std::string& sco
     if (!sceneId.empty()) ties.sceneIds.insert(sceneId);
     if (ties.sceneIds.empty() || !ties.exceptSceneIds.empty()) return refused;
   } else {
-    if (!sceneId.empty() || !ties.sceneIds.empty()) return refused;
+    if (!sceneId.empty() || !ties.sceneIds.empty() || ties.followScene) return refused;
   }
   scope = requested;
   out = std::move(ties);

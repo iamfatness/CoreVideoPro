@@ -89,6 +89,11 @@ public sealed record GraphicsShowDocument
     /// this show. Additive in schema 3; omitted while false. Show files do not carry it (like <see cref="NameEachTileMigrated"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SoloNamesMigrated { get; init; }
+    /// <summary>Solo names round 2: the round-1 upgrade (names on for every scene: All except, "Lower third hides tile names" off) has run.
+    /// A new flag so a show that ran the first build's step (<see cref="SoloNamesMigrated"/> only) runs the round-1 upgrade once more.
+    /// Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SoloNamesMigrated2 { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }

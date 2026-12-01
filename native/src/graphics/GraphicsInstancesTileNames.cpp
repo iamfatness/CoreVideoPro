@@ -67,22 +67,15 @@ GraphicsInstances::PlatePlacement GraphicsInstances::placeSoloPlate(const Revisi
   return out;
 }
 
-std::string_view GraphicsInstances::stepsAsideFor(const Revision& plate, bool solo, const modules::CompositorLayerRect& plateRect,
-                                                  int width, int height, double now) const {
-  if (slotSettings_.lowerThirdSuspendsTileNames) return {};
-  const double plateArea = double(plateRect.width) * double(plateRect.height);
-  for (const auto& [id, other] : instances_) {
-    if (other.tile || !other.program || effectiveSlot(other) != GraphicsSlot::LowerThird) continue;
+bool GraphicsInstances::namedByLowerThird(const Revision& plate, double now) const {
+  if (slotSettings_.lowerThirdSuspendsTileNames || !plate.binding) return false;
+  for (const auto& [_, other] : instances_) {
+    if (other.tile || !other.program || !other.program->binding || effectiveSlot(other) != GraphicsSlot::LowerThird) continue;
+    if (other.program->binding->sourceId != plate.binding->sourceId || other.program->binding->generation != plate.binding->generation) continue;
     if (!other.suspendedBy.empty() || motionPhase(other, now) == "hidden") continue;
-    const auto& binding = other.program->binding;
-    if (binding && plate.binding && binding->sourceId == plate.binding->sourceId && binding->generation == plate.binding->generation) return id;
-    if (!solo || !(plateArea > 0.0)) continue;
-    const auto rect = revisionRect(*other.program, width, height);
-    const double w = std::min(double(rect.x) + rect.width, double(plateRect.x) + plateRect.width) - std::max(double(rect.x), double(plateRect.x));
-    const double h = std::min(double(rect.y) + rect.height, double(plateRect.y) + plateRect.height) - std::max(double(rect.y), double(plateRect.y));
-    if (w > 0.0 && h > 0.0 && w * h > 0.01 * plateArea) return id;
+    return true;
   }
-  return {};
+  return false;
 }
 
 bool GraphicsInstances::tileDrawn(const Instance& instance, double now) const {
@@ -103,7 +96,6 @@ bool GraphicsInstances::tileArmed(const Instance& instance) {
 void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, const std::vector<modules::VideoFrame>* frames) {
   const double now = monotonicMs_();
   int multiUp = -1;  // decided once, on the first plate that needs it
-  double largest = -1;  // the largest main-picture share, likewise
   bool changed = false;
   for (auto& [_, instance] : instances_) {
     auto& tile = instance.tileState;
@@ -119,31 +111,36 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
     modules::CompositorLayerRect rect{};
     PersonTile person;
     bool solo = false;
-    std::string_view aside;
     if (revision && revision->binding && sources_->contains(*revision->binding)) {
       if (multiUp < 0) multiUp = isMultiUp(plan) ? 1 : 0;
-      if (largest < 0) largest = tileNameLargestPictureShare(plan);
       const auto frameId = GraphicsSourceCatalog::frameId(revision->sourceId);
-      const auto each = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
-      // The same decision as append(): the main picture's person is a solo shot (S1, S13), everyone else rides their own tile.
-      person = resolvePersonLayer([&](const modules::CompositorRenderPlanLayer& layer) {
-        return tileNameSoloCandidate(layer, frameId, largest, multiUp == 1);
-      }, each, each);
-      solo = person.layer != nullptr;
-      if (!solo) person = resolvePersonTile(plan, frameId);
-      if (!person.layer) state = "not-in-scene";
-      else {
-        const auto placed = solo ? placeSoloPlate(*revision, plan.width, plan.height) : placePlate(*revision, *person.layer, plan.width, plan.height);
-        if (placed.placement.variant == TileVariant::None) { state = "too-small"; solo = false; }
+      if (multiUp) {
+        if (!(person = resolvePersonTile(plan, frameId)).layer) state = "not-in-scene";
+        else {
+          const auto placed = placePlate(*revision, *person.layer, plan.width, plan.height);
+          if (placed.placement.variant == TileVariant::None) state = "too-small";
+          else {
+            state = "shown";
+            variant = placed.placement.variant;
+            rect = {placed.placement.rect.x, placed.placement.rect.y, placed.size.width, placed.size.height};
+          }
+        }
+      } else if ((person = resolveSoloPerson(plan, frameId)).layer) {
+        // Solo names (2026-11-30): the main picture's person gets the plate at the frame's lower-third spot.
+        const auto placed = placeSoloPlate(*revision, plan.width, plan.height);
+        if (placed.placement.variant == TileVariant::None) state = "too-small";
         else {
           state = "shown";
+          solo = true;
           variant = placed.placement.variant;
           rect = {placed.placement.rect.x, placed.placement.rect.y, placed.size.width, placed.size.height};
-          // No double names (S7, S10): a Lower third for this person, or one over a solo plate's spot.
-          aside = stepsAsideFor(*revision, solo, rect, plan.width, plan.height, now);
-          if (!aside.empty()) { state = "lower-third"; variant = TileVariant::None; solo = false; }
         }
+      } else {
+        // On screen but not the main picture (a picture-in-picture over a share): "one-up"; absent: "not-in-scene".
+        state = resolvePersonTile(plan, frameId).layer ? "one-up" : "not-in-scene";
       }
+      // No double names (ruling S7): a Lower third bound to this person is on Program while it does not hide Tile names.
+      if (state == "shown" && namedByLowerThird(*revision, now)) { state = "lower-third"; variant = TileVariant::None; solo = false; }
     }
     const bool present = state == "shown";
     // The same frame rule as append(): a frame of another generation, or none
@@ -164,7 +161,6 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
     // A Program scene change since the last observation: the plate goes and
     // comes with its picture, never a fade (review round 1 ruling).
     const bool cut = tile.observed && tile.observedCut != cutSequence_;
-    const bool wasPresent = tile.observed && tile.present;  // before this observation (S14 moves only while present throughout)
     if (!tile.observed) {
       // The first observation is not a change: a plate seen present before its
       // Show draws at full presence and plays only its entrance.
@@ -180,12 +176,6 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
       // A cut, or another tile moving into the vacated rect, ends a fade-out at once.
       tile.changedMs = -1e18;
     }
-    // S14: a solo <-> tile change while present (no cut) is stamped, from where it was, for append()'s fade.
-    if (present && wasPresent && !cut && solo != tile.lastSolo && tile.lastVariant != TileVariant::None) {
-      tile.moveMs = now;
-      tile.moveFromRect = tile.lastRect; tile.moveFromVariant = tile.lastVariant; tile.moveFromSolo = tile.lastSolo;
-      tile.moveFromTileRect = tile.lastTileRect; tile.moveFromHasClip = tile.lastHasClip; tile.moveFromClip = tile.lastClip;
-    }
     if (present) {
       tile.lastRect = rect;
       tile.lastVariant = variant;
@@ -198,9 +188,8 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
     }
     tile.observedCut = cutSequence_;
     const bool drawn = tileDrawn(instance, now);
-    if (tile.state != state || tile.variant != variant || tile.drawn != drawn || tile.asideFor != aside) {
+    if (tile.state != state || tile.variant != variant || tile.drawn != drawn) {
       if (tile.state != state) tile.state.assign(state.data(), state.size());  // short words: no allocation
-      if (tile.asideFor != aside) tile.asideFor.assign(aside.data(), aside.size());  // changes only when a Lower third comes or goes
       tile.variant = variant;
       tile.drawn = drawn;
       changed = true;
@@ -248,7 +237,7 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
       shown.emplace_back(instance.id);
     } else {
       // The trigger-hide branch, including P3's hold for a tied row in its scenes.
-      if (!automationApplying_ && instance.ties.followScene && instance.ties.follows(programSceneId_))
+      if (!automationApplying_ && instance.ties.followScene && instance.ties.ties(programSceneId_))
         instance.tieHiddenUntilEntry = true;
       hideForScene(instance);
       hidden.emplace_back(instance.id);

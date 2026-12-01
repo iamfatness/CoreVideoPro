@@ -2064,7 +2064,8 @@ system: every person on Program gets a plate, solo or multi-up, in one look with
   Spotlight route of the Program or Preview scene can show: the spotlight person, and for Active speaker every video-on Zoom
   participant in room order. People the Program scene shows now carry `Priority` (S15). Past the 16-plate cap they always get a
   plate; then the most recently visible people (the service stamps each person whose plate is drawn), then slot order. So the least
-  recently visible pre-created plate is the one given up. The self view, Hide tile name, renames and Update, the compact pending note,
+  recently visible pre-created plate is the one given up. A given-up plate that is up but not drawn is taken down with its own exit
+  and removed on a later pass (S16), so plates never pile up toward the 32-instance cap. A drawn plate is never pulled while drawn. The self view, Hide tile name, renames and Update, the compact pending note,
   the 32-instance cap and the GPU budget are unchanged.
 - **No double names (S10).** A Lower third-slot graphic bound to a person (a Guest row, a row following Sources) makes that person's
   plate step aside, in any scene. An unbound one (a Headline, a Q&A, a topic strap) makes a plate step aside only where it overlaps
@@ -2084,7 +2085,8 @@ system: every person on Program gets a plate, solo or multi-up, in one look with
   [sceneId, on]`, `StudioViewModel.SetSceneNames`): on takes the scene out of the exceptions and off adds it. With no row, on adds one
   "All except" nothing. `scene.tiles.names.set` keeps its id, is titled "Name people on screen", and acts on any Preview scene.
   `previewTilesNamesOn` reads the tie for any scene.
-- **Upgrade (S12, S11).** `SoloNames.RunAsync` runs once per show, new shows included (`SoloNamesMigrated`), after the Name each tile
+- **Upgrade (S12, S11, S17, S18).** `SoloNames.RunAsync` runs once per show, new shows included (flag `SoloNamesMigrated2`, so a show
+  that ran the first build's step under `SoloNamesMigrated` runs it once more, idempotently), after the Name each tile
   migration and the Tile names repair. It backs up first (`<doc>.pre-solo-names-<stamp>.bak`), logs `graphics: solo names: ...` and
   posts a Manage notice:
   - no Tile names row: one is added, "All except" nothing;
@@ -2093,7 +2095,8 @@ system: every person on Program gets a plate, solo or multi-up, in one look with
   - an "All except" row is kept.
 
   At most 16 exceptions are kept, and the rest are named in the notice. A stored "Lower third hides tile names" that is on is turned
-  off. A tie edit never changes Program before the next cut, and a row the operator deletes later is not recreated.
+  off. The notice always ends "To hide every name under any lower third again, check 'Lower third hides tile names' in Graphics >
+  Manage." A tie edit never changes Program before the next cut, and a row the operator deletes later is not recreated.
 
 **Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
 such as "Host" are never titles), and a person with no title gets the compact plate so there is no empty band. Junk flags

@@ -515,7 +515,10 @@ public sealed partial class GraphicsPlayoutService
         var plates = PlatesOf(rowId); var hiddenIds = (row.HiddenSourceIds ?? []).ToHashSet(StringComparer.Ordinal);
         foreach (var leaver in PlatesInCore(state, rowId).Where(i => plates.All(p => InstanceIdFor(rowId, p.SourceId) != i.InstanceId))) {
             var source = leaver.Binding?.SourceId ?? "";
-            if ((IsPresented(leaver) || IsArmed(leaver)) && leaver.Visibility != "exiting" && hiddenIds.Contains(source)) {
+            // A hidden person's plate goes with its own exit. S16 (solo names round 2): so does a plate pushed out past the 16-plate cap
+            // that is up but not drawn (armed), so repeated speaker changes never pile plates up in the core; it is removed on a later
+            // pass once it is down. A drawn plate is never pulled while it is drawn: it waits until it is undrawn.
+            if ((IsPresented(leaver) || IsArmed(leaver)) && leaver.Visibility != "exiting" && (hiddenIds.Contains(source) || IsArmed(leaver))) {
                 var hidden = await Send("graphics.instance.trigger", new() { ["instanceId"] = leaver.InstanceId, ["expectedRevision"] = leaver.Revision, ["action"] = "hide" }, cancellation);
                 changed |= hidden.Accepted;
             }

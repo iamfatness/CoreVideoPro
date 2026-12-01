@@ -17,6 +17,12 @@ public static class SoloNames
     public const string BackupTag = "pre-solo-names";
     public const string CreatedLine = "This show had no Tile names row: one was added that names the people on screen in every scene.";
     public const string SlotRuleLine = "'Lower third hides tile names' was on and is now off: a lower third now makes only the names it covers or names step aside.";
+    /// <summary>Round 2: the exact control that brings the old global rule back.</summary>
+    public const string TurnBackOnLine = "To hide every name under any lower third again, check 'Lower third hides tile names' in Graphics > Manage.";
+
+    /// <summary>True while the round-1 upgrade has not run for this show (<see cref="GraphicsShowDocument.SoloNamesMigrated2"/>): a show that ran
+    /// only the first build's step (<see cref="GraphicsShowDocument.SoloNamesMigrated"/>) runs it once more.</summary>
+    public static bool Needed(GraphicsShowDocument document) => !document.SoloNamesMigrated2;
     private const int MaxSceneNameLength = 128;
 
     /// <summary>The people an Active speaker or Spotlight route among <paramref name="routes"/> can show (ruling S4): the resolved spotlight
@@ -102,7 +108,7 @@ public static class SoloNames
             }
         }
         var (rows, lines) = MigrateToEveryScene(library.Document.Playlist, scenes, defaultTileNameTemplate);
-        if (!await library.SavePlaylistAsync(rows, soloNamesMigrated: true))
+        if (!await library.SavePlaylistAsync(rows, soloNamesMigrated: true, soloNamesMigrated2: true))
         {
             log("not saved: " + library.Status);
             return new(false, $"Name people on screen could not be turned on for every scene: {library.Status}");
@@ -115,7 +121,8 @@ public static class SoloNames
         }
         if (lines.Count == 0) return new(true, "");
         var notice = "Name people on screen is now on for every scene: Tile names names each person when Program cuts to them. Turn it off per scene from the scene menu. Program is unchanged until the next cut.";
-        if (lines.Contains(SlotRuleLine)) notice += " " + SlotRuleLine;
+        // Every show changes here (the old default hid all names under any lower third), so the way back is always named.
+        notice += " " + (lines.Contains(SlotRuleLine) ? SlotRuleLine : "A lower third now makes only the names it covers or names step aside.") + " " + TurnBackOnLine;
         if (lines.FirstOrDefault(l => l.StartsWith("Only ", StringComparison.Ordinal)) is { } full) notice += " " + full;
         if (backup is not null) notice += $" The previous show is saved as {Path.GetFileName(backup)}.";
         return new(true, notice);

@@ -674,7 +674,7 @@ bool GraphicsInstances::apply(const Json& command) {
     for (auto& [_, instance] : instances_) {
       // Scene ties (P3): Clear all is a manual Hide, so tied rows in their
       // scenes stay down until Program next enters their set.
-      if (instance.ties.followScene && instance.ties.follows(programSceneId_)) instance.tieHiddenUntilEntry = true;
+      if (instance.ties.followScene && instance.ties.ties(programSceneId_)) instance.tieHiddenUntilEntry = true;
       endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
@@ -1045,7 +1045,7 @@ bool GraphicsInstances::apply(const Json& command) {
     if (action != "hide" && action != "clear") return finish(requestId, false, "invalid-trigger");
     // Scene ties (P3): an operator Hide of a tied row in its scenes holds it
     // down until Program leaves its scene set and enters it again.
-    if (!automationApplying_ && instance.ties.followScene && instance.ties.follows(programSceneId_))
+    if (!automationApplying_ && instance.ties.followScene && instance.ties.ties(programSceneId_))
       instance.tieHiddenUntilEntry = true;
     if (action == "clear") {
       clearProgram(instance);
@@ -1166,12 +1166,9 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
   const auto findPersonTile = [&](const std::string& frameId) -> PersonTile {
     return resolveWith([&](const modules::CompositorRenderPlanLayer& layer) { return tileNamePersonCandidate(layer, frameId); });
   };
-  // Solo names (2026-11-30, S1 and S13): the person whose camera is the main picture. In a multi-up plan
-  // only a full-canvas person (a host behind picture-in-picture guests) is a solo shot.
+  // Solo names (2026-11-30): in a plan that is not multi-up, the person whose camera is the main picture.
   const auto findSoloPerson = [&](const std::string& frameId) -> PersonTile {
-    return resolveWith([&](const modules::CompositorRenderPlanLayer& layer) {
-      return tileNameSoloCandidate(layer, frameId, tiles.largestPicture, tiles.multiUp);
-    });
+    return resolveWith([&](const modules::CompositorRenderPlanLayer& layer) { return tileNameSoloCandidate(layer, frameId, tiles.largestPicture); });
   };
   for (const auto* item : orderedInstances()) {
     const auto& instance=*item;
@@ -1260,11 +1257,6 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     bool fadingOut = false;
     PlatePlacement plate;
     bool solo = false;  // placed as a solo shot: the frame's lower third, riding no wall tile
-    // S14: the first half of a solo <-> tile move fades out at the old place.
-    bool moving = false, moveFromSolo = false, moveHasClip = false;
-    double moveAlpha = 1.0;
-    modules::CompositorLayerRect moveRect{}, moveTileRect{}, moveClip{};
-    TileVariant moveVariant = TileVariant::None;
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
       const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
@@ -1280,26 +1272,19 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         // (ruling 4).
         scanTiles();
         {
-          // Solo names (2026-11-30): the person whose camera is the main
-          // picture gets the plate at the frame's lower-third spot (S1, S13);
-          // everyone else on their own tile, multi-up or not (P4, S13: a
-          // picture-in-picture guest of 90 px or more is named in it).
-          auto resolved = findSoloPerson(raw);
-          bool soloShot = resolved.layer != nullptr;
-          if (!soloShot) resolved = findPersonTile(raw);
+          // Multi-up: the person's own tile (P4). Otherwise (solo names,
+          // 2026-11-30): the person whose camera is the main picture, with the
+          // plate at the frame's lower-third spot, never inset in the layer.
+          const auto resolved = tiles.multiUp ? findPersonTile(raw) : findSoloPerson(raw);
           const auto* found = resolved.layer;
           if (found) {
             // Full, compact or none from the tile's size; the plate keeps its
             // prepared size and only moves (ruling 3).
-            plate = soloShot ? placeSoloPlate(*revision, plan.width, plan.height) : placePlate(*revision, *found, plan.width, plan.height);
+            plate = tiles.multiUp ? placePlate(*revision, *found, plan.width, plan.height) : placeSoloPlate(*revision, plan.width, plan.height);
             if (plate.placement.variant == TileVariant::None) found = nullptr;  // "too-small"
           }
-          // No double names (S7, S10): a Lower third for this person, or one
-          // over a solo plate's spot, makes the plate step aside.
-          if (found && !preview) {
-            const modules::CompositorLayerRect placed{plate.placement.rect.x, plate.placement.rect.y, plate.size.width, plate.size.height};
-            if (!stepsAsideFor(*revision, soloShot, placed, plan.width, plan.height, now).empty()) found = nullptr;
-          }
+          // No double names (ruling S7): a Lower third bound to this person on Program, while it does not hide Tile names.
+          if (found && !preview && namedByLowerThird(*revision, now)) found = nullptr;
           if (found) {
             // Its tile is in the plan: the plate follows it, and only over a
             // drawn picture (a stalled camera hides the plate; never unbound).
@@ -1310,7 +1295,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
             tileOpacity = float(resolved.opacity);
             if (!(tileOpacity > 0.001f)) continue;
             tile = found;
-            solo = soloShot;
+            solo = !tiles.multiUp;
           }
         }
         if (!preview) {
@@ -1324,30 +1309,6 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
           const bool cutSinceObserved = presence.observed && presence.observedCut != cutSequence_;
           if (tile) {
             presenceAlpha = !presence.observed || cutSinceObserved ? 1.0 : tileFadeAlpha(presence.present, presence.changedMs, now);
-            // S14: a solo <-> tile change inside one scene (a guest joins a
-            // one-up) never snaps across the frame: the plate fades out where
-            // it was over the first half of kTileNameFadeMs and in at its new
-            // place over the second. On the change frame itself observeTiles
-            // has not stamped it yet, so that frame is the start of the fade.
-            if (presence.observed && !cutSinceObserved && presence.present && presence.lastVariant != TileVariant::None) {
-              const bool changing = solo != presence.lastSolo;
-              const double t = changing ? 0.0 : now - presence.moveMs;
-              if (t >= 0.0 && t < kTileNameFadeMs) {
-                const double half = kTileNameFadeMs / 2.0;
-                if (t < half) {
-                  moving = true;
-                  moveAlpha = 1.0 - t / half;
-                  moveRect = changing ? presence.lastRect : presence.moveFromRect;
-                  moveVariant = changing ? presence.lastVariant : presence.moveFromVariant;
-                  moveFromSolo = changing ? presence.lastSolo : presence.moveFromSolo;
-                  moveTileRect = changing ? presence.lastTileRect : presence.moveFromTileRect;
-                  moveHasClip = changing ? presence.lastHasClip : presence.moveFromHasClip;
-                  moveClip = changing ? presence.lastClip : presence.moveFromClip;
-                } else {
-                  moveAlpha = (t - half) / half;
-                }
-              }
-            }
           } else if (presence.observed && !cutSinceObserved && presence.lastVariant != TileVariant::None &&
                      (presence.lastSolo || !tileNameRectOccupied(plan, presence.lastTileRect))) {
             // The tile is gone from this plan. `present` is still true only on
@@ -1368,7 +1329,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     const Revision* drawn = revision.get();
     const std::shared_ptr<const GraphicsPreparedResource>* drawnResource = &resource;
     if (tile || fadingOut) {
-      const auto variant = moving ? moveVariant : tile ? plate.placement.variant : instance.tileState.lastVariant;
+      const auto variant = tile ? plate.placement.variant : instance.tileState.lastVariant;
       if (variant == TileVariant::Compact) {
         drawn = revision->compact.get();
         drawnResource = compactResource;
@@ -1376,13 +1337,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     auto content = layer(instance, *drawn, plan.width, plan.height);
     content.graphicsPreparedResource = *drawnResource;
-    if (tile && moving) {
-      // S14: fading out at the old place, at its prepared size; it rides no
-      // tile, and a plate leaving a tile stays inside that tile.
-      content.rect.x = moveRect.x; content.rect.y = moveRect.y;
-      content.overlay.keyPosition = plate.anchor->anchor;
-      if (!moveFromSolo) { content.hasClipRect = true; content.clipRect = moveHasClip ? tileNameIntersect(moveTileRect, moveClip) : moveTileRect; }
-    } else if (tile && solo) {
+    if (tile && solo) {
       // A solo plate sits in the frame: no wall animation, and only a
       // full-frame layer's clip (a wipe reveal); a smaller layer's clip would
       // cut a plate that lies outside the layer.
@@ -1452,7 +1407,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     for (const auto& existing:plan.layers) if(!existing.hasOverlayContent || !existing.overlay.isCaption) highest=std::max(highest,existing.order);
     content.order=highest+1;
     // After motion, which may assign opacity.
-    if (tile) content.opacity *= float(double(tileOpacity) * presenceAlpha * moveAlpha);
+    if (tile) content.opacity *= float(double(tileOpacity) * presenceAlpha);
     else if (fadingOut) content.opacity *= float(presenceAlpha);
     plan.layers.push_back(std::move(content)); inserted=true;
   }
@@ -2406,8 +2361,7 @@ void GraphicsInstances::publish() {
       // Tile plates (P4): tile presence from observeTiles; drawn = visible or fading.
       {"tile", instance.tile ? Json{Json::Object{{"compactTemplateId", instance.tile->compactTemplateId},
           {"compactTemplateVersion", instance.tile->compactTemplateVersion}, {"state", instance.tileState.state},
-          {"variant", tileVariantName(instance.tileState.variant)}, {"drawn", tileDrawn(instance, now)},
-          {"asideFor", instance.tileState.asideFor}}} : Json{}},
+          {"variant", tileVariantName(instance.tileState.variant)}, {"drawn", tileDrawn(instance, now)}}} : Json{}},
       {"visibility", !instance.program ? (instance.slotWaitFor.empty() ? "hidden" : "waiting-for-slot") :
           !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
           // An armed plate (on Program, its tile absent) is on air, not entering.

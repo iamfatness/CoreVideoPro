@@ -309,6 +309,46 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Equal(2, Of("graphics.instance.remove").Length);
     }
 
+    // Solo names round 2 (review: S16): past the 16-plate cap a pushed-out plate that is up but not drawn (armed) is taken down and then
+    // removed, so repeated speaker changes never pile plates up in the core; a drawn plate is never pulled while it is drawn.
+    [Fact] public async Task RepeatedSpeakerChangesPastTheCapNeverPileUpPlatesAndNeverPullADrawnOne()
+    {
+        var names = Enumerable.Range(1, 18).Select(i => $"P{i:00}").ToArray();
+        SetSources(names);
+        GraphicsTileNameCandidate[] People(string speaker) =>
+            [.. names.Select((n, i) => Person(n, i + 1) with { Priority = n == speaker })];
+        var (_, service) = await Build(Row);
+        service.ObserveTileNames(People("P17"));
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        int PlatesInCore() => _state.Instances.Count(i => i.Tile is not null);
+        Assert.Equal(16, PlatesInCore());
+        Draw("P17", true); service.Observe(_state);
+        var previous = "P17";
+        foreach (var speaker in new[] { "P18", "P17", "P18", "P05", "P18", "P17" })
+        {
+            // The new speaker is on Program (solo): the previous one is no longer drawn.
+            Draw(previous, false);
+            if (_state.Instances.Any(i => i.InstanceId == PlateId(speaker))) Draw(speaker, true);
+            service.Observe(_state);
+            Clear();
+            var drawn = _state.Instances.Where(i => i.Tile is { Drawn: true }).Select(i => i.InstanceId).ToHashSet();
+            service.ObserveTileNames(People(speaker));
+            await service.SyncTileNamesAsync();
+            service.Observe(_state);
+            await service.SyncTileNamesAsync();  // the plate taken down is removed on the next pass
+            Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.remove" or "graphics.instance.trigger" &&
+                c.Body.TryGetProperty("action", out var a) is var hasAction && (!hasAction || a.GetString() == "hide") &&
+                drawn.Contains(c.Body.GetProperty("instanceId").GetString()!));
+            Assert.Contains(_state.Instances, i => i.InstanceId == PlateId(speaker));     // the speaker always has a plate
+            Assert.True(PlatesInCore() <= 16, $"{PlatesInCore()} plates in the core after {speaker} took over");
+            if (_state.Instances.Any(i => i.InstanceId == PlateId(speaker))) Draw(speaker, true);
+            previous = speaker;
+        }
+        // The people list never says "more than 16 people" for someone whose plate is still in the core.
+        var overLimit = service.TilePeople("tile-names").Where(p => p.Reason == "over-limit").Select(p => PlateId(p.Name)).ToHashSet();
+        Assert.DoesNotContain(_state.Instances, i => overLimit.Contains(i.InstanceId));
+    }
+
     [Fact] public async Task RejoinRebindsTheSamePlateId()
     {
         var service = await ShownThree();

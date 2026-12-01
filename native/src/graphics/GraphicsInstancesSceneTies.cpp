@@ -133,13 +133,13 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
     }
     if (ties.followScene) {
       const bool present = (instance.program || instance.showPending || !instance.slotWaitFor.empty()) && !leaving(instance);
-      if (!ties.follows(to)) {
+      if (!ties.ties(to)) {
         if (present) plan.exit.push_back(instance.id);
         continue;
       }
       // On air and untouched by a suspension: it stays through the cut.
       if (present && instance.program && instance.suspendedBy.empty()) stayers.push_back(item);
-      if (present || (instance.tieHiddenUntilEntry && ties.follows(from))) continue;
+      if (present || (instance.tieHiddenUntilEntry && ties.ties(from))) continue;
       if (suppress) {
         plan.refused[instance.id] = "graphics-tie-suppressed-by-layout";
         continue;
@@ -204,7 +204,7 @@ void GraphicsInstances::applyCut(const std::string& from, const std::string& to)
   nextCutSuppress_ = false;
   // Leaving a row's scene set ends its manual hold: the next entry shows it.
   for (auto& [_, instance] : instances_)
-    if (instance.ties.followScene && !instance.ties.follows(to)) instance.tieHiddenUntilEntry = false;
+    if (instance.ties.followScene && !instance.ties.ties(to)) instance.tieHiddenUntilEntry = false;
   for (const auto& id : plan.exit) hideForScene(instances_.at(id));
   for (const auto& id : plan.hold) suspend(instances_.at(id), std::string(kSceneHold));
   for (const auto& id : plan.clear) {

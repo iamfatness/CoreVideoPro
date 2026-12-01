@@ -408,7 +408,7 @@ public sealed partial class StudioViewModel
     {
         if (_soloNamesMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
         var document = GraphicsLibrary.Document;
-        if (document.SoloNamesMigrated) return;
+        if (!SoloNames.Needed(document)) return; // round 2: SoloNamesMigrated2, so a show that ran the first build's step runs round 1 once more
         if (!document.NameEachTileMigrated || _nameEachTileMigrationTask is { IsCompleted: false }) return;
         if (!(document.TileNamesRepaired && document.TileNamesPlacementNormalized) && _tileNamesRepairTask is not { IsCompleted: true }) return;
         _soloNamesMigrationAttempted = true;
