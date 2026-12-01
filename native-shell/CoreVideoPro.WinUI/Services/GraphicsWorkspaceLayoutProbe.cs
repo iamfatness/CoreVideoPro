@@ -198,6 +198,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             await Task.Delay(150);page.UpdateLayout();
             await CheckPopulatedBuilderAsync(page, studio, template, checks, directory);
             if(catalog.Any(t=>t.Pack is not null)) await CheckPackBuilderAsync(page, studio, checks, directory);
+            if(catalog.Any(t=>t.TemplateId=="compact-solid")) await CheckEditRoundTripAsync(page, studio, checks);
             var workspace = Descendants(page).OfType<GraphicsWorkspaceControl>().Single();
             await Eventually(()=>Descendants(workspace).OfType<Image>().Count(i=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(i).StartsWith("Show template reference: ",StringComparison.Ordinal) && i.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage {PixelWidth:320})==4);
             foreach(var name in GraphicsShowStarters.All.Select(s=>s.Name)) {

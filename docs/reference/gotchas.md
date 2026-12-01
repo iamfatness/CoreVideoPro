@@ -619,3 +619,16 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `coreMutex` → `audioOutputMutex_`, and `coreMutex` → `ZoomEngineRuntime::mutex_` →
   `::sendMutex_` (never reversed). `coreMutex` holds are budgeted sub-ms outside
   sanctioned sites — `core/LockHoldGuardrail` warns (rate-capped) on violations.
+- **A WinUI `TextBox` hands line breaks back as a lone `\r`** (edit round trip, 2026-11-30). Text set
+  with `\r\n` (or typed with Enter, `AcceptsReturn`) reads back with `\r` only, so any parser of a
+  multi-line box must split on `\r`, `\n` and `\r\n` alike. `GraphicsBuilder.ParseNamesList` split on
+  `\n` only and Edit design… then Save changes collapsed a names list to its first name. (The Custom
+  API column-mapping box, `GraphicsBuilderControl.Feeds.ParseMapping`, still splits on `\n` only.)
+- **A playlist instance id belongs to the row with the EXACT or LONGEST matching id**
+  (`GraphicsPlayoutService.RowOf`). Duplicate names its copy `<id>-copy`, so a first-prefix match gave
+  `playlist-title-copy` to `title`. Any new code mapping an instance id back to a row must use `RowOf`.
+- **Edits of a row must keep what the form does not show.** The builder rebuilds a row from its form
+  (`GraphicsBuilder.RowFrom`); the feed, data binding, slot, ties, hidden people and per-row colours
+  are put back from the saved row (`KeepBindings`, `GraphicsTileNamesEdits.Keep`,
+  `GraphicsDesignWorkflow.PlaylistRow`). `GraphicsEditRoundTripTests` drives every row kind through
+  every operator edit path; add a kind or a path there when you add one.
