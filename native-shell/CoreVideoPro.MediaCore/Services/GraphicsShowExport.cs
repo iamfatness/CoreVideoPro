@@ -210,8 +210,6 @@ public static class GraphicsShowExport
 
         var manifest = new GraphicsShowManifest
         {
-            // Format 1 unless the file uses a 1.3.0-only field, so a 1.2.0 app reads every file that does not need 1.3.0.
-            FormatVersion = packageDesigns.Any(d => d.TileName is not null) || exportedRows.Any(r => r.TileCompact is not null) ? 2 : GraphicsShowPackageFormat.OldestReadable,
             AppVersion = context.AppVersion, ShowName = options.ShowName, ExportedAt = context.Now,
             Items = items, Scenes = scenes, BuiltInTemplates = builtIns,
             Fonts = GraphicsShowFonts.Classify(definitions.Select(d => d.Definition), context.Catalog, context.Packs),

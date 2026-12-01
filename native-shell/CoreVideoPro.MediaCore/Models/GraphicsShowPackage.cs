@@ -10,11 +10,7 @@ namespace CoreVideoPro.MediaCore.Models;
 public static class GraphicsShowPackageFormat
 {
     public const string Extension = ".cvpgraphics", Format = "cvpgraphics";
-    /// <summary>The newest format this app writes and reads. 2 (CoreVideo Pro 1.3.0) added design <c>tileName</c> links and the row <c>tileCompact</c> pin. 1.2.0 knows only
-    /// format 1: given a 2 it says "made by a newer CoreVideo Pro", never "damaged". A file that uses neither new field is still written as 1, so 1.2.0 reads it.</summary>
-    public const int Version = 2;
-    /// <summary>The oldest format this app still reads (1.2.0 files).</summary>
-    public const int OldestReadable = 1;
+    public const int Version = 1;
     public const long MaxArchiveBytes = 64L << 20, MaxExpandedBytes = 256L << 20;
     public const int MaxEntries = 512, MaxAssets = 256;
     public const int MaxManifestBytes = 1 << 20, MaxShowBytes = GraphicsDocumentStore.ByteLimit, MaxTemplateBytes = 256 * 1024, MaxAssetBytes = 16 << 20;

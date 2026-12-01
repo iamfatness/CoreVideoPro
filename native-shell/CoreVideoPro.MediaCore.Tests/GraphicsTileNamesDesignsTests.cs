@@ -419,39 +419,11 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
     }
 
     // ---- format version and the dropped-link note (3.6) ----------------------------------------------
-    private static int ManifestFormat(string path)
+    [Fact] public async Task TheFileCarryingThePairIsTheOneShippedFormat()
     {
-        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
-        using var stream = zip.GetEntry("manifest.json")!.Open();
-        return JsonDocument.Parse(stream).RootElement.GetProperty("formatVersion").GetInt32();
-    }
-
-    private async Task<string> ExportPairPath()
-    {
-        await PinPair();
-        var context = new GraphicsShowExportContext(_state.Templates, [new NativeGraphicsPackStatus { Id = "news-signal", Version = "1.0.0", State = "ready" }],
-            new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", DateTimeOffset.UnixEpoch);
-        var plan = GraphicsShowExport.Select(Doc, new GraphicsShowExportOptions("Show", null), context);
-        var path = Path.Combine(_directory, Guid.NewGuid().ToString("N")[..8] + ".cvpgraphics");
-        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
-        return path;
-    }
-
-    [Fact] public async Task AFileWithTheTileNamesPairIsFormat2SoOlderAppsSayNewer()
-    {
-        var path = await ExportPairPath();
-        Assert.Equal(2, ManifestFormat(path));            // a 1.2.0 reader reports "made by a newer CoreVideo Pro (format 2)", not "damaged"
-        Assert.Equal(2, (await GraphicsShowPackageReader.ReadAsync(path)).Manifest.FormatVersion);
-    }
-
-    [Fact] public async Task AFileWithoutTileNamesFieldsStaysFormat1AndOldFilesStillRead()
-    {
-        var context = new GraphicsShowExportContext(_state.Templates, [], new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", DateTimeOffset.UnixEpoch);
-        var plan = GraphicsShowExport.Select(new GraphicsShowDocument(), new GraphicsShowExportOptions("Show", null), context);
-        var path = Path.Combine(_directory, "plain.cvpgraphics");
-        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
-        Assert.Equal(1, ManifestFormat(path));
-        Assert.Equal(1, (await GraphicsShowPackageReader.ReadAsync(path)).Manifest.FormatVersion);   // 1.2.0 files read in 1.3.0
+        var package = await ExportPair();
+        Assert.Equal(GraphicsShowPackageFormat.Version, package.Manifest.FormatVersion);
+        Assert.Equal(1, GraphicsShowPackageFormat.Version);
     }
 
     [Fact] public async Task ImportingOnlyOnePlateOfThePairDropsTheLinkWithItsOwnNote()

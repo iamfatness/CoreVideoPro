@@ -279,9 +279,9 @@ public static partial class GraphicsShowPackageReader
         if (!root.TryGetProperty("formatVersion", out var version) || version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number))
             throw Damaged(name);
         if (number > GraphicsShowPackageFormat.Version) throw new GraphicsShowPackageException(GraphicsShowFileWords.NewerFormat(number));
-        if (number < GraphicsShowPackageFormat.OldestReadable) throw Damaged(name);
+        if (number < GraphicsShowPackageFormat.Version) throw Damaged(name);
         var manifest = Deserialize<GraphicsShowManifest>(root, name);
-        if (manifest.Format != GraphicsShowPackageFormat.Format || manifest.FormatVersion != number ||
+        if (manifest.Format != GraphicsShowPackageFormat.Format || manifest.FormatVersion != GraphicsShowPackageFormat.Version ||
             manifest.AppVersion is not { Length: <= 128 } || manifest.ShowName is not { Length: <= 1024 } ||
             manifest.Entries is null || manifest.Items is not { Count: <= 4096 } || manifest.Items.Any(i => i is null || i.Key is null || i.Kind is null || i.Name is null || i.ContentHash is null) ||
             manifest.Scenes is not { Count: <= 4096 } || manifest.Scenes.Any(s => s is null || s.SceneId is not { Length: > 0 and <= 256 } || s.SceneName is not { Length: <= 256 }) ||
