@@ -220,9 +220,10 @@ public sealed partial class StudioViewModel
         if (_tileNamesRepairAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
         var document = GraphicsLibrary.Document;
         if (document.TileNamesRepaired) return;
-        if (_bridge.LastSnapshot?.Graphics?.TemplateSummary is not { Count: > 0 } catalog) return;
-        if (_tileNamesMigrationRunning || TileNamesSceneMigration.WaitsForTileNamesMigration(false, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.Playlist.Count, document.ShotLayouts.Count)) return;
-        if (!document.NameEachTileMigrated && !_nameEachTileMigrationAttempted) return;
+        var catalog = _bridge.LastSnapshot?.Graphics?.TemplateSummary ?? [];
+        // Strictly after P2 and P4 have finished (review I1): never two playlist saves at once.
+        if (GraphicsTileNamesRepair.Waits(_tileNamesMigrationRunning, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.NameEachTileMigrated,
+                _nameEachTileMigrationTask is { IsCompleted: true }, document.Playlist.Count, document.ShotLayouts.Count, catalog.Count > 0, GraphicsLibrary.Busy)) return;
         if (_bridge.Supervisor.HostedReadOnly)
         {
             _tileNamesRepairAttempted = true;
@@ -258,6 +259,8 @@ public sealed partial class StudioViewModel
 
     // ---- P4 Task 10 (ruling 10): "Name each tile" becomes a Tile names scene tie, once ------------
     private bool _nameEachTileMigrationAttempted;
+    /// <summary>The running (or finished) Name each tile migration; the Tile names repair starts only after it completes (review I1).</summary>
+    private Task? _nameEachTileMigrationTask;
 
     /// <summary>The Tile names style a new row gets: the pack most playlist rows use, else minimal-line.</summary>
     internal string GraphicsDefaultTileNameTemplate() =>
@@ -289,7 +292,7 @@ public sealed partial class StudioViewModel
         if (TileNamesSceneMigration.WaitsForTileNamesMigration(_tileNamesMigrationRunning, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.Playlist.Count, document.ShotLayouts.Count)) return;
         _nameEachTileMigrationAttempted = true;
         if (!PreUpgradeBackupReady("graphics: Name each tile migration")) return;
-        _ = MigrateNameEachTileAsync();
+        _nameEachTileMigrationTask = MigrateNameEachTileAsync();
     }
 
     private async Task MigrateNameEachTileAsync()

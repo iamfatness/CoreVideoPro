@@ -3,7 +3,8 @@ using CoreVideoPro.MediaCore.Models;
 namespace CoreVideoPro.MediaCore.Services;
 
 /// <summary>The one-time startup repair for shows the 1.3.0 test build broke (owner bug 2026-11-30). Two shapes are repaired, in this order:
-/// (1) a row on a tile name template whose kind is not Tile names (the builder saved the Tile names row as a Title) gets its kind back,
+/// (1) a row whose id is <c>tile-names*</c>, on a tile name template, whose kind is not Tile names (the builder saved the Tile names row as a
+/// Title) gets its kind back; any other row on a tile name style is the operator's choice and is left alone,
 /// keeping its id, name, hotkey and style; (2) when the show then has no Tile names row but a shot layout names a missing <c>tile-names*</c>
 /// id, a proper Tile names row is recreated under that id on the pack's tile name template. Never touches Program: nothing is shown, a row that
 /// is on air or cued is left for the next launch (<c>Deferred</c>), and the caller backs the document up first and saves rows and the flag in one
@@ -16,6 +17,19 @@ public static class GraphicsTileNamesRepair
 
     public sealed record Result(IReadOnlyList<GraphicsPlaylistRow> Rows, IReadOnlyList<string> Log, bool Deferred);
 
+    /// <summary>Review I1: the repair starts only once the P2 Tile names migration and the P4 Name each tile migration have FINISHED (both
+    /// save the playlist; two saves at once fail with "A graphics save is in progress", and a stale read would overwrite the other's rows), and
+    /// once the template catalog is known. <paramref name="p4Finished"/> is true when the P4 migration's task has completed, or it never
+    /// started because its flag was already set. True = wait (the caller tries again on the next snapshot).</summary>
+    public static bool Waits(bool p2Running, bool p2Attempted, bool p2Flag, bool p4Flag, bool p4Finished, int playlistCount, int layoutCount, bool catalogKnown, bool libraryBusy) =>
+        libraryBusy || !catalogKnown || p2Running ||
+        TileNamesSceneMigrationWaits(p2Attempted, p2Flag, playlistCount, layoutCount) ||
+        !(p4Flag || p4Finished);
+
+    // The P2 wait of TileNamesSceneMigration.WaitsForTileNamesMigration (WinUI), restated: P2 is about to run on a show with rows and layouts.
+    private static bool TileNamesSceneMigrationWaits(bool p2Attempted, bool p2Flag, int playlistCount, int layoutCount) =>
+        !p2Flag && !p2Attempted && playlistCount > 0 && layoutCount > 0;
+
     public static Result Repair(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts, IReadOnlyList<NativeGraphicsTemplate> catalog,
         Func<(string TemplateId, int TemplateVersion)> defaultTemplate, Func<string, bool> rowOnAir)
     {
@@ -23,9 +37,10 @@ public static class GraphicsTileNamesRepair
         var current = rows.ToList();
         if (current.All(r => r.Kind != GraphicsPlaylistRow.TileNames))
         {
-            // Prefer the row whose id says it was the Tile names row; there can be only one.
-            var flipped = current.Where(r => r.Kind != GraphicsPlaylistRow.TileNames && GraphicsTileNamesEdits.IsTileNameTemplate(r.TemplateId, catalog))
-                .OrderBy(r => GraphicsLayoutReferences.IsTileNamesId(r.Id) ? 0 : 1).ToArray();
+            // Only a row whose id is tile-names* (what the bug always left behind): an operator may put a Title or Guest row on a tile name
+            // style on purpose, and such a row is never touched (review I2).
+            var flipped = current.Where(r => r.Kind != GraphicsPlaylistRow.TileNames && GraphicsLayoutReferences.IsTileNamesId(r.Id) &&
+                GraphicsTileNamesEdits.IsTileNameTemplate(r.TemplateId, catalog)).ToArray();
             foreach (var row in flipped)
             {
                 if (current.Any(r => r.Kind == GraphicsPlaylistRow.TileNames)) { log.Add($"Row '{row.Name}' ({row.Id}) uses a tile name style but the show already has a Tile names row; left as a {GraphicsTileNamesEdits.KindLabel(row.Kind)}."); continue; }

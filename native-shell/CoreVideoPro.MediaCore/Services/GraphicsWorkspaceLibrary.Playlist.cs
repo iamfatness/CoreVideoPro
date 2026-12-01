@@ -163,8 +163,7 @@ public sealed partial class GraphicsWorkspaceLibrary
         if (!ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous layouts retained.");
         // Shared with the Mac shell (contracts/graphics-shell/layouts.vectors.json, "missing-row-in-another-layout-blocks-save"): every
         // layout must name only rows that exist. Manage flags the broken layout, and editing it in the layout editor drops the missing ids.
-        var missing = layouts.SelectMany(l => l.RowIds).Distinct(StringComparer.Ordinal).Where(id => Document.Playlist.All(r => r.Id != id)).ToArray();
-        if (missing.Length > 0) return Fail($"Shot layouts reference playlist rows that do not exist: {string.Join(", ", missing)}. Previous layouts retained.");
+        if (GraphicsLayoutReferences.SaveRefusal(layouts, Document.Playlist) is { } missing) return Fail(missing);
         var keys = layouts.Where(l => l.Hotkey.Length > 0).Select(l => l.Hotkey).ToArray();
         if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) return Fail("Two shot layouts share a hotkey. Previous layouts retained.");
         return await Save(Document with { ShotLayouts = layouts.ToArray() }, "Shot layouts saved. Program and Preview are unchanged.");

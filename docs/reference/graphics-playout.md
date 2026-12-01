@@ -1323,10 +1323,16 @@ graphics named (`GraphicsLayoutReferences.CueRefusal`, also `LayoutBlockedReason
 (`ManageNotice`) with **Recreate Tile names** when the missing id is `tile-names*` and the show has no Tile names row: an explicit
 operator action that adds a fresh, untied Tile names row under that id (`RecreateTileNamesRowAsync`); nothing is shown.
 `SaveShotLayoutsAsync` still refuses any layout list naming a missing row (shared Mac vector
-"missing-row-in-another-layout-blocks-save"); saving the broken layout from the layout editor drops its missing ids.
+"missing-row-in-another-layout-blocks-save"), now naming each layout and the way out: "Shot layouts name graphics that are no
+longer in the playlist: 'Panel' names logo. Open each named layout in Edit layouts and remove or replace the missing graphics, then
+save again." (`GraphicsLayoutReferences.SaveRefusal`; the Mac `GraphicsLayouts.saveRefusal` uses the same words). The layout
+editor shows "No longer in the playlist: …" before Save (`EditorNote`, beside the missing-scene note), and a Save that dropped them
+says so in the status line (`SavedNote`). The repair never drops a layout reference itself.
 
-**Startup repair (once per show, `TileNamesRepaired`).** `GraphicsTileNamesRepair` runs after the P2 and P4 migrations once the
-template catalog is known: a row on a tile name template whose kind is not Tile names gets its kind back (id, name, hotkey, style
+**Startup repair (once per show, `TileNamesRepaired`).** `GraphicsTileNamesRepair` runs strictly after the P2 and P4 migrations
+have finished (`GraphicsTileNamesRepair.Waits`: the P4 task must be complete, never two playlist saves at once) and once the
+template catalog is known; it re-reads the document after its backup. A row whose id is `tile-names*` on a tile name template
+whose kind is not Tile names gets its kind back (any other row on a tile name style is the operator's choice and untouched) (id, name, hotkey, style
 kept; fields, placement, Sources mappings cleared), and if the show still has no Tile names row but a layout names a missing
 `tile-names*` id, a Tile names row is recreated on the default pack's tile name template. One copy is written first
 (`<doc>.tile-names-repair-<stamp>.bak`; a failed copy stops it), rows and the flag are saved in one write, every line goes to

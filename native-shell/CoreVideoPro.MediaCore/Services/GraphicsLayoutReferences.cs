@@ -44,6 +44,31 @@ public static class GraphicsLayoutReferences
         return $"Shot layouts name graphics that are no longer in the playlist: {string.Join("; ", parts)}. Cue and Take refuse those layouts until you edit them.{recreate}";
     }
 
+    /// <summary>The layout-save refusal (<see cref="GraphicsWorkspaceLibrary.SaveShotLayoutsAsync"/>, and the Mac shell's
+    /// <c>GraphicsLayouts.saveRefusal</c>, same words: contracts/graphics-shell/layouts.vectors.json). Names every layout that holds a missing
+    /// graphic and the way out. Null when every layout names only rows in the playlist.</summary>
+    public static string? SaveRefusal(IReadOnlyList<ShotLayout> layouts, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        var parts = layouts.Select(l => (l.Name, Missing: Missing(l, rows))).Where(p => p.Missing.Count > 0).Select(p => $"'{p.Name}' names {string.Join(", ", p.Missing)}").ToArray();
+        return parts.Length == 0 ? null
+            : $"Shot layouts name graphics that are no longer in the playlist: {string.Join("; ", parts)}. Open each named layout in Edit layouts and remove or replace the missing graphics, then save again. Previous layouts retained.";
+    }
+
+    /// <summary>The layout editor's note for a layout that names missing graphics ("" when none): shown before Save, like the missing-scene note.</summary>
+    public static string EditorNote(ShotLayout? layout, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        if (layout is null || Missing(layout, rows) is not { Count: > 0 } missing) return "";
+        return $"No longer in the playlist: {string.Join(", ", missing.Select(Describe))}. Save removes {(missing.Count == 1 ? "it" : "them")} from this layout; tick another graphic to replace {(missing.Count == 1 ? "it" : "them")}.";
+    }
+
+    /// <summary>What a layout editor Save says when it dropped missing graphics from <paramref name="before"/> ("" when it dropped none).</summary>
+    public static string SavedNote(ShotLayout? before, ShotLayout after, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        if (before is null) return "";
+        var dropped = Missing(before, rows).Where(id => !after.RowIds.Contains(id, StringComparer.Ordinal)).ToArray();
+        return dropped.Length == 0 ? "" : $"Saved {after.Name}; removed {string.Join(", ", dropped.Select(Describe))} (no longer in the playlist). Program and Preview are unchanged.";
+    }
+
     /// <summary>The id a recreated Tile names row takes: the first missing Tile names id a layout names, only when the show has no Tile names
     /// row (one per show). Null when there is nothing to recreate.</summary>
     public static string? RecreateCandidate(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts) =>

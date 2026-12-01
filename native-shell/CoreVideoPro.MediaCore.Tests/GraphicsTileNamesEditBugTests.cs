@@ -192,7 +192,7 @@ public sealed class GraphicsTileNamesEditBugTests : IDisposable
         var (library, _, _) = await Show(OtherRows, OwnerLayouts);   // 19:49: the row gone, Panel naming tile-names and logo
         // The shared Mac/Windows rule stays: a layout save names the missing rows (Manage says which layout holds them).
         Assert.False(await library.SaveShotLayoutsAsync([OwnerLayouts[0], OwnerLayouts[1] with { Hotkey = "Shift+F11" }]));
-        Assert.Equal("Shot layouts reference playlist rows that do not exist: tile-names, logo. Previous layouts retained.", library.Status);
+        Assert.Equal("Shot layouts name graphics that are no longer in the playlist: 'Panel' names tile-names, logo. Open each named layout in Edit layouts and remove or replace the missing graphics, then save again. Previous layouts retained.", library.Status);
         // The layout editor only lists rows that exist, so saving Panel from it drops the missing ids, and then everything saves.
         Assert.True(await library.SaveShotLayoutsAsync([OwnerLayouts[0] with { RowIds = [] }, OwnerLayouts[1] with { Hotkey = "Shift+F11" }]), library.Status);
     }
@@ -242,6 +242,21 @@ public sealed class GraphicsTileNamesEditBugTests : IDisposable
         Assert.Equal("There is already a Tile names row.", library.Status);
     }
 
+    // Review I3: the layout editor says what is missing before Save, and Save says what it removed.
+    [Fact] public void TheLayoutEditorNamesMissingGraphicsBeforeSaveAndSaySWhatSaveRemoved()
+    {
+        Assert.Equal("No longer in the playlist: Tile names (tile-names), logo. Save removes them from this layout; tick another graphic to replace them.",
+            GraphicsLayoutReferences.EditorNote(OwnerLayouts[0], OtherRows));
+        Assert.Equal("No longer in the playlist: logo. Save removes it from this layout; tick another graphic to replace it.",
+            GraphicsLayoutReferences.EditorNote(OwnerLayouts[0], [.. OtherRows, TileRow]));
+        Assert.Equal("", GraphicsLayoutReferences.EditorNote(OwnerLayouts[1], OtherRows));
+        Assert.Equal("", GraphicsLayoutReferences.EditorNote(null, OtherRows));
+        Assert.Equal("Saved Panel; removed logo (no longer in the playlist). Program and Preview are unchanged.",
+            GraphicsLayoutReferences.SavedNote(OwnerLayouts[0], OwnerLayouts[0] with { RowIds = ["tile-names"] }, [.. OtherRows, TileRow]));
+        Assert.Equal("", GraphicsLayoutReferences.SavedNote(OwnerLayouts[1], OwnerLayouts[1], OtherRows));
+        Assert.Null(GraphicsLayoutReferences.SaveRefusal(OwnerLayouts, [.. OtherRows, TileRow, Plain("logo", GraphicsPlaylistRow.Logo, "corner-logo", "Logo")]));
+    }
+
     // ---- 4. The startup repair ----------------------------------------------------------------------------------------------
 
     private static (string, int) Default() => (TileName.TemplateId, 1);
@@ -257,6 +272,51 @@ public sealed class GraphicsTileNamesEditBugTests : IDisposable
         Assert.Contains("Row 'Tile names' (tile-names) uses the tile name style talk-studio-tile-name but was saved as a Title; restored to Tile names.", result.Log);
         Assert.False(result.Deferred);
         Assert.Equal(["title", "news-signal-anchor"], result.Rows.Take(2).Select(r => r.Id));
+    }
+
+    // Review I2: an operator may put a Title or Guest row on a tile name style on purpose; only a tile-names* row is repaired.
+    [Fact] public void RepairNeverTouchesADeliberateRowOnATileNameStyle()
+    {
+        var deliberate = Flipped with { Id = "host-plate", Name = "Host plate", Hotkey = "F5" };
+        var guest = Flipped with { Id = "guest-plate", Name = "Guest plate", Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
+        var result = GraphicsTileNamesRepair.Repair([.. OtherRows, deliberate, guest], [OwnerLayouts[1]], State.Templates, Default, _ => false);
+        Assert.Empty(result.Log);
+        var kept = result.Rows.Single(r => r.Id == "host-plate");
+        Assert.Same(deliberate, kept);   // not rebuilt: kind, fields, placement and hotkey exactly as the operator left them
+        Assert.Equal("Example guest", kept.Fields["name"].GetString());
+        Assert.Equal(GraphicsPlaylistRow.Guest, result.Rows.Single(r => r.Id == "guest-plate").Kind);
+    }
+
+    // Review I1: the repair starts strictly after the P2 and P4 migrations have finished, never beside them.
+    [Theory]
+    [InlineData(false, true, true, true, false, 5, 1, true, false, true)]    // P4 started (flag false) and still running: wait
+    [InlineData(false, true, true, true, true, 5, 1, true, false, false)]    // P4 finished: run
+    [InlineData(false, true, true, false, true, 5, 1, true, false, false)]   // P4 flag already set at launch (never started): run
+    [InlineData(false, true, true, false, false, 5, 1, true, false, true)]   // P4 not attempted yet: wait
+    [InlineData(true, true, true, true, true, 5, 1, true, false, true)]      // P2 running: wait
+    [InlineData(false, false, false, true, true, 5, 1, true, false, true)]   // P2 about to run on a show with rows and layouts: wait
+    [InlineData(false, false, false, true, true, 5, 0, true, false, false)]  // P2 has nothing to judge (no layouts): run
+    [InlineData(false, true, true, true, true, 5, 1, false, false, true)]    // catalog unknown: wait
+    [InlineData(false, true, true, true, true, 5, 1, true, true, true)]      // a save in progress: wait
+    public void TheRepairWaitsForBothMigrationsToFinish(bool p2Running, bool p2Attempted, bool p2Flag, bool p4FlagIsFalseMeansStarted, bool p4Finished,
+        int playlist, int layouts, bool catalog, bool busy, bool waits)
+    {
+        // p4FlagIsFalseMeansStarted: true = the P4 flag is false on disk (its task decides), false = the flag was set before this launch
+        // when p4Finished is true, or P4 has not run at all when p4Finished is false.
+        var p4Flag = !p4FlagIsFalseMeansStarted && p4Finished;
+        var finished = p4FlagIsFalseMeansStarted && p4Finished;
+        Assert.Equal(waits, GraphicsTileNamesRepair.Waits(p2Running, p2Attempted, p2Flag, p4Flag, finished, playlist, layouts, catalog, busy));
+    }
+
+    [Fact] public async Task TheRepairRereadsTheDocumentAfterThePriorMigrationSaved()
+    {
+        // The P4 migration (or the operator) saved ties onto the show between the repair's plan and its write: the repair keeps them.
+        var (library, _, _) = await Show([.. OtherRows, Flipped], OwnerLayouts);
+        var p4Ties = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie("tiles", "Tiles")] };
+        Assert.True(await library.SavePlaylistAsync([.. library.Document.Playlist.Select(r => r.Id == "title" ? r with { SceneTies = p4Ties } : r)]), library.Status);
+        await GraphicsTileNamesRepair.ApplyAsync(library, State.Templates, Default, _ => false, _ => { }, DateTime.Now);
+        Assert.Same(p4Ties, library.Document.Playlist.Single(r => r.Id == "title").SceneTies);
+        Assert.Equal(GraphicsPlaylistRow.TileNames, library.Document.Playlist.Single(r => r.Id == "tile-names").Kind);
     }
 
     [Fact] public void RepairRecreatesTheTileNamesRowThe1949LayoutStillNames()

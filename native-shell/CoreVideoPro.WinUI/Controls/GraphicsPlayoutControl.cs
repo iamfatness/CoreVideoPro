@@ -572,6 +572,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                 SelectedIndex = existing is null ? 0 : Math.Max(0, Array.FindIndex(scenes, s => s.Id == existing.SceneId) + 1) };
             if (existing is { SceneId.Length: > 0 } && scenes.All(s => s.Id != existing.SceneId))
                 form.Children.Add(new TextBlock { Text = $"Scene '{existing.SceneId}' is no longer in this show; this layout is refused until you pick another.", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
+            // Graphics the layout names that are gone: said before Save (Save drops them, because only existing rows have ticks).
+            if (GraphicsLayoutReferences.EditorNote(existing, rows) is { Length: > 0 } missingNote)
+                form.Children.Add(new TextBlock { Text = missingNote, Tag = "layout-missing-graphics", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
             var details = new Grid { ColumnSpacing = 8 };
             details.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             details.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -638,6 +641,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                     var result = await GraphicsPlayoutActions.InvokeAsync(studio, GraphicsPlayoutActions.LayoutSet,
                         [JsonSerializer.Serialize(layout, LayoutJson)]);
                     if (!result.Ok) { ShowError(result.Error ?? "Could not save the layout."); return; }
+                    if (GraphicsLayoutReferences.SavedNote(existing, layout, rows) is { Length: > 0 } removed) _status.Text = removed;
                     _selectedLayoutId = id;
                     dialog.Hide();
                 }
