@@ -105,6 +105,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     public event Action<ParticipantSharedTexture>? ParticipantSharedTextureReceived;
     public event Action<GradePreviewObservation>? GradePreviewReceived;
     public event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+    public event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 
     public MediaCoreHealth Health
     {
@@ -1444,6 +1445,14 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                 // low-rate, light handler as the program texture; invoke directly.
                 var participantTexture = participantTextureEvent.Texture;
                 try { ParticipantSharedTextureReceived?.Invoke(participantTexture); } catch { }
+                continue;
+            }
+
+            var keyPreviewEvent = CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line);
+            if (keyPreviewEvent is not null)
+            {
+                // The leased key preview texture: low-rate (structural change only) and the handler is light, so invoke directly.
+                try { GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreviewEvent.KeyPreview); } catch { }
                 continue;
             }
 

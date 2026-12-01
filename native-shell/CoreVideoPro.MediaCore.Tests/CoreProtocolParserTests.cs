@@ -567,4 +567,32 @@ public sealed class CoreProtocolParserTests
         Assert.Equal("Curves AQ Stereo", host.Serve.ActivePlugin);
         Assert.Equal(1, host.Serve.StatusCode);
     }
+
+    [Fact]
+    public void ParsesGraphicsKeyPreviewSharedTextureFact()
+    {
+        const string line = """
+            {"type":"graphics-key-preview-shared-texture","sharedHandleHex":"0x1A2B","width":640,"height":360,"format":"B8G8R8A8_UNORM","frameNumber":7,"epoch":3}
+            """;
+        var fact = CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line);
+        Assert.NotNull(fact);
+        Assert.True(fact!.KeyPreview.Texture.IsValid);
+        Assert.Equal(640, fact.KeyPreview.Texture.Width);
+        Assert.Equal(360, fact.KeyPreview.Texture.Height);
+        Assert.Equal(3, fact.KeyPreview.Epoch);
+        // A missing handle, another event type, and a response to a request are not this fact.
+        Assert.Null(CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent("""{"type":"graphics-key-preview-shared-texture","width":640,"height":360}"""));
+        Assert.Null(CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent("""{"type":"preview-shared-texture","texture":{"sharedHandleHex":"0x1","width":16,"height":9}}"""));
+        Assert.Null(CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent("""{"id":"1","type":"graphics-key-preview-shared-texture","sharedHandleHex":"0x1","width":16,"height":9}"""));
+        Assert.Null(CoreProtocolParser.TryParsePreviewSharedTextureEvent(line));
+    }
+
+    [Fact]
+    public void SnapshotCarriesTheGraphicsKeyPreviewState()
+    {
+        using var response = JsonDocument.Parse("""{"ok":true,"snapshot":{"graphicsKeyPreview":{"state":"unsupported","width":640,"height":360}}}""");
+        var snapshot = CoreProtocolParser.TryParseSyncSnapshot(response);
+        Assert.Equal("unsupported", snapshot?.GraphicsKeyPreview?.State);
+        Assert.Equal(640, snapshot?.GraphicsKeyPreview?.Width);
+    }
 }

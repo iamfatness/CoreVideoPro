@@ -57,5 +57,7 @@ public sealed partial class MediaCoreSupervisor
             ParticipantSharedTextureReceived?.Invoke(participant.Texture);
         else if (CoreProtocolParser.TryParseMultiviewSharedTextureEvent(line) is { } multiview)
             MultiviewSharedTextureReceived?.Invoke(multiview.Multiview);
+        else if (CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line) is { } keyPreview)
+            GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreview.KeyPreview);
     }
 }

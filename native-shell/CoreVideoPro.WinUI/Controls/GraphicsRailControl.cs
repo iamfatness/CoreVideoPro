@@ -14,7 +14,7 @@ namespace CoreVideoPro.WinUI.Controls;
 /// <summary>The Studio graphics rail (P1, spec 6.1): docked right, expanded by default, resizable
 /// (300..560, <see cref="GraphicsRailLayout.ClampWidth"/>) and collapsible to a 44 px ON AIR tally
 /// column so live graphics are never invisible. Expanded, one vertical scroller holds four sections:
-/// ON AIR (<see cref="GraphicsOnAirStripControl"/>), then SHOW GRAPHICS, SHOT LAYOUTS
+/// ON AIR (<see cref="GraphicsRailOnAir"/>: the leased live key preview over the <see cref="GraphicsOnAirStripControl"/>), then SHOW GRAPHICS, SHOT LAYOUTS
 /// and EDIT (<see cref="GraphicsPlayoutControl"/> in <see cref="GraphicsPlayoutMode.Rail"/>). A footer
 /// carries the latest refusal or status. While the core is reconnecting
 /// (<see cref="StudioViewModel.GraphicsRailBlockedReason"/>) every graphics control is disabled,
@@ -31,7 +31,7 @@ public sealed class GraphicsRailControl : UserControl
     private const double GripWidth = 6;
 
     private StudioViewModel? _attached;
-    private readonly GraphicsOnAirStripControl _strip = new();
+    private readonly GraphicsRailOnAir _strip = new();
     private readonly GraphicsPlayoutControl _playout = new() { Mode = GraphicsPlayoutMode.Rail };
     private readonly Grid _root = new();
     private readonly RailResizeGrip _grip = new() { Width = GripWidth };

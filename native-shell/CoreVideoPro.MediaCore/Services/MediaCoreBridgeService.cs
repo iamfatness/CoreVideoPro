@@ -75,6 +75,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         _supervisor.ParticipantSharedTextureReceived += texture => ParticipantSharedTextureReceived?.Invoke(texture);
         _supervisor.GradePreviewReceived += observation => GradePreviewReceived?.Invoke(observation);
         _supervisor.MultiviewSharedTextureReceived += texture => MultiviewSharedTextureReceived?.Invoke(texture);
+        _supervisor.GraphicsKeyPreviewSharedTextureReceived += texture => GraphicsKeyPreviewSharedTextureReceived?.Invoke(texture);
     }
 
     public event Action<MediaCoreHealth>? HealthChanged;
@@ -105,6 +106,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public Task<SourceGradeApplyOutcome> ApplySourceGradeAsync(string sourceId,ulong sourceEpoch,long expectedRevision,MediaCoreColorGradeWire grade,
         CancellationToken cancellationToken = default) => _supervisor.ApplySourceGradeAsync(sourceId,sourceEpoch,expectedRevision,grade,cancellationToken);
     public event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+    public event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 
     public MediaCoreHealth Health => _supervisor.Health;
 

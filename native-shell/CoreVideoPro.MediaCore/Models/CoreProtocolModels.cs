@@ -145,6 +145,21 @@ public sealed class CoreMultiviewSharedTextureEvent
     public required MultiviewSharedTexture Multiview { get; init; }
 }
 
+/// <summary>The Studio key preview's shared texture (graphics 1.3.0, W4): the graphics-only key the core renders while the shell holds
+/// a <c>set-graphics-key-preview-demand</c> lease. <see cref="Epoch"/> is a new exporter; a new epoch is a new surface.</summary>
+public sealed class GraphicsKeyPreviewSharedTexture
+{
+    public ProgramSharedTexture Texture { get; init; } = new();
+    public long Epoch { get; init; }
+    public bool IsValid => Texture.IsValid;
+}
+
+public sealed class CoreGraphicsKeyPreviewSharedTextureEvent
+{
+    public string Type => "graphics-key-preview-shared-texture";
+    public required GraphicsKeyPreviewSharedTexture KeyPreview { get; init; }
+}
+
 public sealed class CoreError
 {
     public required string Code { get; init; }

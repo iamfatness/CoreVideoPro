@@ -27,6 +27,7 @@ public interface IMediaCoreBridge : IAsyncDisposable
     event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
     event Action<ParticipantSharedTexture>? ParticipantSharedTextureReceived;
     event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+    event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 
     // --- state ---
     NativeMediaCoreProfile? Profile { get; }

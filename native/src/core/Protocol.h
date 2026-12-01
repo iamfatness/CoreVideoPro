@@ -198,19 +198,20 @@ inline constexpr std::array<std::string_view, 58> kCoreRequestTypes = {
 // Studio key preview fact (graphics 1.3.0, W4 Task 4.4): {sharedHandleHex,
 // width, height, format, frameNumber, epoch}, published on the same resource
 // event path as the source preview shared textures while the
-// set-graphics-key-preview-demand lease is live. It joins kCoreEventTypes
-// below once the C# shell parses it (Task 4.5): ContractParity requires a
-// parser for every listed event.
+// set-graphics-key-preview-demand lease is live. It is in kCoreEventTypes
+// below because the C# shell parses it (CoreProtocolParser, Task 4.5):
+// ContractParity requires a parser for every listed event.
 inline constexpr std::string_view kGraphicsKeyPreviewSharedTextureFact = "graphics-key-preview-shared-texture";
 
 // Unsolicited events the core writes to the shell; each must have a parser in
 // the C# shell (ContractParity).
-inline constexpr std::array<std::string_view, 5> kCoreEventTypes = {
+inline constexpr std::array<std::string_view, 6> kCoreEventTypes = {
     "zoom-video-frame",
     "zoom-source-format",
     "program-frame-preview",
     "program-shared-texture",
     "grade-preview",
+    "graphics-key-preview-shared-texture",
 };
 
 }  // namespace corevideo::core

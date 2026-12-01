@@ -1325,6 +1325,7 @@ public sealed class ShowInputsCoordinatorTests
         public event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
         public event Action<ParticipantSharedTexture>? ParticipantSharedTextureReceived;
         public event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+        public event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 #pragma warning restore CS0067
 
         public void ConfigureZoomSpineSync(Func<CancellationToken, Task<Dictionary<string, object?>>>? payloadFactory) { }

@@ -113,8 +113,9 @@ transparent at full black (recorded decision: the preview mirrors the key).
   preview shared textures, only on a structural change (a new exporter is a new
   `epoch`). The snapshot always carries `graphicsKeyPreview {state, width: 480,
   height: 270}`, `state` one of `off`, `starting` (leased, no published frame yet),
-  `live`, `unsupported` (Metal and stub compositors). The fact joins
-  `kCoreEventTypes` when the C# shell parses it (Task 4.5).
+  `live`, `unsupported` (Metal and stub compositors). The fact is in
+  `kCoreEventTypes` since the C# shell parses it (`CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent`, Task 4.5);
+  `graphicsKeyPreview` is a typed observation field (`NativeGraphicsKeyPreview`).
 - **Program is untouched.** The Program pass, its order and its target do not change,
   and a lease sends no Program-targeted command.
 - **Measured cost (2026-12-01, RTX 4090, Release, quiet box: no build or test

@@ -940,6 +940,13 @@ public sealed record NativeZoomGuestAvSyncAck
     public long Revision { get; init; }
 }
 
+public sealed record NativeGraphicsKeyPreview
+{
+    public string State { get; init; } = "";
+    public int Width { get; init; }
+    public int Height { get; init; }
+}
+
 public sealed record NativeMediaCoreStateSnapshot
 {
     public bool? ProgramBlackout { get; init; }
@@ -1029,6 +1036,8 @@ public sealed record NativeMediaCoreStateSnapshot
     public IReadOnlyList<string> Warnings { get; init; } = [];
     /// <summary>Deterministic on-device AI director scene recommendation from the native core.</summary>
     public NativeGraphicsState? Graphics { get; init; }
+    /// <summary>The leased Studio key preview's state: unsupported, off, starting or live (W4 Task 4.4).</summary>
+    public NativeGraphicsKeyPreview? GraphicsKeyPreview { get; init; }
     /// <summary>The eyedropper node (graphics styles slice 3); null from an older core.</summary>
     public NativeColourSampleState? ColourSample { get; init; }
     public NativeMediaCoreAutoProduction? AutoProduction { get; init; }
