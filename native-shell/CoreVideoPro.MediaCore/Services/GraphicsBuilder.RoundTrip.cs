@@ -20,6 +20,19 @@ public static partial class GraphicsBuilder
         };
     }
 
+    /// <summary>Why the builder shows no names list and no "Names from Sources" for <paramref name="row"/>: a Q&amp;A question or Headline
+    /// row's text comes from its show-engine feed (<see cref="KeepBindings"/> keeps the feed, so the two controls would be ignored).
+    /// Null for every other row.</summary>
+    public static string? FeedNote(GraphicsPlaylistRow? row) => row?.Feed switch {
+        null => null,
+        var feed => $"This graphic's text comes from the {(feed == GraphicsPlaylistRow.QuestionFeed ? "Q&A question" : feed == GraphicsPlaylistRow.HeadlineFeed ? "Headline" : feed)} feed, so it has no names list and does not follow Sources.",
+    };
+
+    /// <summary>True when the builder offers the names list and "Names from Sources" for this kind and edited row (null = a new graphic):
+    /// a lower third that is neither the Tile names editor nor a feed row.</summary>
+    public static bool OffersNamesAndSources(GraphicsBuilderKind kind, GraphicsPlaylistRow? editing) =>
+        kind.Family == "lower-third" && kind.RowKind != GraphicsPlaylistRow.TileNames && editing?.Kind != GraphicsPlaylistRow.TileNames && FeedNote(editing) is null;
+
     /// <summary>Manage's Names list… save (offered on a Guest row and on a names-list row): a list makes the row a names-list Title; an
     /// emptied list puts a row that follows Sources back to a Guest row.</summary>
     public static GraphicsPlaylistRow WithNamesList(GraphicsPlaylistRow current, IReadOnlyList<GraphicsPlaylistVariant> variants) => current with {

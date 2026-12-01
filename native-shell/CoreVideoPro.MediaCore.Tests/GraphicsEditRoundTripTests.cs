@@ -567,6 +567,52 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
         Assert.Equal(["Ada", "Bo"], GraphicsBuilder.Speakers("Ada, CTO\rBo, CFO"));
     }
 
+    // ---- review round 1 -------------------------------------------------------------------------------------------------------
+
+    /// <summary>Review I1 (same class as bug 5): the Custom API "Column mappings" box is a multi-line TextBox, so Save hands its
+    /// text back with lone carriage returns. The parser split on line feeds only, so saving a feed with two mappings kept ONE
+    /// mapping whose pointer was "/team/name\rscore = /score" and silently dropped the rest (the data table behind it lost columns).</summary>
+    [Fact] public void ACustomFeedsColumnMappingsSurviveTheBoxsLineBreaks()
+    {
+        var saved = new GraphicsFeedMapping("/rows", [new("team", "/team/name"), new("score", "/score"), new("time", "/clock/0")]);
+        var boxText = GraphicsFeedMapping.MappingText(saved).Replace("\n", "\r");   // what TextBox.Text returns after it is set
+        var parsed = GraphicsFeedMapping.Parse("/rows", boxText);
+        Assert.Equal(["team", "score", "time"], parsed!.Columns.Select(c => c.Column));
+        Assert.Equal(["/team/name", "/score", "/clock/0"], parsed.Columns.Select(c => c.Pointer));
+        Assert.True(parsed.Valid());
+        Assert.Equal(2, GraphicsFeedMapping.Parse("", "a = /a\r\nb = /b")!.Columns.Length);
+        // A control character inside a pointer is refused out loud, never saved as part of a pointer.
+        Assert.Throws<InvalidDataException>(() => GraphicsFeedMapping.Parse("", "a = /a\u0001b"));
+        // A show saved by the old parser (one mapping with "\r" inside its pointer) still loads: the document validator rejects the whole
+        // show for an invalid feed, so the refusal lives in Parse (new saves), never in Valid.
+        Assert.True(new GraphicsFeedMapping("", [new("a", "/a\rb = /b")]).Valid());
+    }
+
+    /// <summary>The one line splitter every multi-line box parser uses (names lists in the builder and in Manage, feed mappings).</summary>
+    [Fact] public void TheSharedLineSplitterTakesEveryBreakStyle()
+    {
+        Assert.Equal(["a", "b", "c", "", "d"], GraphicsTextLines.Split("a\rb\nc\r\n\rd"));
+        Assert.Equal([""], GraphicsTextLines.Split(null));
+    }
+
+    /// <summary>Review I2: a Q&amp;A question or Headline row's text comes from its feed, so the builder must not offer a names list or
+    /// "Names from Sources" there (RowFrom ignores both for a feed row). The rule says when to hide them and what to say instead.</summary>
+    [Fact] public void AFeedRowsBuilderOffersNoNamesListOrSourcesAndSaysWhy()
+    {
+        var rows = Show();
+        var lowerThird = GraphicsBuilder.Kind("lower-third")!;
+        Assert.Equal("This graphic's text comes from the Q&A question feed, so it has no names list and does not follow Sources.",
+            GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "qa-question")));
+        Assert.Equal("This graphic's text comes from the Headline feed, so it has no names list and does not follow Sources.",
+            GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "headline")));
+        Assert.False(GraphicsBuilder.OffersNamesAndSources(lowerThird, rows.Single(r => r.Id == "qa-question")));
+        Assert.True(GraphicsBuilder.OffersNamesAndSources(lowerThird, rows.Single(r => r.Id == "guest")));
+        Assert.True(GraphicsBuilder.OffersNamesAndSources(lowerThird, null));               // a new graphic
+        Assert.False(GraphicsBuilder.OffersNamesAndSources(GraphicsBuilder.Kind("title")!, null));
+        Assert.Null(GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "guest")));
+        Assert.Null(GraphicsBuilder.FeedNote(null));
+    }
+
     // ---- export -> import ------------------------------------------------------------------------------------------------------
     private async Task<Env> ExportImport(Env source)
     {

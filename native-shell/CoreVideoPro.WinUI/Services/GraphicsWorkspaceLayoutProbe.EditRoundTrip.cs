@@ -11,6 +11,13 @@ namespace CoreVideoPro.WinUI.Services;
 /// MediaCore; this check proves the real control (LoadRow + SaveAsync) feeds those rules. No native instance is created.</summary>
 internal static partial class GraphicsWorkspaceLayoutProbe
 {
+    private static bool VisibleInTree(Microsoft.UI.Xaml.DependencyObject? element)
+    {
+        for (; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+            if (element is Microsoft.UI.Xaml.UIElement { Visibility: Microsoft.UI.Xaml.Visibility.Collapsed }) return false;
+        return true;
+    }
+
     private static async Task CheckEditRoundTripAsync(OverlaysPage page, StudioViewModel studio, List<string> checks)
     {
         var advanced = studio.GraphicsDesignAdvanced;
@@ -31,6 +38,13 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 studio.OpenGraphicInDesign(row.Id);
                 var name = Descendants(builder).OfType<TextBox>().Single(box => box.Header?.ToString() == "Name in the playlist");
                 await Eventually(() => name.Text == row.Name && Descendants(builder).OfType<Button>().Any(b => b.Content?.ToString() == "Save changes"), $"Edit design… on {row.Name} did not open it in the builder");
+                // Review round 1: a feed row offers no names list or Names from Sources (they would be ignored) and says why; a names-list row keeps both.
+                var feedNote = MediaCore.Services.GraphicsBuilder.FeedNote(row);
+                var follow = Descendants(builder).OfType<ToggleSwitch>().Single(t => t.Header?.ToString() == "Names from Sources");
+                var names = Descendants(builder).OfType<TextBox>().Single(t => t.Header?.ToString() == "Names list (optional)");
+                Require(VisibleInTree(follow) == (feedNote is null) && VisibleInTree(names) == (feedNote is null),
+                    $"{row.Name}: Names from Sources is {(VisibleInTree(follow) ? "shown" : "hidden")} and the names list is {(VisibleInTree(names) ? "shown" : "hidden")}");
+                Require(feedNote is null || Descendants(builder).OfType<TextBlock>().Any(t => t.Text == feedNote && VisibleInTree(t)), $"{row.Name}: the builder does not say its text comes from the feed");
                 name.Text = row.Name + " v2";
                 var save = Descendants(builder).OfType<Button>().Single(b => b.Content?.ToString() == "Save changes");
                 await Eventually(() => save.IsEnabled, $"Save changes stayed disabled after renaming {row.Name}");
@@ -44,7 +58,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                     $"ties {saved.SceneTies?.Mode ?? "none"}, names {saved.Variants.Count}");
             }
             Require(studio.GraphicsWorkspace.State?.Instances.Count == 0, "The edit round-trip check created native instances.");
-            checks.Add("edit-round-trip: Edit design… then Save changes in the compiled builder keeps the Q&A question row's feed and slot, and a names-list row's names, Stack and All-except ties (kind and id unchanged)");
+            checks.Add("edit-round-trip: Edit design… then Save changes in the compiled builder keeps the Q&A question row's feed and slot, and a names-list row's names, Stack and All-except ties (kind and id unchanged); the Q&A row hides Names from Sources and the names list and says its text comes from the Q&A question feed");
         } finally {
             await studio.GraphicsLibrary.SavePlaylistAsync(before);
             if (Descendants(page).OfType<GraphicsBuilderControl>().Single() is var b && Descendants(b).OfType<Button>().FirstOrDefault(x => x.Content?.ToString() == "New graphic") is { } fresh) Invoke(fresh);

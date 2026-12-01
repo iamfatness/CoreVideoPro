@@ -60,6 +60,8 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly TextBox _names = new() { Header = "Names list (optional)", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, MaxHeight = 180, PlaceholderText = "One per line: Name, Title\nAda Lovelace, Analyst\nAlan Turing, Mathematician" };
     private readonly Button _importCsv = StudioBrushes.GhostButton("Import CSV…");
     private readonly TextBlock _namesNote = Note("");
+    /// <summary>On a Q&amp;A question or Headline row: why there is no names list and no Names from Sources (GraphicsBuilder.FeedNote).</summary>
+    private readonly TextBlock _feedNote = Note("");
     private readonly StackPanel _namesBlock = new() { Spacing = 6 };
     private readonly Button _save = StudioBrushes.AccentButton("Save to show");
     private readonly Grid _placementRow = new() { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
@@ -148,7 +150,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         motionRow.Children.Add(_motion); Grid.SetColumn(_speed, 1); motionRow.Children.Add(_speed); _form.Children.Add(motionRow);
         ToolTipService.SetToolTip(_motion, "How the graphic comes in and goes out on air. Shown on Program when you Show it; the preview here is still.");
         _form.Children.Add(Step("5", "SAVE TO PLAYLIST"));
-        _form.Children.Add(_name); _form.Children.Add(_follow);
+        _form.Children.Add(_name); _form.Children.Add(_follow); _form.Children.Add(_feedNote);
         _namesBlock.Children.Add(_names); var namesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 }; namesRow.Children.Add(_addSpeaker); namesRow.Children.Add(_importCsv); _namesBlock.Children.Add(namesRow); _namesBlock.Children.Add(_speakers); _namesBlock.Children.Add(_namesNote);
         ToolTipService.SetToolTip(_names, "A names list makes this one row play several people in turn: each line is one lower third; the hotkey steps to the next line. Leave empty for a single graphic.");
         _form.Children.Add(_namesBlock);
@@ -450,7 +452,11 @@ public sealed partial class GraphicsBuilderControl : UserControl
     {
         var kind = Kind; var draft = _session?.Draft; var template = _session?.Template;
         var signature = kind.Id + "|" + _editingRowId + "|" + (template is null ? "" : template.TemplateId + ":" + template.TemplateVersion) + "|" + GraphicsWorkspaceSession.SupportsLogo(template) + "|" + (draft?.Image?.AssetId ?? "");
-        var lowerThird = kind.Family == "lower-third" && !TileMode;
+        // A feed row's text is the show engine's: no names list or Names from Sources to type into and lose (review round 1).
+        var editing = Rows.FirstOrDefault(r => r.Id == _editingRowId);
+        var lowerThird = GraphicsBuilder.OffersNamesAndSources(TileMode ? GraphicsBuilder.TileNamesKind : kind, editing);
+        _feedNote.Text = GraphicsBuilder.FeedNote(editing) ?? "";
+        _feedNote.Visibility = _feedNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _follow.Visibility = lowerThird ? Visibility.Visible : Visibility.Collapsed;
         _namesBlock.Visibility = lowerThird ? Visibility.Visible : Visibility.Collapsed; RefreshNamesNote();
         // Plates stay until Hide and are cued from the rail's Tile names row: no Hides after, no Save & Cue here.
