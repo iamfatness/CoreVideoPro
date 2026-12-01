@@ -1346,7 +1346,7 @@ new graphic). Pure decisions are `GraphicsTileNamesLook`:
 - **A person gaining or losing a title is a name change, not a look change** (review fix round 1). A drawn plate keeps its template
   (full or compact) until the next Show; while it is either of the row's current pair, `TileLookChangedOnAir` is false, the row turns
   amber and Update carries the name (a lost title goes out as `""` and its band collapses). A title gained on a compact plate appears from
-  the next Show (the compact look has no title line). Only a template outside the row's pair (another pack) is a look change.
+  the next Show (the compact look has no title line). Only a template outside the row's pair (another pack) is a look change. Ruling (review fix round 2): Update never swaps that plate compact for full (a new instance's Show replays the entrance in a still scene; the 200 ms presence fade is only for a tile appearing), so it is reported instead: the person's line in the People list reads "new title appears at the next Show (compact plate)" (amber, `GraphicsTilePerson.PendingText`), the row's edit note reads "New title waits for the next Show: <names>" (`RowPendingNote`, so the row never reads as up to date), and Update answers "<Name>'s new title appears the next time Tile names are shown (their plate is compact)." until a Hide and Show brings the full plate.
 - **Placement the core gets = placement the editor shows.** `Ensure` sends a plate `GraphicsTileNamesLook.Normalize(row.Placement ??
   template default)`, so a row stored with a frame placement by an earlier 1.3.0 test build no longer insets every plate 96 px. A one-time
   startup step (`GraphicsTileNamesRepair.ApplyPlacementAsync`, flag `TileNamesPlacementNormalized`, run after the Tile names repair in the

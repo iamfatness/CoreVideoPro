@@ -1159,4 +1159,49 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Equal(-16, placement.GetProperty("y").GetDouble());
         Assert.Equal(1, placement.GetProperty("scale").GetDouble());
     }
+
+    // ---- review fix round 2: a title gained on a drawn compact plate is never silent ----
+    [Fact] public async Task ATitleGainedOnADrawnCompactPlateIsReportedAndStaysPendingUntilTheNextShow()
+    {
+        var service = await ShownAdaWithTitleAndBoWithout();
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo", 2, "Host")]);
+        await service.SyncTileNamesAsync();
+        service.Observe(_state);
+        // Pending, visibly: the row says it, and Bo's line in the people list says it.
+        Assert.Equal(["Bo"], service.TitlesWaitingForShow("tile-names").Select(p => p.Name));
+        var bo = service.TilePeople("tile-names").Single(p => p.SourceId == "zoom:bo");
+        Assert.Equal(GraphicsOperateWords.TitleWaitsForShow, bo.PendingText);
+        Assert.Contains(GraphicsOperateWords.TitleWaitsForShow, bo.Signature);
+        Assert.Empty(service.TilePeople("tile-names").Single(p => p.SourceId == "zoom:ada").PendingText);
+        Assert.Equal(GraphicsOperateWords.TitlesWaitingNote(["Bo"]), service.RowPendingNote("tile-names"));
+        Clear();
+        // Update is honest per person: nothing Update can carry, so it says when the title will appear.
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.True(updated.Accepted, updated.Reason);
+        Assert.Contains("Bo's new title appears the next time Tile names are shown (their plate is compact).", updated.Reason);
+        Assert.DoesNotContain("already shows its edits", updated.Reason);
+        service.Observe(_state);
+        Assert.Single(service.TitlesWaitingForShow("tile-names"));      // still pending after Update
+        // Hide, then Show: Bo's plate comes back full, with the title, and nothing is pending.
+        Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
+        service.Observe(_state);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Draw("Ada", true); Draw("Bo", true); service.Observe(_state);
+        Assert.Equal(Full, Find("Bo").TemplateId);
+        Assert.Empty(service.TitlesWaitingForShow("tile-names"));
+        Assert.Empty(service.TilePeople("tile-names").Single(p => p.SourceId == "zoom:bo").PendingText);
+        Assert.Equal("", service.RowPendingNote("tile-names"));
+    }
+
+    [Fact] public async Task ARenameWithAGainedTitleSaysTheNameIsOnAirAndTheTitleWaits()
+    {
+        var service = await ShownAdaWithTitleAndBoWithout();
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo Li", 2, "Host") with { SourceId = "zoom:bo" }]);
+        await service.SyncTileNamesAsync();
+        service.Observe(_state); Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.True(updated.Accepted, updated.Reason);
+        Assert.StartsWith("Tile names updated on air.", updated.Reason);
+        Assert.Contains("Bo Li's new title appears the next time Tile names are shown (their plate is compact).", updated.Reason);
+    }
 }

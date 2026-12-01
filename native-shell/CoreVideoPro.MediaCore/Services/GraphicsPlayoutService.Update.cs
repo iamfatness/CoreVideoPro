@@ -64,6 +64,24 @@ public sealed partial class GraphicsPlayoutService
         row is not null && instance.ProgramTemplateVersion > 0 && row.TemplateId.Length > 0 && row.TemplateId == instance.TemplateId &&
         row.TemplateVersion != instance.ProgramTemplateVersion;
 
+    /// <summary>Review fix round 2 (ruling): people on air whose plate is drawn compact although they now have a title. The core keeps a drawn
+    /// plate's template, and swapping compact for full on Update would replay the entrance in a still scene (a Show of the new instance; the
+    /// 200 ms presence fade is only for a tile appearing), so the title appears at the next Show and is reported until then: on the person's
+    /// line (<see cref="GraphicsTilePerson.PendingText"/>), as the row note (<see cref="RowPendingNote"/>) and in Update's answer.</summary>
+    public IReadOnlyList<GraphicsTileNamePlate> TitlesWaitingForShow(string rowId) => Observed() is { } state ? TitlesWaitingForShow(rowId, state) : [];
+
+    private IReadOnlyList<GraphicsTileNamePlate> TitlesWaitingForShow(string rowId, NativeGraphicsState state)
+    {
+        if (TileRow(rowId) is not { } row) return [];
+        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+        if (pair.Compact == pair.Full) return [];
+        return [.. PlatesOf(rowId).Where(p => p.HasTitle && state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(rowId, p.SourceId)) is { } i &&
+            IsPresented(i) && i.TemplateId == pair.Compact)];
+    }
+
+    /// <summary>The row's pending note ("" when nothing waits): shown with the row's edit marks so it never reads as up to date.</summary>
+    public string RowPendingNote(string rowId) => TitlesWaitingForShow(rowId) is { Count: > 0 } waiting ? GraphicsOperateWords.TitlesWaitingNote([.. waiting.Select(p => p.Name)]) : "";
+
     /// <summary>The row's field ids edited since the airing on Program (the amber field outline).</summary>
     public IReadOnlyList<string> DirtyFieldsOnAir(string rowId) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyFields(rowId) : Observed() is { } state
         ? OnAirOf(state, rowId).SelectMany(i => DirtyFields(i, state)).Distinct(StringComparer.Ordinal).ToArray() : [];
@@ -142,7 +160,10 @@ public sealed partial class GraphicsPlayoutService
                 return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + GraphicsOperateWords.TileNamesLookShowAgain + ".");
             if (designChanged.Count > 0)
                 return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + $"{string.Join(", ", designChanged)}: {GraphicsOperateWords.DesignChangedShowAgain}.");
-            return new NativeGraphicsOperationResult { Accepted = true, Reason = updated == 0 ? $"{row.Name} on air already shows its edits." : $"{row.Name} updated on air." };
+            // Per person and honest (review fix round 2): a title gained on a drawn compact plate is said, never passed off as on air.
+            var waits = IsTileNamesRow(row) ? TitlesWaitingForShow(row.Id, Current(state.CoreEpoch)).Select(p => GraphicsOperateWords.TitleWaitsUpdateNote(p.Name)).ToArray() : [];
+            var reason = updated > 0 ? $"{row.Name} updated on air." : waits.Length > 0 ? $"{row.Name}: nothing else to update on air." : $"{row.Name} on air already shows its edits.";
+            return new NativeGraphicsOperationResult { Accepted = true, Reason = waits.Length == 0 ? reason : reason + " " + string.Join(" ", waits) };
         }, onAirIds.Length > 0 ? onAirIds : [InstanceIdFor(rowId, "")]);
     }
 

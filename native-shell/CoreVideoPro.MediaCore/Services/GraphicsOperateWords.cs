@@ -55,6 +55,11 @@ public static class GraphicsOperateWords
     /// <summary>Tile names on air after a new look, place, size or motion (P1/P5 contract: a design change needs a Show, with its entrance).
     /// Colours and names still go out on Update.</summary>
     public const string TileNamesLookShowAgain = "New tile names look: Hide the tile names and Show them again to put it on air";
+    /// <summary>Review fix round 2 (ruling): a title gained by a person whose drawn plate is the compact one appears at the next Show. Update
+    /// never swaps the plate (a swap replays the entrance in a still scene), so the person's line and the row say it until then.</summary>
+    public const string TitleWaitsForShow = "new title appears at the next Show (compact plate)";
+    public static string TitlesWaitingNote(IReadOnlyList<string> names) => "New title waits for the next Show: " + string.Join(", ", names);
+    public static string TitleWaitsUpdateNote(string name) => $"{name}'s new title appears the next time Tile names are shown (their plate is compact).";
 
     /// <summary>The note shown when a staged change would replace <paramref name="label"/> (P2 copy).</summary>
     public static string WillReplace(string label) => $"will replace {label}";

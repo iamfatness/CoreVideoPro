@@ -101,7 +101,10 @@ public sealed partial class GraphicsPlayoutService
         lock (_tileLock) staging = (_tileExtraSkips.GetValueOrDefault(rowId) ?? []).GroupBy(s => s.SourceId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Reason, StringComparer.Ordinal);
         var state = Observed();
         string TileState(string sourceId) => state?.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(rowId, sourceId))?.Tile?.State ?? "";
-        return GraphicsTileNames.People(_tileCandidates, row.HiddenSourceIds ?? [], staging, TileState);
+        var people = GraphicsTileNames.People(_tileCandidates, row.HiddenSourceIds ?? [], staging, TileState);
+        // Review fix round 2: a person whose new title waits for the next Show says so on their line.
+        var waiting = TitlesWaitingForShow(rowId).Select(p => p.SourceId).ToHashSet(StringComparer.Ordinal);
+        return waiting.Count == 0 ? people : [.. people.Select(p => waiting.Contains(p.SourceId) ? p with { PendingText = GraphicsOperateWords.TitleWaitsForShow } : p)];
     }
 
     /// <summary>Ruling 12: does Program route a screen capture named like a Zoom window? Set by the shell (it knows the routes); null = never warn.

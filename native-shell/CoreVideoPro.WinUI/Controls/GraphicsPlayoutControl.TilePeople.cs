@@ -159,9 +159,10 @@ public sealed partial class GraphicsPlayoutControl
         }
         view.Flags.Visibility = texts.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         // The tile state ("tile too small", "not in this scene") and the reason a person has no plate share one line.
-        var why = person.ReasonText.Length > 0 ? person.ReasonText : person.TileStateText;
+        // A title waiting for the next Show (review fix round 2) is amber like a reason: it is not on air yet.
+        var why = person.ReasonText.Length > 0 ? person.ReasonText : person.PendingText.Length > 0 ? person.PendingText : person.TileStateText;
         Set(view.State, why);
-        view.State.Foreground = person.ReasonText.Length > 0 && person.Reason != "hidden" ? StudioBrushes.Pending : StudioBrushes.Muted;
+        view.State.Foreground = person.ReasonText.Length > 0 && person.Reason != "hidden" || person.ReasonText.Length == 0 && person.PendingText.Length > 0 ? StudioBrushes.Pending : StudioBrushes.Muted;
         view.State.Visibility = why.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         // Fix name… always; Hide / Show tile name only for a person who has a name (or is hidden, so it can be shown again).
         var hideText = person.Hidden ? GraphicsOperateWords.ShowTileName : GraphicsOperateWords.HideTileName;

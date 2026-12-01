@@ -23,7 +23,7 @@ public sealed record GraphicsTileNameSkip(string SourceId, string Reason);
 /// <summary>One person of the people list. <paramref name="Reason"/> is "", "self-view", "no-name", "hidden", "over-limit", or a staging reason ("video-off",
 /// "no-room", or the core's words); <paramref name="TileState"/> is the core's tile state of their plate ("" when none).</summary>
 public sealed record GraphicsTilePerson(string SourceId, int SlotNumber, string Label, string Name, string Origin, IReadOnlyList<string> Flags,
-    string TileState, bool Hidden, string Reason)
+    string TileState, bool Hidden, string Reason, string PendingText = "")
 {
     public bool HasName => Name.Length > 0;
     /// <summary>The name, or the slot label for a person with none.</summary>
@@ -33,7 +33,7 @@ public sealed record GraphicsTilePerson(string SourceId, int SlotNumber, string 
     public string TileStateText => GraphicsTileNames.TileStateText(TileState);
     public string ReasonText => Reason switch { "" => "", "no-name" => GraphicsOperateWords.NoName, _ => GraphicsPlayoutService.TileSkipText(Reason) };
     /// <summary>Everything the row shows, as one string: a row is rewritten in place only when this changes.</summary>
-    public string Signature => string.Join('\u001f', SourceId, Display, OriginText, string.Join(',', Flags), TileStateText, Hidden ? "1" : "0", ReasonText);
+    public string Signature => string.Join('\u001f', SourceId, Display, OriginText, string.Join(',', Flags), TileStateText, Hidden ? "1" : "0", ReasonText, PendingText);
 }
 
 /// <summary>P4 smart tile names: who gets a plate and what it says. Pure; the shell feeds it the routed people.</summary>

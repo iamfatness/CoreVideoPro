@@ -346,13 +346,15 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var dirty = rowId.Length > 0 && playout.RowDirtyOnAir(rowId);
         // A design change since airing cannot go out on Update (it needs a Show, with its entrance): say so instead.
         var designChanged = !dirty && rowId.Length > 0 && playout.RowDesignChangedOnAir(rowId);
+        // Review fix round 2: a Tile names title waiting for the next Show keeps the note up (never "up to date").
+        var pending = !dirty && !designChanged && rowId.Length > 0 ? playout.RowPendingNote(rowId) : "";
         if (_editsNote is { } note)
         {
-            var text = !designChanged ? GraphicsOperateWords.EditsNotOnAir
+            var text = pending.Length > 0 ? pending : !designChanged ? GraphicsOperateWords.EditsNotOnAir
                 : playout.Playlist.FirstOrDefault(r => r.Id == rowId)?.Kind == GraphicsPlaylistRow.TileNames ? GraphicsOperateWords.TileNamesLookShowAgain
                 : GraphicsOperateWords.DesignChangedShowAgain;
             if (note.Text != text) note.Text = text;
-            note.Visibility = dirty || designChanged ? Visibility.Visible : Visibility.Collapsed;
+            note.Visibility = dirty || designChanged || pending.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         var fields = dirty || designChanged ? playout.DirtyFieldsOnAir(rowId) : [];
         foreach (var (boxRow, key, box) in _dirtyTargets)
