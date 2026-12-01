@@ -1267,6 +1267,47 @@ bool MediaCore::configureSourcePreviewDemand(const rpc::Json& command) {
   return true;
 }
 
+bool MediaCore::configureGraphicsKeyPreviewDemand(const rpc::Json& command, int64_t* grantedMs) {
+  const auto* lease = command.get("leaseMs");
+  if (!lease || !lease->isNumber()) return false;
+  const double requested = lease->asNumber();
+  if (!std::isfinite(requested) || requested < 0) return false;
+  const auto ms = requested >= static_cast<double>(modules::GraphicsKeyPreviewLease::kMaxLeaseMs)
+      ? modules::GraphicsKeyPreviewLease::kMaxLeaseMs : static_cast<int64_t>(requested);
+  graphicsKeyPreviewLease_.renew(ms);
+  if (grantedMs) *grantedMs = ms;
+  return true;
+}
+
+const char* MediaCore::graphicsKeyPreviewStateName() const {
+  if (!modules_.compositor || !modules_.compositor->supportsGraphicsKeyPreview()) return "unsupported";
+  if (!graphicsKeyPreviewLease_.active()) return "off";
+  return ResourceEventStaging::valid(graphicsKeyPreviewTexture_) ? "live" : "starting";
+}
+
+// Same path as the source preview shared textures (ResourceEventStaging), and
+// like the Preview event only on structural change: the pixels flow through
+// the stable keyed-mutex texture. A new exporter is a new epoch.
+void MediaCore::enqueueGraphicsKeyPreviewSharedTextureEvent() {
+  const auto& texture = graphicsKeyPreviewTexture_;
+  if (!ResourceEventStaging::valid(texture)) return;
+  const auto identity = texture.sharedHandleHex + ":" + std::to_string(texture.width) + ":" +
+      std::to_string(texture.height) + ":" + std::to_string(graphicsKeyPreviewEpoch_);
+  if (identity == graphicsKeyPreviewEmittedIdentity_) return;
+  if (pendingResourceEvents_.admit(ResourceEventStaging::Kind::GraphicsKeyPreview, ResourceEventStaging::bound(texture), [&] {
+        return rpc::Json(rpc::Json::Object{
+            {"type", "graphics-key-preview-shared-texture"},  // == kGraphicsKeyPreviewSharedTextureFact
+            {"sharedHandleHex", texture.sharedHandleHex},
+            {"width", texture.width},
+            {"height", texture.height},
+            {"format", texture.format.empty() ? "B8G8R8A8_UNORM" : texture.format},
+            {"frameNumber", static_cast<double>(texture.frameNumber)},
+            {"epoch", static_cast<double>(graphicsKeyPreviewEpoch_)},
+        });
+      }))
+    graphicsKeyPreviewEmittedIdentity_ = identity;
+}
+
 size_t MediaCore::promoteGradePreviews() {
   const auto now = GradePreviewController::Clock::now();
   gradePreviews_.observe(*modules_.compositor, now);
@@ -1352,6 +1393,8 @@ void MediaCore::applyCommandMutation(const rpc::Json& command) {
     applyColourSample(command);
   } else if (type == "set-source-preview-demand") {
     if (!configureSourcePreviewDemand(command)) commandProtocolFailures_.push_back("invalid-source-preview-demand");
+  } else if (type == "set-graphics-key-preview-demand") {
+    if (!configureGraphicsKeyPreviewDemand(command)) commandProtocolFailures_.push_back("invalid-graphics-key-preview-demand");
   } else if (type == "set-zoom-thumbnail-demand") {
     const auto* enabled = command.get("enabled");
     if (enabled && enabled->isBool()) zoomEngineRuntime_->setThumbnailDemand(enabled->asBool());
@@ -6199,6 +6242,11 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // this reads false again, so an idle destination costs nothing.
   renderPlan.graphicsKeyReadback = std::find(outputDestinations_.begin(), outputDestinations_.end(),
       std::string(modules::kNdiGraphicsKeyDestination)) != outputDestinations_.end();
+  // Studio key preview: only while the shell's lease is live (3 s past its last
+  // renewal at most). The first tick it reads false the compositor retires the
+  // preview target and exporter. Never a Program-targeted change.
+  renderPlan.graphicsKeyPreview = modules_.compositor->supportsGraphicsKeyPreview() &&
+      graphicsKeyPreviewLease_.active();
 
   // #535 slice 3b: media frames already arrived with the EARLY bus ingest above
   // (their transport entries are fed from the command-time desired set, not
@@ -6251,6 +6299,17 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   markStage(s_stagePlanUs, 1);
   markTickPhase(TickPhase::Plan);
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
+  if (renderPlan.graphicsKeyPreview) {
+    uint64_t epoch = 0;
+    auto texture = modules_.compositor->graphicsKeyPreviewTexture(epoch);
+    if (ResourceEventStaging::valid(texture)) {
+      graphicsKeyPreviewTexture_ = std::move(texture);
+      graphicsKeyPreviewEpoch_ = epoch;
+    }
+  } else if (!graphicsKeyPreviewTexture_.sharedHandleHex.empty()) {
+    graphicsKeyPreviewTexture_ = {};  // retired with the lease; a new lease re-announces
+    graphicsKeyPreviewEmittedIdentity_.clear();
+  }
   // Tile plates (P4): presence from the Program plan as rendered, after the
   // Tiles wall advance; the next tick's plates fade from it.
   graphicsInstances_.observeTiles(renderPlan, &videoFrames);
@@ -6614,6 +6673,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // The preview shared-texture event is likewise emitted only on structural
     // change (handle/dims) â€” the live pixels flow through the keyed-mutex texture.
     enqueuePreviewSharedTextureEvent();
+    // Studio key preview: announced once per exporter, only while leased.
+    enqueueGraphicsKeyPreviewSharedTextureEvent();
     // Queue only an already-produced small preview. Software compositors also
     // produce it on display ticks; GPU display ticks need no new readback.
     if (!lastProgramFrame_.preview.bgra.empty() &&

@@ -56,7 +56,7 @@ inline constexpr std::array<std::string_view, 13> kRequiredMvpCapabilities = {
 // Contract view of the live MediaCore::applyCommandMutation branches. The
 // dispatcher itself decides admission; ContractParity checks this view and the
 // production builder against every branch in both directions.
-inline constexpr std::array<std::string_view, 71> kNativeMediaCoreCommandTypes = {
+inline constexpr std::array<std::string_view, 72> kNativeMediaCoreCommandTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -84,6 +84,7 @@ inline constexpr std::array<std::string_view, 71> kNativeMediaCoreCommandTypes =
     "colour-sample",
     "set-grade-preview",
     "set-source-preview-demand",
+    "set-graphics-key-preview-demand",
     "set-zoom-thumbnail-demand",
     "set-source-policy",
     "set-output-profile",
@@ -133,7 +134,7 @@ inline constexpr std::array<std::string_view, 71> kNativeMediaCoreCommandTypes =
 // Every request type JsonRpcServer dispatches on. ContractParity compares this
 // with the dispatcher in both directions and checks that each request the C#
 // and Swift shells send is in it.
-inline constexpr std::array<std::string_view, 57> kCoreRequestTypes = {
+inline constexpr std::array<std::string_view, 58> kCoreRequestTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -174,6 +175,7 @@ inline constexpr std::array<std::string_view, 57> kCoreRequestTypes = {
     "set-zoom-guest-av-sync-offset",
     "set-grade-preview",
     "set-source-preview-demand",
+    "set-graphics-key-preview-demand",
     "get-output-health",
     "get-output-session",
     "list-capture-devices",
@@ -192,6 +194,14 @@ inline constexpr std::array<std::string_view, 57> kCoreRequestTypes = {
     "set-vst-param",
     "set-vst-state",
 };
+
+// Studio key preview fact (graphics 1.3.0, W4 Task 4.4): {sharedHandleHex,
+// width, height, format, frameNumber, epoch}, published on the same resource
+// event path as the source preview shared textures while the
+// set-graphics-key-preview-demand lease is live. It joins kCoreEventTypes
+// below once the C# shell parses it (Task 4.5): ContractParity requires a
+// parser for every listed event.
+inline constexpr std::string_view kGraphicsKeyPreviewSharedTextureFact = "graphics-key-preview-shared-texture";
 
 // Unsolicited events the core writes to the shell; each must have a parser in
 // the C# shell (ContractParity).

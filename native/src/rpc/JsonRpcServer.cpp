@@ -389,6 +389,14 @@ Json JsonRpcServer::handle(const Json& request) {
       return failure(id, "protocol-error", "Source preview demand requires enabled=true/false.");
     return success(id, Json::Object{{"type", "source-preview-control"}, {"accepted", true}});
   }
+  if (hasType(request, "set-graphics-key-preview-demand")) {
+    int64_t granted = 0;
+    if (!mediaCore_.configureGraphicsKeyPreviewDemand(request, &granted))
+      return failure(id, "protocol-error", "Graphics key preview demand requires leaseMs >= 0 (capped at 3000).");
+    return success(id, Json::Object{{"type", "graphics-key-preview-demand-leased"},
+                                    {"leaseMs", static_cast<double>(granted)},
+                                    {"state", std::string(mediaCore_.graphicsKeyPreviewStateName())}});
+  }
   if (hasType(request, "set-grade-preview")) {
     bool overloaded = false;
     if (!mediaCore_.configureGradePreview(request, &overloaded))

@@ -689,6 +689,13 @@ struct CompositorRenderPlan {
   // Set by MediaCore only while the "ndi-graphics" destination is active; the
   // Program target is untouched either way.
   bool graphicsKeyReadback = false;
+  // Studio key preview (graphics 1.3.0): while the shell holds the lease
+  // (set-graphics-key-preview-demand, at most 3 s past its last renewal), the
+  // GPU compositor also publishes a 480x270 picture of what the key carries
+  // through ICompositor::graphicsKeyPreviewTexture, at most every second
+  // Program frame. With it off, the preview target and exporter are retired
+  // on the next tick. Program's target and pass are untouched either way.
+  bool graphicsKeyPreview = false;
 };
 
 // Per-ISO-writer health (ISO-1). One node per selected ISO source, surfaced in
@@ -1526,6 +1533,28 @@ class ICompositor {
   // Is the key's GPU target / reader rig currently alive? Test and diagnostics
   // seam: it must read false once a plan stops asking for the key.
   [[nodiscard]] virtual bool graphicsKeyActive() const { return false; }
+  // Studio key preview (plan flag graphicsKeyPreview). Only the D3D11 adapter
+  // produces it; MediaCore reports state "unsupported" everywhere else.
+  [[nodiscard]] virtual bool supportsGraphicsKeyPreview() const { return false; }
+  // The preview's shell-facing shared texture once its deferred exporter is
+  // ready and has published a frame; empty otherwise. `epoch` names the
+  // exporter generation (a new exporter is a new handle). Render thread only.
+  [[nodiscard]] virtual ProgramFrameSharedTexture graphicsKeyPreviewTexture(uint64_t& epoch) const {
+    epoch = 0;
+    return {};
+  }
+  // Test and diagnostics seam: what the preview currently holds and has done.
+  struct GraphicsKeyPreviewObservation {
+    bool targetAllocated = false;     // the 480x270 preview target
+    bool exporterAllocated = false;   // its D3DDecoupledExport
+    bool exporterReady = false;
+    bool exporterCreatedOffCallerThread = false;  // Creation::Deferred, measured
+    uint64_t draws = 0;               // passes that drew graphics
+    uint64_t clears = 0;              // passes that cleared to transparent
+    uint64_t exports = 0;             // frames handed to the exporter
+    uint64_t allocations = 0;         // preview targets created
+  };
+  [[nodiscard]] virtual GraphicsKeyPreviewObservation graphicsKeyPreviewObservation() const { return {}; }
   // Composites the multiview grid into a second keyed-mutex DXGI shared texture
   // (the whole grid in one texture, the OBS/broadcast-multiviewer model) and
   // returns its handle/dimensions. Defaulted to an empty texture so the

@@ -73,6 +73,63 @@ it (`backdropsEnabled_`). A glass look keyed downstream needs the receiver's own
   `encoder->start(destinations)` in `start-program-output` drives only the MF
   recording encoder, not the network senders.
 
+## Studio key preview
+
+Graphics 1.3.0 (W4 Task 4.4). A small live picture of everything the key carries,
+for the top of the Studio graphics rail. It shows exactly the key, so it follows
+**Fade to black** as the key does: graphics at `(1 - black)` mid-fade, fully
+transparent at full black (recorded decision: the preview mirrors the key).
+
+- **Lease.** The shell sends `set-graphics-key-preview-demand {leaseMs}`, answered
+  `graphics-key-preview-demand-leased {leaseMs, state}` with the lease actually
+  granted. `leaseMs` is capped at 3000 (60000 is treated as 3000); `0` releases at
+  once; a missing, negative or non-numeric value is refused. The lease clock is
+  `GraphicsKeyPreviewLease` (`native/src/modules/GraphicsKeyPreview.h`). The core
+  stops within 3 s of the last renewal whatever happens to the shell (rail
+  collapsed, Studio tab left, shell crash): review focus 5.
+- **Plan flag.** MediaCore sets `CompositorRenderPlan::graphicsKeyPreview` only while
+  the lease is live and the compositor supports the preview. The first tick it reads
+  false, the compositor drops the preview target and hands the exporter to bounded
+  retirement (its worker join never runs on the render thread), and frees the key
+  target unless the NDI key still needs it. Idle costs nothing: no target, no
+  exporter, no pass.
+- **GPU pass** (`renderGraphicsKeyPreview`, after `renderGraphicsKeyPass`). The key
+  composite is drawn once at Program resolution by the same code as the NDI key
+  (`drawGraphicsKeyComposite`: `graphicsKeyLayerSelected` layers only, backdrops
+  off, the finished key faded once by Fade to black). When the NDI key is on, the
+  preview reuses that frame's composite and draws no graphics again. One
+  premultiplied pass-through draw scales it into a 480x270 BGRA target cleared to
+  `0,0,0,0`, so the preview holds premultiplied alpha. The graphics are not drawn
+  straight at 480x270 because the overlay raster cache would then prepare a second,
+  preview-sized raster of every graphic beside Program's.
+- **Cadence** (`GraphicsKeyPreviewCadence`). At most every second Program frame
+  (30 Hz at 60), only while leased. With no graphic on Program it exports one
+  transparent frame, then skips every pass until a graphic is on Program again.
+- **Export.** `D3DDecoupledExport` with `Creation::Deferred`, label
+  `graphics-key-preview`: the exporter's D3D device is made on its own thread
+  (`shared-texture-export-cost.md`); until it is ready the pass exports nothing.
+- **Fact and snapshot.** `graphics-key-preview-shared-texture {sharedHandleHex, width,
+  height, format, frameNumber, epoch}` on the same resource event path as the source
+  preview shared textures, only on a structural change (a new exporter is a new
+  `epoch`). The snapshot always carries `graphicsKeyPreview {state, width: 480,
+  height: 270}`, `state` one of `off`, `starting` (leased, no published frame yet),
+  `live`, `unsupported` (Metal and stub compositors). The fact joins
+  `kCoreEventTypes` when the C# shell parses it (Task 4.5).
+- **Program is untouched.** The Program pass, its order and its target do not change,
+  and a lease sends no Program-targeted command.
+- **Measured cost (2026-12-01, RTX 4090, Release, a dotnet process from other agents
+  running throughout, so not a quiet box):** `GraphicsKeyPreview.RenderCostIsMeasuredWithAndWithoutTheLease`,
+  1080p Program, one graphic on air, paced at 60 Hz, 3 pairs of interleaved 20 s
+  lease-off / lease-on blocks in one process. `render()` CPU p99 (the render-thread
+  cost, `skipCpuReadback`): pair deltas +189, +324, +228 us (median +0.23 ms). With a
+  blocking CPU readback each frame as a GPU-inclusive proxy: -313..+173 us (median
+  -0.20 ms). Earlier unpaired 60 s runs of the proxy under the same load read +0.25,
+  +3.2 and +5.5 ms, so the GPU-inclusive p99 is unresolved until a quiet-box
+  re-measure. Not measured: GPU readiness by the Program buffer deadline in the
+  running core.
+- **Tests:** `GraphicsKeyPreview.*` (`native/tests/GraphicsKeyPreviewTest.cpp`), each
+  by exact name.
+
 ## Alpha convention
 
 The compositor blends graphics "over" a transparent target, so the target holds

@@ -598,6 +598,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   renderedProgramSources_ = core.renderedProgramSources_;
   renderedPreviewSources_ = core.renderedPreviewSources_;
   sourceSheet_ = core.sourceSheet_;
+  graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
@@ -766,6 +767,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"renderPlanId", lastProgramFrame_.renderPlanId},
       {"compositorRenderer", lastProgramFrame_.renderer},
       {"sourceSheet", sourceSheetJson()},
+      // Studio key preview (graphics 1.3.0). Always present; the picture itself
+      // arrives as the graphics-key-preview-shared-texture fact.
+      {"graphicsKeyPreview", rpc::Json::Object{{"state", std::string(graphicsKeyPreviewState_)},
+                                               {"width", modules::kGraphicsKeyPreviewWidth},
+                                               {"height", modules::kGraphicsKeyPreviewHeight}}},
       // Always present (the multiviewer-node rule): what the core put on the Preview plan
       // it last built for a render, empty when no Preview scene is up.
       {"previewFrame",

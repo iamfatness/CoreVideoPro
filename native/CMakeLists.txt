@@ -1105,6 +1105,7 @@ if(BUILD_TESTING)
     tests/SubscriptionEvidenceLinesTest.cpp
     tests/RenderedPreviewSourcesTest.cpp
     tests/SourceSheetPlanTest.cpp
+    tests/GraphicsKeyPreviewTest.cpp
     tests/AvfProgramTailTest.cpp
     tests/EncoderRecordingSessionTest.cpp
     tests/JsonRpcServerTest.cpp
