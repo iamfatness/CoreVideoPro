@@ -159,4 +159,44 @@ public sealed class GraphicsTileNamesLookTests
         Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { Motion = GraphicsBuilder.MotionFor("cut", 300) }));
         Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { MotionSpeed = 2 }));
     }
+
+    // ---- W3 Task 3.5: designed plates and "Start from a look" -------------------------------------------------------------------
+    private static GraphicsPlaylistRow DesignedRow => TileRow with {
+        TemplateId = "design-plate-a1b2c3", TemplateVersion = 4, TileCompact = new GraphicsTemplateRef("design-plate-compact-d4e5f6", 3),
+        BrandOverrides = new Dictionary<string, string> { [GraphicsPalette.Primary] = "#102030FF" }, Placement = GraphicsTileNamesLook.Placement("upper-right", 1.15),
+        Motion = GraphicsBuilder.MotionFor("cut", 300), MotionSpeed = 1.5 };
+
+    [Fact] public void SignatureChangesWhenOnlyTheCompactPinChanges()
+    {
+        var row = DesignedRow; var before = GraphicsTileNamesLook.Signature(row);
+        Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { TileCompact = row.TileCompact! with { TemplateVersion = 4 } }));
+        Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { TileCompact = new GraphicsTemplateRef("design-other-compact-a1a1a1", 3) }));
+        Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { TileCompact = null }));
+        Assert.Equal(before, GraphicsTileNamesLook.Signature(row with { Name = "Names" }));
+    }
+
+    [Fact] public void FromLookClearsTheCompactPinAndKeepsTheStyle()
+    {
+        var row = DesignedRow;
+        var look = Catalog().Templates.Single(t => t.TemplateId == "news-signal-tile-name") with { TemplateVersion = 2 };
+        var picked = GraphicsTileNamesLook.FromLook(row, look);
+        Assert.Null(picked.TileCompact);
+        Assert.Equal(("news-signal-tile-name", 2), (picked.TemplateId, picked.TemplateVersion));
+        Assert.Equal(row.Placement, picked.Placement);
+        Assert.Same(row.BrandOverrides, picked.BrandOverrides);
+        Assert.Equal(row.Motion, picked.Motion);
+        Assert.Equal(row.MotionSpeed, picked.MotionSpeed);
+        // Still the Tile names row, with its people, slot and ties; and a valid row the playlist accepts.
+        Assert.Equal(GraphicsPlaylistRow.TileNames, picked.Kind);
+        Assert.Equal(row.HiddenSourceIds, picked.HiddenSourceIds);
+        Assert.Equal(row.SceneTies, picked.SceneTies);
+        Assert.Equal(row.Hotkey, picked.Hotkey);
+        Assert.True(picked.IsValid);
+        // Plates follow the pack's own pair from now on.
+        var pair = GraphicsTileNames.Templates(picked, Catalog().Templates);
+        Assert.Equal("news-signal-tile-name-compact", pair.Compact);
+    }
+
+    [Fact] public void StartFromLookNoteSaysTheDesignsAreKept() =>
+        Assert.Equal("Picking a look replaces the designed plates on this row. Your designs stay under Your designs.", GraphicsTileNamesLook.StartFromLookNote);
 }

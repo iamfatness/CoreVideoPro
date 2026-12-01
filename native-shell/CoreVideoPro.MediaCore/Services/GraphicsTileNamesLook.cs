@@ -70,14 +70,24 @@ public static class GraphicsTileNamesLook
     public static string? BudgetRefusal(double scale) => PlateBytes(scale) <= GpuBudgetBytes ? null
         : string.Create(CultureInfo.InvariantCulture, $"Tile names: that size would need {PlateBytes(scale) / (1024.0 * 1024.0):0.#} MiB of graphics memory for 16 people (full and compact plates); the limit is 64 MiB. Pick a smaller size; the row was not changed.");
 
-    /// <summary>What a plate draws, beyond the people: the look, its colours, its place and size, and its motion. The view model re-syncs
+    /// <summary>What a plate draws, beyond the people: the look (with a designed row's compact pin), its colours, its place and size, and its motion. The view model re-syncs
     /// the plates when this changes, so a saved look reaches every plate (hidden plates at once, drawn plates under the Update rule).</summary>
     public static string Signature(GraphicsPlaylistRow row) => string.Join(";",
         row.TemplateId, row.TemplateVersion.ToString(CultureInfo.InvariantCulture),
+        row.TileCompact is { } compact ? compact.TemplateId + "@" + compact.TemplateVersion.ToString(CultureInfo.InvariantCulture) : "",
         row.BrandOverrides is null ? "" : string.Join(",", row.BrandOverrides.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value)),
         row.Placement is null ? "" : JsonSerializer.Serialize(row.Placement),
         row.Motion is null ? "" : JsonSerializer.Serialize(row.Motion),
         row.MotionSpeed?.ToString(CultureInfo.InvariantCulture) ?? "");
+
+    /// <summary>"Start from a look" (W3): the row on a style pack's full tile name look, with the compact pin cleared so its plates follow that
+    /// pack's own pair (<see cref="GraphicsTileNames.Templates"/>). Colours, place, size and motion are kept; so is everything that makes it
+    /// the Tile names row. The designs themselves are untouched (they stay under Your designs).</summary>
+    public static GraphicsPlaylistRow FromLook(GraphicsPlaylistRow row, NativeGraphicsTemplate packFull) =>
+        row with { TemplateId = packFull.TemplateId, TemplateVersion = packFull.TemplateVersion, TileCompact = null };
+
+    /// <summary>The editor's note when the row has designed plates and the operator picks a look.</summary>
+    public const string StartFromLookNote = "Picking a look replaces the designed plates on this row. Your designs stay under Your designs.";
 
     /// <summary>The editor's note under the looks.</summary>
     public const string LooksNote = "One look per style pack. Small tiles get the same pack's compact plate, in the same colours, place and size.";

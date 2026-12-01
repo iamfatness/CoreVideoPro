@@ -531,11 +531,13 @@ public sealed partial class GraphicsPlayoutService
         return changed;
     }
 
-    /// <summary>The fields a plate's template carries: the name, and the title only on the full template.</summary>
+    /// <summary>The fields a plate's template carries: the name, and the title only on the full template. A plate drawn with its compact
+    /// template (a pack's <c>-compact</c>, or the row's compact design, which is the plate's own <c>tile</c>) gets no title.</summary>
     private static Dictionary<string, JsonElement> PlateFields(GraphicsTileNamePlate plate, NativeGraphicsInstance instance)
     {
         var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["name"] = JsonSerializer.SerializeToElement(plate.Name) };
-        if (!instance.TemplateId.EndsWith("-compact", StringComparison.Ordinal)) fields["title"] = JsonSerializer.SerializeToElement(plate.Title); // a cleared title is sent as "".
+        var compact = instance.TemplateId.EndsWith("-compact", StringComparison.Ordinal) || instance.Tile?.CompactTemplateId == instance.TemplateId;
+        if (!compact) fields["title"] = JsonSerializer.SerializeToElement(plate.Title); // a cleared title is sent as "".
         return fields;
     }
 

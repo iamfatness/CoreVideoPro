@@ -219,6 +219,23 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
         Assert.Equal("news-signal-tile-name", Row("tile-names").TemplateId);
     }
 
+    /// <summary>W3 Task 3.5 (coordinator carry-over): a plate the core has not measured (plateAdmissionBytes absent = 0) never passes the
+    /// 64 MiB budget silently. Save refuses honestly and pins nothing, for either plate of the pair.</summary>
+    [Theory, InlineData("full"), InlineData("compact")]
+    public async Task SaveToRowRefusesAnUnmeasuredPlateAndPinsNothing(string unmeasured)
+    {
+        _bytes[unmeasured] = 0;
+        Assert.True((await designs.OpenAsync("tile-names", unmeasured)).Ok);
+        EditDraft(m => m["name"] = "Unmeasured");
+        var before = Doc;
+        var result = await designs.SaveToRowAsync("tile-names");
+        Assert.False(result.Ok);
+        Assert.Equal("Tile names: the core has not measured this plate yet. Try Save again in a moment. Nothing was saved.", result.Message);
+        Assert.Equal(before, Doc);
+        Assert.Equal("news-signal-tile-name", Row("tile-names").TemplateId);
+        Assert.Null(Row("tile-names").TileCompact);
+    }
+
     [Fact] public async Task SaveToRowInstallsThePartnerFirstWhenTheCoreLacksIt()
     {
         Assert.True((await designs.OpenAsync("tile-names")).Ok);

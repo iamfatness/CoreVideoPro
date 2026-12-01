@@ -50,12 +50,17 @@ public sealed partial class GraphicsPlayoutService
     /// new place, size or motion in its draft. The core keeps a drawn plate's template, and Update never carries a design without its entrance,
     /// so it waits for Hide and Show (<see cref="GraphicsOperateWords.TileNamesLookShowAgain"/>). Colours and names are not a look change: Update.
     /// A person gaining or losing a title is a name change too (review fix round 1): their drawn plate is still one of the row's pair (full or
-    /// compact), keeps it until the next Show, and their name goes out on Update; a lost title is sent as "" and its band collapses.</summary>
+    /// compact), keeps it until the next Show, and their name goes out on Update; a lost title is sent as "" and its band collapses.
+    /// W3 (designed plates): a new version of either pinned design is a look change too, whether the plate is drawn with the full or the
+    /// compact design, and so is a compact copy of another version (the plate's <c>tile</c>): the core rebuilds Program's compact copy from
+    /// the draft on Update, so a new design reaches Program only with its entrance, on the next Show.</summary>
     private bool TileLookChangedOnAir(NativeGraphicsInstance instance, NativeGraphicsState state)
     {
         if (instance.Tile is not { } tile || RowOf(instance.InstanceId) is not { } row || !IsTileNamesRow(row)) return false;
         var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
         if (instance.TemplateId != pair.Full && instance.TemplateId != pair.Compact || tile.CompactTemplateId != pair.Compact) return true;
+        var pinned = instance.TemplateId == pair.Full ? pair.FullVersion : pair.CompactVersion;
+        if (instance.TemplateVersion != pinned || tile.CompactTemplateVersion != pair.CompactVersion) return true;
         if (!GraphicsBuilder.PlacementEquals(instance.Placement, instance.ProgramPlacement)) return true;
         return instance.ProgramAnimations is { } onAir && instance.Animations != onAir;
     }
@@ -139,8 +144,9 @@ public sealed partial class GraphicsPlayoutService
             var updated = 0; var designChanged = new List<string>(); var tileLookChanged = false;
             foreach (var instance in onAir) {
                 if (UpdatePreparing(instance)) continue;
-                if (PinMovedOnAir(instance, row)) { designChanged.Add(Label(row, instance)); continue; }
+                // A Tile names plate first: a re-pinned design on it is a new tile names look (Hide, then Show), not a plain design change.
                 if (TileLookChangedOnAir(instance, state)) { tileLookChanged = true; continue; }
+                if (PinMovedOnAir(instance, row)) { designChanged.Add(Label(row, instance)); continue; }
                 if (!ContentDirty(instance, state)) continue;
                 if (DesignDiffers(instance)) { designChanged.Add(Label(row, instance)); continue; }
                 // Program's own text with only the operator's edited keys swapped in: a Shot Layout override the

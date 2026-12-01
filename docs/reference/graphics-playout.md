@@ -1383,6 +1383,38 @@ designed in the Designer like any graphic).** `GraphicsTileNamesDesigns` owns th
 - **Delete** of a linked design the row does not pin clears the partner's link in the same write; **Duplicate** drops the link and the
   `metadata.tileName` stamp, so a duplicate is a free design.
 
+**Designing tile names (W3).** "Design tile names…" on the Tile names row (the rail's row menu, Manage and the Tile names look editor;
+the buttons land with W3 Task 3.7) opens the Designer on the row's plate through `GraphicsTileNamesDesigns.OpenAsync`. The plate is
+**two linked designs**, full and compact, switched with `SwitchAsync`, both seeded from the row's current pack look. Save to Tile names
+checks the open plate, then pins both (`TemplateId/Version` = full, `TileCompact` = compact).
+- **Contract and budget refusals** (`GraphicsTileNamesDesign`, Task 3.3, nothing saved on any of them): not a lower third, "Tile names: a
+  name plate must be a lower third design. Nothing was saved."; no `name` text variable, "Tile names: the plate needs a text variable
+  called name (each person's name goes there). Add it under Variables, then save again."; a required `title`, "Tile names: title must be
+  optional, because some people have no title. Untick Required on title, then save again."; any other required variable without a
+  default; too tall, "Tile names: the compact plate is N px tall at this size; it must be at most 58 px to fit a 90 px tile. …" (full: at
+  most 148 px for a 180 px tile); over budget, "Tile names: these plates would need N MiB of graphics memory for 16 people (full and
+  compact plates); the limit is 64 MiB. Simplify the design or pick a smaller size. Nothing was saved." The budget is 16 × (full +
+  compact) × scale² of the core's measured `plateAdmissionBytes`. **An unmeasured plate never passes it** (absent or 0 means the core
+  has not measured it): Save refuses with "Tile names: the core has not measured this plate yet. Try Save again in a moment. Nothing was
+  saved." (tested for either plate of the pair, `SaveToRowRefusesAnUnmeasuredPlateAndPinsNothing`).
+- **On air every plate is the pinned pair.** `Ensure` creates each person's plate on the pinned full design (the compact design when
+  they have no title) and sends the compact design as the plate's `tile`; the sync and the tie arm (`ArmTiedRowsAsync`) both go through
+  it, so hidden and armed plates are recreated on the pinned pair at once (remove + create). `GraphicsTileNamesLook.Signature` includes the
+  compact pin, so a save that only moves the compact re-syncs the plates. A plate drawn with the compact design gets no `title` field on a
+  guarded rename (`PlateFields` treats the plate's own `tile` template as compact, not only a pack's `-compact` id).
+- **The Update rule for designs.** A new design, or a new version of either pinned design, is a look change: `TileLookChangedOnAir` is true
+  when a drawn plate's template version differs from the pair's version for that template, or its `tile` compact version differs from the
+  pair's. `RowDesignChangedOnAir` reports it, and Update is refused with `TileNamesLookShowAgain` (checked before the generic pin-moved
+  refusal, so the words are the tile names ones). An aired plate (on Program, held, armed, Show pending or cued) keeps both its template and
+  its compact copy: the core rebuilds Program's compact from the draft on any Update, so moving the draft's `tile` would put the new
+  compact design on air without its entrance. The new design arrives at the next Show after a Hide. **Colours and text still follow
+  Update**: a palette or `BrandOverrides` change on a designed plate goes to the drafts, the row turns amber, and Update carries
+  `palette` and the names to Program.
+- **Start from a look.** Picking a pack look for a designed row is `GraphicsTileNamesLook.FromLook(row, packFull)`: the pack's full
+  template, `TileCompact = null` (the plates follow that pack's own pair), with colours, place, size, motion and the row's identity kept.
+  The editor says so with `StartFromLookNote`: "Picking a look replaces the designed plates on this row. Your designs stay under Your
+  designs." The designs are not deleted.
+
 **No row leaves silently; no layout dangles.** `GraphicsWorkspaceLibrary.Log` (the shell sets `LaunchLog.Write`) gets a
 `graphics: playlist: …` line for every removed row, kind change, layout that lost a graphic and newly dangling layout reference
 (`GraphicsLayoutReferences.ChangeLog`, run after every successful save). A playlist save that drops a row takes it out of every

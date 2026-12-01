@@ -1248,4 +1248,178 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.StartsWith("Tile names updated on air.", updated.Reason);
         Assert.Contains("Bo Li's new title appears the next time Tile names are shown (their plate is compact).", updated.Reason);
     }
+
+    // ---- W3 Task 3.5: designed plates on air (the pinned full/compact design pair) ----
+    private const string DesignFull = "design-plate-a1b2c3", DesignCompact = "design-plate-compact-d4e5f6";
+    private static NativeGraphicsTemplate DesignTemplate(string id, int version, string tileName, params string[] fields) =>
+        Template(id, tileName, fields) with { TemplateVersion = version, Pack = null };
+    private static GraphicsPlaylistRow Designed(GraphicsPlaylistRow row, int fullVersion, int compactVersion) =>
+        row with { TemplateId = DesignFull, TemplateVersion = fullVersion, TileCompact = new GraphicsTemplateRef(DesignCompact, compactVersion) };
+
+    /// <summary>The linked pair in the core (full v3 and v4, compact v2 and v3) and in the show document, before the first playlist save.</summary>
+    private async Task SeedDesigns()
+    {
+        _state = _state with { Templates = [.. _state.Templates,
+            DesignTemplate(DesignFull, 3, "full", "name", "title"), DesignTemplate(DesignFull, 4, "full", "name", "title"),
+            DesignTemplate(DesignCompact, 2, "compact", "name"), DesignTemplate(DesignCompact, 3, "compact", "name")] };
+        GraphicsDesign Design(string designId, string templateId, int version, string variant, string partner) =>
+            new(designId, designId, "lower-third", templateId, version, JsonSerializer.SerializeToElement(new { templateId, templateVersion = version }), [], DateTimeOffset.UnixEpoch) {
+                TileName = new GraphicsDesignTileName(variant, partner) };
+        Directory.CreateDirectory(_directory);
+        await new GraphicsDocumentStore(Path.Combine(_directory, "show.json")).SaveAsync(new GraphicsShowDocument {
+            Designs = [Design("plate-full", DesignFull, 4, "full", "plate-compact"), Design("plate-compact", DesignCompact, 3, "compact", "plate-full")] });
+    }
+
+    /// <summary>Ada (titled) and Bo (no title) shown and drawn on the designed pair full v3 + compact v2.</summary>
+    private async Task<GraphicsPlayoutService> ShownOnDesignV3()
+    {
+        await SeedDesigns(); SetSources("Ada", "Bo");
+        var (_, service) = await Build(Designed(Row, 3, 2));
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo", 2, "")]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Draw("Ada", true); Draw("Bo", true);
+        service.Observe(_state); Clear();
+        Assert.Equal((DesignFull, 3), (Find("Ada").TemplateId, Find("Ada").TemplateVersion));
+        Assert.Equal((DesignCompact, 2), (Find("Bo").TemplateId, Find("Bo").TemplateVersion));
+        return service;
+    }
+
+    [Fact] public async Task HiddenPlatesAreRecreatedOnTheDesignedPairAfterSave()
+    {
+        await SeedDesigns(); SetSources("Ada", "Bo");
+        var (_, service) = await Build(TiedRow);
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo", 2, "")]);
+        await service.SyncTileNamesAsync();
+        Assert.Equal(2, _state.Instances.Count);
+        Assert.True(await _library!.SavePlaylistAsync([Designed(TiedRow, 4, 3)]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        // Not on air: each plate is replaced at once, on the pinned pair.
+        Assert.Equal(2, Of("graphics.instance.remove").Length);
+        var creates = Of("graphics.instance.create").ToDictionary(c => c.Body.GetProperty("instanceId").GetString()!, c => c.Body);
+        Assert.Equal(2, creates.Count);
+        Assert.Equal(DesignFull, creates[PlateId("Ada")].GetProperty("templateId").GetString());
+        Assert.Equal(4, creates[PlateId("Ada")].GetProperty("templateVersion").GetInt32());
+        Assert.Equal(DesignCompact, creates[PlateId("Bo")].GetProperty("templateId").GetString());   // no title: the compact design is their plate
+        Assert.Equal(3, creates[PlateId("Bo")].GetProperty("templateVersion").GetInt32());
+        Assert.All(creates.Values, body => {
+            Assert.Equal(DesignCompact, body.GetProperty("tile").GetProperty("compactTemplateId").GetString());
+            Assert.Equal(3, body.GetProperty("tile").GetProperty("compactTemplateVersion").GetInt32());
+        });
+        Assert.Empty(Of("graphics.instance.trigger")); Assert.Empty(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task ArmCreatesTiedPlatesOnTheDesignedPair()
+    {
+        await SeedDesigns(); SetSources("Ada");
+        var (_, service) = await Build(Designed(TiedRow, 4, 3));
+        service.ObserveTileNames([Person("Ada", 1, "CTO")]);
+        var armed = await service.ArmTiedRowsAsync();
+        Assert.True(armed.Accepted, armed.Reason);
+        var create = Assert.Single(Of("graphics.instance.create")).Body;
+        Assert.Equal(DesignFull, create.GetProperty("templateId").GetString());
+        Assert.Equal(4, create.GetProperty("templateVersion").GetInt32());
+        Assert.Equal(DesignCompact, create.GetProperty("tile").GetProperty("compactTemplateId").GetString());
+        Assert.Equal(3, create.GetProperty("tile").GetProperty("compactTemplateVersion").GetInt32());
+    }
+
+    [Fact] public async Task ANewDesignVersionOnAirIsALookChangeAndUpdateIsRefusedWithShowAgain()
+    {
+        var service = await ShownOnDesignV3();
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 4, 2)]), _library.Status);   // plate drawn with design v3; row now pins v4
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        service.Observe(_state);
+        Assert.Equal(3, Find("Ada").TemplateVersion);                                              // the drawn plate keeps its design
+        Assert.True(service.RowDesignChangedOnAir("tile-names"));
+        Assert.False(service.RowDirtyOnAir("tile-names"));
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.False(updated.Accepted);
+        Assert.Equal(GraphicsOperateWords.TileNamesLookShowAgain + ".", updated.Reason);
+        Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Contains("\"target\":\"program\"", StringComparison.Ordinal));
+    }
+
+    [Fact] public async Task ACompactDesignVersionChangeOnAirIsALookChange()
+    {
+        var service = await ShownOnDesignV3();
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 3, 3)]), _library.Status);   // only the compact moves: v2 -> v3
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        // The drawn plates keep the compact they were shown with: an Update would otherwise rebuild Program's compact from the draft.
+        Assert.DoesNotContain(Of("graphics.instance.update"), u => u.Body.TryGetProperty("tile", out _));
+        Assert.All(_state.Instances, i => Assert.Equal(2, i.Tile!.CompactTemplateVersion));
+        service.Observe(_state);
+        Assert.True(service.RowDesignChangedOnAir("tile-names"));
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.False(updated.Accepted);
+        Assert.Contains(GraphicsOperateWords.TileNamesLookShowAgain, updated.Reason);
+        Assert.DoesNotContain(Of("graphics.instance.update"), u => u.Body.GetProperty("target").GetString() == "program");
+    }
+
+    [Fact] public async Task ACompactPinOlderThanTheRowsIsALookChangeWhateverTheDraftSays()
+    {
+        var service = await ShownOnDesignV3();
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 3, 3)]), _library.Status);
+        Change("Ada", i => i with { Tile = i.Tile! with { CompactTemplateVersion = 2 } });            // tile.CompactTemplateVersion 2 vs pair 3
+        service.Observe(_state);
+        Assert.True(service.RowDesignChangedOnAir("tile-names"));
+    }
+
+    [Fact] public async Task PaletteChangeOnADesignedPlateStillGoesOutOnUpdate()
+    {
+        var service = await ShownOnDesignV3();
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 3, 2) with { BrandOverrides = Navy }]), _library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        Assert.All(Of("graphics.instance.update"), u => Assert.Equal("cue", u.Body.GetProperty("target").GetString()));
+        service.Observe(_state);
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+        Assert.True(service.RowDirtyOnAir("tile-names"));
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.True(updated.Accepted, updated.Reason);
+        var program = Of("graphics.instance.update");
+        Assert.Equal(2, program.Length);
+        Assert.All(program, u => {
+            Assert.Equal("program", u.Body.GetProperty("target").GetString());
+            Assert.Equal("#102030FF", u.Body.GetProperty("palette").GetProperty(GraphicsPalette.Primary).GetString());
+        });
+        Assert.All(_state.Instances, i => Assert.True(OnAirNavy(i)));
+    }
+
+    [Fact] public async Task ShowAfterHideCreatesPlatesInTheNewDesign()
+    {
+        var service = await ShownOnDesignV3();
+        Assert.True(await _library!.SavePlaylistAsync([Designed(Row, 4, 3)]), _library.Status);
+        service.Observe(_state);
+        await service.SyncTileNamesAsync();
+        Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
+        service.Observe(_state); Clear();
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        var creates = Of("graphics.instance.create");
+        Assert.Equal(2, creates.Length);
+        Assert.All(creates, c => {
+            Assert.Equal(DesignCompact, c.Body.GetProperty("tile").GetProperty("compactTemplateId").GetString());
+            Assert.Equal(3, c.Body.GetProperty("tile").GetProperty("compactTemplateVersion").GetInt32());
+        });
+        Assert.Equal((DesignFull, 4), (Find("Ada").TemplateId, Find("Ada").TemplateVersion));
+        Assert.Equal((DesignCompact, 3), (Find("Bo").TemplateId, Find("Bo").TemplateVersion));
+        Draw("Ada", true); Draw("Bo", true); service.Observe(_state);
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+    }
+
+    [Fact] public async Task ARenameOfAnArmedCompactDesignPlateSendsNoTitle()
+    {
+        var service = await ShownOnDesignV3();
+        Draw("Bo", false);                                                                              // armed: the group is up, Bo's tile is not drawn
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo Li", 2, "") with { SourceId = "zoom:bo" }]);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        var guarded = Assert.Single(Of("graphics.instance.update"), u => u.Body.TryGetProperty("whileUndrawn", out _)).Body;
+        Assert.Equal(PlateId("Bo"), guarded.GetProperty("instanceId").GetString());
+        Assert.Equal("Bo Li", guarded.GetProperty("fields").GetProperty("name").GetString());
+        Assert.False(guarded.GetProperty("fields").TryGetProperty("title", out _));                   // the compact design has no title variable
+    }
 }

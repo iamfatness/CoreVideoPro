@@ -542,8 +542,13 @@ public sealed partial class GraphicsPlayoutService
             var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
             (templateId, version) = plate.HasTitle ? (pair.Full, pair.FullVersion) : (pair.Compact, pair.CompactVersion);
             (compactId, compactVersion) = (pair.Compact, pair.CompactVersion);
+            // W3: an aired plate also keeps its compact copy (`tile`). The core rebuilds Program's compact from the draft on Update, so moving
+            // the draft to a re-pinned compact design would put the new design on air without its entrance. It waits for Hide and Show
+            // (RowDesignChangedOnAir reports it).
+            var aired = existingPlate is not null && (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending || existingPlate.CueRevision > 0);
+            if (aired && existingPlate!.Tile is { } airedTile) (compactId, compactVersion) = (airedTile.CompactTemplateId, airedTile.CompactTemplateVersion);
             if (existingPlate is not null && (existingPlate.TemplateId != templateId || existingPlate.TemplateVersion != version)) {
-                if (IsPresented(existingPlate) || IsArmed(existingPlate) || existingPlate.ShowPending || existingPlate.CueRevision > 0) (templateId, version) = (existingPlate.TemplateId, existingPlate.TemplateVersion);
+                if (aired) (templateId, version) = (existingPlate.TemplateId, existingPlate.TemplateVersion);
                 else {
                     // Not aired: a title added or removed means the other template. Replace the plate (nothing on screen changes).
                     var removed = await Send("graphics.instance.remove", new() { ["instanceId"] = existingPlate.InstanceId, ["expectedRevision"] = existingPlate.Revision }, cancellation);
