@@ -656,6 +656,9 @@ public static class GraphicsRailLayout
         width is { } value && double.IsFinite(value)
             ? Math.Clamp(value, MinWidth, MaxWidth)
             : DefaultWidth;
+
+    /// <summary>Picture-tile columns for a rail content width: two at 300 px, three from about 560 px (168 px per tile slot incl. the 8 px gap).</summary>
+    public static int TileColumns(double contentWidth) => Math.Clamp((int)((contentWidth + 8) / 168), 2, 3);
 }
 
 public sealed class InMemoryProductionOutputPreferencesStore : IProductionOutputPreferencesStore

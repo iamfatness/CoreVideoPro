@@ -25,6 +25,19 @@ internal static class GraphicsRailLook
     public const double ControlHeight = 26, CardRadius = 8, ControlRadius = 6;
     public const double NameSize = 13, SecondarySize = 11, ControlSize = 12, BadgeSize = 9;
 
+    /// <summary>The picture tile (Direction A): radius 8, a 2 px tally border, a name strip at 12 px (name) over 11 px (state).</summary>
+    public const double TileRadius = 8, TileTallyThickness = 2, TileNameSize = 12, TileStateSize = 11;
+
+    /// <summary>The tile's border colour: red on air, green cued, amber while armed or held (up, waiting), the hairline otherwise.
+    /// Changed (amber Update) never recolours the border: on air stays red and the Update button carries the amber.</summary>
+    public static Brush TallyBorder(CoreVideoPro.MediaCore.Services.GraphicsTileTallyKind kind) => kind switch
+    {
+        CoreVideoPro.MediaCore.Services.GraphicsTileTallyKind.OnAir => StudioBrushes.Air,
+        CoreVideoPro.MediaCore.Services.GraphicsTileTallyKind.Cued => StudioBrushes.Preview,
+        CoreVideoPro.MediaCore.Services.GraphicsTileTallyKind.Armed or CoreVideoPro.MediaCore.Services.GraphicsTileTallyKind.Held => StudioBrushes.Pending,
+        _ => StudioBrushes.Border,
+    };
+
     /// <summary>The rail's one button: a filled Studio control plate with a hairline, 26 px tall.</summary>
     public static Button Button(string label) => Restyle(new Button { Content = label });
 
