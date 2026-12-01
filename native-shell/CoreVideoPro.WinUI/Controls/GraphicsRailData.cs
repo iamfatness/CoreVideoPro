@@ -9,8 +9,9 @@ using Microsoft.UI.Xaml.Controls;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>What the shared data builders need from their host (the rail's DATA cards or the old rail's <see cref="GraphicsPlayoutControl"/>):
-/// the live Studio (null once detached), where a result line goes, the row-text flush that must precede a publish, and a refresh.</summary>
-internal sealed record GraphicsRailDataHost(Func<StudioViewModel?> Studio, Action<string> Status, Func<Task> FlushRowText, Action Refresh);
+/// the live Studio (null once detached), where a result line goes, the row-text flush that must precede a publish (returns null when the text is
+/// saved, else the reason it is not; unset means Publish refuses, never publishes stale text), and a refresh.</summary>
+internal sealed record GraphicsRailDataHost(Func<StudioViewModel?> Studio, Action<string> Status, Func<Task<string?>>? FlushRowText, Action Refresh);
 
 /// <summary>The DATA cards' behaviour without any XAML (so it runs headless in tests): the words, the enabled rules and the operator-path
 /// calls. The old rail and the new cards share every one of these, so they cannot disagree.</summary>
@@ -27,6 +28,29 @@ internal sealed class GraphicsRailDataBehavior
     public Task<ControlInvokeResult> ClockAsync(string rowId, string action) => Run(GraphicsPlayoutActions.PlaylistClock, rowId, action);
     private async Task<ControlInvokeResult> Run(string actionId, params object?[] args) =>
         Invoke is { } invoke ? await invoke(actionId, args) : ControlInvokeResult.Fail("The rail is not attached.");
+
+    internal const string NoFlushReason = "Publish refused: this rail cannot save the row's pending text first, so it would publish stale text.";
+
+    /// <summary>Runs the host's row-text flush before a publish or a stage. Null = go ahead; else the reason to show. No flush wired is a refusal,
+    /// a failed flush is a refusal with its message; neither lets stale text through.</summary>
+    public static async Task<string?> FlushRefusalAsync(Func<Task<string?>>? flush)
+    {
+        if (flush is null) return NoFlushReason;
+        try { return await flush(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "Publish refused: the row text could not be saved. " + ex.Message; }
+    }
+
+    /// <summary>Runs one operator-path call and returns the line to show: "" on success, else the core's error, else "Refused."; any failure but
+    /// out-of-memory becomes its message.</summary>
+    public static async Task<string> RunAsync(Func<Task<ControlInvokeResult>> action)
+    {
+        try
+        {
+            var result = await action();
+            return result.Ok ? "" : result.Error ?? "Refused.";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return ex.Message.Length > 0 ? ex.Message : "Refused."; }
+    }
 
     /// <summary>The Q&amp;A queue header. The count is the shell's: Mukana reports one question up, never a queue length.</summary>
     public static string QueueHeader(GraphicsFeedQuestion? next) => QuestionQueueHeader + (next is null ? " · none waiting" : " · 1 waiting");
@@ -86,7 +110,10 @@ internal sealed class GraphicsRailData : UserControl
 
     internal bool IsAttachedForProbe => _attached is not null;
 
-    private GraphicsRailDataHost Host => new(() => _attached, text => SetStatus(text), () => Task.CompletedTask, Refresh);
+    /// <summary>The host's row-text flush (null = text saved, else the reason it was not). 4.9 must set it to the rail EDIT's flush; unset, Publish and Load refuse.</summary>
+    public Func<Task<string?>>? FlushRowText { get; set; }
+
+    private GraphicsRailDataHost Host => new(() => _attached, text => SetStatus(text), FlushRowText, Refresh);
     private void SetStatus(string text) { if (_status.Text != text) _status.Text = text; _status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible; }
 
     private void OnStudioChanged(object? studio) { if (studio is null) Detach(); else Attach(); }
@@ -180,12 +207,7 @@ internal sealed class GraphicsRailData : UserControl
     /// <summary>A refusal names its reason; a result with no error clears the line.</summary>
     private async Task Run(Func<Task<ControlInvokeResult>> action)
     {
-        try
-        {
-            var result = await action();
-            SetStatus(result.Ok ? "" : result.Error ?? "Refused.");
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { SetStatus(ex.Message); }
+        SetStatus(await GraphicsRailDataBehavior.RunAsync(action));
         Refresh();
     }
 
@@ -340,7 +362,7 @@ internal sealed class GraphicsRailData : UserControl
                 var file = await GraphicsBuilderControl.PickDataFileAsync();
                 if (file is null || !ReferenceEquals(host.Studio(), studio)) return;
                 var data = await GraphicsLocalData.ReadAsync(file.Path, binding.KeyColumn);
-                await host.FlushRowText();
+                if (await GraphicsRailDataBehavior.FlushRefusalAsync(host.FlushRowText) is { } stale) { host.Status(stale); return; }
                 host.Status((await studio.GraphicsPlayout.StageDataAsync(row.Id, binding, data)).Reason);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { host.Status(ex.Message); }
@@ -356,7 +378,7 @@ internal sealed class GraphicsRailData : UserControl
             reload.IsEnabled = publish.IsEnabled = false;
             try
             {
-                await host.FlushRowText();
+                if (await GraphicsRailDataBehavior.FlushRefusalAsync(host.FlushRowText) is { } stale) { host.Status(stale); return; }
                 var result = await studio.GraphicsPlayout.PublishDataAsync(row.Id);
                 host.Status(result.Reason);
             }

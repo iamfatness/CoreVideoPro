@@ -11,7 +11,7 @@ public sealed partial class GraphicsPlayoutControl
     internal const string QuestionQueueHeader = GraphicsRailDataBehavior.QuestionQueueHeader;
     private bool _questionQueueExpanded = true;
 
-    private GraphicsRailDataHost DataHost => new(() => _attached, text => _status.Text = text, () => _rowText.Flush(), Refresh);
+    private GraphicsRailDataHost DataHost => new(() => _attached, text => _status.Text = text, async () => { await _rowText.Flush(); return null; }, Refresh);
 
     private FrameworkElement QuestionQueue(GraphicsPlaylistRow row) =>
         GraphicsRailData.QuestionQueue(DataHost, row, () => _questionQueueExpanded, open => _questionQueueExpanded = open);

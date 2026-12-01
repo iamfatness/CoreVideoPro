@@ -119,4 +119,46 @@ public sealed class GraphicsRailBrandingTests
         Assert.Equal(["graphics.row.toggle [qa]", "graphics.row.update [qa]", "graphics.playlist.clock [cd,start]"], calls);
         Assert.False((await new GraphicsRailDataBehavior().ToggleAsync("qa")).Ok); // detached: refused, never silent
     }
+
+    [Fact]
+    public async Task AnyFailureButOutOfMemoryBecomesTheRefusalText()
+    {
+        var model = new GraphicsRailSwitchModel { Invoke = (_, _) => throw new ArgumentException("bad row") };
+        await model.ClickAsync("logo", Tally(GraphicsTileTallyKind.None));
+        Assert.Equal("bad row", model.Reason);
+        var quiet = new GraphicsRailSwitchModel { Invoke = (_, _) => throw new TimeoutException("") };
+        await quiet.ClickAsync("logo", Tally(GraphicsTileTallyKind.None));
+        Assert.Equal("Refused.", quiet.Reason);
+        var oom = new GraphicsRailSwitchModel { Invoke = (_, _) => throw new OutOfMemoryException() };
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => oom.ClickAsync("logo", Tally(GraphicsTileTallyKind.None)));
+    }
+
+    [Fact]
+    public async Task DataCardRunSurfacesEveryFailureAsAReason()
+    {
+        Assert.Equal("", await GraphicsRailDataBehavior.RunAsync(() => Task.FromResult(ControlInvokeResult.Success)));
+        Assert.Equal("No slot", await GraphicsRailDataBehavior.RunAsync(() => Task.FromResult(ControlInvokeResult.Fail("No slot"))));
+        Assert.Equal("Refused.", await GraphicsRailDataBehavior.RunAsync(() => Task.FromResult(new ControlInvokeResult(false))));
+        Assert.Equal("boom", await GraphicsRailDataBehavior.RunAsync(() => throw new FormatException("boom")));
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => GraphicsRailDataBehavior.RunAsync(() => throw new OutOfMemoryException()));
+    }
+
+    [Fact]
+    public async Task PublishRefusesWhenNoRowTextFlushIsWired()
+    {
+        var reason = await GraphicsRailDataBehavior.FlushRefusalAsync(null);
+        Assert.False(string.IsNullOrEmpty(reason));
+        Assert.Contains("stale", reason);
+    }
+
+    [Fact]
+    public async Task PublishProceedsOnlyAfterTheHostFlushSucceeds()
+    {
+        var flushed = 0;
+        Assert.Null(await GraphicsRailDataBehavior.FlushRefusalAsync(() => { flushed++; return Task.FromResult<string?>(null); }));
+        Assert.Equal(1, flushed);
+        Assert.Equal("Row text is invalid", await GraphicsRailDataBehavior.FlushRefusalAsync(() => Task.FromResult<string?>("Row text is invalid")));
+        var thrown = await GraphicsRailDataBehavior.FlushRefusalAsync(() => throw new IOException("disk full"));
+        Assert.Contains("disk full", thrown);
+    }
 }

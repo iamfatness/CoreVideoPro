@@ -46,7 +46,7 @@ internal sealed class GraphicsRailSwitchModel
             var result = Invoke is { } invoke ? await invoke(GraphicsPlayoutActions.RowToggle, [rowId]) : ControlInvokeResult.Fail("The rail is not attached.");
             if (!result.Ok) _clickError = result.Error ?? "Refused.";
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { _clickError = ex.Message; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { _clickError = ex.Message.Length > 0 ? ex.Message : "Refused."; }
         Apply(current);
     }
 
