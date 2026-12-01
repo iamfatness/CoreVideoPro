@@ -44,4 +44,19 @@ public sealed class GraphicsTileNamesDesignPinTests
     }
     [Fact] public void KeepPreservesTheCompactPin() =>
         Assert.Equal(new GraphicsTemplateRef("design-c-a1b2c3", 1), GraphicsTileNamesEdits.Keep(TileRow(), TileRow() with { TileCompact = new("design-c-a1b2c3", 1) }).TileCompact);
+    [Fact] public void TileCompactIsNullOnEveryOtherRowKind() {
+        var pin = new GraphicsTemplateRef("design-x-a1b2c3", 1);
+        var web = new GraphicsPlaylistRow { Id = "w", Kind = GraphicsPlaylistRow.WebPage, Name = "Web", BrowserSourceId = "browser-1" };
+        var caption = new GraphicsPlaylistRow { Id = "c", Kind = GraphicsPlaylistRow.Caption, Name = "Caption" };
+        Assert.True(web.IsValid); Assert.True(caption.IsValid);
+        Assert.False((web with { TileCompact = pin }).IsValid);
+        Assert.False((caption with { TileCompact = pin }).IsValid);
+        foreach (var kind in new[] { GraphicsPlaylistRow.Guest, GraphicsPlaylistRow.Title, GraphicsPlaylistRow.Logo, GraphicsPlaylistRow.LiveBug, GraphicsPlaylistRow.Sponsor })
+            Assert.False((TitleRow() with { Kind = kind, TileCompact = pin }).IsValid, kind);
+    }
+    [Fact] public void KeepTakesTheCompactPinFromTheEditedRowNotTheSavedOne() {
+        var saved = TileRow() with { TileCompact = new("design-old-a1b2c3", 1) };
+        Assert.Equal(new GraphicsTemplateRef("design-new-a1b2c3", 2), GraphicsTileNamesEdits.Keep(saved, TileRow() with { TileCompact = new("design-new-a1b2c3", 2) }).TileCompact);
+        Assert.Null(GraphicsTileNamesEdits.Keep(saved, TileRow()).TileCompact);
+    }
 }

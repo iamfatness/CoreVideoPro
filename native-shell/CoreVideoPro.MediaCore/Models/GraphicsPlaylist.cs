@@ -132,7 +132,7 @@ public sealed record GraphicsPlaylistRow
     private bool ValidTileCompact() => TileCompact is null || GraphicsDesignIds.IsDesignTemplateId(TemplateId) && GraphicsDesignIds.IsDesignTemplateId(TileCompact.TemplateId) && TileCompact.TemplateVersion >= 1;
     /// <summary>P4 ruling 13: only on a Tile names row (the list itself is bounded by normalization).</summary>
     private bool ValidHiddenSourceIds() => HiddenSourceIds is null || Kind == TileNames;
-    private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
+    private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && TileCompact is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
     public static bool ValidVariants(IReadOnlyList<GraphicsPlaylistVariant>? variants) => variants is not null && variants.Count <= 64 &&
         variants.All(v => v is { IsValid: true }) && variants.Select(v => v.Id).Distinct(StringComparer.Ordinal).Count() == variants.Count;
 
