@@ -1373,6 +1373,14 @@ class D3D11Compositor final : public ICompositor {
       initError_ = "CreateBlendState (premultiplied) failed.";
       return;
     }
+    // NDI graphics key under Fade to black: scales the finished key,
+    // colour and alpha alike, by (1 - source alpha). Source colour is unused.
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    if (FAILED(device_->CreateBlendState(&blendDesc, keyFadeBlendState_.put()))) {
+      initError_ = "CreateBlendState (key fade) failed.";
+      return;
+    }
 
     D3D11_RASTERIZER_DESC rasterDesc{};
     rasterDesc.FillMode = D3D11_FILL_SOLID;
@@ -3793,6 +3801,7 @@ class D3D11Compositor final : public ICompositor {
   }
   ComPtrLite<ID3D11BlendState> blendState_;
   ComPtrLite<ID3D11BlendState> premultipliedBlendState_;
+  ComPtrLite<ID3D11BlendState> keyFadeBlendState_;
   ComPtrLite<ID3D11RasterizerState> rasterizerState_;
   struct GraphicsSourceDraw { std::string id; uint64_t generation = 0; };
   std::array<GraphicsSourceDraw, 256> graphicsSourceDraws_;
@@ -3968,18 +3977,21 @@ class D3D11Compositor final : public ICompositor {
     context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
     context_->RSSetState(rasterizerState_.get());
     backdropsEnabled_ = false;  // P9: no true backdrop exists in a key (drawBackdrops)
-    // The key is Program-derived: Fade to black takes the graphics off it too.
-    // Fully black leaves the key transparent; mid-fade each graphic carries
-    // (1 - black) of its opacity, as it does under the black on Program.
-    float keep = 1.f;
-    for (const auto& layer : layers)
-      if (layer.plan.programBlackout) keep = (std::min)(keep, 1.f - compositorLayerOpacity(layer.plan));
+    const ResolvedLayer* blackout = nullptr;
     for (const auto& layer : layers) {
-      if (!graphicsKeyLayerSelected(layer.plan) || keep <= 0.f) continue;
-      if (keep >= 1.f) { drawLayer(layer, plan); continue; }
-      auto dimmed = layer;
-      dimmed.plan.opacity *= keep;
-      drawLayer(dimmed, plan);
+      if (layer.plan.programBlackout) blackout = &layer;
+      if (!graphicsKeyLayerSelected(layer.plan)) continue;
+      drawLayer(layer, plan);
+    }
+    // The key is Program-derived: Fade to black takes the graphics off it too.
+    // The FINISHED key (premultiplied fill and alpha) is scaled once by
+    // (1 - black): dst *= 1 - srcAlpha. Fading each graphic separately made
+    // overlapping graphics key too opaque mid-fade. Fully black -> transparent.
+    if (blackout && keyFadeBlendState_) {
+      const float black = compositorLayerOpacity(blackout->plan);
+      context_->OMSetBlendState(keyFadeBlendState_.get(), nullptr, 0xffffffffu);
+      drawSolidQuad(*blackout, plan, {0.f, 0.f, 1.f, 1.f}, 0xff000000u, black);
+      context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
     }
     backdropsEnabled_ = true;
     // Leave the Program target bound again for whatever follows this tick.

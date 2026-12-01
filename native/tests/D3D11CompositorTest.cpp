@@ -1666,6 +1666,61 @@ TEST(D3D11Compositor, FadeToBlackCoversOnAirGraphicsAtEveryOpacity) {
   EXPECT_EQ(rig.render(faded(false)).preview.bgra, unfaded.preview.bgra);
 }
 
+// Review (FTB over graphics): the key is faded as ONE finished composite, not
+// graphic by graphic. Two overlapping graphics at half black: every key pixel
+// carries half the unfaded key's alpha (fading each graphic separately made
+// the overlap ~0.75 instead of 0.5), and the straight colour is unchanged.
+TEST(D3D11Compositor, FadeToBlackFadesTheFinishedGraphicsKeyOnce) {
+  KeyRig rig;
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  corevideo::core::ProgramBlackout fade;
+  const auto overlapping = [&] {
+    auto plan = rig.plan(true);
+    for (size_t i = 0, n = plan.layers.size(); i < n; ++i) {
+      if (plan.layers[i].graphicsInstanceId.empty()) continue;
+      auto second = plan.layers[i];
+      second.layerId += ":second";
+      second.order += 1;
+      second.rect.x += second.rect.width * 0.25f;  // overlaps the first by 75%
+      plan.layers.push_back(second);
+      break;
+    }
+    fade.append(plan);
+    return plan;
+  };
+  const auto keyedReady = [&](corevideo::modules::GraphicsKeySelection& key) {
+    corevideo::modules::ProgramFrame program;
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      if (!rig.keyed(overlapping(), program, key)) return false;
+      if (std::find(program.warnings.begin(), program.warnings.end(), "graphics-preparing") == program.warnings.end()) return true;
+    } while (std::chrono::steady_clock::now() < limit);
+    return false;
+  };
+  corevideo::modules::GraphicsKeySelection unfaded, half;
+  ASSERT_TRUE(keyedReady(unfaded));
+  fade.set(true); fade.advance(150);
+  ASSERT_TRUE(keyedReady(half));
+  const auto& a = *unfaded.frame.bgra;
+  const auto& b = *half.frame.bgra;
+  ASSERT_EQ(a.size(), b.size());
+  size_t alphaWrong = 0, colourWrong = 0, overlapPixels = 0;
+  for (size_t i = 0; i < a.size(); i += 4) {
+    const int expected = static_cast<int>(std::lround(a[i + 3] * 0.5));
+    if (std::abs(static_cast<int>(b[i + 3]) - expected) > 2) ++alphaWrong;
+    if (a[i + 3] >= 250) ++overlapPixels;  // only overlapping graphics reach ~255 (one peaks ~253)
+    if (b[i + 3] >= 64)
+      for (const size_t c : {size_t{0}, size_t{1}, size_t{2}})
+        if (std::abs(static_cast<int>(a[i + c]) - static_cast<int>(b[i + c])) > 4) { ++colourWrong; break; }
+  }
+  std::printf("[ftb-key-test] overlap=%zu alphaWrong=%zu colourWrong=%zu\n", overlapPixels, alphaWrong, colourWrong);
+  EXPECT_GT(overlapPixels, 100u);
+  EXPECT_EQ(0u, alphaWrong);
+  EXPECT_EQ(0u, colourWrong);
+}
+
 // Review item 2: a rig that cannot be built is retried for the same size only
 // every 5 s and logged once per size; it must not rebuild a D3D device on the
 // render thread every tick.

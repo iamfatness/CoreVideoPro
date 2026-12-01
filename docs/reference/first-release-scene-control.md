@@ -48,8 +48,8 @@ global graphics. That layer carries `programBlackout`, and `sortCompositorRender
 ranks it above every semantic depth (graphics, lower thirds, captions): depth sorts
 before `order`, so an INT_MAX order alone left graphics drawn over the black (owner
 bug, 1.3.0). Every Program-derived output (vcam, recording, stream, NDI, the PGM
-multiview cell) and the NDI graphics key (transparent when black, graphics at
-`1 - black` opacity mid-fade) follow; graphics keep running underneath. Preview, source ISOs, audio, and running output sessions are
+multiview cell) and the NDI graphics key (the finished key, fill and alpha, scaled
+once by `1 - black` on the GPU; transparent when black) follow; graphics keep running underneath. Preview, source ISOs, audio, and running output sessions are
 unchanged. Taking another scene while black does not release the blackout. The
 RC button has a black fill with no visible text and a red outline when black is selected. No saved
 preference automatically engages FTB; a new media-core session starts clear.
