@@ -1,6 +1,7 @@
 #pragma once
 #include "graphics/GraphicsInstanceThumbnails.h"
 #include "graphics/GraphicsTemplate.h"
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -55,6 +56,8 @@ class GraphicsTemplateRegistry {
   bool loadBuiltInPacks(const std::string& dir);
   // A shared immutable lease: a stalled worker cannot stall a frame.
   std::shared_ptr<const Publication> poll() const;
+  // How many tile-name plate admission figures were computed (each one once per definition, not per publish).
+  uint64_t plateAdmissionComputations() const { std::lock_guard<std::mutex> lock(mutex_); return plateComputations_; }
   // `palette` (token -> #RRGGBBAA, already validated; null/empty = the
   // reference appearance) is what declarative thumbnails render with. A new
   // palette re-renders them (compatibility presets ignore it) and bumps
@@ -112,6 +115,9 @@ class GraphicsTemplateRegistry {
   std::deque<std::shared_ptr<Job>> jobs_, history_;
   std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions_;
   size_t documentBytes_ = 0;
+  // W3 3.2: a tile-name plate's admission bytes, cached by definition hash next to manifestHash; recomputed only when the definition changes.
+  std::map<std::pair<std::string, int>, std::pair<std::array<uint8_t, 32>, uint64_t>> plateBytes_;
+  uint64_t plateComputations_ = 0;
   std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> assetPool_;
   std::map<std::pair<std::string, int>, std::string> origins_;
   uint64_t assetBytes_ = 0;

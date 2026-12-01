@@ -196,10 +196,15 @@ void GraphicsTemplateRegistry::publishLocked() {
       if (const auto variant = metadata->getString("tileName"); variant == "full" || variant == "compact") {
         row["tileName"] = variant;
         // W3 3.2: what the preparation cache admits this plate with at its own bounds (a 1920x1080 canvas), so the shell's
-        // 16 + 16 budget check uses the measured figure. Computed here on the publishing (package) thread from the loaded
+        // 16 + 16 budget check uses the measured figure. Computed once per definition (cached by its hash) on the publishing (package) thread from the loaded
         // definition, never on the render thread; the row is cached, so it is not recomputed until the row changes.
-        GraphicsTemplateInput input; input.definition = definition;
-        row["plateAdmissionBytes"] = double(overlayAdmissionBytes(&input, int(definition->width()), int(definition->height())));
+        auto& cached = plateBytes_[key];
+        if (cached.second == 0 || cached.first != definition->hash()) {
+          GraphicsTemplateInput input; input.definition = definition;
+          cached = {definition->hash(), overlayAdmissionBytes(&input, int(definition->width()), int(definition->height()))};
+          ++plateComputations_;
+        }
+        row["plateAdmissionBytes"] = double(cached.second);
       }
     std::string hash; static constexpr char hex[] = "0123456789abcdef";
     for (auto byte : definition->hash()) { hash += hex[byte >> 4]; hash += hex[byte & 15]; }

@@ -108,6 +108,23 @@ Json manifestWithId(const std::string& id) {
 }
 }  // namespace
 
+TEST(GraphicsBuiltInPacks, PlateAdmissionBytesAreComputedOncePerDefinitionNotPerPublish) {
+  GraphicsTemplateRegistry registry;
+  ASSERT_TRUE(registry.loadBuiltInPacks(utf8(kShippedPacks)));
+  std::shared_ptr<const GraphicsTemplateRegistry::Publication> published;
+  ASSERT_TRUE(waitFor([&] { published = registry.poll(); 
+    const auto& packs = published->packs.asArray();
+    if (packs.size() < 7) return false;
+    for (const auto& pack : packs) if (pack.getString("state") != "ready") return false;
+    return true; }));
+  const auto computed = registry.plateAdmissionComputations();
+  EXPECT_EQ(14u, computed) << "one per shipped tile-name template";
+  // A republish that changes no definition (library thumbnails) recomputes nothing.
+  ASSERT_TRUE(registry.requestThumbnails());
+  ASSERT_TRUE(waitFor([&] { return registry.poll() != published; }));
+  EXPECT_EQ(computed, registry.plateAdmissionComputations());
+}
+
 TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) {
   GraphicsTemplateRegistry registry;
   const auto before = registry.poll();
