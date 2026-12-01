@@ -411,6 +411,8 @@ public static class GraphicsShowImportPlanner
                 var notes = new List<string>();
                 var row = Remap(original, designMap, dataMap, colMap, sceneChoice, notes);
                 var match = baseline.FirstOrDefault(r => Norm(r.Name) == Norm(row.Name));
+                // A row that is not Tile names never replaces the Tile names row by name (that converted it, owner bug 2026-11-30): it arrives as new.
+                if (match is { Kind: GraphicsPlaylistRow.TileNames } && row.Kind != GraphicsPlaylistRow.TileNames) match = null;
 
                 // One row drives one graphic: an incoming Caption, Tile names, Web page (same browser source) or show-engine feed row whose graphic a
                 // row here already drives can only replace that row or be skipped. When that row was itself brought by this import, it is refused.

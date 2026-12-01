@@ -1064,9 +1064,10 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         Assert.Empty(Commands); Assert.Empty(service.Strip.OnPreview);
         // A layout naming a playlist row that no longer exists is refused before the scene is touched.
         _sceneSelects.Clear();
-        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Where(r => r.Id != "logo").ToArray()), library.Status);
+        // (Passing the layouts keeps the reference: a plain save that drops a row takes it out of the layouts, owner bug 2026-11-30.)
+        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Where(r => r.Id != "logo").ToArray(), library.Document.ShotLayouts), library.Status);
         var broken = await service.CueLayoutAsync("open", SelectScene, programSubject: null);
-        Assert.False(broken.Accepted); Assert.Contains("'logo'", broken.Reason); Assert.Empty(_sceneSelects); Assert.Empty(Commands);
+        Assert.False(broken.Accepted); Assert.Equal("Open: this graphic is no longer in the playlist: logo. Edit the layout.", broken.Reason); Assert.Empty(_sceneSelects); Assert.Empty(Commands);
         Assert.False((await service.CueLayoutAsync("no-such-layout", SelectScene, null)).Accepted);
     }
 

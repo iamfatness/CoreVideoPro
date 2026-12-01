@@ -150,6 +150,7 @@ public sealed partial class StudioViewModel
         RefreshTileNames(_graphicsPlayout);
         MaybeMigrateTileNames();
         MaybeMigrateNameEachTile();
+        MaybeRepairTileNames();
         ReconcileLegacyNameLines();
         var tied = GalleryNameEachTile;
         if (tied != _galleryNameTied) { _galleryNameTied = tied; OnPropertyChanged(nameof(GalleryNameEachTile)); }
@@ -207,6 +208,53 @@ public sealed partial class StudioViewModel
         finally { _tileNamesMigrationRunning = false; }
     }
     private bool _tileNamesMigrationRunning;
+
+    // ---- Tile names repair (owner bug 2026-11-30), once per show ---------------------------------
+    private bool _tileNamesRepairAttempted;
+
+    /// <summary>Runs <see cref="GraphicsTileNamesRepair"/> once per show, after the P2 and P4 migrations have finished (all three save the
+    /// playlist) and once the template catalog is known (it decides what a tile name style is). Backed up first, logged line by line, never
+    /// touching Program (a row on air or cued waits for the next launch). A hosted, read-only console does not run it.</summary>
+    internal void MaybeRepairTileNames()
+    {
+        if (_tileNamesRepairAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        var document = GraphicsLibrary.Document;
+        if (document.TileNamesRepaired) return;
+        if (_bridge.LastSnapshot?.Graphics?.TemplateSummary is not { Count: > 0 } catalog) return;
+        if (_tileNamesMigrationRunning || TileNamesSceneMigration.WaitsForTileNamesMigration(false, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.Playlist.Count, document.ShotLayouts.Count)) return;
+        if (!document.NameEachTileMigrated && !_nameEachTileMigrationAttempted) return;
+        if (_bridge.Supervisor.HostedReadOnly)
+        {
+            _tileNamesRepairAttempted = true;
+            LaunchLog.Write("graphics: Tile names repair: not run: this console is a read-only host of a running show. It runs from the first writable console.");
+            return;
+        }
+        _tileNamesRepairAttempted = true;
+        if (!PreUpgradeBackupReady("graphics: Tile names repair")) return;
+        _ = RepairTileNamesAsync(catalog);
+    }
+
+    private async Task RepairTileNamesAsync(IReadOnlyList<NativeGraphicsTemplate> catalog)
+    {
+        try
+        {
+            var strip = GraphicsPlayout.Strip;
+            bool OnAir(string rowId) => strip.OnProgram.Any(i => i.RowId == rowId) || strip.OnPreview.Any(i => i.RowId == rowId) ||
+                strip.Armed.Any(i => i.RowId == rowId) || strip.Held.Any(i => i.RowId == rowId);
+            (string, int) Default()
+            {
+                var id = GraphicsDefaultTileNameTemplate();
+                return (id, catalog.Where(t => t.TemplateId == id).Select(t => t.TemplateVersion).DefaultIfEmpty(1).Max());
+            }
+            var notice = await GraphicsTileNamesRepair.ApplyAsync(GraphicsLibrary, catalog, Default, OnAir,
+                line => LaunchLog.Write("graphics: Tile names repair: " + line), DateTime.Now);
+            if (notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? WithPreUpgradeBackupNote(notice) : TileNamesMigrationNotice + " " + notice;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"graphics: Tile names repair failed: {ex.Message}");
+        }
+    }
 
     // ---- P4 Task 10 (ruling 10): "Name each tile" becomes a Tile names scene tie, once ------------
     private bool _nameEachTileMigrationAttempted;

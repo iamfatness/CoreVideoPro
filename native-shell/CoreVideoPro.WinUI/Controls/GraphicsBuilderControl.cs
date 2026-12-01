@@ -355,6 +355,8 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 if (ok && _sponsorPath.Length > 0 && _sponsorPath != existing?.ImagePath) ok = await _library.AssignPlaylistImageAsync(row.Id, _sponsorPath);
             } else {
                 if (_session?.Draft is not { } draft || _session.Template is not { } template) { _status.Text = "Pick a look first."; return; }
+                // A Tile names row only takes a tile name style; any other look is refused, never converted (owner bug 2026-11-30).
+                if (GraphicsTileNamesEdits.TemplateRefusal(existing, template) is { } tileRefusal) { _status.Text = tileRefusal; return; }
                 var variants = Kind.Family == "lower-third" ? GraphicsBuilder.ParseNamesList(_names.Text, existing?.Variants, NamesVariableIds()) : [];
                 // Safe area on: the saved placement is inside graphics-safe whatever the drag did (spec 5).
                 if (template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {

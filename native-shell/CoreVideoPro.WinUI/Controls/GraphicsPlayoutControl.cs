@@ -131,7 +131,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             // Manage puts the show's slot settings under the header (P2).
             var headerHost = new StackPanel { Spacing = 8 };
             headerHost.Children.Add(_header);
-            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); headerHost.Children.Add(SceneTieOfferBar()); headerHost.Children.Add(ShowFileBar()); }
+            if (IsManage) { headerHost.Children.Add(_slotSettings); headerHost.Children.Add(_tieConflicts); headerHost.Children.Add(MigrationNoticeBar()); headerHost.Children.Add(LayoutReferencesBar()); headerHost.Children.Add(SceneTieOfferBar()); headerHost.Children.Add(ShowFileBar()); }
             left.Children.Add(headerHost);
             // Shot layouts sit under the Preview/Program strip, above the playlist.
             Grid.SetRow(_layouts, 1); left.Children.Add(_layouts);
@@ -324,7 +324,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
-        SyncMigrationNotice(studio); SyncSceneTieOffer(studio);
+        SyncMigrationNotice(studio); SyncLayoutReferences(studio); SyncSceneTieOffer(studio);
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
@@ -840,6 +840,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (_attached is not { } studio) return;
         // A Web page or Caption row is the only thing that can drive its graphic (P1 final review I1).
         if (row.IsNonInstance) { _status.Text = $"{row.Name}: {GraphicsPlaylistRow.OneRowDrivesThisGraphic}."; return; }
+        if (GraphicsTileNamesEdits.DuplicateRefusal(row) is { } oneRow) { _status.Text = oneRow; return; }
         var rows = studio.GraphicsPlayout.Playlist.ToList();
         var taken = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         var stem = row.Id.Length > 40 ? row.Id[..40].TrimEnd('-') : row.Id; var n = 2; var id = stem + "-copy";
@@ -908,14 +909,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (_attached is not { } studio) return;
         if (RowIsAir(row.Id)) { _status.Text = $"On air: hide it first. {row.Name} is on Program or cued."; return; }
         if (XamlRoot is not { } root) return;
+        var layouts = studio.GraphicsPlayout.Layouts.Where(l => l.RowIds.Contains(row.Id, StringComparer.Ordinal)).Select(l => l.Name).ToArray();
+        var fromLayouts = layouts.Length == 0 ? "" : $" It also leaves shot layout{(layouts.Length == 1 ? "" : "s")} {string.Join(", ", layouts)}.";
         var answer = await GraphicsConfirm.AskAsync(root, $"Remove {row.Name}?",
-            $"This deletes the \"{row.Name}\" row with its text, names list, source mappings and hotkey. It cannot be undone.", GraphicsOperateWords.RemoveGraphic.Replace(" graphic", ""));
+            $"This deletes the \"{row.Name}\" row with its text, names list, source mappings and hotkey.{fromLayouts} It cannot be undone.", GraphicsOperateWords.RemoveGraphic.Replace(" graphic", ""));
         if (answer == GraphicsConfirmAnswer.Blocked) { _status.Text = GraphicsConfirm.BlockedReason("remove " + row.Name); return; }
         if (answer != GraphicsConfirmAnswer.Confirmed) return;
         if (RowIsAir(row.Id)) { _status.Text = $"On air: hide it first. {row.Name} is on Program or cued."; return; } // went to air while the dialog was open
-        var rows = studio.GraphicsPlayout.Playlist.Where(r => r.Id != row.Id).ToArray();
         if (_selectedKey == row.Id || _selectedKey.StartsWith(row.Id + "|", StringComparison.Ordinal)) _selectedKey = "";
-        if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows)) _status.Text = studio.GraphicsLibrary.Status;
+        // One write takes the row out of the playlist and every shot layout, and logs it.
+        await studio.GraphicsLibrary.RemovePlaylistRowAsync(row.Id);
+        _status.Text = studio.GraphicsLibrary.Status;
         Refresh();
     }
 

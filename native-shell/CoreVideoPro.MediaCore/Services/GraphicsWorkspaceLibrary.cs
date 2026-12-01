@@ -17,6 +17,9 @@ public sealed partial class GraphicsWorkspaceLibrary
     public bool Busy { get; private set; }
     public string Status { get; private set; } = "Graphics library has not been loaded.";
     public event EventHandler? Changed;
+    /// <summary>Where every playlist row removal, kind change and newly dangling shot layout reference is written (the shell sets launch.log).
+    /// Loud failures: a row never leaves the playlist without a line.</summary>
+    public Action<string>? Log { get; set; }
     public GraphicsWorkspaceLibrary(GraphicsDocumentStore store, GraphicsWorkspaceSession session) => (_store, _session) = (store, session);
     /// <summary>A one-time copy of the saved document beside it (see <see cref="GraphicsDocumentStore.BackupOnceAsync"/>).</summary>
     public Task<(string? Path, bool Created)> BackupOnceAsync(string tag, DateTime localNow) => _store.BackupOnceAsync(tag, localNow);
@@ -232,9 +235,20 @@ public sealed partial class GraphicsWorkspaceLibrary
         if (Busy) return Fail("A graphics save is in progress. Wait for completion before another edit.");
         document = PruneTemplates(document);
         Busy = true; Changed?.Invoke(this, EventArgs.Empty);
-        try { await _store.SaveAsync(document, cancellation); Document = document; _session.SetPalette(EffectivePalette); Status = success; Changed?.Invoke(this, EventArgs.Empty); return true; }
+        try {
+            await _store.SaveAsync(document, cancellation);
+            var before = Document; Document = document; _session.SetPalette(EffectivePalette); Status = success;
+            LogPlaylistChanges(before, document);
+            Changed?.Invoke(this, EventArgs.Empty); return true;
+        }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException) { return Fail(ex.Message); }
         finally { Busy = false; Changed?.Invoke(this, EventArgs.Empty); }
+    }
+    private void LogPlaylistChanges(GraphicsShowDocument before, GraphicsShowDocument after)
+    {
+        if (Log is not { } log) return;
+        try { foreach (var line in GraphicsLayoutReferences.ChangeLog(before, after)) log(line); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { /* logging never fails a save that is already on disk */ }
     }
     private bool Fail(string reason) { Status = reason; Changed?.Invoke(this, EventArgs.Empty); return false; }
 }

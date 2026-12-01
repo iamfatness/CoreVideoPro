@@ -76,6 +76,10 @@ public sealed record GraphicsShowDocument
     /// matched by name and its rows arrive with their own ties, so the option is never re-read from a file).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NameEachTileMigrated { get; init; }
+    /// <summary>The one-time Tile names repair has run for this show (owner bug 2026-11-30: a Tile names row the builder saved as a Title, or
+    /// removed while a shot layout still names it). Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TileNamesRepaired { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }

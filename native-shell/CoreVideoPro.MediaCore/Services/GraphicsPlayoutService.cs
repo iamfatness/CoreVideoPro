@@ -289,6 +289,7 @@ public sealed partial class GraphicsPlayoutService
     /// (only one of them could be on air after the Take).</summary>
     public string? LayoutBlockedReason(ShotLayout layout)
     {
+        if (GraphicsLayoutReferences.CueRefusal(layout, Playlist) is { } missing) return missing;
         var rows = layout.RowIds.Select(Row).OfType<GraphicsPlaylistRow>().ToArray();
         if (layout.SceneId.Length == 0 && !layout.PlayOutOthers && rows.Length > 0 && rows.Length == layout.RowIds.Count && rows.All(r => IsTileNamesRow(r) && PlatesOf(r.Id).Count == 0)) return NobodyNamedReason;
         return _slotsEnabled ? SlotConflict(layout, rows.Where(r => !r.IsNonInstance).ToArray()) : null;
@@ -329,7 +330,8 @@ public sealed partial class GraphicsPlayoutService
             return Refuse("Cancel the prepared Shot Layout before cueing another.");
         if (layout.RowSettings.Count > 0)
             ReportLayoutProgress(new(layout.Id, "Checking", "", []));
-        // Resolve everything before the first side effect so a broken layout is refused whole.
+        // Resolve everything before the first side effect so a broken layout is refused whole; a missing graphic is named.
+        if (GraphicsLayoutReferences.CueRefusal(layout, Playlist) is { } missing) return Refuse(missing);
         var entries = new List<GraphicsPlaylistEntry>(); var layoutRows = new List<GraphicsPlaylistRow>(); var tileNotes = new List<string>();
         NativeGraphicsState? tileState = null; var tileFree = 0;
         foreach (var rowId in layout.RowIds) {

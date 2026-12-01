@@ -42,7 +42,8 @@ public sealed partial class StudioViewModel
     private GraphicsWorkspaceLibrary CreateGraphicsLibrary()
     {
         var documentPath = GraphicsDocumentPath;
-        var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(documentPath), GraphicsWorkspace);
+        // Every playlist removal, kind change and dangling shot layout reference is written to launch.log (owner bug 2026-11-30: a row vanished silently).
+        var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(documentPath), GraphicsWorkspace) { Log = LaunchLog.Write };
         // Graphics styles slice 1: the app default palette lives beside the show document and is
         // seeded once from the legacy brand kit (a never-edited kit seeds the stock look).
         library.UsePaletteDefaults(new GraphicsPaletteDefaultsStore(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(documentPath))!, "palette-default.json")), () => {

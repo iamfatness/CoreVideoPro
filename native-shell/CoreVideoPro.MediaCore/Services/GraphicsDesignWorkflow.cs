@@ -164,6 +164,9 @@ public sealed class GraphicsDesignWorkflow
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: open the design again, then Save to playlist." };
         var rows = _library.Document.Playlist;
         var target = zoomLowerThirds ? rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.Guest) : rows.FirstOrDefault(r => r.TemplateId == design.TemplateId);
+        // A Tile names row only takes a tile name style; a design is never one, so the row is left as it is (owner bug 2026-11-30).
+        if (GraphicsTileNamesEdits.TemplateRefusal(target, template) is { } refusal)
+            return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: " + refusal };
         var row = PlaylistRow(design, template, draft, rows, target);
         if (zoomLowerThirds && row.Kind != GraphicsPlaylistRow.Guest) row = row with { Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
         if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row)))

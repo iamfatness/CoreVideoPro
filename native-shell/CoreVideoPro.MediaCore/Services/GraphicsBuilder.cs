@@ -79,14 +79,19 @@ public static partial class GraphicsBuilder
         double? motionSpeed = null)
     {
         var list = variants ?? [];
+        // A Tile names row stays one (owner bug 2026-11-30): no names list, no Sources following; its kind, hidden people, slot and
+        // ties are put back by GraphicsTileNamesEdits.Keep below. Callers refuse a look that is not a tile name style first.
+        var tileNames = existing?.Kind == GraphicsPlaylistRow.TileNames;
+        if (tileNames) { list = []; followSources = false; }
         if (list.Count > 0) followSources = false; // a names list is the binding
         var fields = draft.Fields.ValueKind == JsonValueKind.Object
             ? draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal)
             : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var trimmed = name.Trim(); if (trimmed.Length == 0) trimmed = template.Name; if (trimmed.Length > 128) trimmed = trimmed[..128];
-        var rowKind = kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
+        var rowKind = tileNames ? GraphicsPlaylistRow.TileNames
+            : kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
         var hasClock = template.Family == "clock" || template.Fields.Any(f => f.Id == "time");
-        return new GraphicsPlaylistRow {
+        return GraphicsTileNamesEdits.Keep(existing, new GraphicsPlaylistRow {
             Id = existing?.Id ?? NewRowId(trimmed, rows),
             Kind = rowKind, Name = trimmed,
             Hotkey = GraphicsPlaylistRow.ValidHotkey(hotkey) ? hotkey : "",
@@ -102,7 +107,7 @@ public static partial class GraphicsBuilder
             Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : null,
             Stack = existing?.Stack ?? false,
             SceneTies = existing?.SceneTies,
-        };
+        });
     }
 
     /// <summary>Rows with <paramref name="row"/> inserted or replaced by id; a new row goes before

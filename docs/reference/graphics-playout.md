@@ -1305,6 +1305,34 @@ The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) puts one designe
 It is no longer a stub: see "Smart tile names (P4)" below for who gets a plate, the name source, Update, compact plates, layouts,
 ties and the Source menu items.
 
+**A Tile names row stays one through every edit (owner bug 2026-11-30, 1.3.0 test build).** Opening the row in the builder
+and saving used to turn it into a plain Title lower third (`GraphicsBuilder.RowFrom` recomputed the kind from the builder's
+lower-third shelf), dropping its plates, slot and hidden people. Now `GraphicsTileNamesEdits.Keep` puts back the kind, id,
+`HiddenSourceIds`, slot and scene ties in `RowFrom` (builder and design re-pin); the builder and `GraphicsDesignWorkflow` refuse a
+look that is not a full tile name style (`tileName: "full"`, else a `-tile-name` id) with "Tile names can only use a tile name
+style…", never converting; Duplicate refuses (`DuplicateRefusal`); an import row of another kind never replaces the Tile names
+row by name (it arrives as new); and `SavePlaylistAsync` refuses any save that changes the saved Tile names row's kind or moves
+it to a non-tile-name template (`GraphicsTileNamesEdits.SaveRefusal`), whatever path built the rows.
+
+**No row leaves silently; no layout dangles.** `GraphicsWorkspaceLibrary.Log` (the shell sets `LaunchLog.Write`) gets a
+`graphics: playlist: …` line for every removed row, kind change, layout that lost a graphic and newly dangling layout reference
+(`GraphicsLayoutReferences.ChangeLog`, run after every successful save). A playlist save that drops a row takes it out of every
+shot layout in the same write (`WithoutRows`); Remove graphic is `RemovePlaylistRowAsync` and its confirm names the layouts it
+leaves. A layout that already names a missing graphic (older shows) is refused at Cue and Take before any side effect, with the
+graphics named (`GraphicsLayoutReferences.CueRefusal`, also `LayoutBlockedReason`), and Manage shows a flag
+(`ManageNotice`) with **Recreate Tile names** when the missing id is `tile-names*` and the show has no Tile names row: an explicit
+operator action that adds a fresh, untied Tile names row under that id (`RecreateTileNamesRowAsync`); nothing is shown.
+`SaveShotLayoutsAsync` still refuses any layout list naming a missing row (shared Mac vector
+"missing-row-in-another-layout-blocks-save"); saving the broken layout from the layout editor drops its missing ids.
+
+**Startup repair (once per show, `TileNamesRepaired`).** `GraphicsTileNamesRepair` runs after the P2 and P4 migrations once the
+template catalog is known: a row on a tile name template whose kind is not Tile names gets its kind back (id, name, hotkey, style
+kept; fields, placement, Sources mappings cleared), and if the show still has no Tile names row but a layout names a missing
+`tile-names*` id, a Tile names row is recreated on the default pack's tile name template. One copy is written first
+(`<doc>.tile-names-repair-<stamp>.bak`; a failed copy stops it), rows and the flag are saved in one write, every line goes to
+launch.log ("graphics: Tile names repair: …") and the notice to Manage. A row that is on Program, Preview, armed or held is left
+for the next launch (flag stays false). It never shows anything and never touches Program; a read-only hosted console skips it.
+
 ## Row thumbnails
 
 Rail and Manage rows show a 64x36 picture of what Show would draw. The core renders it (`graphics-template-thumbnail`, at most

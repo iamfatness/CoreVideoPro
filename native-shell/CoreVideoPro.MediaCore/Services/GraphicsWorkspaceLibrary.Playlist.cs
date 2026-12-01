@@ -85,7 +85,8 @@ public sealed partial class GraphicsWorkspaceLibrary
     /// <paramref name="layouts"/> is given it is saved in the same write (the default
     /// playlist installs its preset layouts this way).</summary>
     public async Task<bool> SavePlaylistAsync(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout>? layouts = null,
-        CancellationToken cancellation = default, bool? tileNamesMigrated = null, bool? sceneTieOfferDismissed = null, bool? nameEachTileMigrated = null)
+        CancellationToken cancellation = default, bool? tileNamesMigrated = null, bool? sceneTieOfferDismissed = null, bool? nameEachTileMigrated = null,
+        bool? tileNamesRepaired = null)
     {
         await LoadAsync();
         // A row whose only fault is its scene ties (an "Only in" row that gained a names list or became a Guest row) is refused with the
@@ -97,7 +98,11 @@ public sealed partial class GraphicsWorkspaceLibrary
         // One row drives one graphic (P1 final review I1): one row per feed, a Web page row per browser source, one Caption and one Tile names
         // row per show. The import planner applies the same rules (GraphicsPlaylistRules).
         if (GraphicsPlaylistRules.Refusal(rows) is { } rule) return Fail(rule + " Previous playlist retained.");
+        // A Tile names row stays one whatever path rebuilt it (owner bug 2026-11-30: the builder saved it as a Title).
+        if (GraphicsTileNamesEdits.SaveRefusal(Document.Playlist, rows, _session.State?.Templates) is { } tile) return Fail(tile + " Previous playlist retained.");
         if (layouts is not null && !ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous playlist retained.");
+        // A row this save drops leaves the shot layouts in the same write (never a layout naming a graphic that is gone); Save logs both.
+        layouts ??= GraphicsLayoutReferences.WithoutRows(Document.ShotLayouts, Document.Playlist.Select(r => r.Id).Where(id => rows.All(r => r.Id != id)).ToArray());
         var templates = Document.Templates.ToList();
         foreach (var key in rows.Where(r => r.TemplateId.Length > 0).Select(r => (Id: r.TemplateId, Version: r.TemplateVersion))
                      .Concat(rows.Where(r => r.Image is not null).Select(r => (Id: r.Image!.TemplateId, Version: r.Image.TemplateVersion))).Distinct()) {
@@ -110,8 +115,37 @@ public sealed partial class GraphicsWorkspaceLibrary
         }
         return await Save(Document with { Playlist = rows.ToArray(), Templates = templates, ShotLayouts = layouts?.ToArray() ?? Document.ShotLayouts,
             TileNamesMigrated = tileNamesMigrated ?? Document.TileNamesMigrated, SceneTieOfferDismissed = sceneTieOfferDismissed ?? Document.SceneTieOfferDismissed,
-            NameEachTileMigrated = nameEachTileMigrated ?? Document.NameEachTileMigrated },
+            NameEachTileMigrated = nameEachTileMigrated ?? Document.NameEachTileMigrated, TileNamesRepaired = tileNamesRepaired ?? Document.TileNamesRepaired },
             "Playlist saved. Program and Preview are unchanged.", cancellation);
+    }
+
+    /// <summary>Remove graphic (Manage and the row menu): the row leaves the playlist and every shot layout that names it, in one write, and the
+    /// removal is logged. Program and Preview are unchanged (the caller refuses a row that is on air).</summary>
+    public async Task<bool> RemovePlaylistRowAsync(string rowId, CancellationToken cancellation = default)
+    {
+        await LoadAsync();
+        if (Document.Playlist.FirstOrDefault(r => r.Id == rowId) is not { } row) return Fail("That playlist row no longer exists.");
+        var users = Document.ShotLayouts.Where(l => l.RowIds.Contains(rowId, StringComparer.Ordinal)).Select(l => l.Name).ToArray();
+        if (!await SavePlaylistAsync(Document.Playlist.Where(r => r.Id != rowId).ToArray(), cancellation: cancellation)) return false;
+        Status = $"Removed {row.Name}" + (users.Length > 0 ? $" and took it out of shot layout{(users.Length == 1 ? "" : "s")} {string.Join(", ", users)}" : "") + ". Program and Preview are unchanged.";
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>Recreate Tile names (Manage; an explicit operator action only, never automatic at runtime): when the show has no Tile names row
+    /// but a shot layout still names one (<see cref="GraphicsLayoutReferences.RecreateCandidate"/>), a proper Tile names row is added under that
+    /// id, on the given tile name style. Saved only; nothing is shown and Program is unchanged.</summary>
+    public async Task<bool> RecreateTileNamesRowAsync(string templateId, int templateVersion, CancellationToken cancellation = default)
+    {
+        await LoadAsync();
+        if (Document.Playlist.Any(r => r.Kind == GraphicsPlaylistRow.TileNames)) return Fail("There is already a Tile names row.");
+        if (GraphicsLayoutReferences.RecreateCandidate(Document.Playlist, Document.ShotLayouts) is not { } id) return Fail("No shot layout is waiting for a Tile names row.");
+        var users = Document.ShotLayouts.Where(l => l.RowIds.Contains(id, StringComparer.Ordinal)).Select(l => l.Name).ToArray();
+        if (!await SavePlaylistAsync([.. Document.Playlist, GraphicsLayoutReferences.TileNamesRow(id, templateId, templateVersion)], cancellation: cancellation)) return false;
+        Status = $"Recreated Tile names for shot layout{(users.Length == 1 ? "" : "s")} {string.Join(", ", users)}. Nothing was shown; Program is unchanged.";
+        Log?.Invoke($"graphics: playlist: recreated Tile names ({id}, {templateId}) for shot layout(s) {string.Join(", ", users)} (operator action).");
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     /// <summary>P3 Task 8: "Don't ask again" on the layouts-to-scene-ties offer. Rows, layouts and Program are untouched.</summary>
@@ -127,6 +161,8 @@ public sealed partial class GraphicsWorkspaceLibrary
     {
         await LoadAsync();
         if (!ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous layouts retained.");
+        // Shared with the Mac shell (contracts/graphics-shell/layouts.vectors.json, "missing-row-in-another-layout-blocks-save"): every
+        // layout must name only rows that exist. Manage flags the broken layout, and editing it in the layout editor drops the missing ids.
         var missing = layouts.SelectMany(l => l.RowIds).Distinct(StringComparer.Ordinal).Where(id => Document.Playlist.All(r => r.Id != id)).ToArray();
         if (missing.Length > 0) return Fail($"Shot layouts reference playlist rows that do not exist: {string.Join(", ", missing)}. Previous layouts retained.");
         var keys = layouts.Where(l => l.Hotkey.Length > 0).Select(l => l.Hotkey).ToArray();

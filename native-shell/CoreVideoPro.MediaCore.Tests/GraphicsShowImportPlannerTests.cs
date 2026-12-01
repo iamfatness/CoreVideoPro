@@ -620,6 +620,21 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
         Assert.Equal(2, result.Playlist.Count);
     }
 
+    // Owner bug 2026-11-30: a Title row that happens to be called "Tile names" must never replace (and so convert) the Tile names row.
+    [Fact]
+    public async Task AnIncomingRowOfAnotherKindNamedLikeTheTileNamesRowArrivesAsNewAndNeverReplacesIt()
+    {
+        var package = await Pkg(new GraphicsShowDocument { Playlist = [Row("tile-names", "Tile names") with { Kind = GraphicsPlaylistRow.Title }] });
+        var target = new GraphicsShowDocument { Playlist = [TileNames("tile-names", "Tile names")] };
+        var plan = GraphicsShowImportPlanner.Plan(package, Target(target), null);
+        var item = Item(plan, "row:tile-names");
+        Assert.Equal("new", item.Status);
+        Assert.DoesNotContain("replace", item.Allowed);
+        var result = Apply(plan);
+        Assert.Equal(GraphicsPlaylistRow.TileNames, result.Playlist.Single(r => r.Id == "tile-names").Kind);
+        Assert.Equal(2, result.Playlist.Count);
+    }
+
     [Theory]
     [MemberData(nameof(OneOfAKind))]
     public async Task TwoIncomingRowsForOneGraphicRefuseTheSecond(string kind, GraphicsPlaylistRow first, GraphicsPlaylistRow second, string what)
