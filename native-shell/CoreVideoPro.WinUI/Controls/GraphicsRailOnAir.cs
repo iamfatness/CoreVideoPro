@@ -23,7 +23,7 @@ internal static class GraphicsKeyPreviewWords
 }
 
 /// <summary>The rail's ON AIR section (W4 Task 4.5, Direction A): the live key picture over a checkerboard, then the existing ON AIR strip
-/// (the "N on air · N cued · N armed" count, Clear all with its Ctrl+Shift+F12 confirm, and the on-air chips).
+/// (the "N on air · N cued · N armed" count, Hide all with its Ctrl+Shift+F12 confirm, and the on-air chips).
 ///
 /// The picture is the core's own graphics-only key, drawn only while it is leased: <see cref="GraphicsKeyPreviewLease"/> renews once a second
 /// while the rail is expanded, the Studio tab is showing and the window is visible, and sends <c>leaseMs:0</c> the moment any of that stops. The
@@ -49,6 +49,7 @@ public sealed class GraphicsRailOnAir : UserControl
     private VideoSurfaceHost? _host;
     private string _shownKey = "";
     private XamlRoot? _observedRoot;
+    private bool _wasActive;
 
     public GraphicsRailOnAir()
     {
@@ -119,6 +120,8 @@ public sealed class GraphicsRailOnAir : UserControl
         // The zero is queued first (the lease is not active without a Studio), then the lease and every handler go.
         _lease?.Update(default);
         _lease?.Dispose(); _lease = null;
+        if (_wasActive) _attached?.GraphicsKeyPreviewLeaseStopped();
+        _wasActive = false;
         if (_observedRoot is not null) _observedRoot.Changed -= OnRootChanged;
         _observedRoot = null;
         if (_attached is not null)
@@ -145,9 +148,12 @@ public sealed class GraphicsRailOnAir : UserControl
     private void Evaluate()
     {
         if (_attached is not { } studio) return;
+        // Minimize: XamlRoot.IsHostVisible goes false and XamlRoot.Changed fires, the same pair VideoSurfaceHost already gates its CPU preview on.
         var conditions = new GraphicsKeyPreviewConditions(true, studio.ShowGraphicsPanel, studio.IsStudioTab, IsLoaded && XamlRoot?.IsHostVisible == true);
         _lease?.CoreEpochChanged(studio.GraphicsCoreEpoch);
         _lease?.Update(conditions);
+        if (!conditions.Active && _wasActive) studio.GraphicsKeyPreviewLeaseStopped(); // the exporter is retired: its handle is dead
+        _wasActive = conditions.Active;
         RefreshPicture(studio, conditions.Active);
     }
 

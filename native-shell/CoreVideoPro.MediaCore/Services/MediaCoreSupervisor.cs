@@ -476,6 +476,14 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         ThrowIfRejected(response, "set-source-preview-demand");
     }
 
+    public async Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(new Dictionary<string, object?> {
+            ["id"] = NextId(), ["type"] = "set-graphics-key-preview-demand", ["leaseMs"] = leaseMs
+        }, cancellationToken).ConfigureAwait(false);
+        ThrowIfRejected(response, "set-graphics-key-preview-demand");
+    }
+
     public async Task RenewGradePreviewAsync(string instanceId, string sourceId, long revision, CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(new Dictionary<string, object?> {

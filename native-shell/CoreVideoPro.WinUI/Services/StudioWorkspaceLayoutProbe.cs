@@ -507,11 +507,11 @@ internal static class StudioWorkspaceLayoutProbe
                 if (studio.GraphicsPlayoutStatus != statusBefore || studio.GraphicsPlayout.Busy) failures.Add($"clear-all-asks-first: {path} Cancel still sent a command (status '{studio.GraphicsPlayoutStatus}', busy={studio.GraphicsPlayout.Busy})");
             }
             var clearAll = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible).FirstOrDefault(b => b.Content as string == GraphicsOperateWords.ClearAll);
-            if (clearAll is null) failures.Add("clear-all-asks-first: no Clear all button in the rail");
+            if (clearAll is null) failures.Add("clear-all-asks-first: no Hide all button in the rail");
             else
             {
                 new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(clearAll).Invoke();
-                await CancelAndCheck("the Clear all button", screenshot: true);
+                await CancelAndCheck("the Hide all button", screenshot: true);
             }
             var operatorPath = GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
             // clear-all-blocked-says-so (P1 final review triage): a second Clear all while a dialog is open is never silent.
@@ -519,14 +519,14 @@ internal static class StudioWorkspaceLayoutProbe
                 var openWatch = Stopwatch.StartNew();
                 while (!GraphicsConfirm.IsOpen && openWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
                 var blocked = await GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
-                var expected = GraphicsConfirm.BlockedReason("clear all");
+                var expected = GraphicsConfirm.BlockedReason("hide all");
                 if (blocked.Ok || blocked.Error != expected) failures.Add($"clear-all-blocked-says-so: Clear all with a dialog open answered ok={blocked.Ok} '{blocked.Error}', expected '{expected}'");
                 await Task.Delay(150); page.UpdateLayout();
                 if (studio.GraphicsPlayoutStatus != expected) failures.Add($"clear-all-blocked-says-so: the playout status reads '{studio.GraphicsPlayoutStatus}', expected '{expected}'");
                 // The footer shows a row refusal first while one is fresh; otherwise it must carry the blocked reason.
                 if (rail.FooterTextForProbe != expected && studio.GraphicsPlayout.NewestRefusal() is null)
                     failures.Add($"clear-all-blocked-says-so: the rail footer reads '{rail.FooterTextForProbe}', expected '{expected}'");
-                checks.Add("clear-all-blocked-says-so: Clear all while another dialog is open is refused with 'Close the open dialog to clear all.' on the rail footer, never a silent no-op");
+                checks.Add("clear-all-blocked-says-so: Clear all while another dialog is open is refused with 'Close the open dialog to hide all.' on the rail footer, never a silent no-op");
             }
             await CancelAndCheck("the hotkey path", screenshot: false);
             var declined = await operatorPath;

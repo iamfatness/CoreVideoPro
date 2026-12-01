@@ -1232,7 +1232,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         await Task.Delay(150); page.UpdateLayout();
         Require(RemoveButton().IsEnabled, "Remove stayed disabled after the row left Program");
         checks.Add("remove-asks-first-and-is-refused-while-on-air: Remove opens a confirmation naming the row, Cancel keeps the row, and while the row is on Program Remove is disabled with \"On air: hide it first\"");
-        checks.Add("manage-mode-has-no-show-buttons: Manage lists the rows with move up, move down and remove and the full inspector, and offers no Show, Hide, Cue, Take, Clear all or transport button");
+        checks.Add("manage-mode-has-no-show-buttons: Manage lists the rows with move up, move down and remove and the full inspector, and offers no Show, Hide, Cue, Take, Hide all or transport button");
         // ---- P2 Task 7: Manage's slot column and show settings ----
         {
             var picker = playout.SlotPickerForProbe("probe-strap");

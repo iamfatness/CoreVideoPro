@@ -1,21 +1,23 @@
-using System.Text.Json;
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels;
 
-/// <summary>The rail's live key preview seam (graphics 1.3.0, W4 Task 4.5), kept out of StudioViewModel.cs (strangler rule). It hands the
-/// rail's ON AIR section three things: the leased core texture, the core's own state word, and the command that renews the lease.</summary>
+/// <summary>The rail's live key preview seam (graphics 1.3.0, W4 Task 4.5), kept out of StudioViewModel.cs (strangler rule). The state and the
+/// renewal live in <see cref="GraphicsKeyPreviewFeed"/>; this file only wires the bridge's events to it on the UI thread.</summary>
 public sealed partial class StudioViewModel
 {
     private Action? _graphicsKeyPreviewChanged;
-    private GraphicsKeyPreviewSharedTexture? _graphicsKeyPreviewTexture;
-    private string _graphicsKeyPreviewStateSeen = "";
+    private GraphicsKeyPreviewFeed? _graphicsKeyPreview;
 
-    /// <summary>The last key preview texture the core announced, or null before one arrived.</summary>
-    internal GraphicsKeyPreviewSharedTexture? GraphicsKeyPreviewTexture => _graphicsKeyPreviewTexture;
+    private GraphicsKeyPreviewFeed KeyPreviewFeed => _graphicsKeyPreview ??= new GraphicsKeyPreviewFeed(_bridge as IGraphicsKeyPreviewTransport, () => _bridge.Running);
+
+    /// <summary>The last key preview texture the core announced, or null before one arrived or after the lease stopped.</summary>
+    internal GraphicsKeyPreviewSharedTexture? GraphicsKeyPreviewTexture => KeyPreviewFeed.Texture;
 
     /// <summary>The core's key preview state: <c>unsupported</c>, <c>off</c>, <c>starting</c> or <c>live</c>; empty before a snapshot.</summary>
-    internal string GraphicsKeyPreviewState => _bridge.LastSnapshot?.GraphicsKeyPreview?.State ?? "";
+    internal string GraphicsKeyPreviewState => KeyPreviewFeed.State;
 
     /// <summary>The core epoch of the newest graphics snapshot; a new value means the core respawned.</summary>
     internal string GraphicsCoreEpoch => _bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "";
@@ -30,6 +32,7 @@ public sealed partial class StudioViewModel
 
     private void HookGraphicsKeyPreview()
     {
+        KeyPreviewFeed.ApplyState(_bridge.LastSnapshot?.GraphicsKeyPreview?.State);
         _bridge.GraphicsKeyPreviewSharedTextureReceived += OnGraphicsKeyPreviewTexture;
         _bridge.SnapshotChanged += OnGraphicsKeyPreviewSnapshot;
     }
@@ -42,29 +45,18 @@ public sealed partial class StudioViewModel
 
     private void OnGraphicsKeyPreviewTexture(GraphicsKeyPreviewSharedTexture texture) => RunOnUiThread(() =>
     {
-        _graphicsKeyPreviewTexture = texture.IsValid ? texture : null;
-        _graphicsKeyPreviewChanged?.Invoke();
+        if (KeyPreviewFeed.ApplyTexture(texture)) _graphicsKeyPreviewChanged?.Invoke();
     });
 
     private void OnGraphicsKeyPreviewSnapshot(NativeMediaCoreStateSnapshot snapshot)
     {
         var state = snapshot.GraphicsKeyPreview?.State ?? "";
-        RunOnUiThread(() =>
-        {
-            if (state == _graphicsKeyPreviewStateSeen) return;
-            _graphicsKeyPreviewStateSeen = state;
-            // The core stopped rendering (lease ended or the core respawned): the old picture is no longer live.
-            if (state is "off" or "starting" or "unsupported") _graphicsKeyPreviewTexture = null;
-            _graphicsKeyPreviewChanged?.Invoke();
-        });
+        RunOnUiThread(() => { if (KeyPreviewFeed.ApplyState(state)) _graphicsKeyPreviewChanged?.Invoke(); });
     }
 
-    /// <summary>Renews (<paramref name="leaseMs"/> &gt; 0) or ends (0) the core's key preview lease. Runs on a pool thread; a core that is
-    /// not running has nothing to renew.</summary>
-    internal Task SendGraphicsKeyPreviewLeaseAsync(int leaseMs) =>
-        !_bridge.Running ? Task.CompletedTask : _bridge.SyncAsync([new NativeMediaCoreCommand
-        {
-            Type = "set-graphics-key-preview-demand",
-            ExtensionData = new() { ["leaseMs"] = JsonSerializer.SerializeToElement(leaseMs) }
-        }]);
+    /// <summary>The rail stopped the lease (collapsed, tab left, window hidden): the old texture is no longer live.</summary>
+    internal void GraphicsKeyPreviewLeaseStopped() => KeyPreviewFeed.LeaseStopped();
+
+    /// <summary>Renews (<paramref name="leaseMs"/> &gt; 0) or ends (0) the lease with the core's own request. Runs on a pool thread.</summary>
+    internal Task SendGraphicsKeyPreviewLeaseAsync(int leaseMs) => KeyPreviewFeed.SendLeaseAsync(leaseMs);
 }

@@ -18,7 +18,9 @@ public sealed class GraphicsOperateWordsTests
         Assert.Equal("Hide", GraphicsOperateWords.Hide);
         Assert.Equal("Update", GraphicsOperateWords.Update);
         Assert.Equal("Update on air", GraphicsOperateWords.UpdateOnAir);
-        Assert.Equal("Clear all…", GraphicsOperateWords.ClearAll);
+        Assert.Equal("Hide all…", GraphicsOperateWords.ClearAll);
+        Assert.Equal("Hide all graphics?", GraphicsOperateWords.ClearAllTitle);
+        Assert.Equal("Hide all", GraphicsOperateWords.ClearAllConfirm);
 
         Assert.Equal("ON AIR", GraphicsOperateWords.OnAirHeader);
         Assert.Equal("SHOW GRAPHICS", GraphicsOperateWords.ShowGraphicsHeader);

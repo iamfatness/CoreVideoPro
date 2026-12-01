@@ -35,9 +35,9 @@ public static class GraphicsPlayoutActions
     {
         if (actionId == PlayOutAll && studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.Held.Count is var onAir and > 0)
         {
-            if (root is null) return ControlInvokeResult.Fail("Clear all needs the window open to ask first.");
+            if (root is null) return ControlInvokeResult.Fail("Hide all needs the window open to ask first.");
             var answer = await GraphicsConfirm.AskAsync(root, GraphicsOperateWords.ClearAllTitle, GraphicsOperateWords.ClearAllBody(onAir), GraphicsOperateWords.ClearAllConfirm);
-            if (answer == GraphicsConfirmAnswer.Blocked) return Blocked(studio, GraphicsConfirm.BlockedReason("clear all"));
+            if (answer == GraphicsConfirmAnswer.Blocked) return Blocked(studio, GraphicsConfirm.BlockedReason("hide all"));
             if (answer == GraphicsConfirmAnswer.Declined) return ControlInvokeResult.Success;
         }
         if (actionId == RowToggle && args.Length > 0 && args[0] is string rowId && studio.GraphicsPlayout.Row(rowId) is { } row)
