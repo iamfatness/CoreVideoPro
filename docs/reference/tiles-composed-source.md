@@ -207,6 +207,9 @@ registry mutex 60x/s").
 > "All except" row read off in every scene). On adds the scene to the row's Only ties (creating the row when absent; an untied or
 > All except row becomes Only this scene, nothing wider); off removes it (the last one leaves the row untied). The operator's action
 > also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same state.
+> Solo names (2026-11-30): the switch is now titled "Name people on screen", is also a check item on every scene's menu, and
+> `scene.tiles.names.set` acts on any Preview scene (a solo shot's person gets the full plate in the frame's lower third); see
+> "Solo shots" in `graphics-playout.md`.
 > A one-time, flag-guarded migration (`NameEachTileMigrated`, `TileNamesSceneMigrationRunner`, backup tag `pre-name-each-tile`, one
 > document write, logged in `launch.log`, not run on a read-only EngineHost console) turns each scene that had the option on into a
 > tie. An untied ("All scenes") Tile names row enters on no cut, so it becomes "Only in" the migrated scenes, and the Manage notice

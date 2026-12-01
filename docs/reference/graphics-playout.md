@@ -1301,7 +1301,8 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
 
 ## Tile names row
 
-The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) puts one designed name plate on each named person in a multi-up scene.
+The show's one Tile names row (`GraphicsPlaylistRow.TileNames`) puts one designed name plate on each named person on Program: inside
+their tile in a multi-up scene, and as the full lower third in the frame for a solo shot (see "Solo shots" under "Smart tile names (P4)").
 It is no longer a stub: see "Smart tile names (P4)" below for who gets a plate, the name source, Update, compact plates, layouts,
 ties and the Source menu items.
 
@@ -2025,10 +2026,49 @@ same pack. Show, Hide, Cue, the F-key, `graphics.row.toggle` and the row menu al
 The CoreVideo user's own Zoom video (the SDK's `is_me`, carried as `Participant.IsMe`) never gets a plate even when routed; the
 People list says "your own video never gets a tile name" (`self-view`). Names are cleaned first: C0/C1 control characters and bidi
 embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069) are removed (`GraphicsTileNames.Clean`); right-to-left text stays.
-The core draws a plate only in a multi-up scene (2+ non-background video tiles of 90 px or more) and only on a person's own tile; a
-screen share gets none. A "tile" is any non-fill video layer (a share, a clip, a capture), so one person beside slides or a media
-picture-in-picture of 90 px or more counts as multi-up and gets a plate (ruling 4, final review M2). A one-up scene leaves the row **armed**: up but not drawn, and not on air. It appears on the next multi-up
-cut. A camera with no frame hides its plate.
+In a multi-up scene (2+ non-background video tiles of 90 px or more) the core draws a plate on a person's own tile; a screen share
+gets none. A "tile" is any non-fill video layer (a share, a clip, a capture), so one person beside slides or a media
+picture-in-picture of 90 px or more counts as multi-up and gets a plate (ruling 4, final review M2). In any other scene the person
+whose camera is the main picture gets the full plate in the frame's lower third (solo names, below). With nobody to name on Program
+(a share or clip as the main picture, or the named people off screen) the row is **armed**: up but not drawn, and not on air. It
+appears at the next cut that shows a named person. A camera with no frame hides its plate.
+
+**Solo shots (owner ruling 2026-11-30, "Tile names covers solo shots"; design note
+`.superpowers/sdd/programme-final/solo-names-design.md`, rulings S1-S9).** There is one automatic names system: every person on
+Program gets a plate, solo or multi-up, in one look with one per-scene switch.
+- **Solo (core, per frame, `GraphicsTileNames.h`).** The plan is not multi-up. The person's participant-video layer is visible and at
+  least 90 px tall, and it is the **main picture**: no visible picture layer (`tileNameMainPictureCandidate`: a camera, share or clip;
+  never a `media-background`, fill, glow or overlay) is larger by more than 1 % (`kTileNameDominanceSlack`). So a full-frame person is
+  solo, and so is a one-up host beside a picture-in-picture under 90 px (one of 90 px or more makes a multi-up). A person picture-in-picture over a full-frame share or clip is not.
+  Shares, media and other non-person layers never get a plate.
+- **Where (`placeSoloName`, `GraphicsInstances::placeSoloPlate`).** The full plate goes in the frame (the compact plate only if the
+  full plate is wider than the safe width, which no shipped size is). It sits at the row's anchor (Top/Bottom x Left/Centre/Right) and
+  Size, inset by the 5 % action-safe margin (`kTileNameSafeShare`: 96 x 54 px at 1080 lines, the default spot of an ordinary lower
+  third). An anchor offset larger than that widens its own axis. A solo plate has no `graphicsTileLayerId` (no wall animation). It
+  carries its layer's clip only when the layer fills the frame (a wipe reveal). Its tile state is `shown`, variant `full`.
+- **Hand-overs.** An Active speaker or Spotlight change in a solo scene swaps the person without a cut. The old plate fades out where
+  it was and the new one fades in over the 200 ms presence fade, a cross-fade in the lower third. A solo fade-out
+  (`TileState::lastSolo`) is never ended early by another layer and is not clipped to its old layer. Cuts take names with the
+  picture, as before.
+- **Who (shell, `SoloNames.FollowRoutePeople`).** Candidates add the people an Active speaker or Spotlight route of the Program or
+  Preview scene can show: the spotlight person, and for Active speaker every video-on Zoom participant, current speaker first. Their
+  plates exist before the speaker changes. The 16-plate and 32-instance caps, the self view, Hide tile name, renames and Update, the
+  compact pending note and the GPU budget are unchanged.
+- **No double names (ruling S7).** While "Lower third hides tile names" is on (the default), any Lower third suspends the whole group,
+  solo plates included (the slot rule, unchanged). While it is off, the core never draws a person's plate while a Lower third bound to
+  the same source binding (a Guest row, a row following Sources) is on Program and not hidden or suspended
+  (`GraphicsInstances::namedByLowerThird`). That plate fades out and reports tile state `lower-third` (People list: "named by a lower
+  third"). It comes back when the Lower third goes. A typed, unbound lower third cannot be attributed to anyone and leaves plates alone.
+- **The switch (ruling S5).** "Name people on screen" (formerly "Name each tile") still means "a cut into this scene enters the Tile
+  names row". It is on the Sources Tiles members tab (AutomationId `NameEachTileSwitch`). For every scene it is also a check item on
+  the Scene menu (`SceneMenuBuilder.Names`, `local.scene.names [sceneId, on]`, `StudioViewModel.SetSceneNames`).
+  `scene.tiles.names.set` keeps its id, is now titled "Name people on screen", and acts on any Preview scene. `previewTilesNamesOn`
+  reads the tie for any scene.
+- **Upgrade (ruling S6).** `SoloNames.RunAsync` runs once per show (`SoloNamesMigrated`), after the Name each tile migration and the
+  Tile names repair. It backs up first (`<doc>.pre-solo-names-<stamp>.bak`), logs `graphics: solo names: ...` and posts a Manage
+  notice. It adds each solo scene (`SoloNames.IsSoloScene`: no Tiles wall, exactly one visible person route) to an "Only in" Tile
+  names row, up to the 16-scene cap. An untied row (manual Show only), an All except row and a show without a Tile names row are left
+  alone, each with a log line. A tie edit never changes Program before the next cut.
 
 **Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
 such as "Host" are never titles), and a person with no title gets the compact plate so there is no empty band. Junk flags
@@ -2040,8 +2080,8 @@ in the row's `HiddenSourceIds` (bounded to the 64 most recent).
 (`graphics.row.update`). A plate that is armed and undrawn takes the rename straight to Program through the guarded `whileUndrawn` path,
 so it never appears with a stale name.
 
-**Compact and too small.** The core picks the compact plate when the tile is under 180 px tall or the full plate does not fit the tile
-width (so a 12-up and 16-up are compact, a 9-up is full) and draws none under 90 px. Placement is per frame in the core, so a swap of
+**Compact and too small.** In a multi-up tile the core picks the compact plate when the tile is under 180 px tall or the full plate does not fit the tile
+width (so a 12-up and 16-up are compact, a 9-up is full) and draws none under 90 px. A solo plate is the full plate. Placement is per frame in the core, so a swap of
 two guests' tiles moves their plates. Names leave with the picture on any scene change; the 200 ms fade is only for joins and leaves
 inside one scene (a coordinator ruling, owner to confirm).
 
@@ -2078,6 +2118,8 @@ and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG 
 11. OHG `setNameplates` writes name and location title; the Update rule applies.
 12. Burned-in Zoom names: a one-time best-effort rail warning.
 13. Per-person exclusion persists in `HiddenSourceIds`.
+14. (Solo names, 2026-11-30) A solo shot's person gets the full plate in the frame's lower third (rulings S1-S9 above); ruling 4 now
+    decides only where a multi-up plate goes.
 
 **Capacity.** 32 instances, 96 revision keys, 1024 nodes, 96 residents, raster cache 128, D3D11 read-lease cap removed; 16 full + 16
 compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for the 14 tile-name fixtures are pending (owner's Mac).
@@ -2097,7 +2139,7 @@ compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for th
 **Tile names in the rail and Manage (P4 Task 9):**
 - **People list.** A Tile names row's card has a "People" expander (`GraphicsPlayoutControl.TilePeople.cs`, rail and Manage) that lists every routed person in slot order (`GraphicsPlayoutService.TilePeople`, pure `GraphicsTileNames.People`): the name and "from Sources" / "from Zoom", one amber chip per junk flag (`FlagText`), the core's tile state ("tile too small", "not in this scene", nothing when shown), and the honest reason a person has no plate: "no name", "tile name hidden", "more than 16 people", "its video is off, so it has no tile to name yet", "not enough room for more tile names". Each person has **Fix name…** (a `ContentDialog` with the `TileNameFixField` text box, prefilled, saving through `graphics.tileNames.fixName` so the control API and the dialog agree; it changes the Sources name only, a plate on air takes it with Update) and **Hide tile name** / **Show tile name** (`graphics.tileNames.person.set`). Rows are keyed by source id and written in place: a snapshot tick never rebuilds the list or moves focus, a join inserts one row and a leave removes one. The header counts people, flagged and nameless.
 - **Row state.** A Tile names row's dot and button read the group (`TileRowState`): drawn = red Hide; **armed** (up, nothing drawn, ruling 5) = a hollow red dot and Hide (a press hides it); cued = green. The row kind text is "Tile names". Manage's "Tile name style" picker lists only the full tile name templates (`tileName: "full"`) grouped by pack headings (disabled items) and reads "Choose a tile name style" until the row has one (`GraphicsTileNames.Templates(...).Chosen`). Open in Design works for the row's template.
-- **Grouped ON AIR chip.** The plates of one Tile names row are ONE chip (`GraphicsTileNamesChip.Group`): "Tile names · {drawn} people" (1 reads "1 person"), red, keyed by the row so a count change rewrites its text in place, with an expandable names list and a group Hide (`graphics.row.toggle` hide, also the chip menu's Hide). An armed group reads "Tile names · armed (no multi-up scene)" with the red outline only, a hollow dot and Hide; the ON AIR count says "N armed" apart from "on air", and Clear all is enabled for armed plates.
+- **Grouped ON AIR chip.** The plates of one Tile names row are ONE chip (`GraphicsTileNamesChip.Group`): "Tile names · {drawn} people" (1 reads "1 person"), red, keyed by the row so a count change rewrites its text in place, with an expandable names list and a group Hide (`graphics.row.toggle` hide, also the chip menu's Hide). An armed group reads "Tile names · armed (nobody on screen)" (solo names; it was "no multi-up scene") with the red outline only, a hollow dot and Hide; the ON AIR count says "N armed" apart from "on air", and Clear all is enabled for armed plates.
 - **Source menu.** After Rename: **Fix name (for tile names)…** (`local.source.fixTileName [SourceId]`) and **Hide tile name** / **Show tile name** (`graphics.tileNames.person.set [rowId, SourceId, shown]`, which is why the id is in `ContextMenuSafety.ProgramChangingIds`). Both are disabled with "No Tile names row" when the show has none, the no-source reason when there is no source, and "Not a person with a tile name" for a source that is not a person. `SourceMenuContext` carries `TileNamesRow`, `TileNameHidden`, `TileNamesRowId` and `TileNamesReason`; every context goes through `SourceMenuActions.WithTileNames`.
 - **Burned-in names (ruling 12, best effort).** On the first successful Tile names Show where Program routes a Screen source whose name contains "Zoom" (`GraphicsTileNames.ProgramShowsZoomWindow`, asked by `ProgramShowsZoomWindow` until it has warned once per session), the row's refusal line and the rail footer say `GraphicsOperateWords.BurnedInZoomNames` for 6 s (the P1 refusal path). It changes nothing.
 - **Probe.** `scripts/test-studio-layout.ps1` (studio probe, `CheckGraphicsRailAsync`): the people list, grouped chip, minimum rail width (300), keyed refresh and focus, contrast (4.5:1), armed state and the Source menu items are `rail-tile-names-*` and `source-menu-tile-names`; screenshots `rail-tile-names-300.png`, `-380.png`, `-armed-380.png` and `source-menu-tile-names.png` land in the report's `rail/` folder.
