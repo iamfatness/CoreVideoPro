@@ -623,6 +623,11 @@ struct CompositorRenderPlanLayer {
   // deliberately sourceless.
   bool hasFillColor = false;
   std::string fillColor = "#808080";
+  // Program's Fade to black (core::ProgramBlackout::append). It is drawn over
+  // EVERY other layer, graphics and captions included, at any opacity:
+  // sortCompositorRenderPlan ranks it above every semantic depth. Recognised
+  // by this flag, never by its layer id, which the multiview PGM cell remaps.
+  bool programBlackout = false;
   // bus health on air (#535 slice 4a): filled by MediaCore at plan build;
   // compositors resolve slate/black/frame from these, never from the id.
   std::string sourceHealth;

@@ -34,6 +34,7 @@ class ProgramBlackout {
     black.rect = {0.f, 0.f, 1.f, 1.f};
     black.hasFillColor = true;
     black.fillColor = "#000000";
+    black.programBlackout = true; // drawn over every graphic (sortCompositorRenderPlan)
     black.hasColorGrade = true; // neutral grade, even when Program lifts shadows
     black.opacity = opacity_;
     plan.layers.push_back(std::move(black));

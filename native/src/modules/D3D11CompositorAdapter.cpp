@@ -3968,9 +3968,18 @@ class D3D11Compositor final : public ICompositor {
     context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
     context_->RSSetState(rasterizerState_.get());
     backdropsEnabled_ = false;  // P9: no true backdrop exists in a key (drawBackdrops)
+    // The key is Program-derived: Fade to black takes the graphics off it too.
+    // Fully black leaves the key transparent; mid-fade each graphic carries
+    // (1 - black) of its opacity, as it does under the black on Program.
+    float keep = 1.f;
+    for (const auto& layer : layers)
+      if (layer.plan.programBlackout) keep = (std::min)(keep, 1.f - compositorLayerOpacity(layer.plan));
     for (const auto& layer : layers) {
-      if (!graphicsKeyLayerSelected(layer.plan)) continue;
-      drawLayer(layer, plan);
+      if (!graphicsKeyLayerSelected(layer.plan) || keep <= 0.f) continue;
+      if (keep >= 1.f) { drawLayer(layer, plan); continue; }
+      auto dimmed = layer;
+      dimmed.plan.opacity *= keep;
+      drawLayer(dimmed, plan);
     }
     backdropsEnabled_ = true;
     // Leave the Program target bound again for whatever follows this tick.

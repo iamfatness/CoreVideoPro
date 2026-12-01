@@ -1605,6 +1605,67 @@ TEST(D3D11Compositor, GraphicsKeyMidAnimationAndCrossFadeCarryPartialStraightAlp
   }
 }
 
+// Owner bug (1.3.0): "the fade to black needs to be over everything, the
+// graphics are over it". A real native graphics instance on air over Program
+// video, then Fade to black exactly as MediaCore builds Program (graphics
+// appended, then ProgramBlackout::append). Fully black: every Program pixel is
+// black, graphic included. Mid-fade: every pixel, graphic included, is the
+// unfaded picture dimmed by the same black (nothing punches through). The NDI
+// graphics key is Program-derived too: it goes transparent under full black
+// and carries at most half its alpha at half black. Fading back up restores
+// the graphic, which kept running underneath.
+TEST(D3D11Compositor, FadeToBlackCoversOnAirGraphicsAtEveryOpacity) {
+  KeyRig rig;
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  const auto unfaded = rig.render(rig.plan(false));
+  const uint32_t background = previewPixelRgba(unfaded.preview, 4, 4);
+  size_t graphicPixels = 0;
+  for (int y = 0; y < unfaded.preview.height; ++y)
+    for (int x = 0; x < unfaded.preview.width; ++x)
+      if (previewPixelRgba(unfaded.preview, x, y) != background) ++graphicPixels;
+  ASSERT_GT(graphicPixels, 1000u);  // the graphic is really on Program
+
+  corevideo::core::ProgramBlackout fade;
+  const auto faded = [&](bool key) { auto plan = rig.plan(key); fade.append(plan); return plan; };
+
+  fade.set(true); fade.advance(150);  // half way
+  EXPECT_NEAR(fade.opacity(), 0.5f, 0.001f);
+  corevideo::modules::ProgramFrame half;
+  corevideo::modules::GraphicsKeySelection halfKey;
+  ASSERT_TRUE(rig.keyed(faded(true), half, halfKey));
+  size_t punchedThrough = 0;
+  for (int y = 0; y < half.preview.height; ++y) {
+    for (int x = 0; x < half.preview.width; ++x) {
+      const uint32_t before = previewPixelRgba(unfaded.preview, x, y), now = previewPixelRgba(half.preview, x, y);
+      for (const int shift : {0, 8, 16}) {
+        const int expected = static_cast<int>(std::lround(((before >> shift) & 0xff) * 0.5));
+        if (std::abs(static_cast<int>((now >> shift) & 0xff) - expected) > 3) { ++punchedThrough; break; }
+      }
+    }
+  }
+  EXPECT_EQ(0u, punchedThrough) << "pixels not dimmed by the half-way black";
+  size_t halfMaxAlpha = 0;
+  for (size_t i = 3; i < halfKey.frame.bgra->size(); i += 4) halfMaxAlpha = (std::max)(halfMaxAlpha, size_t{(*halfKey.frame.bgra)[i]});
+  EXPECT_GT(halfMaxAlpha, 60u);
+  EXPECT_LE(halfMaxAlpha, 140u);  // the on-air graphic alone peaks ~253
+
+  fade.advance(150);  // fully black
+  corevideo::modules::ProgramFrame black;
+  corevideo::modules::GraphicsKeySelection blackKey;
+  ASSERT_TRUE(rig.keyed(faded(true), black, blackKey));
+  size_t notBlack = 0;
+  for (int y = 0; y < black.preview.height; ++y)
+    for (int x = 0; x < black.preview.width; ++x)
+      if (previewPixelRgba(black.preview, x, y) != 0xff000000u) ++notBlack;
+  EXPECT_EQ(0u, notBlack) << "pixels not covered by full black";
+  for (const auto byte : *blackKey.frame.bgra) ASSERT_EQ(0, byte);
+
+  fade.set(false); fade.advance(300);  // back up: the graphic is still there
+  EXPECT_EQ(rig.render(faded(false)).preview.bgra, unfaded.preview.bgra);
+}
+
 // Review item 2: a rig that cannot be built is retried for the same size only
 // every 5 s and logged once per size; it must not rebuild a D3D device on the
 // render thread every tick.
