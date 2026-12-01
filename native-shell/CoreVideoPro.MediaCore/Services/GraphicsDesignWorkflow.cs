@@ -197,6 +197,8 @@ public sealed class GraphicsDesignWorkflow
         // Text typed on the Operate row survives the re-pin (re-review I1); see GraphicsRowFields.KeepTyped.
         var row = GraphicsRowFields.KeepTyped(GraphicsBuilder.RowFrom(kind, template, draft, existing?.Name ?? design.Name, hotkey, existing?.PlayOutAfterMs ?? (lowerThird ? 8000 : 0),
             existing?.FollowSources ?? lowerThird, rows, existing, existing?.Motion, existing?.Variants, existing?.Clock, existing?.MotionSpeed), existing);
+        // The row's own colours (Manage) survive a re-pin; the Designer's draft carries none of its own unless the operator chose some there.
+        if (draft.Declarative && draft.BrandOverrides is null && existing?.BrandOverrides is { } own) row = row with { BrandOverrides = own };
         if (GraphicsDataTable.Binding(design.Definition) is not { } binding) return row;
         if (existing?.DataBinding is not { } pinned || pinned.SourceId != binding.SourceId)
             return row with { DataBinding = binding };
