@@ -427,9 +427,9 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
 - **Template catalog by revision (finish task F.0).** The core no longer sends the ~184 KB template catalog in every snapshot and
   graphics reply to the WinUI shell. `MediaCoreSupervisor` opts in at the handshake (`graphicsCatalog: "fetch"`); the snapshot then
   carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision, builtIn?,
-  tileName?}`). `GraphicsTemplateCatalogCache` (MediaCore, owned by `MediaCoreBridgeService`) puts the full rows back into
+  tileName?, plateAdmissionBytes?}`). `GraphicsTemplateCatalogCache` (MediaCore, owned by `MediaCoreBridgeService`) puts the full rows back into
   `NativeGraphicsState.Templates` in `SyncCoreAsync`, before `PublishSnapshot` and before the reply reaches the caller, and consumers that
-  need template documents (Designer, Builder, packs, export/import, row fields, thumbnails) read them there. **Existence is the summary (fix I1):** `NativeGraphicsState.TemplateSummary` lists
+  need template documents (Designer, Builder, packs, export/import, row fields, thumbnails) read them there. A tile-name row (`tileName` full or compact) also carries `plateAdmissionBytes`: what the preparation cache admits that plate with at its own bounds (`overlayAdmissionBytes`, measured by the core), which the shell's 16 full + 16 compact budget check uses; 0 or absent means unknown, and the key never appears in an exported document. **Existence is the summary (fix I1):** `NativeGraphicsState.TemplateSummary` lists
   every template the core lists in that snapshot (the fetched full row, or a summary-only row with id, version, revision, runtime,
   builtIn, tileName and the pack from `templatePacks`), and "is it installed / built in / a tile-name template / which pack" reads it,
   never `Templates`: the gateway's create check, Cue's installed check, tile names and the default tile-name style. `Templates` is
