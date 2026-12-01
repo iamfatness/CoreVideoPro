@@ -446,8 +446,8 @@ public sealed class GraphicsShowPackageReaderTests : IDisposable
     public async Task RefusesNewerFormatWithTheVersionNumber()
     {
         var (path, _) = await GoodAsync();
-        var ex = await Refused(Repack(path, manifest: m => m["formatVersion"] = 2));
-        Assert.Equal("This file was made by a newer CoreVideo Pro (format 2). Update this app to import it.", ex.Message);
+        var ex = await Refused(Repack(path, manifest: m => m["formatVersion"] = 3));
+        Assert.Equal("This file was made by a newer CoreVideo Pro (format 3). Update this app to import it.", ex.Message);
     }
 
     [Fact]

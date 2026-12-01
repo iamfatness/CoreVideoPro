@@ -7,7 +7,12 @@ public static class GraphicsShowFileWords
     public const string NothingToImport = "Nothing to import";
     /// <summary>W3: an imported Tile names row whose compact design pin could not be vouched for (not imported, missing, or not linked to the
     /// row's full design) drops the pin and falls back to the pack's compact look, so it never blocks a later playlist save.</summary>
-    public const string TileCompactNotImported = "Tile names compact design was not imported; the pack's compact look is used. Open Design tile names… to design it.";
+    public const string TileCompactNotImported = "Tile names: the compact plate design was skipped, so the row uses its look's own compact plate.";
+    /// <summary>W3: the compact plate design is not in the file at all.</summary>
+    public const string TileCompactMissing = "Tile names: the compact plate design is not in this file, so the row uses its look's own compact plate.";
+    /// <summary>W3: a plate design arrived without its partner, so it is imported as a plain design (no Tile names link).</summary>
+    public static string TileLinkNotImported(string design) =>
+        $"Tile names: the design \"{design}\" came without its partner plate (skipped or not in the file), so it is imported as a plain design, not a Tile names plate.";
     /// <summary>The import status of a feed whose address was left out of the package.</summary>
     public const string AddressNeeded = "address needed";
 

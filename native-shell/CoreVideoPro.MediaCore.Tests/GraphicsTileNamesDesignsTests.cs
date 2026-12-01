@@ -351,14 +351,14 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
             new GraphicsShowImportChoices { Items = items ?? new Dictionary<string, string>() });
 
     /// <summary>The imported Tile names row falls back to the pack's compact look, says so, and never blocks a later playlist save.</summary>
-    private static void AssertCompactDropped(GraphicsShowImportPlan plan)
+    private static void AssertCompactDropped(GraphicsShowImportPlan plan, string note = GraphicsShowFileWords.TileCompactNotImported)
     {
         Assert.Empty(plan.Blocking);
         var result = Assert.IsType<GraphicsShowDocument>(plan.Result);
         var row = result.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.TileNames);
         Assert.Null(row.TileCompact);
         Assert.True(row.IsValid);
-        Assert.Contains(GraphicsShowFileWords.TileCompactNotImported, plan.Notes);
+        Assert.Contains(note, plan.Notes);
         Assert.Null(GraphicsTileNamesEdits.SaveRefusal(result.Playlist, result.Playlist.Select(r => r with { Hotkey = "F9" }).ToArray(), [], result.Designs));
     }
 
@@ -389,7 +389,7 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
     {
         var package = await ExportPair();
         var missing = package with { Content = package.Content with { Designs = package.Content.Designs.Where(d => d.TileName?.Variant != "compact").ToArray() } };
-        AssertCompactDropped(Import(missing, new GraphicsShowDocument()));
+        AssertCompactDropped(Import(missing, new GraphicsShowDocument()), GraphicsShowFileWords.TileCompactMissing);
     }
 
     [Fact] public async Task ExportAndImportCarryTheCompactPinAndTheLink()
@@ -416,5 +416,58 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
         Assert.Equal(full.DesignId, compact.TileName!.PartnerDesignId);
         Assert.True(row.IsValid);
         Assert.Null(GraphicsTileNamesEdits.SaveRefusal(result.Playlist, result.Playlist, [], result.Designs));
+    }
+
+    // ---- format version and the dropped-link note (3.6) ----------------------------------------------
+    private static int ManifestFormat(string path)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        using var stream = zip.GetEntry("manifest.json")!.Open();
+        return JsonDocument.Parse(stream).RootElement.GetProperty("formatVersion").GetInt32();
+    }
+
+    private async Task<string> ExportPairPath()
+    {
+        await PinPair();
+        var context = new GraphicsShowExportContext(_state.Templates, [new NativeGraphicsPackStatus { Id = "news-signal", Version = "1.0.0", State = "ready" }],
+            new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", DateTimeOffset.UnixEpoch);
+        var plan = GraphicsShowExport.Select(Doc, new GraphicsShowExportOptions("Show", null), context);
+        var path = Path.Combine(_directory, Guid.NewGuid().ToString("N")[..8] + ".cvpgraphics");
+        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
+        return path;
+    }
+
+    [Fact] public async Task AFileWithTheTileNamesPairIsFormat2SoOlderAppsSayNewer()
+    {
+        var path = await ExportPairPath();
+        Assert.Equal(2, ManifestFormat(path));            // a 1.2.0 reader reports "made by a newer CoreVideo Pro (format 2)", not "damaged"
+        Assert.Equal(2, (await GraphicsShowPackageReader.ReadAsync(path)).Manifest.FormatVersion);
+    }
+
+    [Fact] public async Task AFileWithoutTileNamesFieldsStaysFormat1AndOldFilesStillRead()
+    {
+        var context = new GraphicsShowExportContext(_state.Templates, [], new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", DateTimeOffset.UnixEpoch);
+        var plan = GraphicsShowExport.Select(new GraphicsShowDocument(), new GraphicsShowExportOptions("Show", null), context);
+        var path = Path.Combine(_directory, "plain.cvpgraphics");
+        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
+        Assert.Equal(1, ManifestFormat(path));
+        Assert.Equal(1, (await GraphicsShowPackageReader.ReadAsync(path)).Manifest.FormatVersion);   // 1.2.0 files read in 1.3.0
+    }
+
+    [Fact] public async Task ImportingOnlyOnePlateOfThePairDropsTheLinkWithItsOwnNote()
+    {
+        var package = await ExportPair();
+        var compactKey = "design:" + package.Content.Designs.Single(d => d.TileName?.Variant == "compact").DesignId;
+        var plan = Import(package, new GraphicsShowDocument(), new Dictionary<string, string> { [compactKey] = "skip" });
+        var result = Assert.IsType<GraphicsShowDocument>(plan.Result);
+        var full = result.Designs.Single();
+        Assert.Null(full.TileName);
+        Assert.Contains(GraphicsShowFileWords.TileLinkNotImported(full.Name), plan.Notes);
+    }
+
+    [Fact] public async Task ImportingTheWholePairAddsNoLinkNote()
+    {
+        var plan = Import(await ExportPair(), new GraphicsShowDocument());
+        Assert.DoesNotContain(plan.Notes, n => n.Contains("Tile names"));
     }
 }

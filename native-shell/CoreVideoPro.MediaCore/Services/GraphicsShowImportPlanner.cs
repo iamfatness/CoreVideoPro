@@ -299,8 +299,14 @@ public static class GraphicsShowImportPlanner
             }
             // W3: a Tile names link is written only when both plates of the pair are written by this import, mapped to their ids here.
             foreach (var design in content.Designs)
-                if (design.TileName is { } link && written.TryGetValue(design.DesignId, out var id) && written.TryGetValue(link.PartnerDesignId, out var partner))
-                    result[result.FindIndex(d => d.DesignId == id)] = result.Single(d => d.DesignId == id) with { TileName = new GraphicsDesignTileName(link.Variant, partner) };
+            {
+                if (design.TileName is not { } link || !written.TryGetValue(design.DesignId, out var id)) continue;
+                var at = result.FindIndex(d => d.DesignId == id);
+                if (written.TryGetValue(link.PartnerDesignId, out var partner))
+                    result[at] = result[at] with { TileName = new GraphicsDesignTileName(link.Variant, partner) };
+                else if (result[at].TileName is null)
+                    _notes.Add(GraphicsShowFileWords.TileLinkNotImported(result[at].Name)); // the link is dropped, and the operator is told
+            }
             return result;
         }
 
@@ -423,7 +429,7 @@ public static class GraphicsShowImportPlanner
                 if (row.TileCompact is not null && !CompactVouched(row, designs, content))
                 {
                     row = row with { TileCompact = null };
-                    notes.Add(GraphicsShowFileWords.TileCompactNotImported);
+                    notes.Add(compactRef is { } gone && content.Designs.All(d => d.TemplateId != gone.Item1) ? GraphicsShowFileWords.TileCompactMissing : GraphicsShowFileWords.TileCompactNotImported);
                     if (compactRef is { } dropped) refs.Remove(dropped);
                 }
                 var match = baseline.FirstOrDefault(r => Norm(r.Name) == Norm(row.Name));
