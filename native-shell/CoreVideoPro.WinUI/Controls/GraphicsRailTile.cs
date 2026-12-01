@@ -25,7 +25,16 @@ internal sealed class GraphicsRailTileBehavior
     /// <summary>Runs an action id with its args on the operator path (the host binds <c>InvokeFromOperatorAsync(studio, root, ...)</c>).</summary>
     public Func<string, object?[], Task<ControlInvokeResult>>? Invoke { get; set; }
     /// <summary>The host's EDIT save path: (rowId, fieldId, text). Saving updates the row and its cued copy; Program waits for Update.</summary>
-    public Func<string, string, string, Task>? SaveField { get; set; }
+    /// <summary>Returns null on success, else the reason it failed (shown on the tile until the operator acts again).</summary>
+    public Func<string, string, string, Task<string?>>? SaveField { get; set; }
+    /// <summary>The row's cued instance ids from the playout strip (a person-specific or grouped cue has several), for the cue's remove button.</summary>
+    public Func<string, IReadOnlyList<string>>? CuedInstanceIds { get; set; }
+
+    private readonly Dictionary<string, string> _notices = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
+    /// <summary>The last failure for a row (an operator-path refusal or a failed save), "" when none. Kept until that row's next operator action.</summary>
+    public string NoticeFor(string rowId) => _notices.TryGetValue(rowId, out var text) ? text : "";
+    public void SetNotice(string rowId, string text) { if (text.Length == 0) _notices.Remove(rowId); else _notices[rowId] = text; }
 
     public static GraphicsRailTileKey KeyFor(VirtualKey key, bool ctrl) => key switch
     {
@@ -40,9 +49,36 @@ internal sealed class GraphicsRailTileBehavior
     public Task ToggleAsync(string rowId) => Run(GraphicsPlayoutActions.RowToggle, rowId);
     public Task CueAsync(string rowId) => Run(GraphicsPlayoutActions.ToPreview, rowId);
     public Task UpdateAsync(string rowId) => Run(GraphicsPlayoutActions.RowUpdate, rowId);
-    public Task RemoveCueAsync(string rowId) => Run(GraphicsPlayoutActions.PreviewRemove, GraphicsPlayoutService.InstanceIdFor(rowId, ""));
+    public async Task RemoveCueAsync(string rowId)
+    {
+        foreach (var id in CuedInstanceIds?.Invoke(rowId) ?? []) await Run(GraphicsPlayoutActions.PreviewRemove, id, rowId);
+    }
 
-    private async Task Run(string actionId, string arg) { if (Invoke is { } invoke) await invoke(actionId, [arg]); }
+    /// <summary>A held key repeats KeyDown: only the first press of Show / Hide / Cue acts (a repeat would flip Program again and again).</summary>
+    public static bool ShouldAct(GraphicsRailTileKey key, bool wasKeyDown) => key != GraphicsRailTileKey.None && !wasKeyDown;
+
+    /// <summary>The automation Toggle state: on while the row is on Program.</summary>
+    public static Microsoft.UI.Xaml.Automation.ToggleState ToggleStateOf(GraphicsTileTally tally) =>
+        tally.Kind == GraphicsTileTallyKind.OnAir ? Microsoft.UI.Xaml.Automation.ToggleState.On : Microsoft.UI.Xaml.Automation.ToggleState.Off;
+
+    /// <summary>One operator action. A press while the same row's previous action is still in flight is ignored (no second command). A
+    /// failure is kept as the row's notice, never thrown away; the next action clears it.</summary>
+    private async Task Run(string actionId, string arg, string? rowId = null)
+    {
+        rowId ??= arg;
+        if (Invoke is not { } invoke || !_inFlight.Add(rowId)) return;
+        try
+        {
+            SetNotice(rowId, "");
+            var result = await invoke(actionId, [arg]);
+            if (!result.Ok) SetNotice(rowId, result.Error ?? "The action was refused.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { SetNotice(rowId, ex.Message); }
+        finally { _inFlight.Remove(rowId); }
+    }
+
+    /// <summary>Whether an action for the row is still running (the tile greys its buttons).</summary>
+    public bool IsBusy(string rowId) => _inFlight.Contains(rowId);
 
     /// <summary>The first typeable field is the one the tile edits inline; null when the row has none (the pencil is then hidden).</summary>
     public static GraphicsRowTypeableField? FirstEditable(IReadOnlyList<GraphicsRowTypeableField>? typeable) => typeable is { Count: > 0 } ? typeable[0] : null;
@@ -52,7 +88,9 @@ internal sealed class GraphicsRailTileBehavior
     {
         var text = field.MaxLength is { } max && typed.Length > max ? typed[..max] : typed;
         if (text == current || SaveField is not { } save) return false;
-        await save(rowId, field.Id, text);
+        SetNotice(rowId, "");
+        try { if (await save(rowId, field.Id, text) is { Length: > 0 } failure) SetNotice(rowId, "Could not save: " + failure); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { SetNotice(rowId, "Could not save: " + ex.Message); }
         return true;
     }
 
@@ -75,9 +113,10 @@ internal sealed class GraphicsRailTileBehavior
     public static string AutomationName(GraphicsPlaylistRow row, GraphicsTileTally tally, string hotkey) =>
         $"{row.Name}, {StateWords(tally)}, {(hotkey.Length == 0 ? "no hotkey" : hotkey)}";
 
-    /// <summary>The line under the name: the core's refusal verbatim, else time on air / "hides in Ns", else the state words.</summary>
-    public static string StateLine(GraphicsTileTally tally)
+    /// <summary>The line under the name: the operator's last failure (<paramref name="notice"/>), the core's refusal verbatim, else time on air / "hides in Ns", else the state words.</summary>
+    public static string StateLine(GraphicsTileTally tally, string notice = "")
     {
+        if (notice.Length > 0) return notice;
         if (tally.Refusal.Length > 0) return tally.Refusal;
         if (tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && tally.AirTime.Length > 0)
             return tally.HidesIn.Length > 0 ? tally.AirTime + " · " + tally.HidesIn : tally.AirTime;
@@ -94,6 +133,22 @@ internal sealed class GraphicsRailTileBehavior
         row.Kind switch { GraphicsPlaylistRow.WebPage => "WEB", GraphicsPlaylistRow.Caption => "CC", GraphicsPlaylistRow.TileNames => "TILES", _ => "" };
 }
 
+/// <summary>One inline edit: Begin opens it, Escape cancels, Enter or leaving the box commits. Whichever of Enter / blur / Escape comes first
+/// ends it; the later signals of the same gesture find it inactive and do nothing, so text is saved at most once and never after Escape.</summary>
+internal sealed class GraphicsRailTileEdit(GraphicsRailTileBehavior behavior)
+{
+    private string _rowId = ""; private GraphicsRowTypeableField? _field; private string _current = "";
+    public bool Active { get; private set; }
+    public void Begin(string rowId, GraphicsRowTypeableField field, string current) { _rowId = rowId; _field = field; _current = current; Active = true; behavior.SetNotice(rowId, ""); }
+    public void Cancel() => Active = false;
+    public async Task<bool> CommitAsync(string typed)
+    {
+        if (!Active || _field is null) return false;
+        Active = false;
+        return await behavior.CommitEditAsync(_rowId, _field, _current, typed);
+    }
+}
+
 /// <summary>The rail's picture tile (Direction A): the graphic as its real thumbnail with real text, a red / green / amber tally border, the
 /// F-key tag, click = Show / Hide, Ctrl+click or Ctrl+F = Cue, an inline edit over the name strip. Built in code once per
 /// <see cref="GraphicsRailTileBehavior.StructureKey"/>; <see cref="Bind"/> writes into the existing elements (winui-crash-class-0xc000027b.md:
@@ -108,7 +163,9 @@ internal sealed class GraphicsRailTile : UserControl
     private GraphicsTileTally _tally = new(GraphicsTileTallyKind.None, false, "", "", false, "");
     private GraphicsRowTypeableField? _field;
     private byte[]? _pictureShown;
-    private bool _editing;
+    private GraphicsRailTileEdit _edit2 = new(new GraphicsRailTileBehavior());
+    private bool _editing => _edit2.Active;
+    private bool _sampleShown;
 
     // Elements of the current structure.
     private Grid _picture = null!;
@@ -122,7 +179,7 @@ internal sealed class GraphicsRailTile : UserControl
     public GraphicsRailTile() { IsTabStop = true; UseSystemFocusVisuals = true; Content = _frame; KeyDown += OnKeyDown; Tapped += OnTapped; }
 
     /// <summary>The host's operator-path and save hooks; null (Studio = null) leaves every gesture inert.</summary>
-    public GraphicsRailTileBehavior? Behavior { get => _behavior; set => _behavior = value; }
+    public GraphicsRailTileBehavior? Behavior { get => _behavior; set { _behavior = value; _edit2 = new GraphicsRailTileEdit(value ?? new GraphicsRailTileBehavior()); } }
     public string RowId => _row.Id;
     internal bool IsEditing => _editing;
     /// <summary>The child element objects, for the probe's proof that a state-only change rebuilt nothing.</summary>
@@ -132,7 +189,7 @@ internal sealed class GraphicsRailTile : UserControl
     {
         var key = GraphicsRailTileBehavior.StructureKey(row, typeable);
         if (key != _structure) { Rebuild(row, typeable); _structure = key; }
-        _row = row; _tally = tally;
+        _row = row; _tally = tally; _sampleShown = sample;
         WriteState(sample);
         WritePicture(picture);
     }
@@ -140,7 +197,7 @@ internal sealed class GraphicsRailTile : UserControl
     private void Rebuild(GraphicsPlaylistRow row, IReadOnlyList<GraphicsRowTypeableField>? typeable)
     {
         _field = GraphicsRailTileBehavior.FirstEditable(typeable);
-        _editing = false; _pictureShown = null;
+        _edit2.Cancel(); _pictureShown = null;
         _picture = new Grid { Background = StudioBrushes.Field, CornerRadius = new CornerRadius(GraphicsRailLook.TileRadius - GraphicsRailLook.TileTallyThickness, GraphicsRailLook.TileRadius - GraphicsRailLook.TileTallyThickness, 0, 0), Tag = "rail-tile-picture", MinHeight = 56 };
         _image = new Image { Stretch = Stretch.Uniform, Tag = "rail-tile-image" };
         _placeholder = new TextBlock { FontSize = GraphicsRailLook.BadgeSize, FontFamily = StudioBrushes.Mono, CharacterSpacing = 120, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
@@ -152,7 +209,7 @@ internal sealed class GraphicsRailTile : UserControl
         _sampleChip = Chip(_sample, HorizontalAlignment.Right, VerticalAlignment.Bottom, "rail-tile-sample");
         _sampleChip.Visibility = Visibility.Collapsed;
         _remove = GraphicsRailLook.IconButton("✕"); _remove.Tag = "rail-tile-remove-cue"; _remove.Width = 22; _remove.MinHeight = 22; _remove.Height = 22;
-        _remove.Click += async (_, _) => { if (_behavior is { } b) await b.RemoveCueAsync(_row.Id); };
+        _remove.Click += async (_, _) => await ActAsync(b => b.RemoveCueAsync(_row.Id));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_remove, "Remove cue: " + row.Name);
         _edit = GraphicsRailLook.IconButton("✎"); _edit.Tag = "rail-tile-edit"; _edit.Width = 22; _edit.MinHeight = 22; _edit.Height = 22;
         _edit.Click += (_, _) => BeginEdit();
@@ -162,7 +219,7 @@ internal sealed class GraphicsRailTile : UserControl
         corner.Children.Add(_edit); corner.Children.Add(_remove);
         _update = GraphicsRailLook.Fill(GraphicsRailLook.Button(GraphicsOperateWords.Update), StudioBrushes.Pending); _update.Tag = "rail-tile-update";
         _update.MinHeight = 22; _update.Padding = new Thickness(8, 1, 8, 2); _update.FontSize = GraphicsRailLook.SecondarySize; _update.HorizontalAlignment = HorizontalAlignment.Right; _update.VerticalAlignment = VerticalAlignment.Bottom; _update.Margin = new Thickness(0, 0, 4, 4);
-        _update.Click += async (_, _) => { if (_behavior is { } b) await b.UpdateAsync(_row.Id); };
+        _update.Click += async (_, _) => await ActAsync(b => b.UpdateAsync(_row.Id));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_update, "Update on air: " + row.Name);
         foreach (var child in new UIElement[] { _placeholder, _image, _hotkeyTag, _timeChip, _sampleChip, corner, _update }) _picture.Children.Add(child);
 
@@ -177,7 +234,7 @@ internal sealed class GraphicsRailTile : UserControl
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_editBox, field.Label + ": " + row.Name);
         }
         _editBox.KeyDown += OnEditKey;
-        _editBox.LostFocus += (_, _) => { if (_editing) EndEdit(); }; // leaving the box without Enter cancels: nothing typed is saved silently
+        _editBox.LostFocus += async (_, _) => { if (_editing) await FinishEditAsync(refocus: false); }; // leaving the box commits: typed text is never dropped silently
         var strip = new Grid();
         strip.Children.Add(_strip); strip.Children.Add(_editBox);
         var layout = new Grid();
@@ -201,9 +258,10 @@ internal sealed class GraphicsRailTile : UserControl
         var hotkey = _row.Hotkey;
         SetText(_name, _row.Name);
         SetText(_hotkeyText, hotkey); SetVisible(_hotkeyTag, hotkey.Length > 0);
-        var line = GraphicsRailTileBehavior.StateLine(_tally);
+        var notice = _behavior?.NoticeFor(_row.Id) ?? "";
+        var line = GraphicsRailTileBehavior.StateLine(_tally, notice);
         SetText(_state, line);
-        _state.Foreground = _tally.Refusal.Length > 0 ? StudioBrushes.Pending : _tally.Kind == GraphicsTileTallyKind.OnAir ? StudioBrushes.AirText : StudioBrushes.Muted;
+        _state.Foreground = notice.Length > 0 || _tally.Refusal.Length > 0 ? StudioBrushes.Pending : _tally.Kind == GraphicsTileTallyKind.OnAir ? StudioBrushes.AirText : StudioBrushes.Muted;
         var onProgram = _tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && _tally.AirTime.Length > 0;
         SetText(_time, _tally.HidesIn.Length > 0 ? _tally.AirTime + " · " + _tally.HidesIn : _tally.AirTime); SetVisible(_timeChip, onProgram);
         SetVisible(_sampleChip, sample);
@@ -215,7 +273,12 @@ internal sealed class GraphicsRailTile : UserControl
         if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(this) != name) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, name);
         var placeholder = GraphicsRailTileBehavior.PlaceholderOf(_row);
         SetText(_placeholder, _pictureShown is null ? placeholder : "");
-        _edit.IsEnabled = _remove.IsEnabled = _update.IsEnabled = !_tally.Pending;
+        _edit.IsEnabled = _remove.IsEnabled = _update.IsEnabled = !_tally.Pending && _behavior?.IsBusy(_row.Id) != true;
+        var id = _row.Name;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_remove, "Remove cue: " + id);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_edit, "Edit text: " + id);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_update, "Update on air: " + id);
+        if (_field is { } field) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_editBox, field.Label + ": " + id);
     }
 
     private static void SetText(TextBlock block, string text) { if (block.Text != text) block.Text = text; }
@@ -249,7 +312,7 @@ internal sealed class GraphicsRailTile : UserControl
     {
         if (_editing || InsideInteractive(e.OriginalSource as DependencyObject)) return;
         Focus(FocusState.Pointer);
-        if (_behavior is { } b) _ = b.ClickAsync(_row.Id, CtrlDown());
+        _ = ActAsync(b => b.ClickAsync(_row.Id, CtrlDown()));
         e.Handled = true;
     }
 
@@ -264,12 +327,13 @@ internal sealed class GraphicsRailTile : UserControl
     {
         if (_editing || e.OriginalSource is TextBox) return;
         var action = GraphicsRailTileBehavior.KeyFor(e.Key, CtrlDown());
+        if (!GraphicsRailTileBehavior.ShouldAct(action, e.KeyStatus.WasKeyDown)) { if (action != GraphicsRailTileKey.None) e.Handled = true; return; }
         // Enter and Space on an inner button belong to that button.
         if (action == GraphicsRailTileKey.Toggle && e.OriginalSource is ButtonBase) return;
         switch (action)
         {
-            case GraphicsRailTileKey.Toggle: if (_behavior is { } t) _ = t.ToggleAsync(_row.Id); break;
-            case GraphicsRailTileKey.Cue: if (_behavior is { } c) _ = c.CueAsync(_row.Id); break;
+            case GraphicsRailTileKey.Toggle: _ = ActAsync(b => b.ToggleAsync(_row.Id)); break;
+            case GraphicsRailTileKey.Cue: _ = ActAsync(b => b.CueAsync(_row.Id)); break;
             case GraphicsRailTileKey.Edit: if (_field is null) return; BeginEdit(); break;
             default: return;
         }
@@ -277,29 +341,60 @@ internal sealed class GraphicsRailTile : UserControl
     }
 
     // ---- inline edit --------------------------------------------------------------------------------------------------
+    /// <summary>Runs a behaviour action and re-writes the line, so a refusal shows at once and the greyed state follows the in-flight action.</summary>
+    private async Task ActAsync(Func<GraphicsRailTileBehavior, Task> action)
+    {
+        if (_behavior is not { } behavior || _editing) return;
+        var task = action(behavior);
+        WriteState(_sampleShown);
+        try { await task; } finally { WriteState(_sampleShown); }
+    }
+
+    /// <summary>The main gesture for UI Automation: Show / Hide.</summary>
+    internal Task InvokeMainAsync() => ActAsync(b => b.ToggleAsync(_row.Id));
+    internal Microsoft.UI.Xaml.Automation.ToggleState ToggleState => GraphicsRailTileBehavior.ToggleStateOf(_tally);
+
+    protected override Microsoft.UI.Xaml.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new GraphicsRailTileAutomationPeer(this);
+
     private void BeginEdit()
     {
-        if (_field is null || _editing) return;
-        _editing = true;
+        if (_field is null || _editing || _behavior is null) return;
+        _edit2.Begin(_row.Id, _field, GraphicsRowFields.Text(_row, _field.Id));
         _editBox.Text = GraphicsRowFields.Text(_row, _field.Id);
         _strip.Visibility = Visibility.Collapsed; _editBox.Visibility = Visibility.Visible;
         _editBox.Focus(FocusState.Keyboard); _editBox.SelectAll();
     }
 
-    private void EndEdit()
+    private void HideEditBox() { _editBox.Visibility = Visibility.Collapsed; _strip.Visibility = Visibility.Visible; }
+
+    private async Task FinishEditAsync(bool refocus)
     {
-        _editing = false;
-        _editBox.Visibility = Visibility.Collapsed; _strip.Visibility = Visibility.Visible;
+        var typed = _editBox.Text;
+        HideEditBox();
+        if (refocus) Focus(FocusState.Keyboard);
+        await _edit2.CommitAsync(typed);
+        WriteState(_sampleShown);
     }
 
     private async void OnEditKey(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape) { e.Handled = true; EndEdit(); Focus(FocusState.Keyboard); return; }
-        if (e.Key != VirtualKey.Enter || _field is not { } field || _behavior is not { } behavior) return;
+        if (e.Key == VirtualKey.Escape) { e.Handled = true; _edit2.Cancel(); HideEditBox(); Focus(FocusState.Keyboard); return; }
+        if (e.Key != VirtualKey.Enter) return;
         e.Handled = true;
-        var typed = _editBox.Text; var rowId = _row.Id; var current = GraphicsRowFields.Text(_row, field.Id);
-        EndEdit(); Focus(FocusState.Keyboard);
-        try { await behavior.CommitEditAsync(rowId, field, current, typed); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { SetText(_state, "Could not save: " + ex.Message); }
+        await FinishEditAsync(refocus: true);
     }
+}
+
+/// <summary>UI Automation for the tile: Invoke = Show / Hide, Toggle state = on Program, so automation tools and screen readers can drive the
+/// main gesture (the owner rules out synthetic input). The name is the tile's AutomationProperties name: row name, state, F-key.</summary>
+internal sealed class GraphicsRailTileAutomationPeer(GraphicsRailTile tile) : Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer(tile),
+    Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider, Microsoft.UI.Xaml.Automation.Provider.IToggleProvider
+{
+    protected override Microsoft.UI.Xaml.Automation.Peers.AutomationControlType GetAutomationControlTypeCore() => Microsoft.UI.Xaml.Automation.Peers.AutomationControlType.Button;
+    protected override string GetClassNameCore() => nameof(GraphicsRailTile);
+    protected override object GetPatternCore(Microsoft.UI.Xaml.Automation.Peers.PatternInterface pattern) =>
+        pattern is Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke or Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Toggle ? this : base.GetPatternCore(pattern);
+    public void Invoke() => _ = tile.InvokeMainAsync();
+    public void Toggle() => _ = tile.InvokeMainAsync();
+    public Microsoft.UI.Xaml.Automation.ToggleState ToggleState => tile.ToggleState;
 }

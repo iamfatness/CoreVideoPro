@@ -21,10 +21,14 @@ public sealed class GraphicsRailTileTests
     {
         public List<string> Calls { get; } = [];
         public List<(string Row, string Field, string Text)> Saves { get; } = [];
+        public string? SaveError { get; set; }
+        public string[] Cued { get; set; } = [];
+        public Func<Task<ControlInvokeResult>>? Result { get; set; }
         public GraphicsRailTileBehavior Behavior => new()
         {
-            Invoke = (id, args) => { Calls.Add($"{id} [{string.Join(",", args)}]"); return Task.FromResult(ControlInvokeResult.Success); },
-            SaveField = (row, field, text) => { Saves.Add((row, field, text)); return Task.CompletedTask; },
+            Invoke = (id, args) => { Calls.Add($"{id} [{string.Join(",", args)}]"); return Result is { } r ? r() : Task.FromResult(ControlInvokeResult.Success); },
+            CuedInstanceIds = _ => Cued,
+            SaveField = (row, field, text) => { Saves.Add((row, field, text)); return Task.FromResult<string?>(SaveError); },
         };
     }
 
@@ -59,8 +63,6 @@ public sealed class GraphicsRailTileTests
         Assert.Equal(GraphicsRailTileKey.Cue, GraphicsRailTileBehavior.KeyFor(VirtualKey.F, true));
         Assert.Equal(GraphicsRailTileKey.None, GraphicsRailTileBehavior.KeyFor(VirtualKey.F, false));
         rec.Calls.Clear();
-        await rec.Behavior.RemoveCueAsync("lt1");
-        Assert.Equal(["graphics.preview.remove [" + GraphicsPlayoutService.InstanceIdFor("lt1", "") + "]"], rec.Calls);
     }
 
     [Fact]
@@ -82,26 +84,93 @@ public sealed class GraphicsRailTileTests
     [Fact]
     public async Task EscapeCancelsTheInlineEdit()
     {
-        // Escape never reaches CommitEditAsync (the control ends the edit and returns focus), so a cancelled edit cannot save.
-        var rec = new Recorder();
+        var rec = new Recorder(); var behavior = rec.Behavior;
+        var edit = new GraphicsRailTileEdit(behavior);
+        edit.Begin("lt1", Location, "Old");
+        Assert.True(edit.Active);
+        edit.Cancel();                                        // Escape
+        Assert.False(edit.Active);
+        Assert.False(await edit.CommitAsync("Typed"));        // the blur that follows Escape must not save what was typed
         Assert.Empty(rec.Saves); Assert.Empty(rec.Calls);
         Assert.Equal(GraphicsRailTileKey.Edit, GraphicsRailTileBehavior.KeyFor(VirtualKey.F2, false));
-        Assert.Equal(GraphicsRailTileKey.None, GraphicsRailTileBehavior.KeyFor(VirtualKey.Escape, false));
-        // A behaviour with no save hook (host detached on Studio = null) saves nothing and sends nothing.
-        var detached = new GraphicsRailTileBehavior();
-        Assert.False(await detached.CommitEditAsync("lt1", Location, "a", "b"));
-        await detached.ToggleAsync("lt1");
     }
 
     [Fact]
-    public void BindKeepsTheSameElementsForAStateOnlyChange()
+    public async Task LeavingTheBoxCommitsWhatWasTypedAndEnterThenBlurSavesOnce()
     {
+        var rec = new Recorder(); var edit = new GraphicsRailTileEdit(rec.Behavior);
+        edit.Begin("lt1", Location, "Old");
+        Assert.True(await edit.CommitAsync("Oslo"));          // blur (or Enter) commits
+        Assert.False(await edit.CommitAsync("Oslo"));         // the second signal of the same gesture does nothing
+        Assert.Equal([("lt1", "location", "Oslo")], rec.Saves);
+    }
+
+    [Fact]
+    public async Task ASaveFailureStaysOnTheTileUntilTheNextAction()
+    {
+        var rec = new Recorder { SaveError = "The library is full" }; var behavior = rec.Behavior;
+        var edit = new GraphicsRailTileEdit(behavior);
+        edit.Begin("lt1", Location, "Old");
+        await edit.CommitAsync("Oslo");
+        Assert.Equal("Could not save: The library is full", behavior.NoticeFor("lt1"));
+        Assert.Equal("Could not save: The library is full", GraphicsRailTileBehavior.StateLine(Off, behavior.NoticeFor("lt1")));   // survives a snapshot rewrite
+        await behavior.ToggleAsync("lt1");                    // the next operator action clears it
+        Assert.Equal("", behavior.NoticeFor("lt1"));
+    }
+
+    [Fact]
+    public async Task AnOperatorPathRefusalIsKeptOnTheTileUntilTheNextAction()
+    {
+        var rec = new Recorder { Result = () => Task.FromResult(ControlInvokeResult.Fail("Hiding several graphics needs the window open to ask first.")) };
+        var behavior = rec.Behavior;
+        await behavior.ToggleAsync("lt1");
+        Assert.Equal("Hiding several graphics needs the window open to ask first.", behavior.NoticeFor("lt1"));
+        Assert.Equal("Hiding several graphics needs the window open to ask first.", GraphicsRailTileBehavior.StateLine(Off, behavior.NoticeFor("lt1")));
+        rec.Result = null;
+        await behavior.ToggleAsync("lt1");
+        Assert.Equal("", behavior.NoticeFor("lt1"));
+    }
+
+    [Fact]
+    public async Task RemoveCueSendsEveryCuedInstanceOfTheRow()
+    {
+        var rec = new Recorder { Cued = ["g:lt1:zoom:ada", "g:lt1:zoom:bo"] };
+        await rec.Behavior.RemoveCueAsync("lt1");
+        Assert.Equal(["graphics.preview.remove [g:lt1:zoom:ada]", "graphics.preview.remove [g:lt1:zoom:bo]"], rec.Calls);
+        rec.Calls.Clear(); rec.Cued = [];
+        await rec.Behavior.RemoveCueAsync("lt1");
+        Assert.Empty(rec.Calls);                               // nothing cued: nothing invented
+    }
+
+    [Fact]
+    public async Task KeyRepeatIsIgnoredAndAPressDuringAPendingToggleIsIgnored()
+    {
+        Assert.True(GraphicsRailTileBehavior.ShouldAct(GraphicsRailTileKey.Toggle, wasKeyDown: false));
+        Assert.False(GraphicsRailTileBehavior.ShouldAct(GraphicsRailTileKey.Toggle, wasKeyDown: true));   // held Enter / Space
+        Assert.False(GraphicsRailTileBehavior.ShouldAct(GraphicsRailTileKey.Cue, wasKeyDown: true));
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var rec = new Recorder { Result = () => gate.Task }; var behavior = rec.Behavior;
+        var first = behavior.ToggleAsync("lt1");
+        await behavior.ToggleAsync("lt1");                     // second press while the first is in flight
+        await behavior.ClickAsync("lt1", ctrl: false);
+        Assert.Single(rec.Calls);
+        gate.SetResult(ControlInvokeResult.Success); await first;
+        rec.Result = null;
+        await behavior.ToggleAsync("lt1");
+        Assert.Equal(2, rec.Calls.Count);
+    }
+
+    [Fact]
+    public void TheTileKeyAndAutomationStateDoNotDependOnStateNameOrHotkey()
+    {
+        // The control rebuilds its elements only when this key changes. The live proof that Bind keeps the same element objects
+        // (ElementsForProbe) needs a XAML host and belongs to the Task 4.10 probe; headless, this is the part that decides it.
         var key = GraphicsRailTileBehavior.StructureKey(Row, [Location]);
-        var onAir = new GraphicsTileTally(GraphicsTileTallyKind.OnAir, true, "0:12", "hides in 4s", false, "");
         Assert.Equal(key, GraphicsRailTileBehavior.StructureKey(Row with { Name = "Renamed", Hotkey = "F4" }, [Location]));
-        Assert.NotEqual(onAir, Off);   // a tally change is data the control writes in place
         Assert.NotEqual(key, GraphicsRailTileBehavior.StructureKey(Row with { Id = "lt2" }, [Location]));
         Assert.NotEqual(key, GraphicsRailTileBehavior.StructureKey(Row, []));
+        Assert.Equal(Microsoft.UI.Xaml.Automation.ToggleState.On, GraphicsRailTileBehavior.ToggleStateOf(Off with { Kind = GraphicsTileTallyKind.OnAir }));
+        Assert.Equal(Microsoft.UI.Xaml.Automation.ToggleState.Off, GraphicsRailTileBehavior.ToggleStateOf(Off with { Kind = GraphicsTileTallyKind.Cued }));
     }
 
     [Fact]
@@ -111,7 +180,7 @@ public sealed class GraphicsRailTileTests
         var onAir = new GraphicsTileTally(GraphicsTileTallyKind.OnAir, true, "0:12", "hides in 4s", false, "");
         Assert.Equal("Lower third, on air, changed, F3", GraphicsRailTileBehavior.AutomationName(Row, onAir, "F3"));
         Assert.Equal("Lower third, cued, no hotkey", GraphicsRailTileBehavior.AutomationName(Row, Off with { Kind = GraphicsTileTallyKind.Cued }, ""));
-        Assert.Equal("0:12 · hides in 4s", GraphicsRailTileBehavior.StateLine(onAir));
-        Assert.Equal("The core said no", GraphicsRailTileBehavior.StateLine(Off with { Refusal = "The core said no" }));
+        Assert.Equal("0:12 · hides in 4s", GraphicsRailTileBehavior.StateLine(onAir, ""));
+        Assert.Equal("The core said no", GraphicsRailTileBehavior.StateLine(Off with { Refusal = "The core said no" }, ""));
     }
 }
