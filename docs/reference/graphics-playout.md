@@ -452,7 +452,7 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   rows carry a fixed 64x36 box (F-key badge, thumbnail, name); the `Image` inside it is written in place and only when the
   row's thumbnail key changes (never a rebuilt card or list; no layout jump). Pixels (P2 Task 12): the snapshot carries only
   metadata; when `thumbnailsRevision` moves and a shown row's accepted key is `ready` with a revision the shell has not decoded,
-  the background loop fetches the PNGs (`GraphicsCommandGateway.FetchThumbnailsAsync`, one call for up to 16 distinct keys, on
+  the background loop fetches the PNGs (`GraphicsCommandGateway.FetchThumbnailsAsync`, batches of at most 16 distinct keys per call (32 pictures take two), on
   the same cosmetic lane as the render request: it yields to an operator command with `thumbnail-yielded` and an operator
   command never sees it). Decoded pictures are cached by key and revision, so rows sharing a look are fetched and decoded once.
   A key the fetch does not return, or whose PNG fails its header check, keeps the placeholder until the core publishes a new
@@ -464,9 +464,9 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   name template (its own, or its pack's pair, ruling 9) with the first plate's name (`FirstTilePlate`), else the sample name "Ada Otieno":
   one representative picture, not one per person, because a plate's content hash includes its compact copy and would never match what
   Program draws. No request for Web page, Caption, a row with no template yet, or a template this core has not installed: those rows keep an
-  empty box (a short WEB / CC / TILES label for the first two and Tile names until its picture is ready). Rules: the request is debounced 300 ms and runs on a background loop, so no UI call waits on the
+  empty box (a short WEB / CC / TILES label for the first two and Tile names until its picture is ready). **Per row and per person (W5 Task 5.2):** a Guest row thumbnails `ProgramSubject` when that entry belongs to the row (else its first routed entry, else the row itself), the entry the LT button and `graphics.playIn` without a source use, so a rename of the Program subject is a new key. `RequestPeople` asks for one picture per person on air, subject `person-<rowId>-<first 12 hex of sha256(sourceId)>`, body = the row design with that person's name and title (a Tile names row sends its full plate); `PersonBytes(rowId, sourceId)` and `PersonThumbnailChanged` mirror `Bytes`/`ThumbnailChanged`, and people who leave are pruned. Rows and people share the decoded-picture cache by key, so equal pictures are fetched once; `retainSubjects` names both (at most 32). `IsSample(rowId)` is true for a Tile names row drawn with the sample name because nobody is named; the rail labels it "Sample". Rules: the request is debounced 300 ms and runs on a background loop, so no UI call waits on the
   core; a body the core accepted is never re-sent (fields are sorted, so order cannot make a new key); at most 16 rows
-  are asked (the core carries 16); a new `coreEpoch` forgets accepted bodies and every refusal and re-asks every row once;
+  are asked (the core carries 32 subjects: those 16 rows plus up to 16 people, `MaxPeople`); a new `coreEpoch` forgets accepted bodies and every refusal and re-asks every row once;
   rows that leave the list (or lose their template) are pruned from the core's snapshot with `retainSubjects`. Busy refusals
   (`template-library-busy`, `graphics-command-overloaded`, `thumbnail-queue-full`, `thumbnail-yielded`; final review I5) are
   never remembered as refused: the body is re-sent after 1 s, 4 s and 16 s (`TransientBackoff`, a real wait on the background
@@ -479,7 +479,7 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   old picture (it is no longer that content) and leaves the placeholder; nothing is drawn that the core did not render. The
   shell shows the PNG of the key the core accepted and nothing else: an entry with another key, a `pending`,
   `unavailable` or `budget-refused` entry, or a PNG whose header disagrees with its size shows no picture. It fetches and
-  decodes once per key and revision and keeps the decoded picture when the core drops the entry from its carried 16. Probe checks:
+  decodes once per key and revision and keeps the decoded picture when the core drops the entry from its carried 32. Probe checks:
   `rail-row-shows-core-thumbnail`, `manage-row-shows-core-thumbnail` (a probe fixture stands in for the core and its
   pictures are synthetic mock-ups, not renders).
 - **Colours by role.** A pack look shows one `CvColorField` per palette colour

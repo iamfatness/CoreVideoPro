@@ -660,4 +660,139 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.Equal(4, seen.Count);
         Assert.All(seen, picture => Assert.Same(before, picture));   // at every retry the old picture still shows
     }
+
+    // ---- Task 5.2: the program subject and one picture per person ------------------------------------------------
+
+    private static readonly GraphicsPlaylistEntry Ada = new("guest", "zoom:ada", "Ada Lovelace", "Analyst");
+    private static readonly GraphicsPlaylistEntry Grace = new("guest", "zoom:grace", "Grace Hopper", "Admiral");
+
+    private static string NameOf(JsonElement body) => body.GetProperty("fields").GetProperty("name").GetString()!;
+
+    [Fact]
+    public async Task GuestRowThumbnailsTheProgramSubjectNotTheFirstGuest()
+    {
+        var thumbnails = await Build(Guest);
+        thumbnails.GuestEntries = () => [Ada, Grace];
+        thumbnails.ProgramSubject = () => Grace;
+        thumbnails.Request([Guest]); await thumbnails.WhenIdleAsync();
+        Assert.Equal("Grace Hopper", NameOf(Assert.Single(Sent).Body));
+
+        // A Program subject that belongs to another row changes nothing: the first routed entry shows.
+        Assert.Equal("Ada Lovelace", GraphicsRowThumbnails.Representative(Guest, [Ada, Grace], Grace with { RowId = "other" }).Label);
+    }
+
+    [Fact]
+    public async Task PeopleGetTheirOwnSubjectsAndPictures()
+    {
+        var thumbnails = await Build(Guest);
+        var changed = new List<(string, string)>();
+        thumbnails.PersonThumbnailChanged += (row, source) => { lock (changed) changed.Add((row, source)); };
+        thumbnails.Request([Guest]);
+        thumbnails.RequestPeople([("guest", Ada), ("guest", Grace)]); await thumbnails.WhenIdleAsync();
+
+        var people = Sent.Where(s => s.Body.GetProperty("subjectId").GetString()!.StartsWith("person-", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, people.Length);
+        var adaSubject = GraphicsRowThumbnails.SubjectForPerson("guest", "zoom:ada");
+        var graceSubject = GraphicsRowThumbnails.SubjectForPerson("guest", "zoom:grace");
+        Assert.Matches("^person-guest-[0-9a-f]{12}$", adaSubject);
+        Assert.NotEqual(adaSubject, graceSubject);
+        Assert.Equal("Ada Lovelace", NameOf(people.Single(s => s.Body.GetProperty("subjectId").GetString() == adaSubject).Body));
+        Assert.Equal("Grace Hopper", NameOf(people.Single(s => s.Body.GetProperty("subjectId").GetString() == graceSubject).Body));
+
+        var adaKey = KeyOfBody(people.Single(s => s.Body.GetProperty("subjectId").GetString() == adaSubject).Body);
+        var graceKey = KeyOfBody(people.Single(s => s.Body.GetProperty("subjectId").GetString() == graceSubject).Body);
+        thumbnails.Observe(With([Ready(adaSubject, adaKey), Ready(graceSubject, graceKey)])); await thumbnails.WhenIdleAsync();
+        Assert.NotNull(thumbnails.PersonBytes("guest", "zoom:ada"));
+        Assert.NotNull(thumbnails.PersonBytes("guest", "zoom:grace"));
+        Assert.Null(thumbnails.PersonBytes("guest", "zoom:nobody"));
+        lock (changed) Assert.Equal([("guest", "zoom:ada"), ("guest", "zoom:grace")], changed.Order().ToArray());
+    }
+
+    [Fact]
+    public async Task RowsAndPeopleTogetherNeverExceedTheCoreSubjectCap()
+    {
+        var rows = Enumerable.Range(0, 20).Select(i => Title with { Id = "t" + i }).Append(Guest).ToArray();
+        var thumbnails = await Build(rows);
+        _state = With([Ready("stale", "stale-key")]);   // something to prune, so the core is told what to retain
+        thumbnails.Request(rows);
+        thumbnails.RequestPeople(Enumerable.Range(0, 20).Select(i => ("guest", new GraphicsPlaylistEntry("guest", "zoom:" + i, "Person " + i, ""))).ToArray());
+        await thumbnails.WhenIdleAsync();
+
+        var subjects = Sent.Select(s => s.Body.GetProperty("subjectId").GetString()!).ToArray();
+        Assert.Equal(GraphicsRowThumbnails.MaxRows, subjects.Count(s => s.StartsWith("row-", StringComparison.Ordinal)));
+        Assert.Equal(GraphicsRowThumbnails.MaxPeople, subjects.Count(s => s.StartsWith("person-", StringComparison.Ordinal)));
+        var retain = Retains[^1];   // the last flush saw rows and people together
+        Assert.Equal(32, retain.Length);
+        Assert.Equal(subjects.Order(StringComparer.Ordinal), retain);
+    }
+
+    [Fact]
+    public async Task ATileNamesRowWithNobodyNamedIsASample()
+    {
+        _state = _state with { Templates = [.. _state.Templates, TileTemplate("talk-studio-tile-name", "full"), TileTemplate("talk-studio-tile-name-compact", "compact")] };
+        var tiles = new GraphicsPlaylistRow { Id = "tiles", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "talk-studio-tile-name", TemplateVersion = 1 };
+        var thumbnails = await Build(tiles);
+        GraphicsTileNamePlate? plate = null;
+        thumbnails.FirstTilePlate = _ => plate;
+        thumbnails.Request([tiles]); await thumbnails.WhenIdleAsync();
+        Assert.True(thumbnails.IsSample("tiles"));
+        Assert.Equal("Ada Otieno", NameOf(Assert.Single(Sent).Body));
+
+        plate = new GraphicsTileNamePlate("zoom:ada", 1, "Ada Lovelace", "Analyst", "sources", []);
+        thumbnails.Request([tiles]); await thumbnails.WhenIdleAsync();
+        Assert.False(thumbnails.IsSample("tiles"));
+        Assert.Equal(2, Sent.Length);
+        Assert.Equal("Ada Lovelace", NameOf(Sent[1].Body));
+        Assert.False(thumbnails.IsSample("nobody"));
+    }
+
+    [Fact]
+    public async Task ARenameOfTheProgramSubjectRequestsANewKey()
+    {
+        var thumbnails = await Build(Guest);
+        var subject = Grace;
+        thumbnails.ProgramSubject = () => subject;
+        thumbnails.Request([Guest]); await thumbnails.WhenIdleAsync();
+        subject = Grace with { Bindings = new Dictionary<string, string> { ["name"] = "Grace Murray Hopper", ["title"] = "Admiral" } };
+        thumbnails.Request([Guest]); await thumbnails.WhenIdleAsync();
+        Assert.Equal(2, Sent.Length);
+        Assert.Equal("Grace Murray Hopper", NameOf(Sent[1].Body));
+        Assert.NotEqual(KeyOfBody(Sent[0].Body), KeyOfBody(Sent[1].Body));
+    }
+
+    [Fact]
+    public async Task PeopleLeavingProgramArePruned()
+    {
+        var thumbnails = await Build(Guest);
+        var changed = new List<(string, string)>();
+        thumbnails.PersonThumbnailChanged += (row, source) => { lock (changed) changed.Add((row, source)); };
+        thumbnails.Request([Guest]); thumbnails.RequestPeople([("guest", Ada)]); await thumbnails.WhenIdleAsync();
+        var subject = GraphicsRowThumbnails.SubjectForPerson("guest", "zoom:ada");
+        var key = KeyOfBody(Sent.Single(s => s.Body.GetProperty("subjectId").GetString() == subject).Body);
+        _state = With([Ready(subject, key)]); thumbnails.Observe(_state); await thumbnails.WhenIdleAsync();
+        Assert.NotNull(thumbnails.PersonBytes("guest", "zoom:ada"));
+        lock (changed) changed.Clear();
+
+        thumbnails.RequestPeople([]); await thumbnails.WhenIdleAsync();
+        Assert.Null(thumbnails.PersonBytes("guest", "zoom:ada"));
+        Assert.DoesNotContain(subject, Retains[^1]);
+        lock (changed) Assert.Equal([("guest", "zoom:ada")], changed.ToArray());
+    }
+
+    [Fact]
+    public async Task ThirtyTwoPicturesAreFetchedInBatchesTheCoreAnswers()
+    {
+        var rows = Enumerable.Range(0, 16).Select(i => Title with { Id = "t" + i, Fields = new Dictionary<string, JsonElement> { ["heading"] = JsonSerializer.SerializeToElement("Title " + i) } }).Append(Guest).ToArray();
+        var thumbnails = await Build(rows);
+        thumbnails.Request(rows);
+        thumbnails.RequestPeople(Enumerable.Range(0, 16).Select(i => ("guest", new GraphicsPlaylistEntry("guest", "zoom:" + i, "Person " + i, ""))).ToArray());
+        await thumbnails.WhenIdleAsync();
+        _state = With([.. Sent.Select(s => Ready(s.Body.GetProperty("subjectId").GetString()!, KeyOfBody(s.Body)))]);
+        thumbnails.Observe(_state); await thumbnails.WhenIdleAsync();
+
+        Assert.All(Fetches, keys => Assert.InRange(keys.Length, 1, GraphicsRowThumbnails.FetchKeyLimit));
+        Assert.Equal(Sent.Select(s => KeyOfBody(s.Body)).Distinct().Count(), Fetches.Sum(keys => keys.Length));
+        Assert.NotNull(thumbnails.Bytes("t0"));
+        Assert.NotNull(thumbnails.PersonBytes("guest", "zoom:15"));
+    }
 }

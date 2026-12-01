@@ -27,6 +27,11 @@ public sealed class GraphicsRowThumbnails : IDisposable
     public const string Action = "graphics.template.thumbnail";
     /// <summary>The core carries at most this many thumbnails in a snapshot (newest request first), so no more rows are asked for.</summary>
     public const int MaxRows = 16;
+    /// <summary>People thumbnailed at most (one picture per person on air, newest request first). Rows and people together stay within
+    /// the core's 32 subjects, so retainSubjects never names more than the core carries.</summary>
+    public const int MaxPeople = 16;
+    /// <summary>The core answers a fetch for at most this many keys (a bounded reply, W5 Task 5.1).</summary>
+    public const int FetchKeyLimit = 16;
     public static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(300);
     /// <summary>A busy refusal (library worker busy, command lane busy, render queue full, yielded to an operator) is retried after
     /// each of these waits in turn, then parked until a new core epoch or the template library becoming ready re-arms it once.</summary>
@@ -51,7 +56,10 @@ public sealed class GraphicsRowThumbnails : IDisposable
     private readonly Dictionary<string, Busy> _busy = new(StringComparer.Ordinal);                    // busy refusals in backoff, or parked
     private readonly Dictionary<string, (string Key, long Revision, byte[] Bytes)> _decoded = new(StringComparer.Ordinal);   // subject -> shown picture
     private readonly Dictionary<string, (long Revision, byte[]? Bytes)> _images = new(StringComparer.Ordinal);   // key -> decoded picture (null = placeholder)
-    private NativeGraphicsState? _lastState;           // the state Observe last saw: what the fetch is judged against
+    private readonly Dictionary<string, (string RowId, string SourceId)> _personSubjects = new(StringComparer.Ordinal);   // person subject -> who it shows
+    private readonly HashSet<string> _samples = new(StringComparer.Ordinal);   // Tile names rows thumbnailed with the sample name
+    private IReadOnlyList<(string RowId, GraphicsPlaylistEntry Entry)> _people = [];
+    private NativeGraphicsState? _lastState;          // the state Observe last saw: what the fetch is judged against
     private long _seenRevision = -1;                   // the thumbnailsRevision Reconcile last ran for
     private bool _fetchDue;                            // a shown row's key is ready with a revision not decoded yet
     private (int Tries, TimeSpan RetryAt, bool Parked)? _fetchBusy;   // a busy fetch on the bounded backoff, or parked
@@ -82,6 +90,10 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// thumbnail then shows a sample name). One representative plate, not one thumbnail per person: a plate's content hash includes its
     /// compact copy, so a per-person key would never match what Program draws anyway. Set once by the shell.</summary>
     public Func<string, GraphicsTileNamePlate?>? FirstTilePlate { get; set; }
+
+    /// <summary>The Program subject's entry (the person on air in the solo or Program shot), or null. A Guest row's thumbnail shows it
+    /// when it belongs to that row, so the picture is the one Show would put on air.</summary>
+    public Func<GraphicsPlaylistEntry?>? ProgramSubject { get; set; }
     /// <summary>The name a Tile names thumbnail shows while nobody is routed.</summary>
     public const string SampleTileName = "Ada Otieno";
 
@@ -91,14 +103,24 @@ public sealed class GraphicsRowThumbnails : IDisposable
     public event Action<string, string>? Refused;
     /// <summary>The row id whose decoded thumbnail changed (a new picture, or the picture is gone). May be raised from any thread.</summary>
     public event Action<string>? ThumbnailChanged;
+    /// <summary>A person's decoded thumbnail changed (a new picture, or it is gone): row id, source id. May be raised from any thread.</summary>
+    public event Action<string, string>? PersonThumbnailChanged;
 
     public static string SubjectFor(string rowId) => "row-" + rowId;
 
-    /// <summary>The entry whose text the row's thumbnail shows: a Guest row's first routed entry (else the row itself), a names list's
-    /// first line, and the row itself for everything else.</summary>
-    public static GraphicsPlaylistEntry Representative(GraphicsPlaylistRow row, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null)
+    /// <summary><c>person-&lt;rowId&gt;-&lt;first 12 hex of sha256(sourceId)&gt;</c>: one core subject per person per row.</summary>
+    public static string SubjectForPerson(string rowId, string sourceId) =>
+        "person-" + rowId + "-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sourceId))).ToLowerInvariant()[..12];
+
+    /// <summary>True for a Tile names row thumbnailed with <see cref="SampleTileName"/> because nobody is named. The rail labels it "Sample".</summary>
+    public bool IsSample(string rowId) { lock (_gate) return _samples.Contains(rowId); }
+
+    /// <summary>The entry whose text the row's thumbnail shows: a Guest row's Program subject when it belongs to the row, else its first
+    /// routed entry (else the row itself), a names list's first line, and the row itself for everything else.</summary>
+    public static GraphicsPlaylistEntry Representative(GraphicsPlaylistRow row, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null, GraphicsPlaylistEntry? programSubject = null)
     {
         if (row.HasVariants) return GraphicsPlayoutService.VariantEntries(row)[0];
+        if (row.Kind == GraphicsPlaylistRow.Guest && programSubject is { } onAir && onAir.RowId == row.Id) return onAir;
         if (row.Kind == GraphicsPlaylistRow.Guest && guestEntries?.FirstOrDefault(e => e.RowId == row.Id) is { } guest) return guest;
         return GraphicsPlayoutService.EntryFor(row);
     }
@@ -108,7 +130,8 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// Fields are the ones Show would send (Sources text, mappings, row values); compatibility looks add <c>style</c>, declarative
     /// ones the already resolved <paramref name="palette"/>, and an image row its <c>image</c>.</summary>
     public static Dictionary<string, object?>? RequestFor(GraphicsPlaylistRow row, NativeGraphicsState state, GraphicsShowDocument document,
-        IReadOnlyDictionary<string, string>? palette, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null, GraphicsTileNamePlate? firstPlate = null)
+        IReadOnlyDictionary<string, string>? palette, IReadOnlyList<GraphicsPlaylistEntry>? guestEntries = null, GraphicsTileNamePlate? firstPlate = null,
+        GraphicsPlaylistEntry? programSubject = null, GraphicsPlaylistEntry? person = null)
     {
         if (row.IsNonInstance) return null;
         var tiles = row.Kind == GraphicsPlaylistRow.TileNames;
@@ -119,20 +142,20 @@ public sealed class GraphicsRowThumbnails : IDisposable
             // plate's name, else a sample name, so the row shows its look before anybody is routed.
             var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
             (templateId, version) = (pair.Full, pair.FullVersion);
-            representative = firstPlate is { } plate ? GraphicsTileNames.Entry(row, plate) : new GraphicsPlaylistEntry(row.Id, "zoom:sample", SampleTileName, "");
+            representative = person ?? (firstPlate is { } plate ? GraphicsTileNames.Entry(row, plate) : new GraphicsPlaylistEntry(row.Id, "zoom:sample", SampleTileName, ""));
             row = row with { FollowSources = true, Image = null }; // the plate's text is the person's, never the row's own fields
         }
         else
         {
             templateId = row.Image?.TemplateId ?? row.TemplateId; version = row.Image?.TemplateVersion ?? row.TemplateVersion;
-            representative = Representative(row, guestEntries);
+            representative = person ?? Representative(row, guestEntries, programSubject);
         }
         if (templateId.Length == 0) return null;
         if (state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is not { } installed) return null;
         var declarative = installed.Runtime == "declarative";
         var values = GraphicsLayoutResolver.CueFields(row, representative, declarative, declarative ? installed.Fields : [], document.SourceColumns);
         var body = new Dictionary<string, object?> {
-            ["subjectId"] = SubjectFor(row.Id), ["templateId"] = templateId, ["templateVersion"] = version,
+            ["subjectId"] = person is null ? SubjectFor(row.Id) : SubjectForPerson(row.Id, person.SourceId), ["templateId"] = templateId, ["templateVersion"] = version,
             // Sorted, so the same values always make the same body and an unchanged row is never re-asked.
             ["fields"] = JsonSerializer.SerializeToElement(new SortedDictionary<string, JsonElement>(values, StringComparer.Ordinal), Json) };
         if (!declarative) body["style"] = new NativeGraphicsDraft(templateId, version, default, row.Style, new NativeGraphicsAnimations()).StyleWire();
@@ -148,6 +171,13 @@ public sealed class GraphicsRowThumbnails : IDisposable
         lock (_gate) { _rows = rows.ToArray(); Schedule(); }
     }
 
+    /// <summary>Asks for one thumbnail per person on air (debounced like <see cref="Request"/>): each is the row's design with that
+    /// person's name and title. A person no longer listed is pruned, picture and subject. At most <see cref="MaxPeople"/> are asked for.</summary>
+    public void RequestPeople(IReadOnlyList<(string RowId, GraphicsPlaylistEntry Entry)> people)
+    {
+        lock (_gate) { _people = people.ToArray(); Schedule(); }
+    }
+
     /// <summary>Feeds the latest native state. A new core epoch forgets the accepted bodies and every refusal (the new core has none).
     /// The template library becoming ready (an install or pack job finishing, the installed template or pack count changing) re-arms
     /// busy refusals once; permanent refusals still wait for a content change. When <c>thumbnailsRevision</c> moved, a ready entry for
@@ -155,7 +185,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
     public void Observe(NativeGraphicsState? state)
     {
         if (state is null) return;
-        List<string>? changed = null;
+        List<(string RowId, string? SourceId)>? changed = null;
         lock (_gate)
         {
             var again = _needState;
@@ -183,6 +213,13 @@ public sealed class GraphicsRowThumbnails : IDisposable
     public byte[]? Bytes(string rowId)
     {
         lock (_gate) return _decoded.TryGetValue(SubjectFor(rowId), out var entry) && _acceptedKey.TryGetValue(SubjectFor(rowId), out var key) && entry.Key == key ? entry.Bytes : null;
+    }
+
+    /// <summary>The PNG of a person's accepted key, or null while there is none.</summary>
+    public byte[]? PersonBytes(string rowId, string sourceId)
+    {
+        var subject = SubjectForPerson(rowId, sourceId);
+        lock (_gate) return _decoded.TryGetValue(subject, out var entry) && _acceptedKey.TryGetValue(subject, out var key) && entry.Key == key ? entry.Bytes : null;
     }
 
     /// <summary>The key <see cref="Bytes"/> belongs to (a stable cache identity for the shell), or null when there is none.</summary>
@@ -275,31 +312,52 @@ public sealed class GraphicsRowThumbnails : IDisposable
         // What this flush was asked against is what Observe must not mistake for a change later.
         lock (_gate) { if (_epoch.Length == 0) { _epoch = state.CoreEpoch; _templateCount = state.Templates.Count; _packCount = state.TemplatePacks?.Count ?? 0; _libraryBusy = LibraryBusy(state); } }
         var guests = GuestEntries?.Invoke();
-        var wanted = new List<(GraphicsPlaylistRow Row, string Subject, string Body, Dictionary<string, object?> Request)>();
+        var programSubject = ProgramSubject?.Invoke();
+        var wanted = new List<(string RowId, string Subject, string Body, Dictionary<string, object?> Request)>();
+        var samples = new HashSet<string>(StringComparer.Ordinal);
+        var personSubjects = new Dictionary<string, (string RowId, string SourceId)>(StringComparer.Ordinal);
+        IReadOnlyList<(string RowId, GraphicsPlaylistEntry Entry)> people; lock (_gate) people = _people;
+        var rowCount = 0;
         foreach (var row in rows)
         {
-            if (wanted.Count >= MaxRows) break;
+            if (rowCount >= MaxRows) break;
             var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);   // used only by a declarative template
             var firstPlate = row.Kind == GraphicsPlaylistRow.TileNames ? FirstTilePlate?.Invoke(row.Id) : null;
-            if (RequestFor(row, state, document, palette, guests, firstPlate) is not { } request) continue;
-            wanted.Add((row, SubjectFor(row.Id), JsonSerializer.Serialize(request, Json), request));
+            if (RequestFor(row, state, document, palette, guests, firstPlate, programSubject) is not { } request) continue;
+            if (row.Kind == GraphicsPlaylistRow.TileNames && firstPlate is null) samples.Add(row.Id);
+            wanted.Add((row.Id, SubjectFor(row.Id), JsonSerializer.Serialize(request, Json), request)); rowCount++;
+        }
+        var peopleCount = 0;
+        foreach (var (personRow, entry) in people)
+        {
+            if (peopleCount >= MaxPeople) break;
+            if (rows.FirstOrDefault(r => r.Id == personRow) is not { } row) continue;
+            var subject = SubjectForPerson(personRow, entry.SourceId);
+            if (personSubjects.ContainsKey(subject)) continue;
+            var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);
+            if (RequestFor(row, state, document, palette, guests, null, programSubject, entry) is not { } request) continue;
+            personSubjects[subject] = (personRow, entry.SourceId);
+            wanted.Add((personRow, subject, JsonSerializer.Serialize(request, Json), request)); peopleCount++;
         }
         var keep = wanted.Select(w => w.Subject).ToHashSet(StringComparer.Ordinal);
-        List<string>? gone = null;
+        List<(string RowId, string? SourceId)>? gone = null;
         lock (_gate)
         {
+            foreach (var (subject, who) in personSubjects) _personSubjects[subject] = who;
+            _samples.Clear(); _samples.UnionWith(samples);
             // Rows that left the list (or lost their template) release their bytes; the picture is gone with them.
             foreach (var subject in _acceptedKey.Keys.Concat(_decoded.Keys).Concat(_failed.Keys).Concat(_busy.Keys).Distinct().Where(s => !keep.Contains(s)).ToArray())
             {
                 _accepted.Remove(subject); _acceptedKey.Remove(subject); _failed.Remove(subject); _busy.Remove(subject);
-                if (_decoded.Remove(subject, out _)) (gone ??= []).Add(subject["row-".Length..]);
+                if (_decoded.Remove(subject, out _)) (gone ??= []).Add(Ident(subject));
             }
+            foreach (var subject in _personSubjects.Keys.Where(s => !keep.Contains(s)).ToArray()) _personSubjects.Remove(subject);
             PruneImages();
         }
         Announce(gone);
         // ... and leave the core's snapshot, so stale pictures stop riding every sync reply (final review I1).
         await PruneAsync(state, keep, cancellation).ConfigureAwait(false);
-        foreach (var (row, subject, body, request) in wanted)
+        foreach (var (_, subject, body, request) in wanted)
         {
             cancellation.ThrowIfCancellationRequested();
             lock (_gate)
@@ -308,7 +366,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
                 if (_failed.TryGetValue(subject, out var failure) && failure == body) continue;   // refused: not asked again until the content changes
                 if (_busy.TryGetValue(subject, out var busy) && busy.Body == body && (busy.Parked || busy.RetryAt > _now())) continue;   // busy: waits its backoff
             }
-            await SendAsync(row.Id, subject, body, request, state.CoreEpoch, cancellation).ConfigureAwait(false);
+            await SendAsync(subject, body, request, state.CoreEpoch, cancellation).ConfigureAwait(false);
         }
     }
 
@@ -332,14 +390,15 @@ public sealed class GraphicsRowThumbnails : IDisposable
         }
     }
 
-    private async Task SendAsync(string rowId, string subject, string body, Dictionary<string, object?> request, string epoch, CancellationToken cancellation)
+    private async Task SendAsync(string subject, string body, Dictionary<string, object?> request, string epoch, CancellationToken cancellation)
     {
         var send = new Dictionary<string, object?>(request) { ["schemaVersion"] = 1, ["clientId"] = ClientId,
             ["requestId"] = "thumb-" + Guid.NewGuid().ToString("N"), ["coreEpoch"] = epoch };
         var result = await _invoke(Action, JsonSerializer.Serialize(send, Json), cancellation).ConfigureAwait(false);
-        var announce = false; var refused = ""; List<string>? ready = null;
+        (string RowId, string? SourceId)? announce = null; var refused = ""; List<(string RowId, string? SourceId)>? ready = null; string rowId;
         lock (_gate)
         {
+            var who = Ident(subject); rowId = who.RowId;
             if (result.Accepted && result.ThumbnailKey.Length > 0)
             {
                 _accepted[subject] = body; _acceptedKey[subject] = result.ThumbnailKey; _failed.Remove(subject); _busy.Remove(subject);
@@ -366,20 +425,20 @@ public sealed class GraphicsRowThumbnails : IDisposable
                 }
                 // Either way the old picture no longer shows this row's content, so it goes.
                 _accepted.Remove(subject); _acceptedKey.Remove(subject);
-                announce = _decoded.Remove(subject, out _);
+                if (_decoded.Remove(subject, out _)) announce = who;
             }
         }
         Announce(ready);
-        if (announce) ThumbnailChanged?.Invoke(rowId);
+        if (announce is { } gone) Announce([gone]);
         if (refused.Length > 0) Refused?.Invoke(rowId, refused);
     }
 
     /// <summary>Shows the cached picture of every accepted key that is ready (decoded once per key and revision), clears a row whose
     /// current content failed to render, and marks a fetch due for a ready key whose revision has no decoded picture yet. Returns the
     /// row ids whose picture changed.</summary>
-    private List<string> Reconcile(NativeGraphicsState state)   // _gate held
+    private List<(string RowId, string? SourceId)> Reconcile(NativeGraphicsState state)   // _gate held
     {
-        var changed = new List<string>();
+        var changed = new List<(string RowId, string? SourceId)>();
         if (_acceptedKey.Count == 0) return changed;
         var wanted = false;
         foreach (var (subject, key) in _acceptedKey)
@@ -389,7 +448,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
             {
                 // The core accepted this content but could not render it (budget-refused, unavailable, unsupported): the old picture is not
                 // this content, so it goes and the placeholder shows. Announced once: the decoded entry is what is removed.
-                if (_decoded.Remove(subject, out _)) changed.Add(subject["row-".Length..]);
+                if (_decoded.Remove(subject, out _)) changed.Add(Ident(subject));
                 continue;
             }
             if (entry is not { State: "ready" }) continue;   // pending, or a stale key: no picture yet
@@ -399,7 +458,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
                 // Already fetched for this revision. A placeholder (not found, or not a valid PNG) waits for a new revision: no storm.
                 if (image.Bytes is null) continue;
                 _decoded[subject] = (key, entry.Revision, image.Bytes);
-                changed.Add(subject["row-".Length..]);
+                changed.Add(Ident(subject));
                 continue;
             }
             wanted = true;
@@ -420,7 +479,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         var wanted = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var (subject, key) in _acceptedKey)
         {
-            if (wanted.Count >= MaxRows) break;
+            if (wanted.Count >= FetchKeyLimit) break;   // the core answers at most 16 keys per fetch; the rest follow on the next pass
             if (wanted.ContainsKey(key)) continue;
             if (state.Thumbnails.FirstOrDefault(t => t.SubjectId == subject && t.Key == key) is not { State: "ready" } entry) continue;
             if (_images.TryGetValue(key, out var image) && image.Revision == entry.Revision) continue;
@@ -450,7 +509,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         }
         var keys = wanted.Keys.ToArray();
         var result = await _fetch(keys, cancellation).ConfigureAwait(false);
-        List<string>? changed = null; var refused = ""; var refusedRow = "";
+        List<(string RowId, string? SourceId)>? changed = null; var refused = ""; var refusedRow = "";
         lock (_gate)
         {
             if (!result.Accepted && IsTransientFetch(result.Reason))
@@ -477,7 +536,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
                 PruneImages();
                 if ((_lastState ?? _observe()) is { } now) changed = Reconcile(now);
             }
-            if (refused.Length > 0) refusedRow = _acceptedKey.FirstOrDefault(p => wanted.ContainsKey(p.Value)).Key is { Length: > 0 } subject ? subject["row-".Length..] : "";
+            if (refused.Length > 0) refusedRow = _acceptedKey.FirstOrDefault(p => wanted.ContainsKey(p.Value)).Key is { Length: > 0 } subject ? Ident(subject).RowId : "";
         }
         Announce(changed);
         if (refused.Length > 0) Refused?.Invoke(refusedRow, refused);
@@ -488,12 +547,21 @@ public sealed class GraphicsRowThumbnails : IDisposable
     {
         var used = _acceptedKey.Values.ToHashSet(StringComparer.Ordinal);
         foreach (var key in _images.Keys.Where(k => !used.Contains(k)).ToArray()) _images.Remove(key);
-        while (_images.Count > 2 * MaxRows) _images.Remove(_images.Keys.First());
+        while (_images.Count > 2 * (MaxRows + MaxPeople)) _images.Remove(_images.Keys.First());
     }
 
-    private void Announce(List<string>? rowIds)
+    /// <summary>Who a subject shows: its row, and the source id for a person's subject (null for a row's own).</summary>
+    private (string RowId, string? SourceId) Ident(string subject)   // _gate held
+        => _personSubjects.TryGetValue(subject, out var who) ? (who.RowId, who.SourceId)
+            : (subject.StartsWith("row-", StringComparison.Ordinal) ? subject["row-".Length..] : subject, null);
+
+    private void Announce(List<(string RowId, string? SourceId)>? changed)
     {
-        if (rowIds is null) return;
-        foreach (var id in rowIds) ThumbnailChanged?.Invoke(id);
+        if (changed is null) return;
+        foreach (var (rowId, sourceId) in changed)
+        {
+            if (sourceId is null) ThumbnailChanged?.Invoke(rowId);
+            else PersonThumbnailChanged?.Invoke(rowId, sourceId);
+        }
     }
 }

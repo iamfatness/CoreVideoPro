@@ -97,7 +97,7 @@ public sealed class GraphicsCommandGateway
     public async Task<NativeGraphicsThumbnailFetchResult> FetchThumbnailsAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (keys.Count is 0 or > GraphicsRowThumbnails.MaxRows || keys.Any(k => string.IsNullOrEmpty(k) || k.Length > 128))
+        if (keys.Count is 0 or > GraphicsRowThumbnails.FetchKeyLimit|| keys.Any(k => string.IsNullOrEmpty(k) || k.Length > 128))
             return NativeGraphicsThumbnailFetchResult.Refuse("invalid-thumbnail-fetch");
         if (_fetch is null) return NativeGraphicsThumbnailFetchResult.Refuse("thumbnail-fetch-unavailable");
         if (!_running()) return NativeGraphicsThumbnailFetchResult.Refuse("graphics-native-state-unavailable");
@@ -201,8 +201,8 @@ public static class GraphicsCommandRequest
                 if(property.Name is "includeThumbnails" or "rideTake" or "stack" or "lowerThirdSuspendsTileNames") {if(property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;continue;}
                 if (property.Name == "retainSubjects")
                 {
-                    // Row thumbnails prune-only form (final review I1): the rows the shell still shows, at most 16 ids, nothing else.
-                    if (action != GraphicsCommandGateway.ThumbnailAction || property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > GraphicsRowThumbnails.MaxRows ||
+                    // Row thumbnails prune-only form (final review I1): the rows the shell still shows, at most 32 ids (rows and people), nothing else.
+                    if (action != GraphicsCommandGateway.ThumbnailAction || property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > GraphicsRowThumbnails.MaxRows + GraphicsRowThumbnails.MaxPeople ||
                         property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || !Id(item.GetString()!)) ||
                         body.TryGetProperty("subjectId", out _) || body.TryGetProperty("templateId", out _)) { error = "invalid-thumbnail-retain"; return false; }
                     continue;
