@@ -117,16 +117,18 @@ transparent at full black (recorded decision: the preview mirrors the key).
   `kCoreEventTypes` when the C# shell parses it (Task 4.5).
 - **Program is untouched.** The Program pass, its order and its target do not change,
   and a lease sends no Program-targeted command.
-- **Measured cost (2026-12-01, RTX 4090, Release, a dotnet process from other agents
-  running throughout, so not a quiet box):** `GraphicsKeyPreview.RenderCostIsMeasuredWithAndWithoutTheLease`,
-  1080p Program, one graphic on air, paced at 60 Hz, 3 pairs of interleaved 20 s
-  lease-off / lease-on blocks in one process. `render()` CPU p99 (the render-thread
-  cost, `skipCpuReadback`): pair deltas +189, +324, +228 us (median +0.23 ms). With a
-  blocking CPU readback each frame as a GPU-inclusive proxy: -313..+173 us (median
-  -0.20 ms). Earlier unpaired 60 s runs of the proxy under the same load read +0.25,
-  +3.2 and +5.5 ms, so the GPU-inclusive p99 is unresolved until a quiet-box
-  re-measure. Not measured: GPU readiness by the Program buffer deadline in the
-  running core.
+- **Measured cost (2026-12-01, RTX 4090, Release, quiet box: no build or test
+  process using CPU).** A private `corevideo-native.exe` with the fake engine,
+  1080p60, Program buffer 3, one compact-solid graphic on Program, the shell lease
+  renewed every second. 6 pairs of interleaved 20 s lease-off / lease-on blocks
+  (order alternating). Render tick p99 (`COREVIDEO_QA_RENDER_WORK_DISTRIBUTION`):
+  pair deltas -197, +133, +187, -38, -122, +248 us (worst +0.25 ms). Program buffer
+  underruns, deadline misses, GPU-not-ready, sequence gaps and render deadline
+  misses: 0 in every block, leased or not. In-process `render()` call alone
+  (`GraphicsKeyPreview.RenderCostIsMeasuredWithAndWithoutTheLease`, 6 pairs):
+  median +0.33 ms, but +0.98 and +0.85 ms in the first two pairs while idle dotnet
+  processes were still alive; a blocking-readback GPU-inclusive proxy read -0.18
+  to -1.09 ms. Not measured: 4K Program, many graphics, a real meeting.
 - **Tests:** `GraphicsKeyPreview.*` (`native/tests/GraphicsKeyPreviewTest.cpp`), each
   by exact name.
 
