@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -2201,7 +2202,7 @@ TEST(GraphicsTemplateRegistry, CatalogRowIsTheDocumentPlusOnlyTheCoresKeys) {
   ASSERT_TRUE(loadPacks(state));
   const std::set<std::string> documentKeys{"schemaVersion", "templateId", "templateVersion", "name", "family", "canvas", "bounds",
       "fields", "layers", "animations", "brandTokens", "assets", "metadata", "defaultPlacement"};
-  const std::set<std::string> coreKeys{"runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "manifestHash"};
+  const std::set<std::string> coreKeys{"runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "manifestHash", "plateAdmissionBytes"};
   size_t declarative = 0;
   for (const auto& row : state.snapshot().get("templates")->asArray()) {
     if (row.getString("runtime") != "declarative") continue;
@@ -2212,6 +2213,58 @@ TEST(GraphicsTemplateRegistry, CatalogRowIsTheDocumentPlusOnlyTheCoresKeys) {
     for (const char* key : {"schemaVersion", "templateId", "templateVersion", "name", "family"}) EXPECT_NE(nullptr, row.get(key)) << key;
   }
   EXPECT_GE(declarative, 70u);
+}
+
+// W3 Task 3.2: a tile-name template's catalog row and summary row carry what the
+// preparation cache admits its plate raster with, so the shell's 16 + 16 budget
+// check uses a measured value; any other row carries no such key.
+TEST(GraphicsTileNames, CatalogRowsCarryPlateAdmissionBytes) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(loadPacks(state));
+  const auto expectedFor = [](const Json& row) -> uint64_t {
+    Json::Object document;
+    for (const auto& [key, value] : row.asObject())
+      if (key != "runtime" && key != "thumbnail" && key != "packageRoot" && key != "pack" && key != "builtIn" && key != "tileName" &&
+          key != "manifestHash" && key != "plateAdmissionBytes") document[key] = value;
+    std::string error;
+    auto input = std::make_shared<corevideo::graphics::GraphicsTemplateInput>();
+    input->definition = corevideo::graphics::GraphicsTemplate::load(Json(std::move(document)).stringify(), error);
+    EXPECT_NE(input->definition, nullptr) << row.getString("templateId") << ": " << error;
+    const auto* bounds = row.get("bounds");
+    return corevideo::graphics::overlayAdmissionBytes(input.get(), int(bounds->getNumber("width")), int(bounds->getNumber("height")));
+  };
+  std::map<std::string, uint64_t> named;
+  size_t tileRows = 0, otherRows = 0;
+  for (const auto& row : state.snapshot().get("templates")->asArray()) {
+    const auto id = row.getString("templateId");
+    const auto variant = row.getString("tileName");
+    if (variant == "full" || variant == "compact") {
+      ++tileRows;
+      const auto* bytes = row.get("plateAdmissionBytes");
+      ASSERT_NE(nullptr, bytes) << id;
+      EXPECT_GT(bytes->asNumber(), 0) << id;
+      EXPECT_EQ(expectedFor(row), uint64_t(bytes->asNumber())) << id;
+      named[id] = uint64_t(bytes->asNumber());
+    } else {
+      ++otherRows;
+      EXPECT_EQ(nullptr, row.get("plateAdmissionBytes")) << id << ": only tile-name rows carry plate admission bytes";
+    }
+  }
+  EXPECT_EQ(14u, tileRows);
+  EXPECT_GT(otherRows, 0u);
+  state.setTemplateCatalogByFetch(true);
+  size_t summaryTile = 0;
+  for (const auto& row : state.snapshot().get("templates")->asArray()) {
+    const auto id = row.getString("templateId");
+    if (const auto found = named.find(id); found != named.end()) {
+      ++summaryTile;
+      ASSERT_NE(nullptr, row.get("plateAdmissionBytes")) << id;
+      EXPECT_EQ(found->second, uint64_t(row.get("plateAdmissionBytes")->asNumber())) << id;
+    } else {
+      EXPECT_EQ(nullptr, row.get("plateAdmissionBytes")) << id;
+    }
+  }
+  EXPECT_EQ(tileRows, summaryTile);
 }
 
 // Measurement (no budget asserted): what every graphics reply and status poll
@@ -2282,7 +2335,7 @@ TEST(GraphicsTemplateCatalogFetch, OptedInSnapshotCarriesOnlyASummaryAndTheRevis
   EXPECT_TRUE(slim.get("templatesByFetch")->asBool());
   EXPECT_EQ(revision, slim.getNumber("templatesRevision")) << "opting in changes no template";
   ASSERT_EQ(full.get("templates")->asArray().size(), slim.get("templates")->asArray().size());
-  const std::set<std::string> allowed{"templateId", "templateVersion", "revision", "builtIn", "tileName"};
+  const std::set<std::string> allowed{"templateId", "templateVersion", "revision", "builtIn", "tileName", "plateAdmissionBytes"};
   for (const auto& row : slim.get("templates")->asArray()) {
     for (const auto& key : keysOf(row)) EXPECT_TRUE(allowed.count(key)) << row.getString("templateId") << ": " << key;
     EXPECT_GT(row.getNumber("revision"), 0) << row.getString("templateId");

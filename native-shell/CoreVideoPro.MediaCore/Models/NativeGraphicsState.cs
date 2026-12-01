@@ -173,6 +173,9 @@ public sealed record NativeGraphicsTemplate
     /// <summary>P4: "full" or "compact" on a tile-name template, else "".</summary>
     [JsonIgnore] public string TileName { get => TileNameWire ?? ""; init => TileNameWire = string.IsNullOrEmpty(value) ? null : value; }
     [JsonPropertyName("tileName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TileNameWire { get; init; }
+    /// <summary>W3 3.2: on a tile-name template, the bytes the core's preparation cache admits this plate with at its own bounds
+    /// (<c>overlayAdmissionBytes</c>); 0 means unknown (not a tile-name template, or an older core).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long PlateAdmissionBytes { get; init; }
     public string Runtime { get; init; } = "";
     public string ManifestHash { get; init; } = "";
     /// <summary>The built document, published once (review: the lazy cache was a torn struct write when two threads read it at once).</summary>
@@ -224,7 +227,7 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
     /// <summary>The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A template
     /// document may not carry any of them (the core refuses unknown top-level keys), so dropping them gives the document back exactly.
     /// Pinned on the core side by GraphicsTemplateRegistry.CatalogRowIsTheDocumentPlusOnlyTheCoresKeys.</summary>
-    public static readonly IReadOnlySet<string> CoreKeys = new HashSet<string>(StringComparer.Ordinal) { "runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "manifestHash" };
+    public static readonly IReadOnlySet<string> CoreKeys = new HashSet<string>(StringComparer.Ordinal) { "runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "plateAdmissionBytes", "manifestHash" };
 
     public override IReadOnlyList<NativeGraphicsTemplate> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
@@ -265,7 +268,7 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
         return template with {
             Runtime = "declarative", ManifestHash = manifestHash, PackageRoot = packageRoot, BodyFromPin = true,
             Family = template.Family.Length > 0 ? template.Family : summary?.Family ?? "",
-            Pack = summary?.Pack, BuiltIn = summary?.BuiltIn ?? false, TileName = summary?.TileName ?? "" };
+            Pack = summary?.Pack, BuiltIn = summary?.BuiltIn ?? false, TileName = summary?.TileName ?? "", PlateAdmissionBytes = summary?.PlateAdmissionBytes ?? 0 };
     }
 
     /// <summary>The template document inside a declarative catalog row: every key but the core's own, in the row's order. Null for no row

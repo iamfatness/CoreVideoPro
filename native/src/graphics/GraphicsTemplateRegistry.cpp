@@ -181,7 +181,7 @@ void GraphicsTemplateRegistry::publishLocked() {
     built.emplace_back(Key{preset, 1}, Json::Object{{"templateId", preset}, {"templateVersion", 1}, {"name", preset}, {"family", "lower-third"}, {"runtime", "compatibility"},{"thumbnail",thumbnail({preset,1})}});
   for (const auto& [key, definition] : definitions_) {
     // The row IS the exact package document plus the core's own keys below
-    // (runtime, thumbnail, packageRoot, pack, builtIn, tileName, manifestHash),
+    // (runtime, thumbnail, packageRoot, pack, builtIn, tileName, plateAdmissionBytes, manifestHash),
     // sent once. A document may not carry any of those keys, so the shells
     // rebuild the exact document for save/export by dropping exactly them (P4
     // final review I3: the old duplicate `definition` copy doubled every
@@ -193,7 +193,14 @@ void GraphicsTemplateRegistry::publishLocked() {
     if (const auto pack = packKeys_.find(key); pack != packKeys_.end()) { row["pack"] = pack->second; row["builtIn"] = true; }
     // Smart tile names (P4): a tile-name template says which variant it is.
     if (const auto* metadata = definition->document().get("metadata"); metadata && metadata->isObject())
-      if (const auto variant = metadata->getString("tileName"); variant == "full" || variant == "compact") row["tileName"] = variant;
+      if (const auto variant = metadata->getString("tileName"); variant == "full" || variant == "compact") {
+        row["tileName"] = variant;
+        // W3 3.2: what the preparation cache admits this plate with at its own bounds (a 1920x1080 canvas), so the shell's
+        // 16 + 16 budget check uses the measured figure. Computed here on the publishing (package) thread from the loaded
+        // definition, never on the render thread; the row is cached, so it is not recomputed until the row changes.
+        GraphicsTemplateInput input; input.definition = definition;
+        row["plateAdmissionBytes"] = double(overlayAdmissionBytes(&input, int(definition->width()), int(definition->height())));
+      }
     std::string hash; static constexpr char hex[] = "0123456789abcdef";
     for (auto byte : definition->hash()) { hash += hex[byte >> 4]; hash += hex[byte & 15]; }
     row["manifestHash"] = std::move(hash); built.emplace_back(key, Json(std::move(row)));
@@ -224,6 +231,7 @@ void GraphicsTemplateRegistry::publishLocked() {
       Json::Object brief{{"templateId", key.first}, {"templateVersion", key.second}, {"revision", double(entry.revision)}};
       if (const auto* builtIn = entry.row.get("builtIn"); builtIn && builtIn->asBool()) brief["builtIn"] = true;
       if (const auto tileName = entry.row.getString("tileName"); !tileName.empty()) brief["tileName"] = tileName;
+      if (const auto* bytes = entry.row.get("plateAdmissionBytes")) brief["plateAdmissionBytes"] = *bytes;
       summary.emplace_back(std::move(brief));
     }
     publication->catalog = std::move(catalog); publication->catalogSummary = std::move(summary);

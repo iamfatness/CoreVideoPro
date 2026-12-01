@@ -59,4 +59,24 @@ public sealed class GraphicsTileNamesDesignPinTests
         Assert.Equal(new GraphicsTemplateRef("design-new-a1b2c3", 2), GraphicsTileNamesEdits.Keep(saved, TileRow() with { TileCompact = new("design-new-a1b2c3", 2) }).TileCompact);
         Assert.Null(GraphicsTileNamesEdits.Keep(saved, TileRow()).TileCompact);
     }
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+    /// <summary>W3 Task 3.2: the summary row carries the core's measured plate admission bytes.</summary>
+    [Fact] public void SummaryRowReadsPlateAdmissionBytes() {
+        var row = JsonDocument.Parse("{\"templateId\":\"design-plate-a1b2c3\",\"templateVersion\":3,\"revision\":7,\"tileName\":\"full\",\"plateAdmissionBytes\":1362108}").RootElement.Clone();
+        var template = NativeGraphicsTemplateCatalogConverter.ReadRow(row, Web);
+        Assert.Equal(1362108L, template.PlateAdmissionBytes);
+        Assert.Equal("full", template.TileName);
+        var other = NativeGraphicsTemplateCatalogConverter.ReadRow(JsonDocument.Parse("{\"templateId\":\"x\",\"templateVersion\":1}").RootElement.Clone(), Web);
+        Assert.Equal(0L, other.PlateAdmissionBytes);
+    }
+
+    /// <summary>The core's key never reaches an exported pack template document.</summary>
+    [Fact] public void ExportedPackTemplateDocumentDoesNotContainPlateAdmissionBytes() {
+        var row = JsonDocument.Parse("{\"schemaVersion\":1,\"templateId\":\"p\",\"templateVersion\":1,\"name\":\"P\",\"family\":\"lower-third\",\"runtime\":\"declarative\",\"tileName\":\"full\",\"plateAdmissionBytes\":1362108,\"manifestHash\":\"ab\"}").RootElement.Clone();
+        var document = NativeGraphicsTemplateCatalogConverter.DocumentOf(row, "declarative");
+        Assert.NotNull(document);
+        Assert.DoesNotContain("plateAdmissionBytes", document!.Value.GetRawText());
+        Assert.DoesNotContain("tileName", document.Value.GetRawText());
+    }
 }

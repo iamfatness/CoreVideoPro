@@ -250,7 +250,7 @@ struct GraphicsState {
 
     /// The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A document may not
     /// carry any of them (the core refuses unknown top-level keys), so dropping them gives the exact document back.
-    static let coreCatalogKeys: Set<String> = ["runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "manifestHash"]
+    static let coreCatalogKeys: Set<String> = ["runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "plateAdmissionBytes", "manifestHash"]
 
     /// P4 final review I3: the core sends each template document once, as the catalog row itself (no duplicate `definition`). The exact
     /// package document is the row without the core's keys; nil for a compatibility preset.
