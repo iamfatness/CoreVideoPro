@@ -1503,6 +1503,12 @@ line is on Program, wrapping to the first. `sourceId` for a line is
 keeps its instance. Hide on the row with no sourceId takes every line of that
 row off Program.
 
+## Rail BRANDING switches and DATA cards (W4 Task 4.8)
+
+The new rail's BRANDING section is `GraphicsRailBranding`: one ToggleSwitch per Logo, Live bug and Sponsor row (`GraphicsRailSections.SectionOf`), labelled with the row name and F-key. The switch shows the core's state only (on = `TallyOf.Kind` is on air or held, `GraphicsRailSwitchModel`); a click sends `graphics.row.toggle` through the operator path and changes nothing locally, so a refusal or an ignored toggle snaps the switch back and the core's reason shows under it.
+
+The DATA section is `GraphicsRailData`: a card per Data row with Show / Hide and the amber Update, the Q&A approval queue with its waiting count, Load / Publish data with the crawl transport, and the countdown transport. The data UI was moved, not copied: `GraphicsRailData.QuestionQueue` and `GraphicsRailData.DataActions` (formerly `GraphicsPlayoutControl.Data.cs` and `.Feeds.cs`) are the one implementation the old rail's EDIT and the new cards both call, and the crawl and countdown enabled rules and words live in `GraphicsRailDataBehavior`. Both controls take a `Studio` property, write in place, replace a card body only when its content signature changes, and detach on `Studio = null`.
+
 ## Clocks and countdowns
 
 A "Clock or countdown" graphic built in Design stores its settings on the row

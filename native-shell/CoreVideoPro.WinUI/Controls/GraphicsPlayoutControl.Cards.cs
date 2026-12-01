@@ -214,9 +214,9 @@ public sealed partial class GraphicsPlayoutControl
         {
             var id = GraphicsPlayoutService.InstanceIdFor(row.Id, "");
             var instance = _attached?.GraphicsWorkspace.State?.Instances.FirstOrDefault(i => i.InstanceId == id);
-            var text = instance?.Clock is { } clock ? $"{clock.Text} · {clock.State}" : $"{TimeSpan.FromSeconds(settings.DurationSeconds):m\\:ss} · not cued";
+            var text = GraphicsRailDataBehavior.CountdownReadout(instance, settings);
             if (readout.Text != text) readout.Text = text;
-            var enabled = instance is not null && !playout.IsPending(id);
+            var enabled = GraphicsRailDataBehavior.CountdownEnabled(instance, playout.IsPending(id));
             foreach (var chip in view.ClockChips) chip.IsEnabled = enabled;
         }
     }

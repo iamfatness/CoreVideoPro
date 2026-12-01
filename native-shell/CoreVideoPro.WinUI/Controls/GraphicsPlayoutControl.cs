@@ -809,7 +809,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             view.ClockReadout = new TextBlock { FontSize = IsRail ? 12 : 11, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
             transport.Children.Add(view.ClockReadout);
             var buttons = IsRail ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 } : transport;
-            foreach (var (label, action) in new[] { ("Start", "start"), ("Pause", "pause"), ("Resume", "resume"), ("Reset", "reset") }) {
+            foreach (var (label, action) in GraphicsRailDataBehavior.CountdownActions) {
                 var chip = IsRail ? GraphicsRailLook.Button(label) : StudioBrushes.ChipButton(label); chip.IsEnabled = false;
                 chip.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlaylistClock, row.Id, action);
                 buttons.Children.Add(chip); view.ClockChips.Add(chip); view.Focusables["clock:" + action] = chip;
@@ -1130,7 +1130,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                 _inspector.Children.Add(NamesListEditor(row, mappedFields.Select(field => field.Id).ToArray()));
 
             if (row.DataBinding is { } dataBinding && _library is { } library)
-                _inspector.Children.Add(DataActions(row, dataBinding, library));
+                _inspector.Children.Add(GraphicsRailData.DataActions(DataHost, row, dataBinding, library));
 
             if (row.Kind == GraphicsPlaylistRow.TileNames) AddTileNamesFields(row, id);
             if (!row.IsNonInstance && row.Kind != GraphicsPlaylistRow.TileNames) {
