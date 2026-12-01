@@ -107,10 +107,14 @@ public sealed partial class GraphicsPlayoutService
     public event Action<string>? RefusalChanged;
     public IReadOnlyList<GraphicsPlaylistRow> Playlist => _library.Document.Playlist;
     public GraphicsPlaylistRow? Row(string rowId) => Playlist.FirstOrDefault(r => r.Id == rowId);
-    /// <summary>The playlist row that created an instance id (prefix match), or null for a Design/automation instance.</summary>
+    /// <summary>The playlist row that created an instance id, or null for a Design/automation instance. An id is the row's own
+    /// (<c>playlist-&lt;row&gt;</c>, exact match first) or one of its sources' (<c>playlist-&lt;row&gt;-&lt;hash&gt;</c>, <see cref="InstanceIdFor(string, string)"/>),
+    /// where the longest matching row id wins. A first-prefix match gave a duplicate's instance <c>playlist-title-copy</c> (and its sources'
+    /// <c>playlist-guest-copy-&lt;hash&gt;</c>) to the original row (edit round trip, 2026-11-30).</summary>
     public GraphicsPlaylistRow? RowOf(string instanceId) => RowOf(instanceId, Playlist);
     private static GraphicsPlaylistRow? RowOf(string instanceId, IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        rows.FirstOrDefault(r => instanceId == InstancePrefix + r.Id || instanceId.StartsWith(InstancePrefix + r.Id + "-", StringComparison.Ordinal));
+        rows.FirstOrDefault(r => instanceId == InstancePrefix + r.Id)
+        ?? rows.Where(r => instanceId.StartsWith(InstancePrefix + r.Id + "-", StringComparison.Ordinal)).MaxBy(r => r.Id.Length);
     public bool HasGuestRow => Playlist.Any(r => r.Kind == GraphicsPlaylistRow.Guest);
     public IReadOnlyList<ShotLayout> Layouts => _library.Document.ShotLayouts;
     public ShotLayout? Layout(string layoutId) => Layouts.FirstOrDefault(l => l.Id == layoutId);
