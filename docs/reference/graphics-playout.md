@@ -1411,7 +1411,11 @@ checks the open plate, then pins both (`TemplateId/Version` = full, `TileCompact
   **A plate that is only cued follows at once** (review ruling, task 3.5; the service rule that edits reach Preview at once): it is not on
   air, so `Ensure` re-creates it on the pinned pair like a hidden plate, and the tile sync (`SyncPlate`) or `RefreshRowCueAsync` cues it
   again with its own `rideTake`. Preview shows the new design and the next Take carries it; Program is untouched. This matches
-  `GraphicsTileNamesLook.SavedNote` ("Tile names not on air take the new look now"). **Colours and text still follow
+  `GraphicsTileNamesLook.SavedNote` ("Tile names not on air take the new look now"). A Shot Layout's guarded cue is the exception: it
+  keeps the design it was cued with (re-creating it would break the layout Take's revision guard). Instead `IsPreparedLayoutCurrent`
+  turns false while any of its Tile names plates is off the row's pinned pair (`PlateOffPinnedPair`), so the Take is refused ("The Shot
+  Layout cue changed. Cancel and cue it again."), never a silent Take of the old design. Cueing the layout again re-creates the plates on
+  the new design. **Colours and text still follow
   Update**: a palette or `BrandOverrides` change on a designed plate goes to the drafts, the row turns amber, and Update carries
   `palette` and the names to Program.
 - **Start from a look.** Picking a pack look for a designed row is `GraphicsTileNamesLook.FromLook(row, packFull)`: the pack's full

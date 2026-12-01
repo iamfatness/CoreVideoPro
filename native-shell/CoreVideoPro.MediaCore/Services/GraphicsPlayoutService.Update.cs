@@ -56,14 +56,23 @@ public sealed partial class GraphicsPlayoutService
     /// the draft on Update, so a new design reaches Program only with its entrance, on the next Show.</summary>
     private bool TileLookChangedOnAir(NativeGraphicsInstance instance, NativeGraphicsState state)
     {
-        if (instance.Tile is not { } tile || RowOf(instance.InstanceId) is not { } row || !IsTileNamesRow(row)) return false;
+        if (instance.Tile is null || RowOf(instance.InstanceId) is not { } row || !IsTileNamesRow(row)) return false;
+        if (PlateOffPinnedPair(instance, row, state)) return true;
+        if (!GraphicsBuilder.PlacementEquals(instance.Placement, instance.ProgramPlacement)) return true;
+        return instance.ProgramAnimations is { } onAir && instance.Animations != onAir;
+    }
+
+    /// <summary>A Tile names plate whose template, template version or compact copy (<c>tile</c>) is not the row's pinned pair now: another
+    /// pack's look, or a design the row has re-pinned since the plate was made. Pure on the instance's draft; used for Program
+    /// (<see cref="TileLookChangedOnAir"/>) and for a Shot Layout's guarded cue (<see cref="IsPreparedLayoutCurrent"/>).</summary>
+    private static bool PlateOffPinnedPair(NativeGraphicsInstance instance, GraphicsPlaylistRow row, NativeGraphicsState state)
+    {
+        if (instance.Tile is not { } tile) return false;
         var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
         if (instance.TemplateId != pair.Full && instance.TemplateId != pair.Compact || tile.CompactTemplateId != pair.Compact) return true;
         // The line above returned for any other template, so a plate that is not on the full template is on the compact one here.
         var pinned = instance.TemplateId == pair.Full ? pair.FullVersion : pair.CompactVersion;
-        if (instance.TemplateVersion != pinned || tile.CompactTemplateVersion != pair.CompactVersion) return true;
-        if (!GraphicsBuilder.PlacementEquals(instance.Placement, instance.ProgramPlacement)) return true;
-        return instance.ProgramAnimations is { } onAir && instance.Animations != onAir;
+        return instance.TemplateVersion != pinned || tile.CompactTemplateVersion != pair.CompactVersion;
     }
 
     /// <summary>The row is now pinned to another version of the template Program shows (a design replaced or re-pinned,

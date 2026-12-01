@@ -27,7 +27,13 @@ public sealed partial class GraphicsPlayoutService
         if (!ReferenceEquals(prepared, _preparedLayout) || prepared.PreviewStamp != previewStamp ||
             !ReferenceEquals(prepared.Layout, Layout(prepared.Layout.Id)) || _observe() is not { } state ||
             state.CoreEpoch != prepared.CoreEpoch) return false;
-        return prepared.Cues.All(cue => state.Instances.Any(instance => MatchesLayoutCue(instance, prepared.AttemptId, cue)));
+        if (!prepared.Cues.All(cue => state.Instances.Any(instance => MatchesLayoutCue(instance, prepared.AttemptId, cue)))) return false;
+        // Review round 2 (task 3.5): a guarded cue keeps the Tile names design it was cued with (re-creating it would break this guard), so
+        // a plate whose row has re-pinned its designs since makes the layout stale: the Take is refused and cueing the layout again
+        // re-creates the plates on the new design. Never a silent Take of the old design.
+        var cued = prepared.Cues.Select(cue => cue.InstanceId).ToHashSet(StringComparer.Ordinal);
+        return !state.Instances.Any(instance => cued.Contains(instance.InstanceId) && RowOf(instance.InstanceId) is { } row && IsTileNamesRow(row) &&
+            PlateOffPinnedPair(instance, row, state));
     }
 
     public void ConfirmLayoutTake(string attemptId)

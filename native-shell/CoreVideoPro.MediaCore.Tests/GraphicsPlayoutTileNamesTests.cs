@@ -111,6 +111,9 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                 _state = _state with { Instances = [.. _state.Instances.Select(i => i.SlotGroup == group ? (show ? (excludedIds.Contains(i.InstanceId) ? i : Shown(i)) : i with { Visibility = _hideVisibility }) : i)] };
                 return Task.FromResult(Ok("", 0, "graphics-group-triggered"));
             }
+            case "graphics.instance.trigger" when input.GetProperty("action").GetString() == "uncue":
+                _state = _state with { Instances = Map(i => i with { CueRevision = 0, Cued = false, CuePending = false, CueOwner = "" }) };
+                return Task.FromResult(Ok(id, 1));
             case "graphics.instance.trigger":
                 _state = _state with { Instances = Map(i => input.GetProperty("action").GetString() == "show" ? Shown(i) : i with { Visibility = "hidden" }) };
                 return Task.FromResult(Ok(id, 1));
@@ -1474,6 +1477,38 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.DoesNotContain(Commands, c => c.Body.GetRawText().Contains("\"target\":\"program\"", StringComparison.Ordinal));
         service.Observe(_state);
         Assert.True(service.RowDesignChangedOnAir("tile-names"));
+    }
+
+    /// <summary>Review round 2 (task 3.5): a Shot Layout's guarded cue keeps the design it was cued with (re-creating it would break the
+    /// layout Take's revision guard), so after a re-pin the prepared layout is no longer current and the Take is refused (cue it again,
+    /// which re-creates the plates on the new design). Never a silent Take of the old design.</summary>
+    [Fact] public async Task APreparedLayoutWithATileNamesPlateOnAnOldDesignIsNotCurrentAfterARepin()
+    {
+        await SeedDesigns(); SetSources("Ada", "Bo");
+        var (library, service) = await Build(Designed(Row, 3, 2));
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo", 2, "")]);
+        Assert.True(await library.SaveShotLayoutsAsync([GuardedLayout]), library.Status);
+        Assert.True((await service.CueLayoutAsync("g", SceneOk, null)).Accepted);
+        service.Observe(_state);
+        var prepared = service.PreparedLayout!;
+        Assert.True(service.IsPreparedLayoutCurrent(prepared, null!));
+        // Re-pin the row's designs; keep the layout object the prepared layout names, so only the plate's design is stale.
+        Assert.True(await library.SavePlaylistAsync([Designed(Row, 4, 3)], library.Document.ShotLayouts), library.Status);
+        service.Observe(_state); Clear();
+        await service.SyncTileNamesAsync();
+        service.Observe(_state);
+        Assert.Equal((DesignFull, 3), (Find("Ada").TemplateId, Find("Ada").TemplateVersion));         // the guarded cue is left as the layout cued it
+        Assert.Empty(Of("graphics.instance.remove"));
+        Assert.Same(prepared.Layout, service.Layout("g"));
+        Assert.False(service.IsPreparedLayoutCurrent(prepared, null!));
+        // Cancel and cue again: the plates are re-created on the new design and the new layout cue is current.
+        Assert.True((await service.CancelLayoutAsync()).Accepted);
+        service.Observe(_state);
+        Assert.True((await service.CueLayoutAsync("g", SceneOk, null)).Accepted);
+        service.Observe(_state);
+        Assert.Equal((DesignFull, 4), (Find("Ada").TemplateId, Find("Ada").TemplateVersion));
+        Assert.Equal(3, Find("Bo").Tile!.CompactTemplateVersion);
+        Assert.True(service.IsPreparedLayoutCurrent(service.PreparedLayout!, null!));
     }
 
     [Fact] public async Task ARenameOfAnArmedCompactDesignPlateSendsNoTitle()
