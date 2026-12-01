@@ -106,6 +106,19 @@ public sealed record GraphicsPlaylistRow
     /// <summary>P3: the scenes this row is tied to ("Only in") or skips ("All except"). Null = all scenes. Additive in schema 3.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphicsSceneTies? SceneTies { get; init; }
+    /// <summary>W3: a Tile names row that pins a designed full plate (<see cref="TemplateId"/>) also pins its compact design here.
+    /// Valid only on a Tile names row whose template is a design id; null everywhere else and omitted from the document then.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsTemplateRef? TileCompact { get; init; }
+    /// <summary>Every template pin the row holds, in order and distinct: the row template (when set), the image's, then the compact plate's.</summary>
+    public IEnumerable<(string TemplateId, int TemplateVersion)> TemplateRefs()
+    {
+        var refs = new List<(string, int)>();
+        if (TemplateId.Length > 0) refs.Add((TemplateId, TemplateVersion));
+        if (Image is not null) refs.Add((Image.TemplateId, Image.TemplateVersion));
+        if (TileCompact is not null) refs.Add((TileCompact.TemplateId, TileCompact.TemplateVersion));
+        return refs.Distinct();
+    }
     [JsonIgnore] public bool HasVariants => Variants.Count > 0;
     /// <summary>True for a Web page or Caption row: shown and hidden outside the native graphics instance path.</summary>
     [JsonIgnore] public bool IsNonInstance => Kind is WebPage or Caption;
@@ -113,9 +126,10 @@ public sealed record GraphicsPlaylistRow
     /// <summary>The kind-specific rules: a Web page needs its browser source; a Web page or Caption row has no template, no
     /// image, no names list, no data binding, no auto Play Out; no other kind carries a browser source.</summary>
     private bool ValidKindShape() => Kind == WebPage ? ValidBrowserSourceId(BrowserSourceId) && NoGraphicParts()
-        : BrowserSourceId is null && (Kind != TileNames ? HiddenSourceIds is null : ValidTileNamesShape()) && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
+        : BrowserSourceId is null && (Kind != TileNames ? HiddenSourceIds is null && TileCompact is null : ValidTileNamesShape()) && (Kind != Caption || NoGraphicParts() && (!Fields.TryGetValue(CaptionTextField, out var text) || text.ValueKind == JsonValueKind.String && text.GetString()!.Length <= 4096));
     /// <summary>Tile names: the fixed slot (or automatic), never stacked, no names list, no data binding, no image, no feed.</summary>
-    private bool ValidTileNamesShape() => (Slot is null || Slot == GraphicsSlots.TileNames) && !Stack && !HasVariants && DataBinding is null && Image is null && Feed is null && ValidHiddenSourceIds();
+    private bool ValidTileNamesShape() => (Slot is null || Slot == GraphicsSlots.TileNames) && !Stack && !HasVariants && DataBinding is null && Image is null && Feed is null && ValidHiddenSourceIds() && ValidTileCompact();
+    private bool ValidTileCompact() => TileCompact is null || GraphicsDesignIds.IsDesignTemplateId(TemplateId) && GraphicsDesignIds.IsDesignTemplateId(TileCompact.TemplateId) && TileCompact.TemplateVersion >= 1;
     /// <summary>P4 ruling 13: only on a Tile names row (the list itself is bounded by normalization).</summary>
     private bool ValidHiddenSourceIds() => HiddenSourceIds is null || Kind == TileNames;
     private bool NoGraphicParts() => TemplateId.Length == 0 && Image is null && !HasVariants && DataBinding is null && PlayOutAfterMs == 0 && !FollowSources && !ShowClock;
@@ -216,3 +230,6 @@ public sealed record ShotLayout
         RowSettings is { Count: <= 16 } &&
         RowSettings.All(pair => RowIds.Contains(pair.Key, StringComparer.Ordinal) && pair.Value is { IsValid: true });
 }
+
+/// <summary>A pinned template: id and exact version.</summary>
+public sealed record GraphicsTemplateRef(string TemplateId, int TemplateVersion);

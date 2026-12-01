@@ -99,7 +99,7 @@ public sealed partial class GraphicsWorkspaceLibrary
         // row per show. The import planner applies the same rules (GraphicsPlaylistRules).
         if (GraphicsPlaylistRules.Refusal(rows) is { } rule) return Fail(rule + " Previous playlist retained.");
         // A Tile names row stays one whatever path rebuilt it (owner bug 2026-11-30: the builder saved it as a Title).
-        if (GraphicsTileNamesEdits.SaveRefusal(Document.Playlist, rows, _session.State?.Templates) is { } tile) return Fail(tile + " Previous playlist retained.");
+        if (GraphicsTileNamesEdits.SaveRefusal(Document.Playlist, rows, _session.State?.Templates, Document.Designs) is { } tile) return Fail(tile + " Previous playlist retained.");
         if (layouts is not null && !ValidLayouts(layouts)) return Fail("A shot layout is invalid or duplicated. Previous playlist retained.");
         // A row this save drops leaves the shot layouts in the same write (never a layout naming a graphic that is gone); Save logs both.
         layouts ??= GraphicsLayoutReferences.WithoutRows(Document.ShotLayouts, Document.Playlist.Select(r => r.Id).Where(id => rows.All(r => r.Id != id)).ToArray());

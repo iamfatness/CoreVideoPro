@@ -9,7 +9,13 @@ namespace CoreVideoPro.MediaCore.Models;
 public sealed record GraphicsDesign(string DesignId, string Name, string Family, string TemplateId, int TemplateVersion, JsonElement Definition, IReadOnlyList<GraphicsDesignAsset> Assets, DateTimeOffset UpdatedAt)
 {
     public string? PackageRoot { get; init; }
+    /// <summary>W3: set when this design is a Tile names plate. Null for every other design and omitted from the document then.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsDesignTileName? TileName { get; init; }
 }
+
+/// <summary>A design's tile-name link: <paramref name="Variant"/> is "full" or "compact"; the partner is the other design's id.</summary>
+public sealed record GraphicsDesignTileName(string Variant, string PartnerDesignId);
 
 /// <summary>An image a design references: content hash plus a path relative to the show's asset folder.</summary>
 public sealed record GraphicsDesignAsset(string AssetId, string Sha256, string RelativePath);

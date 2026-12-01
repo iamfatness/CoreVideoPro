@@ -24,7 +24,11 @@ public static class GraphicsTileNamesEdits
 
     /// <summary><see cref="IsFullTileNameTemplate(NativeGraphicsTemplate)"/> by id: the catalog's word when it lists the id, else the id pattern.</summary>
     public static bool IsFullTileNameTemplate(string templateId, IReadOnlyList<NativeGraphicsTemplate>? catalog) =>
-        templateId.Length > 0 && (catalog?.FirstOrDefault(t => t.TemplateId == templateId) is { } known
+        IsFullTileNameTemplate(templateId, catalog, null);
+
+    /// <summary>As the two-argument overload, and a saved design whose <c>TileName.Variant</c> is "full" counts.</summary>
+    public static bool IsFullTileNameTemplate(string templateId, IReadOnlyList<NativeGraphicsTemplate>? catalog, IReadOnlyList<GraphicsDesign>? designs) =>
+        designs?.Any(d => d.TemplateId == templateId && d.TileName?.Variant == "full") == true || templateId.Length > 0 && (catalog?.FirstOrDefault(t => t.TemplateId == templateId) is { } known
             ? IsFullTileNameTemplate(known)
             : FullTileNameId.IsMatch(templateId) && !GraphicsDesignIds.IsDesignTemplateId(templateId));
 
@@ -50,22 +54,24 @@ public static class GraphicsTileNamesEdits
     public static GraphicsPlaylistRow Keep(GraphicsPlaylistRow? existing, GraphicsPlaylistRow edited) =>
         existing?.Kind != GraphicsPlaylistRow.TileNames ? edited : edited with {
             Id = existing.Id, Kind = GraphicsPlaylistRow.TileNames, HiddenSourceIds = existing.HiddenSourceIds,
-            Slot = existing.Slot, SceneTies = existing.SceneTies, Stack = false, FollowSources = false, Variants = [],
+            Slot = existing.Slot, SceneTies = existing.SceneTies, TileCompact = edited.TileCompact, Stack = false, FollowSources = false, Variants = [],
             Image = null, ImagePath = null, DataBinding = null, Feed = null,
             Fields = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal), SourceMappings = new Dictionary<string, string>(StringComparer.Ordinal), PlayOutAfterMs = 0,
         };
 
     /// <summary>The playlist-save backstop: a row that is the saved Tile names row must still be one (whatever path rebuilt it), and a
     /// changed template must be a full tile name template. Null when <paramref name="next"/> keeps every Tile names row honest.</summary>
-    public static string? SaveRefusal(IReadOnlyList<GraphicsPlaylistRow> saved, IReadOnlyList<GraphicsPlaylistRow> next, IReadOnlyList<NativeGraphicsTemplate>? catalog)
+    public static string? SaveRefusal(IReadOnlyList<GraphicsPlaylistRow> saved, IReadOnlyList<GraphicsPlaylistRow> next, IReadOnlyList<NativeGraphicsTemplate>? catalog, IReadOnlyList<GraphicsDesign>? designs = null)
     {
         foreach (var before in saved.Where(r => r.Kind == GraphicsPlaylistRow.TileNames))
         {
             if (next.FirstOrDefault(r => r.Id == before.Id) is not { } after) continue;
             if (after.Kind != GraphicsPlaylistRow.TileNames)
                 return $"{before.Name} is the Tile names row; it cannot be saved as a {KindLabel(after.Kind)} graphic.";
-            if (after.TemplateId != before.TemplateId && after.TemplateId.Length > 0 && !IsFullTileNameTemplate(after.TemplateId, catalog))
+            if (after.TemplateId != before.TemplateId && after.TemplateId.Length > 0 && !IsFullTileNameTemplate(after.TemplateId, catalog, designs))
                 return $"{before.Name}: {WrongStyle}";
+            if (after.TileCompact is { } compact && designs?.FirstOrDefault(d => d.TemplateId == compact.TemplateId)?.TileName?.Variant != "compact")
+                return $"{before.Name}: the compact plate must be a compact tile name design.";
         }
         return null;
     }

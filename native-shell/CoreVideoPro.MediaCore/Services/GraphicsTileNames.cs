@@ -168,6 +168,8 @@ public static class GraphicsTileNames
     /// tile-name template (<c>Chosen</c> false) uses its pack's pair, or minimal-line's when it has no pack.</summary>
     public static (string Full, int FullVersion, string Compact, int CompactVersion, bool Chosen) Templates(GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog)
     {
+        if (row.TileCompact is { } pinned && GraphicsDesignIds.IsDesignTemplateId(row.TemplateId))
+            return (row.TemplateId, row.TemplateVersion, pinned.TemplateId, pinned.TemplateVersion, true);
         var current = row.TemplateId.Length == 0 ? null : catalog.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion)
             ?? catalog.FirstOrDefault(t => t.TemplateId == row.TemplateId);
         var chosen = current?.TileName == "full";
