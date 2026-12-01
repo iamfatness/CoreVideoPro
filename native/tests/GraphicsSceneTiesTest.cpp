@@ -144,8 +144,9 @@ TEST(GraphicsSceneTies, InvalidTieShapesAreRefused) {
     cases.emplace_back("except on a scene-scoped instance", std::move(body));
   }
   {
-    auto body = baseBody("x", ""); body["scope"] = "global"; body["followScene"] = true;
-    cases.emplace_back("followScene on a global instance", std::move(body));
+    // (followScene on a global instance is valid since solo names S12: it follows every scene but the excepted ones.)
+    auto body = baseBody("x", ""); body["scope"] = "global"; body["sceneIds"] = strings({"interview"});
+    cases.emplace_back("sceneIds on a global instance", std::move(body));
   }
   {
     std::vector<std::string> many;
@@ -222,7 +223,7 @@ TEST(GraphicsSceneTies, TieMetadataUpdateIsSeparateAndNeverTouchesProgram) {
       {{"target", "program"}, {"scope", "global"}, {"expectedRevision", rev(state, "a")}})));
   EXPECT_EQ("graphics-scene-tie-must-be-separate", reason(state));
   // An invalid shape on update is invalid-scope and changes nothing.
-  EXPECT_FALSE(tieUpdate(state, "a", {{"scope", "global"}, {"followScene", true}}));
+  EXPECT_FALSE(tieUpdate(state, "a", {{"scope", "global"}, {"sceneIds", strings({"panel"})}}));
   EXPECT_EQ("invalid-scope", reason(state));
   EXPECT_EQ(Ids{"interview"}, ids(rowFor(state, "a").get("sceneIds")));
   EXPECT_EQ(revision, rev(state, "a"));

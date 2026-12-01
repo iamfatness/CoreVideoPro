@@ -185,12 +185,16 @@ inline double tileNameLargestPictureShare(const modules::CompositorRenderPlan& p
 
 // A layer a solo plate may ride: that person's participant-video, visible, at
 // least 90 px tall, and the main picture (as large as the largest picture,
-// within kTileNameDominanceSlack). A full-frame camera qualifies.
-inline bool tileNameSoloCandidate(const modules::CompositorRenderPlanLayer& layer, const std::string& frameId, double largestShare) {
+// within kTileNameDominanceSlack). A full-frame camera qualifies. In a
+// multi-up plan only a full-canvas person (a background, never a tile) is a
+// solo shot: a host behind picture-in-picture guests (ruling S13).
+inline bool tileNameSoloCandidate(const modules::CompositorRenderPlanLayer& layer, const std::string& frameId, double largestShare,
+                                  bool multiUp = false) {
   if (frameId.empty() || layer.kind != "participant-video" || layer.participantId != frameId) return false;
   if (!tileNameVisibleVideo(layer)) return false;
   if (!(double(layer.rect.height) * kTileNameReferenceLines + kTileNamePxEpsilon >= kTileNameHardMinimumPx)) return false;
   const double share = tileNameCanvasShare(layer.rect);
+  if (multiUp && share < kTileNameBackgroundShare) return false;
   return share > 0.0 && share >= largestShare * (1.0 - kTileNameDominanceSlack);
 }
 
@@ -251,8 +255,9 @@ inline PersonTile resolvePersonTile(const modules::CompositorRenderPlan& plan, c
 // person is not the main picture). Same opacity rules as resolvePersonTile.
 inline PersonTile resolveSoloPerson(const modules::CompositorRenderPlan& plan, const std::string& frameId) {
   const double largest = tileNameLargestPictureShare(plan);
+  const bool multiUp = isMultiUp(plan);
   const auto each = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
-  return resolvePersonLayer([&](const modules::CompositorRenderPlanLayer& layer) { return tileNameSoloCandidate(layer, frameId, largest); },
+  return resolvePersonLayer([&](const modules::CompositorRenderPlanLayer& layer) { return tileNameSoloCandidate(layer, frameId, largest, multiUp); },
                             each, each);
 }
 

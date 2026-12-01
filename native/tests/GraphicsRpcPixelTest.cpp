@@ -1631,7 +1631,8 @@ TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTile
     EXPECT_NEAR(box.bottom + 1, kHeight - 54 * sy, 1.5);
     EXPECT_NEAR(box.top, kHeight - (54 + 84) * sy, 1.5);
   }
-  // Ada as a small picture-in-picture over a full-frame share is not the main picture: nothing.
+  // Ada as a small picture-in-picture over a full-frame share is not the main picture, and her 384 x 216 picture is too narrow
+  // for even the compact plate (S13 would name her inside a wider one): nothing.
   auto share = layerFor("route:share", "46", {0, 0, 1, 1}); share.kind = "screen-share";
   const auto pip = planOf({share, layerFor("route:44", "44", {.75f, .75f, .2f, .2f})});
   EXPECT_TRUE(render(pip).first == bare(pip)) << "a plate drew on a picture-in-picture over a share";

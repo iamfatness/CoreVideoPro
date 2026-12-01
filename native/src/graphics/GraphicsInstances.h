@@ -188,6 +188,14 @@ class GraphicsInstances {
       // lastSolo: placed as a solo shot (frame lower third). Its fade-out is never ended by a layer covering it (the next
       // speaker's picture always does) and it is not clipped to the old layer (the plate sits in the frame, not the layer).
       bool lastSolo = false;
+      // S14: a solo <-> tile change while present, stamped by observeTiles at moveMs. append() fades the
+      // plate out at moveFrom* over the first half of kTileNameFadeMs and in at its new place over the second.
+      double moveMs = -1e18;
+      modules::CompositorLayerRect moveFromRect{}, moveFromTileRect{}, moveFromClip{};
+      TileVariant moveFromVariant = TileVariant::None;
+      bool moveFromSolo = false, moveFromHasClip = false;
+      // S10: the instance a "lower-third" plate steps aside for (published as tile.asideFor).
+      std::string asideFor;
       // stalled: present, but its bound generation has no content frame this
       // tick, so append() hides it (published undrawn; a leave fades nothing).
       bool stalled = false;
@@ -285,9 +293,12 @@ class GraphicsInstances {
   static PlatePlacement placePlate(const Revision&, const modules::CompositorRenderPlanLayer& tile, int width, int height);
   // Solo names (2026-11-30): the plate at the frame's lower-third spot (placeSoloName), at the full revision's anchor and size.
   static PlatePlacement placeSoloPlate(const Revision&, int width, int height);
-  // Solo names ruling S7 (no double names): a Lower third bound to this plate's person is on Program, shown and not suspended. Only
-  // asked while lowerThirdSuspendsTileNames is off (on, the slot rule suspends the whole group). Allocation-free, O(instances).
-  bool namedByLowerThird(const Revision& plate, double now) const;
+  // Solo names rulings S7/S10 (no double names): the id of a Lower third-slot graphic on Program (shown, not suspended) that this plate
+  // steps aside for: one bound to the plate's person (any placement), or, for a solo plate in the frame's lower third, any one whose
+  // rect overlaps it (a Headline, a Q&A, a topic strap). Empty when none. Only asked while lowerThirdSuspendsTileNames is off (the
+  // back-compat global rule; the shell defaults it off since S10, the core keeps on for a shell that never configures). O(instances).
+  std::string_view stepsAsideFor(const Revision& plate, bool solo, const modules::CompositorLayerRect& plateRect, int width, int height,
+                                 double now) const;
   // drawn (Global Constraints): a Program revision, not suspended off screen,
   // and its tile present or still fading out. Unobserved counts as drawn.
   bool tileDrawn(const Instance&, double now) const;
