@@ -351,7 +351,8 @@ public static partial class GraphicsShowPackageReader
         (c.DataSources is null || c.DataSources.All(d => d is null || d.Id is not null && d.Name is not null)) &&
         (c.SourceColumns is null || c.SourceColumns.All(s => s is null || s.Id is not null && s.Label is not null)) &&
         (c.Designs is null || c.Designs.All(d => d is null || d.DesignId is not null && d.Name is not null && d.Family is not null &&
-            d.TemplateId is not null && d.DefinitionPath is not null && (d.Assets is null || d.Assets.All(a => a is null || a.AssetId is not null && a.Sha256 is not null && a.RelativePath is not null)))) &&
+            d.TemplateId is not null && d.DefinitionPath is not null && (d.Assets is null || d.Assets.All(a => a is null || a.AssetId is not null && a.Sha256 is not null && a.RelativePath is not null)) &&
+            (d.TileName is null || d.TileName.Variant is "full" or "compact" && d.TileName.PartnerDesignId is not null))) &&
         (c.Templates is null || c.Templates.All(t => t is null || t.TemplateId is not null && t.ManifestHash is not null && t.DefinitionPath is not null));
 
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();

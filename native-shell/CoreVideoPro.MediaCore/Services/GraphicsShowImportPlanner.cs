@@ -235,6 +235,7 @@ public static class GraphicsShowImportPlanner
             map = new(StringComparer.Ordinal); repin = new(StringComparer.Ordinal); states = []; assetPaths = new(StringComparer.Ordinal);
             var result = _doc.Designs.ToList();
             var minted = new HashSet<string>(StringComparer.Ordinal);
+            var written = new Dictionary<string, string>(StringComparer.Ordinal); // package design id -> design id, for designs this import adds or replaces
             bool IdTaken(string id) => minted.Contains(id) || result.Any(d => d.TemplateId == id || d.DesignId == id) ||
                 _doc.Templates.Any(t => t.TemplateId == id) || _target.Catalog.Any(t => t.TemplateId == id);
             int MaxVersion(string id) => Math.Max(result.Where(d => d.TemplateId == id).Select(d => d.TemplateVersion).DefaultIfEmpty(0).Max(),
@@ -270,6 +271,7 @@ public static class GraphicsShowImportPlanner
                         result.Add(new GraphicsDesign(designId, resultName, design.Family, templateId, version,
                             keep ? definition : Rewrite(definition, templateId, version), design.Assets, design.UpdatedAt));
                         map[design.TemplateId] = (templateId, version);
+                        written[design.DesignId] = designId;
                         CollectAssets(definition, assetPaths); foreach (var a in design.Assets) assetPaths.Add(a.RelativePath);
                         _changes++;
                         break;
@@ -279,7 +281,8 @@ public static class GraphicsShowImportPlanner
                         var version = MaxVersion(match!.TemplateId) + 1;
                         var index = result.FindIndex(d => d.DesignId == match.DesignId);
                         result[index] = new GraphicsDesign(match.DesignId, match.Name, design.Family, match.TemplateId, version,
-                            Rewrite(definition, match.TemplateId, version), design.Assets, design.UpdatedAt);
+                            Rewrite(definition, match.TemplateId, version), design.Assets, design.UpdatedAt) { TileName = match.TileName };
+                        written[design.DesignId] = match.DesignId;
                         map[design.TemplateId] = (match.TemplateId, version);
                         repin[match.TemplateId] = version;
                         resultName = match.Name;
@@ -294,6 +297,10 @@ public static class GraphicsShowImportPlanner
                 states.Add(new DesignState(design, status, choice));
                 _items.Add(new GraphicsShowImportItem(key, "design", design.Name, status, choice, allowed, null, resultName));
             }
+            // W3: a Tile names link is written only when both plates of the pair are written by this import, mapped to their ids here.
+            foreach (var design in content.Designs)
+                if (design.TileName is { } link && written.TryGetValue(design.DesignId, out var id) && written.TryGetValue(link.PartnerDesignId, out var partner))
+                    result[result.FindIndex(d => d.DesignId == id)] = result.Single(d => d.DesignId == id) with { TileName = new GraphicsDesignTileName(link.Variant, partner) };
             return result;
         }
 
@@ -478,6 +485,7 @@ public static class GraphicsShowImportPlanner
         {
             if (row.TemplateId.Length > 0) yield return (row.TemplateId, row.TemplateVersion);
             if (row.Image is { } image && !(image.TemplateId == row.TemplateId && image.TemplateVersion == row.TemplateVersion)) yield return (image.TemplateId, image.TemplateVersion);
+            if (row.TileCompact is { } compact) yield return (compact.TemplateId, compact.TemplateVersion); // W3: the Tile names compact pin
         }
 
         private static GraphicsPlaylistRow Repin(GraphicsPlaylistRow row, Dictionary<string, int> repin)
@@ -485,6 +493,7 @@ public static class GraphicsShowImportPlanner
             if (repin.Count == 0) return row;
             if (row.TemplateId.Length > 0 && repin.TryGetValue(row.TemplateId, out var version)) row = row with { TemplateVersion = version };
             if (row.Image is { } image && repin.TryGetValue(image.TemplateId, out var imageVersion)) row = row with { Image = image with { TemplateVersion = imageVersion } };
+            if (row.TileCompact is { } compact && repin.TryGetValue(compact.TemplateId, out var compactVersion)) row = row with { TileCompact = compact with { TemplateVersion = compactVersion } };
             return row;
         }
 
@@ -494,6 +503,8 @@ public static class GraphicsShowImportPlanner
             if (row.TemplateId.Length > 0 && designMap.TryGetValue(row.TemplateId, out var mapped)) row = row with { TemplateId = mapped.Id, TemplateVersion = mapped.Version };
             if (row.Image is { } image && designMap.TryGetValue(image.TemplateId, out var imageMapped))
                 row = row with { Image = image with { TemplateId = imageMapped.Id, TemplateVersion = imageMapped.Version } };
+            if (row.TileCompact is { } compact && designMap.TryGetValue(compact.TemplateId, out var compactMapped))
+                row = row with { TileCompact = new GraphicsTemplateRef(compactMapped.Id, compactMapped.Version) };
             if (row.DataBinding is { } binding && dataMap.TryGetValue(binding.SourceId, out var data)) row = row with { DataBinding = binding with { SourceId = data } };
             if (row.SourceMappings.Count > 0)
                 row = row with { SourceMappings = row.SourceMappings.ToDictionary(p => p.Key, p => colMap.TryGetValue(p.Value, out var c) ? c : p.Value, StringComparer.Ordinal) };

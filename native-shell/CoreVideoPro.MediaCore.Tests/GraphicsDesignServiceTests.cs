@@ -184,6 +184,31 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Equal(3, Bodies("graphics.template.remove").Count());
     }
 
+    [Fact] public async Task SaveWithARefusingAcceptRemovesTheInstalledVersionAndStoresNothing()
+    {
+        var (library, service) = Build();
+        var design = (await service.CreateBlankAsync("lower-third", "Guest strap")).Design!;
+        var before = library.Document;
+        NativeGraphicsTemplate? judged = null;
+        var saved = await service.SaveAsync(design.DesignId, Edited(design, "v2"), accept: template => { judged = template; return "Not this one."; });
+        Assert.False(saved.Ok);
+        Assert.Equal("Not this one.", saved.Message);
+        Assert.Equal((design.TemplateId, 2), (judged!.TemplateId, judged.TemplateVersion));
+        Assert.False(IsInstalled(design.TemplateId, 2));
+        Assert.True(IsInstalled(design.TemplateId, 1));
+        Assert.Equal(2, Assert.Single(Bodies("graphics.template.remove")).GetProperty("templateVersion").GetInt32());
+        Assert.Same(before, library.Document);
+    }
+
+    [Fact] public async Task SaveWithAnAcceptingAcceptStoresAsBefore()
+    {
+        var (library, service) = Build();
+        var design = (await service.CreateBlankAsync("lower-third", "Guest strap")).Design!;
+        var saved = await service.SaveAsync(design.DesignId, Edited(design, "v2"), accept: _ => null);
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(2, Assert.Single(library.Document.Designs).TemplateVersion);
+    }
+
     [Fact] public async Task DeleteIsRefusedWithTheRowNamesWhileAPlaylistRowPinsTheDesign()
     {
         var (library, service) = Build();

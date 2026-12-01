@@ -201,15 +201,12 @@ public sealed partial class GraphicsWorkspaceLibrary
         }
         Status = _session.Status; Changed?.Invoke(this, EventArgs.Empty); return restored;
     }
-    /// <summary>Every template version the document still needs pinned: playlist rows (template and
-    /// image), saved cues (draft and image) and the Studio lower-third assignment.</summary>
+    /// <summary>Every template version the document still needs pinned: playlist rows (<see cref="GraphicsPlaylistRow.TemplateRefs"/>:
+    /// template, image and the Tile names compact pin), saved cues (draft and image) and the Studio lower-third assignment.</summary>
     public static HashSet<(string Id, int Version)> ReferencedTemplates(GraphicsShowDocument document)
     {
         var referenced = new HashSet<(string, int)>();
-        foreach (var row in document.Playlist) {
-            if (row.TemplateId.Length > 0) referenced.Add((row.TemplateId, row.TemplateVersion));
-            if (row.Image is { } image) referenced.Add((image.TemplateId, image.TemplateVersion));
-        }
+        foreach (var row in document.Playlist) referenced.UnionWith(row.TemplateRefs()); // template, image and the Tile names compact pin (W3)
         foreach (var draft in document.Cues.Select(c => c.Draft).Append(document.StudioLowerThird?.Cue.Draft)) {
             if (draft is null) continue;
             referenced.Add((draft.TemplateId, draft.TemplateVersion));

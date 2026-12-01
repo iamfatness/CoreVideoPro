@@ -1357,6 +1357,31 @@ new graphic). Pure decisions are `GraphicsTileNamesLook`:
   same task) rewrites the stored row, writes `<doc>.tile-names-placement-<stamp>.bak` first, logs "graphics: Tile names placement: …", and
   waits for the next launch while the row is on air or cued (its plates on Program keep their place until the next Show).
 
+**Designed plates: the linked full and compact pair (1.3.0, W3 Task 3.4; owner ruling: the Tile names plate, full AND compact, is
+designed in the Designer like any graphic).** `GraphicsTileNamesDesigns` owns the pair; every refusal names its reason.
+- **Open** (`OpenAsync(rowId, variant)`): the designs the row pins, else the show's linked pair, else a new pair copied from the row's
+  current pack pair (`GraphicsTileNames.Templates`) by `GraphicsDesignService.CreateTileNamesPairAsync`: "<row> plate" and "<row> plate
+  (compact)", each manifest stamped `metadata.tileName` (`GraphicsTileNamesDesign.Stamp`) and each design's `TileName` linked to the other,
+  both stored in ONE document write. Opening never changes the row. `CurrentVariant` is the open draft's design variant (null otherwise).
+- **Switch** (`SwitchAsync(variant)`) opens the partner through `GraphicsDesignWorkflow.OpenInDesignerAsync`; the session keeps the unsaved
+  edits of the design left (browse edits), so switching back restores them.
+- **Save to Tile names** (`SaveToRowAsync(rowId)`): the partner must meet its own contract and is installed first when the core lacks it.
+  The open plate is saved with `accept` = `ContractRefusal(manifest, variant, row scale)` then `BudgetRefusal` (this version's
+  `PlateAdmissionBytes` and the partner's); a refusal removes the just-installed version and stores nothing (the edits stay in the
+  Designer). An unedited plate is checked as stored. Then the row pins `TemplateId/Version` = the full design's and `TileCompact` = the
+  compact design's current versions (`GraphicsTileNamesEdits.Keep`, `SavePlaylistAsync`), the old versions are released, and the message
+  is "Saved. Tile names use the new design now." (`SavedNotOnAir`), or `TileNamesLookShowAgain` while a plate of the row is up (on
+  Program, held or armed). No Program command is sent.
+- **The Designer's Save to playlist and Use for Zoom lower thirds refuse a linked design** (`GraphicsDesignWorkflow.TileNamesPlateRefusal`,
+  "Use Save to Tile names…"), and never re-pin a Tile names row with a design: the row changes only through Save to Tile names.
+- **Every place that collects a row's templates uses `GraphicsPlaylistRow.TemplateRefs()`**, so the compact pin counts like the row
+  template: `GraphicsWorkspaceLibrary.ReferencedTemplates` (core-restart reinstall `EnsureInstalledForPlaylistAsync`, version tidy,
+  library eviction `GraphicsDesignEviction.InUse`, document pin pruning), the playlist save's template pins, Delete's "Used by: Tile
+  names", show export, and the import planner (refs, re-pin, remap). A `.cvpgraphics` design carries its `tileName` link only with its
+  partner in the file; import writes the link only when both plates are added or replaced, mapped to their new ids.
+- **Delete** of a linked design the row does not pin clears the partner's link in the same write; **Duplicate** drops the link and the
+  `metadata.tileName` stamp, so a duplicate is a free design.
+
 **No row leaves silently; no layout dangles.** `GraphicsWorkspaceLibrary.Log` (the shell sets `LaunchLog.Write`) gets a
 `graphics: playlist: …` line for every removed row, kind change, layout that lost a graphic and newly dangling layout reference
 (`GraphicsLayoutReferences.ChangeLog`, run after every successful save). A playlist save that drops a row takes it out of every

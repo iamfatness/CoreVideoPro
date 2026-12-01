@@ -72,7 +72,12 @@ public sealed record GraphicsShowPackageFeed(string Id, string Name, string Form
 }
 
 public sealed record GraphicsShowPackageDesign(string DesignId, string Name, string Family, string TemplateId, int TemplateVersion,
-    string DefinitionPath, IReadOnlyList<GraphicsDesignAsset> Assets, DateTimeOffset UpdatedAt);
+    string DefinitionPath, IReadOnlyList<GraphicsDesignAsset> Assets, DateTimeOffset UpdatedAt)
+{
+    /// <summary>W3: the design's Tile names link (full or compact, and its partner's design id in this file). Omitted when null.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsDesignTileName? TileName { get; init; }
+}
 
 public sealed record GraphicsShowPackageTemplate(string TemplateId, int TemplateVersion, string ManifestHash, string DefinitionPath);
 

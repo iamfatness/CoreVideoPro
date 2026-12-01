@@ -104,8 +104,7 @@ public sealed partial class GraphicsWorkspaceLibrary
         // A row this save drops leaves the shot layouts in the same write (never a layout naming a graphic that is gone); Save logs both.
         layouts ??= GraphicsLayoutReferences.WithoutRows(Document.ShotLayouts, Document.Playlist.Select(r => r.Id).Where(id => rows.All(r => r.Id != id)).ToArray());
         var templates = Document.Templates.ToList();
-        foreach (var key in rows.Where(r => r.TemplateId.Length > 0).Select(r => (Id: r.TemplateId, Version: r.TemplateVersion))
-                     .Concat(rows.Where(r => r.Image is not null).Select(r => (Id: r.Image!.TemplateId, Version: r.Image.TemplateVersion))).Distinct()) {
+        foreach (var key in rows.SelectMany(r => r.TemplateRefs()).Select(p => (Id: p.TemplateId, Version: p.TemplateVersion)).Distinct()) {
             var installed = _session.State?.Templates.FirstOrDefault(t => t.TemplateId == key.Id && t.TemplateVersion == key.Version);
             if (installed?.Definition is not { } definition) continue;
             var index = templates.FindIndex(t => t.TemplateId == key.Id && t.TemplateVersion == key.Version);

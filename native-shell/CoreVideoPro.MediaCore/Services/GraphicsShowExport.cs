@@ -78,10 +78,7 @@ public static class GraphicsShowExport
         var builtIns = new List<GraphicsShowTemplateRef>();
         foreach (var row in rows)
         {
-            var refs = new List<(string Id, int Version)>();
-            if (row.TemplateId.Length > 0) refs.Add((row.TemplateId, row.TemplateVersion));
-            if (row.Image is { } image) refs.Add((image.TemplateId, image.TemplateVersion));
-            foreach (var (id, version) in refs.Distinct())
+            foreach (var (id, version) in row.TemplateRefs()) // template, image and the Tile names compact pin (W3)
             {
                 if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design)
                 { if (!designs.Contains(design)) designs.Add(design); continue; }
@@ -117,7 +114,9 @@ public static class GraphicsShowExport
             var path = GraphicsShowPackageFormat.TemplatePath(design.TemplateId, design.TemplateVersion);
             var root = design.PackageRoot ?? "";
             definitions.Add(new(path, design.Definition, root));
-            packageDesigns.Add(new(design.DesignId, design.Name, design.Family, design.TemplateId, design.TemplateVersion, path, design.Assets, design.UpdatedAt));
+            // W3: a Tile names link travels only with its partner, so an imported plate is never linked to a design the file lacks.
+            var link = design.TileName is { } tileName && designs.Any(d => d.DesignId == tileName.PartnerDesignId) ? tileName : null;
+            packageDesigns.Add(new(design.DesignId, design.Name, design.Family, design.TemplateId, design.TemplateVersion, path, design.Assets, design.UpdatedAt) { TileName = link });
             foreach (var asset in design.Assets)
                 if (!AddAsset(assets, asset.Sha256, Path.GetExtension(asset.RelativePath), root, asset.RelativePath)) return Refused(options, context, $"The design {design.Name} has an image entry that is not valid.");
             if (!CollectDefinitionAssets(design.Definition, root, assets)) return Refused(options, context, $"The design {design.Name} has an image entry that is not valid.");

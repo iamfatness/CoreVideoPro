@@ -10,8 +10,8 @@ namespace CoreVideoPro.MediaCore.Services;
 /// open draft, and remembered drafts that hold unsaved template edits.</summary>
 internal static class GraphicsDesignEviction
 {
-    /// <summary>Versions in use: document references plus every live instance's draft, cue and program
-    /// versions and images.</summary>
+    /// <summary>Versions in use: document references (every row's <see cref="GraphicsPlaylistRow.TemplateRefs"/>, so the Tile names
+    /// compact pin is kept like the row template) plus every live instance's draft, cue and program versions and images.</summary>
     public static HashSet<(string Id, int Version)> InUse(GraphicsShowDocument document, NativeGraphicsState state)
     {
         var pins = GraphicsWorkspaceLibrary.ReferencedTemplates(document);
