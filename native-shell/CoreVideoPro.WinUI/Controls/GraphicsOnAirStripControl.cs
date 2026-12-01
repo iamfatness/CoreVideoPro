@@ -32,9 +32,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
 
     private StudioViewModel? _attached;
     private readonly TextBlock _status = Muted("");
-    private readonly StackPanel _verticalRoot = new() { Spacing = 6 };
-    private readonly StackPanel _chips = new() { Spacing = 6 };
-    private readonly StackPanel _verticalAuto = new() { Spacing = 6 };
+    private readonly StackPanel _verticalRoot = new() { Spacing = GraphicsRailLook.HeaderGap };
+    private readonly StackPanel _chips = new() { Spacing = GraphicsRailLook.CardGap };
+    private readonly StackPanel _verticalAuto = new() { Spacing = GraphicsRailLook.CardGap };
     private readonly TextBlock _verticalEmpty = Muted("Nothing on air or cued");
     private readonly TextBlock _verticalCount = Muted("");
     private readonly Button _verticalClearAll;
@@ -88,7 +88,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.Children.Add(SectionHeader(GraphicsOperateWords.OnAirHeader, StudioBrushes.Air));
         Grid.SetColumn(_verticalCount, 1); header.Children.Add(_verticalCount);
-        _verticalClearAll = StudioBrushes.ChipButton(GraphicsOperateWords.ClearAll); _verticalClearAll.Click += async (_, _) => await InvokeFromOperator(GraphicsPlayoutActions.PlayOutAll);
+        _verticalClearAll = GraphicsRailLook.Button(GraphicsOperateWords.ClearAll); _verticalClearAll.Click += async (_, _) => await InvokeFromOperator(GraphicsPlayoutActions.PlayOutAll);
         ToolTipService.SetToolTip(_verticalClearAll, "Hide every graphic on Program");
         Grid.SetColumn(_verticalClearAll, 2); header.Children.Add(_verticalClearAll);
         _verticalRoot.Children.Add(header); _verticalRoot.Children.Add(_chips); _verticalRoot.Children.Add(_verticalEmpty); _verticalRoot.Children.Add(_verticalAuto);
@@ -161,7 +161,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var chip = ChipShell(StudioBrushes.Pending);
         var body = (StackPanel)chip.Child;
         body.Children.Add(new TextBlock { Text = "Armed · " + strip.AutomationMode, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center });
-        var disarm = StudioBrushes.ChipButton("Disarm"); // idempotent; never gated on playout work
+        var disarm = GraphicsRailLook.Button("Disarm"); // idempotent; never gated on playout work
         disarm.Click += async (_, _) => { if (_attached is { } s) { var ok = await s.GraphicsWorkspace.AutomationControlAsync("disarm"); if (!ok) Report(s.GraphicsWorkspace.Status); } };
         body.Children.Add(disarm);
         ToolTipService.SetToolTip(chip, strip.Auto.Count == 0 ? "A native automation rule is armed." : "Armed rule targets: " + string.Join(", ", strip.Auto.Select(a => a.Label)));
@@ -343,22 +343,25 @@ public sealed class GraphicsOnAirStripControl : UserControl
         // Held (P2): waiting for a slot is pending (amber, not on air); suspended is dim. Never the red of Program. An armed Tile names group
         // (P4) is up but not on air: the red outline only, a hollow dot.
         var accent = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Dim) : onAir || isArmed ? StudioBrushes.Air : StudioBrushes.Preview;
-        var chip = new Border { Tag = item.InstanceId, Background = StudioBrushes.SurfaceRaised, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 6, 6, 6) };
+        // The Scenes column's tally language: on air is a red border on the red card fill, cued a green border on the green fill.
+        // Held and armed keep the plain card (held is not on Program; armed is the red outline only, nothing drawn).
+        var fill = held || isArmed ? StudioBrushes.Surface : onAir ? StudioBrushes.AirTint : StudioBrushes.PreviewTint;
+        var chip = new Border { Tag = item.InstanceId, Background = fill, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(GraphicsRailLook.CardRadius),
+            Padding = new Thickness(GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadY), MinHeight = 44 };
         if (held) chip.Opacity = 0.75;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, (held ? "Held: " : isArmed ? "Armed: " : onAir ? "On air: " : "Cued: ") + item.Label);
-        var grid = new Grid { ColumnSpacing = 8 };
+        var grid = new Grid { ColumnSpacing = GraphicsRailLook.HeadSpacing };
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) grid.ColumnDefinitions.Add(new() { Width = width });
         grid.Children.Add(isArmed ? new Ellipse { Width = 8, Height = 8, Stroke = accent, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center }
             : new Ellipse { Width = 8, Height = 8, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
-        var lines = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-        var titleBlock = new TextBlock { Text = item.Label, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
+        var lines = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var titleBlock = new TextBlock { Text = item.Label, FontSize = GraphicsRailLook.NameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
         lines.Children.Add(titleBlock);
         var detail = new List<string>();
         if (text.Length > 0) detail.Add(text);
         if (item.Owner != "playlist") detail.Add(item.Owner);
         if (item.CuePending) detail.Add("preparing");
-        if (detail.Count > 0) lines.Children.Add(new TextBlock { Text = string.Join(" · ", detail), FontSize = 11, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (detail.Count > 0) lines.Children.Add(GraphicsRailLook.Secondary(string.Join(" · ", detail)));
         if (held)
         {
             // The core's scene hold ("@scene") arrives already worded: "hidden in this scene", not "hidden under ...".
@@ -380,35 +383,34 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (!onAir && !group && item.Owner == "playlist" && item.RowId.Length > 0)
         {
             // A cued chip says what its Show would replace or hide (P2); the refresh writes the words in place.
-            view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
+            view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 11, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
             view.HintEntry = new GraphicsPlaylistEntry(item.RowId, item.SourceId, item.Label, "");
             lines.Children.Add(view.Hint);
         }
         Grid.SetColumn(lines, 1); grid.Children.Add(lines);
         if (onAir)
         {
-            var times = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-            var since = new TextBlock { FontSize = 11, FontFamily = StudioBrushes.Mono, Foreground = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted) : StudioBrushes.Air, HorizontalAlignment = HorizontalAlignment.Right };
-            var hides = new TextBlock { FontSize = 10, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
+            var times = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            var since = new TextBlock { FontSize = 12, FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted) : StudioBrushes.AirText, HorizontalAlignment = HorizontalAlignment.Right };
+            var hides = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
             ToolTipService.SetToolTip(since, held ? "Held off air: not on Program right now" : "Time on air, as this app observed it");
             times.Children.Add(since); times.Children.Add(hides);
             view.Since = since; view.Hides = hides;
             Grid.SetColumn(times, 2); grid.Children.Add(times);
         }
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (onAir)
         {
             if (IsDirty(playout, item))
             {
-                var update = StudioBrushes.ChipButton(GraphicsOperateWords.Update); view.Update = update;
-                update.Background = StudioBrushes.Pending; update.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1A, 0x12, 0x02)); update.BorderThickness = new Thickness(0);
+                var update = GraphicsRailLook.Fill(GraphicsRailLook.Button(GraphicsOperateWords.Update), StudioBrushes.Pending); view.Update = update;
                 update.Tag = "update";
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(update, GraphicsOperateWords.Update + " " + item.Label);
                 ToolTipService.SetToolTip(update, "This row has edits not on air. Update puts them on Program without replaying the entrance.");
                 update.Click += async (_, _) => { if (!Inert(update)) await UpdateRow(item.RowId); };
                 buttons.Children.Add(update);
             }
-            var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); view.Gated.Add(hide);
+            var hide = GraphicsRailLook.Button(GraphicsOperateWords.Hide); view.Gated.Add(hide);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + (group ? "tile names" : item.Label));
             // A grouped chip's Hide is the group's, read from the chip as it is now (never the plate it was built from).
             if (group) hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
@@ -418,7 +420,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         else if (isArmed)
         {
             // Armed: a press hides it (a toggle treats armed as up), so the chip's one button is Hide.
-            var hide = StudioBrushes.ChipButton(GraphicsOperateWords.Hide); view.Gated.Add(hide);
+            var hide = GraphicsRailLook.Button(GraphicsOperateWords.Hide); view.Gated.Add(hide);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " tile names");
             ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet; they are waiting for a multi-up scene.");
             hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
@@ -428,7 +430,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         {
             if (item.Owner == "playlist" && item.RowId.Length > 0 && !item.Stays)
             {
-                var show = StudioBrushes.ChipButton(GraphicsOperateWords.Show); view.Gated.Add(show);
+                var show = GraphicsRailLook.Button(GraphicsOperateWords.Show); view.Gated.Add(show);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(show, GraphicsOperateWords.Show + " " + item.Label);
                 object?[] target = item.SourceId.Length == 0 || group ? [item.RowId] : [item.RowId, item.SourceId];
                 show.Click += async (_, _) => { if (!Inert(show)) await Invoke(GraphicsPlayoutActions.PlayIn, target); };
@@ -437,7 +439,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             // A tie preview is the core's own (no operator cue behind it), so there is no cue to remove.
             if (!item.WithScene)
             {
-                var remove = StudioBrushes.ChipButton("✕"); view.Gated.Add(remove);
+                var remove = GraphicsRailLook.IconButton("✕"); view.Gated.Add(remove);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
                 ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
                 // A grouped chip removes the cue of every plate it stands for, as it is now.
@@ -520,8 +522,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
     }
 
     private static Border ChipShell(Brush accent) => new() {
-        Background = StudioBrushes.SurfaceRaised, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14),
-        Padding = new Thickness(10, 3, 4, 3), VerticalAlignment = VerticalAlignment.Center,
+        Background = StudioBrushes.Surface, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(GraphicsRailLook.CardRadius),
+        Padding = new Thickness(GraphicsRailLook.CardPadX, 4, 4, 4), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
         Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 } };
 
     private static TextBlock Muted(string text) => new() { Text = text, FontSize = 11, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
@@ -545,6 +547,15 @@ internal static class StudioBrushes
     public static Brush Dim => Lookup("StudioDimBrush", 0x5C, 0x65, 0x6B);
     /// <summary>Scene ties (P3): the purple of the rail and Manage scene badges.</summary>
     public static Brush SceneTie => Lookup("StudioSceneTieBrush", 0xA7, 0x8B, 0xFA);
+    /// <summary>A card one step up from the panel (rail rows and chips).</summary>
+    public static Brush Surface => Lookup("StudioSurfaceBrush", 0x16, 0x19, 0x1B);
+    /// <summary>The filled plate of a Studio control (the transport buttons' #1A2229).</summary>
+    public static Brush ControlFill => Lookup("StudioControlBrush", 0x1A, 0x22, 0x29);
+    /// <summary>Tally fills: the Scenes column's PROGRAM and PREVIEW card colours.</summary>
+    public static Brush AirTint => Lookup("StudioAirTintBrush", 0x24, 0x15, 0x18);
+    public static Brush PreviewTint => Lookup("StudioLiveTintBrush", 0x12, 0x24, 0x1E);
+    /// <summary>Air red for small text on dark fills (time on air): 6:1 where StudioAirBrush is about 4.3:1.</summary>
+    public static Brush AirText => Lookup("StudioAirTextBrush", 0xF0, 0x74, 0x70);
     public static FontFamily Mono => Application.Current?.Resources.TryGetValue("StudioMonoFont", out var font) == true && font is FontFamily family ? family : new FontFamily("Consolas");
 
     private static Brush Lookup(string key, byte r, byte g, byte b) =>

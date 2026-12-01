@@ -112,12 +112,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _releaseForm?.Invoke(); _releaseForm = null;
         if (IsRail)
         {
-            var stack = new StackPanel { Spacing = 16 };
-            stack.Children.Add(_header); stack.Children.Add(_list); stack.Children.Add(_layouts);
-            stack.Children.Add(new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 12, 0, 0), Child = _inspector });
+            // The rail's sections sit on one rhythm (GraphicsRailLook): header 8 px above its cards, 20 px between sections.
+            var stack = new StackPanel { Spacing = GraphicsRailLook.SectionGap };
+            var showGraphics = new StackPanel { Spacing = GraphicsRailLook.HeaderGap };
+            showGraphics.Children.Add(_header); showGraphics.Children.Add(_list);
+            _list.Spacing = GraphicsRailLook.CardGap; _layouts.Spacing = GraphicsRailLook.HeaderGap;
+            GraphicsRailLook.Restyle(_add);
+            stack.Children.Add(showGraphics); stack.Children.Add(_layouts);
+            stack.Children.Add(new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, GraphicsRailLook.SectionGap - 4, 0, 0), Child = _inspector });
             _socialReview.Visibility = Visibility.Collapsed; _addWeb.Visibility = Visibility.Collapsed; _addCaption.Visibility = Visibility.Collapsed; _addTileNames.Visibility = Visibility.Collapsed;
-            var inspectorHost = (Border)stack.Children[3];
-            _releaseForm = () => { stack.Children.Clear(); inspectorHost.Child = null; };
+            var inspectorHost = (Border)stack.Children[2];
+            _releaseForm = () => { showGraphics.Children.Clear(); stack.Children.Clear(); inspectorHost.Child = null; };
             Content = stack;
         }
         else
@@ -406,6 +411,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         header.Children.Add(GraphicsOnAirStripControl.SectionHeader(GraphicsOperateWords.ShotLayoutsHeader, StudioBrushes.Muted));
         // Actions for the selected layout sit on their own line so the header fits the rail's width.
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        Button Chip(string label) => IsRail ? GraphicsRailLook.Button(label) : StudioBrushes.ChipButton(label);
         if (rows.Count == 0) {
             // First open: the layouts appear once the default playlist exists (its presets install with it).
             var note = new TextBlock { Text = "Appear once you have graphics.", FontSize = 11, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
@@ -421,7 +427,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (selected is not null && !IsManage)
         {
             // A card click only selects (spec 6.1); Cue is the explicit step that changes Preview.
-            var cue = StudioBrushes.ChipButton(GraphicsOperateWords.Cue);
+            var cue = Chip(GraphicsOperateWords.Cue);
             cue.IsEnabled = !selectedBusy && !choice.Blocked && stubReason is null;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cue, "Cue shot layout " + selected.Name);
             ToolTipService.SetToolTip(cue, stubReason ?? (choice.Blocked ? GraphicsLayoutSelection.BlockedReason : $"Cue {selected.Name}: its scene to Preview and its graphics staged. The next Take carries both." + replaces));
@@ -432,7 +438,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         {
             var guarded = selected.RowSettings.Count > 0;
             var label = guarded ? GraphicsOperateWords.Take : GraphicsOperateWords.CueAndTake;
-            var take = StudioBrushes.ChipButton(label);
+            var take = Chip(label);
             take.IsEnabled = !selectedBusy && !choice.Blocked && stubReason is null;
             if (stubReason is not null) ToolTipService.SetToolTip(take, stubReason);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(take, label + " shot layout " + selected.Name);
@@ -442,7 +448,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         }
         if (progress is not null)
         {
-            var cancel = StudioBrushes.ChipButton("Cancel layout");
+            var cancel = Chip("Cancel layout");
             cancel.IsEnabled = !studio.GraphicsLayoutTakePending;
             cancel.Click += async (_, _) =>
             {
@@ -451,7 +457,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             };
             actions.Children.Add(cancel);
         }
-        var edit = StudioBrushes.ChipButton("Edit layouts"); edit.IsEnabled = !libraryBusy;
+        var edit = Chip("Edit layouts"); edit.IsEnabled = !libraryBusy;
         ToolTipService.SetToolTip(edit, "Pick a scene, tick the graphics and set a Shift+F key for each layout. Program and Preview are unchanged.");
         edit.Click += async (_, _) => await OpenLayoutEditorAsync(edit, studio, rows);
         Grid.SetColumn(edit, 1); header.Children.Add(edit);
@@ -460,6 +466,14 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         if (progress is not null) AddLayoutProgress(studio, progress);
         if (layouts.Count == 0) {
             _layouts.Children.Add(new TextBlock { Text = "No shot layouts yet. Edit layouts to make one: a scene plus the graphics that ride the Take with it.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+            return;
+        }
+        if (IsRail)
+        {
+            // The rail lists layouts top to bottom at its own width: no horizontal scroller running off the panel edge.
+            var list = new StackPanel { Spacing = GraphicsRailLook.CardGap };
+            foreach (var layout in layouts) list.Children.Add(LayoutButton(studio, layout, rows, layout.Id == selected?.Id, layout.SceneId.Length > 0 && layout.SceneId == preview));
+            _layouts.Children.Add(list);
             return;
         }
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -481,7 +495,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     /// only (spec 6.1: no cue on first click); the header then offers Cue and Cue and Take for it.</summary>
     private Button LayoutButton(StudioViewModel studio, ShotLayout layout, IReadOnlyList<GraphicsPlaylistRow> rows, bool selected, bool onPreview)
     {
-        var body = new StackPanel { Spacing = 2, MinWidth = 150, MaxWidth = 240 };
+        var body = IsRail ? new StackPanel { Spacing = 2 } : new StackPanel { Spacing = 2, MinWidth = 150, MaxWidth = 240 };
         var title = new Grid { ColumnSpacing = 8 };
         title.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); title.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -490,9 +504,15 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         title.Children.Add(name);
         if (layout.Hotkey.Length > 0) { var badge = StudioBrushes.Badge(layout.Hotkey); Grid.SetColumn(badge, 1); title.Children.Add(badge); }
         body.Children.Add(title);
-        body.Children.Add(new TextBlock { Text = LayoutSummary(studio, layout, rows), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        body.Children.Add(new TextBlock { Text = LayoutSummary(studio, layout, rows), FontSize = IsRail ? GraphicsRailLook.SecondarySize : 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         var button = new Button { Content = body, Padding = new Thickness(10, 7, 10, 7), HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = StudioBrushes.Panel,
             BorderBrush = selected ? StudioBrushes.Text : StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+        if (IsRail)
+        {
+            // Rail cards match the row cards: the lifted card fill, the full rail width, the same padding.
+            button.Background = StudioBrushes.Surface; button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.Padding = new Thickness(GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY);
+        }
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Shot layout " + layout.Name);
         ToolTipService.SetToolTip(button, $"Select {layout.Name}: {LayoutSummary(studio, layout, rows)}. Cue stages it; Cue and Take airs the picture and the graphics together.");
         button.Click += (_, _) => { if (_selectedLayoutId == layout.Id) return; _selectedLayoutId = layout.Id; _layoutsSignature = ""; Refresh(); };
@@ -703,29 +723,38 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         CardBuildsForProbe++;
         var subject = _attached?.GraphicsProgramSubjectSourceId ?? "";
         var multi = row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants;
-        var card = new Border { Background = StudioBrushes.Panel, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 8) };
+        var card = new Border { Background = IsRail ? StudioBrushes.Surface : StudioBrushes.Panel, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY) };
         var view = new RowView { Key = key, RowId = row.Id, Card = card, Multi = multi };
         view.Focusables["card"] = card;
         var body = new StackPanel { Spacing = 6 }; card.Child = body;
-        var head = new Grid { ColumnSpacing = 10 };
+        var head = new Grid { ColumnSpacing = GraphicsRailLook.HeadSpacing };
         // The rail and Manage put a 64x36 thumbnail between the F-key badge and the name (P2 Task 10, spec 6.1); Manage adds a slot
         // column (P2) before the buttons; the buttons are always the last column.
         var shift = IsRail || IsManage ? 1 : 0;
         var columns = new List<GridLength> { GridLength.Auto };
-        if (shift == 1) columns.Add(GridLength.Auto);
-        columns.AddRange([new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto]);
+        if (IsManage) columns.Add(GridLength.Auto);
+        columns.AddRange(IsRail ? [new GridLength(1, GridUnitType.Star), GridLength.Auto] : [new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto]);
         if (IsManage) { columns.Add(GridLength.Auto); columns.Add(GridLength.Auto); } // the slot column, then the Scenes column (P3)
         foreach (var width in columns) head.ColumnDefinitions.Add(new() { Width = width });
         var buttonColumn = columns.Count - 1;
-        head.Children.Add(StudioBrushes.HotkeyBadge(row.Hotkey));
-        if (shift == 1) { var thumb = ThumbnailHost(row, view); Grid.SetColumn(thumb, 1); head.Children.Add(thumb); }
-        var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        // The rail draws one picture tile (thumbnail, F-key tag, tally dot) in the first column; the text is column 1, the buttons column 2.
+        Grid? tile = null;
+        if (IsRail) { tile = GraphicsRailLook.Tile(ThumbnailHost(row, view), row.Hotkey); head.Children.Add(tile); }
+        else
+        {
+            head.Children.Add(StudioBrushes.HotkeyBadge(row.Hotkey));
+            if (shift == 1) { var thumb = ThumbnailHost(row, view); Grid.SetColumn(thumb, 1); head.Children.Add(thumb); }
+        }
+        var textColumn = IsRail ? 1 : 1 + shift;
+        var text = new StackPanel { Spacing = IsRail ? 2 : 1, VerticalAlignment = VerticalAlignment.Center };
         var nameBlock = new TextBlock { Text = row.Name, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
         if (IsRail)
         {
-            // The slot badge sits right of the name (P2); the refresh gives it text and shows it, so a Free row has none.
-            var nameLine = new Grid { ColumnSpacing = 6 };
-            nameLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); nameLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            // The slot badge sits right of the name (P2); the refresh gives it text and shows it, so a Free row has none. The left-aligned
+            // grid sizes the name to its text and trims it (never clips it) when the name and the badge do not both fit.
+            var nameLine = new Grid { ColumnSpacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
+            nameLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); nameLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             nameLine.Children.Add(nameBlock);
             var (badge, badgeText) = SlotBadge();
             view.Badge = badge; view.BadgeText = badgeText;
@@ -739,19 +768,24 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         }
         else text.Children.Add(nameBlock);
         var line = IsRail && CurrentText(row) is { Length: > 0 } current ? current : Caption(row);
-        text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(new TextBlock { Text = line + (row.PlayOutAfterMs > 0 ? $" · out after {row.PlayOutAfterMs / 1000} s" : ""), FontSize = IsRail ? GraphicsRailLook.SecondarySize : 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         card.Tag = row.Id;
-        Grid.SetColumn(text, 1 + shift); head.Children.Add(text);
+        Grid.SetColumn(text, textColumn); head.Children.Add(text);
         if (!multi) {
             var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(row.Id, ""), Target = [row.Id], NoCue = row.Kind == GraphicsPlaylistRow.Caption, TileRow = row.Kind == GraphicsPlaylistRow.TileNames };
             view.Instances.Add(instance);
-            if (!IsManage) { instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(instance.Dot, 2 + shift); head.Children.Add(instance.Dot); }
+            if (!IsManage)
+            {
+                instance.Dot = new Ellipse { Width = IsRail ? 8 : 9, Height = IsRail ? 8 : 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center };
+                if (tile is not null) GraphicsRailLook.AddDot(tile, instance.Dot);
+                else { Grid.SetColumn(instance.Dot, 2 + shift); head.Children.Add(instance.Dot); }
+            }
             FrameworkElement actions = IsManage ? ManageButtons(row, view) : ActionButtons(view, instance); Grid.SetColumn(actions, buttonColumn); head.Children.Add(actions);
             if (IsRail) instance.Entry = GraphicsPlayoutService.EntryFor(row);
         } else {
             var unit = row.HasVariants ? "name" : "guest";
-            var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(count, 2 + shift); head.Children.Add(count);
+            var count = new TextBlock { Text = guests.Count == 0 ? (row.HasVariants ? "empty list" : "no sources") : guests.Count == 1 ? "1 " + unit : guests.Count + " " + unit + "s", FontSize = IsRail ? GraphicsRailLook.SecondarySize : 10, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(count, IsRail ? buttonColumn : 2 + shift); head.Children.Add(count);
             if (IsManage) { var manage = ManageButtons(row, view); Grid.SetColumn(manage, buttonColumn); head.Children.Add(manage); }
         }
         if (IsManage)
@@ -763,13 +797,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         // A row's hint (rail): what its Show would replace or hide. A Guest or names row puts one under each guest line instead.
         if (IsRail && !multi && view.Instances.Count == 1)
         {
-            view.Instances[0].Hint = HintLine(new Thickness(46, 0, 0, 0));
+            view.Instances[0].Hint = HintLine(new Thickness(GraphicsRailLook.TextInset, 0, 0, 0));
             body.Children.Add(view.Instances[0].Hint!);
         }
         // P4 Task 9: a Tile names row lists its people (name, origin, flags, tile state, Fix name…, Hide tile name) in an expander.
         if (row.Kind == GraphicsPlaylistRow.TileNames) body.Children.Add(TilePeopleExpander(view, row));
         // The refusal line is always present and written in place (collapsed while there is none).
-        view.Refusal = new TextBlock { Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0), Visibility = Visibility.Collapsed };
+        view.Refusal = new TextBlock { Tag = "refusal", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(IsRail ? GraphicsRailLook.TextInset : 46, 0, 0, 0), Visibility = Visibility.Collapsed };
         body.Children.Add(view.Refusal);
         // P1 Task 12: the Q&A question row carries its approval queue in the rail. It never shows a question by itself.
         if (IsRail && row.Feed == GraphicsPlaylistRow.QuestionFeed && _attached is not null) body.Children.Add(QuestionQueue(row));
@@ -777,12 +811,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             // Countdown transport in every form (the old compact panel dropped it). The rail puts the readout
             // above the buttons so the row fits its width.
             // The readout text and the chips' enabled state are written in place by UpdateRowView.
-            var transport = new StackPanel { Orientation = IsRail ? Orientation.Vertical : Orientation.Horizontal, Spacing = 6, Margin = new Thickness(46, 0, 0, 0) };
-            view.ClockReadout = new TextBlock { FontSize = 11, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
+            var transport = new StackPanel { Orientation = IsRail ? Orientation.Vertical : Orientation.Horizontal, Spacing = 6, Margin = new Thickness(IsRail ? GraphicsRailLook.GroupInset : 46, 0, 0, 0) };
+            view.ClockReadout = new TextBlock { FontSize = IsRail ? 12 : 11, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
             transport.Children.Add(view.ClockReadout);
             var buttons = IsRail ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 } : transport;
             foreach (var (label, action) in new[] { ("Start", "start"), ("Pause", "pause"), ("Resume", "resume"), ("Reset", "reset") }) {
-                var chip = StudioBrushes.ChipButton(label); chip.IsEnabled = false;
+                var chip = IsRail ? GraphicsRailLook.Button(label) : StudioBrushes.ChipButton(label); chip.IsEnabled = false;
                 chip.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlaylistClock, row.Id, action);
                 buttons.Children.Add(chip); view.ClockChips.Add(chip); view.Focusables["clock:" + action] = chip;
             }
@@ -790,7 +824,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             body.Children.Add(transport);
         }
         if (multi) {
-            if (guests.Count == 0 && row.Kind == GraphicsPlaylistRow.Guest) body.Children.Add(new TextBlock { Text = "No sources in the show yet. Assign a source on the Sources page and it appears here.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(46, 0, 0, 0) });
+            if (guests.Count == 0 && row.Kind == GraphicsPlaylistRow.Guest) body.Children.Add(new TextBlock { Text = "No sources in the show yet. Assign a source on the Sources page and it appears here.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(IsRail ? GraphicsRailLook.TextInset : 46, 0, 0, 0) });
             foreach (var guest in guests) body.Children.Add(GuestEntry(view, row, guest, guest.SourceId == subject));
         }
         card.Tapped += (_, _) => Select(row.Id);
@@ -857,18 +891,18 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private FrameworkElement GuestEntry(RowView view, GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, bool isSubject)
     {
         var key = row.Id + "|" + entry.SourceId;
-        var line = new Grid { ColumnSpacing = 10, Margin = new Thickness(46, 0, 0, 0), Padding = new Thickness(8, 5, 8, 5), CornerRadius = new CornerRadius(6), Background = Transparent };
+        var line = new Grid { ColumnSpacing = 10, Margin = new Thickness(IsRail ? GraphicsRailLook.GroupInset : 46, 0, 0, 0), Padding = new Thickness(8, 5, 8, 5), CornerRadius = new CornerRadius(6), Background = Transparent };
         var instance = new InstanceView { InstanceId = GraphicsPlayoutService.InstanceIdFor(entry), Target = [row.Id, entry.SourceId], Line = line, LineKey = key };
         view.Instances.Add(instance);
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) line.ColumnDefinitions.Add(new() { Width = width });
-        instance.Dot = new Ellipse { Width = 9, Height = 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center };
+        instance.Dot = new Ellipse { Width = IsRail ? 8 : 9, Height = IsRail ? 8 : 9, Fill = StudioBrushes.Dim, VerticalAlignment = VerticalAlignment.Center };
         line.Children.Add(instance.Dot);
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
         var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         name.Children.Add(new TextBlock { Text = entry.Label.Length > 0 ? entry.Label : entry.SourceId, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis });
         if (isSubject) name.Children.Add(StudioBrushes.Badge("on program"));
         text.Children.Add(name);
-        if (entry.Title.Length > 0) text.Children.Add(new TextBlock { Text = entry.Title, FontSize = 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (entry.Title.Length > 0) text.Children.Add(new TextBlock { Text = entry.Title, FontSize = IsRail ? GraphicsRailLook.SecondarySize : 10, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
         if (IsRail) { instance.Entry = entry; instance.Hint = HintLine(new Thickness(0)); text.Children.Add(instance.Hint); }
         Grid.SetColumn(text, 1); line.Children.Add(text);
         if (!IsManage) { var actions = ActionButtons(view, instance); Grid.SetColumn(actions, 2); line.Children.Add(actions); }
@@ -1019,7 +1053,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             _inspector.Children.Add(editHeader);
             if (row is null) { _inspector.Children.Add(new TextBlock { Text = "Select a row or a guest to edit its text, timing and hotkey.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap }); return; }
             var id = row.Id;
-            _inspector.Children.Add(new TextBlock { Text = entry is null ? row.Name : entry.Label, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
+            _inspector.Children.Add(new TextBlock { Text = entry is null ? row.Name : entry.Label, FontSize = IsRail ? 14 : 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
             _inspector.Children.Add(new TextBlock { Text = entry is null ? Caption(row) : "Guest · " + entry.SourceId, FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
             // The rail's EDIT is quick fields only (spec 6.1): the row's text variables, Hides after and Hotkey.
@@ -1130,6 +1164,6 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             _inspector.Children.Add(design);
             if (row.TemplateId.Length == 0 && row.Image is null)
                 _inspector.Children.Add(new TextBlock { Text = "This row has no graphic yet. Open it in Design and import a full-canvas image to give it one.", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
-        } finally { _loading = false; }
+        } finally { _loading = false; if (IsRail) GraphicsRailLook.StyleForm(_inspector); }
     }
 }

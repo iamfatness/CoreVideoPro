@@ -159,8 +159,16 @@ public sealed partial class GraphicsPlayoutControl
     private void UpdateRowView(RowView view, GraphicsPlaylistRow row, GraphicsPlayoutService playout)
     {
         var selected = _selectedKey == row.Id || (view.Multi && _selectedKey.StartsWith(row.Id + "|", StringComparison.Ordinal));
-        var border = selected ? StudioBrushes.Text : StudioBrushes.Border;
+        // The rail tallies a single-graphic row like a Scenes card: red fill and border on air, green when cued. Selection (white)
+        // outranks the tally border; the fill keeps the tally. A guest or names row tallies per line (its dots), not as a card.
+        var tally = IsRail && !view.Multi && view.Instances.Count == 1 ? (view.Instances[0].TileRow ? TileRowState(row.Id) : StateOf(view.Instances[0].InstanceId)) : AirState.Off;
+        var border = selected ? StudioBrushes.Text : tally == AirState.Program ? StudioBrushes.Air : tally is AirState.Preview or AirState.TiePreview ? StudioBrushes.Preview : StudioBrushes.Border;
         if (!ReferenceEquals(view.Card.BorderBrush, border)) view.Card.BorderBrush = border;
+        if (IsRail)
+        {
+            var fill = tally == AirState.Program ? StudioBrushes.AirTint : tally is AirState.Preview or AirState.TiePreview ? StudioBrushes.PreviewTint : StudioBrushes.Surface;
+            if (!ReferenceEquals(view.Card.Background, fill)) view.Card.Background = fill;
+        }
         foreach (var instance in view.Instances)
         {
             var state = instance.TileRow ? TileRowState(row.Id) : StateOf(instance.InstanceId);
@@ -429,7 +437,7 @@ public sealed partial class GraphicsPlayoutControl
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         Button Make(string label, string role)
         {
-            var button = StudioBrushes.ChipButton(label);
+            var button = IsRail ? (label == "✕" ? GraphicsRailLook.IconButton(label) : GraphicsRailLook.Button(label)) : StudioBrushes.ChipButton(label);
             panel.Children.Add(button);
             view.Focusables[role + ":" + instance.InstanceId] = button;
             return button;
@@ -509,13 +517,15 @@ public sealed partial class GraphicsPlayoutControl
     private static FrameworkElement ThumbnailHost(GraphicsPlaylistRow row, RowView view)
     {
         var glyph = row.Kind switch { GraphicsPlaylistRow.WebPage => "WEB", GraphicsPlaylistRow.Caption => "CC", GraphicsPlaylistRow.TileNames => "TILES", _ => "" };
-        var host = new Grid { Width = ThumbWidth, Height = ThumbHeight, Background = StudioBrushes.Field, VerticalAlignment = VerticalAlignment.Center, Tag = "row-thumbnail-host", CornerRadius = new CornerRadius(3) };
-        view.ThumbGlyph = new TextBlock { Text = glyph, FontSize = 9, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        // A framed picture slot (a hairline on the inset well), so an empty slot reads as a slot and not as a hole in the card.
+        var host = new Grid { Width = ThumbWidth, Height = ThumbHeight, Background = StudioBrushes.Field, VerticalAlignment = VerticalAlignment.Center, Tag = "row-thumbnail-host", CornerRadius = new CornerRadius(4) };
+        view.ThumbGlyph = new TextBlock { Text = glyph, FontSize = 9, FontFamily = StudioBrushes.Mono, CharacterSpacing = 120, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Visibility = glyph.Length == 0 ? Visibility.Collapsed : Visibility.Visible };
         view.Thumb = new Image { Width = ThumbWidth, Height = ThumbHeight, Stretch = Stretch.Uniform, Tag = "row-thumbnail" };
         // Decoration of the row, not a control: out of the accessibility tree and never a tab stop.
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(view.Thumb, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         host.Children.Add(view.ThumbGlyph); host.Children.Add(view.Thumb);
+        host.Children.Add(new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), IsHitTestVisible = false });
         return host;
     }
 

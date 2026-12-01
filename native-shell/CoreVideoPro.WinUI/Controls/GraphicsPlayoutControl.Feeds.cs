@@ -17,8 +17,9 @@ public sealed partial class GraphicsPlayoutControl
         var playout = _attached!.GraphicsPlayout;
         var next = playout.NextQuestion;
         var expander = new Expander {
-            Header = QuestionQueueHeader + (next is null ? " · none waiting" : " · 1 waiting"), IsExpanded = _questionQueueExpanded,
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(46, 0, 0, 0), Tag = "question-queue"
+            Header = new TextBlock { Text = QuestionQueueHeader + (next is null ? " · none waiting" : " · 1 waiting"), FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text },
+            IsExpanded = _questionQueueExpanded, MinHeight = 0, Padding = new Thickness(12, 8, 12, 10),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(GraphicsRailLook.GroupInset, 0, 0, 0), Tag = "question-queue"
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander, QuestionQueueHeader + " for " + row.Name);
         expander.Expanding += (_, _) => _questionQueueExpanded = true;
@@ -35,7 +36,7 @@ public sealed partial class GraphicsPlayoutControl
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         Button Make(string label, string name, bool enabled, Func<Task> click)
         {
-            var button = StudioBrushes.ChipButton(label); button.IsEnabled = enabled;
+            var button = GraphicsRailLook.Button(label); button.IsEnabled = enabled;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
             button.Click += async (_, _) => {
                 try { await click(); }

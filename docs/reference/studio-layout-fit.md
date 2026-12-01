@@ -85,6 +85,23 @@ inside their bar, also at every footer size), `rail-removed-row-keeps-on-air-chi
 `rail-greys-out-while-core-reconnecting`. Review images land in `rail/`
 (populated, collapsed, empty, core reconnecting, update-dirty, Q&A queue, Clear all confirm, 1280x720, 3840x2160).
 Known gap: at 1280x720 the footer's Health button is clipped at the right edge (not a rail change; unfixed).
+The fit loop also runs at 1360x768 and 1904x1000 (`studio-rail-1360x768.png`, `studio-rail-1904x1000.png`), the rail's
+visual-review sizes.
+
+**Rail look (1.3.0 visual pass).** `GraphicsRailLook` owns the rail's grid and controls; change the look there, not
+per control. 12 px panel padding, 20 px between sections, 8 px header-to-cards, 6 px between cards. Type sizes: 9
+(badges), 11 (secondary lines and field headers), 12 (buttons), 13 (names), 14 (panel and EDIT titles). Every rail
+button is the one filled 26 px Studio control plate (`StudioControlBrush`, the transport buttons' fill), with amber
+fill for Update and a square ✕. Tally fills match the Scenes cards: on-air chips and single-graphic rows get
+`StudioAirTintBrush` and a red border, cued ones get `StudioLiveTintBrush` and a green border; a selected row's
+white border outranks the tally border. Held and armed chips keep the plain card. A row is one 64x36 picture
+tile (F-key tag top-left, tally dot top-right on a dark well), then the text column, then the buttons. The F-key
+moved onto the tile because a separate key column left names about 30 px wide at the 300 px minimum. Text
+sub-lines start under the name (`TextInset`); guest lines, countdown and Q&A start under the tile. Shot layouts
+list vertically at rail width, with no horizontal scroller. EDIT uses the theme's `StudioField` style and
+`StudioFieldHeaderTemplate`, applied as styles so the amber "edits not on air" outline still sets and clears on top.
+Time on air uses `StudioAirTextBrush` (6.2:1 on the tint; `StudioAirBrush` text measured about 4.3:1).
+Critique and before/after captures: `.superpowers/sdd/programme-final/rail-redesign/`.
 
 ## Edit Back button (P6)
 

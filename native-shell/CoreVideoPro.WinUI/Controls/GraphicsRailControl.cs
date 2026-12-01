@@ -36,7 +36,7 @@ public sealed class GraphicsRailControl : UserControl
     private readonly Grid _root = new();
     private readonly RailResizeGrip _grip = new() { Width = GripWidth };
     private readonly Border _expanded, _collapsed;
-    private readonly TextBlock _footer = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _footer = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis, LineHeight = 16 };
     private readonly Button _collapseButton, _expandButton;
     private readonly StackPanel _tally = new() { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly List<string> _tallyIds = [];
@@ -53,18 +53,20 @@ public sealed class GraphicsRailControl : UserControl
         _root.Children.Add(_grip);
 
         // ---- expanded --------------------------------------------------------------------
-        var title = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 10) };
+        // The panel title matches the Scenes column's (14 px SemiBold); the rail's sections then follow on one 4 px grid.
+        var title = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, GraphicsRailLook.PanelPadding - 4, GraphicsRailLook.PanelPadding) };
         title.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); title.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        title.Children.Add(new TextBlock { Text = "Graphics", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center });
+        title.Children.Add(new TextBlock { Text = "Graphics", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center });
         _collapseButton = IconButton("", "Collapse graphics rail", "Collapse to the ON AIR tally column (the Graphics button above expands it again)");
         _collapseButton.Click += (_, _) => { if (_attached is { } s) s.ShowGraphicsPanel = false; };
         Grid.SetColumn(_collapseButton, 1); title.Children.Add(_collapseButton);
-        var sections = new StackPanel { Spacing = 18, Padding = new Thickness(0, 0, 10, 8) };
+        // The right pad is the scrollbar's gutter, so content sits centred in the panel whether or not the bar shows.
+        var sections = new StackPanel { Spacing = GraphicsRailLook.SectionGap, Padding = new Thickness(0, 0, GraphicsRailLook.PanelPadding - 4, GraphicsRailLook.PanelPadding) };
         sections.Children.Add(_strip); sections.Children.Add(_playout);
         var scroll = new ScrollViewer { Tag = "rail-scroll", Content = sections, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Disabled };
         _footer.Foreground = StudioBrushes.Muted;
-        var footer = new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 0), Margin = new Thickness(0, 8, 0, 0), Child = _footer };
+        var footer = new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, GraphicsRailLook.PanelPadding - 4, 0), Child = _footer };
         var expandedBody = new Grid();
         expandedBody.RowDefinitions.Add(new() { Height = GridLength.Auto });
         expandedBody.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
@@ -72,7 +74,7 @@ public sealed class GraphicsRailControl : UserControl
         expandedBody.Children.Add(title);
         Grid.SetRow(scroll, 1); expandedBody.Children.Add(scroll);
         Grid.SetRow(footer, 2); expandedBody.Children.Add(footer);
-        _expanded = Panel(expandedBody, new Thickness(12, 10, 2, 10));
+        _expanded = Panel(expandedBody, new Thickness(GraphicsRailLook.PanelPadding, GraphicsRailLook.PanelPadding, 4, GraphicsRailLook.PanelPadding - 2));
 
         // ---- collapsed: the ON AIR tally column --------------------------------------------
         _expandButton = IconButton("", "Expand graphics rail", "Expand the graphics rail");
@@ -80,11 +82,11 @@ public sealed class GraphicsRailControl : UserControl
         _expandButton.Click += (_, _) => { if (_attached is { } s) s.ShowGraphicsPanel = true; };
         var collapsedBody = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
         collapsedBody.Children.Add(_expandButton);
-        collapsedBody.Children.Add(new TextBlock { Text = "AIR", FontSize = 9, CharacterSpacing = 120, FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        collapsedBody.Children.Add(new TextBlock { Text = "AIR", FontSize = 9, CharacterSpacing = 160, Margin = new Thickness(0, 2, 0, 0), FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = StudioBrushes.Air, HorizontalAlignment = HorizontalAlignment.Center });
         collapsedBody.Children.Add(_tally);
         _collapsed = Panel(new ScrollViewer { Content = collapsedBody, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
-            new Thickness(0, 8, 0, 8));
+            new Thickness(0, GraphicsRailLook.PanelPadding - 4, 0, GraphicsRailLook.PanelPadding - 4));
         Grid.SetColumn(_expanded, 1); Grid.SetColumn(_collapsed, 1);
         _root.Children.Add(_expanded); _root.Children.Add(_collapsed);
         Content = _root;
@@ -108,8 +110,8 @@ public sealed class GraphicsRailControl : UserControl
 
     private static Button IconButton(string glyph, string name, string tip)
     {
-        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 12 }, Padding = new Thickness(8, 4, 8, 4), MinWidth = 32, MinHeight = 28,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Foreground = StudioBrushes.Muted };
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 12 }, Padding = new Thickness(0), Width = 28, Height = 28, CornerRadius = new CornerRadius(GraphicsRailLook.ControlRadius),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
         ToolTipService.SetToolTip(button, tip);
         return button;
@@ -206,8 +208,8 @@ public sealed class GraphicsRailControl : UserControl
         var initials = string.Concat(item.Label.Split([' ', '·', '-'], StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => char.ToUpperInvariant(w[0])));
         var dot = new Border
         {
-            Tag = item.InstanceId, Width = 30, Height = 30, CornerRadius = new CornerRadius(15),
-            Background = onAir ? StudioBrushes.Air : StudioBrushes.SurfaceRaised, BorderBrush = onAir ? StudioBrushes.Air : StudioBrushes.Preview, BorderThickness = new Thickness(onAir ? 0 : 1.5),
+            Tag = item.InstanceId, Width = 28, Height = 28, CornerRadius = new CornerRadius(14),
+            Background = onAir ? StudioBrushes.Air : StudioBrushes.PreviewTint, BorderBrush = onAir ? StudioBrushes.Air : StudioBrushes.Preview, BorderThickness = new Thickness(onAir ? 0 : 1.5),
             Child = new TextBlock { Text = initials.Length == 0 ? "•" : initials, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = onAir ? new SolidColorBrush(Microsoft.UI.Colors.White) : StudioBrushes.Preview, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         };

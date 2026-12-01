@@ -597,7 +597,8 @@ internal static class StudioWorkspaceLayoutProbe
         }
 
         // rail-fits-at-1280x720-and-3840x2160
-        foreach (var (width, height) in new[] { (1280, 720), (3840, 2160) })
+        // 1360x768 and 1904x1000 (a maximized 1080p client) are the rail's visual-review sizes; they get the same fit checks.
+        foreach (var (width, height) in new[] { (1280, 720), (1360, 768), (1904, 1000), (3840, 2160) })
         {
             page.Width = width; page.Height = height;
             await Task.Delay(150); page.UpdateLayout();
@@ -606,7 +607,7 @@ internal static class StudioWorkspaceLayoutProbe
             if (width <= 1920) await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"studio-rail-{width}x{height}.png"));
             else await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, $"rail-{width}x{height}.png"));
         }
-        checks.Add("rail-fits-at-1280x720-and-3840x2160: the expanded rail and every visible rail action stay inside the rail and the Studio page, with no horizontal scrolling; the multiviewer header (with the Graphics rail toggle) stays inside its bar");
+        checks.Add("rail-fits-at-1280x720-and-3840x2160: (also 1360x768 and 1904x1000) the expanded rail and every visible rail action stay inside the rail and the Studio page, with no horizontal scrolling; the multiviewer header (with the Graphics rail toggle) stays inside its bar");
         page.Width = 1600; page.Height = 900;
 
         // rail-focus-survives-state-refresh (P1 final review I3): keyboard focus on a row's button survives a pending flip, a
