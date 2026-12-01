@@ -1244,8 +1244,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(playout.StackBoxForProbe("probe-strap") is { ActualHeight: > 0 } stackBox && stackBox.Content as string == GraphicsOperateWords.StackInstead && stackBox.IsChecked != true, "The Guest row has no unchecked 'Stack instead' box");
             Require(playout.ReplaceTimingForProbe is { ActualHeight: > 0 } timing && timing.Items.Cast<string>().SequenceEqual(["Overlap (wipe through)", "Wait for exit"]) && timing.SelectedIndex == 0,
                 "Manage's 'When replacing' picker is missing or does not read Overlap (wipe through) / Wait for exit");
-            Require(playout.LowerThirdHidesTileNamesForProbe is { ActualHeight: > 0 } hides && hides.Content as string == "Lower third hides tile names" && hides.IsChecked == true,
-                "Manage's 'Lower third hides tile names' box is missing or not checked by default");
+            Require(playout.LowerThirdHidesTileNamesForProbe is { ActualHeight: > 0 } hides && hides.Content as string == "Lower third hides tile names" && hides.IsChecked != true,
+                "Manage's 'Lower third hides tile names' box is missing or checked by default (off by default since solo names S10)");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-slots.png"));
             checks.Add("manage-slot-column-shows-family-default: the Guest row's slot column reads 'Automatic (Lower third)' and lists every slot but Tile names, with Stack instead; the header carries When replacing and Lower third hides tile names");
 
@@ -1266,7 +1266,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             playout.ReplaceTimingForProbe.SelectedIndex = 1;
             await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings?.ReplaceTiming == GraphicsSlots.Wait, () => $"Choosing Wait for exit did not save the show settings (status '{studio.GraphicsLibrary.Status}')");
             new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.LowerThirdHidesTileNamesForProbe).Toggle();
-            await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Wait, LowerThirdSuspendsTileNames: false }, "Clearing 'Lower third hides tile names' did not save");
+            await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Wait, LowerThirdSuspendsTileNames: true }, "Checking 'Lower third hides tile names' did not save");
             await Task.Delay(150); page.UpdateLayout();
             Require(ProgramFacts() == programBefore, "Changing the show's slot settings moved Program or Preview");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-slots-changed.png"));
@@ -1276,7 +1276,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.LowerThirdHidesTileNamesForProbe).Toggle();
             new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.StackBoxForProbe("probe-strap")!).Toggle();
             picker.SelectedIndex = 0;
-            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap") is { Slot: null, Stack: false } && studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Overlap, LowerThirdSuspendsTileNames: true },
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap") is { Slot: null, Stack: false } && studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Overlap, LowerThirdSuspendsTileNames: false },
                 "The probe could not put the slot choices back");
             checks.Add("manage-slot-change-leaves-program-unchanged: choosing a slot, Stack instead, When replacing and Lower third hides tile names saves them in the show; the picker and row card are not rebuilt and Program and Preview are exactly as before");
         }

@@ -2029,21 +2029,25 @@ same pack. Show, Hide, Cue, the F-key, `graphics.row.toggle` and the row menu al
 The CoreVideo user's own Zoom video (the SDK's `is_me`, carried as `Participant.IsMe`) never gets a plate even when routed; the
 People list says "your own video never gets a tile name" (`self-view`). Names are cleaned first: C0/C1 control characters and bidi
 embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069) are removed (`GraphicsTileNames.Clean`); right-to-left text stays.
-In a multi-up scene (2+ non-background video tiles of 90 px or more) the core draws a plate on a person's own tile; a screen share
-gets none. A "tile" is any non-fill video layer (a share, a clip, a capture), so one person beside slides or a media
-picture-in-picture of 90 px or more counts as multi-up and gets a plate (ruling 4, final review M2). In any other scene the person
-whose camera is the main picture gets the full plate in the frame's lower third (solo names, below). With nobody to name on Program
-(a share or clip as the main picture, or the named people off screen) the row is **armed**: up but not drawn, and not on air. It
-appears at the next cut that shows a named person. A camera with no frame hides its plate.
+Every person on Program is named. The person whose camera is the main picture gets the full plate in the frame's lower third (solo
+shots, below). Everyone else gets a plate inside their own picture: in a multi-up scene (2+ non-background video tiles of 90 px or
+more) and also beside a full-canvas host or a full-frame share. A "tile" is any non-fill video layer (a share, a clip, a capture), so
+one person beside slides counts as multi-up (ruling 4, final review M2). A screen share never gets a plate. With nobody to name on
+Program (only a share or clip, or the named people off screen) the row is **armed**: up but not drawn, and not on air. It appears at
+the next cut that shows a named person. A camera with no frame hides its plate.
 
 **Solo shots (owner ruling 2026-11-30, "Tile names covers solo shots"; design note
-`.superpowers/sdd/programme-final/solo-names-design.md`, rulings S1-S9).** There is one automatic names system: every person on
-Program gets a plate, solo or multi-up, in one look with one per-scene switch.
-- **Solo (core, per frame, `GraphicsTileNames.h`).** The plan is not multi-up. The person's participant-video layer is visible and at
-  least 90 px tall, and it is the **main picture**: no visible picture layer (`tileNameMainPictureCandidate`: a camera, share or clip;
-  never a `media-background`, fill, glow or overlay) is larger by more than 1 % (`kTileNameDominanceSlack`). So a full-frame person is
-  solo, and so is a one-up host beside a picture-in-picture under 90 px (one of 90 px or more makes a multi-up). A person picture-in-picture over a full-frame share or clip is not.
-  Shares, media and other non-person layers never get a plate.
+`.superpowers/sdd/programme-final/solo-names-design.md`, rulings S1-S9 and fix round 1 S10-S15).** There is one automatic names
+system: every person on Program gets a plate, solo or multi-up, in one look with one per-scene switch that is on by default.
+- **Solo (core, per frame, `GraphicsTileNames.h`).** The person's participant-video layer is visible and at least 90 px tall, and it
+  is the **main picture**: no visible picture layer (`tileNameMainPictureCandidate`: a camera, share or clip; never a
+  `media-background`, fill, glow or overlay) is larger by more than 1 % (`kTileNameDominanceSlack`). In a plan that is not multi-up
+  that covers a full-frame person and a one-up host beside a small picture-in-picture. In a multi-up plan it covers only a
+  full-canvas person: a host behind two or more picture-in-picture guests (S13).
+- **Everyone else (S13).** Each other person of 90 px or more is named inside their own picture, compact or full by its size, whether
+  the plan is multi-up or not. So a full-frame host with one guest picture-in-picture names both: the host in the frame's lower
+  third, the guest in their picture. A picture-in-picture over a full-frame share or clip is named inside it when the compact plate
+  fits. Under 90 px, or too narrow for the compact plate: none (`too-small`). Tile state `one-up` is gone.
 - **Where (`placeSoloName`, `GraphicsInstances::placeSoloPlate`).** The full plate goes in the frame (the compact plate only if the
   full plate is wider than the safe width, which no shipped size is). It sits at the row's anchor (Top/Bottom x Left/Centre/Right) and
   Size, inset by the 5 % action-safe margin (`kTileNameSafeShare`: 96 x 54 px at 1080 lines, the default spot of an ordinary lower
@@ -2051,27 +2055,45 @@ Program gets a plate, solo or multi-up, in one look with one per-scene switch.
   carries its layer's clip only when the layer fills the frame (a wipe reveal). Its tile state is `shown`, variant `full`.
 - **Hand-overs.** An Active speaker or Spotlight change in a solo scene swaps the person without a cut. The old plate fades out where
   it was and the new one fades in over the 200 ms presence fade, a cross-fade in the lower third. A solo fade-out
-  (`TileState::lastSolo`) is never ended early by another layer and is not clipped to its old layer. Cuts take names with the
-  picture, as before.
-- **Who (shell, `SoloNames.FollowRoutePeople`).** Candidates add the people an Active speaker or Spotlight route of the Program or
-  Preview scene can show: the spotlight person, and for Active speaker every video-on Zoom participant, current speaker first. Their
-  plates exist before the speaker changes. The 16-plate and 32-instance caps, the self view, Hide tile name, renames and Update, the
-  compact pending note and the GPU budget are unchanged.
-- **No double names (ruling S7).** While "Lower third hides tile names" is on (the default), any Lower third suspends the whole group,
-  solo plates included (the slot rule, unchanged). While it is off, the core never draws a person's plate while a Lower third bound to
-  the same source binding (a Guest row, a row following Sources) is on Program and not hidden or suspended
-  (`GraphicsInstances::namedByLowerThird`). That plate fades out and reports tile state `lower-third` (People list: "named by a lower
-  third"). It comes back when the Lower third goes. A typed, unbound lower third cannot be attributed to anyone and leaves plates alone.
-- **The switch (ruling S5).** "Name people on screen" (formerly "Name each tile") still means "a cut into this scene enters the Tile
-  names row". It is on the Sources Tiles members tab (AutomationId `NameEachTileSwitch`). For every scene it is also a check item on
-  the Scene menu (`SceneMenuBuilder.Names`, `local.scene.names [sceneId, on]`, `StudioViewModel.SetSceneNames`).
-  `scene.tiles.names.set` keeps its id, is now titled "Name people on screen", and acts on any Preview scene. `previewTilesNamesOn`
-  reads the tie for any scene.
-- **Upgrade (ruling S6).** `SoloNames.RunAsync` runs once per show (`SoloNamesMigrated`), after the Name each tile migration and the
-  Tile names repair. It backs up first (`<doc>.pre-solo-names-<stamp>.bak`), logs `graphics: solo names: ...` and posts a Manage
-  notice. It adds each solo scene (`SoloNames.IsSoloScene`: no Tiles wall, exactly one visible person route) to an "Only in" Tile
-  names row, up to the 16-scene cap. An untied row (manual Show only), an All except row and a show without a Tile names row are left
-  alone, each with a log line. A tie edit never changes Program before the next cut.
+  (`TileState::lastSolo`) is never ended early by another layer and is not clipped to its old layer. When one person becomes two
+  inside a scene (or back), the plate moves between the frame's lower third and the tile with a dip, never a snap (S14,
+  `TileState::moveMs`): it fades out where it was over 100 ms and in at its new place over 100 ms. Cuts take names with the picture,
+  as before. A Take mix from a multi-up into a solo shot shows the solo plate when the mix ends (the plan is multi-up until then),
+  with the 200 ms fade.
+- **Who (shell, `SoloNames.FollowRoutePeople`, `SoloNames.OnProgramSourceIds`).** Candidates add the people an Active speaker or
+  Spotlight route of the Program or Preview scene can show: the spotlight person, and for Active speaker every video-on Zoom
+  participant in room order. People the Program scene shows now carry `Priority` (S15). Past the 16-plate cap they always get a
+  plate; then the most recently visible people (the service stamps each person whose plate is drawn), then slot order. So the least
+  recently visible pre-created plate is the one given up. The self view, Hide tile name, renames and Update, the compact pending note,
+  the 32-instance cap and the GPU budget are unchanged.
+- **No double names (S10).** A Lower third-slot graphic bound to a person (a Guest row, a row following Sources) makes that person's
+  plate step aside, in any scene. An unbound one (a Headline, a Q&A, a topic strap) makes a plate step aside only where it overlaps
+  it: the solo plate in the frame's lower third, while plates inside tiles stay. The plate fades out and reports tile state
+  `lower-third` with `tile.asideFor` = that instance (`GraphicsInstances::stepsAsideFor`). The People list says "steps aside for
+  <row name>" (`GraphicsOperateWords.StepsAsideFor`). The plate returns over 200 ms when the graphic leaves. "Lower third hides tile
+  names" (the old rule: any Lower third suspends the whole group) is kept for back-compat and is **off by default** in the shell
+  (`GraphicsSlotSettings`). The core keeps it on only for a shell that never configures slots. The upgrade turns a stored "on" off
+  (S11).
+- **The switch (S5, S12).** "Name people on screen" (formerly "Name each tile") means "a cut into this scene enters the Tile names
+  row". It is **on by default for every scene**, including new, duplicated and route-built scenes and new shows. The row is "All
+  except" the scenes where the operator turned names off. The core lets a global row follow scenes (`scope: global, followScene: true,
+  exceptSceneIds`, `GraphicsSceneTies::follows`), so a scene made tomorrow is named with no tie edit. The shell sends that for a Tile
+  names row with Mode Except (`GraphicsSceneTieRules.Wire`/`Follows`). Such a row is always in use and armed, and its Except list may
+  be empty. For other rows All except keeps P3's meaning. The switch is on the Sources Tiles members tab (AutomationId
+  `NameEachTileSwitch`). For every scene it is also a check item on the Scene menu (`SceneMenuBuilder.Names`, `local.scene.names
+  [sceneId, on]`, `StudioViewModel.SetSceneNames`): on takes the scene out of the exceptions and off adds it. With no row, on adds one
+  "All except" nothing. `scene.tiles.names.set` keeps its id, is titled "Name people on screen", and acts on any Preview scene.
+  `previewTilesNamesOn` reads the tie for any scene.
+- **Upgrade (S12, S11).** `SoloNames.RunAsync` runs once per show, new shows included (`SoloNamesMigrated`), after the Name each tile
+  migration and the Tile names repair. It backs up first (`<doc>.pre-solo-names-<stamp>.bak`), logs `graphics: solo names: ...` and
+  posts a Manage notice:
+  - no Tile names row: one is added, "All except" nothing;
+  - an "Only in" row becomes "All except" the Tiles walls it did not list (their switch read off);
+  - an untied row becomes "All except" every Tiles wall;
+  - an "All except" row is kept.
+
+  At most 16 exceptions are kept, and the rest are named in the notice. A stored "Lower third hides tile names" that is on is turned
+  off. A tie edit never changes Program before the next cut, and a row the operator deletes later is not recreated.
 
 **Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
 such as "Host" are never titles), and a person with no title gets the compact plate so there is no empty band. Junk flags
@@ -2091,8 +2113,8 @@ inside one scene (a coordinator ruling, owner to confirm).
 **Group commands.** Show is `Ensure` of every plate then ONE `graphics.group.trigger {slotGroup, action, excludeIds}` (operator lane);
 Hide is one group trigger. Plates are created ahead only while the row is in use: on air, cued, or tied. An "Only in" row is always
 in use (final review I2): the core enters tied graphics only at a cut and only if they already exist, so a cut that never passes
-Preview (Magic Scene, OHG, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" row
-is in use while Program or Preview is a scene it does not except; an untied row holds no hidden plates. All within the core's
+Preview (Magic Scene, OHG, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" Tile names row
+follows every scene but its exceptions (S12) and is always in use too; an untied row holds no hidden plates. All within the core's
 32-instance cap; a person who does not fit is skipped with `no-room` or `video-off` and the reason is shown.
 Syncs are coalesced and run off the press path; a failed sync is logged and retried on the next snapshot. A Hide holds until the next
 Show. Graphics state is observed on every snapshot, Zoom capture or not (final review I1: `ApplySnapshotChanged` used to skip it
@@ -2121,8 +2143,8 @@ and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG 
 11. OHG `setNameplates` writes name and location title; the Update rule applies.
 12. Burned-in Zoom names: a one-time best-effort rail warning.
 13. Per-person exclusion persists in `HiddenSourceIds`.
-14. (Solo names, 2026-11-30) A solo shot's person gets the full plate in the frame's lower third (rulings S1-S9 above); ruling 4 now
-    decides only where a multi-up plate goes.
+14. (Solo names, 2026-11-30) A solo shot's person gets the full plate in the frame's lower third, and every other person of 90 px or
+    more is named in their own picture (rulings S1-S15 above); names are on for every scene by default (S12).
 
 **Capacity.** 32 instances, 96 revision keys, 1024 nodes, 96 residents, raster cache 128, D3D11 read-lease cap removed; 16 full + 16
 compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for the 14 tile-name fixtures are pending (owner's Mac).
