@@ -5,6 +5,9 @@ namespace CoreVideoPro.MediaCore.Services;
 /// lane nothing. A bridge without it (a test fake) simply has no preview to lease.</summary>
 public interface IGraphicsKeyPreviewTransport
 {
+    /// <summary>The generation of the core the shell is talking to now (<c>CoreGenerationCounter</c>); a fact stamped with an older one came from a dead core.</summary>
+    int CoreGeneration { get; }
+
     /// <summary>Renews (<paramref name="leaseMs"/> greater than 0, capped by the core at 3000) or ends (0) the lease.</summary>
     Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default);
 }

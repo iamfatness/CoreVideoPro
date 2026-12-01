@@ -12,12 +12,13 @@ public sealed class GraphicsKeyPreviewFeedTests
     private sealed class Transport : IGraphicsKeyPreviewTransport
     {
         public List<int> Demands { get; } = [];
+        public int CoreGeneration { get; set; } = 1;
         public Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default) { Demands.Add(leaseMs); return Task.CompletedTask; }
     }
 
-    private static GraphicsKeyPreviewSharedTexture Texture(long epoch, string handle = "0x1A2B") => new()
+    private static GraphicsKeyPreviewSharedTexture Texture(long epoch, string handle = "0x1A2B", int generation = 1) => new()
     {
-        Epoch = epoch, Texture = new ProgramSharedTexture { SharedHandleHex = handle, Width = 480, Height = 270 }
+        Epoch = epoch, CoreGeneration = generation, Texture = new ProgramSharedTexture { SharedHandleHex = handle, Width = 480, Height = 270 }
     };
 
     [Fact]
@@ -84,6 +85,62 @@ public sealed class GraphicsKeyPreviewFeedTests
         Assert.True(feed.ApplyState("starting"));
         Assert.False(feed.ApplyState("starting"));
         Assert.True(feed.ApplyState("live"));
+    }
+
+    [Fact]
+    public void ARespawnedCoreClearsTheFrozenPictureUntilItsOwnFact()
+    {
+        var transport = new Transport();
+        var feed = new GraphicsKeyPreviewFeed(transport, () => true);
+        Assert.True(feed.ApplyTexture(Texture(1, "0xAAA", generation: 1)));
+        Assert.NotNull(feed.Texture);
+        transport.CoreGeneration = 2; // the core died and was respawned: the old handle is dead
+        Assert.Null(feed.Texture);
+        Assert.True(feed.ApplyTexture(Texture(1, "0xBBB", generation: 2)));
+        Assert.Equal("0xBBB", feed.Texture!.Texture.SharedHandleHex);
+    }
+
+    [Fact]
+    public void ALateFactFromTheOldCoreCannotOverwriteTheNewOne()
+    {
+        var transport = new Transport { CoreGeneration = 2 };
+        var feed = new GraphicsKeyPreviewFeed(transport, () => true);
+        Assert.True(feed.ApplyTexture(Texture(1, "0xBBB", generation: 2)));
+        Assert.False(feed.ApplyTexture(Texture(5, "0xAAA", generation: 1))); // a higher epoch from the dead core still loses
+        Assert.Equal("0xBBB", feed.Texture!.Texture.SharedHandleHex);
+    }
+
+    [Fact]
+    public void AReplayedCachedFactFromBeforeTheRespawnCannotResurrectAnOldHandle()
+    {
+        var transport = new Transport();
+        var feed = new GraphicsKeyPreviewFeed(transport, () => true);
+        feed.ApplyTexture(Texture(1, "0xAAA", generation: 1));
+        transport.CoreGeneration = 2;
+        Assert.False(feed.ApplyTexture(Texture(1, "0xAAA", generation: 1))); // the host replays its cached fact
+        Assert.Null(feed.Texture);
+    }
+
+    [Fact]
+    public void TheNewCoresFactArrivingBeforeAnythingObservedTheRespawnStillWins()
+    {
+        var transport = new Transport();
+        var feed = new GraphicsKeyPreviewFeed(transport, () => true);
+        feed.ApplyTexture(Texture(1, "0xAAA", generation: 1));
+        transport.CoreGeneration = 2; // nothing has looked since the respawn
+        Assert.True(feed.ApplyTexture(Texture(1, "0xBBB", generation: 2)));
+        Assert.Equal("0xBBB", feed.Texture!.Texture.SharedHandleHex);
+    }
+
+    [Fact]
+    public void ASnapshotOfARespawnedCoreAlsoClearsTheOldPicture()
+    {
+        var transport = new Transport();
+        var feed = new GraphicsKeyPreviewFeed(transport, () => true);
+        feed.ApplyTexture(Texture(1, generation: 1));
+        transport.CoreGeneration = 2;
+        Assert.True(feed.ApplyState("starting")); // changed: the picture went away
+        Assert.Null(feed.Texture);
     }
 
     private static string RepoFile(string relative)

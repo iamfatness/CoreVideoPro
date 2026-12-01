@@ -151,6 +151,8 @@ public sealed class GraphicsKeyPreviewSharedTexture
 {
     public ProgramSharedTexture Texture { get; init; } = new();
     public long Epoch { get; init; }
+    /// <summary>The incarnation of the core that wrote this fact (<c>CoreGenerationCounter</c>), stamped by the supervisor; 0 when unstamped.</summary>
+    public int CoreGeneration { get; init; }
     public bool IsValid => Texture.IsValid;
 }
 

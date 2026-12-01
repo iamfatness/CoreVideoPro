@@ -98,6 +98,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public event Action<GradePreviewObservation>? GradePreviewReceived;
     public Task SetSourcePreviewActiveAsync(bool enabled, CancellationToken cancellationToken = default) =>
         _supervisor.SetSourcePreviewActiveAsync(enabled, cancellationToken);
+    public int CoreGeneration => _supervisor.CoreGeneration;
     public Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default) =>
         _supervisor.SetGraphicsKeyPreviewDemandAsync(leaseMs, cancellationToken);
     public Task SetGradePreviewAsync(string instanceId, string sourceId, long revision, bool enabled,

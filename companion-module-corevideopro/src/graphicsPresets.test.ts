@@ -23,6 +23,9 @@ describe('graphics presets', () => {
 		expect(p['gfx-a-update'].steps[0].down[0].actionId).toBe('graphics.row.update')
 		expect(p['gfx-a-update'].feedbacks[0].feedbackId).toBe('graphicsRowUpdatePendinga')
 		expect(p['gfx-clear-all'].steps[0].down[0].actionId).toBe('graphics.playOutAll')
+		// The rail button is Hide all (renamed from Clear all); the preset id and the action id stay.
+		expect(p['gfx-clear-all'].name).toBe('Hide all graphics')
+		expect(p['gfx-clear-all'].style.text).toBe('HIDE\\nALL')
 		expect(p['gfx-layout-L1'].steps[0].down[0]).toEqual({ actionId: 'graphics.layout.cue', options: { layoutId: 'L1' } })
 	})
 

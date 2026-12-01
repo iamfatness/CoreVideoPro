@@ -77,6 +77,11 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     // has not started yet. Cleared by a deliberate Stop. See OnChildExited.
     private bool _crashRecoveryOwed;
 
+    private readonly CoreGenerationCounter _coreGeneration = new();
+
+    /// <summary>The generation of the current core (see <see cref="CoreGenerationCounter"/>); a hosted core is seen through its pid.</summary>
+    public int CoreGeneration => _hostClient is { } host ? _coreGeneration.ObservePid(host.CorePid) : _coreGeneration.Current;
+
     public MediaCoreSupervisor(MediaCoreSupervisorOptions? options = null)
     {
         _options = options ?? new MediaCoreSupervisorOptions();
@@ -1242,6 +1247,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         _lastExitCode = null;
 
         var process = _process;
+        var generation = _coreGeneration.Next();
         _stdin = process.StandardInput;
 
         // Bounded, drop-oldest queue so a slow/busy UI handler never throttles the
@@ -1261,7 +1267,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             }
         });
 
-        _ = Task.Run(() => ReadStdoutLoopAsync(process));
+        _ = Task.Run(() => ReadStdoutLoopAsync(process, generation));
         _process.ErrorDataReceived += (_, e) =>
         {
             if (!string.IsNullOrWhiteSpace(e.Data))
@@ -1298,7 +1304,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         catch (InvalidOperationException) { return true; }
     }
 
-    private async Task ReadStdoutLoopAsync(Process process)
+    private async Task ReadStdoutLoopAsync(Process process, int generation)
     {
         while (!HasExitedOrDisposed(process))
         {
@@ -1459,8 +1465,15 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             var keyPreviewEvent = CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line);
             if (keyPreviewEvent is not null)
             {
-                // The leased key preview texture: low-rate (structural change only) and the handler is light, so invoke directly.
-                try { GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreviewEvent.KeyPreview); } catch { }
+                // The leased key preview texture: low-rate (structural change only) and the handler is light, so invoke directly. Stamped
+                // with this reader's core generation and dropped if this core was replaced while the line was parsed: a late fact from a
+                // dead core must never overwrite the new core's picture.
+                lock (_gate) { if (!ReferenceEquals(_process, process)) continue; }
+                var keyPreview = new GraphicsKeyPreviewSharedTexture
+                {
+                    Texture = keyPreviewEvent.KeyPreview.Texture, Epoch = keyPreviewEvent.KeyPreview.Epoch, CoreGeneration = generation
+                };
+                try { GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreview); } catch { }
                 continue;
             }
 

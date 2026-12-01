@@ -114,8 +114,8 @@ export function buildGraphicsPresets(state: Record<string, unknown>): CompanionP
 	presets['gfx-clear-all'] = {
 		type: 'button',
 		category: 'Graphics rows',
-		name: 'Clear all graphics',
-		style: { text: 'CLEAR\\nALL', size: '14', color: white, bgcolor: dark },
+		name: 'Hide all graphics',
+		style: { text: 'HIDE\\nALL', size: '14', color: white, bgcolor: dark },
 		steps: [{ down: [{ actionId: 'graphics.playOutAll', options: {} }], up: [] }],
 		feedbacks: [],
 	}
