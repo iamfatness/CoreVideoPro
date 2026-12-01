@@ -1129,6 +1129,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
   // a full scan). Fill layers are the occluders of resolvePersonTile (a dip).
   struct TileScan {
     bool done = false, multiUp = false, overflow = false, fillsOverflow = false;
+    double largestPicture = 0;  // solo names: the largest main-picture share (tileNameLargestPictureShare)
     std::array<uint16_t, 128> people{};
     size_t count = 0;
     std::array<uint16_t, 16> fills{};
@@ -1142,6 +1143,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     for (size_t index = 0; index < plan.layers.size(); ++index) {
       const auto& candidate = plan.layers[index];
       if (isTileLayer(candidate, canvasAspect)) ++tileCount;
+      if (tileNameMainPictureCandidate(candidate)) tiles.largestPicture = std::max(tiles.largestPicture, tileNameCanvasShare(candidate.rect));
       if (candidate.hasFillColor && !candidate.hasOverlayContent && candidate.opacity > 0.f) {
         if (tiles.fillCount < tiles.fills.size() && index <= UINT16_MAX) tiles.fills[tiles.fillCount++] = uint16_t(index);
         else tiles.fillsOverflow = true;
@@ -1152,14 +1154,21 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     tiles.multiUp = tileCount >= 2;
   };
-  const auto findPersonTile = [&](const std::string& frameId) -> PersonTile {
+  const auto resolveWith = [&](const auto& accept) -> PersonTile {
     const auto allLayers = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
     const auto people = [&](const auto& visit) { for (size_t i = 0; i < tiles.count; ++i) visit(plan.layers[tiles.people[i]]); };
     const auto fills = [&](const auto& visit) { for (size_t i = 0; i < tiles.fillCount; ++i) visit(plan.layers[tiles.fills[i]]); };
-    if (tiles.overflow && tiles.fillsOverflow) return resolvePersonTile(frameId, allLayers, allLayers);
-    if (tiles.overflow) return resolvePersonTile(frameId, allLayers, fills);
-    if (tiles.fillsOverflow) return resolvePersonTile(frameId, people, allLayers);
-    return resolvePersonTile(frameId, people, fills);
+    if (tiles.overflow && tiles.fillsOverflow) return resolvePersonLayer(accept, allLayers, allLayers);
+    if (tiles.overflow) return resolvePersonLayer(accept, allLayers, fills);
+    if (tiles.fillsOverflow) return resolvePersonLayer(accept, people, allLayers);
+    return resolvePersonLayer(accept, people, fills);
+  };
+  const auto findPersonTile = [&](const std::string& frameId) -> PersonTile {
+    return resolveWith([&](const modules::CompositorRenderPlanLayer& layer) { return tileNamePersonCandidate(layer, frameId); });
+  };
+  // Solo names (2026-11-30): in a plan that is not multi-up, the person whose camera is the main picture.
+  const auto findSoloPerson = [&](const std::string& frameId) -> PersonTile {
+    return resolveWith([&](const modules::CompositorRenderPlanLayer& layer) { return tileNameSoloCandidate(layer, frameId, tiles.largestPicture); });
   };
   for (const auto* item : orderedInstances()) {
     const auto& instance=*item;
@@ -1247,6 +1256,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     double presenceAlpha = 1.0;
     bool fadingOut = false;
     PlatePlacement plate;
+    bool solo = false;  // placed as a solo shot: the frame's lower third, riding no wall tile
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
       const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
@@ -1261,15 +1271,20 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         // screen share, clip or fill), and only in a multi-up scene
         // (ruling 4).
         scanTiles();
-        if (tiles.multiUp) {
-          const auto resolved = findPersonTile(raw);
+        {
+          // Multi-up: the person's own tile (P4). Otherwise (solo names,
+          // 2026-11-30): the person whose camera is the main picture, with the
+          // plate at the frame's lower-third spot, never inset in the layer.
+          const auto resolved = tiles.multiUp ? findPersonTile(raw) : findSoloPerson(raw);
           const auto* found = resolved.layer;
           if (found) {
             // Full, compact or none from the tile's size; the plate keeps its
             // prepared size and only moves (ruling 3).
-            plate = placePlate(*revision, *found, plan.width, plan.height);
+            plate = tiles.multiUp ? placePlate(*revision, *found, plan.width, plan.height) : placeSoloPlate(*revision, plan.width, plan.height);
             if (plate.placement.variant == TileVariant::None) found = nullptr;  // "too-small"
           }
+          // No double names (ruling S7): a Lower third bound to this person on Program, while it does not hide Tile names.
+          if (found && !preview && namedByLowerThird(*revision, now)) found = nullptr;
           if (found) {
             // Its tile is in the plan: the plate follows it, and only over a
             // drawn picture (a stalled camera hides the plate; never unbound).
@@ -1280,6 +1295,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
             tileOpacity = float(resolved.opacity);
             if (!(tileOpacity > 0.001f)) continue;
             tile = found;
+            solo = !tiles.multiUp;
           }
         }
         if (!preview) {
@@ -1294,7 +1310,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
           if (tile) {
             presenceAlpha = !presence.observed || cutSinceObserved ? 1.0 : tileFadeAlpha(presence.present, presence.changedMs, now);
           } else if (presence.observed && !cutSinceObserved && presence.lastVariant != TileVariant::None &&
-                     !tileNameRectOccupied(plan, presence.lastTileRect)) {
+                     (presence.lastSolo || !tileNameRectOccupied(plan, presence.lastTileRect))) {
             // The tile is gone from this plan. `present` is still true only on
             // the leave frame itself (observeTiles flips it after this pass),
             // so the fade starts there without a blank frame.
@@ -1321,7 +1337,14 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     auto content = layer(instance, *drawn, plan.width, plan.height);
     content.graphicsPreparedResource = *drawnResource;
-    if (tile) {
+    if (tile && solo) {
+      // A solo plate sits in the frame: no wall animation, and only a
+      // full-frame layer's clip (a wipe reveal); a smaller layer's clip would
+      // cut a plate that lies outside the layer.
+      content.rect = {plate.placement.rect.x, plate.placement.rect.y, plate.size.width, plate.size.height};
+      content.overlay.keyPosition = plate.anchor->anchor;
+      if (tile->hasClipRect && tileNameCanvasShare(tile->rect) >= kTileNameBackgroundShare) { content.hasClipRect = true; content.clipRect = tile->clipRect; }
+    } else if (tile) {
       content.rect = {plate.placement.rect.x, plate.placement.rect.y, plate.size.width, plate.size.height};
       // The wall animation (TilesPlanAnimation::applyLatest) moves the plate
       // with this tile, keeping its offset from the anchored corner.
@@ -1335,8 +1358,12 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       content.overlay.keyPosition = (revision->placement ? revision->placement->anchor : std::string("lower-left"));
       // Inside its old tile (and that tile's clip), so a reflowing wall never
       // shows it outside the place it named.
-      content.hasClipRect = true;
-      content.clipRect = presence.lastHasClip ? tileNameIntersect(presence.lastTileRect, presence.lastClip) : presence.lastTileRect;
+      // A solo plate fades where it was, in the frame (a speaker hand-over
+      // cross-fades in the lower third), not clipped to its old layer.
+      if (!presence.lastSolo) {
+        content.hasClipRect = true;
+        content.clipRect = presence.lastHasClip ? tileNameIntersect(presence.lastTileRect, presence.lastClip) : presence.lastTileRect;
+      }
       // Its person's picture has left this pass, so the compositor's
       // bound-subject gate (drawn only after its subject's frame) would drop it
       // at once. The fade-out is drawn unbound: the binding is still in the

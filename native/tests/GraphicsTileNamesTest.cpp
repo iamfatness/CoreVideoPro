@@ -805,8 +805,13 @@ TEST(GraphicsTileNames, ProgramDrawsTheCompactPlateInASixteenUpTileAndNothingInA
   plan = programWith(state, {video("tile:44", "44", px(0, 0, 300, 89)), video("tile:45", "45", px(960, 0, 960, 540)),
       video("tile:46", "46", px(0, 540, 960, 540))});
   EXPECT_TRUE(platesIn(plan).empty());
-  // A one-up (a host plus a small picture-in-picture): nothing.
+  // A one-up (a host plus a small picture-in-picture) is a solo shot since solo names (2026-11-30): one full plate in the
+  // frame's lower third, never inside the host's picture. Ada as a picture-in-picture over a full-frame share: nothing.
   plan = programWith(state, {video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))});
+  ASSERT_EQ(1u, platesIn(plan).size());
+  EXPECT_EQ("test-tile-full", templateOf(*platesIn(plan)[0]));
+  EXPECT_TRUE(platesIn(plan)[0]->graphicsTileLayerId.empty());
+  plan = programWith(state, {video("route:share", "46", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1600, 900, 300, 160))});
   EXPECT_TRUE(platesIn(plan).empty());
   // A full-canvas layer of the person is a background, not a tile.
   plan = programWith(state, {video("route:44", "44", {0, 0, 1, 1}), video("tile:45", "45", px(0, 0, 960, 540)),
@@ -853,8 +858,14 @@ TEST(GraphicsTileNames, PreviewPassPlacesCuedPlatesOnThePreviewScene) {
   ASSERT_EQ(1u, plates.size());
   EXPECT_EQ("test-tile-compact", templateOf(*plates[0]));
   EXPECT_NE(nullptr, plates[0]->graphicsPreparedResource);
-  // A one-up Preview: nothing.
-  EXPECT_TRUE(platesIn(programWith(state, {video("route:44", "44", px(0, 0, 1280, 720))}, true)).empty());
+  // A one-up Preview is a solo shot since solo names (2026-11-30): the cued plate at the frame's lower third.
+  const auto soloPreview = programWith(state, {video("route:44", "44", px(0, 0, 1280, 720))}, true);
+  plates = platesIn(soloPreview);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_TRUE(plates[0]->graphicsTileLayerId.empty());
+  EXPECT_NEAR(96. / 1920., plates[0]->rect.x, 1e-5);
+  // A picture-in-picture over a full-frame share on Preview: nothing.
+  EXPECT_TRUE(platesIn(programWith(state, {video("route:share", "46", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1280, 720, 640, 360))}, true)).empty());
 }
 
 // Realtime evidence: the Program pass with 32 plates on a 16-up, against the
@@ -1066,12 +1077,13 @@ CompositorRenderPlan appended(const GraphicsInstances& state, const CompositorRe
   state.append(plan, false, frames);
   return plan;
 }
-// Ada (44) beside 45: a multi-up. Without Ada: 45 beside 46. A one-up: Ada full with a tiny picture-in-picture.
+// Ada (44) beside 45: a multi-up. Without Ada: 45 beside 46. A one-up where Ada is not the main picture (solo names,
+// 2026-11-30: a host who fills the frame is a solo shot and gets a plate): Ada's picture-in-picture over a full-frame share.
 const auto kAdaTile = px(960, 0, 960, 540);
 CompositorRenderPlan withAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:44", "44", kAdaTile)}); }
 // Ada's old spot stays empty (another tile moving in would end her fade).
 CompositorRenderPlan withoutAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(0, 540, 960, 540))}); }
-CompositorRenderPlan oneUp() { return planOf({video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))}); }
+CompositorRenderPlan oneUp() { return planOf({video("route:share", "45", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1600, 900, 300, 160))}); }
 const Json& tileOfRow(const GraphicsInstances& state, const std::string& id) { return *rowFor(state, id).get("tile"); }
 // The compositor's first composition of a plate: its entrance starts.
 void composed(GraphicsInstances& state, const std::string& id) {
@@ -1690,6 +1702,273 @@ TEST(GraphicsTileNames, DirectCutIntoATiedSceneEntersPlatesThatWerePreCreatedHid
   }
   clock = 1000;
   EXPECT_EQ(2u, platesIn(appended(state, withAda(), frames)).size());
+}
+
+// ---- Solo names (owner ruling 2026-11-30): Tile names covers solo shots ----
+
+namespace {
+// The frame's lower-third spot for a plate of `size` px at the 1080-line reference: the action-safe margin (96 x 54 px).
+CompositorLayerRect soloSpot(const TilePlateSize& size, const std::string& anchor = "lower-left") {
+  const double w = size.widthPx / 1920., h = size.heightPx / 1080.;
+  const double x = anchor.find("left") != std::string::npos ? 96. / 1920. : anchor.find("right") != std::string::npos ? 1. - 96. / 1920. - w : (1. - w) / 2.;
+  const double y = anchor.find("upper") != std::string::npos ? 54. / 1080. : 1. - 54. / 1080. - h;
+  return {float(x), float(y), float(w), float(h)};
+}
+void expectRect(const CompositorLayerRect& expected, const CompositorLayerRect& actual) {
+  EXPECT_NEAR(expected.x, actual.x, 1e-5);
+  EXPECT_NEAR(expected.y, actual.y, 1e-5);
+  EXPECT_NEAR(expected.width, actual.width, 1e-5);
+  EXPECT_NEAR(expected.height, actual.height, 1e-5);
+}
+// The tile-name plates only (a Lower third on air is a graphics layer too).
+std::vector<const CompositorRenderPlanLayer*> namePlatesIn(const CompositorRenderPlan& plan) {
+  std::vector<const CompositorRenderPlanLayer*> out;
+  for (const auto* layer : platesIn(plan)) if (layer->layerId != "graphics:guest" && layer->layerId != "graphics:lt") out.push_back(layer);
+  return out;
+}
+CompositorRenderPlan soloOf(int person) { return planOf({video("route:" + std::to_string(person), std::to_string(person), {0, 0, 1, 1})}); }
+}  // namespace
+
+TEST(GraphicsTileNames, SoloPlacementIsTheFrameLowerThirdInsideTheSafeArea) {
+  using corevideo::graphics::placeSoloName;
+  auto placed = placeSoloName(kAspect, kFullPlate, kCompactPlate, anchorAt("lower-left", 16, -16));
+  ASSERT_EQ(TileVariant::Full, placed.variant);
+  EXPECT_EQ("shown", placed.state);
+  expectRect(soloSpot(kFullPlate), placed.rect);
+  // The row's anchor picks the corner; the safe margin wins over a smaller offset.
+  placed = placeSoloName(kAspect, kFullPlate, kCompactPlate, anchorAt("lower-center", 0, -16));
+  expectRect(soloSpot(kFullPlate, "lower-center"), placed.rect);
+  placed = placeSoloName(kAspect, kFullPlate, kCompactPlate, anchorAt("upper-right", -16, 16));
+  expectRect(soloSpot(kFullPlate, "upper-right"), placed.rect);
+  // A larger offset widens the inset on its own axis only.
+  placed = placeSoloName(kAspect, kFullPlate, kCompactPlate, anchorAt("lower-left", 140, -16));
+  EXPECT_NEAR(140. / 1920., placed.rect.x, 1e-6);
+  EXPECT_NEAR(1. - 54. / 1080., placed.rect.y + placed.rect.height, 1e-6);
+  // Wider than the safe width: compact; wider still: none.
+  EXPECT_EQ(TileVariant::Compact, placeSoloName(kAspect, {1800, 84}, kCompactPlate, anchorAt("lower-left", 16, -16)).variant);
+  EXPECT_EQ(TileVariant::None, placeSoloName(kAspect, {1800, 84}, {1800, 44}, anchorAt("lower-left", 16, -16)).variant);
+}
+
+TEST(GraphicsTileNames, SoloShotIsThePersonWhoseCameraIsTheMainPicture) {
+  using corevideo::graphics::resolveSoloPerson;
+  // Full frame.
+  EXPECT_NE(nullptr, resolveSoloPerson(soloOf(44), "44").layer);
+  EXPECT_EQ(nullptr, resolveSoloPerson(soloOf(44), "45").layer);
+  // A one-up: the host is the main picture; the small picture-in-picture is not.
+  const auto oneUpPlan = planOf({video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))});
+  EXPECT_NE(nullptr, resolveSoloPerson(oneUpPlan, "44").layer);
+  EXPECT_EQ(nullptr, resolveSoloPerson(oneUpPlan, "45").layer);
+  // A scene background never competes; a full-frame share or clip does.
+  auto background = video("background", "", {0, 0, 1, 1}, "media-background"); background.mediaAssetId = "wall";
+  EXPECT_NE(nullptr, resolveSoloPerson(planOf({background, video("route:44", "44", px(320, 180, 1280, 720))}), "44").layer);
+  const auto overShare = planOf({video("route:share", "46", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1280, 720, 640, 360))});
+  EXPECT_EQ(nullptr, resolveSoloPerson(overShare, "44").layer);
+  auto clip = video("route:clip", "", {0, 0, 1, 1}, "media-video"); clip.mediaAssetId = "promo";
+  EXPECT_EQ(nullptr, resolveSoloPerson(planOf({clip, video("route:44", "44", px(1280, 720, 640, 360))}), "44").layer);
+  // A share is never a person, even full frame.
+  EXPECT_EQ(nullptr, resolveSoloPerson(planOf({video("route:share", "44", {0, 0, 1, 1}, "screen-share")}), "44").layer);
+  // Under 90 px is never a solo shot.
+  EXPECT_EQ(nullptr, resolveSoloPerson(planOf({video("route:44", "44", px(0, 0, 150, 84))}), "44").layer);
+}
+
+// The probe-style acceptance check: a solo synthetic scene on Program shows exactly one plate, the full one, at the frame's
+// lower-third spot (not inset in a tile), riding no wall tile. Multi-up keeps its tile placement.
+TEST(GraphicsTileNames, SoloSceneShowsOneFullPlateAtTheFrameLowerThird) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto plan1 = programWith(state, {video("route:44", "44", {0, 0, 1, 1})});
+  auto plates = platesIn(plan1);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("graphics:plate-a", plates[0]->layerId);
+  EXPECT_EQ("test-tile-full", templateOf(*plates[0]));
+  expectRect(soloSpot(kFullPlate), plates[0]->rect);
+  EXPECT_TRUE(plates[0]->graphicsTileLayerId.empty());
+  EXPECT_FALSE(plates[0]->hasClipRect);
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
+  // A one-up host: the same frame spot, never inside the 1280x720 picture's corner.
+  // (A picture-in-picture of 90 px or more would make it a multi-up: ruling 4.)
+  const auto plan2 = programWith(state, {video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))});
+  plates = platesIn(plan2);
+  ASSERT_EQ(1u, plates.size());
+  expectRect(soloSpot(kFullPlate), plates[0]->rect);
+  // A picture-in-picture over a full-frame share, or a share alone: no plate.
+  EXPECT_TRUE(platesIn(programWith(state, {video("route:share", "46", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1280, 720, 640, 360))})).empty());
+  EXPECT_TRUE(platesIn(programWith(state, {video("route:share", "44", {0, 0, 1, 1}, "screen-share")})).empty());
+  // Multi-up is unchanged: inside the tile.
+  const auto plan3 = programWith(state, {video("tile:45", "45", px(0, 0, 960, 540)), video("tile:44", "44", kAdaTile)});
+  plates = platesIn(plan3);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_TRUE(inside(plates[0]->rect, kAdaTile));
+  EXPECT_EQ("tile:44", plates[0]->graphicsTileLayerId);
+}
+
+TEST(GraphicsTileNames, SoloPlateTakesTheRowSizeAndAnchor) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  auto body = fullPlateBody(sourceBinding(state));
+  body["placement"] = Json::Object{{"anchor", "lower-right"}, {"x", -16}, {"y", -16}, {"scale", 1.15}};
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", body))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}})));
+  prepareAll(state, "plate-a", tileFrames());
+  const auto plan4 = programWith(state, {video("route:44", "44", {0, 0, 1, 1})});
+  const auto plates = platesIn(plan4);
+  ASSERT_EQ(1u, plates.size());
+  expectRect(soloSpot({560 * 1.15, 84 * 1.15}, "lower-right"), plates[0]->rect);
+  EXPECT_EQ("lower-right", plates[0]->overlay.keyPosition) << plates[0]->overlay.keyPosition;
+}
+
+TEST(GraphicsTileNames, SoloTileStateIsShownFullAndArmedWhenNobodyIsTheMainPicture) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "a44", 44)) << reason(state);
+  ASSERT_TRUE(createPlate(state, "b45", 45)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  state.observeTiles(soloOf(44));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  for (const auto& id : {"a44", "b45"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a44", "b45"}) composed(state, id);
+  clock = 1000;
+  state.observe({});
+  state.observeTiles(soloOf(44));
+  EXPECT_EQ("shown", tileOfRow(state, "a44").getString("state"));
+  EXPECT_EQ("full", tileOfRow(state, "a44").getString("variant"));
+  EXPECT_TRUE(tileOfRow(state, "a44").get("drawn")->asBool());
+  EXPECT_EQ("not-in-scene", tileOfRow(state, "b45").getString("state"));
+  EXPECT_FALSE(tileOfRow(state, "b45").get("drawn")->asBool());
+  // Ada as a picture-in-picture over a share: not the main picture, armed.
+  clock = 2000;
+  state.observeTiles(oneUp());
+  clock = 2300;
+  state.observeTiles(oneUp());
+  EXPECT_EQ("one-up", tileOfRow(state, "a44").getString("state"));
+  EXPECT_FALSE(tileOfRow(state, "a44").get("drawn")->asBool());
+  EXPECT_EQ("on-air", rowFor(state, "a44").getString("visibility")) << rowFor(state, "a44").getString("visibility");
+}
+
+TEST(GraphicsTileNames, SpeakerChangeInASoloSceneHandsOverWithThePresenceFade) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "a44", 44)) << reason(state);
+  ASSERT_TRUE(createPlate(state, "b45", 45)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  state.observeTiles(soloOf(44));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  for (const auto& id : {"a44", "b45"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a44", "b45"}) composed(state, id);
+  clock = 1000;
+  state.observe({});
+  state.observeTiles(soloOf(44));
+  const auto plan5 = appended(state, soloOf(44), frames);
+  auto plates = platesIn(plan5);
+  ASSERT_EQ(1u, plates.size()) << plates.size();
+  EXPECT_EQ("graphics:a44", plates[0]->layerId) << plates[0]->layerId;
+  const auto spot = plates[0]->rect;
+  // The active speaker becomes 45 in the same scene (no cut): a 200 ms cross-fade in the same spot.
+  clock = 2000;
+  state.observeTiles(soloOf(45));
+  clock = 2100;
+  const auto plan6 = appended(state, soloOf(45), frames);
+  plates = platesIn(plan6);
+  ASSERT_EQ(2u, plates.size());
+  for (const auto* plate : plates) {
+    EXPECT_NEAR(0.5, plate->opacity, 1e-5) << plate->layerId;
+    EXPECT_NEAR(spot.x, plate->rect.x, 1e-6) << plate->layerId;
+    EXPECT_NEAR(spot.y, plate->rect.y, 1e-6) << plate->layerId;
+  }
+  clock = 2200;
+  state.observeTiles(soloOf(45));
+  const auto plan7 = appended(state, soloOf(45), frames);
+  plates = platesIn(plan7);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("graphics:b45", plates[0]->layerId);
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
+  // A cut takes the name with the picture: no fade.
+  state.observeProgramScene("a", true);
+  state.observeProgramScene("b", true);
+  clock = 2216;
+  const auto plan8 = appended(state, soloOf(44), frames);
+  plates = platesIn(plan8);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("graphics:a44", plates[0]->layerId);
+  EXPECT_NEAR(1.0, plates[0]->opacity, 1e-6);
+}
+
+TEST(GraphicsTileNames, ALowerThirdForThePersonStopsTheirPlateWhileItDoesNotHideTileNames) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(state.apply(requestFor("slots", "graphics-slots-configure", {{"replaceTiming", "overlap"}, {"lowerThirdSuspendsTileNames", false}})));
+  ASSERT_TRUE(createPlate(state, "a44", 44)) << reason(state);
+  ASSERT_TRUE(createPlate(state, "b45", 45)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  const auto twoUp = planOf({video("tile:44", "44", px(0, 0, 960, 540)), video("tile:45", "45", px(960, 0, 960, 540))});
+  state.observeTiles(twoUp);
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  for (const auto& id : {"a44", "b45"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a44", "b45"}) composed(state, id);
+  clock = 1000;
+  state.observe({});
+  state.observeTiles(twoUp);
+  ASSERT_EQ(2u, namePlatesIn(appended(state, twoUp, frames)).size());
+  // A Guest lower third bound to 44 goes on air.
+  auto guest = fullPlateBody(bindingOf(state, "zoom:44"), "Guest 44");
+  guest.erase("tile"); guest.erase("slotGroup"); guest["slot"] = "lower-third";
+  ASSERT_TRUE(state.apply(requestFor("guest", "graphics-instance-create", guest))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("guest", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "guest")}}))) << reason(state);
+  prepareAll(state, "guest", frames);
+  composed(state, "guest");
+  ASSERT_EQ(rev(state, "guest"), rowFor(state, "guest").getNumber("programRevision"));
+  EXPECT_TRUE(idsOf(rowFor(state, "a44").get("suspendedBy")).empty());  // the slot rule is off
+  clock = 2000;
+  state.observe({});
+  state.observeTiles(twoUp);
+  EXPECT_EQ("lower-third", tileOfRow(state, "a44").getString("state"));
+  EXPECT_EQ("shown", tileOfRow(state, "b45").getString("state"));
+  clock = 2300;
+  state.observeTiles(twoUp);
+  EXPECT_FALSE(tileOfRow(state, "a44").get("drawn")->asBool());
+  const auto plan9 = appended(state, twoUp, frames);
+  auto plates = namePlatesIn(plan9);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("graphics:b45", plates[0]->layerId);
+  // The same in a solo shot of 44: no plate for 44 while the Guest lower third names them (b45 only fades out, leaving).
+  const auto soloPlan = appended(state, soloOf(44), frames);
+  for (const auto* plate : namePlatesIn(soloPlan)) EXPECT_NE("graphics:a44", plate->layerId);
+  // The lower third goes: the plate comes back.
+  ASSERT_TRUE(state.apply(requestFor("guest", "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", rev(state, "guest")}}))) << reason(state);
+  clock = 5000;
+  state.observe({});
+  state.observeTiles(twoUp);
+  EXPECT_EQ("shown", tileOfRow(state, "a44").getString("state"));
+  clock = 5300;
+  state.observeTiles(twoUp);
+  EXPECT_EQ(2u, namePlatesIn(appended(state, twoUp, frames)).size());
+}
+
+TEST(GraphicsTileNames, ALowerThirdSuspendsSoloPlatesWhileItHidesTileNames) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  ASSERT_TRUE(createPlate(state, "a44", 44)) << reason(state);
+  const auto frames = framesFor({44, 45});
+  state.observeTiles(soloOf(44));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  prepareAll(state, "a44", frames);
+  composed(state, "a44");
+  auto lower = solidBody("Lower");
+  lower["slot"] = "lower-third";
+  ASSERT_TRUE(state.apply(requestFor("lt", "graphics-instance-create", lower))) << reason(state);
+  readyFor(state, "lt", uint64_t(rev(state, "lt")));
+  ASSERT_TRUE(state.apply(requestFor("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "lt")}}))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{"lt"}, idsOf(rowFor(state, "a44").get("suspendedBy")));
+  clock = 2000;
+  state.observe({});
+  state.observeTiles(soloOf(44));
+  EXPECT_FALSE(tileOfRow(state, "a44").get("drawn")->asBool());
+  EXPECT_TRUE(namePlatesIn(appended(state, soloOf(44), frames)).empty());
 }
 
 // ---- P4 final review I3: each template document is sent once ----

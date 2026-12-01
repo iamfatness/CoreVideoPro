@@ -52,6 +52,32 @@ GraphicsInstances::PlatePlacement GraphicsInstances::placePlate(const Revision& 
   return out;
 }
 
+GraphicsInstances::PlatePlacement GraphicsInstances::placeSoloPlate(const Revision& revision, int width, int height) {
+  PlatePlacement out;
+  out.anchor = revision.placement ? &*revision.placement : &fallbackPlacement();
+  if (!revision.compact) return out;
+  const double aspect = height > 0 ? double(width) / double(height) : 16.0 / 9.0;
+  const auto fullRect = revisionRect(revision, width, height);
+  const auto compactRect = revisionRect(*revision.compact, width, height);
+  const auto sizeOf = [&](const modules::CompositorLayerRect& r) {
+    return TilePlateSize{double(r.width) * kTileNameReferenceLines * aspect, double(r.height) * kTileNameReferenceLines};
+  };
+  out.placement = placeSoloName(aspect, sizeOf(fullRect), sizeOf(compactRect), *out.anchor);
+  out.size = out.placement.variant == TileVariant::Compact ? compactRect : fullRect;
+  return out;
+}
+
+bool GraphicsInstances::namedByLowerThird(const Revision& plate, double now) const {
+  if (slotSettings_.lowerThirdSuspendsTileNames || !plate.binding) return false;
+  for (const auto& [_, other] : instances_) {
+    if (other.tile || !other.program || !other.program->binding || effectiveSlot(other) != GraphicsSlot::LowerThird) continue;
+    if (other.program->binding->sourceId != plate.binding->sourceId || other.program->binding->generation != plate.binding->generation) continue;
+    if (!other.suspendedBy.empty() || motionPhase(other, now) == "hidden") continue;
+    return true;
+  }
+  return false;
+}
+
 bool GraphicsInstances::tileDrawn(const Instance& instance, double now) const {
   if (!instance.tile || !instance.program) return false;
   // A suspended plate is not drawn once its suspension exit has finished.
@@ -84,19 +110,37 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
     TileVariant variant = TileVariant::None;
     modules::CompositorLayerRect rect{};
     PersonTile person;
+    bool solo = false;
     if (revision && revision->binding && sources_->contains(*revision->binding)) {
       if (multiUp < 0) multiUp = isMultiUp(plan) ? 1 : 0;
-      if (!multiUp) state = "one-up";
-      else if (!(person = resolvePersonTile(plan, GraphicsSourceCatalog::frameId(revision->sourceId))).layer) state = "not-in-scene";
-      else {
-        const auto placed = placePlate(*revision, *person.layer, plan.width, plan.height);
+      const auto frameId = GraphicsSourceCatalog::frameId(revision->sourceId);
+      if (multiUp) {
+        if (!(person = resolvePersonTile(plan, frameId)).layer) state = "not-in-scene";
+        else {
+          const auto placed = placePlate(*revision, *person.layer, plan.width, plan.height);
+          if (placed.placement.variant == TileVariant::None) state = "too-small";
+          else {
+            state = "shown";
+            variant = placed.placement.variant;
+            rect = {placed.placement.rect.x, placed.placement.rect.y, placed.size.width, placed.size.height};
+          }
+        }
+      } else if ((person = resolveSoloPerson(plan, frameId)).layer) {
+        // Solo names (2026-11-30): the main picture's person gets the plate at the frame's lower-third spot.
+        const auto placed = placeSoloPlate(*revision, plan.width, plan.height);
         if (placed.placement.variant == TileVariant::None) state = "too-small";
         else {
           state = "shown";
+          solo = true;
           variant = placed.placement.variant;
           rect = {placed.placement.rect.x, placed.placement.rect.y, placed.size.width, placed.size.height};
         }
+      } else {
+        // On screen but not the main picture (a picture-in-picture over a share): "one-up"; absent: "not-in-scene".
+        state = resolvePersonTile(plan, frameId).layer ? "one-up" : "not-in-scene";
       }
+      // No double names (ruling S7): a Lower third bound to this person is on Program while it does not hide Tile names.
+      if (state == "shown" && namedByLowerThird(*revision, now)) { state = "lower-third"; variant = TileVariant::None; solo = false; }
     }
     const bool present = state == "shown";
     // The same frame rule as append(): a frame of another generation, or none
@@ -128,7 +172,7 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
       const double alpha = tileFadeAlpha(tile.present, tile.changedMs, now);
       tile.present = present;
       tile.changedMs = cut ? -1e18 : present ? now - alpha * kTileNameFadeMs : now - (1.0 - alpha) * kTileNameFadeMs;
-    } else if (!present && (cut || tileNameRectOccupied(plan, tile.lastTileRect))) {
+    } else if (!present && (cut || (!tile.lastSolo && tileNameRectOccupied(plan, tile.lastTileRect)))) {
       // A cut, or another tile moving into the vacated rect, ends a fade-out at once.
       tile.changedMs = -1e18;
     }
@@ -140,6 +184,7 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
       tile.lastTileRect = person.layer->rect;
       tile.lastHasClip = person.layer->hasClipRect;
       tile.lastClip = person.layer->clipRect;
+      tile.lastSolo = solo;
     }
     tile.observedCut = cutSequence_;
     const bool drawn = tileDrawn(instance, now);

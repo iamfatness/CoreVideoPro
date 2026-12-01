@@ -185,6 +185,9 @@ class GraphicsInstances {
       double lastOpacity = 1.0;
       modules::CompositorLayerRect lastTileRect{}, lastClip{};
       bool lastHasClip = false;
+      // lastSolo: placed as a solo shot (frame lower third). Its fade-out is never ended by a layer covering it (the next
+      // speaker's picture always does) and it is not clipped to the old layer (the plate sits in the frame, not the layer).
+      bool lastSolo = false;
       // stalled: present, but its bound generation has no content frame this
       // tick, so append() hides it (published undrawn; a leave fades nothing).
       bool stalled = false;
@@ -280,6 +283,11 @@ class GraphicsInstances {
   // (full, compact or none) and the prepared size of the chosen copy.
   struct PlatePlacement { TilePlacement placement; modules::CompositorLayerRect size{}; const GraphicsPlacement* anchor = nullptr; };
   static PlatePlacement placePlate(const Revision&, const modules::CompositorRenderPlanLayer& tile, int width, int height);
+  // Solo names (2026-11-30): the plate at the frame's lower-third spot (placeSoloName), at the full revision's anchor and size.
+  static PlatePlacement placeSoloPlate(const Revision&, int width, int height);
+  // Solo names ruling S7 (no double names): a Lower third bound to this plate's person is on Program, shown and not suspended. Only
+  // asked while lowerThirdSuspendsTileNames is off (on, the slot rule suspends the whole group). Allocation-free, O(instances).
+  bool namedByLowerThird(const Revision& plate, double now) const;
   // drawn (Global Constraints): a Program revision, not suspended off screen,
   // and its tile present or still fading out. Unobserved counts as drawn.
   bool tileDrawn(const Instance&, double now) const;

@@ -153,6 +153,47 @@ struct PersonTile {
   double opacity = 0;  // multiply the plate's own opacity by this
 };
 
+// ---------------------------------------------------------------------------
+// Solo shots (owner ruling 2026-11-30, "Tile names covers solo shots"). In a
+// plan that is not multi-up, the person whose camera is the main picture gets
+// the FULL plate at the frame's lower-third position (inside the action-safe
+// margin), not inset in a tile.
+
+// The action-safe margin per axis: 96 x 54 px at 1920x1080, the default
+// placement of an ordinary lower third.
+inline constexpr double kTileNameSafeShare = 0.05;
+// A person is the main picture while no other picture is larger by more than this share of it.
+inline constexpr double kTileNameDominanceSlack = 0.01;
+
+// A layer that competes for the main picture: visible picture content (a
+// camera, a share, a clip), never a scene background, a fill, a glow pass or
+// an overlay.
+inline bool tileNameMainPictureCandidate(const modules::CompositorRenderPlanLayer& layer) {
+  if (!tileNameVisibleVideo(layer)) return false;
+  if (layer.kind == "media-background" || layer.kind == "tiles-background") return false;
+  if (layer.participantId.empty() && layer.mediaAssetId.empty()) return false;
+  return tileNameCanvasShare(layer.rect) > 0.0;
+}
+
+// The largest canvas share any main-picture layer of the plan covers.
+inline double tileNameLargestPictureShare(const modules::CompositorRenderPlan& plan) {
+  double largest = 0;
+  for (const auto& layer : plan.layers)
+    if (tileNameMainPictureCandidate(layer)) largest = std::max(largest, tileNameCanvasShare(layer.rect));
+  return largest;
+}
+
+// A layer a solo plate may ride: that person's participant-video, visible, at
+// least 90 px tall, and the main picture (as large as the largest picture,
+// within kTileNameDominanceSlack). A full-frame camera qualifies.
+inline bool tileNameSoloCandidate(const modules::CompositorRenderPlanLayer& layer, const std::string& frameId, double largestShare) {
+  if (frameId.empty() || layer.kind != "participant-video" || layer.participantId != frameId) return false;
+  if (!tileNameVisibleVideo(layer)) return false;
+  if (!(double(layer.rect.height) * kTileNameReferenceLines + kTileNamePxEpsilon >= kTileNameHardMinimumPx)) return false;
+  const double share = tileNameCanvasShare(layer.rect);
+  return share > 0.0 && share >= largestShare * (1.0 - kTileNameDominanceSlack);
+}
+
 // Resolves the person's tile among the layers `eachCandidate` visits, with the
 // fill layers `eachFill` visits as occluders. Allocation-free.
 // - Effective opacity of a layer: its opacity times (1 - opacity) of every
@@ -166,12 +207,14 @@ struct PersonTile {
 //   the runner-up is itself fading (below 1). The plate therefore fades out
 //   on the old copy and in on the new one and changes copy at zero opacity:
 //   no snap. In steady state (one copy, or duplicates at opacity 1) it is 1.
-template <class Candidates, class Fills>
-PersonTile resolvePersonTile(const std::string& frameId, Candidates&& eachCandidate, Fills&& eachFill) {
+// `accept` decides which layers may be ridden (tileNamePersonCandidate for a
+// tile, tileNameSoloCandidate for a solo shot).
+template <class Accept, class Candidates, class Fills>
+PersonTile resolvePersonLayer(Accept&& accept, Candidates&& eachCandidate, Fills&& eachFill) {
   PersonTile best;
   double bestArea = 0, runnerUp = 0;
   eachCandidate([&](const modules::CompositorRenderPlanLayer& layer) {
-    if (!tileNamePersonCandidate(layer, frameId)) return;
+    if (!accept(layer)) return;
     double opacity = std::clamp(double(layer.opacity), 0.0, 1.0);
     eachFill([&](const modules::CompositorRenderPlanLayer& fill) {
       if (tileNameOccludes(fill, layer)) opacity *= 1.0 - std::clamp(double(fill.opacity), 0.0, 1.0);
@@ -193,9 +236,24 @@ PersonTile resolvePersonTile(const std::string& frameId, Candidates&& eachCandid
   return best;
 }
 
+template <class Candidates, class Fills>
+PersonTile resolvePersonTile(const std::string& frameId, Candidates&& eachCandidate, Fills&& eachFill) {
+  return resolvePersonLayer([&](const modules::CompositorRenderPlanLayer& layer) { return tileNamePersonCandidate(layer, frameId); },
+                            eachCandidate, eachFill);
+}
+
 inline PersonTile resolvePersonTile(const modules::CompositorRenderPlan& plan, const std::string& frameId) {
   const auto each = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
   return resolvePersonTile(frameId, each, each);
+}
+
+// The solo layer of a person in a plan that is not multi-up (null when the
+// person is not the main picture). Same opacity rules as resolvePersonTile.
+inline PersonTile resolveSoloPerson(const modules::CompositorRenderPlan& plan, const std::string& frameId) {
+  const double largest = tileNameLargestPictureShare(plan);
+  const auto each = [&](const auto& visit) { for (const auto& layer : plan.layers) visit(layer); };
+  return resolvePersonLayer([&](const modules::CompositorRenderPlanLayer& layer) { return tileNameSoloCandidate(layer, frameId, largest); },
+                            each, each);
 }
 
 // The person's tile (see resolvePersonTile). Null when none. Height is not
@@ -255,6 +313,36 @@ inline TilePlacement placeTileName(const modules::CompositorLayerRect& tile, dou
   const double y = tileNameAnchorUpper(anchor.anchor)   ? double(tile.y) + iy
                    : tileNameAnchorLower(anchor.anchor) ? double(tile.y) + tile.height - iy - h
                                                         : double(tile.y) + (double(tile.height) - h) / 2.0;
+  out.rect = {float(x), float(y), float(w), float(h)};
+  out.state = "shown";
+  return out;
+}
+
+// Places a solo plate in the frame: the row's anchor (Top/Bottom x
+// Left/Centre/Right) and Size, inset per axis by max(the action-safe margin,
+// |anchor.x| or |anchor.y|). Full when it fits the frame width inside those
+// insets, else compact, else none (never at a shipped size).
+inline TilePlacement placeSoloName(double canvasAspect, TilePlateSize full, TilePlateSize compact, const GraphicsPlacement& anchor) {
+  TilePlacement out;
+  out.state = "too-small";
+  if (!std::isfinite(canvasAspect) || !(canvasAspect > 0.0)) return out;
+  const double unitX = kTileNameReferenceLines * canvasAspect;  // reference px per canvas width
+  const double insetX = std::max(kTileNameSafeShare * unitX, std::isfinite(anchor.x) ? std::abs(anchor.x) : 0.0);
+  const double insetY = std::max(kTileNameSafeShare * kTileNameReferenceLines, std::isfinite(anchor.y) ? std::abs(anchor.y) : 0.0);
+  const auto fits = [&](const TilePlateSize& size) {
+    return std::isfinite(size.widthPx) && std::isfinite(size.heightPx) && size.widthPx > 0.0 && size.heightPx > 0.0 &&
+           size.widthPx + 2.0 * insetX <= unitX + kTileNamePxEpsilon &&
+           size.heightPx + 2.0 * insetY <= kTileNameReferenceLines + kTileNamePxEpsilon;
+  };
+  TilePlateSize size;
+  if (fits(full)) { out.variant = TileVariant::Full; size = full; }
+  else if (fits(compact)) { out.variant = TileVariant::Compact; size = compact; }
+  else return out;
+  const double w = size.widthPx / unitX, h = size.heightPx / kTileNameReferenceLines;
+  const double ix = insetX / unitX, iy = insetY / kTileNameReferenceLines;
+  const double x = tileNameAnchorLeft(anchor.anchor) ? ix : tileNameAnchorRight(anchor.anchor) ? 1.0 - ix - w : (1.0 - w) / 2.0;
+  // A solo plate is a lower third: an anchor that is neither upper nor lower sits in the lower third too.
+  const double y = tileNameAnchorUpper(anchor.anchor) ? iy : 1.0 - iy - h;
   out.rect = {float(x), float(y), float(w), float(h)};
   out.state = "shown";
   return out;
