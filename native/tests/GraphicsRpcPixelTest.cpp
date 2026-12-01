@@ -1619,9 +1619,22 @@ TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTile
   const auto tiny = planOf({layerFor("tile:45", "45", {0, 0, .5f, .5f}), layerFor("tile:46", "46", {.5f, 0, .5f, .5f}),
       layerFor("tile:44", "44", {0, .6f, 300.f / 1920.f, 89.f / 1080.f})});
   EXPECT_TRUE(render(tiny).first == bare(tiny)) << "a plate drew on a tile below 90 px";
-  // A one-up: nothing either.
+  // A solo shot (solo names, 2026-11-30): Ada full frame gets the FULL plate in the frame's lower third, inside the 5 % action-safe
+  // margin (96 x 54 px at the reference), not 16 px from the layer's corner.
   const auto oneUp = planOf({layerFor("route:44", "44", {0, 0, 1, 1})});
-  EXPECT_TRUE(render(oneUp).first == bare(oneUp)) << "a plate drew on a one-up";
+  {
+    const auto [pixels, plan] = render(oneUp);
+    const auto box = changed(pixels, bare(oneUp));
+    ASSERT_GT(box.count, 0) << "the solo plate never reached Program";
+    EXPECT_NEAR(box.left, 96 * sx, 1.5);
+    EXPECT_NEAR(box.right + 1, (96 + 558) * sx, 1.5);
+    EXPECT_NEAR(box.bottom + 1, kHeight - 54 * sy, 1.5);
+    EXPECT_NEAR(box.top, kHeight - (54 + 84) * sy, 1.5);
+  }
+  // Ada as a small picture-in-picture over a full-frame share is not the main picture: nothing.
+  auto share = layerFor("route:share", "46", {0, 0, 1, 1}); share.kind = "screen-share";
+  const auto pip = planOf({share, layerFor("route:44", "44", {.75f, .75f, .2f, .2f})});
+  EXPECT_TRUE(render(pip).first == bare(pip)) << "a plate drew on a picture-in-picture over a share";
   // The animating wall: Ada's member moves from x 0.0 to 0.5. The plan carries
   // the target, append() places against it, and the wall animation moves the
   // plate with the sampled tile at its prepared size (MediaCore's order).
