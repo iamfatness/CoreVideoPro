@@ -53,6 +53,14 @@ public sealed partial class GraphicsPlayoutControl
         _selectedKey = id; _listSignature = ""; Refresh();
     }
 
+    /// <summary>Design tile names… from Manage or the row menu: the Designer on the full plate; a refusal stays on this status line.</summary>
+    private async Task OpenTileNamesDesignAsync()
+    {
+        if (_attached is not { } studio) return;
+        var result = await studio.OpenTileNamesDesignAsync();
+        if (!result.Ok) _status.Text = result.Message;
+    }
+
     /// <summary>The Tile names inspector: a "Tile name style" picker that lists only the full tile name templates (<c>tileName: "full"</c>), grouped
     /// by pack with the pack's name as a heading, and "Choose a tile name style" until the row has one. The compact plate is the same pack's,
     /// so it is never listed. What the row does is said in one line.</summary>
@@ -82,13 +90,26 @@ public sealed partial class GraphicsPlayoutControl
         if (chosen && index < 0) index = entries.FindIndex(t => t is not null && t.TemplateId == row.TemplateId); // a version the catalog replaced
         picker.SelectedIndex = index; // -1 shows the "Choose a tile name style" prompt
         ToolTipService.SetToolTip(picker, "The look of the name plates. Each pack has a full plate and a compact one for small tiles; the compact one follows this choice.");
+        // Designed plates (W3): the row's look is the linked design pair, not a pack look, so the picker says so; picking a pack look is
+        // Start from a look (GraphicsTileNamesLook.FromLook), which replaces the designed pair and clears the compact pin.
+        var designed = GraphicsTileNamesLook.HasDesignedPlates(row);
+        if (designed) picker.PlaceholderText = "Your designed plates";
         picker.SelectionChanged += (_, _) =>
         {
             if (_loading || picker.SelectedIndex < 0 || picker.SelectedIndex >= entries.Count || entries[picker.SelectedIndex] is not { } picked) return;
             if (picked.TemplateId == row.TemplateId && picked.TemplateVersion == row.TemplateVersion) return;
-            _ = SaveRowAsync(id, r => r with { TemplateId = picked.TemplateId, TemplateVersion = picked.TemplateVersion });
+            _ = SaveRowAsync(id, r => GraphicsTileNamesLook.FromLook(r, picked));
         };
         _inspector.Children.Add(picker);
+        if (designed) _inspector.Children.Add(new TextBlock { Text = GraphicsTileNamesLook.StartFromLookNote, Tag = "tile-names-start-from-look-note", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+        // Design tile names… (W3): the full and compact plates in the Designer, created from this look the first time.
+        var design = StudioBrushes.GhostButton(GraphicsTileNamesLook.DesignTileNames);
+        design.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(design, "TileNamesDesignButton");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(design, "Design tile names");
+        ToolTipService.SetToolTip(design, "Design the name plate yourself in the Designer: a full plate for big tiles and a compact one for small tiles. Program is unchanged until you Show.");
+        design.Click += async (_, _) => await OpenTileNamesDesignAsync();
+        _inspector.Children.Add(design);
         _inspector.Children.Add(new TextBlock { Text = chosen
                 ? "One name plate per person in multi-up scenes. Names come from Sources first, then Zoom. A plate on air takes a renamed person with Update."
                 : "Pick a style. Until you do, plates use the Minimal line style (or this pack's). One name plate per person in multi-up scenes.",

@@ -86,6 +86,35 @@ public static class GraphicsTileNamesLook
     public static GraphicsPlaylistRow FromLook(GraphicsPlaylistRow row, NativeGraphicsTemplate packFull) =>
         row with { TemplateId = packFull.TemplateId, TemplateVersion = packFull.TemplateVersion, TileCompact = null };
 
+    /// <summary>True when the row's plates are the linked designs (Save to Tile names pinned them): a design as the full template, or a
+    /// compact pin.</summary>
+    public static bool HasDesignedPlates(GraphicsPlaylistRow row) => GraphicsDesignIds.IsDesignTemplateId(row.TemplateId) || row.TileCompact is not null;
+
+    /// <summary>The row the look editor saves for the Tile names row (W3 carry-over a). <paramref name="edited"/> is the Builder's row
+    /// (<see cref="GraphicsBuilder.RowFrom"/>, which knows nothing of the compact pin) on the draft's <paramref name="look"/>. When the look is the
+    /// one the row already has, the edit was to colours, place, size or motion, so the designed pair's compact pin is kept. A different look
+    /// was picked: that is Start from a look (<see cref="FromLook"/>), which replaces the designed pair. Any other row is returned unchanged.</summary>
+    public static GraphicsPlaylistRow EditorSave(GraphicsPlaylistRow? existing, GraphicsPlaylistRow edited, NativeGraphicsTemplate look) =>
+        existing is not { Kind: GraphicsPlaylistRow.TileNames } ? edited
+        : look.TemplateId == existing.TemplateId && look.TemplateVersion == existing.TemplateVersion ? edited with { TileCompact = existing.TileCompact }
+        : FromLook(edited, look);
+
+    /// <summary>The look editor's size check (W3 carry-over b): a row with designed plates is checked with the designs' measured plate bytes
+    /// (<see cref="GraphicsTileNamesDesign.BudgetRefusal"/>; a plate the core has not measured, or does not list, is refused honestly); a
+    /// pack row keeps the heaviest pack's measured figure (<see cref="BudgetRefusal(double)"/>).</summary>
+    public static string? EditorBudgetRefusal(GraphicsPlaylistRow row, NativeGraphicsState? state, double scale)
+    {
+        if (!HasDesignedPlates(row)) return BudgetRefusal(scale);
+        var pair = GraphicsTileNames.Templates(row, state?.TemplateSummary ?? []);
+        long Bytes(string id, int version) => state?.SummaryOf(id, version)?.PlateAdmissionBytes ?? 0;
+        return GraphicsTileNamesDesign.BudgetRefusal(Bytes(pair.Full, pair.FullVersion), Bytes(pair.Compact, pair.CompactVersion), scale);
+    }
+
+    /// <summary>The look editor's looks heading on the Tile names row (W3).</summary>
+    public const string StartFromLookHeading = "Start from a look";
+    /// <summary>The entry point that opens the full and compact plates in the Designer (row menu, Manage, the look editor).</summary>
+    public const string DesignTileNames = "Design tile names…";
+
     /// <summary>The editor's note when the row has designed plates and the operator picks a look.</summary>
     public const string StartFromLookNote = "Picking a look replaces the designed plates on this row. Your designs stay under Your designs.";
 

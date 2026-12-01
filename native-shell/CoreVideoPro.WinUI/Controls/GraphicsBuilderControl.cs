@@ -108,7 +108,10 @@ public sealed partial class GraphicsBuilderControl : UserControl
         // The Tile names editor's own tile: shown (selected) only while the Tile names row is open; never a way to make a second one.
         _tileNamesTile = KindTile(GraphicsBuilder.TileNamesKind); _tileNamesTile.Visibility = Visibility.Collapsed; _kinds.Children.Add(_tileNamesTile);
         _shelf.Children.Add(_kinds);
-        _shelf.Children.Add(Step("2", "PICK A STYLE"));
+        // Tile names (W3): Design tile names… opens the plates in the Designer; the looks below are "Start from a look".
+        _shelf.Children.Add(BuildTileNamesDesignEntry());
+        _lookStep = Step("2", "PICK A STYLE"); _shelf.Children.Add(_lookStep);
+        _shelf.Children.Add(_startFromLookNote);
         // Graphics styles slice 11: the style strip (installed packs + Classic) above that style's live cards.
         _shelf.Children.Add(_styles);
         _shelf.Children.Add(_looks); _shelf.Children.Add(_looksNote);
@@ -371,14 +374,19 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 // A Tile names row only takes a tile name style; any other look is refused, never converted (owner bug 2026-11-30).
                 if (GraphicsTileNamesEdits.TemplateRefusal(existing, template) is { } tileRefusal) { _status.Text = tileRefusal; return; }
                 var variants = Kind.Family == "lower-third" ? GraphicsBuilder.ParseNamesList(_names.Text, existing?.Variants, NamesVariableIds()) : [];
-                // Tile names: 16 full + 16 compact plates at this size must fit the 64 MiB plate budget, refused here before anything is saved.
-                if (TileMode && GraphicsTileNamesLook.BudgetRefusal(GraphicsTileNamesLook.Normalize(draft.Placement ?? template.DefaultPlacement).Scale) is { } budget) { _status.Text = budget; return; }
                 // Safe area on: the saved placement is inside graphics-safe whatever the drag did (spec 5). Never for a plate (it sits in a tile).
                 if (!TileMode && template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
                     var (w, h) = GraphicsBuilder.BoundsOf(template);
                     draft = draft with { Placement = GraphicsBuilder.ClampToSafeArea(placed, w, h) };
                 }
                 row = GraphicsBuilder.RowFrom(Kind, template, draft, _name.Text, hotkey, playOut, _follow.IsOn, rows, existing, SelectedMotion, variants, Kind.Family == "clock" ? SelectedClock : null, SelectedSpeed);
+                if (TileMode) {
+                    // W3 carry-over a: colours, place, size and motion keep the designed pair's compact pin; a picked look is Start from a look.
+                    row = GraphicsTileNamesLook.EditorSave(existing, row, template);
+                    // W3 carry-over b: 16 full + 16 compact plates at this size must fit the 64 MiB plate budget, measured for designed plates
+                    // (an unmeasured plate is refused), refused here before anything is saved.
+                    if (GraphicsTileNamesLook.EditorBudgetRefusal(row, _session.State, GraphicsTileNamesLook.Normalize(draft.Placement ?? template.DefaultPlacement).Scale) is { } budget) { _status.Text = budget; return; }
+                }
                 ok = await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row));
             }
             if (!ok) { _status.Text = _library.Status; return; }
@@ -387,7 +395,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 : $"Saved. \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from the Studio rail when you want it on air.";
             if (cue) _status.Text = await CueSavedRowAsync(studio, row);
             _operate.Visibility = Visibility.Visible;
-            RefreshYours(); RefreshSaveButton();
+            RefreshYours(); RefreshSaveButton(); RefreshTileNamesDesignEntry();
         } finally { _saving = false; RefreshSaveButton(); }
     }
 
@@ -398,6 +406,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     {
         _tileNamesTile.Visibility = TileMode ? Visibility.Visible : Visibility.Collapsed;
         _title.Text = TileMode ? "Edit tile names" : "Build a graphic";
+        RefreshTileNamesDesignEntry();
         foreach (var child in _kinds.Children.OfType<Button>()) {
             var selected = child.Tag is GraphicsBuilderKind k && k.Id == _kindId;
             child.BorderBrush = selected ? StudioBrushes.Accent : StudioBrushes.Border; child.BorderThickness = new Thickness(selected ? 2 : 1);

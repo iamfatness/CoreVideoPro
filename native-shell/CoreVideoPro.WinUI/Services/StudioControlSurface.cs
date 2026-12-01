@@ -75,7 +75,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "transport.engine.toggle", "transport.engine.set",
         "transport.virtualcam.toggle", "transport.virtualcam.set", "transport.virtualcam.mirror.set",
         "transport.virtualcam.name.set",
-        "scene.select", "scene.cueWithRoutes", "scene.route.set", "scene.list", "scene.restoreStarters", "scene.dynamicGallery.create", "view.setMode", "ui.edit.open", "ui.edit.back",
+        "scene.select", "scene.cueWithRoutes", "scene.route.set", "scene.list", "scene.restoreStarters", "scene.dynamicGallery.create", "view.setMode", "ui.edit.open", "ui.edit.back", GraphicsPlayoutActions.TileNamesDesign,
         "source.capture.online.set", "input.assign", "input.unassign", "input.name", "input.inShow.set", "source.dropout.set",
         "media.rundown.load", "media.rundown.preview", "media.rundown.take",
         "graphics.lowerThird.toggle", "graphics.lowerThird.set", "graphics.caption.set", "graphics.graphic.toggle",
@@ -378,6 +378,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     : ControlInvokeResult.Fail(linkError!);
             case "ui.edit.back":
                 return _vm.EditNavigation.Back();
+            case GraphicsPlayoutActions.TileNamesDesign:
+                return await GraphicsPlayoutActions.OpenTileNamesDesignAsync(_vm, Str(args, 0)).ConfigureAwait(true);
 
             case "media.rundown.load":
                 return _vm.LoadVoltRundownClip(Str(args, 0));

@@ -132,6 +132,7 @@
     {"id": "multiview.showClock.set", "mac": "supported"},
     {"id": "ui.edit.open", "mac": "blocked", "blockedOn": "STU"},
     {"id": "ui.edit.back", "mac": "blocked", "blockedOn": "STU"},
+    {"id": "local.graphics.tileNames.design", "mac": "blocked", "blockedOn": "STU"},
     {"id": "automation.autoAssignInputs.set", "mac": "supported"},
     {"id": "automation.lowerThirds.set", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "automation.captions.set", "mac": "supported"},

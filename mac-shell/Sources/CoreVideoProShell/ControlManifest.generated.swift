@@ -648,6 +648,11 @@ enum ControlManifestGenerated {
             action: ControlAction(id: "ui.edit.back", title: "Back from editor", description: "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.", params: []),
             availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
+            action: ControlAction(id: "local.graphics.tileNames.design", title: "Design tile names", description: "Open the Tile names row's name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row's current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Refused when there is no Tile names row.", params: [
+                ControlParam(name: "variant", type: .string, required: false, description: "full | compact"),
+            ]),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ControlManifestEntry(
             action: ControlAction(id: "automation.autoAssignInputs.set", title: "Auto-assign inputs", description: "Toggle auto-assigning roster participants to Show Inputs.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),

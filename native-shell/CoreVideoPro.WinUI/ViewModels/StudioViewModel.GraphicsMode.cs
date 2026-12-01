@@ -105,7 +105,8 @@ public sealed partial class StudioViewModel
     public void OpenGraphicInDesign(string rowId)
     {
         GraphicsDesignAdvanced = false; GraphicsMode = GraphicsModeDesign; ActiveTab = StudioTab.Overlays;
-        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && GraphicsDesignForRow(row) is not null) {
+        // The Tile names row opens its look editor even with designed plates (W3): Design tile names… is the way into the Designer.
+        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && row.Kind != GraphicsPlaylistRow.TileNames && GraphicsDesignForRow(row) is not null) {
             _ = OpenRowDesignAsync(row);
             return;
         }

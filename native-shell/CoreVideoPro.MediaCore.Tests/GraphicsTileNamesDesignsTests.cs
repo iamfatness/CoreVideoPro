@@ -236,6 +236,20 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
         Assert.Null(Row("tile-names").TileCompact);
     }
 
+    /// <summary>W3 Task 3.7 (carry-over c): with no edits the workflow's own "No design changes to save." is an intermediate step; Save to
+    /// Tile names answers once, with the final result only, so the Designer's status line never shows the Ok text before the refusal.</summary>
+    [Fact] public async Task SaveToRowWithNoEditsAnswersOnlyTheFinalRefusal()
+    {
+        _bytes["full"] = 0;
+        Assert.True((await designs.OpenAsync("tile-names")).Ok);
+        Assert.Null(_session.Draft!.Scratch);
+        var result = await designs.SaveToRowAsync("tile-names");
+        Assert.False(result.Ok);
+        Assert.Equal("Tile names: the core has not measured this plate yet. Try Save again in a moment. Nothing was saved.", result.Message);
+        Assert.DoesNotContain("No design changes", result.Message);
+        Assert.Null(Row("tile-names").TileCompact);
+    }
+
     [Fact] public async Task SaveToRowInstallsThePartnerFirstWhenTheCoreLacksIt()
     {
         Assert.True((await designs.OpenAsync("tile-names")).Ok);

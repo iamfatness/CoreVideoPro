@@ -46,6 +46,55 @@ public sealed partial class GraphicsBuilderControl
     private readonly ToggleButton[] _tileSizeButtons = GraphicsTileNamesLook.SizeChoices.Select(c => Segment(c.Label, c.Id)).ToArray();
     private bool TileMode => _kindId == GraphicsBuilder.TileNamesKind.Id;
 
+    // ---- Designing tile names (W3) -----------------------------------------------------------
+    // The look editor's way into the Designer (Design tile names…) and, on a row with designed plates, what picking a look does.
+    private StackPanel _lookStep = null!;
+    private readonly StackPanel _tileDesignEntry = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly Button _designTileNames = StudioBrushes.AccentButton(GraphicsTileNamesLook.DesignTileNames);
+    private readonly TextBlock _tileDesignLine = Note("");
+    private readonly TextBlock _startFromLookNote = Note(GraphicsTileNamesLook.StartFromLookNote);
+
+    private FrameworkElement BuildTileNamesDesignEntry()
+    {
+        _designTileNames.HorizontalAlignment = HorizontalAlignment.Stretch;
+        AutomationProperties.SetAutomationId(_designTileNames, "BuilderTileNamesDesignButton");
+        AutomationProperties.SetName(_designTileNames, "Design tile names");
+        ToolTipService.SetToolTip(_designTileNames, "Design the plate yourself in the Designer: a full plate for big tiles and a compact one for small tiles, starting from this look.");
+        _designTileNames.Click += async (_, _) => await DesignTileNamesAsync();
+        _tileDesignEntry.Children.Add(_designTileNames); _tileDesignEntry.Children.Add(_tileDesignLine);
+        _startFromLookNote.Tag = "tile-names-start-from-look-note"; _startFromLookNote.Visibility = Visibility.Collapsed;
+        _startFromLookNote.Foreground = StudioBrushes.Text;
+        return _tileDesignEntry;
+    }
+
+    /// <summary>In the Tile names editor: the Design tile names… entry, the looks heading "Start from a look", and (on a row with designed
+    /// plates) the note that picking a look replaces them. Written in place.</summary>
+    private void RefreshTileNamesDesignEntry()
+    {
+        var tile = TileMode;
+        var designed = tile && Rows.FirstOrDefault(r => r.Id == _editingRowId) is { } row && GraphicsTileNamesLook.HasDesignedPlates(row);
+        var entry = tile ? Visibility.Visible : Visibility.Collapsed;
+        if (_tileDesignEntry.Visibility != entry) _tileDesignEntry.Visibility = entry;
+        var line = designed ? "This row uses your designed plates. Design tile names… edits them; colours, place, size and motion here still apply."
+            : "Or design the full and compact plates yourself, starting from this look.";
+        if (_tileDesignLine.Text != line) _tileDesignLine.Text = line;
+        var note = designed ? Visibility.Visible : Visibility.Collapsed;
+        if (_startFromLookNote.Visibility != note) _startFromLookNote.Visibility = note;
+        var heading = (TextBlock)_lookStep.Children[1];
+        var text = tile ? GraphicsTileNamesLook.StartFromLookHeading.ToUpperInvariant() : "PICK A STYLE";
+        if (heading.Text != text) { heading.Text = text; AutomationProperties.SetName(heading, tile ? GraphicsTileNamesLook.StartFromLookHeading : "Pick a style"); }
+    }
+
+    /// <summary>Design tile names… from the look editor. Unsaved look changes would be lost when the Designer takes the private draft, so
+    /// they are refused with the way out instead.</summary>
+    private async Task DesignTileNamesAsync()
+    {
+        if (_attached is not { } studio) return;
+        if (_dirty) { _status.Text = "Your look changes are not saved. Save changes first (or New graphic to drop them), then Design tile names…."; return; }
+        var result = await studio.OpenTileNamesDesignAsync();
+        if (!result.Ok) _status.Text = result.Message;
+    }
+
     private static System.Text.Json.JsonElement TileSample() =>
         System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["name"] = "Ada Otieno", ["title"] = "Head of Engineering" });
 

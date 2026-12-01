@@ -1383,10 +1383,37 @@ designed in the Designer like any graphic).** `GraphicsTileNamesDesigns` owns th
 - **Delete** of a linked design the row does not pin clears the partner's link in the same write; **Duplicate** drops the link and the
   `metadata.tileName` stamp, so a duplicate is a free design.
 
-**Designing tile names (W3).** "Design tile names…" on the Tile names row (the rail's row menu, Manage and the Tile names look editor;
-the buttons land with W3 Task 3.7) opens the Designer on the row's plate through `GraphicsTileNamesDesigns.OpenAsync`. The plate is
-**two linked designs**, full and compact, switched with `SwitchAsync`, both seeded from the row's current pack look. Save to Tile names
-checks the open plate, then pins both (`TemplateId/Version` = full, `TileCompact` = compact).
+**Designing tile names (W3).** "Design tile names…" on the Tile names row opens the Designer on the row's plate through
+`GraphicsTileNamesDesigns.OpenAsync` (`StudioViewModel.OpenTileNamesDesignAsync`). The plate is **two linked designs**, full and
+compact, switched with `SwitchAsync`, both seeded from the row's current pack look. Save to Tile names checks the open plate, then pins
+both (`TemplateId/Version` = full, `TileCompact` = compact).
+- **Entry points (Task 3.7).** The row menu (rail and Manage) item "Design tile names…" (`local.graphics.tileNames.design`, handled by
+  the row's owner); the "Design tile names…" button in the Manage inspector of the Tile names row (automation id
+  `TileNamesDesignButton`); the same button at the top of the Tile names look editor (`BuilderTileNamesDesignButton`; refused with the
+  way out while the editor holds unsaved look changes, because the Designer takes the private draft). The control action
+  `local.graphics.tileNames.design [variant]` (full by default, or compact; UI only, never changes Program; Mac blocked, STU) opens the
+  same thing from Companion, OSC or HTTP. With no Tile names row it is refused with "There is no Tile names row yet. …".
+- **Edit design… stays the look editor.** On the Tile names row, Edit design…, the rail's EDIT and an edit link open the look editor
+  even when the row pins designs (`OpenGraphicInDesign` skips the design jump for Tile names; the row menu's Edit design… never carries
+  an `edit://design` link for it). The plates themselves are Design tile names….
+- **The Designer in tile mode.** While the draft is a linked plate (`GraphicsTileNamesDesigns.CurrentVariant` not null) a tab strip
+  under the header shows **Full plate** / **Compact plate** (`DesignerTileVariantFull` / `DesignerTileVariantCompact`; the open one has
+  accent text and border and UI Automation item status "Selected"; built once, visibility toggled). A tab opens the partner design;
+  the plate left keeps its unsaved edits. The save action reads **Save to Tile names** (`DesignerSaveToTileNames`) and calls
+  `SaveToRowAsync`; Save, Save to playlist and Use for Zoom lower thirds are hidden, because a plate reaches the row only this way. The
+  status line shows **only the final result** (coordinator carry-over, review of Task 3.4): nothing is written while the save runs (the
+  button reads "Saving…"), so "No design changes to save." or a "Saving…" line never flickers before a refusal. Success reads "Saved.
+  Tile names use the new design now." (or `TileNamesLookShowAgain` while a plate is up); every refusal below lands there.
+- **The look editor on a designed row.** The looks heading reads "Start from a look" (`StartFromLookHeading`, shown in the step
+  heading's capitals) and, on a row with designed plates (`HasDesignedPlates`), `StartFromLookNote` sits under it. A save goes through
+  `GraphicsTileNamesLook.EditorSave`: the same look (colours, place, size, motion edited) keeps the compact pin; a picked look is
+  `FromLook` and replaces the pair. Its size check is `EditorBudgetRefusal`: a designed row uses the designs' measured
+  `plateAdmissionBytes` with `GraphicsTileNamesDesign.BudgetRefusal` (unmeasured or unlisted refuses honestly); a pack row keeps the
+  heaviest pack's measured figure. Manage's "Tile name style" picker on a designed row reads "Your designed plates", shows the same note,
+  and a pick there is `FromLook` too.
+- **Probe:** `tile-names-designer` in the graphics layout probe (a stand-in core answers the template installs through
+  `StudioViewModel.GraphicsDesignCoreForProbe`). Captures `tile-names-designer-{full,compact,refusal}-{1360x768,1600x900,1080p}.png`,
+  `tile-names-look-editor-start-from-a-look-{1360x768,1080p}.png` and `tile-names-designer-manage-entry.png`.
 - **Contract and budget refusals** (`GraphicsTileNamesDesign`, Task 3.3, nothing saved on any of them): not a lower third, "Tile names: a
   name plate must be a lower third design. Nothing was saved."; no `name` text variable, "Tile names: the plate needs a text variable
   called name (each person's name goes there). Add it under Variables, then save again."; a required `title`, "Tile names: title must be

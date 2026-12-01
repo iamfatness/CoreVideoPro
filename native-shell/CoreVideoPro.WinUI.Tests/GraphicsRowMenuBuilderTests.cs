@@ -313,4 +313,32 @@ public sealed class GraphicsRowMenuBuilderTests
         Assert.Empty(ContextMenuSafety.Violations(off.Concat(on)));
         Assert.Equal("Tile names rows always use the Tile names slot", off.Single(i => i.Text == "Slot").DisabledReason);
     }
+
+    /// <summary>W3 Task 3.7: the Tile names row's plates are designed in the Designer. The row menu offers Design tile names… (UI only,
+    /// <c>local.graphics.tileNames.design</c>, full plate) right after Edit design…, and only on the Tile names row; Edit design… keeps
+    /// opening the look editor even when the row pins designs (never an <c>edit://design</c> jump).</summary>
+    [Fact]
+    public void TileNamesRowOffersDesignTileNamesAndEditDesignStaysTheLookEditor()
+    {
+        var row = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "design-plate-a1b2c3", TemplateVersion = 2,
+            TileCompact = new GraphicsTemplateRef("design-plate-compact-d4e5f6", 2) };
+        foreach (var items in new[] { GraphicsRowMenuBuilder.BuildItems(row, false, false, false, designId: "design-plate-a1b2c3"), GraphicsRowMenuBuilder.BuildItems(row, true, false, true, designId: "design-plate-a1b2c3") })
+        {
+            Assert.Equal(["Edit text…", "Edit design…", "Design tile names…", "Slot"], items.Select(i => i.Text).SkipWhile(t => t != "Edit text…").Take(4));
+            var design = items.Single(i => i.Text == "Design tile names…");
+            Assert.True(design.Enabled);                                           // on air too: it only opens the Designer
+            Assert.Equal("local.graphics.tileNames.design", design.ActionId);
+            Assert.Equal(GraphicsPlayoutActions.TileNamesDesign, design.ActionId);
+            Assert.Equal(ContextMenuRoute.Local, ContextMenuDispatcher.RouteOf(design.ActionId));
+            Assert.Equal(new object?[] { "full" }, design.Args);
+            var edit = items.Single(i => i.Text == "Edit design…");
+            Assert.Equal(GraphicsRowMenuBuilder.EditDesign, edit.ActionId);
+            Assert.Equal(new object?[] { "tile-names" }, edit.Args);
+            Assert.Empty(ContextMenuSafety.Violations(items));
+            Assert.Equal(items.Count(i => !i.Separator), ContextMenuKeys.AssignAccessKeys(items).Where(i => !i.Separator).Select(i => i.AccessKey).Distinct().Count());
+        }
+        Assert.DoesNotContain(GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false), i => i.ActionId == GraphicsRowMenuBuilder.DesignTileNames);
+        // An ordinary design row still jumps to its design.
+        Assert.Equal(ContextMenuDispatcher.EditOpen, GraphicsRowMenuBuilder.BuildItems(Title() with { TemplateId = "design-x-a1b2c3" }, false, false, false, designId: "design-x-a1b2c3").Single(i => i.Text == "Edit design…").ActionId);
+    }
 }

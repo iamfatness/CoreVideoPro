@@ -199,4 +199,86 @@ public sealed class GraphicsTileNamesLookTests
 
     [Fact] public void StartFromLookNoteSaysTheDesignsAreKept() =>
         Assert.Equal("Picking a look replaces the designed plates on this row. Your designs stay under Your designs.", GraphicsTileNamesLook.StartFromLookNote);
+
+    // ---- W3 Task 3.7: the look editor on a designed row (coordinator carry-overs a and b) --------------------------------------
+    private static NativeGraphicsTemplate DesignFull(long bytes = 1_000_000) => Template("design-plate-a1b2c3", "", "", "full") with { TemplateVersion = 4, PlateAdmissionBytes = bytes };
+    private static NativeGraphicsTemplate DesignCompact(long bytes = 500_000) => Template("design-plate-compact-d4e5f6", "", "", "compact", "name") with { TemplateVersion = 3, PlateAdmissionBytes = bytes };
+    private static NativeGraphicsState DesignedCatalog(long fullBytes = 1_000_000, long compactBytes = 500_000) => Catalog() with {
+        Templates = [.. Catalog().Templates, DesignFull(fullBytes), DesignCompact(compactBytes)] };
+
+    /// <summary>The editor's save, as the Builder makes it: RowFrom on the draft's look, then <see cref="GraphicsTileNamesLook.EditorSave"/>.</summary>
+    private static GraphicsPlaylistRow EditorSave(GraphicsPlaylistRow existing, NativeGraphicsTemplate look, NativeGraphicsPlacement? placement = null, IReadOnlyDictionary<string, string>? overrides = null,
+        NativeGraphicsAnimations? motion = null, double? speed = null) =>
+        GraphicsTileNamesLook.EditorSave(existing, GraphicsBuilder.RowFrom(GraphicsBuilder.TileNamesKind, look, Draft(look, placement, overrides), existing.Name, existing.Hotkey, 0, false,
+            [existing], existing, motion ?? existing.Motion, null, null, speed ?? existing.MotionSpeed), look);
+
+    [Fact] public void EditorSaveKeepsTheCompactPinForSizeColourPlaceAndMotionEdits()
+    {
+        var row = DesignedRow; var full = DesignFull();
+        foreach (var saved in new[] {
+            EditorSave(row, full, GraphicsTileNamesLook.Placement("upper-right", 0.85)),                                                     // size
+            EditorSave(row, full, row.Placement, new Dictionary<string, string> { [GraphicsPalette.Accent] = "#FF0000FF" }),                  // colour
+            EditorSave(row, full, GraphicsTileNamesLook.Placement("lower-left", 1.15)),                                                      // place
+            EditorSave(row, full, row.Placement, motion: GraphicsBuilder.MotionFor("fade", 300), speed: 2) })                                // motion
+        {
+            Assert.Equal(row.TileCompact, saved.TileCompact);
+            Assert.Equal((row.TemplateId, row.TemplateVersion), (saved.TemplateId, saved.TemplateVersion));
+            Assert.Equal(GraphicsPlaylistRow.TileNames, saved.Kind);
+            var pair = GraphicsTileNames.Templates(saved, DesignedCatalog().Templates);
+            Assert.Equal(("design-plate-a1b2c3", "design-plate-compact-d4e5f6"), (pair.Full, pair.Compact));
+        }
+    }
+
+    [Fact] public void EditorSaveOfAPickedLookIsStartFromALook()
+    {
+        var row = DesignedRow; var news = Catalog().Templates.Single(t => t.TemplateId == "news-signal-tile-name");
+        var saved = EditorSave(row, news, row.Placement, row.BrandOverrides);
+        Assert.Null(saved.TileCompact);
+        Assert.Equal(("news-signal-tile-name", 1), (saved.TemplateId, saved.TemplateVersion));
+        Assert.Equal(GraphicsTileNamesLook.FromLook(saved, news), saved);
+        var pair = GraphicsTileNames.Templates(saved, Catalog().Templates);
+        Assert.Equal(("news-signal-tile-name", "news-signal-tile-name-compact"), (pair.Full, pair.Compact));
+    }
+
+    [Fact] public void EditorSaveOnAPackRowNeverInventsACompactPin()
+    {
+        var row = TileRow; var talk = Catalog().Templates.Single(t => t.TemplateId == "talk-studio-tile-name");
+        Assert.Null(EditorSave(row, talk, GraphicsTileNamesLook.Placement("upper-left", 1)).TileCompact);
+        Assert.False(GraphicsTileNamesLook.HasDesignedPlates(row));
+        Assert.True(GraphicsTileNamesLook.HasDesignedPlates(DesignedRow));
+    }
+
+    [Fact] public void EditorBudgetUsesTheDesignsMeasuredPlateBytes()
+    {
+        // 16 x (1,000,000 + 500,000) = 22.9 MiB at M; x 1.15^2 still fits.
+        Assert.Null(GraphicsTileNamesLook.EditorBudgetRefusal(DesignedRow, DesignedCatalog(), 1.15));
+        // A heavy design: 16 x (2,500,000 + 1,500,000) x 1.15^2 = 80.7 MiB, refused with the design wording (not the pack figure).
+        var refusal = GraphicsTileNamesLook.EditorBudgetRefusal(DesignedRow, DesignedCatalog(2_500_000, 1_500_000), 1.15);
+        Assert.Equal(GraphicsTileNamesDesign.BudgetRefusal(2_500_000, 1_500_000, 1.15), refusal);
+        Assert.StartsWith("Tile names: these plates would need 80.7 MiB", refusal);
+        // The same heavy design fits at S: the measured bytes decide, not the heaviest pack.
+        Assert.Null(GraphicsTileNamesLook.EditorBudgetRefusal(DesignedRow, DesignedCatalog(2_500_000, 1_500_000), 0.85));
+    }
+
+    [Theory]
+    [InlineData(0, 500_000)]
+    [InlineData(1_000_000, 0)]
+    public void EditorBudgetRefusesAnUnmeasuredDesign(long fullBytes, long compactBytes) =>
+        Assert.Equal("Tile names: the core has not measured this plate yet. Try Save again in a moment. Nothing was saved.",
+            GraphicsTileNamesLook.EditorBudgetRefusal(DesignedRow, DesignedCatalog(fullBytes, compactBytes), 1));
+
+    [Fact] public void EditorBudgetRefusesADesignTheCoreDoesNotListAsUnmeasured() =>
+        Assert.Equal(GraphicsTileNamesDesign.BudgetRefusal(0, 0, 1), GraphicsTileNamesLook.EditorBudgetRefusal(DesignedRow, Catalog(), 1));
+
+    [Fact] public void EditorBudgetOnAPackRowKeepsThePackFigure()
+    {
+        Assert.Equal(GraphicsTileNamesLook.BudgetRefusal(1.15), GraphicsTileNamesLook.EditorBudgetRefusal(TileRow, Catalog(), 1.15));
+        Assert.Null(GraphicsTileNamesLook.EditorBudgetRefusal(TileRow, null, 1));
+    }
+
+    [Fact] public void StartFromALookHeadingAndDesignEntryPointWords()
+    {
+        Assert.Equal("Start from a look", GraphicsTileNamesLook.StartFromLookHeading);
+        Assert.Equal("Design tile names…", GraphicsTileNamesLook.DesignTileNames);
+    }
 }

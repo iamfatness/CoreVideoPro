@@ -205,6 +205,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             if(catalog.Any(t=>t.Pack is not null)) await CheckPackBuilderAsync(page, studio, checks, directory);
             if(catalog.Any(t=>t.TemplateId=="compact-solid")) await CheckEditRoundTripAsync(page, studio, checks);
             if(catalog.Count(t=>t.TileName=="full")>=2) await CheckTileNamesEditorAsync(page, studio, checks, directory);
+            if(catalog.Count(t=>t.TileName=="full")>=2) await CheckTileNamesDesignerAsync(page, studio, checks, directory);
             var workspace = Descendants(page).OfType<GraphicsWorkspaceControl>().Single();
             await Eventually(()=>Descendants(workspace).OfType<Image>().Count(i=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(i).StartsWith("Show template reference: ",StringComparison.Ordinal) && i.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage {PixelWidth:320})==4);
             foreach(var name in GraphicsShowStarters.All.Select(s=>s.Name)) {

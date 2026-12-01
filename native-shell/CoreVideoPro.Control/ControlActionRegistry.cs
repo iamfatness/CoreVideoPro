@@ -350,6 +350,8 @@ public static class ControlActionRegistry
             new("ui.edit.open", "Open editor", "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.",
                 new[] { new ControlParam("target", s, true, "edit://<kind>/<id>") }),
             new("ui.edit.back", "Back from editor", "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to."),
+            new("local.graphics.tileNames.design", "Design tile names", "Open the Tile names row's name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row's current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Refused when there is no Tile names row.",
+                new[] { new ControlParam("variant", s, false, "full | compact") }),
 
             // ---- Automation -------------------------------------------------------------
             new("automation.autoAssignInputs.set", "Auto-assign inputs", "Toggle auto-assigning roster participants to Show Inputs.",

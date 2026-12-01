@@ -848,6 +848,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         {
             [GraphicsRowMenuBuilder.EditText] = _ => { Select(row.Id); return Task.CompletedTask; },
             [GraphicsRowMenuBuilder.EditDesign] = _ => { studio.OpenGraphicInDesign(row.Id); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.DesignTileNames] = async args => {
+                var opened = await GraphicsPlayoutActions.OpenTileNamesDesignAsync(studio, args.Count > 0 ? args[0] as string ?? "" : "");
+                if (!opened.Ok) _status.Text = opened.Error ?? "";
+            },
             [GraphicsRowMenuBuilder.Duplicate] = _ => DuplicateRowAsync(row),
             [GraphicsRowMenuBuilder.Export] = _ => ExportWithPickerAsync(row.Id),
             [GraphicsRowMenuBuilder.Remove] = _ => RemoveRowAsync(row),
