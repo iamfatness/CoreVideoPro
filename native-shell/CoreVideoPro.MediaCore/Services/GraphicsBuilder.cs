@@ -182,7 +182,8 @@ public static partial class GraphicsBuilder
     public static IReadOnlyList<GraphicsPlaylistVariant> ParseNamesList(string text, IReadOnlyList<GraphicsPlaylistVariant>? existing = null, IReadOnlyCollection<string>? variableIds = null)
     {
         var result = new List<GraphicsPlaylistVariant>(); var used = new HashSet<string>(StringComparer.Ordinal);
-        var lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
+        // A WinUI TextBox hands each line break back as a lone '\r' (edit round trip, 2026-11-30): every break style splits a line.
+        var lines = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         var columns = NameListColumns(lines, variableIds);
         var first = true;
         foreach (var raw in lines) {
