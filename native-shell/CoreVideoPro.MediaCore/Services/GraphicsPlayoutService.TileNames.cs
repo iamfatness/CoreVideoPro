@@ -101,7 +101,15 @@ public sealed partial class GraphicsPlayoutService
         lock (_tileLock) staging = (_tileExtraSkips.GetValueOrDefault(rowId) ?? []).GroupBy(s => s.SourceId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Reason, StringComparer.Ordinal);
         var state = Observed();
         string TileState(string sourceId) => state?.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(rowId, sourceId))?.Tile?.State ?? "";
-        var people = GraphicsTileNames.People(_tileCandidates, row.HiddenSourceIds ?? [], staging, TileState);
+        // S10: what a plate steps aside for, by that graphic's row name (else its label, else its id).
+        string Aside(string sourceId)
+        {
+            var aside = state?.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(rowId, sourceId))?.Tile?.AsideFor ?? "";
+            if (aside.Length == 0) return "";
+            if (RowOf(aside) is { } other) return other.Name;
+            return state?.Instances.FirstOrDefault(i => i.InstanceId == aside) is { Label.Length: > 0 } labelled ? labelled.Label : aside;
+        }
+        var people = GraphicsTileNames.People(_tileCandidates, row.HiddenSourceIds ?? [], staging, TileState, Aside, TileRecency);
         // Review fix round 2: a person whose new title waits for the next Show says so on their line.
         var waiting = TitlesWaitingForShow(rowId).Select(p => p.SourceId).ToHashSet(StringComparer.Ordinal);
         return waiting.Count == 0 ? people : [.. people.Select(p => waiting.Contains(p.SourceId) ? p with { PendingText = GraphicsOperateWords.TitleWaitsForShow } : p)];
@@ -135,6 +143,23 @@ public sealed partial class GraphicsPlayoutService
 
     public IReadOnlyList<GraphicsTileNamePlate> PlatesOf(string rowId) { lock (_tileLock) return _tileByRow.TryGetValue(rowId, out var entry) ? entry.Plates : []; }
 
+    /// <summary>S15: when each person's plate was last drawn on Program (a snapshot sequence; larger = more recent). Past the 16-plate cap the
+    /// least recently visible person gives up their pre-created plate first.</summary>
+    private readonly Dictionary<string, long> _tileLastVisible = new(StringComparer.Ordinal);
+    private long _tileVisibleTick;
+    private long TileRecency(string sourceId) { lock (_tileLastVisible) return _tileLastVisible.GetValueOrDefault(sourceId); }
+
+    /// <summary>Called from every snapshot: stamps each person whose plate is drawn now.</summary>
+    private void ObserveTileVisibility(NativeGraphicsState state)
+    {
+        lock (_tileLastVisible)
+        {
+            _tileVisibleTick++;
+            foreach (var instance in state.Instances)
+                if (instance.Tile is { Drawn: true } && instance.Binding?.SourceId is { Length: > 0 } source) _tileLastVisible[source] = _tileVisibleTick;
+        }
+    }
+
     // ---- who ---------------------------------------------------------------------------
     /// <summary>The routed people now (the view model's candidates). Resolves every Tile names row's plates with its hidden people.</summary>
     public void ObserveTileNames(IReadOnlyList<GraphicsTileNameCandidate> candidates)
@@ -149,7 +174,7 @@ public sealed partial class GraphicsPlayoutService
         var rows = Playlist.Where(IsTileNamesRow).ToArray();
         lock (_tileLock) {
             foreach (var gone in _tileByRow.Keys.Where(k => rows.All(r => r.Id != k)).ToArray()) { _tileByRow.Remove(gone); _tileExtraSkips.Remove(gone); }
-            foreach (var row in rows) _tileByRow[row.Id] = GraphicsTileNames.Resolve(_tileCandidates, row.HiddenSourceIds ?? []);
+            foreach (var row in rows) _tileByRow[row.Id] = GraphicsTileNames.Resolve(_tileCandidates, row.HiddenSourceIds ?? [], TileRecency);
         }
         PublishTileSkips(rows);
     }
@@ -410,6 +435,8 @@ public sealed partial class GraphicsPlayoutService
         if (mine.Any(i => IsUp(i) || i.CueRevision > 0 || i.ShowPending) || ShowsPending(row.Id).Count > 0) return true;
         if (row.SceneTies is not { } ties) return false;
         if (ties.Mode == GraphicsSceneTies.Only) return ties.Scenes.Count > 0;
+        // Solo names S12: an "All except" Tile names row follows every scene a cut can enter, so its plates stay pre-created like Only in.
+        if (GraphicsSceneTieRules.Follows(row)) return true;
         if (CurrentSceneIds?.Invoke() is not { } current) return false;
         var excepted = ties.Scenes.Select(t => t.SceneId).ToHashSet(StringComparer.Ordinal);
         return current.Any(id => !excepted.Contains(id));

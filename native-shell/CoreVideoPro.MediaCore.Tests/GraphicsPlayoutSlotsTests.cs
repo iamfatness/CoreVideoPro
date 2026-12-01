@@ -372,7 +372,7 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         Assert.True(result.Accepted, result.Reason);
         var body = Commands.Single(c => c.Action == "graphics.slots.configure").Body;
         Assert.Equal("overlap", body.GetProperty("replaceTiming").GetString());
-        Assert.True(body.GetProperty("lowerThirdSuspendsTileNames").GetBoolean());
+        Assert.False(body.GetProperty("lowerThirdSuspendsTileNames").GetBoolean()); // the shell default since solo names S10
         Assert.False(body.TryGetProperty("instanceId", out _));
     }
 

@@ -62,12 +62,14 @@ public static class GraphicsSlots
     };
 }
 
-/// <summary>Per-show slot settings, saved in the show document. Defaults match the core's.</summary>
+/// <summary>Per-show slot settings, saved in the show document. The core defaults "Lower third hides tile names" on for a shell that never
+/// configures; the shell defaults it off (solo names ruling S10, 2026-11-30) and always sends it.</summary>
 public sealed record GraphicsSlotSettings
 {
     public string ReplaceTiming { get; init; } = GraphicsSlots.Overlap;
     /// <summary>Governs both directions of the Lower third / Tile names interaction (wire key
-    /// <c>lowerThirdSuspendsTileNames</c>).</summary>
-    public bool LowerThirdSuspendsTileNames { get; init; } = true;
+    /// <c>lowerThirdSuspendsTileNames</c>). Off by default since solo names S10: a lower third makes only the plates it names or covers step
+    /// aside; on is the old global rule, kept for back-compat.</summary>
+    public bool LowerThirdSuspendsTileNames { get; init; } = false;
     [JsonIgnore] public bool IsValid => ReplaceTiming is not null && GraphicsSlots.ReplaceTimings.Contains(ReplaceTiming, StringComparer.Ordinal);
 }

@@ -63,8 +63,22 @@ public static class TileNamesSceneMigration
     /// except row (neither enters on a cut) becomes Only this scene, and nothing wider. Off: an Only row loses the scene (when that empties
     /// it, the row becomes untied: manual Show only); any other row already reads off and is left as it is. A full list (16 scenes) is left
     /// as it is.</summary>
+    /// Solo names S12: on an "All except" row (names on for every scene) on removes the scene from the exceptions and off adds it (a full
+    /// list of 16 is left as it is); with no row, on adds one for every scene.
     public static IReadOnlyList<GraphicsPlaylistRow> ToggleTie(IReadOnlyList<GraphicsPlaylistRow> rows, string sceneId, string sceneName, bool on, Func<string> defaultTileNameTemplate)
     {
+        var current = rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        if (current is null && on)
+            return [.. rows, new GraphicsPlaylistRow { Id = rows.Any(r => r.Id == "tile-names") ? "tile-names-" + Guid.NewGuid().ToString("N")[..6] : "tile-names", Kind = GraphicsPlaylistRow.TileNames,
+                Name = "Tile names", TemplateId = defaultTileNameTemplate(), TemplateVersion = 1, SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } }];
+        if (current is { SceneTies: { Mode: GraphicsSceneTies.Except } except })
+        {
+            var listed = except.Scenes.Any(s => s.SceneId == sceneId);
+            if (on == !listed) return rows;
+            if (!on && except.Scenes.Count >= GraphicsSceneTies.MaxScenes) return rows;
+            var scenes = on ? except.Scenes.Where(s => s.SceneId != sceneId).ToArray() : [.. except.Scenes, new GraphicsSceneTie(sceneId, Clamp(sceneName))];
+            return Replace(rows, current, current with { SceneTies = except with { Scenes = scenes } });
+        }
         if (on) return Add(rows, sceneId, sceneName, defaultTileNameTemplate) ?? rows;
         if (rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { SceneTies: { Mode: GraphicsSceneTies.Only } ties } row) return rows;
         var kept = ties.Scenes.Where(s => s.SceneId != sceneId).ToArray();
@@ -72,11 +86,12 @@ public static class TileNamesSceneMigration
         return Replace(rows, row, row with { SceneTies = kept.Length == 0 ? null : ties with { Scenes = kept } });
     }
 
-    /// <summary>True exactly when a cut into this scene enters the Tile names row: the row is "Only in" and lists the scene. An untied row
-    /// (manual Show only), an "All except" row (global) and no row read false. This is the Sources switch and <c>previewTilesNamesOn</c>.</summary>
+    /// <summary>True exactly when a cut into this scene enters the Tile names row: an "Only in" row that lists the scene, or (solo names S12)
+    /// an "All except" row that does not except it. An untied row (manual Show only) and no row read false. This is the Sources switch, the
+    /// Scene menu's "Name people on screen" and <c>previewTilesNamesOn</c>.</summary>
     public static bool Tied(IReadOnlyList<GraphicsPlaylistRow> rows, string sceneId) =>
-        rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is { SceneTies: { Mode: GraphicsSceneTies.Only } ties } &&
-        ties.Scenes.Any(s => s.SceneId == sceneId);
+        rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is { SceneTies: { } ties } &&
+        (ties.Mode == GraphicsSceneTies.Only ? ties.Scenes.Any(s => s.SceneId == sceneId) : ties.Scenes.All(s => s.SceneId != sceneId));
 
     /// <summary>Scenes whose legacy per-tile name line (<c>NameEachTile</c>) can be turned off now, after the migration flag is set. A scene is
     /// covered only when a cut into it would enter the row: the Tile names row lists it in Only (an untied row enters on no cut, and an All
@@ -87,7 +102,7 @@ public static class TileNamesSceneMigration
         string? programSceneId, bool tilePlatesOnProgram)
     {
         if (rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { } row) return [];
-        bool Covered(string id) => row.SceneTies is { Mode: GraphicsSceneTies.Only } only && only.Scenes.Any(s => s.SceneId == id);
+        bool Covered(string id) => Tied(rows, id);
         return scenes.Where(s => s.NameEachTile && (s.SceneId == programSceneId ? tilePlatesOnProgram : Covered(s.SceneId))).Select(s => s.SceneId).ToArray();
     }
 

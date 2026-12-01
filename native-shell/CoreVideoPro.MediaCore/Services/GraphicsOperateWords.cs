@@ -19,6 +19,8 @@ public static class GraphicsOperateWords
     /// <summary>Solo names ruling S7: a Lower third bound to this person is on Program while "Lower third hides tile names" is off, so the
     /// core draws no plate for them (no double names).</summary>
     public const string NamedByLowerThird = "named by a lower third";
+    /// <summary>Solo names ruling S10: the plate steps aside for a lower third that names this person or covers a solo plate's spot.</summary>
+    public static string StepsAsideFor(string graphic) => $"steps aside for {graphic}";
     public const string FixName = "Fix name…", ShowTileName = "Show tile name", HideTileName = "Hide tile name";
     /// <summary>The Source menu's entry (it also names what the fix is for) and the reason it is disabled without a Tile names row.</summary>
     public const string FixNameForTileNames = "Fix name (for tile names)…";

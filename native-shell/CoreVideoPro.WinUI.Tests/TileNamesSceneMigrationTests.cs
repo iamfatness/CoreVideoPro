@@ -111,24 +111,29 @@ public sealed class TileNamesSceneMigrationTests
         var rows = TileNamesSceneMigration.ToggleTie([Row("lt", GraphicsPlaylistRow.Title)], "s1", "Gallery", true, Style);
         var tile = Assert.Single(rows, r => r.Kind == GraphicsPlaylistRow.TileNames);
         Assert.Equal(("tile-names", "minimal-line-tile-name"), (tile.Id, tile.TemplateId));
-        Assert.Equal(GraphicsSceneTies.Only, tile.SceneTies!.Mode);
-        Assert.Equal("Gallery", tile.SceneTies.Scenes.Single().SceneName);
+        // Solo names S12: names default on for every scene, so the new row is "All except" nothing.
+        Assert.Equal(GraphicsSceneTies.Except, tile.SceneTies!.Mode);
+        Assert.Empty(tile.SceneTies.Scenes);
+        Assert.True(TileNamesSceneMigration.Tied(rows, "s1"));
         // Off with no row creates nothing.
         var none = new[] { Row("lt", GraphicsPlaylistRow.Title) };
         Assert.Same(none, TileNamesSceneMigration.ToggleTie(none, "s1", "Gallery", false, Style));
     }
 
     [Fact]
-    public void ToggleTieOnAnExceptRowMakesItOnlyThisScene()
+    public void ToggleTieOnAnExceptRowTakesTheSceneOutOfItsExceptions()
     {
+        // Solo names S12 (supersedes P4's "on makes it Only this scene"): a Tile names "All except" row follows every scene but its exceptions.
         var except = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("except", "s1", "s2")) };
-        Assert.False(TileNamesSceneMigration.Tied(except, "s1"));   // a global row never enters on a cut
-        var on = TileNamesSceneMigration.ToggleTie(except, "s3", "Three", true, Style);
-        Assert.Equal(GraphicsSceneTies.Only, on.Single().SceneTies!.Mode);
-        Assert.Equal(["s3"], on.Single().SceneTies!.Scenes.Select(s => s.SceneId));
-        Assert.True(TileNamesSceneMigration.Tied(on, "s3"));
-        // Off on an All except row already reads off: left as it is.
-        Assert.Same(except, TileNamesSceneMigration.ToggleTie(except, "s1", "One", false, Style));
+        Assert.False(TileNamesSceneMigration.Tied(except, "s1"));
+        Assert.True(TileNamesSceneMigration.Tied(except, "s3"));
+        Assert.Same(except, TileNamesSceneMigration.ToggleTie(except, "s3", "Three", true, Style)); // already on
+        var on = TileNamesSceneMigration.ToggleTie(except, "s1", "One", true, Style);
+        Assert.Equal(GraphicsSceneTies.Except, on.Single().SceneTies!.Mode);
+        Assert.Equal(["s2"], on.Single().SceneTies!.Scenes.Select(s => s.SceneId));
+        Assert.True(TileNamesSceneMigration.Tied(on, "s1"));
+        var off = TileNamesSceneMigration.ToggleTie(except, "s3", "Three", false, Style);
+        Assert.Equal(["s1", "s2", "s3"], off.Single().SceneTies!.Scenes.Select(s => s.SceneId));
     }
 
 }

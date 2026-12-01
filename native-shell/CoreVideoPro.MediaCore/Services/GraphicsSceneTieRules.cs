@@ -22,7 +22,12 @@ public static class GraphicsSceneTieRules
     public static (string Scope, IReadOnlyList<string> SceneIds, IReadOnlyList<string> ExceptSceneIds, bool FollowScene, int TieOrder) Wire(GraphicsPlaylistRow row, int railOrder = 0) =>
         row.SceneTies is not { } ties ? ("global", [], [], false, 0)
         : ties.Mode == GraphicsSceneTies.Only ? ("scene", Ids(ties), [], true, Math.Clamp(railOrder, 0, MaxTieOrder))
-        : ("global", [], Ids(ties), false, 0);
+        // Solo names S12: a Tile names row "All except" follows every scene but its exceptions (a cut enters it), so new scenes are named.
+        : ("global", [], Ids(ties), row.Kind == GraphicsPlaylistRow.TileNames, 0);
+
+    /// <summary>True when a cut can enter the row (the core's follow-scene rule): an "Only in" row, or a Tile names row "All except" (S12).</summary>
+    public static bool Follows(GraphicsPlaylistRow row) =>
+        row.SceneTies is { Mode: GraphicsSceneTies.Only } || row.SceneTies is { Mode: GraphicsSceneTies.Except } && row.Kind == GraphicsPlaylistRow.TileNames;
 
     /// <summary>The core's bound on <c>tieOrder</c> (GraphicsSceneTies.h kMaxTieOrder).</summary>
     public const int MaxTieOrder = 65535;

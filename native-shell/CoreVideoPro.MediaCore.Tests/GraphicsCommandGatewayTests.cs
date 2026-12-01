@@ -315,10 +315,12 @@ public sealed class GraphicsCommandGatewayTests
             Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + bad), Observed, out _, out _, out var error), bad);
             Assert.Equal("invalid-scope", error);
         }
-        // The core's scope rules, mirrored: both id forms, none, global with scenes, and followScene on a global row are refused.
+        // The core's scope rules, mirrored: both id forms, none, and global with scenes are refused. A global row may follow scenes
+        // (solo names S12: Tile names follows every scene but its excepted ones).
         foreach (var bad in new[] { "\"scope\":\"scene\",\"sceneId\":\"a\",\"sceneIds\":[\"b\"]", "\"scope\":\"scene\"", "\"scope\":\"global\",\"sceneIds\":[\"a\"]",
-            "\"scope\":\"global\",\"sceneId\":\"a\"", "\"scope\":\"global\",\"followScene\":true" })
+            "\"scope\":\"global\",\"sceneId\":\"a\"" })
             Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + bad), Observed, out _, out _, out _), bad);
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + "\"scope\":\"global\",\"exceptSceneIds\":[\"s\"],\"followScene\":true"), Observed, out _, out _, out var followError), followError);
         Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"scope\":\"scene\",\"sceneIds\":[" + seventeen + "]"), Observed, out _, out _, out _));
         Assert.Equal(3, sent.Count);
     }

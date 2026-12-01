@@ -414,6 +414,7 @@ public sealed partial class GraphicsPlayoutService
         _observedGraphics = state;
         if (state is null) return;
         RetryTileSyncAfterFailure();
+        ObserveTileVisibility(state);
         if (Strip.CoreEpoch.Length > 0 && Strip.CoreEpoch != state.CoreEpoch) { CancelAllAutoOut(); _clock.Reset(); ForgetAllAutoShown(); }
         PruneAutoShown(state);
         if (state.CoreEpoch.Length > 0) ResetAiredOnEpoch(state.CoreEpoch);

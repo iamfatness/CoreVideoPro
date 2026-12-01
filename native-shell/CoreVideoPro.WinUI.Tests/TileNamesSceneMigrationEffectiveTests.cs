@@ -33,13 +33,16 @@ public sealed class TileNamesSceneMigrationEffectiveTests : IDisposable
     }
 
     [Fact]
-    public void OffOnAnUntiedOrAllExceptRowChangesNothing()
+    public void OffOnAnUntiedRowChangesNothingAndOffOnAnAllExceptRowExceptsTheScene()
     {
         var all = new[] { Row("tn", GraphicsPlaylistRow.TileNames) };
         Assert.Same(all, TileNamesSceneMigration.ToggleTie(all, "s1", "One", false, Style));
+        // Solo names S12: an "All except" row follows s1 (on), so off adds s1 to its exceptions.
         var except = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("except", "s9")) };
-        Assert.Same(except, TileNamesSceneMigration.ToggleTie(except, "s1", "One", false, Style));
-        Assert.False(TileNamesSceneMigration.Tied(except, "s1"));
+        Assert.True(TileNamesSceneMigration.Tied(except, "s1"));
+        var off = TileNamesSceneMigration.ToggleTie(except, "s1", "One", false, Style);
+        Assert.False(TileNamesSceneMigration.Tied(off, "s1"));
+        Assert.Equal(["s9", "s1"], off.Single().SceneTies!.Scenes.Select(s => s.SceneId));
     }
 
     [Fact]
@@ -90,10 +93,11 @@ public sealed class TileNamesSceneMigrationEffectiveTests : IDisposable
     }
 
     [Fact]
-    public void AnExceptRowKeepsTheLegacyLineOnSkippedScenesUntilTheOperatorActs()
+    public void AnExceptRowCoversEveryNonExceptedSceneSoItsLegacyLineIsCleared()
     {
+        // Solo names S12: an "All except" Tile names row enters every cut but its exceptions, so it covers s1 and not s9.
         var rows = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("except", "s9")) };
-        Assert.Empty(TileNamesSceneMigration.LegacyLinesToClear(rows, On("s1"), "none", false));
+        Assert.Equal(["s1"], TileNamesSceneMigration.LegacyLinesToClear(rows, On("s1", "s9"), "none", false));
         Assert.Empty(TileNamesSceneMigration.LegacyLinesToClear([], On("s1"), "none", true));
     }
 

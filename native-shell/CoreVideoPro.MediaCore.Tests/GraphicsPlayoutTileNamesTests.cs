@@ -687,6 +687,10 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     [Fact] public async Task LayoutWithLowerThirdAndTileNamesRefusedWithReasonWhileSwitchOn()
     {
         var (service, subject) = await LowerThirdWithTileNamesLayout();
+        // The old global rule, on by choice (off by default since solo names S10).
+        Assert.True(await _library!.SaveSlotSettingsAsync(new GraphicsSlotSettings { ReplaceTiming = GraphicsSlots.Overlap, LowerThirdSuspendsTileNames = true }), _library.Status);
+        _state = _state with { Slots = new() { Configured = true, ReplaceTiming = GraphicsSlots.Overlap, LowerThirdSuspendsTileNames = true } };
+        service.Observe(_state); Clear();
         Assert.Equal(GraphicsOperateWords.LayoutLowerThirdWithTileNames, service.LayoutBlockedReason(service.Layout("both")!));
         var result = await service.CueLayoutAsync("both", SceneOk, subject);
         Assert.False(result.Accepted); Assert.Equal(GraphicsOperateWords.LayoutLowerThirdWithTileNames, result.Reason);

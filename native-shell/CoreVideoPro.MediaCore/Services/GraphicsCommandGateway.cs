@@ -390,14 +390,14 @@ public static class GraphicsCommandRequest
         return true;
     }
 
-    /// <summary>The core's scope rules: scene needs a sceneId or sceneIds (not both); global takes neither and may list except scenes; followScene only with scene.</summary>
+    /// <summary>The core's scope rules: scene needs a sceneId or sceneIds (not both); global takes neither and may list except scenes; a global
+    /// row may also follow scenes (solo names S12: every scene but its exceptions).</summary>
     private static bool TieScopeValid(JsonElement body, string scope)
     {
         if (scope is not ("global" or "scene")) return false;
         var single = Text(body, "sceneId").Length != 0;
         var many = body.TryGetProperty("sceneIds", out var ids) && ids.ValueKind == JsonValueKind.Array && ids.GetArrayLength() > 0;
-        if (scope == "scene" ? single == many : single || many) return false;
-        return scope == "scene" || !(body.TryGetProperty("followScene", out var follow) && follow.ValueKind == JsonValueKind.True);
+        return !(scope == "scene" ? single == many : single || many);
     }
 
     private static string Text(JsonElement value, string key) => value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String ? item.GetString()! : "";

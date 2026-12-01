@@ -471,7 +471,7 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
     [Fact]
     public async Task PaletteKeepWhenTargetHasOne()
     {
-        var package = await Pkg(new GraphicsShowDocument { Palette = GraphicsPalette.Default, SlotSettings = new GraphicsSlotSettings() });
+        var package = await Pkg(new GraphicsShowDocument { Palette = GraphicsPalette.Default, SlotSettings = new GraphicsSlotSettings { LowerThirdSuspendsTileNames = true } });
         var mine = GraphicsPalette.Default.With(GraphicsPalette.Primary, "#112233FF");
         var target = new GraphicsShowDocument { Palette = mine, SlotSettings = new GraphicsSlotSettings { LowerThirdSuspendsTileNames = false } };
         var plan = GraphicsShowImportPlanner.Plan(package, Target(target), null);

@@ -226,7 +226,8 @@ public sealed partial class GraphicsPlayoutService
             foreach (var rowId in Playlist.Select(r => r.Id).ToArray())
             {
                 if (Row(rowId) is not { } row) continue;
-                var armsHidden = row.SceneTies is { Mode: GraphicsSceneTies.Only } && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null;
+                // Solo names S12: a Tile names row "All except" follows cuts too, so it is armed like an Only in row.
+                var armsHidden = GraphicsSceneTieRules.Follows(row) && GraphicsSceneTieRules.Refusal(row, row.SceneTies!.Mode) is null;
                 // P4: a tied Tile names row is armed as hidden plates, one per current person who can have one, each carrying the row's ties
                 // (Ensure sends them on create). An "Only in" row is always in use (final review I2: a direct cut into a tied scene must find
                 // the plates), so the sync's release rule and this arm agree.

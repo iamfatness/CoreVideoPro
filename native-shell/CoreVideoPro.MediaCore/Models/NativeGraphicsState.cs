@@ -390,7 +390,11 @@ public sealed record NativeGraphicsSource
 }
 
 /// <summary>State is shown, not-in-scene, one-up, too-small or not-bound; Variant is full, compact or "".</summary>
-public sealed record NativeGraphicsTile(string CompactTemplateId, int CompactTemplateVersion, string State, string Variant, bool Drawn);
+public sealed record NativeGraphicsTile(string CompactTemplateId, int CompactTemplateVersion, string State, string Variant, bool Drawn)
+{
+    /// <summary>Solo names ruling S10: the instance id a "lower-third" plate steps aside for ("" otherwise).</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("asideFor")] public string AsideFor { get; init; } = "";
+}
 
 public sealed record NativeGraphicsInstance
 {

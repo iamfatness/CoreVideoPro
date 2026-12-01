@@ -381,12 +381,12 @@ public sealed partial class StudioViewModel
         }
     }
 
-    // ---- Solo names (owner ruling 2026-11-30, S6): solo scenes join an "Only in" Tile names row, once ------------
+    // ---- Solo names (owner ruling 2026-11-30, S12): "Name people on screen" on for every scene, once ------------
     private bool _soloNamesMigrationAttempted;
 
-    /// <summary>Runs <see cref="SoloNames.RunAsync"/> once per show, strictly after the Name each tile migration and the Tile names repair have
-    /// finished (each saves the playlist; never two saves at once). Backed up first, logged line by line, noticed in Manage. It never shows
-    /// anything; a tie edit never changes Program before the next cut. A hosted, read-only console does not run it.</summary>
+    /// <summary>Runs <see cref="SoloNames.RunAsync"/> once per show (new shows included), strictly after the Name each tile migration and the
+    /// Tile names repair have finished (each saves the playlist; never two saves at once). Backed up first, logged line by line, noticed in
+    /// Manage. It never shows anything; a tie edit never changes Program before the next cut. A hosted, read-only console does not run it.</summary>
     internal void MaybeMigrateSoloNames()
     {
         if (_soloNamesMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
@@ -401,21 +401,16 @@ public sealed partial class StudioViewModel
             return;
         }
         if (!PreUpgradeBackupReady("graphics: solo names")) return;
-        _ = MigrateSoloNamesAsync(SoloSceneList());
+        _ = MigrateSoloNamesAsync(Scenes.Select(scene => (scene.Id, scene.Name, scene.DynamicGallery is not null)).ToArray());
     }
 
-    /// <summary>Every scene with whether it is a solo shot (<see cref="SoloNames.IsSoloScene"/>): no Tiles wall, one visible person route.</summary>
-    internal IReadOnlyList<(string SceneId, string SceneName, bool Solo)> SoloSceneList() =>
-        Scenes.Select(scene => (scene.Id, scene.Name, SoloNames.IsSoloScene(scene.DynamicGallery is not null,
-            GetMutableRoutes(scene.Id).Select(r => (r.Mode, r.Visible, SoloNames.IsPersonRoute(r.Mode, r.ParticipantId,
-                r.ShowInputSlotNumber is { } slot ? ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot)?.Kind : null)))))).ToArray();
-
-    private async Task MigrateSoloNamesAsync(IReadOnlyList<(string SceneId, string SceneName, bool Solo)> scenes)
+    private async Task MigrateSoloNamesAsync(IReadOnlyList<(string SceneId, string SceneName, bool TilesWall)> scenes)
     {
         try
         {
-            var result = await SoloNames.RunAsync(GraphicsLibrary, scenes, line => LaunchLog.Write("graphics: solo names: " + line), DateTime.Now);
+            var result = await SoloNames.RunAsync(GraphicsLibrary, scenes, GraphicsDefaultTileNameTemplate, line => LaunchLog.Write("graphics: solo names: " + line), DateTime.Now);
             if (result.Notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? result.Notice : TileNamesMigrationNotice + " " + result.Notice;
+            if (result.Saved) ReconcileLegacyNameLines();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -429,7 +424,8 @@ public sealed partial class StudioViewModel
     /// <summary>The routed people a Tile names row may name: assigned Show Input slots of a person kind (Zoom participant, UVC, Blackmagic,
     /// AJA, NDI, SRT, RTMP) in slot order, then Fixed-route Zoom participants in the Program and Preview scenes, then (solo names ruling S4)
     /// the people an Active speaker or Spotlight route of those scenes can show (<see cref="SoloNames.FollowRoutePeople"/>), so their plates
-    /// are ready before a speaker change. The Sources name is
+    /// are ready before a speaker change. People the Program scene shows now carry <see cref="GraphicsTileNameCandidate.Priority"/> (S15):
+    /// past the 16-plate cap they always get a plate. The Sources name is
     /// only what the operator typed (<c>_sourceDisplayNames</c>); the Zoom name is the participant's own. Screen, Media and Browser
     /// inputs never qualify. The CoreVideo user's own Zoom video is marked <c>IsSelf</c> and the resolver never names it (final review M1).</summary>
     internal IReadOnlyList<GraphicsTileNameCandidate> TileNameCandidates()
@@ -461,7 +457,9 @@ public sealed partial class StudioViewModel
             if (!seen.Add(sourceId)) continue;
             people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), participant.Name, IsSelf: participant.IsMe));
         }
-        return people;
+        var onProgram = string.IsNullOrEmpty(ActiveSceneId) ? (IReadOnlySet<string>)new HashSet<string>() : SoloNames.OnProgramSourceIds(GetMutableRoutes(ActiveSceneId), RoomVideoParticipants,
+            slot => ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot) is { IsAssigned: true, SourceId: { Length: > 0 } source } ? source : null);
+        return onProgram.Count == 0 ? people : [.. people.Select(p => onProgram.Contains(p.SourceId) ? p with { Priority = true } : p)];
     }
 
     /// <summary>What the Source menu's tile name items need for <paramref name="sourceId"/> (P4 Task 9): whether the show has a Tile names row
@@ -505,7 +503,7 @@ public sealed partial class StudioViewModel
         }
         var people = TileNameCandidates();
         var strip = service.Strip;
-        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{(p.IsSelf ? "me" : "")}")) + "#" +
+        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{(p.IsSelf ? "me" : "")}:{(p.Priority ? "on" : "")}")) + "#" +
             string.Join('|', rows.Select(r => r.Id + ":" + GraphicsTileNamesLook.Signature(r) + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
             strip.OnProgram.Count + ":" + strip.Armed.Count + ":" + strip.Held.Count + ":" + (_bridge.LastSnapshot?.Graphics?.Instances.Count ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "");
         if (signature == _tileNamesSignature) return;

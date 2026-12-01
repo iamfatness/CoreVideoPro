@@ -18,9 +18,10 @@ public sealed record GraphicsSceneTies
     public string Mode { get; init; } = Only;
     public IReadOnlyList<GraphicsSceneTie> Scenes { get; init; } = [];
 
-    /// <summary>Only or except; 1 to 16 scenes with unique ids of 1 to 64 characters (the ShotLayout.SceneId bound) and names of 0 to 128.</summary>
+    /// <summary>Only (1 to 16 scenes) or except (0 to 16: a Tile names row "All except" nothing follows every scene, solo names S12); unique
+    /// ids of 1 to 64 characters (the ShotLayout.SceneId bound) and names of 0 to 128.</summary>
     [JsonIgnore]
-    public bool IsValid => Mode is Only or Except && Scenes is { Count: >= 1 and <= MaxScenes } &&
+    public bool IsValid => Mode is Only or Except && Scenes is not null && Scenes.Count <= MaxScenes && (Mode == Except || Scenes.Count >= 1) &&
         Scenes.All(scene => scene is { SceneId.Length: >= 1 and <= 64, SceneName.Length: <= 128 }) &&
         Scenes.Select(scene => scene.SceneId).Distinct(StringComparer.Ordinal).Count() == Scenes.Count;
 }
