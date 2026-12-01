@@ -387,24 +387,25 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   render (at most 8 outstanding, otherwise `thumbnail-queue-full`) or answers
   `thumbnail-cached`. The template registry's package worker renders the job
   after library thumbnails, off every lock and never on the render thread or
-  under coreMutex (`renderGraphicsInstanceThumbnail`, 160×90 max, the library
-  thumbnail's raster path). The snapshot's `graphics.thumbnails` lists at most
-  16 subjects, newest first, **metadata only** (P2 Task 12): `{subjectId, key,
+  under coreMutex (`renderGraphicsInstanceThumbnail`, 256×144 max since W5
+  Task 5.1, the library thumbnail's raster path). The snapshot's
+  `graphics.thumbnails` lists at most 32 subjects (rows `row-<rowId>` and
+  people `person-<rowId>-<12 hex>`, opaque strings to the core), newest first, **metadata only** (P2 Task 12): `{subjectId, key,
   state: pending | ready | unavailable | unsupported | budget-refused, reason,
   width, height, pngBytes, revision}`, plus one `graphics.thumbnailsRevision`
   that moves whenever any entry changes. A ready entry's `revision` is its
   picture's (shared by every subject showing it; a new render is a new
   revision). The pixels come only from `graphics-template-thumbnail-fetch`
-  (below). The cache holds 32 entries (LRU, never evicting a published
-  subject's entry while another can go). Each PNG is capped at 16 KiB (final
-  review I1): a render over the cap at 160×90 is redrawn at 120×68, then 80×45
+  (below). The cache holds 48 entries (LRU, never evicting a published
+  subject's entry while another can go). Each PNG is capped at 32 KiB (W5;
+  16 KiB before): a render over the cap at 256×144 is redrawn at 160×90, then 120×68
   (`GraphicsInstanceThumbnails::renderWithinCap`, PNG is lossless so a smaller
   picture is the only smaller encoding), and one still over the cap publishes
   `unavailable` / `thumbnail-too-large`. The budget is charged the base64 bytes
   the cache holds (`tryRetain`); a refusal caches nothing. Every snapshot and
-  sync reply carries the metadata rows: 16 ready max-size thumbnails add 3,340
-  bytes and about 29 µs of serialization (native bench
-  `WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded`; before Task 12 the
+  sync reply carries the metadata rows: 32 ready max-size thumbnails add
+  6,972 bytes and about 75 µs of serialization (native bench
+  `WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded`, bound 8 KB; before Task 12 the
   pixels rode every reply, 352,454 bytes and 8.7 ms). **Pixels:**
   `graphics-template-thumbnail-fetch {keys: [1..16 tokens]}` is a top-level
   request (not a graphics command) that the RPC loop answers without coreMutex
@@ -412,10 +413,12 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   copies the cached base64 strings (shared leases) under the thumbnail cache's
   own lock, and the reply `{type, thumbnails: [{key, revision, width, height,
   backend, pngBase64}], missing: [keys]}` lists ready keys only; anything else
-  (malformed, more than 16, an empty key) is `invalid-thumbnail-fetch`. All 16
-  at the cap serialize to 351,973 bytes in about 0.57 ms (string escaping copies
-  plain runs in bulk since Task 12). Pruning: `graphics-template-thumbnail {retainSubjects: [ids]}`
-  (no `subjectId`/`templateId`, at most 16 ids, else `invalid-thumbnail-retain`)
+  (malformed, more than 16, an empty key) is `invalid-thumbnail-fetch`. The
+  fetch stays at 16 keys: 16 × base64(32 KiB) = 699,072 bytes of pixels, and
+  the whole reply at the cap with 128-character keys serializes to 702,974 bytes,
+  bounded below 768 KiB (`static_assert` in `JsonRpcServer.cpp`, native test
+  `FetchReplyOfSixteenMaxSizePicturesStaysUnder768KiB`; about 1.4 ms to serialize). Pruning: `graphics-template-thumbnail {retainSubjects: [ids]}`
+  (no `subjectId`/`templateId`, at most 32 ids, else `invalid-thumbnail-retain`)
   keeps only those subjects, drops their queued renders and releases cached
   pictures no kept subject shows, answering `thumbnail-subjects-retained`; the
   shell sends it when the snapshot carries a row it no longer shows. Lock order:
@@ -1382,7 +1385,7 @@ for the next launch (flag stays false). It never shows anything and never touche
 ## Row thumbnails
 
 Rail and Manage rows show a 64x36 picture of what Show would draw. The core renders it (`graphics-template-thumbnail`, at most
-160x90 PNG, 16 KiB, cached by Program's content hash, budget-charged, 8 queued) and the shell asks over its own gateway lane,
+256x144 PNG, 32 KiB, cached by Program's content hash, budget-charged, 8 queued, 32 subjects, 48 cached) and the shell asks over its own gateway lane,
 so a thumbnail can be late or refused but never makes an operator command refuse. The snapshot carries only thumbnail metadata
 and `thumbnailsRevision`; the pixels come from the lock-free `graphics-template-thumbnail-fetch`, fetched only when a row's key
 becomes ready with a new revision, so no operator reply or snapshot poll pays for pictures (P2 Task 12). A refused or missing picture is an honest

@@ -341,7 +341,7 @@ void GraphicsTemplateRegistry::run() {
       // Row thumbnails (P2) after library thumbnails: render off every lock,
       // then complete and publish. Install jobs wait at most one render each.
       while (auto work = instanceThumbnails_.takeWork()) {
-        // Over 16 KiB at 160x90: re-rendered smaller (one fetch reply carries up to 16 ready PNGs).
+        // Over 32 KiB at 256x144: re-rendered smaller (one fetch reply carries up to 16 ready PNGs).
         const auto png = GraphicsInstanceThumbnails::renderWithinCap([&](int width, int height) {
           return renderGraphicsInstanceThumbnail(work->input, work->appearance, work->name, work->title, width, height);
         });

@@ -4,6 +4,8 @@
 
 namespace corevideo::graphics {
 using rpc::Json;
+static_assert(GraphicsInstanceThumbnails::kMaxSubjects < GraphicsInstanceThumbnails::kMaxCached,
+    "eviction relies on an unpublished cache entry always existing");
 namespace {
 // Metadata only (Task 12): the pixels stay in the cache entry for fetch().
 Json rowOf(const std::string& state, const std::string& reason, uint64_t revision, int width = 0, int height = 0, size_t pngBytes = 0) {
@@ -102,7 +104,7 @@ void GraphicsInstanceThumbnails::retain(const std::set<std::string>& subjectIds)
 void GraphicsInstanceThumbnails::evictLocked() {
   while (cache_.size() > kMaxCached) {
     // Least recently used, preferring an entry no published subject shows:
-    // subjects (16) are fewer than the cache (32), so one always exists.
+    // subjects (kMaxSubjects) are fewer than the cache (kMaxCached), so one always exists.
     auto victim = cache_.end();
     for (auto it = cache_.begin(); it != cache_.end(); ++it) {
       const bool published = std::any_of(subjects_.begin(), subjects_.end(), [&](const Subject& s) { return s.key == it->first; });

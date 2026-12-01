@@ -1426,12 +1426,12 @@ TEST(GraphicsSlots, ThumbnailRetainPrunesRowsTheShellNoLongerShows) {
   ASSERT_TRUE(send({{"subjectId", "row-b"}, {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Bo"}}}})) << reason(state);
   EXPECT_TRUE(send({{"retainSubjects", Json::Array{"row-b"}}})) << reason(state);
   EXPECT_EQ("thumbnail-subjects-retained", reason(state));
-  // Prune-only: never mixed with a render request, ids validated, at most 16.
+  // Prune-only: never mixed with a render request, ids validated, at most 32 (rows and people, W5).
   EXPECT_FALSE(send({{"retainSubjects", Json::Array{"row-b"}}, {"subjectId", "row-b"}, {"templateId", "compact-solid"}, {"templateVersion", 1}}));
   EXPECT_EQ("invalid-thumbnail-retain", reason(state));
   EXPECT_FALSE(send({{"retainSubjects", Json::Array{"Bad Id"}}}));
   EXPECT_EQ("invalid-thumbnail-retain", reason(state));
-  Json::Array many; for (int i = 0; i < 17; ++i) many.emplace_back("row-" + std::to_string(i));
+  Json::Array many; for (int i = 0; i < 33; ++i) many.emplace_back("row-" + std::to_string(i));
   EXPECT_FALSE(send({{"retainSubjects", std::move(many)}}));
   EXPECT_EQ("invalid-thumbnail-retain", reason(state));
   // The published list loses row-a once the package worker republishes.

@@ -141,7 +141,16 @@ std::optional<Json> JsonRpcServer::handleThumbnailFetchWithoutCore(const Json& r
   if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
     return std::nullopt;  // the locked path answers incompatible-protocol
   const Json id = requestId(request);
-  // 1..16 keys (the rows the shell can show), each a short content-hash token.
+  // 1..16 keys, each a short content-hash token. The fetch bound stays 16 keys
+  // while pictures grew to 32 KiB (W5): 16 x base64(32 KiB) = 699,072 bytes of
+  // pixels, so the whole reply (keys of at most 128 characters, revision, size,
+  // backend) stays under 768 KiB (native FetchReplyOfSixteenMaxSizePicturesStaysUnder768KiB).
+  static_assert(graphics::GraphicsInstanceThumbnails::kMaxFetchKeys *
+          graphics::GraphicsInstanceThumbnails::base64Size(graphics::GraphicsInstanceThumbnails::kMaxPngBytes) == 699072,
+      "thumbnail fetch pixels: 16 x base64(32 KiB)");
+  static_assert(graphics::GraphicsInstanceThumbnails::kMaxFetchKeys *
+          (graphics::GraphicsInstanceThumbnails::base64Size(graphics::GraphicsInstanceThumbnails::kMaxPngBytes) + 512) < 768 * 1024,
+      "a thumbnail fetch reply (pixels plus up to 512 bytes of fields per key) must stay under 768 KiB");
   const Json* keys = request.get("keys");
   if (!keys || !keys->isArray() || keys->asArray().empty() ||
       keys->asArray().size() > graphics::GraphicsInstanceThumbnails::kMaxFetchKeys)

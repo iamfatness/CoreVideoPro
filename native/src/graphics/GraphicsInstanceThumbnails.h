@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace corevideo::graphics {
@@ -42,18 +43,24 @@ class GraphicsInstanceThumbnails {
     int width = 0, height = 0;
     rpc::Json pngBase64;
   };
-  static constexpr int kMaxWidth = 160, kMaxHeight = 90;
-  // kMaxPngBytes (16 KiB, final review I1) bounds one fetch reply: 16 keys x
-  // base64(16 KiB) is about 350 KB at worst. The budget is charged the base64
+  // The row box (W5 Task 5.1): picture tiles on the graphics rail.
+  static constexpr int kMaxWidth = 256, kMaxHeight = 144;
+  // kMaxPngBytes (32 KiB, W5) bounds one fetch reply: kMaxFetchKeys x
+  // base64(32 KiB) = 699,072 bytes of pixels, under 768 KiB with the envelope
+  // (static_assert in JsonRpcServer.cpp). The budget is charged the base64
   // bytes the cache holds.
-  static constexpr size_t kMaxSubjects = 16, kMaxCached = 32, kMaxPending = 8, kMaxPngBytes = 16 * 1024;
-  // At most this many keys per fetch (the rows the shell can show).
+  static constexpr size_t kMaxPngBytes = 32 * 1024;
+  // Subjects are opaque ids: "row-<rowId>" and "person-<rowId>-<12 hex>". 32
+  // carries 16 rows and 16 people; the cache (48) always holds an unpublished
+  // entry to evict before a published one.
+  static constexpr size_t kMaxSubjects = 32, kMaxCached = 48, kMaxPending = 8;
+  // At most this many keys per fetch (unchanged; the shell fetches in batches).
   static constexpr size_t kMaxFetchKeys = 16;
   // Boxes tried in order while a PNG is over kMaxPngBytes (PNG is lossless, so a
   // smaller picture is the only smaller encoding). Still too large at the last
   // box: published as unavailable / thumbnail-too-large.
-  static constexpr std::pair<int, int> kFallbackBoxes[] = {{160, 90}, {120, 68}, {80, 45}};
-  static size_t base64Size(size_t bytes) { return (bytes + 2) / 3 * 4; }
+  static constexpr std::pair<int, int> kFallbackBoxes[] = {{kMaxWidth, kMaxHeight}, {160, 90}, {120, 68}};
+  static constexpr size_t base64Size(size_t bytes) { return (bytes + 2) / 3 * 4; }
   // Renders through each box until the PNG fits kMaxPngBytes (or the render is
   // unsupported/empty). Package worker only; never under a lock.
   static GraphicsThumbnailPng renderWithinCap(const std::function<GraphicsThumbnailPng(int, int)>& render);
@@ -68,8 +75,8 @@ class GraphicsInstanceThumbnails {
   std::string submit(Job job);
   std::optional<Job> takeWork();
   bool hasWork() const;
-  // Keeps only these subjects (the rows the shell still shows, at most
-  // kMaxSubjects): other subjects leave the snapshot, their queued renders are
+  // Keeps only these subjects (the rows and people the shell still shows, at
+  // most kMaxSubjects): other subjects leave the snapshot, their queued renders are
   // dropped and cached pictures no kept subject shows are released (final review I1).
   void retain(const std::set<std::string>& subjectIds);
   void complete(const std::string& key, const GraphicsThumbnailPng& png);

@@ -4,7 +4,9 @@
 #include "graphics/GraphicsThumbnail.h"
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -43,11 +45,18 @@ std::string pixelsOf(const GraphicsInstanceThumbnails& cache, const std::string&
 }
 }  // namespace
 
-TEST(GraphicsInstanceThumbnails, SizeIsBoundedTo160By90KeepingAspect) {
-  EXPECT_EQ(std::make_pair(160, 90), graphicsThumbnailSize(1920, 1080, 160, 90));
-  EXPECT_EQ(std::make_pair(160, 29), graphicsThumbnailSize(1076, 192, 160, 90));
-  EXPECT_EQ(std::make_pair(160, 43), graphicsThumbnailSize(260, 70, 160, 90));
-  EXPECT_EQ(std::make_pair(160, 71), graphicsThumbnailSize(376, 168, 160, 90));
+// W5 Task 5.1: the row box is 256x144 (picture tiles on the graphics rail).
+TEST(GraphicsInstanceThumbnails, SizeIsBoundedToTheRowBox) {
+  EXPECT_EQ(256, GraphicsInstanceThumbnails::kMaxWidth);
+  EXPECT_EQ(144, GraphicsInstanceThumbnails::kMaxHeight);
+  constexpr int w = GraphicsInstanceThumbnails::kMaxWidth, h = GraphicsInstanceThumbnails::kMaxHeight;
+  EXPECT_EQ(std::make_pair(256, 144), graphicsThumbnailSize(1920, 1080, w, h));
+  EXPECT_EQ(std::make_pair(256, 46), graphicsThumbnailSize(1076, 192, w, h));
+  EXPECT_EQ(std::make_pair(256, 69), graphicsThumbnailSize(260, 70, w, h));
+  EXPECT_EQ(std::make_pair(256, 114), graphicsThumbnailSize(376, 168, w, h));
+  EXPECT_EQ(std::make_pair(81, 144), graphicsThumbnailSize(1080, 1920, w, h));
+  // The first fallback box is the row box itself.
+  EXPECT_EQ(std::make_pair(w, h), GraphicsInstanceThumbnails::kFallbackBoxes[0]);
 }
 
 TEST(GraphicsInstanceThumbnails, LibraryThumbnailSizeIsUnchanged) {
@@ -78,18 +87,19 @@ TEST(GraphicsInstanceThumbnails, SameKeyHitsTheCacheWithoutASecondRender) {
   EXPECT_EQ("ready", entryFor(cache, "subject-b")->getString("state"));
 }
 
-TEST(GraphicsInstanceThumbnails, PublishesAtMostSixteenSubjectsNewestFirst) {
+TEST(GraphicsInstanceThumbnails, PublishesAtMostThirtyTwoSubjectsNewestFirst) {
   GraphicsResourceBudget budget;
   GraphicsInstanceThumbnails cache{budget};
-  for (int i = 1; i <= 17; ++i) {
+  for (int i = 1; i <= 33; ++i) {
     const auto key = "key-" + std::to_string(i);
     ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-" + std::to_string(i), key)));
     ASSERT_TRUE(cache.takeWork().has_value());
     cache.complete(key, pngOf(100));
   }
   const auto snapshot = cache.snapshot();
-  ASSERT_EQ(16u, snapshot.asArray().size());
-  EXPECT_EQ("subject-17", snapshot.asArray().front().getString("subjectId"));
+  ASSERT_EQ(32u, snapshot.asArray().size());
+  EXPECT_EQ("subject-33", snapshot.asArray().front().getString("subjectId"));
+  EXPECT_EQ("subject-2", snapshot.asArray().back().getString("subjectId"));
   EXPECT_FALSE(entryFor(cache, "subject-1").has_value());
 }
 
@@ -149,19 +159,19 @@ TEST(GraphicsInstanceThumbnails, EvictionReleasesTheBudget) {
   GraphicsResourceBudget budget;
   {
     GraphicsInstanceThumbnails cache{budget};
-    for (int i = 1; i <= 33; ++i) {
+    for (int i = 1; i <= 49; ++i) {
       const auto key = "key-" + std::to_string(i);
       ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-" + std::to_string(i), key)));
       ASSERT_TRUE(cache.takeWork().has_value());
       cache.complete(key, pngOf(pngSize));
     }
     // Charged the base64 text the snapshot carries, not the PNG bytes (final review I1).
-    EXPECT_EQ(32 * GraphicsInstanceThumbnails::base64Size(pngSize), budget.counters().cpuBytes);
+    EXPECT_EQ(48 * GraphicsInstanceThumbnails::base64Size(pngSize), budget.counters().cpuBytes);
     // Every published subject still shows its picture: eviction took an unpublished entry.
     const auto snapshot = cache.snapshot();  // held: the rows outlive the loop
-    ASSERT_EQ(16u, snapshot.asArray().size());
+    ASSERT_EQ(32u, snapshot.asArray().size());
     for (const auto& row : snapshot.asArray()) EXPECT_EQ("ready", row.getString("state"));
-    EXPECT_EQ("thumbnail-cached", cache.submit(jobFor("subject-x", "key-33")));
+    EXPECT_EQ("thumbnail-cached", cache.submit(jobFor("subject-x", "key-49")));
   }
   EXPECT_EQ(0u, budget.counters().cpuBytes);
 }
@@ -190,9 +200,12 @@ TEST(GraphicsInstanceThumbnails, PackageWorkerRendersAQueuedRowOffTheCaller) {
     return;
   }
   ASSERT_EQ("ready", state) << row.getString("reason");
-  EXPECT_LE(row.getNumber("width"), 160.);
-  EXPECT_LE(row.getNumber("height"), 90.);
-  EXPECT_TRUE(row.getNumber("width") == 160. || row.getNumber("height") == 90.);
+  EXPECT_LE(row.getNumber("width"), 256.);
+  EXPECT_LE(row.getNumber("height"), 144.);
+  // Drawn at the largest fallback box whose PNG fits the cap; it fills that box on one axis.
+  const bool fillsABox = std::any_of(std::begin(GraphicsInstanceThumbnails::kFallbackBoxes), std::end(GraphicsInstanceThumbnails::kFallbackBoxes),
+      [&](const auto& box) { return row.getNumber("width") == double(box.first) || row.getNumber("height") == double(box.second); });
+  EXPECT_TRUE(fillsABox) << row.getNumber("width") << "x" << row.getNumber("height");
   EXPECT_EQ(nullptr, row.get("pngBase64")) << "the snapshot carries no pixels (Task 12)";
   const auto fetched = registry.fetchInstanceThumbnails({"compat-key"});
   ASSERT_EQ(1u, fetched.size());
@@ -200,8 +213,12 @@ TEST(GraphicsInstanceThumbnails, PackageWorkerRendersAQueuedRowOffTheCaller) {
   EXPECT_LE(fetched.front().pngBase64.asString().size(), (GraphicsInstanceThumbnails::kMaxPngBytes + 2) / 3 * 4);
 }
 
-TEST(GraphicsInstanceThumbnails, CapIsSixteenKiBAndTheBudgetIsChargedBase64) {
-  EXPECT_EQ(16u * 1024u, GraphicsInstanceThumbnails::kMaxPngBytes);
+TEST(GraphicsInstanceThumbnails, CapIsThirtyTwoKiBAndTheBudgetIsChargedBase64Bytes) {
+  EXPECT_EQ(32u * 1024u, GraphicsInstanceThumbnails::kMaxPngBytes);
+  EXPECT_EQ(32u, GraphicsInstanceThumbnails::kMaxSubjects);
+  EXPECT_EQ(48u, GraphicsInstanceThumbnails::kMaxCached);
+  EXPECT_EQ(8u, GraphicsInstanceThumbnails::kMaxPending);
+  EXPECT_EQ(16u, GraphicsInstanceThumbnails::kMaxFetchKeys);
   GraphicsResourceBudget budget;
   GraphicsInstanceThumbnails cache{budget};
   ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("subject-a", "key-1")));
@@ -214,24 +231,25 @@ TEST(GraphicsInstanceThumbnails, CapIsSixteenKiBAndTheBudgetIsChargedBase64) {
 
 TEST(GraphicsInstanceThumbnails, OversizedRenderIsRedrawnSmallerUntilItFits) {
   std::vector<std::pair<int, int>> boxes;
-  // A PNG of about 3 bytes per pixel: 160x90 = 43.2 KB (over), 120x68 = 24.5 KB (over), 80x45 = 10.8 KB (fits).
+  // A PNG of about 3 bytes per pixel: 256x144 = 110.6 KB (over), 160x90 = 43.2 KB (over), 120x68 = 24.5 KB (fits 32 KiB).
   const auto png = GraphicsInstanceThumbnails::renderWithinCap([&](int width, int height) {
     boxes.emplace_back(width, height);
     auto out = pngOf(size_t(width) * size_t(height) * 3); out.width = width; out.height = height;
     return out;
   });
   ASSERT_EQ(3u, boxes.size());
-  EXPECT_EQ(std::make_pair(160, 90), boxes[0]);
-  EXPECT_EQ(std::make_pair(80, 45), boxes[2]);
-  EXPECT_EQ(80, png.width);
+  EXPECT_EQ(std::make_pair(256, 144), boxes[0]);
+  EXPECT_EQ(std::make_pair(160, 90), boxes[1]);
+  EXPECT_EQ(std::make_pair(120, 68), boxes[2]);
+  EXPECT_EQ(120, png.width);
   EXPECT_LE(png.png.size(), GraphicsInstanceThumbnails::kMaxPngBytes);
-  // A render that fits the first box is drawn once at 160x90.
+  // A render that fits the first box is drawn once at 256x144.
   int renders = 0;
   const auto small = GraphicsInstanceThumbnails::renderWithinCap([&](int width, int height) {
     ++renders; auto out = pngOf(4000); out.width = width; out.height = height; return out;
   });
   EXPECT_EQ(1, renders);
-  EXPECT_EQ(160, small.width);
+  EXPECT_EQ(256, small.width);
   // Still too large at the smallest box: complete() refuses it by name.
   const auto huge = GraphicsInstanceThumbnails::renderWithinCap([&](int, int) { return pngOf(GraphicsInstanceThumbnails::kMaxPngBytes + 1); });
   GraphicsResourceBudget budget;
@@ -335,29 +353,58 @@ TEST(GraphicsInstanceThumbnails, FetchReturnsPixelsForReadyKeysOnly) {
   EXPECT_EQ(&cache.fetch({"key-ready"}).front().pngBase64.asString(), &entry.pngBase64.asString());
 }
 
-// Final review I1 / Task 12 measurement: what every core snapshot carries for
-// 16 ready max-size row thumbnails (now metadata only), and the cost of the
-// separate fetch that carries their pixels.
+namespace {
+// A realistic thumbnail key: 64 lowercase hex characters (Program's contentHash).
+std::string keyOf(size_t i) {
+  char tail[8]; std::snprintf(tail, sizeof tail, "%02zx", i);
+  return std::string(62, "0123456789abcdef"[i % 16]) + tail;
+}
+// A ready max-size picture of incompressible bytes at the row box.
+GraphicsThumbnailPng maxSizePng(std::mt19937& random) {
+  auto png = pngOf(GraphicsInstanceThumbnails::kMaxPngBytes);
+  for (auto& byte : png.png) byte = uint8_t(random());
+  png.width = GraphicsInstanceThumbnails::kMaxWidth; png.height = GraphicsInstanceThumbnails::kMaxHeight;
+  return png;
+}
+// The graphics-template-thumbnail-fetch success body, shaped exactly as
+// JsonRpcServer::handleThumbnailFetchWithoutCore builds it (success() adds id and ok).
+Json fetchReplyOf(const std::vector<GraphicsInstanceThumbnails::Fetched>& fetched, Json::Array missing = {}) {
+  Json::Array thumbnails;
+  for (const auto& entry : fetched)
+    thumbnails.emplace_back(Json::Object{{"key", entry.key}, {"revision", double(entry.revision)}, {"width", entry.width},
+        {"height", entry.height}, {"backend", entry.backend}, {"pngBase64", entry.pngBase64}});
+  Json::Object payload{{"type", "graphics-template-thumbnail-fetch"}, {"thumbnails", std::move(thumbnails)}, {"missing", std::move(missing)}};
+  payload.emplace("id", Json(4294967295.));
+  payload.emplace("ok", true);
+  return payload;
+}
+}  // namespace
+
+// Final review I1 / Task 12 measurement, resized for W5 (Task 5.1): what every
+// core snapshot carries for 32 ready max-size thumbnails (metadata only; half
+// rows, half people), and the cost of the separate fetch that carries pixels.
 TEST(GraphicsInstanceThumbnails, WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIsBounded) {
   GraphicsResourceBudget budget;
   GraphicsInstanceThumbnails cache{budget};
   std::mt19937 random(1234);
   std::vector<std::string> keys;
   for (size_t i = 0; i < GraphicsInstanceThumbnails::kMaxSubjects; ++i) {
-    const auto key = std::string(62, char('a' + i % 6)) + (i < 10 ? "0" : "") + std::to_string(i);
-    // A realistic subject id: "row-" + a 32-hex-digit row id.
-    const auto subject = "row-" + std::string(30, char('0' + i % 10)) + (i < 10 ? "0" : "") + std::to_string(i);
+    const auto key = keyOf(i);
+    // Realistic subject ids: "row-" + a 32-hex-digit row id, or "person-<rowId>-<12 hex>".
+    const auto rowId = std::string(30, char('0' + i % 10)) + (i < 10 ? "0" : "") + std::to_string(i);
+    const auto subject = i % 2 == 0 ? "row-" + rowId : "person-" + rowId + "-" + std::string(12, 'f');
     ASSERT_EQ("thumbnail-queued", cache.submit(jobFor(subject, key)));
     ASSERT_TRUE(cache.takeWork().has_value());
-    auto png = pngOf(GraphicsInstanceThumbnails::kMaxPngBytes);
-    for (auto& byte : png.png) byte = uint8_t(random());
-    png.width = 160; png.height = 90;
-    cache.complete(key, png);
+    cache.complete(key, maxSizePng(random));
     keys.push_back(key);
   }
   const auto rows = cache.snapshot();
-  ASSERT_EQ(16u, rows.asArray().size());
-  for (const auto& row : rows.asArray()) ASSERT_EQ("ready", row.getString("state"));
+  ASSERT_EQ(32u, rows.asArray().size());
+  for (const auto& row : rows.asArray()) {
+    ASSERT_EQ("ready", row.getString("state"));
+    ASSERT_EQ(256., row.getNumber("width"));
+    ASSERT_EQ(144., row.getNumber("height"));
+  }
   constexpr int runs = 50;
   size_t bytes = 0, emptyBytes = Json(Json::Object{{"thumbnails", Json::Array{}}, {"thumbnailsRevision", 0}}).stringify().size();
   double snapshotUs = 0, stringifyUs = 0;
@@ -372,18 +419,14 @@ TEST(GraphicsInstanceThumbnails, WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIs
     snapshotUs += std::chrono::duration<double, std::micro>(t1 - t0).count();
     stringifyUs += std::chrono::duration<double, std::micro>(t2 - t1).count();
   }
-  std::printf("[thumbnail-snapshot-bench] subjects=16 pngBytes=%zu serializedBytes=%zu growthBytes=%zu snapshotUs=%.1f stringifyUs=%.1f (mean of %d)\n",
+  std::printf("[thumbnail-snapshot-bench] subjects=32 pngBytes=%zu serializedBytes=%zu growthBytes=%zu snapshotUs=%.1f stringifyUs=%.1f (mean of %d)\n",
       GraphicsInstanceThumbnails::kMaxPngBytes, bytes, bytes - emptyBytes, snapshotUs / runs, stringifyUs / runs, runs);
-  // The pixels now ride only a fetch: all 16 keys at once, shaped as the RPC reply carries them.
+  // The pixels ride only a fetch: at most kMaxFetchKeys (16) at once, shaped as the RPC reply carries them.
   size_t fetchBytes = 0;
   double fetchUs = 0, fetchStringifyUs = 0;
   for (int i = 0; i < runs; ++i) {
     const auto t0 = std::chrono::steady_clock::now();
-    Json::Array out;
-    for (const auto& entry : cache.fetch(keys))
-      out.emplace_back(Json::Object{{"key", entry.key}, {"revision", double(entry.revision)}, {"width", entry.width},
-          {"height", entry.height}, {"backend", entry.backend}, {"pngBase64", entry.pngBase64}});
-    Json reply(Json::Object{{"id", 1}, {"ok", true}, {"type", "graphics-template-thumbnail-fetch"}, {"thumbnails", Json(std::move(out))}, {"missing", Json::Array{}}});
+    const auto reply = fetchReplyOf(cache.fetch(keys));
     const auto t1 = std::chrono::steady_clock::now();
     fetchBytes = reply.stringify().size();
     const auto t2 = std::chrono::steady_clock::now();
@@ -392,7 +435,35 @@ TEST(GraphicsInstanceThumbnails, WorstCaseSnapshotWithSixteenMaxSizeThumbnailsIs
   }
   std::printf("[thumbnail-fetch-bench] keys=16 serializedBytes=%zu fetchUs=%.1f stringifyUs=%.1f (mean of %d)\n",
       fetchBytes, fetchUs / runs, fetchStringifyUs / runs, runs);
-  // Task 12 target: thumbnails grow the snapshot by under 4 KB.
-  EXPECT_LT(bytes - emptyBytes, 4096u);
+  // 32 metadata rows grow the snapshot by under 8 KB (16 rows were under 4 KB in Task 12).
+  EXPECT_LT(bytes - emptyBytes, 8192u);
   EXPECT_GE(fetchBytes, 16u * GraphicsInstanceThumbnails::base64Size(GraphicsInstanceThumbnails::kMaxPngBytes));
+}
+
+// W5 Task 5.1: 16 x base64(32 KiB) = 699,072 B of pixels; the whole reply stays under 768 KiB.
+TEST(GraphicsInstanceThumbnails, FetchReplyOfSixteenMaxSizePicturesStaysUnder768KiB) {
+  EXPECT_EQ(699072u, GraphicsInstanceThumbnails::kMaxFetchKeys * GraphicsInstanceThumbnails::base64Size(GraphicsInstanceThumbnails::kMaxPngBytes));
+  GraphicsResourceBudget budget;
+  GraphicsInstanceThumbnails cache{budget};
+  std::mt19937 random(5678);
+  std::vector<std::string> keys;
+  for (size_t i = 0; i < GraphicsInstanceThumbnails::kMaxFetchKeys; ++i) {
+    // The longest key the fetch admits (128 token characters).
+    const auto key = keyOf(i) + keyOf(i + 100);
+    ASSERT_EQ(128u, key.size());
+    ASSERT_EQ("thumbnail-queued", cache.submit(jobFor("person-" + std::string(32, 'a') + "-" + keyOf(i).substr(52), key)));
+    ASSERT_TRUE(cache.takeWork().has_value());
+    auto png = maxSizePng(random);
+    png.backend = "d3d11-hardware-graphics-renderer";
+    cache.complete(key, png);
+    keys.push_back(key);
+  }
+  const auto fetched = cache.fetch(keys);
+  ASSERT_EQ(16u, fetched.size());
+  size_t pixels = 0;
+  for (const auto& entry : fetched) pixels += entry.pngBase64.asString().size();
+  EXPECT_EQ(699072u, pixels);
+  const auto size = fetchReplyOf(fetched).stringify().size();
+  std::printf("[thumbnail-fetch-reply] keys=16 pixelBytes=%zu serializedBytes=%zu bound=786432\n", pixels, size);
+  EXPECT_LT(size, 786432u);
 }
