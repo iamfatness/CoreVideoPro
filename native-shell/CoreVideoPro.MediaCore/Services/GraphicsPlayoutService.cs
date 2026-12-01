@@ -869,7 +869,7 @@ public sealed partial class GraphicsPlayoutService
 internal static class GraphicsTemplateInstall
 {
     private static readonly JsonSerializerOptions InstallJson = new(JsonSerializerDefaults.Web);
-    public const string LibraryFull = "The graphics library is full. Delete designs you no longer use, or remove graphics from the playlist.";
+    public const string LibraryFull = GraphicsInstallReasons.LibraryFull;
 
     public static async Task<(NativeGraphicsTemplate? Installed, NativeGraphicsOperationResult? Refusal)> RunAsync(
         Func<string, Dictionary<string, object?>, CancellationToken, Task<NativeGraphicsOperationResult>> send, Func<NativeGraphicsState> current,
@@ -888,20 +888,20 @@ internal static class GraphicsTemplateInstall
     {
         var requestId = "install-" + Guid.NewGuid().ToString("N");
         var imported = await send("graphics.template.install", new() { ["manifest"] = manifest, ["packageRoot"] = packageRoot, ["requestId"] = requestId }, cancellation);
-        if (!imported.Accepted) return (null, imported);
+        if (!imported.Accepted) return (null, imported with { Reason = GraphicsInstallReasons.Describe(imported.Reason) });
         var limit = utcNow().AddSeconds(5);
         NativeGraphicsTemplate? installed;
         do {
             await delay(TimeSpan.FromMilliseconds(50), cancellation);
             var listed = await send("graphics.template.list", [], cancellation);
-            if (!listed.Accepted) return (null, listed);
+            if (!listed.Accepted) return (null, listed with { Reason = GraphicsInstallReasons.Describe(listed.Reason) });
             var state = current();
             installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
             // F.0 fix I1: once the core lists it, the manifest just installed is its document; never wait for the catalog fetch.
             if (installed is null && state.HasTemplate(templateId, version))
                 installed = NativeGraphicsTemplateCatalogConverter.FromDocument(JsonDocument.Parse(manifest).RootElement.Clone(), "", packageRoot, InstallJson, state.SummaryOf(templateId, version));
             if (installed is null && state.TemplateInstalls.FirstOrDefault(i => i.RequestId == requestId && i.State == "failed") is { } failed)
-                return (null, new() { RequestId = requestId, Reason = failed.Reason == "template-library-capacity" ? LibraryFull : $"The template could not be installed ({failed.Reason})." });
+                return (null, new() { RequestId = requestId, Reason = GraphicsInstallReasons.Describe(failed.Reason) });
         } while (installed is null && utcNow() < limit);
         return (installed, null);
     }

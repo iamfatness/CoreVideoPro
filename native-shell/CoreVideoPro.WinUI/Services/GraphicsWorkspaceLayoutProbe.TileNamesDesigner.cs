@@ -59,7 +59,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             switch (action)
             {
                 case "graphics.template.install": {
-                    if (RefuseInstalls) return Done(requestId, false, "template-install-failed");
+                    if (RefuseInstalls) return Done(requestId, false, "template-import-busy"); // a real core code (the registry is busy)
                     var definition = JsonDocument.Parse(input.GetProperty("manifest").GetString()!).RootElement.Clone();
                     var variant = definition.TryGetProperty("metadata", out var m) && m.TryGetProperty("tileName", out var t) ? t.GetString() ?? "" : "";
                     var installed = Template(definition, variant, variant == "compact" ? 500_000 : variant == "full" ? 1_200_000 : 0);
@@ -118,7 +118,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Studio && !studio.GraphicsDesignerOpen && studio.IsGraphicsManageMode,
                 $"A refused Design tile names… moved the operator (tab {studio.ActiveTab}, designer {studio.GraphicsDesignerOpen}, mode {studio.GraphicsMode})");
             var refusedWith = studio.CommandStatus;
-            Require(refusedWith.Length > 0 && refusedWith != "Program ready" && manage.StatusForProbe == refusedWith && studio.GraphicsPlayoutStatus == refusedWith,
+            Require(refusedWith == GraphicsInstallReasons.Busy && manage.StatusForProbe == refusedWith && studio.GraphicsPlayoutStatus == refusedWith,
                 $"The refusal is not on the visible status lines (row '{manage.StatusForProbe}', graphics '{studio.GraphicsPlayoutStatus}', command '{refusedWith}')");
             Require(Linked().Length == 0 && Row().TileCompact is null, "A refused open left designs or a pin behind");
             checks.Add($"tile-names-designer-refusal-stays: a refused Design tile names… from the Studio tab stays on Studio and shows \"{refusedWith}\" on the row and graphics status lines");

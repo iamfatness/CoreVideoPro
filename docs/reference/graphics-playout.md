@@ -1428,6 +1428,15 @@ both (`TemplateId/Version` = full, `TileCompact` = compact).
   compact) × scale² of the core's measured `plateAdmissionBytes`. **An unmeasured plate never passes it** (absent or 0 means the core
   has not measured it): Save refuses with "Tile names: the core has not measured this plate yet. Try Save again in a moment. Nothing was
   saved." (tested for either plate of the pair, `SaveToRowRefusesAnUnmeasuredPlateAndPinsNothing`).
+- **Install refusals read as sentences** (fix round 2). Every install the core refuses (a design opened, created or saved, a playlist
+  pin, the social card) goes through `GraphicsInstallReasons.Describe` inside `GraphicsTemplateInstall`, whether the core refuses at
+  once or the queued install fails: `template-library-capacity` "The graphics library is full. Remove an unused design or graphic, then
+  try again." (and the eviction retry keys on that sentence); `template-library-busy` / `template-import-busy` /
+  `graphics-command-overloaded` "The graphics engine is busy. Try again in a moment."; manifest size, image store full, too many images,
+  immutable version, reserved id and a reused request id each have their own sentence; image, package, pack, damaged-file
+  (`template-json-*`) and other validation codes (`template-*`) read by family with the code in brackets; anything else is "The
+  graphics engine could not install this design (code: X)." A test reads every code from the native install sources, so a new code
+  cannot reach the operator raw.
 - **On air every plate is the pinned pair.** `Ensure` creates each person's plate on the pinned full design (the compact design when
   they have no title) and sends the compact design as the plate's `tile`; the sync and the tie arm (`ArmTiedRowsAsync`) both go through
   it, so hidden and armed plates are recreated on the pinned pair at once (remove + create). `GraphicsTileNamesLook.Signature` includes the
