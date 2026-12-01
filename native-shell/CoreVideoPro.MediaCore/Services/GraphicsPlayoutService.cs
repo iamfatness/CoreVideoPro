@@ -573,7 +573,9 @@ public sealed partial class GraphicsPlayoutService
         // A design or a built-in style pack template (slice 11) plays its own authored motion unless the row picked one;
         // the Builder's private preview plays the same (GraphicsBuilder.EffectiveMotion).
         var motion = GraphicsBuilder.EffectiveMotion(installed, row.Motion, row.MotionSpeed, Motion);
-        var placement = row.Placement ?? installed.DefaultPlacement;
+        // A plate's placement is always the plate placement the Tile names editor shows (review fix round 1): a row saved by an earlier test build
+        // with a frame placement (x 96 from the safe-area snap) would otherwise put every plate 96 px inside its tile.
+        var placement = tileNames ? GraphicsTileNamesLook.Normalize(row.Placement ?? installed.DefaultPlacement) : row.Placement ?? installed.DefaultPlacement;
         var draft = new NativeGraphicsDraft(templateId, version, fields, row.Style, motion, placement, Image: row.Image) { BrandOverrides = row.BrandOverrides };
         // Row override -> show palette (graphics styles slice 1). Compatibility looks keep their appearance.
         var palette = declarative ? draft.PaletteWire(_library.EffectivePalette) : null;

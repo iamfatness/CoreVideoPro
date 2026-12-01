@@ -219,7 +219,7 @@ public sealed partial class StudioViewModel
     {
         if (_tileNamesRepairAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
         var document = GraphicsLibrary.Document;
-        if (document.TileNamesRepaired) return;
+        if (document.TileNamesRepaired && document.TileNamesPlacementNormalized) return;
         var catalog = _bridge.LastSnapshot?.Graphics?.TemplateSummary ?? [];
         // Strictly after P2 and P4 have finished (review I1): never two playlist saves at once.
         if (GraphicsTileNamesRepair.Waits(_tileNamesMigrationRunning, _tileNamesMigrationAttempted, document.TileNamesMigrated, document.NameEachTileMigrated,
@@ -247,9 +247,15 @@ public sealed partial class StudioViewModel
                 var id = GraphicsDefaultTileNameTemplate();
                 return (id, catalog.Where(t => t.TemplateId == id).Select(t => t.TemplateVersion).DefaultIfEmpty(1).Max());
             }
-            var notice = await GraphicsTileNamesRepair.ApplyAsync(GraphicsLibrary, catalog, Default, OnAir,
-                line => LaunchLog.Write("graphics: Tile names repair: " + line), DateTime.Now);
-            if (notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? WithPreUpgradeBackupNote(notice) : TileNamesMigrationNotice + " " + notice;
+            if (!GraphicsLibrary.Document.TileNamesRepaired) {
+                var notice = await GraphicsTileNamesRepair.ApplyAsync(GraphicsLibrary, catalog, Default, OnAir,
+                    line => LaunchLog.Write("graphics: Tile names repair: " + line), DateTime.Now);
+                if (notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? WithPreUpgradeBackupNote(notice) : TileNamesMigrationNotice + " " + notice;
+            }
+            // Then, in the same task (never two playlist saves at once): a legacy frame placement on the Tile names row becomes the plate
+            // placement the editor shows (review fix round 1). The core already receives the normalized placement either way.
+            await GraphicsTileNamesRepair.ApplyPlacementAsync(GraphicsLibrary, catalog, OnAir,
+                line => LaunchLog.Write("graphics: Tile names placement: " + line), DateTime.Now);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

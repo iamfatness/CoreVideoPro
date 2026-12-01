@@ -1343,6 +1343,15 @@ new graphic). Pure decisions are `GraphicsTileNamesLook`:
   Show them again to put it on air" (`GraphicsOperateWords.TileNamesLookShowAgain`), Update is refused with those words, and the next
   Show after a Hide recreates the plates in the new look. Renames keep their rule: a drawn plate's new name waits for Update; an armed
   (undrawn) plate takes it at once (ruling 6). Probe: `tile-names-editor` in the graphics layout probe.
+- **A person gaining or losing a title is a name change, not a look change** (review fix round 1). A drawn plate keeps its template
+  (full or compact) until the next Show; while it is either of the row's current pair, `TileLookChangedOnAir` is false, the row turns
+  amber and Update carries the name (a lost title goes out as `""` and its band collapses). A title gained on a compact plate appears from
+  the next Show (the compact look has no title line). Only a template outside the row's pair (another pack) is a look change.
+- **Placement the core gets = placement the editor shows.** `Ensure` sends a plate `GraphicsTileNamesLook.Normalize(row.Placement ??
+  template default)`, so a row stored with a frame placement by an earlier 1.3.0 test build no longer insets every plate 96 px. A one-time
+  startup step (`GraphicsTileNamesRepair.ApplyPlacementAsync`, flag `TileNamesPlacementNormalized`, run after the Tile names repair in the
+  same task) rewrites the stored row, writes `<doc>.tile-names-placement-<stamp>.bak` first, logs "graphics: Tile names placement: …", and
+  waits for the next launch while the row is on air or cued (its plates on Program keep their place until the next Show).
 
 **No row leaves silently; no layout dangles.** `GraphicsWorkspaceLibrary.Log` (the shell sets `LaunchLog.Write`) gets a
 `graphics: playlist: …` line for every removed row, kind change, layout that lost a graphic and newly dangling layout reference

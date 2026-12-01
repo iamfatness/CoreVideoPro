@@ -69,6 +69,60 @@ public static class GraphicsTileNamesRepair
         return new(log.Count == 0 || current.SequenceEqual(rows) ? rows : current, log, deferred);
     }
 
+    // ---- Tile names placement (review fix round 1 of the Tile names look editor) ------------------------------------------------
+    /// <summary>The backup tag of the placement step: <c>&lt;document&gt;.tile-names-placement-&lt;yyyyMMddHHmmss&gt;.bak</c>.</summary>
+    public const string PlacementBackupTag = "tile-names-placement";
+
+    /// <summary>A Tile names row whose stored placement is not a plate placement (a frame position from an earlier test build's safe-area snap,
+    /// read by the core as insets inside the tile) is rewritten as the plate placement the editor shows and the core already receives
+    /// (<see cref="GraphicsTileNamesLook.Normalize"/>; the template default stores as no override). Any other row is untouched. A row on air or
+    /// cued is left for the next launch (<c>Deferred</c>): Program never changes here. Pure.</summary>
+    public static Result NormalizePlacement(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<NativeGraphicsTemplate> catalog, Func<string, bool> rowOnAir)
+    {
+        var log = new List<string>(); var deferred = false; var current = rows.ToList();
+        for (var i = 0; i < current.Count; i++)
+        {
+            var row = current[i];
+            if (row.Kind != GraphicsPlaylistRow.TileNames || row.Placement is not { } stored) continue;
+            var template = catalog.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion) ?? catalog.FirstOrDefault(t => t.TemplateId == row.TemplateId);
+            var plate = GraphicsTileNamesLook.Normalize(stored);
+            if (GraphicsBuilder.PlacementEquals(stored, plate)) continue;
+            if (rowOnAir(row.Id)) { deferred = true; log.Add($"Row '{row.Name}' ({row.Id}) is on air or cued; its plate placement is rewritten at the next launch (its next Show already uses the plate placement)."); continue; }
+            var standard = GraphicsTileNamesLook.Normalize(template?.DefaultPlacement);
+            current[i] = row with { Placement = GraphicsBuilder.PlacementEquals(plate, standard) ? null : plate };
+            var where = GraphicsTileNamesLook.PositionChoices.First(c => c.Id == plate.Anchor).Label;
+            var size = GraphicsTileNamesLook.SizeChoices.First(c => c.Id == GraphicsTileNamesLook.SizeOf(plate)).Label;
+            log.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"Row '{row.Name}' ({row.Id}) stored a frame placement ({stored.Anchor} x {stored.X:0.#} y {stored.Y:0.#} scale {stored.Scale:0.##}), which put its plates {Math.Max(Math.Abs(stored.X), Math.Abs(stored.Y)):0.#} px in from the tile edge; now {where}, size {size}, {GraphicsTileNamesLook.Inset:0} px in, as the editor shows."));
+        }
+        return new(log.Count == 0 || deferred && current.SequenceEqual(rows) ? rows : current, log, deferred);
+    }
+
+    /// <summary>Runs <see cref="NormalizePlacement"/> once per show: backs the document up once (a failed backup stops it, the show unchanged),
+    /// recomputes from the live document, then saves rows and <see cref="GraphicsShowDocument.TileNamesPlacementNormalized"/> in ONE write. A row
+    /// on air leaves everything unwritten and the flag false (the next launch tries again). True when the show is done (now or before).</summary>
+    public static async Task<bool> ApplyPlacementAsync(GraphicsWorkspaceLibrary library, IReadOnlyList<NativeGraphicsTemplate> catalog, Func<string, bool> rowOnAir,
+        Action<string> log, DateTime localNow)
+    {
+        if (library.Document.TileNamesPlacementNormalized) return true;
+        var first = NormalizePlacement(library.Document.Playlist, catalog, rowOnAir);
+        if (first.Deferred) { foreach (var line in first.Log) log(line); return false; }
+        if (!ReferenceEquals(first.Rows, library.Document.Playlist))
+        {
+            try { var (backup, created) = await library.BackupOnceAsync(PlacementBackupTag, localNow); if (backup is not null) log((created ? "backup written: " : "backup kept: ") + backup); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log("not run: the backup could not be written (" + ex.Message + "). The show is unchanged.");
+                return false;
+            }
+        }
+        var result = NormalizePlacement(library.Document.Playlist, catalog, rowOnAir);
+        if (result.Deferred) { foreach (var line in result.Log) log(line); return false; }
+        if (!await library.SavePlaylistAsync(result.Rows, tileNamesPlacementNormalized: true)) { log("not saved: " + library.Status); return false; }
+        foreach (var line in result.Log) log(line);
+        return true;
+    }
+
     /// <summary>Runs the repair on the loaded show: backs the document up once (a backup that cannot be written stops it, the show is unchanged),
     /// recomputes from the live document after the backup, then saves rows and <see cref="GraphicsShowDocument.TileNamesRepaired"/> in ONE write.
     /// A deferred row leaves the flag false so the next launch tries again. Returns the operator notice ("" when nothing changed).</summary>

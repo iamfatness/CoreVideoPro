@@ -1092,4 +1092,71 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.True((await service.UpdateRowOnAirAsync("tile-names")).Accepted);
         Assert.Equal("Ada Lovelace", Find("Ada").ProgramFields!.Name);
     }
+
+    // ---- review fix round 1 (Tile names look editor) ----
+    // Important 1: a person gaining or losing a title on air is a content change (amber, Update), never "New tile names look".
+    private async Task<GraphicsPlayoutService> ShownAdaWithTitleAndBoWithout()
+    {
+        SetSources("Ada", "Bo");
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo", 2, "")]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Draw("Ada", true); Draw("Bo", true);
+        service.Observe(_state); Clear();
+        Assert.Equal(Compact, Find("Bo").TemplateId);
+        return service;
+    }
+
+    [Fact] public async Task APersonOnAirWhoGainsATitleAndARenameGoesOutOnUpdateNotShowAgain()
+    {
+        var service = await ShownAdaWithTitleAndBoWithout();
+        service.ObserveTileNames([Person("Ada", 1, "CTO"), Person("Bo Li", 2, "Host") with { SourceId = "zoom:bo" }]);
+        await service.SyncTileNamesAsync();
+        service.Observe(_state);
+        Assert.Empty(Of("graphics.instance.remove")); Assert.Empty(Of("graphics.instance.create"));
+        Assert.Equal(Compact, Find("Bo").TemplateId);                     // a drawn plate keeps its template until the next Show
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+        Assert.True(service.RowDirtyOnAir("tile-names"));                  // amber: the rename waits for Update
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.True(updated.Accepted, updated.Reason);
+        Assert.DoesNotContain(GraphicsOperateWords.TileNamesLookShowAgain, updated.Reason);
+        var program = Assert.Single(Of("graphics.instance.update")).Body;
+        Assert.Equal(PlateId("Bo"), program.GetProperty("instanceId").GetString());
+        Assert.Equal("program", program.GetProperty("target").GetString());
+        Assert.Equal("Bo Li", program.GetProperty("fields").GetProperty("name").GetString());
+        Assert.Equal("Bo Li", Find("Bo").ProgramFields!.Name);
+    }
+
+    [Fact] public async Task APersonOnAirWhoLosesTheirTitleGoesOutOnUpdateNotShowAgain()
+    {
+        var service = await ShownAdaWithTitleAndBoWithout();
+        service.ObserveTileNames([Person("Ada", 1, ""), Person("Bo", 2, "")]);
+        await service.SyncTileNamesAsync();
+        service.Observe(_state);
+        Assert.Empty(Of("graphics.instance.remove"));
+        Assert.Equal(Full, Find("Ada").TemplateId);
+        Assert.False(service.RowDesignChangedOnAir("tile-names"));
+        Assert.True(service.RowDirtyOnAir("tile-names"));
+        Clear();
+        var updated = await service.UpdateRowOnAirAsync("tile-names");
+        Assert.True(updated.Accepted, updated.Reason);
+        var program = Assert.Single(Of("graphics.instance.update")).Body;
+        Assert.Equal(PlateId("Ada"), program.GetProperty("instanceId").GetString());
+        Assert.Equal("", program.GetProperty("fields").GetProperty("title").GetString());   // the title band collapses on air
+    }
+
+    // Important 2: whatever the row stored, the core gets the plate placement the editor shows.
+    [Fact] public async Task ALegacyFramePlacementReachesTheCoreNormalized()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build(Row with { Placement = new NativeGraphicsPlacement { Anchor = "lower-left", X = 96, Y = -54, Scale = 1 } });
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        var placement = Assert.Single(Of("graphics.instance.create")).Body.GetProperty("placement");
+        Assert.Equal("lower-left", placement.GetProperty("anchor").GetString());
+        Assert.Equal(16, placement.GetProperty("x").GetDouble());
+        Assert.Equal(-16, placement.GetProperty("y").GetDouble());
+        Assert.Equal(1, placement.GetProperty("scale").GetDouble());
+    }
 }

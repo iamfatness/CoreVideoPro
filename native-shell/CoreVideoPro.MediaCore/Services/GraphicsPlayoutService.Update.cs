@@ -43,16 +43,16 @@ public sealed partial class GraphicsPlayoutService
     public bool RowDesignChangedOnAir(string rowId) => Observed() is { } state &&
         OnAirOf(state, rowId).Any(i => (DesignDiffers(i) && ContentDirty(i, state)) || PinMovedOnAir(i, Row(rowId)) || TileLookChangedOnAir(i, state));
 
-    /// <summary>A Tile names plate on Program whose look moved on (Tile names look editor): another pack's look or compact pair, or a new place,
-    /// size or motion in its draft. The core keeps a drawn plate's template, and Update never carries a design without its entrance, so it
-    /// waits for Hide and Show (<see cref="GraphicsOperateWords.TileNamesLookShowAgain"/>). Colours and names are not a look change: Update.</summary>
+    /// <summary>A Tile names plate on Program whose look the OPERATOR moved on (Tile names look editor): another pack's look or compact pair, or a
+    /// new place, size or motion in its draft. The core keeps a drawn plate's template, and Update never carries a design without its entrance,
+    /// so it waits for Hide and Show (<see cref="GraphicsOperateWords.TileNamesLookShowAgain"/>). Colours and names are not a look change: Update.
+    /// A person gaining or losing a title is a name change too (review fix round 1): their drawn plate is still one of the row's pair (full or
+    /// compact), keeps it until the next Show, and their name goes out on Update; a lost title is sent as "" and its band collapses.</summary>
     private bool TileLookChangedOnAir(NativeGraphicsInstance instance, NativeGraphicsState state)
     {
         if (instance.Tile is not { } tile || RowOf(instance.InstanceId) is not { } row || !IsTileNamesRow(row)) return false;
         var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
-        var plate = PlatesOf(row.Id).FirstOrDefault(p => InstanceIdFor(row.Id, p.SourceId) == instance.InstanceId);
-        var wanted = plate is null ? (instance.TemplateId == pair.Compact ? pair.Compact : pair.Full) : plate.HasTitle ? pair.Full : pair.Compact;
-        if (instance.TemplateId != wanted || tile.CompactTemplateId != pair.Compact) return true;
+        if (instance.TemplateId != pair.Full && instance.TemplateId != pair.Compact || tile.CompactTemplateId != pair.Compact) return true;
         if (!GraphicsBuilder.PlacementEquals(instance.Placement, instance.ProgramPlacement)) return true;
         return instance.ProgramAnimations is { } onAir && instance.Animations != onAir;
     }
@@ -139,7 +139,7 @@ public sealed partial class GraphicsPlayoutService
                 updated++;
             }
             if (tileLookChanged)
-                return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + $"{row.Name}: {GraphicsOperateWords.TileNamesLookShowAgain}.");
+                return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + GraphicsOperateWords.TileNamesLookShowAgain + ".");
             if (designChanged.Count > 0)
                 return Refuse((updated > 0 ? $"Updated {updated} on air; " : "") + $"{string.Join(", ", designChanged)}: {GraphicsOperateWords.DesignChangedShowAgain}.");
             return new NativeGraphicsOperationResult { Accepted = true, Reason = updated == 0 ? $"{row.Name} on air already shows its edits." : $"{row.Name} updated on air." };

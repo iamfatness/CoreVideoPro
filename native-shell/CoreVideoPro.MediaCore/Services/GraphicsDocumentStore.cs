@@ -80,6 +80,11 @@ public sealed record GraphicsShowDocument
     /// removed while a shot layout still names it). Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TileNamesRepaired { get; init; }
+    /// <summary>The one-time Tile names placement step has run for this show (review fix round 1 of the Tile names look editor): a Tile names
+    /// row saved by an earlier 1.3.0 test build with a frame placement was rewritten as the plate placement the editor shows. Additive in
+    /// schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TileNamesPlacementNormalized { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }
