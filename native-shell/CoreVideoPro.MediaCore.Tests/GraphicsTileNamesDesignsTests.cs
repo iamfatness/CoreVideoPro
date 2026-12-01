@@ -333,6 +333,65 @@ public sealed class GraphicsTileNamesDesignsTests : IDisposable
         Assert.Equal("news-signal-tile-name", Row("tile-names").TemplateId);
     }
 
+    // ---- import never keeps a compact pin it cannot vouch for (review ruling 1) -----------------------
+    private async Task<GraphicsShowPackage> ExportPair()
+    {
+        await PinPair();
+        var context = new GraphicsShowExportContext(_state.Templates, [new NativeGraphicsPackStatus { Id = "news-signal", Version = "1.0.0", State = "ready" }],
+            new Dictionary<string, string>(), GraphicsPalette.Default, "1.2.3", DateTimeOffset.UnixEpoch);
+        var plan = GraphicsShowExport.Select(Doc, new GraphicsShowExportOptions("Show", null), context);
+        Assert.Null(plan.Refusal);
+        var path = Path.Combine(_directory, Guid.NewGuid().ToString("N")[..8] + ".cvpgraphics");
+        await GraphicsShowPackageWriter.WriteAsync(plan, path, false);
+        return await GraphicsShowPackageReader.ReadAsync(path);
+    }
+
+    private GraphicsShowImportPlan Import(GraphicsShowPackage package, GraphicsShowDocument target, IReadOnlyDictionary<string, string>? items = null) =>
+        GraphicsShowImportPlanner.Plan(package, new GraphicsShowImportTarget(target, _state.Templates, new Dictionary<string, string>(), () => "fedcba", []),
+            new GraphicsShowImportChoices { Items = items ?? new Dictionary<string, string>() });
+
+    /// <summary>The imported Tile names row falls back to the pack's compact look, says so, and never blocks a later playlist save.</summary>
+    private static void AssertCompactDropped(GraphicsShowImportPlan plan)
+    {
+        Assert.Empty(plan.Blocking);
+        var result = Assert.IsType<GraphicsShowDocument>(plan.Result);
+        var row = result.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        Assert.Null(row.TileCompact);
+        Assert.True(row.IsValid);
+        Assert.Contains(GraphicsShowFileWords.TileCompactNotImported, plan.Notes);
+        Assert.Null(GraphicsTileNamesEdits.SaveRefusal(result.Playlist, result.Playlist.Select(r => r with { Hotkey = "F9" }).ToArray(), [], result.Designs));
+    }
+
+    [Fact] public async Task ImportSkippingASameContentUnlinkedCompactDropsThePinWithANote()
+    {
+        var package = await ExportPair();
+        var unlinked = Compact with { TileName = null };       // same name and content, but no link (its partner was deleted)
+        AssertCompactDropped(Import(package, new GraphicsShowDocument { Designs = [unlinked] }));
+    }
+
+    [Fact] public async Task ImportSkippingANewCompactDropsThePinWithANote()
+    {
+        var package = await ExportPair();
+        var compactKey = "design:" + package.Content.Designs.Single(d => d.TileName?.Variant == "compact").DesignId;
+        AssertCompactDropped(Import(package, new GraphicsShowDocument(), new Dictionary<string, string> { [compactKey] = "skip" }));
+    }
+
+    [Fact] public async Task ImportReplacingOnlyTheCompactDropsAnUnvouchedPinWithANote()
+    {
+        var package = await ExportPair();
+        var full = Full with { TileName = null };              // same content: skipped, so the full is not written by the import
+        var compact = Compact with { TileName = null, Definition = JsonSerializer.SerializeToElement(new { templateId = Compact.TemplateId, templateVersion = 1, family = "lower-third", marker = "older" }) };
+        var compactKey = "design:" + package.Content.Designs.Single(d => d.TileName?.Variant == "compact").DesignId;
+        AssertCompactDropped(Import(package, new GraphicsShowDocument { Designs = [full, compact] }, new Dictionary<string, string> { [compactKey] = "replace" }));
+    }
+
+    [Fact] public async Task ImportWithTheCompactDesignMissingFromTheFileDropsThePinWithANote()
+    {
+        var package = await ExportPair();
+        var missing = package with { Content = package.Content with { Designs = package.Content.Designs.Where(d => d.TileName?.Variant != "compact").ToArray() } };
+        AssertCompactDropped(Import(missing, new GraphicsShowDocument()));
+    }
+
     [Fact] public async Task ExportAndImportCarryTheCompactPinAndTheLink()
     {
         await PinPair();

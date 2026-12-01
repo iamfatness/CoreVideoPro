@@ -5,6 +5,9 @@ namespace CoreVideoPro.MediaCore.Services;
 public static class GraphicsShowFileWords
 {
     public const string NothingToImport = "Nothing to import";
+    /// <summary>W3: an imported Tile names row whose compact design pin could not be vouched for (not imported, missing, or not linked to the
+    /// row's full design) drops the pin and falls back to the pack's compact look, so it never blocks a later playlist save.</summary>
+    public const string TileCompactNotImported = "Tile names compact design was not imported; the pack's compact look is used. Open Design tile names… to design it.";
     /// <summary>The import status of a feed whose address was left out of the package.</summary>
     public const string AddressNeeded = "address needed";
 

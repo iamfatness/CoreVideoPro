@@ -1378,7 +1378,7 @@ designed in the Designer like any graphic).** `GraphicsTileNamesDesigns` owns th
   template: `GraphicsWorkspaceLibrary.ReferencedTemplates` (core-restart reinstall `EnsureInstalledForPlaylistAsync`, version tidy,
   library eviction `GraphicsDesignEviction.InUse`, document pin pruning), the playlist save's template pins, Delete's "Used by: Tile
   names", show export, and the import planner (refs, re-pin, remap). A `.cvpgraphics` design carries its `tileName` link only with its
-  partner in the file; import writes the link only when both plates are added or replaced, mapped to their new ids.
+  partner in the file; import writes the link only when both plates are added or replaced, mapped to their new ids. An imported Tile names row keeps its compact pin only when that design is in the result as the compact plate linked both ways to the row's full design, at an installable version (`CompactVouched`); otherwise (compact skipped, missing from the file, or replaced/skipped onto an unlinked design) the pin is dropped, the row falls back to the pack's compact look, and the import notes "Tile names compact design was not imported; the pack's compact look is used. Open Design tile names… to design it." (`GraphicsShowFileWords.TileCompactNotImported`). The compact pin never refuses the row and never blocks a later playlist save.
 - **Delete** of a linked design the row does not pin clears the partner's link in the same write; **Duplicate** drops the link and the
   `metadata.tileName` stamp, so a duplicate is a free design.
 

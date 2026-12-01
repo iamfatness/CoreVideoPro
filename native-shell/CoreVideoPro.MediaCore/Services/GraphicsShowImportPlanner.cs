@@ -104,7 +104,7 @@ public static class GraphicsShowImportPlanner
             var sceneChoice = PlanScenes(content);
 
             // Rows.
-            var rowsPlan = PlanRows(content, missing, pins, designMap, repin, dataMap, colMap, sceneChoice, out var rowMap, out var neededDesigns,
+            var rowsPlan = PlanRows(content, missing, pins, designs, designMap, repin, dataMap, colMap, sceneChoice, out var rowMap, out var neededDesigns,
                 out var neededPins, out var neededData, out var neededColumns, out var rowsResult);
             var layoutsResult = PlanLayouts(content, rowMap, sceneChoice, dataMap, neededData);
 
@@ -385,7 +385,7 @@ public static class GraphicsShowImportPlanner
         // ---------------------------------------------------------------- rows
 
         private List<GraphicsShowSceneMatch> PlanRows(GraphicsShowPackageContent content, Dictionary<(string, int), string> missing,
-            Dictionary<(string, int), (string State, string? Reason)> pins, Dictionary<string, (string Id, int Version)> designMap, Dictionary<string, int> repin,
+            Dictionary<(string, int), (string State, string? Reason)> pins, IReadOnlyList<GraphicsDesign> designs, Dictionary<string, (string Id, int Version)> designMap, Dictionary<string, int> repin,
             Dictionary<string, string> dataMap, Dictionary<string, string> colMap, Dictionary<string, string> sceneChoice,
             out Dictionary<string, string?> rowMap, out Dictionary<string, List<string>> neededDesigns, out HashSet<(string, int)> neededPins,
             out HashSet<string> neededData, out HashSet<string> neededColumns, out List<GraphicsPlaylistRow> rows)
@@ -401,9 +401,12 @@ public static class GraphicsShowImportPlanner
             {
                 var key = $"row:{original.Id}";
                 var refs = Refs(original).ToList();
+                // W3: the Tile names compact pin never refuses the row; it is vouched for (or dropped with a note) after the remap.
+                (string, int)? compactRef = original.TileCompact is { } packageCompact ? (packageCompact.TemplateId, packageCompact.TemplateVersion) : null;
                 string? refusal = null;
                 foreach (var reference in refs)
                 {
+                    if (reference == compactRef) continue;
                     if (missing.TryGetValue(reference, out var reason)) { refusal = reason; break; }
                     if (pins.TryGetValue(reference, out var pin) && pin.State == "conflict") { refusal = pin.Reason; break; }
                 }
@@ -417,6 +420,12 @@ public static class GraphicsShowImportPlanner
 
                 var notes = new List<string>();
                 var row = Remap(original, designMap, dataMap, colMap, sceneChoice, notes);
+                if (row.TileCompact is not null && !CompactVouched(row, designs, content))
+                {
+                    row = row with { TileCompact = null };
+                    notes.Add(GraphicsShowFileWords.TileCompactNotImported);
+                    if (compactRef is { } dropped) refs.Remove(dropped);
+                }
                 var match = baseline.FirstOrDefault(r => Norm(r.Name) == Norm(row.Name));
                 // A row that is not Tile names never replaces the Tile names row by name (that converted it, owner bug 2026-11-30): it arrives as new.
                 if (match is { Kind: GraphicsPlaylistRow.TileNames } && row.Kind != GraphicsPlaylistRow.TileNames) match = null;
@@ -479,6 +488,21 @@ public static class GraphicsShowImportPlanner
             }
             rows = rowList;
             return _sceneMatches;
+        }
+
+        /// <summary>W3: a Tile names row keeps its compact pin only when the pinned design is in the result as the compact plate linked both ways
+        /// to the row's full design, at a version the result can install (the design's own version or a template pin). Anything else would
+        /// leave a row that refuses every playlist save (<see cref="GraphicsTileNamesEdits.SaveRefusal"/>) or a compact that a core restart
+        /// silently fails to reinstall.</summary>
+        private bool CompactVouched(GraphicsPlaylistRow row, IReadOnlyList<GraphicsDesign> designs, GraphicsShowPackageContent content)
+        {
+            if (row.TileCompact is not { } pin) return true;
+            var compact = designs.FirstOrDefault(d => d.TemplateId == pin.TemplateId);
+            var full = designs.FirstOrDefault(d => d.TemplateId == row.TemplateId);
+            return compact?.TileName is { Variant: "compact" } compactLink && full?.TileName is { Variant: "full" } fullLink &&
+                compactLink.PartnerDesignId == full.DesignId && fullLink.PartnerDesignId == compact.DesignId &&
+                (compact.TemplateVersion == pin.TemplateVersion || _doc.Templates.Any(t => t.TemplateId == pin.TemplateId && t.TemplateVersion == pin.TemplateVersion) ||
+                    content.Templates.Any(t => t.TemplateId == pin.TemplateId && t.TemplateVersion == pin.TemplateVersion));
         }
 
         private static IEnumerable<(string, int)> Refs(GraphicsPlaylistRow row)
