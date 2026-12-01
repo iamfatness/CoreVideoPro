@@ -349,8 +349,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
             GraphicsPlaylistRow row; bool ok;
             if (Kind.Id == GraphicsBuilder.SponsorKindId) {
                 if (_sponsorPath.Length == 0 && existing?.Image is null) { _status.Text = "Choose an image first."; return; }
-                var name = _name.Text.Trim().Length > 0 ? _name.Text.Trim() : "Sponsor card";
-                row = (existing ?? new GraphicsPlaylistRow { Id = GraphicsBuilder.NewRowId(name, rows), Kind = GraphicsPlaylistRow.Sponsor }) with { Name = name, Hotkey = hotkey, PlayOutAfterMs = playOut, Motion = SelectedMotion };
+                row = GraphicsBuilder.SponsorRow(rows, existing, _name.Text, hotkey, playOut, SelectedMotion);
                 ok = await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row));
                 if (ok && _sponsorPath.Length > 0 && _sponsorPath != existing?.ImagePath) ok = await _library.AssignPlaylistImageAsync(row.Id, _sponsorPath);
             } else {

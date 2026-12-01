@@ -22,6 +22,24 @@ public static class GraphicsPlaylistRules
         return null;
     }
 
+    /// <summary>The row menu's Duplicate (the rail and Manage): a copy right after the row, named "... copy", with no hotkey (a hotkey
+    /// belongs to one row) and no feed (one row per feed); everything else (kind, look, slot, ties, names list, Sources following, data
+    /// binding) is the original's. A Web page, Caption or Tile names row is refused with the reason: one row drives that graphic.</summary>
+    public static (IReadOnlyList<GraphicsPlaylistRow>? Rows, GraphicsPlaylistRow? Copy, string? Refusal) Duplicate(IReadOnlyList<GraphicsPlaylistRow> rows, string rowId)
+    {
+        if (rows.FirstOrDefault(r => r.Id == rowId) is not { } row) return (null, null, "That playlist row no longer exists.");
+        if (row.IsNonInstance) return (null, null, $"{row.Name}: {GraphicsPlaylistRow.OneRowDrivesThisGraphic}.");
+        if (GraphicsTileNamesEdits.DuplicateRefusal(row) is { } oneRow) return (null, null, oneRow);
+        var taken = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var stem = row.Id.Length > 40 ? row.Id[..40].TrimEnd('-') : row.Id; var n = 2; var id = stem + "-copy";
+        while (taken.Contains(id)) id = stem + "-copy-" + n++;
+        var name = row.Name.Length > 123 ? row.Name[..123] : row.Name;
+        var copy = row with { Id = id, Name = name + " copy", Hotkey = "", Feed = null };
+        var list = rows.ToList();
+        list.Insert(Math.Max(0, list.FindIndex(r => r.Id == row.Id)) + 1, copy);
+        return (list, copy, null);
+    }
+
     /// <summary>True when <paramref name="a"/> and <paramref name="b"/> would drive the same graphic, so a playlist can hold only one of them.</summary>
     public static bool SameGraphic(GraphicsPlaylistRow a, GraphicsPlaylistRow b) =>
         (a.Feed is not null && a.Feed == b.Feed) ||

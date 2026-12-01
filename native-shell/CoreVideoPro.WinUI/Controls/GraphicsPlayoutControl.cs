@@ -842,16 +842,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private async Task DuplicateRowAsync(GraphicsPlaylistRow row)
     {
         if (_attached is not { } studio) return;
-        // A Web page or Caption row is the only thing that can drive its graphic (P1 final review I1).
-        if (row.IsNonInstance) { _status.Text = $"{row.Name}: {GraphicsPlaylistRow.OneRowDrivesThisGraphic}."; return; }
-        if (GraphicsTileNamesEdits.DuplicateRefusal(row) is { } oneRow) { _status.Text = oneRow; return; }
-        var rows = studio.GraphicsPlayout.Playlist.ToList();
-        var taken = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
-        var stem = row.Id.Length > 40 ? row.Id[..40].TrimEnd('-') : row.Id; var n = 2; var id = stem + "-copy";
-        while (taken.Contains(id)) id = stem + "-copy-" + n++;
-        var name = row.Name.Length > 123 ? row.Name[..123] : row.Name;
-        var copy = row with { Id = id, Name = name + " copy", Hotkey = "", Feed = null };
-        rows.Insert(Math.Max(0, rows.FindIndex(r => r.Id == row.Id)) + 1, copy);
+        // A Web page, Caption or Tile names row is the only thing that can drive its graphic (P1 final review I1); the rule and the copy
+        // are GraphicsPlaylistRules.Duplicate, which the edit round-trip tests drive for every kind.
+        var (rows, _, refusal) = GraphicsPlaylistRules.Duplicate(studio.GraphicsPlayout.Playlist, row.Id);
+        if (refusal is not null || rows is null) { _status.Text = refusal ?? ""; return; }
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows)) _status.Text = studio.GraphicsLibrary.Status;
         Refresh();
     }
