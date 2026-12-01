@@ -119,7 +119,8 @@ public static class GraphicsTileNames
     {
         "too-small" => GraphicsOperateWords.TileTooSmall,
         "not-in-scene" => GraphicsOperateWords.NotInThisScene,
-        _ => "", // shown, one-up (armed: said by the chip), not-bound
+        "lower-third" => GraphicsOperateWords.NamedByLowerThird,
+        _ => "", // shown (multi-up or solo), one-up (on screen but not the main picture; armed is said by the chip), not-bound
     };
 
     public static IReadOnlyList<string> JunkFlags(string name)

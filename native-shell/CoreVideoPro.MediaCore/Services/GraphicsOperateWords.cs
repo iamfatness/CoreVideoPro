@@ -11,10 +11,14 @@ public static class GraphicsOperateWords
     // ---- P4 Task 9: Tile names (smart tile names) --------------------------------------------------------------------
     /// <summary>The grouped ON AIR chip: "Tile names · 4 people" (one plate per person that is drawn).</summary>
     public static string TileNamesPeople(int drawn) => drawn == 1 ? "Tile names · 1 person" : $"Tile names · {drawn} people";
-    /// <summary>The grouped chip while the group is up but nothing is drawn (a one-up, no multi-up scene): armed, never on air.</summary>
-    public const string TileNamesArmed = "Tile names · armed (no multi-up scene)";
+    /// <summary>The grouped chip while the group is up but nothing is drawn (nobody on screen to name: no multi-up tile and no solo shot of a
+    /// named person): armed, never on air.</summary>
+    public const string TileNamesArmed = "Tile names · armed (nobody on screen)";
     public const string OriginSources = "from Sources", OriginZoom = "from Zoom";
     public const string TileTooSmall = "tile too small", NotInThisScene = "not in this scene", NoName = "no name";
+    /// <summary>Solo names ruling S7: a Lower third bound to this person is on Program while "Lower third hides tile names" is off, so the
+    /// core draws no plate for them (no double names).</summary>
+    public const string NamedByLowerThird = "named by a lower third";
     public const string FixName = "Fix name…", ShowTileName = "Show tile name", HideTileName = "Hide tile name";
     /// <summary>The Source menu's entry (it also names what the fix is for) and the reason it is disabled without a Tile names row.</summary>
     public const string FixNameForTileNames = "Fix name (for tile names)…";

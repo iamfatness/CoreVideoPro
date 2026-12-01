@@ -34,7 +34,7 @@ public sealed record GraphicsStripState
     public IReadOnlyList<GraphicsStripItem> OnPreview { get; init; } = [];
     /// <summary>P2: graphics the core holds off air (suspended, or waiting for a slot). Never on Program for tally.</summary>
     public IReadOnlyList<GraphicsStripItem> Held { get; init; } = [];
-    /// <summary>P4 (ruling 5): tile plates whose group is up but whose tile is not drawn (a one-up, no multi-up scene). Not on Program: never tally.</summary>
+    /// <summary>P4 (ruling 5): tile plates whose group is up but whose tile is not drawn (nobody on screen to name: no multi-up tile or solo shot of that person). Not on Program: never tally.</summary>
     public IReadOnlyList<GraphicsStripItem> Armed { get; init; } = [];
     /// <summary>Instances a native automation rule targets (the "armed rule" chips), whether or not on air.</summary>
     public IReadOnlyList<GraphicsStripItem> Auto { get; init; } = [];

@@ -86,7 +86,7 @@ public sealed partial class GraphicsWorkspaceLibrary
     /// playlist installs its preset layouts this way).</summary>
     public async Task<bool> SavePlaylistAsync(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout>? layouts = null,
         CancellationToken cancellation = default, bool? tileNamesMigrated = null, bool? sceneTieOfferDismissed = null, bool? nameEachTileMigrated = null,
-        bool? tileNamesRepaired = null, bool? tileNamesPlacementNormalized = null)
+        bool? tileNamesRepaired = null, bool? tileNamesPlacementNormalized = null, bool? soloNamesMigrated = null)
     {
         await LoadAsync();
         // A row whose only fault is its scene ties (an "Only in" row that gained a names list or became a Guest row) is refused with the
@@ -116,7 +116,8 @@ public sealed partial class GraphicsWorkspaceLibrary
         return await Save(Document with { Playlist = rows.ToArray(), Templates = templates, ShotLayouts = layouts?.ToArray() ?? Document.ShotLayouts,
             TileNamesMigrated = tileNamesMigrated ?? Document.TileNamesMigrated, SceneTieOfferDismissed = sceneTieOfferDismissed ?? Document.SceneTieOfferDismissed,
             NameEachTileMigrated = nameEachTileMigrated ?? Document.NameEachTileMigrated, TileNamesRepaired = tileNamesRepaired ?? Document.TileNamesRepaired,
-            TileNamesPlacementNormalized = tileNamesPlacementNormalized ?? Document.TileNamesPlacementNormalized },
+            TileNamesPlacementNormalized = tileNamesPlacementNormalized ?? Document.TileNamesPlacementNormalized,
+            SoloNamesMigrated = soloNamesMigrated ?? Document.SoloNamesMigrated },
             "Playlist saved. Program and Preview are unchanged.", cancellation);
     }
 

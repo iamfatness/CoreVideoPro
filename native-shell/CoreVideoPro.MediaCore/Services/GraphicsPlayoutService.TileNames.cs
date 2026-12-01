@@ -79,7 +79,7 @@ public sealed partial class GraphicsPlayoutService
 
     private static string TileNote(IReadOnlyList<string> notes) => notes.Count == 0 ? "" : " Tile names: " + string.Join("; ", notes) + ".";
 
-    /// <summary>Armed (ruling 5): the group is up but this plate's tile is not drawn (a one-up, no multi-up scene, a stalled camera).
+    /// <summary>Armed (ruling 5): the group is up but this plate's tile is not drawn (the person is not on screen as a multi-up tile or a solo shot, a stalled camera, a Lower third names them).
     /// A plate with a Program revision that is not held and not on its way out. Never counts for tally.</summary>
     public static bool IsArmed(NativeGraphicsInstance instance) =>
         instance.Tile is { Drawn: false } && instance.ProgramRevision > 0 && instance.Visibility is not ("hidden" or "exiting") && !IsHeld(instance);

@@ -85,6 +85,10 @@ public sealed record GraphicsShowDocument
     /// schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TileNamesPlacementNormalized { get; init; }
+    /// <summary>Solo names (owner ruling 2026-11-30): the one-time step that ties each solo scene to an "Only in" Tile names row has run for
+    /// this show. Additive in schema 3; omitted while false. Show files do not carry it (like <see cref="NameEachTileMigrated"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SoloNamesMigrated { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }
