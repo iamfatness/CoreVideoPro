@@ -6,10 +6,12 @@ Program source (judged for black under Fade to black) and the NDI graphics key
 
 Every received frame is measured as it arrives (numpy, vectorised) and one
 line is appended to <out>/<source>.ndjson:
-  {index, timecode, timestamp, width, height, fourcc,
+  {index, timecode, timestamp, width, height, fourcc, frameRateN, frameRateD,
    maxLumaOutsideCounters, maxAlpha, maxAlphaInBounds, maxAlphaOutsideBounds}
   timecode, timestamp    the sender's raw 100 ns NDI values;
   fourcc                 BGRA or BGRX as received;
+  frameRateN, frameRateD the sender's declared frame rate (the judge's frame
+                         period for coverage);
   maxLumaOutsideCounters the largest BT.709 limited-range luma,
                          Y = 16 + 219/255 * (0.2126 R + 0.7152 G + 0.0722 B),
                          exact and unrounded, over every pixel outside the top
@@ -32,7 +34,8 @@ it could not judge.
 60 fps): bound --seconds to what the disk can hold.
 
 <source> is the NDI name with characters Windows forbids in file names
-replaced by '_'. numpy is required; without it the receiver refuses to run.
+replaced by '_'; dots are kept ("PC.local (CoreVideo Pro)"), so a reader must
+strip the known suffix from the full name, never use Path.with_suffix. numpy is required; without it the receiver refuses to run.
 """
 import argparse
 import ctypes
@@ -263,7 +266,7 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
                         pixels = frame_pixels(frame)
                         line = {'index': summary['frames'], 'timecode': frame.timecode,
                                 'timestamp': frame.timestamp, 'width': frame.xres, 'height': frame.yres,
-                                'fourcc': fourcc}
+                                'fourcc': fourcc, 'frameRateN': frame.frame_rate_N, 'frameRateD': frame.frame_rate_D}
                         line.update(summarize_frame(pixels, boxes))
                         if raw_file:
                             summary['rawBytes'] += write_raw(raw_file, pixels)

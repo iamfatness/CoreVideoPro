@@ -17,6 +17,23 @@ or NOT JUDGED per output. Exit code 0 = PASS, 1 = FAIL, 2 = NOT JUDGED.
     within the graphic's bounds; outside both (and outside any transition
     window), alpha is 0 everywhere.
 
+Coverage (zero tolerance on gaps). A window is judged only when the output's
+frames cover all of it:
+  - the output has a frame before the window starts and a frame at or after
+    it ends (a capture that starts late or ends early is NOT JUDGED);
+  - from the last frame before the window to the first frame at or after its
+    end, no step between consecutive frames exceeds 1.5 frame periods, i.e.
+    not one frame is missing (a missing frame is a 2-period step; the 0.5
+    period margin absorbs timestamp jitter only);
+  - the window holds at least round(length x frame rate) - 1 distinct frames
+    (the -1: a frame within jitter of either edge may land on either side;
+    a missing frame is still caught by the step rule);
+  - a frame less than half a period after the one before it is a repeat: it
+    is judged, but it never counts as present, and a backwards step is NOT
+    JUDGED.
+The frame period comes from metadata (the video stream's r_frame_rate; the
+receiver's frameRateN/frameRateD) or else the median step of the timestamps.
+
 Inputs, chosen by file name:
   *.ndjson  an ndi-receive.py capture judged from its per-frame summaries (the
             default capture): maxLumaOutsideCounters, maxAlpha and
@@ -26,6 +43,8 @@ Inputs, chosen by file name:
             capture must have measured each graphic-on window's bounds.
   *.bgra    an ndi-receive.py --raw capture judged pixel by pixel (debugging;
             the sibling .ndjson and .receive.json are required).
+            Sibling names come from stripping the known suffix from the full
+            file name, so dotted NDI names ("PC.local (CoreVideo Pro)") work.
   NDI luma is Y = 16 + 219/255 * (0.2126 R + 0.7152 G + 0.0722 B), exact and
   unrounded; frame time = the sender's NDI timestamp / 1e7 s; the key must have
   arrived as BGRA.
@@ -39,26 +58,40 @@ seconds, windows half-open [start, end):
    "ftbSteady":   [{"start": s, "end": s}, ...],
    "graphicOn":   [{"start": s, "end": s,
                     "bounds": {"x": px, "y": px, "width": px, "height": px}}, ...],
-   "transitions": [{"start": s, "end": s}, ...],      optional
-   "offsets":     {"<output name>": seconds, ...}}    optional
-A frame's timeline second = its frame time + offsets[output name] (default 0).
-The key's output name is "NDI key". Transition windows (a graphic animating
-in or out, FTB ramping) are counted and not judged for the key; an FTB-steady
-window always wins over an overlapping transition. Program outputs are judged
-only inside FTB-steady windows.
+   "edges":       [{"at": s, "kind": "show" | "hide" | "ftbOn" | "ftbOff"}, ...],
+   "transitions": [{"start": s, "end": s}, ...],
+   "offsets":     {"<output name>": seconds, ...}}
+"edges", "transitions" and "offsets" are optional. A frame's timeline second
+= its frame time + offsets[output name] (default 0); the key's output name is
+"NDI key". Windows of one kind must not overlap.
 
-Never PASS by absence: a missing, undecodable, truncated or partly dropped
-output, a window with no frames, or an unreadable intervals file is NOT JUDGED
-with the reason. A FAIL found in the frames that were judged is still a FAIL.
+Transitions (a graphic animating in or out, FTB ramping) are key frames that
+are counted and not judged. They are capped, and a file that breaks a cap is
+invalid, so every output is NOT JUDGED (never PASS):
+  - each transition lasts at most 0.5 s (MAX_TRANSITION_SECONDS);
+  - each starts at a declared edge (within 1 ms): the Show, Hide, FTB on or
+    FTB off action that caused it;
+  - all transitions together last at most 10 % (MAX_TRANSITION_SHARE) of the
+    judged timeline, the span from the earliest to the latest time the file
+    names (any window start or end, or edge).
+An FTB-steady window always wins over an overlapping transition. Program
+outputs are judged only inside FTB-steady windows; transitions never apply
+to them.
+
+Never PASS by absence: a missing, undecodable, truncated, partly dropped or
+partly covered output, or an invalid intervals file, is NOT JUDGED with the
+reason. A FAIL found in the frames that were judged is still a FAIL.
 """
 import argparse
 import json
 import math
 import pathlib
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 
 PASS, FAIL, NOT_JUDGED = 'PASS', 'FAIL', 'NOT JUDGED'
 EXIT_CODES = {PASS: 0, FAIL: 1, NOT_JUDGED: 2}
@@ -77,6 +110,13 @@ LISTED_FAILURES = 50
 NDI_TICKS_PER_SECOND = 10_000_000
 NDI_TIMESTAMP_UNDEFINED = 0x7FFFFFFFFFFFFFFF
 SUMMARY_FIELDS = ('maxLumaOutsideCounters', 'maxAlpha', 'maxAlphaInBounds', 'maxAlphaOutsideBounds')
+CAPTURE_SUFFIXES = ('.ndjson', '.bgra')
+EDGE_KINDS = ('show', 'hide', 'ftbOn', 'ftbOff')
+MAX_TRANSITION_SECONDS = 0.5
+MAX_TRANSITION_SHARE = 0.10
+EDGE_MATCH_SECONDS = 0.001
+MAX_STEP_PERIODS = 1.5     # a single missing frame is a 2-period step
+REPEAT_STEP_PERIODS = 0.5  # a step shorter than this is the same slot again
 
 
 class NotJudged(Exception):
@@ -85,16 +125,19 @@ class NotJudged(Exception):
 
 # ---------------------------------------------------------------- intervals
 
+def _number(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f'{where} must be a finite number')
+    return float(value)
+
+
 def _window(entry, where, bounds=False):
     if not isinstance(entry, dict):
         raise ValueError(f'{where}: expected an object')
-    start, end = entry.get('start'), entry.get('end')
-    for value in (start, end):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError(f'{where}: start and end must be finite numbers')
+    start, end = _number(entry.get('start'), f'{where}.start'), _number(entry.get('end'), f'{where}.end')
     if not start < end:
         raise ValueError(f'{where}: start must be before end')
-    window = {'start': float(start), 'end': float(end)}
+    window = {'start': start, 'end': end}
     if bounds:
         window['bounds'] = parse_box(entry.get('bounds'), where)
     return window
@@ -110,6 +153,14 @@ def parse_box(box, where='bounds'):
     return dict(zip(('x', 'y', 'width', 'height'), values))
 
 
+def _no_overlap(windows, name):
+    ordered = sorted(windows, key=lambda w: w['start'])
+    for before, after in zip(ordered, ordered[1:]):
+        if after['start'] < before['end']:
+            raise ValueError(f"{name} windows overlap: [{before['start']:g}, {before['end']:g}) and "
+                             f"[{after['start']:g}, {after['end']:g})")
+
+
 def parse_intervals(doc):
     if not isinstance(doc, dict) or doc.get('schema') != INTERVALS_SCHEMA:
         raise ValueError(f'intervals schema must be {INTERVALS_SCHEMA}')
@@ -117,16 +168,43 @@ def parse_intervals(doc):
         if not isinstance(doc.get(key), list):
             raise ValueError(f'intervals need a {key} list')
     offsets = doc.get('offsets', {})
-    if not isinstance(offsets, dict) or any(isinstance(v, bool) or not isinstance(v, (int, float))
-                                            or not math.isfinite(v) for v in offsets.values()):
+    if not isinstance(offsets, dict):
         raise ValueError('offsets must map output names to finite seconds')
-    transitions = doc.get('transitions', [])
-    if not isinstance(transitions, list):
-        raise ValueError('transitions must be a list')
-    return {'ftbSteady': [_window(w, f'ftbSteady[{i}]') for i, w in enumerate(doc['ftbSteady'])],
-            'graphicOn': [_window(w, f'graphicOn[{i}]', bounds=True) for i, w in enumerate(doc['graphicOn'])],
-            'transitions': [_window(w, f'transitions[{i}]') for i, w in enumerate(transitions)],
-            'offsets': {str(k): float(v) for k, v in offsets.items()}}
+    offsets = {str(k): _number(v, f'offsets[{k!r}]') for k, v in offsets.items()}
+    for key in ('transitions', 'edges'):
+        if not isinstance(doc.get(key, []), list):
+            raise ValueError(f'{key} must be a list')
+    edges = []
+    for number, entry in enumerate(doc.get('edges', [])):
+        if not isinstance(entry, dict) or entry.get('kind') not in EDGE_KINDS:
+            raise ValueError(f'edges[{number}]: kind must be one of {EDGE_KINDS}')
+        edges.append({'at': _number(entry.get('at'), f'edges[{number}].at'), 'kind': entry['kind']})
+    parsed = {'ftbSteady': [_window(w, f'ftbSteady[{i}]') for i, w in enumerate(doc['ftbSteady'])],
+              'graphicOn': [_window(w, f'graphicOn[{i}]', bounds=True) for i, w in enumerate(doc['graphicOn'])],
+              'transitions': [_window(w, f'transitions[{i}]') for i, w in enumerate(doc.get('transitions', []))],
+              'edges': edges, 'offsets': offsets}
+    for key in ('ftbSteady', 'graphicOn'):
+        _no_overlap(parsed[key], key)
+
+    # Transition caps: short, caused by a declared edge, and a small share of the timeline.
+    times = [t for key in ('ftbSteady', 'graphicOn', 'transitions') for w in parsed[key] for t in (w['start'], w['end'])]
+    times += [edge['at'] for edge in edges]
+    span = (max(times) - min(times)) if times else 0.0
+    total = 0.0
+    for number, window in enumerate(parsed['transitions']):
+        length = window['end'] - window['start']
+        if length > MAX_TRANSITION_SECONDS + 1e-9:
+            raise ValueError(f'transitions[{number}] lasts {length:.3f} s; the cap is {MAX_TRANSITION_SECONDS} s')
+        if not any(abs(edge['at'] - window['start']) <= EDGE_MATCH_SECONDS for edge in edges):
+            raise ValueError(f"transitions[{number}] starts at {window['start']:g} s, which is no declared "
+                             f"Show, Hide or FTB edge")
+        total += length
+    if parsed['transitions'] and total > MAX_TRANSITION_SHARE * span + 1e-9:
+        raise ValueError(f'transitions total {total:.3f} s, over {MAX_TRANSITION_SHARE:.0%} of the '
+                         f'{span:.3f} s judged timeline')
+    parsed['transitionSeconds'] = round(total, 6)
+    parsed['timelineSeconds'] = round(span, 6)
+    return parsed
 
 
 def _inside(windows, t):
@@ -134,6 +212,56 @@ def _inside(windows, t):
         if window['start'] <= t < window['end']:
             return number
     return None
+
+
+# ---------------------------------------------------------------- coverage
+
+def window_coverage(times, period, window, name):
+    """Raise NotJudged unless the frame times (timeline seconds, capture order)
+    cover the whole window; returns the coverage facts otherwise."""
+    start, end = window['start'], window['end']
+    label = f'{name} [{start:g}, {end:g}) s'
+    if not times:
+        raise NotJudged(f'no frames, so {label} is not covered')
+    before = None
+    for i, t in enumerate(times):
+        if t < start:
+            before = i
+        else:
+            break
+    if before is None:
+        raise NotJudged(f'{label} is not covered: the first frame is at {times[0]:.6g} s')
+    after = next((i for i in range(before + 1, len(times)) if times[i] >= end), None)
+    if after is None:
+        raise NotJudged(f'{label} is not covered: the output ends at {times[-1]:.6g} s')
+    present, repeats, worst = 0, 0, 0.0
+    for i in range(before, after):
+        step = times[i + 1] - times[i]
+        worst = max(worst, step)
+        if step < -REPEAT_STEP_PERIODS * period:
+            raise NotJudged(f'{label}: frame time goes backwards at {times[i + 1]:.6g} s')
+        if step > MAX_STEP_PERIODS * period:
+            missing = round(step / period) - 1
+            raise NotJudged(f'{label} has a gap: {step * 1000:.1f} ms between frames at {times[i]:.6g} s and '
+                            f'{times[i + 1]:.6g} s (about {missing} frame(s) missing)')
+        if start <= times[i + 1] < end:
+            if step < REPEAT_STEP_PERIODS * period:
+                repeats += 1
+            else:
+                present += 1
+    expected = round((end - start) / period)
+    if present < expected - 1:
+        raise NotJudged(f'{label} holds {present} distinct frames; {expected} expected at '
+                        f'{1 / period:.3f} fps')
+    return {'window': label, 'frames': present, 'expected': expected, 'repeats': repeats,
+            'maxStepMs': round(worst * 1000, 3)}
+
+
+def _period_from_times(seconds):
+    steps = [b - a for a, b in zip(seconds, seconds[1:]) if b > a]
+    if not steps:
+        raise NotJudged('fewer than two distinct frame times, so the frame rate is unknown')
+    return statistics.median(steps)
 
 
 # ---------------------------------------------------------------- pixel tests
@@ -200,9 +328,9 @@ def first_alpha(frame, width, height, box=None):
 
 
 # ---------------------------------------------------------------- per-frame measures
-# Each frame reader yields (index, seconds, measure). A measure answers the three
-# questions the rules ask, from full pixels or from the receiver's summary, and
-# raises NotJudged when it cannot answer.
+# Each output opens to (frame period, frames); frames yields (index, seconds,
+# measure). A measure answers the three questions the rules ask, from full
+# pixels or from the receiver's summary, and raises NotJudged when it cannot.
 
 def _need_picture(width, height):
     if height <= 2 * COUNTER_ROWS:
@@ -268,12 +396,35 @@ class FrameSummary:
 
 # ---------------------------------------------------------------- frame readers
 
+def capture_files(path):
+    """(stem path, .ndjson, .receive.json, .bgra) for an ndi-receive.py capture.
+    The known suffix is stripped from the full name: never Path.with_suffix,
+    which would cut "PC.local (CoreVideo Pro).ndjson" down to "PC"."""
+    path = pathlib.Path(path)
+    name = path.name
+    for suffix in CAPTURE_SUFFIXES:
+        if name.lower().endswith(suffix):
+            stem = name[:-len(suffix)]
+            break
+    else:
+        raise NotJudged(f'{name} is not an ndi-receive.py capture ({", ".join(CAPTURE_SUFFIXES)})')
+    folder = path.parent
+    return (folder / stem, folder / f'{stem}.ndjson', folder / f'{stem}.receive.json', folder / f'{stem}.bgra')
+
+
+def _capture_period(rows):
+    rates = {(row.get('frameRateN'), row.get('frameRateD')) for row in rows}
+    if len(rates) == 1:
+        n, d = rates.pop()
+        if isinstance(n, int) and isinstance(d, int) and n > 0 and d > 0:
+            return d / n
+    return _period_from_times([row['timestamp'] / NDI_TICKS_PER_SECOND for row in rows])
+
+
 def _load_capture(path, require_alpha, layout):
     """Validate an ndi-receive.py capture; returns (summary, rows)."""
-    path = pathlib.Path(path)
-    base = path.with_suffix('')
-    index_path, summary_path = base.with_suffix('.ndjson'), base.with_suffix('.receive.json')
-    needed = [index_path, summary_path] + ([base.with_suffix('.bgra')] if layout == 'bgra' else [])
+    _, index_path, summary_path, raw_path = capture_files(path)
+    needed = [index_path, summary_path] + ([raw_path] if layout == 'bgra' else [])
     for file in needed:
         if not file.is_file():
             raise NotJudged(f'capture file missing: {file.name}')
@@ -307,25 +458,31 @@ def _load_capture(path, require_alpha, layout):
                             ('the key needs BGRA (alpha)' if require_alpha else 'expected BGRA or BGRX'))
         if layout == 'summary' and any(field not in row for field in SUMMARY_FIELDS):
             raise NotJudged(f'frame {number} has no per-frame summary (receiver too old?)')
+    if not rows:
+        raise NotJudged('the capture holds no frames')
     return summary, rows
 
 
-def read_bgra_capture(path, require_alpha=False):
-    """Yield (index, seconds, BgraPixels) from an ndi-receive.py --raw capture."""
+def open_bgra_capture(path, require_alpha=False):
+    """(period, frames of (index, seconds, BgraPixels)) from an ndi-receive.py --raw capture."""
     _, rows = _load_capture(path, require_alpha, 'bgra')
-    raw_path = pathlib.Path(path).with_suffix('.bgra')
+    raw_path = capture_files(path)[3]
     expected_size = sum(row['width'] * row['height'] * 4 for row in rows)
     actual = raw_path.stat().st_size
     if actual != expected_size:
         raise NotJudged(f'capture holds {actual} bytes, its index describes {expected_size}: truncated or mismatched')
-    with open(raw_path, 'rb') as raw:
-        for row in rows:
-            frame = raw.read(row['width'] * row['height'] * 4)
-            yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, BgraPixels(frame, row['width'], row['height'])
+
+    def frames():
+        with open(raw_path, 'rb') as raw:
+            for row in rows:
+                frame = raw.read(row['width'] * row['height'] * 4)
+                yield (row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND,
+                       BgraPixels(frame, row['width'], row['height']))
+    return _capture_period(rows), frames()
 
 
-def read_summary_capture(path, require_alpha=False):
-    """Yield (index, seconds, FrameSummary) from an ndi-receive.py capture's summaries."""
+def open_summary_capture(path, require_alpha=False):
+    """(period, frames of (index, seconds, FrameSummary)) from an ndi-receive.py capture."""
     summary, rows = _load_capture(path, require_alpha, 'summary')
     try:
         boxes = [parse_box(box) for box in summary.get('bounds') or []]
@@ -335,22 +492,31 @@ def read_summary_capture(path, require_alpha=False):
         if len(row['maxAlphaInBounds']) != len(boxes):
             raise NotJudged(f"frame {row['index']} measured {len(row['maxAlphaInBounds'])} boxes, "
                             f'the receive summary lists {len(boxes)}')
-        yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, FrameSummary(row, boxes)
+
+    def frames():
+        for row in rows:
+            yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, FrameSummary(row, boxes)
+    return _capture_period(rows), frames()
 
 
-def read_video_luma(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
-    """Yield (index, seconds, LumaPlane) from a video file, every decoded frame."""
+def open_video(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
+    """(period, frames of (index, seconds, LumaPlane)) from a video file, every decoded frame."""
     if not pathlib.Path(path).is_file():
         raise NotJudged(f'output file missing: {path}')
     if not (shutil.which(ffmpeg) and shutil.which(ffprobe)):
         raise NotJudged('ffmpeg and ffprobe are needed to decode a video output')
     probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                            'stream=width,height', '-of', 'json', str(path)], capture_output=True, text=True)
+                            'stream=width,height,r_frame_rate', '-of', 'json', str(path)],
+                           capture_output=True, text=True)
     try:
         stream = json.loads(probe.stdout)['streams'][0]
         width, height = int(stream['width']), int(stream['height'])
     except (ValueError, KeyError, IndexError, TypeError):
         raise NotJudged(f'not a decodable video: {probe.stderr.strip()[:300]}')
+    try:
+        rate = Fraction(stream.get('r_frame_rate', '0/1'))
+    except (ValueError, ZeroDivisionError):
+        rate = Fraction(0)
     times = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                             'frame=best_effort_timestamp_time', '-of', 'csv=p=0', str(path)],
                            capture_output=True, text=True)
@@ -360,6 +526,11 @@ def read_video_luma(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
         seconds = [float(line.strip().rstrip(',')) for line in times.stdout.splitlines() if line.strip()]
     except ValueError:
         raise NotJudged('a decoded frame has no presentation timestamp')
+    period = float(1 / rate) if rate > 0 else _period_from_times(seconds)
+    return period, _decode_luma(path, ffmpeg, width, height, seconds)
+
+
+def _decode_luma(path, ffmpeg, width, height, seconds):
     luma = width * height
     chroma = 2 * ((width + 1) // 2) * ((height + 1) // 2)
     decoded = 0
@@ -393,15 +564,15 @@ def read_video_luma(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
         raise NotJudged(f'decoded {decoded} frames but ffprobe timestamped {len(seconds)}')
 
 
-def _frames(path, require_alpha=False):
+def open_output(path, require_alpha=False):
     suffix = pathlib.Path(path).suffix.lower()
     if suffix == '.ndjson':
-        return read_summary_capture(path, require_alpha)
+        return open_summary_capture(path, require_alpha)
     if suffix == '.bgra':
-        return read_bgra_capture(path, require_alpha)
+        return open_bgra_capture(path, require_alpha)
     if require_alpha:
         raise NotJudged('the key is judged from an ndi-receive.py capture (.ndjson, or .bgra with --raw)')
-    return read_video_luma(path)
+    return open_video(path)
 
 
 # ---------------------------------------------------------------- rows
@@ -411,10 +582,6 @@ def _row(output, kind, path, status, reason=None, **counts):
            'reason': reason}
     row.update(counts)
     return row
-
-
-def _empty_windows(name, windows, counts):
-    return [f"{name} [{w['start']:g}, {w['end']:g}) s" for w, n in zip(windows, counts) if n == 0]
 
 
 def _fail_text(first, count):
@@ -429,59 +596,64 @@ def _key_fail_text(first, count):
     return f"{count} key frame(s) misbehave; first at frame {first['frame']} ({first['seconds']:g} s): {what}"
 
 
+def _covered(times, period, windows_by_name):
+    """Coverage facts for every window, or NotJudged naming the first uncovered one."""
+    return [window_coverage(times, period, window, name)
+            for name, windows in windows_by_name for window in windows]
+
+
 def judge_program(name, path, intervals):
     """(a): FTB-steady frames of one Program output are black outside the counter rows."""
-    base = dict(framesJudged=0, framesInFtb=0, failedFrames=0, failedFrameIndexes=[], firstFailure=None)
+    base = dict(framesJudged=0, framesInFtb=0, failedFrames=0, failedFrameIndexes=[], firstFailure=None,
+                coverage=[])
     if not intervals['ftbSteady']:
         return _row(name, 'program', path, NOT_JUDGED, 'no FTB-steady window to judge', **base)
     offset = intervals['offsets'].get(name, 0.0)
-    per_window = [0] * len(intervals['ftbSteady'])
-    failures, first = [], None
+    failures, first, times = [], None, []
 
     def counts():
-        return dict(base, framesInFtb=sum(per_window), failedFrames=len(failures),
-                    failedFrameIndexes=failures[:LISTED_FAILURES], firstFailure=first)
+        return dict(base, failedFrames=len(failures), failedFrameIndexes=failures[:LISTED_FAILURES], firstFailure=first)
 
     try:
         if path is None or not pathlib.Path(path).is_file():
             raise NotJudged(f'output file missing: {path}')
-        for index, seconds, measure in _frames(path):
+        period, frames = open_output(path)
+        for index, seconds, measure in frames:
             base['framesJudged'] += 1
-            window = _inside(intervals['ftbSteady'], seconds + offset)
+            t = seconds + offset
+            times.append(t)
+            window = _inside(intervals['ftbSteady'], t)
             if window is None:
                 continue
-            per_window[window] += 1
+            base['framesInFtb'] += 1
             violation = measure.black_violation()
             if violation:
                 failures.append(index)
                 if first is None:
-                    first = {'frame': index, 'seconds': round(seconds + offset, 6), 'x': violation[0],
+                    first = {'frame': index, 'seconds': round(t, 6), 'x': violation[0],
                              'y': violation[1], 'luma': violation[2], 'window': window}
+        if failures:
+            return _row(name, 'program', path, FAIL, _fail_text(first, len(failures)), **counts())
+        base['coverage'] = _covered(times, period, [('FTB-steady', intervals['ftbSteady'])])
     except NotJudged as reason:
         if failures:
             return _row(name, 'program', path, FAIL, f'{_fail_text(first, len(failures))}; and {reason}', **counts())
         return _row(name, 'program', path, NOT_JUDGED, str(reason), **counts())
-    if failures:
-        return _row(name, 'program', path, FAIL, _fail_text(first, len(failures)), **counts())
-    empty = _empty_windows('FTB-steady', intervals['ftbSteady'], per_window)
-    if empty:
-        return _row(name, 'program', path, NOT_JUDGED, 'no frames inside ' + ', '.join(empty), **counts())
     return _row(name, 'program', path, PASS, None, **counts())
 
 
 def judge_key(path, intervals):
     """(b): the NDI graphics key's alpha follows FTB and the graphic windows."""
     base = dict(framesJudged=0, framesInFtb=0, framesGraphicOn=0, framesOutside=0, framesInTransition=0,
-                failedFrames=0, failedFrameIndexes=[], firstFailure=None)
+                transitionSeconds=intervals.get('transitionSeconds'), failedFrames=0, failedFrameIndexes=[],
+                firstFailure=None, coverage=[])
     if path is None:
         return _row(KEY_OUTPUT, 'ndi-key', None, NOT_JUDGED, 'no NDI key capture given (--ndi-key)', **base)
     if not intervals['ftbSteady'] or not intervals['graphicOn']:
         return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED,
                     'the key needs at least one FTB-steady and one graphic-on window', **base)
     offset = intervals['offsets'].get(KEY_OUTPUT, 0.0)
-    ftb_counts = [0] * len(intervals['ftbSteady'])
-    on_counts = [0] * len(intervals['graphicOn'])
-    failures, first = [], None
+    failures, first, times = [], None, []
 
     def fail(index, t, window, detail):
         nonlocal first
@@ -496,12 +668,12 @@ def judge_key(path, intervals):
     try:
         if not pathlib.Path(path).is_file():
             raise NotJudged(f'capture file missing: {path}')
-        for index, seconds, measure in _frames(path, require_alpha=True):
+        period, frames = open_output(path, require_alpha=True)
+        for index, seconds, measure in frames:
             base['framesJudged'] += 1
             t = seconds + offset
-            in_ftb = _inside(intervals['ftbSteady'], t)
-            if in_ftb is not None:
-                ftb_counts[in_ftb] += 1
+            times.append(t)
+            if _inside(intervals['ftbSteady'], t) is not None:
                 base['framesInFtb'] += 1
                 hit = measure.alpha_anywhere()
                 if hit:
@@ -512,7 +684,6 @@ def judge_key(path, intervals):
                 continue
             on = _inside(intervals['graphicOn'], t)
             if on is not None:
-                on_counts[on] += 1
                 base['framesGraphicOn'] += 1
                 box = intervals['graphicOn'][on]['bounds']
                 if not measure.alpha_in(box):
@@ -522,17 +693,15 @@ def judge_key(path, intervals):
             hit = measure.alpha_anywhere()
             if hit:
                 fail(index, t, 'outside', {'x': hit[0], 'y': hit[1], 'alpha': hit[2]})
+        if failures:
+            return _row(KEY_OUTPUT, 'ndi-key', path, FAIL, _key_fail_text(first, len(failures)), **counts())
+        base['coverage'] = _covered(times, period, [('FTB-steady', intervals['ftbSteady']),
+                                                    ('graphic-on', intervals['graphicOn'])])
     except NotJudged as reason:
         if failures:
             return _row(KEY_OUTPUT, 'ndi-key', path, FAIL, f'{_key_fail_text(first, len(failures))}; and {reason}',
                         **counts())
         return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED, str(reason), **counts())
-    if failures:
-        return _row(KEY_OUTPUT, 'ndi-key', path, FAIL, _key_fail_text(first, len(failures)), **counts())
-    empty = (_empty_windows('FTB-steady', intervals['ftbSteady'], ftb_counts) +
-             _empty_windows('graphic-on', intervals['graphicOn'], on_counts))
-    if empty:
-        return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED, 'no judged frames inside ' + ', '.join(empty), **counts())
     if base['framesOutside'] == 0:
         return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED,
                     'no frames outside FTB and the graphic, so a key stuck on could not be seen', **counts())
@@ -572,7 +741,7 @@ def main(argv=None):
     try:
         intervals = parse_intervals(json.loads(pathlib.Path(args.intervals).read_text(encoding='utf-8')))
     except (OSError, ValueError) as error:
-        intervals, problem = None, f'intervals unreadable: {error}'
+        intervals, problem = None, f'intervals invalid: {error}'
     for name, path in args.program:
         if intervals is None:
             rows.append(_row(name, 'program', path, NOT_JUDGED, problem))
@@ -586,9 +755,14 @@ def main(argv=None):
         rows.append(judge_key(args.ndi_key, intervals))
 
     verdict = {'schema': VERDICT_SCHEMA, 'overall': overall(rows), 'intervals': str(args.intervals),
+               'intervalsProblem': problem,
+               'transitionSeconds': None if intervals is None else intervals['transitionSeconds'],
+               'timelineSeconds': None if intervals is None else intervals['timelineSeconds'],
                'criteria': {'programMaxLumaInFtb': MAX_FTB_Y, 'counterRowsExcluded': COUNTER_ROWS,
                             'keyAlphaInFtb': 0, 'keyAlphaOutsideGraphic': 0,
-                            'keyAlphaInGraphicBounds': '> 0 on every frame'},
+                            'keyAlphaInGraphicBounds': '> 0 on every frame',
+                            'maxStepPeriods': MAX_STEP_PERIODS, 'maxTransitionSeconds': MAX_TRANSITION_SECONDS,
+                            'maxTransitionShare': MAX_TRANSITION_SHARE},
                'outputs': rows}
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

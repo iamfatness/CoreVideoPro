@@ -63,7 +63,7 @@ def key_frame(width=W, height=H, box=None, alpha=200):
 
 
 def write_capture(directory, stem, frames, fourcc='BGRA', start_seconds=100.0, dropped=0, complete=True,
-                  summary=True, bounds=None, suffix='.bgra'):
+                  summary=True, bounds=None, suffix='.bgra', times=None):
     """Write a capture the way ndi-receive.py --raw does: <stem>.bgra and
     <stem>.ndjson (with the per-frame summaries, computed by the receiver's own
     summarize_frame) and <stem>.receive.json. frames is a list of packed BGRA
@@ -74,7 +74,7 @@ def write_capture(directory, stem, frames, fourcc='BGRA', start_seconds=100.0, d
     with open(directory / f'{stem}.bgra', 'wb') as raw, open(directory / f'{stem}.ndjson', 'w') as index:
         for i, frame in enumerate(frames):
             raw.write(frame)
-            stamp = round((start_seconds + i / FPS) * TICKS)
+            stamp = round(((start_seconds + i / FPS) if times is None else times[i]) * TICKS)
             line = {'index': i, 'timecode': stamp, 'timestamp': stamp, 'width': W, 'height': H, 'fourcc': fourcc}
             line.update(ndi.summarize_frame(np.frombuffer(frame, dtype=np.uint8).reshape(H, W, 4), boxes))
             index.write(json.dumps(line) + '\n')
@@ -86,11 +86,17 @@ def write_capture(directory, stem, frames, fourcc='BGRA', start_seconds=100.0, d
     return str(directory / f'{stem}{suffix}')
 
 
-def intervals(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, (20, 40, 60, 14)),), transitions=(), offsets=None):
+def intervals(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, (20, 40, 60, 14)),), transitions=(), offsets=None,
+              edges=None):
+    """Parsed intervals. edges defaults to one edge per window boundary
+    (ftbOn/ftbOff, show/hide), standing in for the drill's action times."""
+    if edges is None:
+        edges = [(s, 'ftbOn') for s, _ in ftb_steady] + [(e, 'ftbOff') for _, e in ftb_steady] +                 [(s, 'show') for s, _, _ in graphic_on] + [(e, 'hide') for _, e, _ in graphic_on]
     doc = {'schema': ftb.INTERVALS_SCHEMA,
            'ftbSteady': [{'start': s, 'end': e} for s, e in ftb_steady],
            'graphicOn': [{'start': s, 'end': e, 'bounds': {'x': b[0], 'y': b[1], 'width': b[2], 'height': b[3]}}
                          for s, e, b in graphic_on],
+           'edges': [{'at': at, 'kind': kind} for at, kind in edges],
            'transitions': [{'start': s, 'end': e} for s, e in transitions]}
     if offsets:
         doc['offsets'] = offsets
@@ -284,7 +290,8 @@ class KeyJudgment(unittest.TestCase):
 
     def test_ftb_steady_wins_over_an_overlapping_transition(self):
         row = ftb.judge_key(self.capture('key', key_frames(alpha_during_ftb_at={61})),
-                            intervals(**STANDARD, transitions=((100.9, 101.1),)))
+                            intervals(**STANDARD, transitions=((100.95, 101.05),),
+                                      edges=((100.95, 'ftbOn'),)))
         self.assertEqual((row['status'], row['firstFailure']['frame']), (ftb.FAIL, 61))
 
     def test_key_received_without_alpha_is_not_judged(self):
@@ -420,10 +427,10 @@ class VideoFileJudgment(unittest.TestCase):
         return str(path)
 
     def test_recording_black_passes_and_graphic_fails_at_its_frame(self):
-        windows = intervals(ftb_steady=((1.1, 3.0),), graphic_on=((0.0, 1.0, (0, 0, 10, 10)),))
+        windows = intervals(ftb_steady=((1.1, 2.9),), graphic_on=((0.0, 1.0, (0, 0, 10, 10)),))
         row = ftb.judge_program('Program recording', self.make('clean.mp4', False), windows)
         self.assertEqual(row['status'], ftb.PASS, row)
-        self.assertGreaterEqual(row['framesInFtb'], 113)
+        self.assertEqual(row['framesInFtb'], 108)
         row = ftb.judge_program('Program recording', self.make('graphic.mp4', True), windows)
         self.assertEqual(row['status'], ftb.FAIL, row)
         self.assertEqual(row['firstFailure']['frame'], 120)
@@ -474,6 +481,7 @@ class FakeNdi:
         frame.FourCC = int.from_bytes(self.fourcc.encode(), 'little')
         frame.timecode = stamp + 7
         frame.timestamp = stamp
+        frame.frame_rate_N, frame.frame_rate_D = 60, 1
         frame.line_stride_in_bytes = stride
         frame.p_data = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte))
         self.buffers[ctypes.addressof(buffer)] = buffer
@@ -524,7 +532,7 @@ class Receiver(unittest.TestCase):
         rows = [json.loads(line) for line in (self.dir / f'{stem}.ndjson').read_text().splitlines()]
         self.assertEqual([r['index'] for r in rows], [0, 1, 2, 3, 4])
         self.assertEqual(rows[1], {'index': 1, 'timecode': frames[1][2] + 7, 'timestamp': frames[1][2],
-                                   'width': W, 'height': H, 'fourcc': 'BGRA',
+                                   'width': W, 'height': H, 'fourcc': 'BGRA', 'frameRateN': 60, 'frameRateD': 1,
                                    # key pixel B40 G80 R120 -> weight 2126*120+7152*80+722*40
                                    'maxLumaOutsideCounters': 16 + 219 * (2126 * 120 + 7152 * 80 + 722 * 40) / 2_550_000,
                                    'maxAlpha': 200, 'maxAlphaInBounds': [200, 0, None], 'maxAlphaOutsideBounds': 0})
@@ -612,6 +620,194 @@ class Receiver(unittest.TestCase):
                               seconds=1.0, clock=StepClock())
         self.assertFalse(summary['complete'])
         self.assertIn('error', summary['error'])
+
+
+def without(frames, dropped):
+    """Frames with the indexes in `dropped` removed, keeping every other frame's time."""
+    kept = [i for i in range(len(frames)) if i not in dropped]
+    return [frames[i] for i in kept], [100.0 + i / FPS for i in kept]
+
+
+class Coverage(unittest.TestCase):
+    """I2: a window is judged only when the output covers all of it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def both(self, stem, frames, **kwargs):
+        for suffix in ('.bgra', '.ndjson'):
+            yield suffix, write_capture(self.dir, f'{stem}{suffix[1:]}', frames, suffix=suffix, **kwargs)
+
+    def test_program_capture_ending_early_is_not_judged(self):
+        for suffix, path in self.both('early', program_frames()[:100]):
+            with self.subTest(suffix):
+                row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+                self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+                self.assertIn('FTB-steady [101, 102) s', row['reason'])
+                self.assertIn('ends at', row['reason'])
+
+    def test_program_capture_starting_late_is_not_judged(self):
+        frames, times = without(program_frames(), set(range(0, 65)))
+        for suffix, path in self.both('late', frames, times=times):
+            with self.subTest(suffix):
+                row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+                self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+                self.assertIn('first frame', row['reason'])
+
+    def test_program_interior_hole_is_not_judged(self):
+        frames, times = without(program_frames(), set(range(80, 85)))
+        for suffix, path in self.both('hole', frames, times=times):
+            with self.subTest(suffix):
+                row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+                self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+                self.assertIn('gap', row['reason'])
+                self.assertIn('FTB-steady [101, 102) s', row['reason'])
+                self.assertIn('5 frame(s) missing', row['reason'])
+
+    def test_one_missing_frame_is_not_judged(self):
+        frames, times = without(program_frames(), {90})
+        for suffix, path in self.both('one', frames, times=times):
+            with self.subTest(suffix):
+                row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+                self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+                self.assertIn('1 frame(s) missing', row['reason'])
+
+    def test_a_hole_does_not_hide_a_failure(self):
+        frames, times = without(program_frames(lower_third_at={70}), set(range(80, 85)))
+        path = write_capture(self.dir, 'holefail', frames, times=times, suffix='.ndjson')
+        self.assertEqual(ftb.judge_program('NDI Program', path, intervals(**STANDARD))['status'], ftb.FAIL)
+
+    def test_a_repeated_timestamp_is_judged_but_not_counted(self):
+        frames = program_frames(lower_third_at={200})
+        times = [100.0 + i / FPS for i in range(180)]
+        frames.insert(71, frames[70])
+        times.insert(71, times[70])
+        path = write_capture(self.dir, 'repeat', frames, times=times, suffix='.ndjson')
+        row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.PASS, row)
+        self.assertEqual((row['framesInFtb'], row['coverage'][0]['frames'], row['coverage'][0]['repeats']), (61, 60, 1))
+
+    def test_half_rate_frames_are_not_judged(self):
+        frames = program_frames()[::2]
+        times = [100.0 + i / FPS for i in range(0, 180, 2)]
+        path = write_capture(self.dir, 'half', frames, times=times, suffix='.ndjson')
+        rows = [json.loads(line) for line in pathlib.Path(path).read_text().splitlines()]
+        pathlib.Path(path).write_text(''.join(json.dumps(dict(r, frameRateN=60, frameRateD=1)) + '\n' for r in rows))
+        row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+        self.assertIn('gap', row['reason'])
+
+    def test_key_hole_in_graphic_window_is_not_judged(self):
+        frames, times = without(key_frames(), {40})
+        for suffix, path in self.both('keyhole', frames, times=times):
+            with self.subTest(suffix):
+                row = ftb.judge_key(path, intervals(**STANDARD))
+                self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+                self.assertIn('graphic-on [100.5, 101) s', row['reason'])
+
+    def test_key_capture_ending_early_is_not_judged(self):
+        row = ftb.judge_key(write_capture(self.dir, 'keyearly', key_frames()[:110], suffix='.ndjson'),
+                            intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+        self.assertIn('ends at', row['reason'])
+
+
+class DottedNames(unittest.TestCase):
+    """I1: NDI names keep their dots; siblings come from stripping the known suffix."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_dotted_source_through_receiver_and_verdict(self):
+        name = 'PC.local (CoreVideo Pro)'
+        fake = FakeNdi([(i, f, round((100.0 + i / FPS) * TICKS)) for i, f in enumerate(key_frames())])
+        summary = ndi.receive(fake, name, str(self.dir), seconds=10.0, clock=StepClock(0.001),
+                              boxes=[dict(zip(('x', 'y', 'width', 'height'), LOWER_THIRD))], raw=True)
+        self.assertTrue(summary['complete'], summary)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()),
+                         sorted(f'{name}{s}' for s in ('.bgra', '.ndjson', '.receive.json')))
+        # A decoy that Path.with_suffix would have read instead.
+        (self.dir / 'PC.receive.json').write_text(json.dumps({'schema': ndi.SUMMARY_SCHEMA, 'complete': False}))
+        for suffix in ('.ndjson', '.bgra'):
+            with self.subTest(suffix):
+                row = ftb.judge_key(str(self.dir / f'{name}{suffix}'), intervals(**STANDARD))
+                self.assertEqual(row['status'], ftb.PASS, row)
+
+    def test_capture_files_strip_only_the_known_suffix(self):
+        stem, index, summary, raw = ftb.capture_files(r'C:\caps\WIN-1.lan (v1.3).ndjson')
+        self.assertEqual((index.name, summary.name, raw.name),
+                         ('WIN-1.lan (v1.3).ndjson', 'WIN-1.lan (v1.3).receive.json', 'WIN-1.lan (v1.3).bgra'))
+        self.assertEqual(ftb.capture_files(r'C:\caps\PC.local (CoreVideo Pro).bgra')[2].name,
+                         'PC.local (CoreVideo Pro).receive.json')
+
+
+class TransitionCaps(unittest.TestCase):
+    """I3: transitions are short, start at a declared edge, and stay under 10 % of the timeline."""
+
+    def doc(self, transitions, edges):
+        return {'schema': ftb.INTERVALS_SCHEMA, 'ftbSteady': [{'start': 40.3, 'end': 70.0}],
+                'graphicOn': [{'start': 11.0, 'end': 100.0, 'bounds': {'x': 0, 'y': 0, 'width': 8, 'height': 8}}],
+                'edges': [{'at': at, 'kind': kind} for at, kind in edges],
+                'transitions': [{'start': s, 'end': e} for s, e in transitions]}
+
+    EDGES = ((10.0, 'show'), (40.0, 'ftbOn'), (70.0, 'ftbOff'), (100.0, 'hide'))
+
+    def test_drill_shaped_transitions_are_accepted(self):
+        parsed = ftb.parse_intervals(self.doc(((10.0, 10.5), (40.0, 40.3), (70.0, 70.5), (100.0, 100.5)), self.EDGES))
+        self.assertEqual((parsed['transitionSeconds'], parsed['timelineSeconds']), (1.8, 90.5))
+
+    def test_long_transition_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'lasts 0.600 s'):
+            ftb.parse_intervals(self.doc(((100.0, 100.6),), self.EDGES))
+
+    def test_transition_without_an_edge_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'no declared'):
+            ftb.parse_intervals(self.doc(((55.0, 55.2),), self.EDGES))
+        with self.assertRaisesRegex(ValueError, 'no declared'):
+            ftb.parse_intervals(self.doc(((100.002, 100.2),), self.EDGES))
+
+    def test_transitions_over_ten_percent_are_rejected(self):
+        edges = [(10.0 + i, 'show') for i in range(20)] + list(self.EDGES)
+        transitions = [(10.0 + i, 10.5 + i) for i in range(20)]   # 10 s of a 90 s timeline
+        with self.assertRaisesRegex(ValueError, 'over 10%'):
+            ftb.parse_intervals(self.doc(transitions, edges))
+
+    def test_bad_edge_kind_and_overlapping_graphics_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'kind'):
+            ftb.parse_intervals(self.doc((), ((10.0, 'cut'),)))
+        doc = self.doc((), self.EDGES)
+        doc['graphicOn'].append({'start': 50.0, 'end': 120.0, 'bounds': {'x': 0, 'y': 0, 'width': 1, 'height': 1}})
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            ftb.parse_intervals(doc)
+
+    def test_capped_file_makes_every_output_not_judged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            doc = {'schema': ftb.INTERVALS_SCHEMA, 'ftbSteady': [{'start': 101.0, 'end': 102.0}],
+                   'graphicOn': [{'start': 100.5, 'end': 101.0,
+                                  'bounds': {'x': 20, 'y': 40, 'width': 60, 'height': 14}}],
+                   'edges': [{'at': 100.0, 'kind': 'show'}],
+                   # The whole-timeline transition the review warned of: would hide every key check.
+                   'transitions': [{'start': 100.0, 'end': 103.0}]}
+            (folder / 'intervals.json').write_text(json.dumps(doc))
+            program = write_capture(folder, 'program', program_frames(), suffix='.ndjson')
+            key = write_capture(folder, 'key', key_frames(alpha_outside_at={150}), suffix='.ndjson')
+            done = subprocess.run([sys.executable, str(HERE / 'graphics-ftb-verdict.py'), '--intervals',
+                                   str(folder / 'intervals.json'), '--program', f'NDI Program={program}',
+                                   '--ndi-key', key, '--out', str(folder / 'out')], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            verdict = json.loads((folder / 'out' / 'ftb-verdict.json').read_text())
+            self.assertEqual(verdict['overall'], 'NOT JUDGED')
+            self.assertTrue(all(r['status'] == 'NOT JUDGED' and 'lasts 3.000 s' in r['reason']
+                                for r in verdict['outputs']), verdict['outputs'])
 
 
 class SummaryMatchesFullFrame(unittest.TestCase):
