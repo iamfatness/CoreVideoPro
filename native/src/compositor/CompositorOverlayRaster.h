@@ -64,6 +64,8 @@ class CompositorOverlayRaster {
   void setPrimitiveCacheEnabled(bool enabled) { primitiveCacheEnabled_.store(enabled, std::memory_order_relaxed); }
   // Read only while no preparation runs (tests).
   compositor::PrimitiveRasterCache::Counters primitiveCacheCounters() const { return primitiveCache_.counters(); }
+  // Admission and completion counters of the preparation cache (tests and diagnostics; safe at any time).
+  auto preparationCounters() const { return cache_.counters(); }
   // The exact cache key of one plain text draw call (public for its tests).
   static std::string textCacheKey(const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY, D2D1_SIZE_U size);
   // P9 glass plates of the last call's prepared raster; null when it has none.

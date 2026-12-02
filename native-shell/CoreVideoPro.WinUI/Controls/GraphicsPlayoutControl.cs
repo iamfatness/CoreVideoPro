@@ -262,7 +262,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private async Task AddGraphicAsync()
     {
         if (_attached is not { } studio) return;
-        if (studio.GraphicsPlayout.Playlist.Count == 0) await Invoke(GraphicsPlayoutActions.PlaylistDefault, GraphicsShowStarters.All[0].Id);
+        // W6 D1: a show whose only row is the automatic Tile names row is an empty show here.
+        if (!GraphicsWorkspaceLibrary.HasOperatorRows(studio.GraphicsPlayout.Playlist)) await Invoke(GraphicsPlayoutActions.PlaylistDefault, GraphicsShowStarters.All[0].Id);
         else { studio.GraphicsMode = StudioViewModel.GraphicsModeDesign; studio.ActiveTab = StudioTab.Overlays; }
     }
     private async Task SaveRowAsync(string rowId, Func<GraphicsPlaylistRow, GraphicsPlaylistRow> update)

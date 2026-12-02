@@ -152,9 +152,18 @@ never send it. Typo-fix flow: edit the text in EDIT or Manage, the chip turns am
 replay. Owner acceptance still has to confirm that Update never restarts the entrance on a live core and that a layout's guarded
 Take still passes after an Update.
 
+Data rows follow the same rule (W6 ruling: amber = changed, for every kind). While a data table or crawl is on air and its loaded
+dataset revision differs from the revision it published, the row is amber (`RowDirtyOnAir`, `GraphicsPlayoutService.DataPendingOnAir`).
+Its Update is **Publish data**: `graphics.row.update` on such a row runs `PublishDataAsync`, which clears the amber. A loop crawl
+adopts the new list at its next boundary. Program text never changes before that action.
+
 ## Add a graphic
 
 First open: the Graphics tab shows the dashed "Your graphics will live here" card.
+The card is keyed on "no operator-made rows" (`GraphicsWorkspaceLibrary.HasOperatorRows`), not on an empty playlist. The Tile names
+row that "Name people on screen" adds to every new show does not count: Manage lists the card above it, the rail shows the card under
+SHOW, and + Add installs the starter rows. `graphics.playlist.default` on such a show adds the starter rows beside the Tile names row
+(`WithStarterRows`: an existing row keeps its id and F-key) instead of refusing.
 "Add your first graphic" installs the default playlist for the first show starter:
 Guest name (F1, plays out after 8 s), Show title (F2), Logo (F3), LIVE bug (F4)
 and Sponsor card (F5, 15 s, no image until you pick one), plus the four preset
@@ -593,6 +602,13 @@ A single pass keeps its original list through Restart. Enable **Live follow loca
 reloads** on a row to publish future successful reloads automatically. The
 inspector shows loaded, selected, Program and pending revisions. Failed
 preparation leaves the accepted Program list playing.
+
+Preparation budget (W6 fix round 1): the crawl atlas is admitted to the shared 256 MiB overlay preparation cache with a bound
+(`overlayAdmissionBytes`) that counts the items the crawl holds, not the 64-item maximum. Before the fix, a short crawl on a
+3840x2160 canvas asked for the whole 256 MiB. The cache worker refuses any job that does not fit beside the resident graphics,
+so with any other graphic prepared (Tile names plates are on by default) the crawl stayed "Graphics preparation pending" forever.
+Native test: `D3D11OverlayRaster.DataCrawlPreparesOnA4KCanvas`. A crawl near 64 long items on a 4K canvas can still need more
+than the budget; it then waits, or fails with the atlas wording. Tiling the strip would remove that limit and is not built.
 
 ## Remote graphics feeds
 
@@ -1997,7 +2013,7 @@ runs the Release shell as `--verify-graphics-acceptance <corevideo-native.exe> <
   kind's own binding kept), `:show` (on Program with the edited text in `programFields`), `:edit-on-air` (`RowDirtyOnAir`, Program
   text unchanged), `:update` (new text on Program, sampled every 50 ms for at least 1 s, no replayed entrance) and `:hide`. Web page is
   judged by the browser key in the core's `programFrame.videoSources`, and Caption by the core's caption cue. A row a scene tie
-  already put on Program (Tile names, All except) is hidden first. Data rows publish with `graphics.data.publish`;
+  already put on Program (Tile names, All except) is hidden first. A data row's Update (`graphics.row.update`) is Publish data;
 - writes `{passed, core, fakeEngine, setup, cases:[{id, passed, detail}], unverified:[{id, reason}]}`. A step it cannot judge without
   a screen goes into `unverified` with the reason and is never a pass. Examples: Logo and Sponsor have no text, Web page and Caption
   have no design editor, and the builder form itself is XAML (the workspace probe's `edit-round-trip` renders it);
@@ -2013,6 +2029,11 @@ frame. So Update counts as a replayed entrance when the instance shows `building
 
 What stays the owner's: pixels on a real output, the compiled builder, Designer and rail at the keyboard, real Zoom names and
 renames, and everything in the list below.
+
+Owner-data guard (W6 fix round 1): before the core starts, `OwnerDataGuard.Refusal` refuses the run, naming the path, unless the
+core's `LOCALAPPDATA` and `APPDATA` and the browser host's WebView2 user-data folder (`WEBVIEW2_USER_DATA_FOLDER`, and the host's
+own `%LOCALAPPDATA%\CoreVideoPro\browser-host` rule) all resolve inside the evidence folder. Every child process inherits them: the
+browser host and its msedgewebview2 processes, and the synthetic Zoom engine. The report's `setup` lists them.
 
 ## Acceptance (owner at the keyboard, installed build)
 

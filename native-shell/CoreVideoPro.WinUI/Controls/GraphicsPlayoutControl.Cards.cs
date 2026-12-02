@@ -93,7 +93,10 @@ public sealed partial class GraphicsPlayoutControl
     {
         var playout = studio.GraphicsPlayout;
         // _listSignature is the list's global key: a mode change (or a reset to "") rebuilds every card.
-        var global = $"{Mode}|{rows.Count == 0 && libraryBusy}";
+        // W6 D1: the starter card shows while the show has no operator-made rows; the automatic Tile names row ("Name people on screen")
+        // does not count, and its card is listed under the starter card.
+        var starter = !GraphicsWorkspaceLibrary.HasOperatorRows(rows);
+        var global = $"{Mode}|{starter && libraryBusy}";
         if (global != _listSignature) { _listSignature = global; _rowViews.Clear(); _emptyState = null; }
         if (rows.Count == 0)
         {
@@ -102,7 +105,7 @@ public sealed partial class GraphicsPlayoutControl
             if (_list.Children.Count != 1 || !ReferenceEquals(_list.Children[0], _emptyState)) { _list.Children.Clear(); _list.Children.Add(_emptyState); }
             return;
         }
-        _emptyState = null;
+        if (starter) _emptyState ??= EmptyState(libraryBusy); else _emptyState = null;
         var focusRole = FocusedRole(out var focused);
         var desired = new List<RowView>(rows.Count);
         for (var index = 0; index < rows.Count; index++)
@@ -115,12 +118,12 @@ public sealed partial class GraphicsPlayoutControl
         }
         _rowViews.Clear();
         foreach (var view in desired) _rowViews[view.RowId] = view;
-        var same = _list.Children.Count == desired.Count;
-        for (var i = 0; same && i < desired.Count; i++) same = ReferenceEquals(_list.Children[i], desired[i].Card);
+        var wanted = (_emptyState is null ? [] : new List<UIElement> { _emptyState }).Concat(desired.Select(v => (UIElement)v.Card)).ToList();
+        var same = _list.Children.Count == wanted.Count;
+        for (var i = 0; same && i < wanted.Count; i++) same = ReferenceEquals(_list.Children[i], wanted[i]);
         if (!same)
         {
             // Structural change: keep every unchanged card element, move only what moved, insert only what is new.
-            var wanted = desired.Select(v => (UIElement)v.Card).ToList();
             for (var i = _list.Children.Count - 1; i >= 0; i--) if (!wanted.Contains(_list.Children[i])) _list.Children.RemoveAt(i);
             for (var i = 0; i < wanted.Count; i++)
             {

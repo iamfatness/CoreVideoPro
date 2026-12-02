@@ -143,8 +143,8 @@ struct GraphicsTemplateInput {
 // template (or a legacy overlay, input == nullptr) prepares one raster:
 // width x height x 8. Layered motion (not whole-graphic) and crawls prepare an
 // atlas of one slice per run, so the bound is the atlas's: at most
-// 2 * units + 1 runs of the raster width, plus one run per crawl item (64 at
-// most) and one split of the surrounding run, each item at most 8192 template
+// 2 * units + 1 runs of the raster width, plus one run per crawl item (the
+// items the fields hold, 64 at most; W6) and one split of the surrounding run, each item at most 8192 template
 // units wide. Capped at the 256 MiB cache budget. The worker charges the
 // actual atlas against the process budget after layout.
 // The drawing's glass plates, or null when it has none (the common case costs

@@ -347,6 +347,42 @@ TEST(OverlayRasterContract, ImageDecodeFailureWording) { overlayContract::contra
 TEST(OverlayRasterContract, CrawlAtTheItemLimitPreparesOrFailsWithAtlasWording) {
   overlayContract::contractCrawlAtTheItemLimitPreparesOrFailsWithAtlasWording<B>();
 }
+// W6 fix round 1 (D3): a data crawl as the Designer makes it (GraphicsCrawlData.Manifest: 1440x64 bounds, 34 px text, three items)
+// prepares on a 3840x2160 Program canvas, where its raster is 2880x128. It used to stay "Graphics preparation pending." forever.
+TEST(D3D11OverlayRaster, DataCrawlPreparesOnA4KCanvas) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::simpleManifest("w6-crawl-4k", 1440, 64,
+      R"([{"id":"data-crawl","type":"crawl","x":0,"y":0,"width":1440,"height":64,"speed":120,"gap":48,"direction":"left","mode":"loop",)"
+      R"("font":"Arial","fontSize":34,"color":"#FFFFFF","items":{"field":"crawl-items"}}])",
+      R"([{"id":"crawl-items","type":"string","default":"[\"Alpha headline\",\"Second headline\",\"Third headline\"]","maxLength":4096}])"), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  corevideo::modules::CompositorOverlayRaster raster;
+  // As on air: another graphic is prepared and its resource is held (a Tile names plate, a lower third), so the cache is never empty.
+  const auto other = overlayContract::legacyLowerThird("W6 HELD PLATE", "ON AIR");
+  ASSERT_EQ(overlayContract::waitTerminal<B>(raster, device, other, 600, 120).state, "ready");
+  const auto held = raster.preparedResource();
+  ASSERT_TRUE(held);
+  const auto admission = overlayAdmissionBytes(overlay.graphicsTemplate.get(), 2880, 128);
+  // Cost of the bound on the render thread (called each frame only while this crawl waits for its preparation).
+  const auto timed = std::chrono::steady_clock::now();
+  uint64_t sink = 0;
+  for (int i = 0; i < 1000; ++i) sink += overlayAdmissionBytes(overlay.graphicsTemplate.get(), 2880, 128);
+  const double perCallUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - timed).count() / 1000;
+  std::fprintf(stderr, "[w6-crawl-4k] overlayAdmissionBytes %.2f us per call (sink %llu)\n", perCallUs, (unsigned long long)(sink & 1));
+  const auto out = overlayContract::waitTerminal<B>(raster, device, overlay, 2880, 128, true);
+  const auto counters = raster.preparationCounters();
+  std::fprintf(stderr, "[w6-crawl-4k] admission=%llu state=%s warning=%s admitted=%llu refused=%llu completed=%llu failed=%llu\n",
+      (unsigned long long)admission, out.state.c_str(), out.warning.c_str(), (unsigned long long)counters.admitted,
+      (unsigned long long)counters.refused, (unsigned long long)counters.completed, (unsigned long long)counters.failed);
+  ASSERT_EQ(out.state, "ready") << out.warning;
+  EXPECT_TRUE(out.texture);
+  // The bound counts this crawl's three items, not the 64-item maximum: well inside the 256 MiB budget beside resident graphics.
+  EXPECT_LT(admission, 64ull * 1024 * 1024);
+}
+
 TEST(OverlayRasterContract, StaggeredWordsPrepareWithinTheirAdmission) {
   overlayContract::contractStaggeredWordsPrepareWithinTheirAdmission<B>();
 }

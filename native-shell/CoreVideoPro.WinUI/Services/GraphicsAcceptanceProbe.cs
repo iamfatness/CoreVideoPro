@@ -60,10 +60,15 @@ internal sealed partial class GraphicsAcceptanceProbe
             ["COREVIDEO_ZOOM_ENGINE_PATH"] = fake, ["COREVIDEO_FAKE_ENGINE_PARTICIPANTS"] = "10", ["COREVIDEO_FAKE_NO_CHURN"] = "1",
             ["COREVIDEO_FAKE_ENGINE_RES"] = "2", ["COREVIDEO_ISOLATE_MONITORS"] = "1",
             ["COREVIDEO_GRAPHICS_PACKS_DIR"] = DesignerPreviewProbe.PacksDirectory(core) ?? Path.Combine(Path.GetDirectoryName(core)!, "packs"),
-            // The core and its children (the browser host keeps its WebView2 profile under %LOCALAPPDATA%\CoreVideoPro\browser-host) write
-            // under LOCALAPPDATA: point it at the evidence folder so the probe never touches the owner's data.
-            ["LOCALAPPDATA"] = Path.Combine(_evidence, "isolated-localappdata") };
-        Directory.CreateDirectory(environment["LOCALAPPDATA"]);
+        };
+        // Owner-data guard (W6 fix round 1): the core and every child it starts (the browser host and its WebView2 processes, the synthetic
+        // Zoom engine) resolve their profile folders inside the evidence folder, and the run refuses to start its core otherwise.
+        foreach (var (name, value) in OwnerDataGuard.Redirect(_evidence)) environment[name] = value;
+        if (OwnerDataGuard.Refusal(environment, _evidence, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)) is { } refusal)
+            throw new InvalidOperationException(refusal);
+        foreach (var folder in OwnerDataGuard.Variables) Directory.CreateDirectory(environment[folder]);
+        _setup.Add($"owner-data guard: {string.Join(", ", OwnerDataGuard.Variables.Select(v => $"{v}={environment[v]}"))} for {string.Join(", ", OwnerDataGuard.Children)}");
         var supervisor = new MediaCoreSupervisor(new() { Command = core, MaxRestarts = 0, Environment = environment });
         _bridge = new MediaCoreBridgeService(supervisor);
         // allowMediaCore: the Program scene, the caption cue and the Web page key reach the core only through the view model's
@@ -243,4 +248,59 @@ internal sealed partial class GraphicsAcceptanceProbe
         $"{(i.Warning.Length > 0 ? " warning=" + i.Warning : "")}{(i.CueWarning.Length > 0 ? " cueWarning=" + i.CueWarning : "")} program={Clip(ProgramText(i))}";
 
     internal static string Clip(string text) => text.Length <= 240 ? text : text[..240] + "…";
+}
+
+/// <summary>W6 fix round 1: the hard pre-flight guard that keeps a probe's core and its child processes out of the owner's data. Every
+/// profile path a child can resolve from LOCALAPPDATA or APPDATA is redirected into the run's evidence folder (<see cref="Redirect"/>), and
+/// <see cref="Refusal"/> refuses the run, naming the path, before the core starts if any of them, or the browser host's WebView2 user-data
+/// folder (<c>%LOCALAPPDATA%\CoreVideoPro\browser-host</c>, native/browser-host/main.cpp userDataFolder), resolves outside it.</summary>
+internal static class OwnerDataGuard
+{
+    internal const string LocalAppData = "LOCALAPPDATA", AppData = "APPDATA", WebViewUserData = "WEBVIEW2_USER_DATA_FOLDER";
+    internal static readonly string[] Variables = [LocalAppData, AppData, WebViewUserData];
+    /// <summary>The processes that inherit the core's environment and could resolve a profile path from it.</summary>
+    internal static readonly string[] Children = ["corevideo-native.exe", "corevideo-browser-host.exe (and its msedgewebview2 processes)", "corevideo-zoom-engine-fake.exe"];
+
+    /// <summary>The browser host's WebView2 user-data folder for a given LOCALAPPDATA (the host's own rule).</summary>
+    internal static string BrowserHostUserData(string localAppData) => Path.Combine(localAppData, "CoreVideoPro", "browser-host");
+
+    internal static IEnumerable<(string Name, string Value)> Redirect(string evidence)
+    {
+        var local = Path.Combine(Path.GetFullPath(evidence), "isolated-localappdata");
+        yield return (LocalAppData, local);
+        yield return (AppData, Path.Combine(Path.GetFullPath(evidence), "isolated-appdata"));
+        yield return (WebViewUserData, BrowserHostUserData(local));
+    }
+
+    /// <summary>Null when the child environment keeps every profile path inside <paramref name="evidence"/>; otherwise the refusal, naming the path.</summary>
+    internal static string? Refusal(IReadOnlyDictionary<string, string> environment, string evidence, string? ownerLocalAppData, string? ownerAppData)
+    {
+        var root = Path.GetFullPath(evidence);
+        var owner = string.IsNullOrEmpty(ownerLocalAppData) ? null : Path.Combine(Path.GetFullPath(ownerLocalAppData), "CoreVideoPro");
+        string? Check(string name, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return $"Owner-data guard: {name} is not set for the probe's core, so it would resolve to the owner's folder; the core was not started.";
+            string full;
+            try { full = Path.GetFullPath(value); } catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) {
+                return $"Owner-data guard: {name} = {value} is not a usable path; the core was not started."; }
+            if (!Inside(full, root)) return $"Owner-data guard: {name} resolves to {full}, outside the evidence folder {root}; the core was not started.";
+            if (owner is not null && (Inside(full, owner) || Inside(owner, full))) return $"Owner-data guard: {name} resolves to {full}, which overlaps the owner's {owner}; the core was not started.";
+            if (!string.IsNullOrEmpty(ownerAppData) && Inside(full, Path.GetFullPath(ownerAppData)) && !Inside(root, Path.GetFullPath(ownerAppData)))
+                return $"Owner-data guard: {name} resolves to {full}, inside the owner's {ownerAppData}; the core was not started.";
+            return null;
+        }
+        foreach (var name in Variables)
+            if (Check(name, environment.TryGetValue(name, out var value) ? value : null) is { } refusal) return refusal;
+        var browser = BrowserHostUserData(environment[LocalAppData]);
+        if (Check("the browser host's WebView2 user-data folder", browser) is { } hostRefusal) return hostRefusal;
+        if (!string.Equals(Path.GetFullPath(browser), Path.GetFullPath(environment[WebViewUserData]), StringComparison.OrdinalIgnoreCase))
+            return $"Owner-data guard: {WebViewUserData} is {environment[WebViewUserData]} but the browser host would use {browser}; the core was not started.";
+        return null;
+    }
+
+    private static bool Inside(string path, string root)
+    {
+        var withSeparator = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        return path.Equals(root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(withSeparator, StringComparison.OrdinalIgnoreCase);
+    }
 }

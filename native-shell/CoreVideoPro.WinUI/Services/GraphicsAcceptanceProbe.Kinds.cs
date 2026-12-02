@@ -70,11 +70,11 @@ internal sealed partial class GraphicsAcceptanceProbe
             AirPath: "graphics.tileNames.fixName zoom:101 while the plates are up");
         yield return new("data-table", Output.Instance, () => CreateDataRowAsync(crawl: false),
             (row, _) => BuilderSaveAsync(row, rename: true), (row, marker) => StageDataAsync(row, marker, crawl: false),
-            UpdateAction: "graphics.data.publish", ExpectedBuilderKind: "designer",
+            ExpectedBuilderKind: "designer",
             EditPath: Builder + " (rename; a data row's text is its dataset, loaded with the alpha marker)", AirPath: "rail DATA Load (GraphicsPlayoutService.StageDataAsync with the bravo marker)");
         yield return new("data-crawl", Output.Instance, () => CreateDataRowAsync(crawl: true),
             (row, _) => BuilderSaveAsync(row, rename: true), (row, marker) => StageDataAsync(row, marker, crawl: true),
-            UpdateAction: "graphics.data.publish", UpdateSeconds: 60, ExpectedBuilderKind: "designer",
+            UpdateSeconds: 60, ExpectedBuilderKind: "designer",
             EditPath: Builder + " (rename; a crawl's text is its dataset, loaded with the alpha marker)", AirPath: "rail DATA Load (GraphicsPlayoutService.StageDataAsync with the bravo marker)");
     }
 

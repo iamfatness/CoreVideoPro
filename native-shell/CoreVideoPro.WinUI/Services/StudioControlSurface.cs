@@ -603,7 +603,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.playlist.default":
             {
                 await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
-                if (_vm.GraphicsPlayout.Playlist.Count > 0) return ControlInvokeResult.Fail("A graphics playlist already exists; edit its rows instead.");
+                // W6 D1: only operator-made rows block the starter; the automatic Tile names row ("Name people on screen") stays beside it.
+                if (GraphicsWorkspaceLibrary.HasOperatorRows(_vm.GraphicsPlayout.Playlist)) return ControlInvokeResult.Fail("A graphics playlist already exists; edit its rows instead.");
                 var starterId = Str(args, 0);
                 var starter = starterId.Length == 0 ? GraphicsShowStarters.All[0] : GraphicsShowStarters.All.FirstOrDefault(s => s.Id == starterId);
                 if (starter is null) return ControlInvokeResult.Fail($"Unknown show starter '{starterId}'. Use one of: {string.Join(", ", GraphicsShowStarters.All.Select(s => s.Id))}.");
@@ -622,7 +623,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var presetLayouts = _vm.GraphicsPlayout.Layouts.Count == 0 ? GraphicsWorkspaceLibrary.DefaultShotLayouts() : null;
                 try
                 {
-                    var rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState, ohgEnabled: _vm.OhgShow is not null);
+                    var rows = GraphicsWorkspaceLibrary.WithStarterRows(GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState, ohgEnabled: _vm.OhgShow is not null), _vm.GraphicsPlayout.Playlist);
                     return await _vm.GraphicsLibrary.SavePlaylistAsync(rows, presetLayouts).ConfigureAwait(true) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 }
                 catch (InvalidOperationException ex) { return ControlInvokeResult.Fail(ex.Message); }

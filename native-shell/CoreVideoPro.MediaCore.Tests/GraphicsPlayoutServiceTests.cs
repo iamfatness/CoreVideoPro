@@ -362,6 +362,43 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         Assert.Equal("hide", Bodies("graphics.instance.trigger").Last().GetProperty("action").GetString());
     }
 
+    /// <summary>W6 ruling (amber = changed, every kind): a data row on air whose loaded revision differs from the published one is dirty on air;
+    /// Update on air is Publish data and clears it; Program never changes before that explicit action.</summary>
+    [Fact]
+    public async Task LoadedDataOnAirIsAmberUntilUpdatePublishesIt()
+    {
+        const string design = "design-crawl";
+        var first = GraphicsLocalData.Parse("line\nFirst\nSecond", "csv", null);
+        var binding = new GraphicsDataBinding("crawl", null, ["line"], null, 64, 1) { Crawl = new() };
+        var fields = GraphicsDataTable.Fields(first, binding);
+        _state = _state with { Templates = [.. _state.Templates, Template(design, "title", "declarative", fields.Keys.ToArray())] };
+        var (library, service) = Build();
+        Assert.NotNull(await library.SaveLocalDataAsync("crawl", "Crawl", first));
+        var row = new GraphicsPlaylistRow { Id = "crawl", Kind = GraphicsPlaylistRow.Title, Name = "Crawl", TemplateId = design, TemplateVersion = 1, DataBinding = binding, Fields = fields };
+        Assert.True(await library.SavePlaylistAsync([row]), library.Status);
+        Assert.True((await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row))).Accepted);
+        _state = _state with { Instances = _state.Instances.Select(i => i with {
+            Cued = false, CueRevision = 0, ProgramRevision = i.Revision, ProgramTemplateVersion = 1, Visibility = "on-air", ProgramFields = i.Fields }).ToArray() };
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir(row.Id));
+
+        var staged = await service.StageDataAsync(row.Id, service.Row(row.Id)!.DataBinding!, GraphicsLocalData.Parse("line\nRevised", "csv", null));
+        Assert.True(staged.Accepted, staged.Reason);
+        service.Observe(_state);
+        Assert.True(service.RowDirtyOnAir(row.Id));                        // amber: a loaded revision waits
+        Assert.True(service.InstanceDirtyOnAir(_state.Instances.Single().InstanceId));
+        Assert.Empty(Bodies("graphics.instance.update"));                   // Program untouched
+
+        var updated = await service.UpdateRowOnAirAsync(row.Id);            // the row's Update = Publish data
+        Assert.True(updated.Accepted, updated.Reason);
+        var update = Bodies("graphics.instance.update").Single();
+        Assert.Equal("program", update.GetProperty("target").GetString());
+        Assert.Equal("2", update.GetProperty("fields").GetProperty(GraphicsCrawlData.RevisionField).GetString());
+        Assert.Empty(Bodies("graphics.instance.trigger"));                  // no entrance
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir(row.Id));
+    }
+
     [Theory]
     [InlineData("json", null)]
     [InlineData("json", "loop")]

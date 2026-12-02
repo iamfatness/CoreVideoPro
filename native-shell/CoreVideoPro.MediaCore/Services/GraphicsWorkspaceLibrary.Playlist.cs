@@ -18,6 +18,19 @@ public sealed partial class GraphicsWorkspaceLibrary
         return [.. rows, .. OhgFeedRows(lowerThird.Template, lowerThird.Draft.Style, rows)];
     }
 
+    /// <summary>W6 D1: whether the show has rows the operator made. The Tile names row that "Name people on screen" adds to every new show does
+    /// not count, so a show holding only it still offers the starter card and the starter rows.</summary>
+    public static bool HasOperatorRows(IReadOnlyList<GraphicsPlaylistRow> rows) => rows.Any(r => r.Kind != GraphicsPlaylistRow.TileNames);
+
+    /// <summary>W6 D1: the starter rows added to a show that has no operator-made rows, with its existing rows (the Tile names row) kept as
+    /// they are after them. A starter row whose id or F-key an existing row already holds gives way: the id is skipped, the F-key is left blank.</summary>
+    public static IReadOnlyList<GraphicsPlaylistRow> WithStarterRows(IReadOnlyList<GraphicsPlaylistRow> starter, IReadOnlyList<GraphicsPlaylistRow> existing)
+    {
+        if (HasOperatorRows(existing)) throw new InvalidOperationException("A graphics playlist already exists; edit its rows instead.");
+        var keys = existing.Select(r => r.Hotkey).Where(k => k.Length > 0).ToHashSet(StringComparer.Ordinal);
+        return [.. starter.Where(r => existing.All(e => e.Id != r.Id)).Select(r => keys.Contains(r.Hotkey) ? r with { Hotkey = "" } : r), .. existing];
+    }
+
     /// <summary>P1 Task 12: the OHG feed rows missing from <paramref name="existing"/> — a Q&amp;A question row (name =
     /// the question, title = "from {asker}") and a Headline row (name = the headline), both Title rows on the given
     /// lower-third template, with empty text until the show engine supplies it. No hotkey (the F-keys belong to the

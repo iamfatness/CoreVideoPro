@@ -32,14 +32,21 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True when this playlist instance is on Program, its row has edits not on air and an
     /// Update can carry them (no design change waiting, no Update still preparing).</summary>
     public bool InstanceDirtyOnAir(string instanceId) => RowOf(instanceId) is { IsNonInstance: true } plain ? CaptionDirtyOnAir(plain.Id) : Observed() is { } state &&
-        state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is { } instance && RowOf(instanceId) is not null && Dirty(instance, state);
+        state.Instances.FirstOrDefault(i => i.InstanceId == instanceId) is { } instance && RowOf(instanceId) is { } row && (Dirty(instance, state) || DataPendingOnAir(row.Id, state));
 
     /// <summary>True when any on-Program instance of the row has edits (text since its airing, or a
     /// stale palette) that Update can put on air.</summary>
     public bool RowDirtyOnAir(string rowId) => RowDirtyOnAir(rowId, Observed());
 
     /// <summary>The same answer against a given observed state (a state with no core epoch means the core is unavailable: nothing is dirty).</summary>
-    public bool RowDirtyOnAir(string rowId, NativeGraphicsState? observed) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyOnAir(rowId) : observed is { CoreEpoch.Length: > 0 } state && OnAirOf(state, rowId).Any(i => Dirty(i, state));
+    public bool RowDirtyOnAir(string rowId, NativeGraphicsState? observed) => Row(rowId) is { IsNonInstance: true } ? CaptionDirtyOnAir(rowId) : observed is { CoreEpoch.Length: > 0 } state &&
+        (OnAirOf(state, rowId).Any(i => Dirty(i, state)) || DataPendingOnAir(rowId, state));
+
+    /// <summary>W6 ruling (one rule for every kind, amber = changed): a data table or crawl on air whose loaded dataset revision differs from the
+    /// revision the row published. Its Update is Publish data (<see cref="UpdateRowOnAirAsync"/>), which clears it; Program waits for that.</summary>
+    public bool DataPendingOnAir(string rowId, NativeGraphicsState? observed) =>
+        observed is { CoreEpoch.Length: > 0 } state && Row(rowId) is { DataBinding: { } binding } && OnAirOf(state, rowId).Any() &&
+        _library.Document.DataSources.FirstOrDefault(source => source.Id == binding.SourceId) is { } loaded && loaded.Revision != binding.Revision;
 
     /// <summary>True when an on-Program instance of the row has edits that Update cannot carry because
     /// the draft's design differs from Program's: Show it again instead.</summary>
@@ -146,6 +153,8 @@ public sealed partial class GraphicsPlayoutService
     public Task<NativeGraphicsOperationResult> UpdateRowOnAirAsync(string rowId, CancellationToken cancellation = default)
     {
         if (Row(rowId) is { IsNonInstance: true } plain) return Run(() => Task.FromResult(UpdateCaption(plain)), InstanceIdFor(rowId, ""));
+        // A data row's loaded revision waiting on air: its Update is Publish data (the W6 ruling).
+        if (DataPendingOnAir(rowId, Observed())) return PublishDataAsync(rowId, cancellation);
         var onAirIds = _observe()?.Instances.Where(i => IsPresented(i) && RowOf(i.InstanceId)?.Id == rowId).Select(i => i.InstanceId).ToArray() ?? [];
         return Run(async () => {
             await _library.LoadAsync();
