@@ -866,10 +866,10 @@ class DottedNames(unittest.TestCase):
                 self.assertEqual(row['status'], ftb.PASS, row)
 
     def test_capture_files_strip_only_the_known_suffix(self):
-        stem, index, summary, raw = ftb.capture_files(r'C:\caps\WIN-1.lan (v1.3).ndjson')
+        stem, index, summary, raw = ftb.capture_files(str(pathlib.Path('caps') / 'WIN-1.lan (v1.3).ndjson'))
         self.assertEqual((index.name, summary.name, raw.name),
                          ('WIN-1.lan (v1.3).ndjson', 'WIN-1.lan (v1.3).receive.json', 'WIN-1.lan (v1.3).bgra'))
-        self.assertEqual(ftb.capture_files(r'C:\caps\PC.local (CoreVideo Pro).bgra')[2].name,
+        self.assertEqual(ftb.capture_files(str(pathlib.Path('caps') / 'PC.local (CoreVideo Pro).bgra'))[2].name,
                          'PC.local (CoreVideo Pro).receive.json')
 
 
