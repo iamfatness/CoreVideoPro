@@ -250,9 +250,9 @@ if ($ProbeMaxSessions -gt 0) {
 $ndiSeconds = 0
 if ($GraphicsFtb) {
   $workload += '; graphics on air and Fade to black (-GraphicsFtb), NDI Program and NDI graphics key captured'
-  # Long enough to start before the settle and run past Hide by the tail, with
-  # 30 s for the receivers' own start (they count from their own connect).
-  $ndiSeconds = 45 + $script:DrillFtbTimeline.hide + $script:DrillFtbCaptureTailSeconds + 30
+  # Started before the camera receiver; long enough for the worst-case setup
+  # after them, the settle, the timeline and the tail (Get-DrillNdiCaptureSeconds).
+  $ndiSeconds = Get-DrillNdiCaptureSeconds
   if ($plan.Camera) { $notes += 'Fade to black on the OS virtual camera is judged SAMPLED, not full-frame: the receiver records the luma at 256 fixed points per frame (at least 96 in the title''s box), so a leak between the points is not seen.' }
 }
 $backupDir = Join-Path $env:LOCALAPPDATA ('CoreVideoPro\outputs-drill-backups\' + (Split-Path -Leaf $Out) + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -266,7 +266,7 @@ $drill = [ordered]@{
   graphicsFtb = $(if ($GraphicsFtb) { [ordered]@{ enabled = $true; document = $launchGraphics.COREVIDEO_GRAPHICS_DOCUMENT_PATH
       assetRoot = $launchGraphics.COREVIDEO_GRAPHICS_ASSET_ROOT; titleRowId = $script:DrillFtbTitleRowId; tileNamesRowId = $script:DrillFtbTileNamesRowId
       titleTemplate = [ordered]@{ path = $titleTemplate.Path; templateId = $titleTemplate.TemplateId; templateVersion = $titleTemplate.TemplateVersion }
-      timelineSeconds = $script:DrillFtbTimeline; ndiCaptureSeconds = $ndiSeconds; ndiRuntime = $ndiRuntime
+      timelineSeconds = $script:DrillFtbTimeline; ndiCaptureSeconds = $ndiSeconds; setupAllowanceSeconds = $script:DrillFtbSetupAllowanceSeconds; ndiRuntime = $ndiRuntime
       boundsSource = 'installed template bounds and defaultPlacement, placed by the GraphicsInstances::revisionRect rule at the Program size read from the snapshot' } } else { $null })
   tools = [ordered]@{ python = $python; node = $node; ffmpeg = $decodeFfmpeg; ffprobe = $ffprobe; sinkFfmpeg = $sinkFfmpeg; cameraReceiver = $CameraReceiver }
   preferencesBackupFolder = $backupDir   # path only; the copies stay outside the evidence folder
@@ -459,68 +459,6 @@ try {
   # Collection (Collect-Identity.ps1).
   $null = [DrillPowerRequest]::SetThreadExecutionState(2147483651)
   $expectedEpoch = $e.snapshot.graphics.coreEpoch
-  $receiverDir = Join-Path $Out 'os-camera'
-  $receiverSeconds = 45 + $Seconds + 55
-  if ($plan.Camera) {
-    $null = New-Item -ItemType Directory -Path $receiverDir
-    Invoke-DrillAction 'transport.virtualcam.set' @($true)
-    $deadline = [DateTime]::UtcNow.AddSeconds(20)
-    do {
-      $e = Get-DrillEnvelope
-      $cameras = @($e.snapshot.captureDevices | Where-Object { $_.name -like 'CoreVideo Pro Camera*' })
-      if ($e.available -and $cameras.Count -eq 1 -and $cameras[0].PSObject.Properties['nativeDeviceId'] -and $cameras[0].nativeDeviceId) { break }
-      if ([DateTime]::UtcNow -gt $deadline) { throw 'Registered Windows camera did not appear in device discovery within 20 s' }
-      Start-Sleep -Milliseconds 300
-    } while ($true)
-    $device = $cameras[0].nativeDeviceId
-    $cameraArguments = @(('"' + $device + '"'), [string]$receiverSeconds)
-    if ($GraphicsFtb) {
-      # vcam SAMPLED (no full-frame capture exists): the receiver also records the
-      # luma at fixed points of every frame, at least 96 inside the title's box at
-      # the vcam's 1920x1080. The judge reads graphics\vcam-sampling.json.
-      $vcamBox = Get-DrillGraphicBox -Template $titleTemplate -Width 1920 -Height 1080
-      $vcamPoints = New-DrillVcamSamplePoints -Box $vcamBox
-      $pointsFile = Join-Path $receiverDir 'picture-points.txt'
-      Write-DrillVcamSamplePoints -Path $pointsFile -Points $vcamPoints.Points
-      Write-DrillJsonFile -Path (Join-Path $Out 'graphics\vcam-sampling.json') -Value ([ordered]@{ box = $vcamBox; inBox = $vcamPoints.InBox
-          points = $vcamPoints.Points; pointsFile = $pointsFile; note = 'SAMPLED, not full-frame: a leak between the points is not seen' })
-      $cameraArguments += @('--picture-points', ('"' + $pointsFile + '"'))
-    }
-    $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList $cameraArguments -WindowStyle Hidden -PassThru `
-      -RedirectStandardOutput (Join-Path $receiverDir 'receiver.ndjson') -RedirectStandardError (Join-Path $receiverDir 'receiver.stderr.log')
-    $null = $receiver.Handle
-    if ($receiver.PriorityClass -ne 'Normal') { throw "OS camera receiver is not at Normal priority ($($receiver.PriorityClass))" }
-    Write-DrillJson ([ordered]@{ startedUtc = [DateTime]::UtcNow.ToString('o'); deviceId = $device; requestedSeconds = $receiverSeconds; receiverPid = $receiver.Id
-        priorityClass = $receiver.PriorityClass.ToString(); receiverSha256 = (Get-FileHash $CameraReceiver).Hash }) 'os-camera\identity.json'
-    # First frame, then prove the registered source serves the installed DLL.
-    $launchInfo = Get-Content (Join-Path $Out 'launch.json') -Raw | ConvertFrom-Json
-    $expectedDll = if ($launchInfo.cameraSha256) { 'C:\Program Files\Common Files\CoreVideoProCamera\' + $launchInfo.cameraSha256.ToLowerInvariant() + '\corevideo-virtualcam.dll' } else { $null }
-    $deadline = [DateTime]::UtcNow.AddSeconds(35); $firstFrame = $false
-    do {
-      if ($receiver.HasExited) { throw "OS camera receiver exited before capture (exit $($receiver.ExitCode))" }
-      $stderr = Join-Path $receiverDir 'receiver.stderr.log'
-      if (-not $firstFrame -and (Test-Path $stderr) -and (Get-Content $stderr -Raw) -match '\[receiver\] first-frame identity=[0-9]+') {
-        $header = Get-Content (Join-Path $receiverDir 'receiver.ndjson') -TotalCount 1 | ConvertFrom-Json
-        if ($header.receiverMode -ne 'os-camera' -or $header.width -ne 1920 -or $header.height -ne 1080 -or $header.fpsNumerator -ne 60 -or $header.fpsDenominator -ne 1) { throw 'OS receiver negotiated the wrong format/cadence' }
-        $firstFrame = $true
-      }
-      if ($firstFrame -and $expectedDll) {
-        # Plain strings only: see Get-DrillCameraServingProof for the wedge this avoids.
-        $serve = [string[]]@(Get-Content 'C:\ProgramData\CoreVideoPro\vcam-serve.log' -Tail 3000 -ErrorAction SilentlyContinue)
-        $proof = Get-DrillCameraServingProof -ServeLines $serve -ExpectedDll $expectedDll
-        if ($proof) { Write-DrillJson $proof 'camera-serving-identity.json'; break }
-      }
-      if ([DateTime]::UtcNow -gt $deadline) {
-        if (-not $firstFrame) { throw 'OS camera receiver produced no first frame within 35 s' }
-        Write-DrillJson ([ordered]@{ expectedDll = $expectedDll; error = 'Registered OS source did not prove the expected DLL and active retained reads'; utc = [DateTime]::UtcNow.ToString('o') }) 'camera-serving-identity-failure.json'
-        Write-DrillLog 'WARNING: camera serving module not proven; the OS camera will be NOT JUDGED'
-        break
-      }
-      Start-Sleep -Milliseconds 250
-    } while ($true)
-    Write-DrillLog 'OS camera receiver capturing'
-  }
-
   $ftbSteps = @('show', 'ftbOn', 'ftbOff', 'hide'); $ftbNext = 0; $ftbActions = @{}; $ftbFps = 0; $ftbBox = $null; $ndiEarlyExit = $false
   if ($GraphicsFtb) {
     # The key receiver measures alpha in the title's box. intervals.json is
@@ -559,7 +497,7 @@ try {
         -RedirectStandardOutput (Join-Path $ndiDir "$role.stdout.json") -RedirectStandardError (Join-Path $ndiDir "$role.stderr.log")
       $null = $process.Handle
       if ($process.PriorityClass -ne 'Normal') { throw "NDI $role receiver is not at Normal priority ($($process.PriorityClass))" }
-      $ndiReceivers += [pscustomobject]@{ Role = $role; Source = $sources[$role]; Process = $process }
+      $ndiReceivers += [pscustomobject]@{ Role = $role; Source = $sources[$role]; Process = $process; StartedUtc = [DateTime]::UtcNow }
     }
     Write-DrillJsonFile -Path (Join-Path $graphicsDir 'captures.json') -Value ([ordered]@{ folder = $ndiDir; program = $sources.program; key = $sources.key
         programName = $programName; keyName = $keyName; seconds = $ndiSeconds; bounds = $ftbBox; fps = $ftbFps; startedUtc = [DateTime]::UtcNow.ToString('o')
@@ -573,6 +511,82 @@ try {
     }
     Write-DrillLog "NDI captures running: '$($sources.program)' and '$($sources.key)' (key box $($ftbBox.x),$($ftbBox.y) $($ftbBox.width)x$($ftbBox.height)), $ndiSeconds s"
   }
+  $receiverDir = Join-Path $Out 'os-camera'
+  $receiverSeconds = 45 + $Seconds + 55
+  if ($plan.Camera) {
+    $null = New-Item -ItemType Directory -Path $receiverDir
+    Invoke-DrillAction 'transport.virtualcam.set' @($true)
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+      $e = Get-DrillEnvelope
+      $cameras = @($e.snapshot.captureDevices | Where-Object { $_.name -like 'CoreVideo Pro Camera*' })
+      if ($e.available -and $cameras.Count -eq 1 -and $cameras[0].PSObject.Properties['nativeDeviceId'] -and $cameras[0].nativeDeviceId) { break }
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'Registered Windows camera did not appear in device discovery within 20 s' }
+      Start-Sleep -Milliseconds 300
+    } while ($true)
+    $device = $cameras[0].nativeDeviceId
+    $cameraArguments = @(('"' + $device + '"'), [string]$receiverSeconds)
+    if ($GraphicsFtb) {
+      # vcam SAMPLED (no full-frame capture exists): the receiver also records the
+      # luma at fixed points of every frame, at least 96 inside the title's box at
+      # the vcam's 1920x1080. The judge reads graphics\vcam-sampling.json.
+      $vcamBox = Get-DrillGraphicBox -Template $titleTemplate -Width 1920 -Height 1080
+      $vcamPoints = New-DrillVcamSamplePoints -Box $vcamBox
+      $pointsFile = Join-Path $receiverDir 'picture-points.txt'
+      Write-DrillVcamSamplePoints -Path $pointsFile -Points $vcamPoints.Points
+      Write-DrillJsonFile -Path (Join-Path $Out 'graphics\vcam-sampling.json') -Value ([ordered]@{ box = $vcamBox; inBox = $vcamPoints.InBox
+          points = $vcamPoints.Points; pointsFile = $pointsFile; note = 'SAMPLED, not full-frame: a leak between the points is not seen' })
+      $cameraArguments += @('--picture-points', ('"' + $pointsFile + '"'))
+    }
+    $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList $cameraArguments -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput (Join-Path $receiverDir 'receiver.ndjson') -RedirectStandardError (Join-Path $receiverDir 'receiver.stderr.log')
+    $null = $receiver.Handle
+    $cameraStartedUtc = [DateTime]::UtcNow
+    if ($receiver.PriorityClass -ne 'Normal') { throw "OS camera receiver is not at Normal priority ($($receiver.PriorityClass))" }
+    Write-DrillJson ([ordered]@{ startedUtc = [DateTime]::UtcNow.ToString('o'); deviceId = $device; requestedSeconds = $receiverSeconds; receiverPid = $receiver.Id
+        priorityClass = $receiver.PriorityClass.ToString(); receiverSha256 = (Get-FileHash $CameraReceiver).Hash }) 'os-camera\identity.json'
+    # First frame, then prove the registered source serves the installed DLL.
+    $launchInfo = Get-Content (Join-Path $Out 'launch.json') -Raw | ConvertFrom-Json
+    $expectedDll = if ($launchInfo.cameraSha256) { 'C:\Program Files\Common Files\CoreVideoProCamera\' + $launchInfo.cameraSha256.ToLowerInvariant() + '\corevideo-virtualcam.dll' } else { $null }
+    $deadline = [DateTime]::UtcNow.AddSeconds(35); $firstFrame = $false
+    do {
+      if ($receiver.HasExited) { throw "OS camera receiver exited before capture (exit $($receiver.ExitCode))" }
+      $stderr = Join-Path $receiverDir 'receiver.stderr.log'
+      if (-not $firstFrame -and (Test-Path $stderr) -and (Get-Content $stderr -Raw) -match '\[receiver\] first-frame identity=[0-9]+') {
+        $header = Get-Content (Join-Path $receiverDir 'receiver.ndjson') -TotalCount 1 | ConvertFrom-Json
+        if ($header.receiverMode -ne 'os-camera' -or $header.width -ne 1920 -or $header.height -ne 1080 -or $header.fpsNumerator -ne 60 -or $header.fpsDenominator -ne 1) { throw 'OS receiver negotiated the wrong format/cadence' }
+        $firstFrame = $true
+      }
+      if ($firstFrame -and $expectedDll) {
+        # Plain strings only: see Get-DrillCameraServingProof for the wedge this avoids.
+        $serve = [string[]]@(Get-Content 'C:\ProgramData\CoreVideoPro\vcam-serve.log' -Tail 3000 -ErrorAction SilentlyContinue)
+        $proof = Get-DrillCameraServingProof -ServeLines $serve -ExpectedDll $expectedDll
+        if ($proof) { Write-DrillJson $proof 'camera-serving-identity.json'; break }
+      }
+      if ([DateTime]::UtcNow -gt $deadline) {
+        if (-not $firstFrame) { throw 'OS camera receiver produced no first frame within 35 s' }
+        Write-DrillJson ([ordered]@{ expectedDll = $expectedDll; error = 'Registered OS source did not prove the expected DLL and active retained reads'; utc = [DateTime]::UtcNow.ToString('o') }) 'camera-serving-identity-failure.json'
+        Write-DrillLog 'WARNING: camera serving module not proven; the OS camera will be NOT JUDGED'
+        break
+      }
+      Start-Sleep -Milliseconds 250
+    } while ($true)
+    Write-DrillLog 'OS camera receiver capturing'
+  }
+
+  # Every capture must outlast what it is judged over by 10 s, checked before
+  # any graphics action on Program: the NDI captures and the camera past the
+  # graphics timeline's end, the camera also past the measured interval's end.
+  $collectionStartUtc = [DateTime]::UtcNow
+  $planned = @()
+  if ($plan.Camera) { $planned += [pscustomobject]@{ Name = 'OS camera receiver'; StartedUtc = $cameraStartedUtc; Seconds = $receiverSeconds } }
+  foreach ($r in $ndiReceivers) { $planned += [pscustomobject]@{ Name = "NDI $($r.Role) receiver"; StartedUtc = $r.StartedUtc; Seconds = $ndiSeconds } }
+  $coverageProblems = @()
+  if ($GraphicsFtb) { $coverageProblems += @(Get-DrillReceiverCoverageProblems -Receivers $planned -RequiredEndUtc (Get-DrillFtbTimelineEndUtc -CollectionStartUtc $collectionStartUtc) -Covering 'the graphics timeline') }
+  if ($plan.Camera) { $coverageProblems += @(Get-DrillReceiverCoverageProblems -Receivers @($planned[0]) -RequiredEndUtc $collectionStartUtc.AddSeconds(45 + $Seconds) -Covering 'the measured interval') }
+  Write-DrillJsonFile -Path (Join-Path $Out 'receiver-coverage.json') -Value ([ordered]@{ collectionStartUtc = $collectionStartUtc.ToString('o')
+      receivers = @($planned | ForEach-Object { [ordered]@{ name = $_.Name; startedUtc = $_.StartedUtc.ToString('o'); seconds = $_.Seconds } }); problems = $coverageProblems })
+  if ($coverageProblems.Count) { throw ('Receiver coverage too short; no graphics action was sent: ' + ($coverageProblems -join '; ')) }
   $samples = [IO.StreamWriter]::new((Join-Path $Out 'samples.ndjson'), $false, [Text.UTF8Encoding]::new($false))
   $throughout = New-DrillThroughout -Plan $plan
   $progress = @{}

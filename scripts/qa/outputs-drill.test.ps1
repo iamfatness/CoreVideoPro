@@ -835,6 +835,34 @@ Check 'GraphicsFtb vcam sample points: a 96-point grid in the title box, 256 in 
   $back = [IO.File]::ReadAllText($json) | ConvertFrom-Json
   Assert (@($back.points).Count -eq 256 -and @($back.points[0]).Count -eq 2) 'points must stay [x, y] pairs in JSON'
 }
+Check 'GraphicsFtb receiver coverage: a slow NDI setup is refused before any graphics action' {
+  $t0 = [DateTime]::new(2026, 12, 2, 10, 0, 0, [DateTimeKind]::Utc)
+  $ndi = Get-DrillNdiCaptureSeconds
+  $receivers = { param([DateTime]$CollectionStart, [DateTime]$CameraStart)
+    @([pscustomobject]@{ Name = 'NDI program receiver'; StartedUtc = $t0; Seconds = $ndi },
+      [pscustomobject]@{ Name = 'NDI key receiver'; StartedUtc = $t0.AddSeconds(1); Seconds = $ndi },
+      [pscustomobject]@{ Name = 'OS camera receiver'; StartedUtc = $CameraStart; Seconds = 45 + 120 + 55 }) }
+  # Worst case the allowance names: NDI first frames 40 s, then camera discovery 20 s and first frame 35 s.
+  $collection = $t0.AddSeconds(95)
+  $p = @(Get-DrillReceiverCoverageProblems -Receivers (& $receivers $collection $t0.AddSeconds(60)) -RequiredEndUtc (Get-DrillFtbTimelineEndUtc -CollectionStartUtc $collection) -Covering 'the graphics timeline')
+  Assert ($p.Count -eq 0) ('worst-case setup refused: ' + ($p -join '; '))
+  # A slow NDI setup (find retries, a late first frame): the collection starts 200 s after the captures.
+  $slow = $t0.AddSeconds(200)
+  $p = @(Get-DrillReceiverCoverageProblems -Receivers (& $receivers $slow $slow.AddSeconds(-35)) -RequiredEndUtc (Get-DrillFtbTimelineEndUtc -CollectionStartUtc $slow) -Covering 'the graphics timeline')
+  Assert ($p.Count -eq 2 -and ($p -join ';') -match 'NDI program receiver' -and ($p -join ';') -match 'NDI key receiver' -and ($p -join ';') -notmatch 'OS camera') ('slow setup: ' + ($p -join '; '))
+  Assert (($p -join ';') -match 'short of 10 s past the graphics timeline') $p[0]
+  # The camera starts after the NDI setup, so its own 55 s tail still covers the measured interval end + 10 s ...
+  $camera = @([pscustomobject]@{ Name = 'OS camera receiver'; StartedUtc = $slow.AddSeconds(-35); Seconds = 45 + 120 + 55 })
+  Assert (@(Get-DrillReceiverCoverageProblems -Receivers $camera -RequiredEndUtc $slow.AddSeconds(45 + 120) -Covering 'the measured interval').Count -eq 0) 'camera refused'
+  # ... and a camera started long before the collection (the old order: NDI setup after it) is refused.
+  $early = @([pscustomobject]@{ Name = 'OS camera receiver'; StartedUtc = $slow.AddSeconds(-110); Seconds = 45 + 120 + 55 })
+  Assert ((@(Get-DrillReceiverCoverageProblems -Receivers $early -RequiredEndUtc $slow.AddSeconds(45 + 120) -Covering 'the measured interval') -join ';') -match 'OS camera receiver') 'early camera accepted'
+  # The drill starts the NDI captures before the camera receiver, and checks coverage before the collection loop.
+  $drillText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
+  $ndiAt = $drillText.IndexOf("ndi-receive.py')"); $cameraAt = $drillText.IndexOf('$receiver = Start-Process -FilePath $CameraReceiver')
+  $checkAt = $drillText.IndexOf('Get-DrillReceiverCoverageProblems'); $loopAt = $drillText.IndexOf('$samples = [IO.StreamWriter]')
+  Assert ($ndiAt -gt 0 -and $ndiAt -lt $cameraAt -and $cameraAt -lt $checkAt -and $checkAt -lt $loopAt) "order: ndi $ndiAt camera $cameraAt check $checkAt loop $loopAt"
+}
 Remove-Item -LiteralPath $ftbTemp -Recurse -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- verdict aggregation (Python)

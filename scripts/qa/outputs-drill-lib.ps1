@@ -34,7 +34,15 @@ $script:DrillMediaRelativePath = 'qa/outputs-drill-motion.mp4'
 # starts (the 45 s settle): Show the title (and Tile names), FTB on, FTB off,
 # Hide. The NDI captures start before the settle and run this long past Hide.
 $script:DrillFtbTimeline = [ordered]@{ show = 10; ftbOn = 40; ftbOff = 70; hide = 100 }
-$script:DrillFtbCaptureTailSeconds = 15
+$script:DrillFtbCaptureTailSeconds = 20
+# The NDI captures start before the rest of the setup: their own first-frame
+# waits (2 x 20 s), then the camera's device discovery (20 s) and first frame
+# with its serving proof (35 s), plus 30 s for the receivers' own start.
+$script:DrillFtbSetupAllowanceSeconds = 125
+# Invoke-DrillFtbStep polls at most this long after an action.
+$script:DrillFtbStepSeconds = 5
+# Every receiver must run at least this long past what it is judged over.
+$script:DrillReceiverMarginSeconds = 10
 $script:DrillFtbMinimumSeconds = 120
 $script:DrillFtbTitleRowId = 'drill-title'
 $script:DrillFtbTileNamesRowId = 'drill-tile-names'
@@ -494,7 +502,7 @@ function Get-DrillStreamProblems {
   # no retries, no warnings; plus: never an RTMP destination.
   # -ExcludeDestinations (a -GraphicsFtb run: 'ndi', 'ndi-graphics'): the NDI
   # senders share outputSenderSession with the stream, so the stream checks run
-  # on the other senders, and exactly one of them must be active. Without it
+  # on the other senders, and exactly one of them must be live. Without it
   # the check is unchanged: the session must hold exactly one active sender.
   param($Snapshot, [string[]]$ExcludeDestinations = @())
   $problems = @()
@@ -505,7 +513,9 @@ function Get-DrillStreamProblems {
   $active = if ($null -eq $session) { 0 } else { $session.activeSenderCount }
   if ($excluded.Count) {
     $senders = @($senders | Where-Object { $excluded -notcontains [string]$_.destination })
-    $active = @($senders | Where-Object { [string]$_.status -in @('live', 'starting', 'warning') }).Count
+    # Only 'live' counts here (as for the NDI senders): never looser than the
+    # session's activeSenderCount, which also counts starting and warning.
+    $active = @($senders | Where-Object { [string]$_.status -eq 'live' }).Count
   }
   if ($null -eq $session -or $active -ne 1 -or $senders.Count -ne 1 -or $senders[0].framesSent -le 0) { $problems += 'stream sender not delivering'; return $problems }
   if ($null -ne $senders[0].fps -and $senders[0].fps -lt 55) { $problems += "stream fps $($senders[0].fps) < 55" }
@@ -957,8 +967,42 @@ function Get-DrillFtbInstance {
 }
 
 function Test-DrillFtbInstanceOnProgram {
+  # On Program from the first composed frame until the exit has finished:
+  # `exiting` (and `suspended`) deliberately count, so Hide's goneFrame is the
+  # end of the exit, not its start.
   param($Instance)
-  return ($null -ne $Instance -and [double]$Instance.programRevision -gt 0 -and [string]$Instance.visibility -notin @('hidden', 'building-out'))
+  return ($null -ne $Instance -and [double]$Instance.programRevision -gt 0 -and [string]$Instance.visibility -ne 'hidden')
+}
+
+function Get-DrillNdiCaptureSeconds {
+  # How long each NDI capture runs from its start: the setup after it, the
+  # 45 s settle, the timeline to Hide and the tail.
+  return 45 + $script:DrillFtbTimeline.hide + $script:DrillFtbCaptureTailSeconds + $script:DrillFtbSetupAllowanceSeconds
+}
+
+function Get-DrillFtbTimelineEndUtc {
+  # The latest the graphics timeline can end: the settle, Hide, its 0.5 s
+  # transition and the step's own polling.
+  param([Parameter(Mandatory)][DateTime]$CollectionStartUtc)
+  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbTransitionSeconds + $script:DrillFtbStepSeconds)
+}
+
+function Get-DrillReceiverCoverageProblems {
+  # Each receiver ({Name, StartedUtc, Seconds}; StartedUtc is a lower bound of
+  # its own start, so StartedUtc + Seconds is a lower bound of its end) must
+  # run at least DrillReceiverMarginSeconds past RequiredEndUtc. Returns the
+  # reasons; empty = covered.
+  param([object[]]$Receivers = @(), [Parameter(Mandatory)][DateTime]$RequiredEndUtc, [Parameter(Mandatory)][string]$Covering)
+  $problems = @()
+  foreach ($r in @($Receivers | Where-Object { $_ })) {
+    $end = ([DateTime]$r.StartedUtc).AddSeconds([double]$r.Seconds)
+    $short = ($RequiredEndUtc.AddSeconds($script:DrillReceiverMarginSeconds) - $end).TotalSeconds
+    if ($short -gt 0) {
+      $problems += ('{0} ends at {1:HH:mm:ss.f}Z ({2} s from its start), {3:F1} s short of {4} s past {5} ({6:HH:mm:ss.f}Z)' -f
+        $r.Name, $end, $r.Seconds, $short, $script:DrillReceiverMarginSeconds, $Covering, $RequiredEndUtc)
+    }
+  }
+  return $problems   # callers wrap in @()
 }
 
 function New-DrillFtbIntervals {

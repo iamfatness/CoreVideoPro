@@ -273,19 +273,35 @@ The usual safety rules are unchanged:
 **Outputs.** After the Take and before Record, the drill turns on `transport.ndi.set true` and
 `transport.ndi.graphicsKey.set true`. The NDI senders then share `outputSenderSession` with the stream:
 - the stream checks run on the other senders (`Get-DrillStreamProblems -ExcludeDestinations ndi,ndi-graphics`), and
-  exactly one of them must be active. Without `-GraphicsFtb` the check is unchanged.
+  exactly one of them must be `live` (never looser than the session's `activeSenderCount`). Without `-GraphicsFtb`
+  the check is unchanged.
 - readiness and the gating `ndiHealthyThroughout` flag require both NDI senders `live` with frames sent;
 - the Program sender's `runtimeDetail` must carry `video=program-` (never the preview thumbnail);
 - the key sender's `runtimeDetail` must carry `video=graphics-key-bgra`.
 
 At shutdown the drill sends FTB off, then the key off, then NDI off, before the close-guard wait.
 
-**Captures.** After "Outputs ready" the drill finds the two NDI sources and starts one capture for each.
+**Captures.** After "Outputs ready", and **before** the OS camera receiver starts, the drill finds the two NDI sources
+and starts one capture for each. That way a slow NDI setup cannot eat into the camera receiver's fixed duration
+(review I1).
 - **Names.** The program names come from each sender's `runtimeDetail program="..."`. `ndi-find.py` then finds
   `<COMPUTERNAME> (<name>)`, or the one source whose machine part starts with this host's name.
-- **Captures.** Each `ndi-receive.py` runs for 45 + 100 + 15 + 30 s and writes per-frame summaries, never raw frames.
-  Each must deliver a first frame within 20 s, or the run stops before any graphic goes on air. Both start before the
-  first window and stop past the last one.
+- **Captures.** Each `ndi-receive.py` runs for `Get-DrillNdiCaptureSeconds` = 45 + 100 + 20 + 125 = 290 s and writes
+  per-frame summaries, never raw frames. The 125 s allowance covers the setup that follows the captures:
+  - their own first-frame waits (2 x 20 s);
+  - the camera's device discovery (20 s);
+  - the camera's first frame and serving proof (35 s);
+  - 30 s for each receiver's own start.
+
+  Each capture must deliver a first frame within 20 s, or the run stops before any graphic goes on air.
+- **Coverage check.** Just before the collection loop, and so before any graphics action on Program, the drill checks
+  every receiver (`Get-DrillReceiverCoverageProblems`, written to `receiver-coverage.json`):
+  - each NDI capture and the camera receiver must end at least 10 s after the latest possible end of the graphics
+    timeline: settle + Hide + its 0.5 s transition + the 5 s step poll;
+  - the camera must also end at least 10 s after the measured interval;
+  - the planned end is the receiver's start plus its duration, which is a lower bound.
+
+  If any receiver falls short, the run aborts with each receiver's shortfall named.
 - **The title's box.** The key receiver gets `--bounds <Out>\graphics\key-bounds.json`. `intervals.json` is written
   after the timeline, so the receiver cannot read it.
 - **Where the box comes from.** It is the installed template's `bounds` and `defaultPlacement`, placed by the core's
@@ -307,7 +323,11 @@ For each action the drill reads `programFrame.frameNumber` just before sending i
 - Show: the title's `firstDrawSubmittedFrame`;
 - FTB on: the first snapshot with the fade under way, and the first reading `programBlackoutOpacity` 1;
 - FTB off: the first snapshot with the fade back under way;
-- Hide: the first snapshot with no `playlist-drill-*` instance on Program.
+- Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
+  is the end of the exit.
+
+Each step blocks the 1 Hz collection loop for up to 5 s, so `samples.ndjson` thins at those four moments. Progress ages
+use elapsed time, so this never causes a false failure.
 
 Each action's wall time and frame numbers go to `graphics\intervals.json` under `actions`.
 
@@ -368,7 +388,7 @@ unverified:
 - the snapshot cadence, which decides whether the fades and the exit can be proven inside their 0.5 s transitions
   (`planProblems`);
 - the sender timestamp jitter;
-- the 30 s receiver start allowance.
+- the 125 s setup allowance (the coverage check refuses a run that exceeds it before any graphics action).
 
 ## Tests
 
