@@ -35,7 +35,7 @@ public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enable
 internal static class GraphicsRowMenuBuilder
 {
     public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Export = "local.export", Remove = "local.remove",
-        StopAutoHide = "local.stopAutoHide", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
+        StopAutoHide = "local.stopAutoHide", RemoveCue = "local.removeCue", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
     /// <summary>Design tile names… on the Tile names row (W3): the full and compact plates in the Designer. A control action
     /// (<c>ui.graphics.tileNames.design</c>), so the dispatcher's operator path runs it and reports a refusal on the owner's status line. UI only;
     /// never changes Program.</summary>
@@ -58,7 +58,8 @@ internal static class GraphicsRowMenuBuilder
         object?[] target = [row.Id];
         var cue = (row.Kind == GraphicsPlaylistRow.Caption ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "a caption has no Preview")
             : onProgram ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "already on Program")
-            : onPreview ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "already cued")
+            // Cued (fix round 1, C1): Remove cue takes Cue's place, the same words and keys as the ✕ beside the row.
+            : onPreview ? On(GraphicsOperateWords.RemoveCue, RemoveCue, "C")
             : On(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C")) with { Args = target };
         var update = (dirty ? On(GraphicsOperateWords.UpdateOnAir, GraphicsPlayoutActions.RowUpdate, "U")
             : Off(GraphicsOperateWords.UpdateOnAir, GraphicsPlayoutActions.RowUpdate, "U", onProgram ? "no edits to send" : "not on air")) with { Args = target };

@@ -86,7 +86,9 @@ public sealed class ContextMenuSweepTests
                 Assert.True(item.Text.Length > 0, $"{name}: empty label");
                 Assert.True(item.Enabled || item.DisabledReason is { Length: > 0 } || item.Text == OverlayLayerMenuBuilder.EmptyMediaText, $"{name}: '{item.Text}' is disabled without a reason");
                 if (item.Text.StartsWith("Remove", StringComparison.Ordinal) && item.Enabled)
-                    Assert.True(item.Confirm || item.ActionId is "local.remove" or "local.scene.remove" or "local.source.removeFromScene" or "graphics.layout.remove" or "local.layout.remove" or "local.overlay.remove",
+                    Assert.True(item.Confirm || item.ActionId is "local.remove" or "local.scene.remove" or "local.source.removeFromScene" or "graphics.layout.remove" or "local.layout.remove" or "local.overlay.remove"
+                        // Remove cue (fix round 1) takes a cue off Preview; nothing is deleted and a Cue puts it back, so it does not confirm.
+                        or "local.removeCue",
                         $"{name}: '{item.Text}' ({item.ActionId}) removes without a confirmation");
             }
         }

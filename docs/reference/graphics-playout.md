@@ -26,8 +26,8 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
   Web page and Caption rows, and (OHG on) the Q&A question and Headline rows. Each row has a hotkey (F1..F12 by default, in
   row order) and a "hides after" of manual, 8 s or 15 s.
 - **Vocabulary** (`GraphicsOperateWords`, one list for the rail, Manage, menus and refusals): **Cue** stages a graphic on
-  Preview so it rides the next Take; **Show** puts it on Program now; **Hide** takes it off Program; **Remove cue** (the chip's
-  X) takes it off Preview; **Update** carries edited text to Program without replaying the entrance; **Clear all** hides
+  Preview so it rides the next Take; **Show** puts it on Program now; **Hide** takes it off Program; **Remove cue** (the X beside
+  the cued row: its tile, BRANDING switch, DATA card or FOR THIS SHOT names line, and the row menu) takes it off Preview; **Update** carries edited text to Program without replaying the entrance; **Clear all** hides
   everything on Program. "Play In / To Preview / Play Out" is not operator wording; those are control-API ids only (below).
   Hide always sits beside the thing it removes, in the row and in the ON AIR section.
 - **Colours** (`StudioBrushes`): red `#E5433F` (`StudioAirBrush`) = on Program, green `#22C86E` = cued / on Preview, amber
@@ -45,8 +45,9 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     (click = Show, X = Remove cue, automation name "…, cued, …"); a tie preview's tile says "with <scene>" and has no X. An on-air, held or armed pill is one line (dot, name, **time
     on air** m:ss or "held", **"hides in Ns"** when an auto-hide is armed, an amber **UPDATE** mark when edited, "!" for a refusal);
     click or Enter opens its flyout with the current text, the held reason, the refusal, the Tile names people and the actions
-    (Update when edited, Hide). Right-click and the Menu key still open the chip menu. A cued pill is green with Show and X = Remove
-    cue inline ("with <scene>" for a tie preview, no X). Built only from what the core is compositing (`NativeGraphicsState.Instances`),
+    (Update when edited, Hide). Right-click and the Menu key still open the chip menu. Cued graphics get no pill (round 0c): each cued
+    row shows green with its X = Remove cue where it lives (the SHOW tile, the BRANDING switch, the DATA card, FOR THIS SHOT's names line;
+    fix round 1), and its row menu offers Remove cue in Cue's place. Built only from what the core is compositing (`NativeGraphicsState.Instances`),
     never from button state; pills are keyed and written in place (`ChipBuildsForProbe`).
   - **FOR THIS SHOT** (`GraphicsRailShot`): follows Program. The people on the Program shot with their state ("name on the
     tile", "too small", "steps aside for Headline"…) and one-click Show name / Hide (Fix name… when they have none); the scene's

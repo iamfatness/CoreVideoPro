@@ -75,7 +75,7 @@ public sealed partial class StudioViewModel
     /// Refused while the core reconnects; the result line goes to the rail footer.</summary>
     internal Task<ControlInvokeResult> StepGraphicsShowAsync(Func<string, object?[], Task<ControlInvokeResult>> invoke) =>
         GraphicsShowStepper.StepAsync(new GraphicsShowStepContext(GraphicsPlayout.Playlist, rowId => GraphicsPlayout.ToggleUp(rowId).Count > 0,
-            GraphicsRailBlockedReason, invoke, GraphicsPlayout.ReportStatus));
+            GraphicsRailBlockedReason, invoke, GraphicsPlayout.ReportStatus, rowId => GraphicsPlayout.ShowsPending(rowId).Count > 0));
 
     private string _graphicsRailBlockedReason = "";
 

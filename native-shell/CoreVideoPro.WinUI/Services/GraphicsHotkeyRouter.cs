@@ -56,8 +56,12 @@ public static class GraphicsHotkeyRouter
 
 /// <summary>What one step needs: the playlist (SHOW rows are stepped in playlist order), whether a row is up on Program, why the rail is blocked
 /// ("" when the core is healthy), the action runner and where the result line goes (the rail footer).</summary>
+/// <paramref name="IsShowing"/> is a Show sent or accepted but not on Program yet (fix round 1, I2): the step counts it as up and hides it.
 public sealed record GraphicsShowStepContext(IReadOnlyList<GraphicsPlaylistRow> Rows, Func<string, bool> IsUp, string BlockedReason,
-    Func<string, object?[], Task<ControlInvokeResult>> Invoke, Action<string> Report);
+    Func<string, object?[], Task<ControlInvokeResult>> Invoke, Action<string> Report, Func<string, bool>? IsShowing = null)
+{
+    public bool UpOrShowing(string rowId) => IsUp(rowId) || IsShowing?.Invoke(rowId) == true;
+}
 
 /// <summary>The step ("next") key, <c>graphics.show.next</c> (W4). Each press is one explicit operator action: it hides the tile this stepper
 /// showed last if that tile is still up, then shows the next SHOW tile in order. After the last tile it hides that tile and reports
@@ -79,14 +83,6 @@ public sealed class GraphicsShowStepper
     public static IReadOnlyList<GraphicsPlaylistRow> ShowRows(IEnumerable<GraphicsPlaylistRow> rows) =>
         [.. rows.Where(row => GraphicsRailSections.SectionOf(row) == GraphicsRailSection.Show)];
 
-    /// <summary>The tile the next press shows, or null when it ends the list (the rail marks it "Next").</summary>
-    public GraphicsPlaylistRow? NextOf(IReadOnlyList<GraphicsPlaylistRow> rows)
-    {
-        var show = ShowRows(rows);
-        var next = IndexOf(show, _last) + 1;
-        return next < show.Count ? show[next] : null;
-    }
-
     public async Task<ControlInvokeResult> StepAsync(GraphicsShowStepContext context)
     {
         if (context.BlockedReason.Length > 0) return Refuse(context, context.BlockedReason);
@@ -97,7 +93,7 @@ public sealed class GraphicsShowStepper
         try
         {
             var index = IndexOf(show, _last);
-            if (index >= 0 && context.IsUp(show[index].Id))
+            if (index >= 0 && context.UpOrShowing(show[index].Id))
             {
                 var hidden = await context.Invoke(GraphicsPlayoutActions.RowToggle, [show[index].Id, "", GraphicsRowToggle.DirectionHide]);
                 if (!hidden.Ok) return Refused(context, show[index], hidden);
@@ -105,7 +101,7 @@ public sealed class GraphicsShowStepper
             var next = index + 1;
             if (next >= show.Count) { _last = ""; context.Report(EndOfList); return ControlInvokeResult.Success; }
             var target = show[next];
-            if (!context.IsUp(target.Id))
+            if (!context.UpOrShowing(target.Id))
             {
                 var shown = await context.Invoke(GraphicsPlayoutActions.RowToggle, [target.Id, "", GraphicsRowToggle.DirectionShow]);
                 if (!shown.Ok) return Refused(context, target, shown);

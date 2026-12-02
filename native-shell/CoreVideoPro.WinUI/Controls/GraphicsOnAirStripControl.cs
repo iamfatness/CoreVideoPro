@@ -385,7 +385,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
 
     /// <summary>One ON AIR pill (W4 fix round 0, the mockup's compact chips): one line, wrapping with the others. On air, held and armed pills
     /// are a button (dot, name, time on air, "hides in Ns", an amber UPDATE mark while edited, "!" for a refusal) that opens a small flyout with
-    /// the detail, the refusal, the Tile names people and the actions: Update (when edited) and Hide. Cued pills are green with Show and ✕ inline.
+    /// the detail, the refusal, the Tile names people and the actions: Update (when edited) and Hide. Cued graphics get no pill (round 0c).
     /// Keyed like the old chips: pending, refusal, times and people are written in place, so a refresh never rebuilds a pill under focus.</summary>
     private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key, string id, bool group, bool isArmed, IReadOnlyList<GraphicsStripItem> members)
     {
@@ -410,7 +410,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         line.Children.Add(titleBlock);
         view.Parts.Add(titleBlock); view.Parts.Add(refusalLine);
         if (group) view.Title = titleBlock;
-        if (onAir || isArmed)
+        // Round 0c: only on air, held and armed graphics get a pill (cued ones act from their own row: tile, switch, card or names line).
         {
             // ---- the pill is the flyout's button ------------------------------------------------------------------------------------
             if (onAir)
@@ -488,45 +488,6 @@ public sealed class GraphicsOnAirStripControl : UserControl
                 : $"{item.Label}{(text.Length > 0 ? " · " + text : "")}. Click for Update and Hide." + (item.AutoOutArmed ? " Hides automatically." : ""));
             view.Opener = opener; view.Menu = flyout;
             chip.Child = opener;
-        }
-        else
-        {
-            // ---- cued: a green pill with Show and ✕ inline ----------------------------------------------------------------------
-            if (item.WithScene)
-            {
-                var withLine = new TextBlock { Tag = "with-scene", FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Preview, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 130 };
-                line.Children.Add(withLine); view.With = withLine; view.Parts.Add(withLine);
-            }
-            line.Children.Add(alert);
-            if (!group && item.Owner == "playlist" && item.RowId.Length > 0)
-            {
-                // What its Show would replace or hide (P2): the pill's tooltip; the tile carries the same words visibly.
-                view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 11, TextWrapping = TextWrapping.Wrap };
-                view.HintEntry = new GraphicsPlaylistEntry(item.RowId, item.SourceId, item.Label, "");
-            }
-            if (item.Owner == "playlist" && item.RowId.Length > 0 && !item.Stays)
-            {
-                var show = Small(GraphicsRailLook.Button(GraphicsOperateWords.Show)); view.Gated.Add(show);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(show, GraphicsOperateWords.Show + " " + item.Label);
-                object?[] target = item.SourceId.Length == 0 || group ? [item.RowId] : [item.RowId, item.SourceId];
-                show.Click += async (_, _) => { if (!Inert(show)) await Invoke(GraphicsPlayoutActions.PlayIn, target); };
-                line.Children.Add(show); view.Parts.Add(show);
-            }
-            // A tie preview is the core's own (no operator cue behind it), so there is no cue to remove.
-            if (!item.WithScene)
-            {
-                var remove = Small(GraphicsRailLook.IconButton("✕")); remove.Width = 22; remove.Padding = new Thickness(0); view.Gated.Add(remove);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
-                ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
-                // A grouped chip removes the cue of every plate it stands for, as it is now.
-                if (group) remove.Click += async (_, _) => { if (Inert(remove)) return; foreach (var member in view.Members.ToArray()) await Invoke(GraphicsPlayoutActions.PreviewRemove, member.InstanceId); };
-                else remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
-                line.Children.Add(remove); view.Parts.Add(remove);
-            }
-            line.Margin = new Thickness(8, 2, 3, 2);
-            chip.Child = line;
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, state + item.Label);
-            ToolTipService.SetToolTip(chip, view.Hint is { } tip ? tip : $"{item.Label} · cued: Show puts it on Program now; the next Take carries it.");
         }
         if (onAir) ContextMenuRenderer.Attach(chip, () => ChipMenuItems(view.Item), menuItem => RunChipMenuAsync(view.Item, menuItem, chip));
         return view;

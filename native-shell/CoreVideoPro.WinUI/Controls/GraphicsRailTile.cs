@@ -13,6 +13,34 @@ using Windows.System;
 
 namespace CoreVideoPro.WinUI.Controls;
 
+/// <summary>Remove cue where a cued row lives (fix round 1, C1): the tile, the BRANDING switch, the DATA card and FOR THIS SHOT's names line
+/// all read the same cued ids and send the same removes, with the same automation name.</summary>
+internal static class GraphicsRailCues
+{
+    /// <summary>The operator cues of a row (a tie preview, the core's own, has none to remove).</summary>
+    public static IReadOnlyList<string> CuedIds(GraphicsStripState strip, string rowId) =>
+        [.. strip.OnPreview.Where(i => i.RowId == rowId && !i.WithScene).Select(i => i.InstanceId).Distinct(StringComparer.Ordinal)];
+
+    public static string RemoveName(GraphicsPlaylistRow row) => GraphicsOperateWords.RemoveCue + ": " + row.Name;
+
+    /// <summary>Sends a remove per id; every id is tried, and the first failure is the answer ("" when all were accepted).</summary>
+    public static async Task<string> RemoveAsync(Func<string, object?[], Task<ControlInvokeResult>>? invoke, IReadOnlyList<string> ids)
+    {
+        if (invoke is null) return "The rail is not attached.";
+        var failure = "";
+        foreach (var id in ids)
+        {
+            try
+            {
+                var result = await invoke(GraphicsPlayoutActions.PreviewRemove, [id]);
+                if (!result.Ok && failure.Length == 0) failure = result.Error ?? "The cue could not be removed.";
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { if (failure.Length == 0) failure = ex.Message; }
+        }
+        return failure;
+    }
+}
+
 /// <summary>What the tile does for a key press while it has focus.</summary>
 internal enum GraphicsRailTileKey { None, Toggle, Cue, Edit }
 
@@ -38,6 +66,9 @@ internal sealed class GraphicsRailTileBehavior
 
     private readonly Dictionary<string, string> _notices = new(StringComparer.Ordinal);
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
+    /// <summary>Rows with a toggle queued behind their own in-flight Show (fix round 1, I1): sent once that Show settles, at most one per row.</summary>
+    private readonly HashSet<string> _queued = new(StringComparer.Ordinal);
+    public bool IsQueued(string rowId) => _queued.Contains(rowId);
     /// <summary>The last failure for a row (an operator-path refusal or a failed save), "" when none. Kept until that row's next operator action.</summary>
     public string NoticeFor(string rowId) => _notices.TryGetValue(rowId, out var text) ? text : "";
     public void SetNotice(string rowId, string text) { if (text.Length == 0) _notices.Remove(rowId); else _notices[rowId] = text; }
@@ -87,7 +118,14 @@ internal sealed class GraphicsRailTileBehavior
         rowId ??= arg;
         // Only a toggle during a pending Show passes the gate (it hides once the Show settles); every other press on a pending row is a repeat.
         var pending = Pending(rowId);
-        if (Invoke is not { } invoke || (pending.Length > 0 && !(toggle && pending == PendingShow)) || !_inFlight.Add(rowId)) return;
+        if (Invoke is not { } invoke || (pending.Length > 0 && !(toggle && pending == PendingShow))) return;
+        if (!_inFlight.Add(rowId))
+        {
+            // A toggle while this tile's own Show is still in flight is the F-key's "hide after show": queued, sent once the Show settles,
+            // never dropped. One queued toggle per row; a further press adds nothing.
+            if (toggle && pending == PendingShow) _queued.Add(rowId);
+            return;
+        }
         try
         {
             if (clearNotice) SetNotice(rowId, "");
@@ -96,6 +134,7 @@ internal sealed class GraphicsRailTileBehavior
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { SetNotice(rowId, ex.Message); }
         finally { _inFlight.Remove(rowId); }
+        if (_queued.Remove(rowId)) await Run(GraphicsPlayoutActions.RowToggle, rowId, toggle: true);
     }
 
     /// <summary>Whether an action for the row is still running (the tile greys its buttons).</summary>

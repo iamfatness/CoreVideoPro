@@ -854,6 +854,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             [GraphicsRowMenuBuilder.Duplicate] = _ => DuplicateRowAsync(row),
             [GraphicsRowMenuBuilder.Export] = _ => ExportWithPickerAsync(row.Id),
             [GraphicsRowMenuBuilder.Remove] = _ => RemoveRowAsync(row),
+            [GraphicsRowMenuBuilder.RemoveCue] = async _ =>
+            {
+                var failure = await GraphicsRailCues.RemoveAsync((id, args) => GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, XamlRoot, id, args), GraphicsRailCues.CuedIds(studio.GraphicsStrip, row.Id));
+                if (failure.Length > 0) _status.Text = failure;
+                Refresh();
+            },
         };
         await ContextMenuDispatcher.InvokeAsync(studio, XamlRoot, item, local, BeforeRowActionAsync, text => _status.Text = text, owner);
         if (ContextMenuDispatcher.RouteOf(item.ActionId) == ContextMenuRoute.Playout) Refresh();

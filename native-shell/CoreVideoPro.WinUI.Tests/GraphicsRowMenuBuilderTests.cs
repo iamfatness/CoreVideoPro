@@ -100,7 +100,8 @@ public sealed class GraphicsRowMenuBuilderTests
             GraphicsPlayoutActions.ToPreview, GraphicsPlayoutActions.HotkeySet, GraphicsRowMenuBuilder.EditText, GraphicsRowMenuBuilder.EditDesign,
             GraphicsRowMenuBuilder.Duplicate, GraphicsRowMenuBuilder.Export, GraphicsRowMenuBuilder.Remove, GraphicsRowMenuBuilder.StopAutoHide, GraphicsRowMenuBuilder.HotkeyParent,
             GraphicsRowMenuBuilder.SlotParent, GraphicsPlayoutActions.SlotSet,
-            GraphicsRowMenuBuilder.TieParent, GraphicsPlayoutActions.TiesSet
+            GraphicsRowMenuBuilder.TieParent, GraphicsPlayoutActions.TiesSet,
+            GraphicsRowMenuBuilder.RemoveCue,   // fix round 1: takes a cue off Preview only; Program never changes
         };
         var all = new List<GraphicsMenuItem>();
         foreach (var onProgram in new[] { false, true }) foreach (var onPreview in new[] { false, true }) foreach (var dirty in new[] { false, true })

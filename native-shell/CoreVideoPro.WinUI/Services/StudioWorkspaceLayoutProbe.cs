@@ -1529,6 +1529,13 @@ internal static class StudioWorkspaceLayoutProbe
                     || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(removeCue) != "Remove cue: Show title") failures.Add($"{check}: the cued tile offers no 'Remove cue: Show title'");
                 if (cuedTile.ToggleState != Microsoft.UI.Xaml.Automation.ToggleState.Off) failures.Add($"{check}: the cued tile reads on Program (its click is Show)");
             }
+            // Fix round 1 (C1): the cued Sponsor card (BRANDING, no tile, no pill) offers its Remove cue on its switch row.
+            var sponsorRow = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "rail-branding-a-sponsor");
+            var sponsorRemove = sponsorRow is null ? null : Descendants(sponsorRow).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-switch-remove-cue");
+            if (sponsorRemove is not { Visibility: Visibility.Visible, IsEnabled: true } || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(sponsorRemove) != "Remove cue: Sponsor card")
+                failures.Add($"rail-cued-branding-remove-cue: the cued Sponsor card's switch row offers no enabled 'Remove cue: Sponsor card' ✕");
+            else if (sponsorRow!.ContextFlyout is not Microsoft.UI.Xaml.Controls.MenuFlyout) failures.Add("rail-cued-branding-remove-cue: the Sponsor card's switch row has no row menu");
+            checks.Add("rail-cued-branding-remove-cue: a cued BRANDING row (no tile, no ON AIR pill) shows 'Remove cue: Sponsor card' beside its switch and carries the row menu");
             if (rail.TileForProbe("a-headline") is { } air && Descendants(air).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update") is not { Visibility: Visibility.Visible })
                 failures.Add($"{check}: the Headline tile with an edit not on Program shows no amber Update");
 

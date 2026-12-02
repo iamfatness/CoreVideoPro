@@ -123,6 +123,14 @@ internal sealed class GraphicsRailShotBehavior
         await RunAsync(person.SourceId, action, [rowId, person.SourceId]);
     }
 
+    /// <summary>Remove cue for the Tile names row (fix round 1, C1): every plate's cue; the first failure is the names row's notice.</summary>
+    public async Task RemoveNamesCueAsync(IReadOnlyList<string> ids)
+    {
+        if (!_inFlight.Add(NamesRowKey)) return;
+        try { SetNotice(NamesRowKey, await GraphicsRailCues.RemoveAsync(Invoke, ids)); }
+        finally { _inFlight.Remove(NamesRowKey); }
+    }
+
     /// <summary>The Tile names row's Show names / Hide names.</summary>
     public Task ToggleNamesRowAsync(string tileRowId) => RunAsync(NamesRowKey, GraphicsPlayoutActions.RowToggle, [tileRowId]);
 
@@ -188,7 +196,14 @@ internal sealed class GraphicsRailShot : UserControl
     private readonly Button _namesRow = GraphicsRailLook.Button("Show names");
     /// <summary>"+N more" / "Show fewer": at most <see cref="VisiblePeople"/> person rows show until it is pressed (fold ruling).</summary>
     private readonly Button _more = GraphicsRailLook.Button("");
+    /// <summary>Remove cue on the names line while the Tile names row is cued (fix round 1, C1).</summary>
+    private readonly Button _namesRemove = GraphicsRailLook.IconButton("✕");
+    private IReadOnlyList<string> _namesCued = [];
     private bool _expanded;
+    /// <summary>The host's row menu for the Tile names row on the names line (the rail binds <c>GraphicsPlayoutControl.AttachRowMenu</c>).</summary>
+    internal Action<FrameworkElement, Func<string>>? AttachRowMenu { get => _attachRowMenu; set { _attachRowMenu = value; if (value is not null && _switchBox is { } box) AttachNamesMenu?.Invoke(box); } }
+    private Action<FrameworkElement, Func<string>>? _attachRowMenu;
+    private Action<FrameworkElement>? AttachNamesMenu;
     private Border? _switchBox;
     internal const int VisiblePeople = 3;
     private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-names-row-reason" };
@@ -245,8 +260,12 @@ internal sealed class GraphicsRailShot : UserControl
         _switchLabel.TextWrapping = TextWrapping.NoWrap; _switchLabel.TextTrimming = TextTrimming.CharacterEllipsis;
         _note.Visibility = Visibility.Collapsed;
         var line = new Grid { ColumnSpacing = 8 };
-        line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        line.Children.Add(_switchLabel); Grid.SetColumn(_namesRow, 1); line.Children.Add(_namesRow); Grid.SetColumn(_switch, 2); line.Children.Add(_switch);
+        line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _namesRemove.Tag = "rail-shot-names-remove-cue"; _namesRemove.Width = 24; _namesRemove.MinHeight = 22; _namesRemove.Height = 22; _namesRemove.Visibility = Visibility.Collapsed; _namesRemove.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_namesRemove, GraphicsOperateWords.RemoveCue);
+        _namesRemove.Click += async (_, _) => { var task = _behavior.RemoveNamesCueAsync(_namesCued); Refresh(); try { await task; } finally { Refresh(); } };
+        line.Children.Add(_switchLabel); Grid.SetColumn(_namesRow, 1); line.Children.Add(_namesRow); Grid.SetColumn(_namesRemove, 2); line.Children.Add(_namesRemove);
+        Grid.SetColumn(_switch, 3); line.Children.Add(_switch);
         var switchBox = new Border
         {
             CornerRadius = new CornerRadius(GraphicsRailLook.ControlRadius), BorderThickness = new Thickness(1), BorderBrush = StudioBrushes.Border, Background = StudioBrushes.Surface,
@@ -262,6 +281,7 @@ internal sealed class GraphicsRailShot : UserControl
         _summary.Visibility = Visibility.Collapsed;
         root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(_more); root.Children.Add(switchBox);
         _switchBox = switchBox;
+        AttachNamesMenu = target => AttachRowMenu?.Invoke(target, () => _tileRowId ?? "");
         Content = root;
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
     }
@@ -373,6 +393,13 @@ internal sealed class GraphicsRailShot : UserControl
         var label = GraphicsRailShotBehavior.NamesRowLabel(rowUp);
         if (_namesRow.Content as string != label) _namesRow.Content = label;
         _namesRow.IsEnabled = !_behavior.NamesRowBusy;
+        // A cued Tile names row: green names line and its Remove cue, with the tile's automation name (fix round 1, C1).
+        _namesCued = tileRow is null ? [] : GraphicsRailCues.CuedIds(studio.GraphicsStrip, tileRow.Id);
+        var namesCued = _namesCued.Count > 0;
+        if (_namesRemove.Visibility != (namesCued ? Visibility.Visible : Visibility.Collapsed)) _namesRemove.Visibility = namesCued ? Visibility.Visible : Visibility.Collapsed;
+        _namesRemove.IsEnabled = namesCued && !_behavior.NamesRowBusy;
+        if (tileRow is not null) AutomationProperties.SetName(_namesRemove, GraphicsRailCues.RemoveName(tileRow));
+        if (_switchBox is { } cuedBox) { var edge = namesCued ? StudioBrushes.Preview : StudioBrushes.Border; if (!ReferenceEquals(cuedBox.BorderBrush, edge)) cuedBox.BorderBrush = edge; }
         AutomationProperties.SetName(_namesRow, label + " (Tile names)");
         // The press's own failure, else the core's refusal of the row verbatim (a Show from a hotkey or Companion refused for the same reason).
         SetReason(_namesRowReason, _behavior.NamesRowNotice is { Length: > 0 } notice ? notice : tileRow is null ? "" : playout.Refusal(tileRow.Id) ?? "");
@@ -392,6 +419,7 @@ internal sealed class GraphicsRailShot : UserControl
         var button = GraphicsRailLook.Button("");
         button.Tag = "rail-shot-button"; button.VerticalAlignment = VerticalAlignment.Center;
         button.MinHeight = 22; button.Height = 22; button.Padding = new Thickness(8, 0, 8, 1); button.FontSize = GraphicsRailLook.SecondarySize;
+        button.IsTabStop = false;   // the row is the one keyboard stop (Enter / Space press this button); the mouse still clicks it
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });

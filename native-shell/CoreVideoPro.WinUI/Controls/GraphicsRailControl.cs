@@ -135,6 +135,8 @@ public sealed class GraphicsRailControl : UserControl
         _playout.StatusReported += ShowStatus;
         // DATA's Publish / Load first commit the text typed in EDIT (unset, they refuse rather than publish stale text).
         _data.FlushRowText = async () => { await _playout.FlushRowTextAsync(); return null; };
+        // Every cued row's Menu-key menu offers Remove cue where the row lives: BRANDING switches, DATA cards, FOR THIS SHOT's names line.
+        _branding.AttachRowMenu = _playout.AttachRowMenu; _data.AttachRowMenu = _playout.AttachRowMenu; _shot.AttachRowMenu = _playout.AttachRowMenu;
         _grip.PointerPressed += OnGripPressed;
         _grip.PointerMoved += OnGripMoved;
         _grip.PointerReleased += OnGripReleased;

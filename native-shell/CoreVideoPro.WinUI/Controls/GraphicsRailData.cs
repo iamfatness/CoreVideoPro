@@ -26,6 +26,10 @@ internal sealed class GraphicsRailDataBehavior
     public Task<ControlInvokeResult> ToggleAsync(string rowId) => Run(GraphicsPlayoutActions.RowToggle, rowId);
     public Task<ControlInvokeResult> UpdateAsync(string rowId) => Run(GraphicsPlayoutActions.RowUpdate, rowId);
     public Task<ControlInvokeResult> ClockAsync(string rowId, string action) => Run(GraphicsPlayoutActions.PlaylistClock, rowId, action);
+    /// <summary>The row's operator cue ids (fix round 1, C1); the host binds <see cref="GraphicsRailCues.CuedIds"/>.</summary>
+    public Func<string, IReadOnlyList<string>>? CuedInstanceIds { get; set; }
+    public async Task<ControlInvokeResult> RemoveCueAsync(string rowId) =>
+        await GraphicsRailCues.RemoveAsync(Invoke, CuedInstanceIds?.Invoke(rowId) ?? []) is { Length: > 0 } failure ? ControlInvokeResult.Fail(failure) : ControlInvokeResult.Success;
     private async Task<ControlInvokeResult> Run(string actionId, params object?[] args) =>
         Invoke is { } invoke ? await invoke(actionId, args) : ControlInvokeResult.Fail("The rail is not attached.");
 
@@ -95,7 +99,7 @@ internal sealed class GraphicsRailData : UserControl
     {
         public Border Frame = null!; public StackPanel Body = null!;
         public TextBlock Name = null!, State = null!;
-        public Button Toggle = null!, Update = null!;
+        public Button Toggle = null!, Update = null!, Remove = null!;
         public List<Button> ClockChips = []; public TextBlock? ClockReadout;
         public string BodySignature = "";
     }
@@ -112,6 +116,8 @@ internal sealed class GraphicsRailData : UserControl
 
     /// <summary>The host's row-text flush (null = text saved, else the reason it was not). 4.9 must set it to the rail EDIT's flush; unset, Publish and Load refuse.</summary>
     public Func<Task<string?>>? FlushRowText { get; set; }
+    /// <summary>The host's row menu (the rail binds <c>GraphicsPlayoutControl.AttachRowMenu</c>).</summary>
+    internal Action<FrameworkElement, Func<string>>? AttachRowMenu { get; set; }
 
     private GraphicsRailDataHost Host => new(() => _attached, text => SetStatus(text), FlushRowText, Refresh);
     private void SetStatus(string text) { if (_status.Text != text) _status.Text = text; _status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible; }
@@ -123,6 +129,7 @@ internal sealed class GraphicsRailData : UserControl
         if (Studio is null || ReferenceEquals(_attached, Studio)) return;
         Detach(); _attached = Studio;
         _behavior.Invoke = (id, args) => _attached is { } s ? GraphicsPlayoutActions.InvokeFromOperatorAsync(s, XamlRoot, id, args) : Task.FromResult(ControlInvokeResult.Fail("The rail is not attached."));
+        _behavior.CuedInstanceIds = rowId => _attached is { } st ? GraphicsRailCues.CuedIds(st.GraphicsStrip, rowId) : [];
         _attached.PropertyChanged += OnStudioProperty;
         _library = _attached.GraphicsLibrary; _library.Changed += OnLibraryChanged;
         _refusals ??= new GraphicsRefusalWatcher(DispatcherQueue, Refresh); _refusals.Attach(_attached.GraphicsPlayout);
@@ -133,7 +140,7 @@ internal sealed class GraphicsRailData : UserControl
     {
         if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;
         if (_library is not null) _library.Changed -= OnLibraryChanged;
-        _attached = null; _library = null; _refusals?.Detach(); _behavior.Invoke = null;
+        _attached = null; _library = null; _refusals?.Detach(); _behavior.Invoke = null; _behavior.CuedInstanceIds = null;
         _cards.Children.Clear(); _byRow.Clear(); _structure = "";
     }
 
@@ -161,6 +168,12 @@ internal sealed class GraphicsRailData : UserControl
             var card = _byRow[row.Id];
             var tally = GraphicsRailSections.TallyOf(playout, state, row, DateTimeOffset.UtcNow);
             WriteHeader(card, row, tally);
+            // Remove cue beside Show while the row is cued (green), with the tile's automation name (fix round 1, C1).
+            var removable = tally.Kind == GraphicsTileTallyKind.Cued && GraphicsRailCues.CuedIds(studio.GraphicsStrip, row.Id).Count > 0;
+            var wantRemove = removable ? Visibility.Visible : Visibility.Collapsed;
+            if (card.Remove.Visibility != wantRemove) card.Remove.Visibility = wantRemove;
+            card.Remove.IsEnabled = removable && !tally.Pending;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card.Remove, GraphicsRailCues.RemoveName(row));
             WriteBody(card, row, studio, library, state);
         }
     }
@@ -175,17 +188,22 @@ internal sealed class GraphicsRailData : UserControl
         card.Update = GraphicsRailLook.Fill(GraphicsRailLook.Button(GraphicsOperateWords.Update), StudioBrushes.Pending); card.Update.Tag = "rail-data-update";
         card.Update.Click += async (_, _) => await Run(() => _behavior.UpdateAsync(row.Id));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card.Update, "Update on air: " + row.Name);
+        card.Remove = GraphicsRailLook.IconButton("✕"); card.Remove.Tag = "rail-data-remove-cue"; card.Remove.Visibility = Visibility.Collapsed;
+        ToolTipService.SetToolTip(card.Remove, GraphicsOperateWords.RemoveCue);
+        card.Remove.Click += async (_, _) => await Run(() => _behavior.RemoveCueAsync(row.Id));
         var head = new Grid { ColumnSpacing = 6 };
         head.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        head.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var text = new StackPanel(); text.Children.Add(card.Name); text.Children.Add(card.State);
         head.Children.Add(text);
         Grid.SetColumn(card.Update, 1); head.Children.Add(card.Update);
-        Grid.SetColumn(card.Toggle, 2); head.Children.Add(card.Toggle);
+        Grid.SetColumn(card.Remove, 2); head.Children.Add(card.Remove);
+        Grid.SetColumn(card.Toggle, 3); head.Children.Add(card.Toggle);
         card.Body = new StackPanel { Spacing = 6, Margin = new Thickness(0, 6, 0, 0), Tag = "rail-data-body" };
         var inner = new StackPanel(); inner.Children.Add(head); inner.Children.Add(card.Body);
         card.Frame = new Border { CornerRadius = new CornerRadius(GraphicsRailLook.TileRadius), BorderThickness = new Thickness(GraphicsRailLook.TileTallyThickness), Background = StudioBrushes.Surface, Padding = new Thickness(GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY), Child = inner, Tag = "rail-data-card" };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(card.Frame, "rail-data-" + row.Id);
+        AttachRowMenu?.Invoke(card.Frame, () => row.Id);
         if (row.Clock is { Mode: "countdown" })
         {
             var transport = new StackPanel { Spacing = 6, Tag = "rail-data-countdown" };
