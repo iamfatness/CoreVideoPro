@@ -15,6 +15,13 @@ see `docs/qa/macos-1.0-owner-acceptance.md`.
 a late render. The Mac does not, so nothing absorbs one, and a buffer underrun count of
 zero on a Mac says nothing about frame delivery.
 
+**Known issue: frames are sometimes lost.** In the last qualification run (26 November
+2026, `docs/qa/2026-11-26-mac-1.0.0-release-qualification.md`), some automated show tests
+delivered fewer video frames than required, some missed render deadlines, and some stream
+tests at 60 fps lost frames. That every frame is delivered on time is unverified. The run
+also found broken video timing in 30 fps streams; that was fixed afterwards and has not
+been qualified again.
+
 ### Added
 
 - **Live production.** Take with Cut, Fade, Dip or Wipe; Fade to Black. On the Studio tab,
@@ -43,8 +50,9 @@ zero on a Mac says nothing about frame delivery.
   LAN access (HTTP and WebSocket are on port 8011; their LAN access needs
   `COREVIDEO_HTTP_LAN=1` and `COREVIDEO_CONTROL_TOKEN`). Works with the Companion module.
   Only 50 of the 110 control actions are available on the Mac so far.
-- **Quit protection.** Cmd+Q while recording or streaming asks first and finishes the
-  files before quitting, even if the main window is closed.
+- **Quit protection.** Cmd+Q while recording or streaming asks first, even if the main
+  window is closed, then waits for the files to finish. It waits at most 15 seconds and
+  then quits anyway.
 - **Installer.** A signed, notarized `.pkg` (there is no DMG).
 
 ### Not yet on the Mac
@@ -56,6 +64,11 @@ zero on a Mac says nothing about frame delivery.
 - More than 10 show inputs (Windows has 16).
 - Comms (Zoom talkback). The tab is hidden until it has passed a live test.
 - Browser sources and browser overlays.
+- VST3 plug-ins: they can be listed, but not loaded or used to process audio.
+- On a CoreVideo Tiles wall: the logo bug, a name on each tile, and other layers over the
+  wall.
+- WebM playback and audio-only clips: the Media bin accepts them, but `.webm` files do not
+  play and audio-only files cannot be cued.
 - SRT and RTMP ingest.
 - NDI receive.
 - System audio capture. A loopback device such as BlackHole can be chosen as an input.
