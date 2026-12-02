@@ -253,7 +253,7 @@ if ($GraphicsFtb) {
   # Long enough to start before the settle and run past Hide by the tail, with
   # 30 s for the receivers' own start (they count from their own connect).
   $ndiSeconds = 45 + $script:DrillFtbTimeline.hide + $script:DrillFtbCaptureTailSeconds + 30
-  if ($plan.Camera) { $notes += 'Fade to black on the OS virtual camera is NOT JUDGED: no full-frame capture of it exists (the receiver keeps only the QA counter), so this run cannot PASS overall.' }
+  if ($plan.Camera) { $notes += 'Fade to black on the OS virtual camera is judged SAMPLED, not full-frame: the receiver records the luma at 256 fixed points per frame (at least 96 in the title''s box), so a leak between the points is not seen.' }
 }
 $backupDir = Join-Path $env:LOCALAPPDATA ('CoreVideoPro\outputs-drill-backups\' + (Split-Path -Leaf $Out) + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $drill = [ordered]@{
@@ -473,7 +473,20 @@ try {
       Start-Sleep -Milliseconds 300
     } while ($true)
     $device = $cameras[0].nativeDeviceId
-    $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList @(('"' + $device + '"'), [string]$receiverSeconds) -WindowStyle Hidden -PassThru `
+    $cameraArguments = @(('"' + $device + '"'), [string]$receiverSeconds)
+    if ($GraphicsFtb) {
+      # vcam SAMPLED (no full-frame capture exists): the receiver also records the
+      # luma at fixed points of every frame, at least 96 inside the title's box at
+      # the vcam's 1920x1080. The judge reads graphics\vcam-sampling.json.
+      $vcamBox = Get-DrillGraphicBox -Template $titleTemplate -Width 1920 -Height 1080
+      $vcamPoints = New-DrillVcamSamplePoints -Box $vcamBox
+      $pointsFile = Join-Path $receiverDir 'picture-points.txt'
+      Write-DrillVcamSamplePoints -Path $pointsFile -Points $vcamPoints.Points
+      Write-DrillJsonFile -Path (Join-Path $Out 'graphics\vcam-sampling.json') -Value ([ordered]@{ box = $vcamBox; inBox = $vcamPoints.InBox
+          points = $vcamPoints.Points; pointsFile = $pointsFile; note = 'SAMPLED, not full-frame: a leak between the points is not seen' })
+      $cameraArguments += @('--picture-points', ('"' + $pointsFile + '"'))
+    }
+    $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList $cameraArguments -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $receiverDir 'receiver.ndjson') -RedirectStandardError (Join-Path $receiverDir 'receiver.stderr.log')
     $null = $receiver.Handle
     if ($receiver.PriorityClass -ne 'Normal') { throw "OS camera receiver is not at Normal priority ($($receiver.PriorityClass))" }

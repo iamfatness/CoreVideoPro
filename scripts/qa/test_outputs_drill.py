@@ -302,7 +302,7 @@ class GraphicsFtbRows(unittest.TestCase):
         self.assertEqual(judge.aggregate(not_judged, {})['overall'], 'NOT JUDGED')
         self.assertEqual(judge.aggregate(passing + judge.ftb_rows_from_verdict({}, 'p'), {})['overall'], 'NOT JUDGED')
 
-    def test_vcam_ftb_row_is_not_judged_and_blocks_pass(self):
+    def test_vcam_without_a_sample_set_is_not_judged_and_blocks_pass(self):
         rows = RowsAndAggregation.all_pass_rows(self) + judge.ftb_rows_from_verdict(self.ftb_verdict(), 'p')
         rows.append(judge.not_judged('FTB OS virtual camera', 'graphics-ftb', judge.VCAM_FTB_REASON))
         verdict = judge.aggregate(rows, {})
@@ -380,21 +380,34 @@ def write_trace(path, source, frames):
     path.write_bytes(header + b''.join(events))
 
 
-def write_camera(directory, drop=None):
-    """camera-pixel-receiver-v1 NDJSON: one sample per 16.667 ms, identity 99
-    just before the interval, 100.. inside it, brackets past the end."""
-    directory.mkdir()
+def camera_lines(drop=None, points=None, luma=None):
+    """camera-pixel-receiver-v1 NDJSON rows: one sample per 16.667 ms, identity 99
+    just before the interval, 100.. inside it, brackets past the end. With points,
+    the --picture-points form: the header lists them and each sample carries
+    pictureLuma (luma(identity) gives one byte per point)."""
     start_us = START * 1_000_000 // FREQUENCY
-    lines = [json.dumps({'schema': 'camera-pixel-receiver-v1', 'receiverMode': 'os-camera', 'width': 1920, 'height': 1080,
-                         'fpsNumerator': 60, 'fpsDenominator': 1, 'startUnixUs': 1_700_000_000_000_000})]
+    header = {'schema': 'camera-pixel-receiver-v1', 'receiverMode': 'os-camera', 'width': 1920, 'height': 1080,
+              'fpsNumerator': 60, 'fpsDenominator': 1, 'startUnixUs': 1_700_000_000_000_000}
+    if points is not None:
+        header['picturePoints'] = [list(p) for p in points]
+    rows = [header]
     count = 0
     for i in range(66):
         if drop is not None and 99 + i == drop:
             continue
         count += 1
-        lines.append(json.dumps({'sample': count, 'arrivalUs': 1_000 + i * 16_667, 'pts100ns': 10 + i * 166_667,
-                                 'arrivalHostUs': start_us - 10_000 + i * 16_667, 'identity': 99 + i}))
-    lines.append(json.dumps({'complete': True, 'samples': count, 'frameFailures': 0}))
+        row = {'sample': count, 'arrivalUs': 1_000 + i * 16_667, 'pts100ns': 10 + i * 166_667,
+               'arrivalHostUs': start_us - 10_000 + i * 16_667, 'identity': 99 + i}
+        if points is not None:
+            row['pictureLuma'] = bytes(luma(99 + i)).hex()
+        rows.append(row)
+    rows.append({'complete': True, 'samples': count, 'frameFailures': 0})
+    return rows
+
+
+def write_camera(directory, drop=None, points=None, luma=None):
+    directory.mkdir()
+    lines = [json.dumps(row) for row in camera_lines(drop, points, luma)]
     (directory / 'receiver.ndjson').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     (directory / 'result.json').write_text(json.dumps({'exitCode': 0}), encoding='utf-8')
 
@@ -419,7 +432,7 @@ class EndToEndOffline(unittest.TestCase):
     """run() over synthetic evidence through the real judges."""
 
     def evidence(self, root, identities, camera=True, flags=None, admissions_ok=True, camera_drop=None, extra_measurement=None, iso_as_string=False,
-                 picture=lambda identity: 128):
+                 picture=lambda identity: 128, camera_points=None, camera_luma=None):
         recordings = root / 'recordings'
         recordings.mkdir()
         lossless = picture(0) != 128 or any(picture(i) != 128 for i in identities)
@@ -429,7 +442,7 @@ class EndToEndOffline(unittest.TestCase):
         write_trace(root / 'arrival-trace.bin', WEBCAM, list(range(100, 160)))
         write_samples(root / 'samples.ndjson', admissions_ok)
         if camera:
-            write_camera(root / 'os-camera', camera_drop)
+            write_camera(root / 'os-camera', camera_drop, camera_points, camera_luma)
             (root / 'camera-serving-identity.json').write_text('{}', encoding='utf-8')
         (root / 'drill.json').write_text(json.dumps({
             'seconds': 1, 'workload': 'synthetic', 'programSourceIds': PROGRAM_SOURCES,
@@ -566,22 +579,86 @@ def write_ndi_capture(folder, source, rows, box=None):
     (folder / f'{source}.receive.json').write_text(json.dumps(ndi_summary(rows, box=box)), encoding='utf-8')
 
 
+# The vcam's sample set (coordinator ruling, Task 6.5 fix round 0): 64 points in
+# the title's box (16 x 4) and 4 outside it, above the bottom counter rows.
+VCAM_POINTS = [(FTB_BOX['x'] + 30 + 66 * c, FTB_BOX['y'] + 12 + 24 * r) for r in range(4) for c in range(16)] + \
+              [(100, 100), (1800, 100), (960, 540), (1800, 700)]
+
+
+def vcam_picture(identity):
+    """Delivered luma per point: black under FTB, the graphic (60) in the box while it is on, picture (128) elsewhere."""
+    if identity in FTB_BLACK:
+        return [16] * len(VCAM_POINTS)
+    return [60 if (identity in FTB_ON and i < 64) else 128 for i in range(len(VCAM_POINTS))]
+
+
+class VcamSampled(unittest.TestCase):
+    """vcam_sampled_verdict: Fade to black on the virtual camera from sampled points (SAMPLED)."""
+
+    ftb = judge.load_module('graphics_ftb_verdict_test', 'graphics-ftb-verdict.py')
+
+    def verdict(self, luma=vcam_picture, drop=None, points=VCAM_POINTS, declared=None):
+        rows = camera_lines(drop, points, luma)
+        sampling = {'box': FTB_BOX, 'points': [list(p) for p in (declared or points)]}
+        return judge.vcam_sampled_row(judge.vcam_sampled_verdict(rows, sampling, ftb_intervals(), 60, self.ftb), 'p')
+
+    def test_clean_samples_pass_and_say_sampled(self):
+        row = self.verdict()
+        self.assertEqual(row['status'], 'PASS', row)
+        self.assertEqual(row['reason'], 'vcam: SAMPLED (68 points, 64 in graphic box), not full-frame')
+        self.assertEqual(row['decoded'], 20)   # FTB-steady frames judged
+        self.assertEqual(row['sampled'], {'points': 68, 'inBox': 64})
+
+    def test_a_leak_inside_the_box_fails(self):
+        leak = lambda identity: [200 if identity == 130 and i == 5 else v for i, v in enumerate(vcam_picture(identity))]
+        row = self.verdict(leak)
+        self.assertEqual(row['status'], 'FAIL', row)
+        self.assertIn('first at frame 130', row['reason'])
+        self.assertIn('in the graphic box Y=200 > 18', row['reason'])
+        self.assertTrue(row['reason'].startswith('vcam: SAMPLED (68 points, 64 in graphic box), not full-frame; '))
+        edge = lambda identity: [19 if identity == 125 and i == 66 else v for i, v in enumerate(vcam_picture(identity))]
+        self.assertEqual(self.verdict(edge)['status'], 'FAIL')   # Y 19 outside the box: one over the limit
+
+    def test_a_blind_sampler_is_not_judged(self):
+        blind = lambda identity: [16 if (identity in FTB_BLACK or i < 64) else 128 for i in range(len(VCAM_POINTS))]
+        row = self.verdict(blind)
+        self.assertEqual(row['status'], 'NOT JUDGED', row)
+        self.assertIn('blind to the graphic cannot pass', row['reason'])
+
+    def test_a_gap_is_not_judged(self):
+        row = self.verdict(drop=125)
+        self.assertEqual(row['status'], 'NOT JUDGED', row)
+        self.assertIn('1 frame(s) missing', row['reason'])
+
+    def test_too_few_box_samples_or_other_points_are_not_judged(self):
+        few = VCAM_POINTS[1:]
+        row = self.verdict(lambda identity: vcam_picture(identity)[1:], points=few)
+        self.assertEqual(row['status'], 'NOT JUDGED')
+        self.assertIn('only 63 samples in the graphic box', row['reason'])
+        other = self.verdict(declared=VCAM_POINTS[:-1] + [(10, 900)])
+        self.assertEqual(other['status'], 'NOT JUDGED')
+        self.assertIn('other points', other['reason'])
+
+
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe') and shutil.which('node'), 'ffmpeg/ffprobe/node not on PATH')
 class GraphicsFtbEndToEnd(unittest.TestCase):
     """run() of a -GraphicsFtb drill: NDI Program identity plus every output's FTB row
     from the real graphics-ftb-verdict.py, each output placed by its own QA counter."""
 
-    def run_ftb(self, camera=False, recording_picture=None, key_on=FTB_ON, intervals=None):
+    def run_ftb(self, camera=False, recording_picture=None, key_on=FTB_ON, intervals=None, vcam_luma=None):
         black = lambda identity: 16 if identity in FTB_BLACK else 128
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            EndToEndOffline.evidence(self, root, range(100, 166), camera=camera, picture=recording_picture or black)
+            EndToEndOffline.evidence(self, root, range(100, 166), camera=camera, picture=recording_picture or black,
+                                     camera_points=VCAM_POINTS, camera_luma=vcam_luma or vcam_picture)
             drill = json.loads((root / 'drill.json').read_text(encoding='utf-8'))
             drill['outputs']['ndi'] = True
             drill['graphicsFtb'] = {'enabled': True}
             (root / 'drill.json').write_text(json.dumps(drill), encoding='utf-8')
             (root / 'graphics').mkdir()
             (root / 'graphics' / 'intervals.json').write_text(json.dumps(intervals or ftb_intervals()), encoding='utf-8')
+            (root / 'graphics' / 'vcam-sampling.json').write_text(json.dumps(
+                {'box': FTB_BOX, 'points': [list(p) for p in VCAM_POINTS]}), encoding='utf-8')
             ndi = root / 'ndi'
             (root / 'graphics' / 'captures.json').write_text(json.dumps(
                 {'folder': str(ndi), 'program': 'HOST (Program)', 'key': 'HOST (Program Graphics)'}), encoding='utf-8')
@@ -601,12 +678,21 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
         self.assertIn('NDI key capture', judge.summary_text(verdict))
         self.assertEqual(verdict['overall'], 'NOT JUDGED')   # no OS camera: Program and stream are UNBOUNDED
 
-    def test_with_the_camera_the_vcam_ftb_row_is_not_judged(self):
+    def test_with_the_camera_a_sampled_vcam_pass_counts_toward_overall_pass(self):
         verdict, rows = self.run_ftb(camera=True)
-        self.assertEqual(rows['FTB OS virtual camera']['status'], 'NOT JUDGED')
-        self.assertIn('no full-frame capture', rows['FTB OS virtual camera']['reason'])
+        vcam = rows['FTB OS virtual camera']
+        self.assertEqual(vcam['status'], 'PASS', vcam)
+        self.assertTrue(vcam['reason'].startswith('vcam: SAMPLED (68 points, 64 in graphic box), not full-frame'), vcam)
         self.assertEqual(rows['Program recording']['status'], 'PASS')
-        self.assertEqual(verdict['overall'], 'NOT JUDGED')
+        self.assertEqual(verdict['overall'], 'PASS', verdict)
+        self.assertRegex(judge.summary_text(verdict), r'FTB OS virtual camera\s+PASS.*vcam: SAMPLED \(68 points, 64 in graphic box\), not full-frame')
+
+    def test_a_vcam_leak_inside_the_box_fails_overall(self):
+        leak = lambda identity: [200 if identity == 130 and i == 5 else v for i, v in enumerate(vcam_picture(identity))]
+        verdict, rows = self.run_ftb(camera=True, vcam_luma=leak)
+        self.assertEqual(rows['FTB OS virtual camera']['status'], 'FAIL', rows['FTB OS virtual camera'])
+        self.assertIn('in the graphic box', rows['FTB OS virtual camera']['reason'])
+        self.assertEqual(verdict['overall'], 'FAIL')
 
     def test_a_graphic_over_black_in_the_recording_fails_overall(self):
         picture = lambda identity: 16 if identity in FTB_BLACK and identity != 130 else 128

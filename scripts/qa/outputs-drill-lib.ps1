@@ -1075,3 +1075,39 @@ function New-DrillFtbIntervals {
     bounds = $Bounds; actions = $ordered; planProblems = $problems.ToArray()
   }
 }
+
+# The receiver's --picture-points limit (tools/shared-camera-receiver.cpp): at most
+# 256 points, each inside its 1920x1080 frame.
+$script:DrillVcamMaxPoints = 256
+$script:DrillVcamBoxGrid = @(24, 4)     # columns x rows inside the graphic box: 96 points
+$script:DrillVcamFrameGrid = @(16, 10)  # the rest of the budget across the frame: 160 points
+
+function New-DrillVcamSamplePoints {
+  # -GraphicsFtb, vcam SAMPLED (coordinator ruling, Task 6.5 fix round 0): the
+  # points corevideo-shared-camera-receiver samples on every vcam frame. A
+  # 24 x 4 grid inside the graphic's box (the box the key is judged in), then a
+  # 16 x 10 grid across the frame outside the 32 px counter rows; 256 in all,
+  # the receiver's limit. Returns Points ([x, y] pairs, box grid first) and InBox.
+  param([Parameter(Mandatory)]$Box, [int]$Width = 1920, [int]$Height = 1080)
+  $seen = @{}
+  $points = [System.Collections.Generic.List[object]]::new()
+  $add = { param([int]$X, [int]$Y)
+    $X = [Math]::Min($Width - 1, [Math]::Max(0, $X)); $Y = [Math]::Min($Height - 33, [Math]::Max(32, $Y))
+    if (-not $seen.ContainsKey("$X,$Y") -and $points.Count -lt $script:DrillVcamMaxPoints) { $seen["$X,$Y"] = $true; $points.Add(@($X, $Y)) } }
+  $columns, $rows = $script:DrillVcamBoxGrid
+  for ($r = 0; $r -lt $rows; $r++) { for ($c = 0; $c -lt $columns; $c++) {
+    & $add ($Box.x + [Math]::Floor(($c + 0.5) * $Box.width / $columns)) ($Box.y + [Math]::Floor(($r + 0.5) * $Box.height / $rows)) } }
+  $columns, $rows = $script:DrillVcamFrameGrid
+  for ($r = 0; $r -lt $rows; $r++) { for ($c = 0; $c -lt $columns; $c++) {
+    & $add ([Math]::Floor(($c + 0.5) * $Width / $columns)) (32 + [Math]::Floor(($r + 0.5) * ($Height - 64) / $rows)) } }
+  $inBox = @($points | Where-Object { $_[0] -ge $Box.x -and $_[0] -lt $Box.x + $Box.width -and $_[1] -ge $Box.y -and $_[1] -lt $Box.y + $Box.height }).Count
+  return [pscustomobject]@{ Points = $points.ToArray(); InBox = $inBox }
+}
+
+function Write-DrillVcamSamplePoints {
+  # The receiver reads whitespace-separated "x y" integers with an ifstream:
+  # plain ASCII, no BOM (a BOM would end the read at the first token).
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][object[]]$Points)
+  $null = New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force
+  [IO.File]::WriteAllText($Path, (($Points | ForEach-Object { "$($_[0]) $($_[1])" }) -join "`n") + "`n", [Text.Encoding]::ASCII)
+}

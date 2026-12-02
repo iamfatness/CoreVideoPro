@@ -815,6 +815,26 @@ Check 'GraphicsFtb finds the drill graphics in the snapshot' {
   Assert (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $s 'drill-tile-names'))) 'hidden tile names on Program'
   Assert (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $s 'absent'))) 'absent row on Program'
 }
+Check 'GraphicsFtb vcam sample points: a 96-point grid in the title box, 256 in all, none in the counter rows' {
+  $v = New-DrillVcamSamplePoints -Box $ftbBox
+  $points = @($v.Points)
+  Assert ($points.Count -eq 256) "$($points.Count) points (the receiver takes at most 256)"
+  Assert ($v.InBox -ge 96) "in-box $($v.InBox)"   # the 96-point box grid, plus frame-grid points that land in the box
+  Assert (@($points | Where-Object { $_[0] -lt 0 -or $_[0] -ge 1920 -or $_[1] -lt 32 -or $_[1] -ge 1048 }).Count -eq 0) 'a point off the frame or in the counter rows'
+  Assert (@($points | ForEach-Object { "$($_[0]),$($_[1])" } | Select-Object -Unique).Count -eq 256) 'duplicate points'
+  $first = $points[0]
+  Assert ($first[0] -ge 96 -and $first[0] -lt 1176 -and $first[1] -ge 920 -and $first[1] -lt 1016) "box grid first: $($first -join ',')"
+  $file = Join-Path $ftbTemp 'os-camera\picture-points.txt'
+  Write-DrillVcamSamplePoints -Path $file -Points $points
+  $bytes = [IO.File]::ReadAllBytes($file)
+  Assert ($bytes[0] -ne 0xEF) 'BOM in the points file'
+  $lines = @([IO.File]::ReadAllLines($file))
+  Assert ($lines.Count -eq 256 -and $lines[0] -eq "$($first[0]) $($first[1])") "points file: $($lines[0])"
+  $json = Join-Path $ftbTemp 'graphics\vcam-sampling.json'
+  Write-DrillJsonFile -Path $json -Value ([ordered]@{ box = $ftbBox; points = $points })
+  $back = [IO.File]::ReadAllText($json) | ConvertFrom-Json
+  Assert (@($back.points).Count -eq 256 -and @($back.points[0]).Count -eq 2) 'points must stay [x, y] pairs in JSON'
+}
 Remove-Item -LiteralPath $ftbTemp -Recurse -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- verdict aggregation (Python)

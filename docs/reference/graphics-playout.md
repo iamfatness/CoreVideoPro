@@ -2071,8 +2071,9 @@ news-signal title on air and fades to black over it, then judges every output pe
 - the NDI graphics key: alpha follows the title and goes to 0 under FTB;
 - NDI Program also gets a zero-tolerance identity row.
 
-The drill reads and writes its own graphics document under the evidence folder, never the owner's. The virtual camera's FTB row
-is NOT JUDGED, because no full-frame capture of it exists, so the drill cannot PASS overall until one does. Its first live run is
+The drill reads and writes its own graphics document under the evidence folder, never the owner's. No full-frame capture of the
+virtual camera exists, so its FTB row is judged SAMPLED, not full-frame: the luma at 256 fixed points per frame, at least 96 of them
+in the title's box. A SAMPLED PASS counts toward the overall PASS, but a leak between the points is not seen. Its first live run is
 Task 7.2, on the owner's go.
 
 Owner-only, never done by a probe or the drill:

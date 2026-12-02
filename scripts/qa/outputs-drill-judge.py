@@ -11,8 +11,8 @@ is judged by the existing modules in scripts/qa/:
   registered OS camera       -> camera-pixel-receiver.mjs   (independent receiver)
   NDI Program (-GraphicsFtb) -> the QA counter in each frame of the ndi-receive.py capture
   Fade to black (-GraphicsFtb) -> graphics-ftb-verdict.py on every output it can place on
-                                the frame clock; the vcam has no full-frame capture, so its
-                                FTB row is NOT JUDGED and such a run cannot PASS
+                                the frame clock; the vcam from the OS receiver's sampled
+                                points (SAMPLED, not full-frame; vcam_sampled_verdict)
   Program source admissions  -> program-source-admission-capture.mjs (gates Program)
   Program GPU deadlines      -> delivery-trace.py           (supplementary only)
 
@@ -43,6 +43,7 @@ import statistics
 import subprocess
 import sys
 import traceback
+from fractions import Fraction
 
 HERE = pathlib.Path(__file__).resolve().parent
 PASS, FAIL, NOT_JUDGED = 'PASS', 'FAIL', 'NOT JUDGED'
@@ -62,10 +63,12 @@ REQUIRED_FLAGS = ('programEncoderHardwareThroughout', 'remotes1080Throughout', '
 GRAPHICS_FTB_REQUIRED_FLAGS = ('ndiHealthyThroughout',)
 SCHEMA = 'outputs-drill-verdict-v3'
 NDI_TICKS_PER_SECOND = 10_000_000
-# The vcam has no full-frame capture (graphics 1.3.0 Task 6.5): its FTB row is
-# NOT JUDGED with this reason, so a -GraphicsFtb run with the camera cannot PASS.
+# The vcam has no full-frame capture. Coordinator ruling (Task 6.5 fix round 0):
+# its FTB row is judged from the receiver's --picture-points luma samples,
+# labelled SAMPLED, and a SAMPLED PASS counts toward the overall PASS.
 VCAM_FTB_REASON = ('no full-frame capture of the virtual camera exists: corevideo-shared-camera-receiver keeps only the '
-                   'QA counter (and at most 256 picture points), and the Fade-to-black rule judges every pixel')
+                   'QA counter and its --picture-points samples, and this run has no sample set (graphics/vcam-sampling.json)')
+VCAM_MIN_IN_BOX = 64
 # Frames read to place a video file on the frame timeline from its QA counter.
 OFFSET_PROBE_FRAMES = 120
 OFFSET_MINIMUM_FRAMES = 30
@@ -580,8 +583,9 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
             programs.append((name, path))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             excluded[name] = 'cannot place it on the frame clock: ' + str(error)
+    vcam_row = None
     if enabled.get('camera'):
-        excluded['OS virtual camera'] = VCAM_FTB_REASON
+        vcam_row = judge_vcam_sampled(evidence, intervals, fps, attempt)
 
     judged = [name for name, _ in programs] + ([KEY_OUTPUT] if KEY_OUTPUT not in excluded else [])
     save('ftb-intervals.json', dict(intervals, offsets=offsets, outputs=[{'name': n, 'fps': f'{fps}/1'} for n in judged]))
@@ -606,9 +610,129 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
             by_name[row['output'][len('FTB '):]] = row
     for name, reason in excluded.items():
         by_name[name] = not_judged('FTB ' + name, 'graphics-ftb', reason)
+    if vcam_row is not None:
+        by_name['OS virtual camera'] = vcam_row
     rows = [ndi_row] + [by_name.get(name) or not_judged('FTB ' + name, 'graphics-ftb', 'graphics-ftb-verdict.py did not judge it')
                         for name in names]
     return rows, supplementary, notes
+
+
+def judge_vcam_sampled(evidence, intervals, fps, attempt):
+    """The vcam's FTB row from the OS camera receiver's sampled points (SAMPLED)."""
+    receiver = evidence / 'os-camera' / 'receiver.ndjson'
+    sampling_file = evidence / 'graphics' / 'vcam-sampling.json'
+    if not sampling_file.exists():
+        return not_judged('FTB OS virtual camera', 'graphics-ftb', VCAM_FTB_REASON)
+    if not receiver.exists():
+        return not_judged('FTB OS virtual camera', 'graphics-ftb', 'vcam: SAMPLED, but os-camera/receiver.ndjson is missing')
+    sampling = read_json(sampling_file)
+    rows = [json.loads(line) for line in receiver.read_text(encoding='utf-8').splitlines() if line.strip()]
+    ftb_module = load_module('graphics_ftb_verdict_vcam', 'graphics-ftb-verdict.py')
+    verdict, proof = attempt('ftb-vcam-sampled.json', lambda: vcam_sampled_verdict(rows, sampling, intervals, fps, ftb_module))
+    return vcam_sampled_row(verdict, proof)
+
+
+def _in_box(point, box):
+    return box['x'] <= point[0] < box['x'] + box['width'] and box['y'] <= point[1] < box['y'] + box['height']
+
+
+def vcam_sampled_verdict(rows, sampling, intervals, fps, ftb):
+    """Fade to black on the virtual camera from sampled points (coordinator ruling, Task 6.5 fix round 0).
+
+    The OS camera receiver (corevideo-shared-camera-receiver --picture-points) records the delivered
+    NV12 luma at fixed points of every frame, plus the frame's QA counter, so a frame's timeline second
+    is identity / fps with no offset. The same coverage rules as every other output apply
+    (graphics-ftb-verdict.py: the expected rate, no gap). Rules:
+      - every sampled point in every FTB-steady frame is Y <= 18, else FAIL;
+      - in every graphic-on frame outside FTB-steady and the transitions, at least one in-box sample is
+        brighter than black, so a sampler blind to the graphic is NOT JUDGED, never PASS;
+      - at least 64 samples lie in the graphic's box.
+    Not full-frame: a leak between the sampled points is not seen."""
+    header = next((row for row in rows if row.get('schema')), None)
+    completion = next((row for row in rows if 'complete' in row and 'sample' not in row), None)
+    points = [tuple(p) for p in (header or {}).get('picturePoints') or []]
+    box = sampling.get('box') or {}
+    in_box = [i for i, p in enumerate(points) if box and _in_box(p, box)]
+    facts = {'points': len(points), 'inBox': len(in_box), 'framesJudged': 0, 'framesInFtb': 0, 'framesGraphicOn': 0,
+             'failedFrames': 0, 'firstFailure': None, 'blindFrame': None, 'coverage': []}
+
+    def not_judged_because(reason):
+        return dict(facts, status=NOT_JUDGED, problem=reason)
+
+    if header is None or header.get('receiverMode') != 'os-camera':
+        return not_judged_because('no OS camera receiver header')
+    if points != [tuple(p) for p in sampling.get('points') or []]:
+        return not_judged_because('the receiver sampled other points than graphics/vcam-sampling.json declares')
+    if completion is None or completion.get('complete') is not True or completion.get('frameFailures'):
+        return not_judged_because(f'receiver did not complete cleanly: {completion}')
+    if len(in_box) < VCAM_MIN_IN_BOX:
+        return not_judged_because(f'only {len(in_box)} samples in the graphic box; {VCAM_MIN_IN_BOX} needed')
+    try:
+        parsed = ftb.parse_intervals(dict(intervals, offsets={}, outputs=[{'name': 'OS virtual camera', 'fps': f'{fps}/1'}]))
+    except ValueError as error:
+        return not_judged_because(f'intervals invalid: {error}')
+    if not parsed['ftbSteady'] or not parsed['graphicOn']:
+        return not_judged_because('the vcam needs at least one FTB-steady and one graphic-on window')
+    times, failures = [], []
+    for row in (r for r in rows if 'sample' in r):
+        identity, luma = row.get('identity'), row.get('pictureLuma')
+        if not isinstance(identity, int):
+            continue  # cannot be placed on the timeline: the coverage rules see the hole
+        if not isinstance(luma, str) or len(luma) != 2 * len(points):
+            return not_judged_because(f"sample {row.get('sample')} carries no luma for every point")
+        values = bytes.fromhex(luma)
+        t = identity / fps
+        times.append(t)
+        facts['framesJudged'] += 1
+        if ftb._inside(parsed['ftbSteady'], t) is not None:
+            facts['framesInFtb'] += 1
+            worst = max(range(len(values)), key=values.__getitem__)
+            if values[worst] > ftb.MAX_FTB_Y:
+                failures.append(identity)
+                if facts['firstFailure'] is None:
+                    facts['firstFailure'] = {'identity': identity, 'seconds': round(t, 6), 'x': points[worst][0],
+                                             'y': points[worst][1], 'luma': values[worst], 'inBox': worst in in_box}
+            continue
+        if ftb._inside(parsed['transitions'], t) is not None:
+            continue
+        if ftb._inside(parsed['graphicOn'], t) is not None:
+            facts['framesGraphicOn'] += 1
+            if facts['blindFrame'] is None and all(values[i] <= ftb.MAX_FTB_Y for i in in_box):
+                facts['blindFrame'] = identity
+    facts['failedFrames'] = len(failures)
+    if failures:
+        first = facts['firstFailure']
+        where = ' in the graphic box' if first['inBox'] else ''
+        return dict(facts, status=FAIL, problem=(
+            f"{len(failures)} FTB-steady frame(s) show picture over black at a sampled point; first at frame "
+            f"{first['identity']} ({first['seconds']:g} s), point ({first['x']}, {first['y']}){where} "
+            f"Y={first['luma']} > {ftb.MAX_FTB_Y}"))
+    try:
+        declared = Fraction(header['fpsNumerator'], header['fpsDenominator']) if header.get('fpsNumerator') else None
+        period = ftb.check_rate(Fraction(fps), declared, 'the receiver header (fpsNumerator/fpsDenominator)', times)
+        facts['coverage'] = [ftb.window_coverage(times, period, window, name) for name, windows in
+                             (('FTB-steady', parsed['ftbSteady']), ('graphic-on', parsed['graphicOn'])) for window in windows]
+    except (ftb.NotJudged, ZeroDivisionError, TypeError) as reason:
+        return not_judged_because(str(reason))
+    if facts['framesGraphicOn'] == 0:
+        return not_judged_because('no graphic-on frame outside the transitions, so the samples never had to see the graphic')
+    if facts['blindFrame'] is not None:
+        return not_judged_because(f"the samples did not see the graphic at frame {facts['blindFrame']} (every in-box "
+                                  'sample black); a sampler blind to the graphic cannot pass')
+    return dict(facts, status=PASS, problem=None)
+
+
+def vcam_sampled_row(verdict, proof):
+    """The vcam FTB row. Its reason always says it is SAMPLED, not full-frame."""
+    if verdict is None or _judge_error(verdict):
+        return not_judged('FTB OS virtual camera', 'graphics-ftb',
+                          'vcam: SAMPLED judge could not run: ' + str((verdict or {}).get('error')))
+    label = f"vcam: SAMPLED ({verdict['points']} points, {verdict['inBox']} in graphic box), not full-frame"
+    return {'output': 'FTB OS virtual camera', 'kind': 'graphics-ftb', 'sourceId': None, 'status': verdict['status'],
+            'expected': None, 'decoded': verdict.get('framesInFtb'), 'missing': None, 'repeated': None, 'reordered': None,
+            'invalid': None, 'reason': label + (f"; {verdict['problem']}" if verdict.get('problem') else ''), 'proof': proof,
+            'coverage': verdict.get('coverage') or [], 'failedFrames': verdict.get('failedFrames'),
+            'sampled': {'points': verdict['points'], 'inBox': verdict['inBox']}}
 
 
 def run(evidence):

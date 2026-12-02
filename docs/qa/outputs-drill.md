@@ -340,10 +340,24 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
   If any frame deviates by more than half a frame, that output is NOT JUDGED. The largest deviation is printed.
 - **The verdict.** `graphics-ftb-verdict.py` then judges, from `judges\ftb-intervals.json`, the recording, the stream,
   NDI Program and the key. Each gets an `FTB <output>` row.
-- **The virtual camera.** Its FTB row is NOT JUDGED: no full-frame capture of the virtual camera exists, and
-  `corevideo-shared-camera-receiver` keeps only the counter (and at most 256 picture points), while the FTB rule judges
-  every pixel. **So a `-GraphicsFtb` run with the camera can never PASS overall today.** Without the camera, Program and
-  the stream are UNBOUNDED, so no `-GraphicsFtb` configuration can PASS until a full-frame camera capture exists.
+- **The virtual camera: SAMPLED, not full-frame** (coordinator ruling, fix round 0). No full-frame capture of the
+  virtual camera exists. Instead the drill starts `corevideo-shared-camera-receiver` with its existing
+  `--picture-points <Out>\os-camera\picture-points.txt` option, which records the delivered NV12 luma at those points
+  of every frame. The receiver takes at most 256 points.
+  - **The points** (`New-DrillVcamSamplePoints`): a 24 x 4 grid (96 points) inside the title's box at the vcam's
+    1920x1080, the same box the key is judged in. Then a 16 x 10 grid across the frame outside the 32 px counter rows,
+    256 in all. `graphics\vcam-sampling.json` keeps the box and the points.
+  - **Placement.** Each frame is placed on the frame clock by its own QA counter (identity / fps), so no offset is
+    needed.
+  - **Rules** (`vcam_sampled_verdict`):
+    - every sampled point in every FTB-steady frame must be Y <= 18, or the row FAILs;
+    - the same coverage rules as the other outputs apply (the expected rate, no gap), or the row is NOT JUDGED;
+    - in every graphic-on frame outside FTB-steady and the transitions, at least one in-box sample must be brighter
+      than black, so a sampler that cannot see the graphic is NOT JUDGED, never PASS;
+    - fewer than 64 samples in the box, or points other than the declared ones, are NOT JUDGED.
+  - **The limit.** A leak that falls between the sampled points is not seen. That is why the row and the summary read
+    `vcam: SAMPLED (N points, M in graphic box), not full-frame`.
+  - **It counts.** A SAMPLED PASS counts toward the overall PASS.
 - **Overall.** The overall PASS needs every FTB row and NDI Program to PASS.
 - **Summary.** `summary.txt` prints each capture's `maxStepMs` and `minStepMs`, and each output's frame-clock deviation.
   Read them on the first real capture for timestamp jitter.
@@ -380,7 +394,8 @@ The PowerShell test covers:
 - `-GraphicsFtb`: the graphics variables are set for the launch only and restored (also after a failed launch); the
   show document; the title's box from the template; `intervals.json` from sample observations, parsed by
   `graphics-ftb-verdict.py` itself; the plan problems for a slow fade or exit or a missing observation; the NDI
-  source-name choice; readiness with the NDI senders, including that a plain run's stream check is unchanged.
+  source-name choice; readiness with the NDI senders, including that a plain run's stream check is unchanged; the vcam
+  sample points (a 96-point grid in the box, 256 in all, outside the counter rows, an ASCII points file).
 - When dotnet and an installed app are present, the installed app's own
   `ProductionOutputPreferencesSerializer`, loaded by reflection through
   `scripts/qa/outputs-drill-prefs-probe`. It must load the patched profile and
@@ -390,7 +405,9 @@ It then runs the Python tests: verdict aggregation, plus the offline
 orchestration on synthetic 1080p60 videos, a synthetic trace, synthetic OS
 camera NDJSON and admission samples, decoded by the real judges. For
 `-GraphicsFtb` they cover the NDI Program identity row, the frame-clock offsets,
-the FTB rows (an FTB FAIL fails the drill, the camera row is NOT JUDGED), and an
+the FTB rows (an FTB FAIL fails the drill), the SAMPLED vcam row (a leak in the
+box FAILs, a blind sampler or a gap is NOT JUDGED, a SAMPLED PASS gives an overall
+PASS end to end), and an
 end-to-end run with lossless synthetic recordings and NDI captures through the
 real `graphics-ftb-verdict.py`. `scripts/qa/test_graphics_ftb_verdict.py` covers
 the receiver's `qaIdentity`.
