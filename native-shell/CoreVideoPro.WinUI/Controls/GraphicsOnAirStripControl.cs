@@ -70,6 +70,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
             chip.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
             (chip.DesiredSize.Width > column + 0.5 ? below : beside).Add(chip);
         }
+        // A pill that moves between the two panels loses keyboard focus with its parent: remember it and give it back.
+        var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as Microsoft.UI.Xaml.Controls.Control;
         foreach (var (panel, mine) in new[] { ((Panel)_chips, beside), (_chipsBelow, below) })
             for (var i = panel.Children.Count - 1; i >= 0; i--) if (!mine.Contains(panel.Children[i])) panel.Children.RemoveAt(i);
         foreach (var (panel, mine) in new[] { ((Panel)_chips, beside), (_chipsBelow, below) })
@@ -79,6 +81,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
                 if (at == i) continue;
                 if (at < 0) panel.Children.Insert(i, mine[i]); else panel.Children.Move((uint)at, (uint)i);
             }
+        if (focused is not null && focused.FocusState == FocusState.Unfocused && wanted.Any(chip => chip is Border { Child: var opener } && ReferenceEquals(opener, focused))) focused.Focus(FocusState.Programmatic);
         var wantBelow = below.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_chipsBelow.Visibility != wantBelow) _chipsBelow.Visibility = wantBelow;
         foreach (var view in _chipViews.Values) if (view.Line is { } line && line.SqueezeName != _narrow) { line.SqueezeName = _narrow; line.InvalidateMeasure(); }

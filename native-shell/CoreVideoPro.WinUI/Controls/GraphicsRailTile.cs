@@ -305,9 +305,9 @@ internal sealed class GraphicsRailTile : UserControl
         var changedLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         changedLine.Children.Add(new TextBlock { Text = "Changed ·", FontSize = GraphicsRailLook.TileStateSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center });
         changedLine.Children.Add(_update);
-        _changedBand = new Border { Tag = "rail-tile-changed", Background = GraphicsRailLook.ChangedTint, CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 1, 2, 1), Visibility = Visibility.Collapsed, Child = changedLine };
+        _changedBand = new Border { Tag = "rail-tile-changed", Background = GraphicsRailLook.ChangedTint, CornerRadius = new CornerRadius(0), Margin = new Thickness(-8, 2, -8, 0), Padding = new Thickness(12, 1, 8, 1), Visibility = Visibility.Collapsed, Child = changedLine };
 
-        _name = new TextBlock { FontSize = GraphicsRailLook.TileNameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        _name = new TextBlock { Tag = "rail-tile-name", FontSize = GraphicsRailLook.TileNameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         _state = new TextBlock { FontSize = GraphicsRailLook.TileStateSize, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis };
         _hint = new TextBlock { FontSize = GraphicsRailLook.TileStateSize, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Tag = "slot-hint", Visibility = Visibility.Collapsed };
         _tieBadge = StudioBrushes.Badge(""); _tieBadge.Tag = "scene-badge"; _tieBadge.Visibility = Visibility.Collapsed; _tieBadge.VerticalAlignment = VerticalAlignment.Center;

@@ -1443,7 +1443,7 @@ internal static class StudioWorkspaceLayoutProbe
             new GraphicsPlaylistRow { Id = "a-headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Hotkey = "F1", TemplateId = "probe-title", TemplateVersion = 1, Fields = Text("title", "Rail lands in Studio today") },
             new GraphicsPlaylistRow { Id = "a-guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", Hotkey = "F2", FollowSources = true, TemplateId = "compact-solid", TemplateVersion = 1 },
             new GraphicsPlaylistRow { Id = "a-title", Kind = GraphicsPlaylistRow.Title, Name = "Show title", Hotkey = "F5", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "The Studio Hour") },
-            new GraphicsPlaylistRow { Id = "a-next", Kind = GraphicsPlaylistRow.Title, Name = "Coming up next", Hotkey = "F7", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "Coming up next") },
+            new GraphicsPlaylistRow { Id = "a-next", Kind = GraphicsPlaylistRow.Title, Name = "Coming up next: the panel on open-source broadcast tools", Hotkey = "F7", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "Coming up next") },
             new GraphicsPlaylistRow { Id = "a-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", Hotkey = "F6" },
             new GraphicsPlaylistRow { Id = "a-logo", Kind = GraphicsPlaylistRow.Logo, Name = "Logo", Hotkey = "F3" },
             new GraphicsPlaylistRow { Id = "a-bug", Kind = GraphicsPlaylistRow.LiveBug, Name = "Live bug", Hotkey = "F4" },
@@ -1591,7 +1591,7 @@ internal static class StudioWorkspaceLayoutProbe
                 truncationSummary.Add(await CheckRailTruncationAsync(page, rail, failures, width));
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, $"rail-a-{width}.png"));
             }
-            checks.Add($"rail-text-not-truncated: no visible text in the rail is trimmed at 380 or 560 px; at 300 px only the named exceptions are ({string.Join("; ", truncationSummary)})");
+            checks.Add($"rail-text-not-truncated: no visible text in the rail is trimmed at any width except a SHOW tile caption (a named exception, allowed only while its tooltip and automation name carry the full name; the seed's long caption must trim); at 300 px only the named exceptions in RailTruncationAllowedAt300 (none) are allowed besides ({string.Join("; ", truncationSummary)})");
             checks.Add($"rail-contrast: every visible text in the rail (tiles, F-key tags, time chips, the Changed strip, pills, section words, switches, cards) is at least 4.5:1 against its own background and disabled controls at least 3:1; text over a picture is judged against the worst case (black or white) beneath its scrim ({string.Join("; ", contrastSummary)})");
             // FOR THIS SHOT with one person (a solo shot: the full plate).
             studio.GraphicsRailWidth = 380;
@@ -1791,6 +1791,7 @@ internal static class StudioWorkspaceLayoutProbe
     private static string CheckRailContrast(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, int width)
     {
         var worst = (Ratio: double.MaxValue, Text: "");
+        var worstDisabled = (Ratio: double.MaxValue, Text: "", Fore: "", Back: "");
         var count = 0; var disabled = 0; var skipped = 0;
         foreach (var text in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Text.Length > 0 && Visible(t) && t.ActualWidth > 0 && t.ActualHeight > 0))
         {
@@ -1799,12 +1800,15 @@ internal static class StudioWorkspaceLayoutProbe
             // A disabled control still has to be readable: 3:1 (the non-text and disabled minimum); everything else 4.5:1.
             var isDisabled = RailTextDisabled(text);
             var need = isDisabled ? 3.0 : 4.5;
-            var ratio = RailTextContrast(text);
-            count++; if (isDisabled) disabled++;
+            var (ratio, foreHex, backHex) = RailTextContrast(text);
+            count++; if (isDisabled) { disabled++; if (ratio < worstDisabled.Ratio) worstDisabled = (ratio, text.Text, foreHex, backHex); }
             if (ratio < worst.Ratio) worst = (ratio, text.Text);
             if (ratio < need) failures.Add($"rail-contrast: at {width} px '{text.Text}' ({Hex(text.Foreground)}, tag '{text.Tag}', {(isDisabled ? "disabled" : "enabled")}) is {ratio:F2}:1 on its background, below {need:F1}:1");
         }
-        return $"{width} px: {count} texts ({disabled} disabled at 3:1, {skipped} unmeasurable), lowest {worst.Ratio:F1}:1 '{(worst.Text.Length > 24 ? worst.Text[..24] + "…" : worst.Text)}'";
+        // The disabled read, with the colours it used: the foreground must be the disabled grey, not the button's normal bright text.
+        if (disabled > 0 && worstDisabled.Fore.StartsWith("#E9EDEF", StringComparison.Ordinal)) failures.Add($"rail-contrast: at {width} px disabled text '{worstDisabled.Text}' reads the normal bright foreground {worstDisabled.Fore}, not a disabled one, so the 3:1 judgement means nothing");
+        var disabledRead = disabled == 0 ? "no disabled text" : $"lowest disabled {worstDisabled.Ratio:F1}:1 '{worstDisabled.Text}' fore {worstDisabled.Fore} on {worstDisabled.Back}";
+        return $"{width} px: {count} texts ({disabled} disabled at 3:1: {disabledRead}; {skipped} unmeasurable), lowest {worst.Ratio:F1}:1 '{(worst.Text.Length > 24 ? worst.Text[..24] + "…" : worst.Text)}'";
     }
 
     private static bool RailTextExempt(FrameworkElement text)
@@ -1825,7 +1829,7 @@ internal static class StudioWorkspaceLayoutProbe
     /// there are no exceptions; at 300 only the entries in <see cref="RailTruncationAllowedAt300"/> may be. Returns a one-line summary.</summary>
     private static async Task<string> CheckRailTruncationAsync(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, int width)
     {
-        var trimmed = new List<string>(); var count = 0;
+        var trimmed = new List<string>(); var count = 0; var captions = 0;
         foreach (var text in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Text.Length > 0 && Visible(t) && t.ActualWidth > 0 && t.ActualHeight > 0))
         {
             count++;
@@ -1838,12 +1842,23 @@ internal static class StudioWorkspaceLayoutProbe
                 text.InvalidateMeasure();
             }
             if (!clipped) continue;
+            // Named exception at every width: a SHOW tile caption (a long row name ends in an ellipsis by design) is allowed to trim only while its
+            // tooltip and the tile's automation name carry the full name.
+            if (text.Tag as string == "rail-tile-name")
+            {
+                captions++;
+                var tile = AncestorsOf(text).OfType<Controls.GraphicsRailTile>().FirstOrDefault();
+                if (Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(text) as string != text.Text) failures.Add($"rail-text-not-truncated: at {width} px the trimmed tile caption '{text.Text}' has tooltip '{Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(text)}', not the full name");
+                if (tile is null || !Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(tile).Contains(text.Text, StringComparison.Ordinal)) failures.Add($"rail-text-not-truncated: at {width} px the trimmed tile caption '{text.Text}' is not in its tile's automation name");
+                continue;
+            }
             trimmed.Add(text.Text);
             var allowed = width == 300 && RailTruncationAllowedAt300.Contains(text.Text);
             if (!allowed) failures.Add($"rail-text-not-truncated: at {width} px '{text.Text}' (tag '{text.Tag}') is trimmed");
         }
         page.UpdateLayout(); await Task.Yield();
-        return $"{width} px: {count} texts, {trimmed.Count} trimmed" + (trimmed.Count > 0 ? $" ({string.Join(", ", trimmed.Select(t => "'" + t + "'"))})" : "");
+        if (captions == 0) failures.Add($"rail-text-not-truncated: at {width} px no tile caption was trimmed, so the long-name path (ellipsis, tooltip, automation name) was not exercised");
+        return $"{width} px: {count} texts, {captions} tile caption(s) trimmed with the full name in tooltip and automation name (named exception), {trimmed.Count} other trimmed" + (trimmed.Count > 0 ? $" ({string.Join(", ", trimmed.Select(t => "'" + t + "'"))})" : "");
     }
 
     /// <summary>The only texts allowed to be trimmed at the 300 px minimum, each with its reason (none today; add a name here only with its reason).</summary>
@@ -1855,7 +1870,7 @@ internal static class StudioWorkspaceLayoutProbe
         return 0.2126 * F(r) + 0.7152 * F(g) + 0.0722 * F(b);
     }
 
-    private static double RailTextContrast(Microsoft.UI.Xaml.Controls.TextBlock text)
+    private static (double Ratio, string Fore, string Back) RailTextContrast(Microsoft.UI.Xaml.Controls.TextBlock text)
     {
         var fore = (SolidColorBrush)text.Foreground;
         var foreAlpha = fore.Color.A / 255.0 * fore.Opacity;
@@ -1895,7 +1910,13 @@ internal static class StudioWorkspaceLayoutProbe
         }
         var opaque = layers.Count > 0 && layers[^1].Alpha >= 0.999 && !overPicture;
         // Unknown base (a picture, or nothing opaque found): the worse of black and white. A known opaque base: that one.
-        return opaque ? Ratio(0, 0, 0) : Math.Min(Ratio(0, 0, 0), Ratio(255, 255, 255));
+        string BackHex()
+        {
+            double r = 0, g = 0, b = 0;
+            for (var i = layers.Count - 1; i >= 0; i--) { var (c, a) = layers[i]; r = c.R * a + r * (1 - a); g = c.G * a + g * (1 - a); b = c.B * a + b * (1 - a); }
+            return opaque ? $"#{(int)Math.Round(r):X2}{(int)Math.Round(g):X2}{(int)Math.Round(b):X2}" : "a picture (worst of black and white)";
+        }
+        return (opaque ? Ratio(0, 0, 0) : Math.Min(Ratio(0, 0, 0), Ratio(255, 255, 255)), Hex(fore), BackHex());
     }
 
     /// <summary>P6 Back: the nav bar with the Back button visible (longest label) keeps its height, contains the button,

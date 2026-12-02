@@ -97,7 +97,8 @@ internal sealed class GraphicsRailBranding : UserControl
         public GraphicsRailSwitchModel Model = new();
         public Border Frame = null!; public ToggleSwitch Toggle = null!; public TextBlock Label = null!, Sub = null!, Reason = null!, Placeholder = null!; public Button Remove = null!;
         public Image Picture = null!;
-        public byte[]? PictureShown;
+        public byte[]? PictureShown, PictureLoading;
+        public int PictureGeneration;
         public GraphicsPlaylistRow Row = new(); public GraphicsTileTally Tally = new(GraphicsTileTallyKind.None, false, "", "", false, "");
     }
 
@@ -253,7 +254,9 @@ internal sealed class GraphicsRailBranding : UserControl
     /// <summary>Writes the picture only when the bytes object changed; no bytes keeps the last picture, or the kind label if there never was one.</summary>
     private static void WritePicture(SwitchRow item, byte[]? picture)
     {
-        if (picture is null || ReferenceEquals(picture, item.PictureShown)) return;
+        if (picture is null || ReferenceEquals(picture, item.PictureShown) || ReferenceEquals(picture, item.PictureLoading)) return;   // a 1 Hz refresh never starts the same load twice
+        item.PictureLoading = picture;
+        var generation = ++item.PictureGeneration;
         var key = "tile:" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(picture));
         _ = LoadAsync();
 
@@ -262,10 +265,11 @@ internal sealed class GraphicsRailBranding : UserControl
             try
             {
                 var bitmap = await GraphicsThumbnailImageCache.Shared.GetAsync(key, picture);
-                if (bitmap is null) return;
+                if (bitmap is null || generation != item.PictureGeneration) return;   // an older load never overwrites a newer picture
                 item.Picture.Source = bitmap; item.PictureShown = picture; item.Placeholder.Text = "";
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { /* undecodable: the kind label stays */ }
+            finally { if (ReferenceEquals(item.PictureLoading, picture)) item.PictureLoading = null; }
         }
     }
 }

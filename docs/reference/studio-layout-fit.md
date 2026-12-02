@@ -114,15 +114,13 @@ graphic. (The "Rail look" paragraph above describes the retired row list; the to
 Q&A, a data-bound League table) with the thumbnail fixture's pictures and checks, each a `checks.Add` line plus a failure:
 `rail-section-order`; `rail-tiles-fit-300|380|560` (4 tiles, 2 / 2 / 3 columns; every tile, F-key tag, edit button, time chip, Changed strip and
 tally border inside the **scroller's viewport** (`ViewportWidth`, without the vertical scrollbar), the F-key tag, edit and Update inside their
-own tile, and `ExtentWidth` no wider than the viewport: the scroller has horizontal scrolling off, so `ScrollableWidth` is always 0 and proves
-nothing); `rail-tile-tally` (border `#E5433F` on air, `#22C86E` cued, the hairline when idle, the amber `#E8A41F` Update fill for changed);
+own tile; the per-part viewport checks carry the guarantee. The two whole-content lines (`ExtentWidth` and the sections' `DesiredSize` against `ViewportWidth`) are tripwires only: with horizontal scrolling off the extent is laid out at the viewport width and XAML clamps `DesiredSize`, so they rarely fire and prove nothing alone; `ScrollableWidth` is always 0 and proves nothing at all, nothing); `rail-tile-tally` (border `#E5433F` on air, `#22C86E` cued, the hairline when idle, the amber `#E8A41F` Update fill for changed);
 `rail-focus-survives-state-refresh`; `rail-key-preview-states` (unsupported; graphics on air with no picture; nothing on air; unsupported wins);
 `rail-for-this-shot` (reads what the operator gets: the visible label "Name people", the switch row's tooltip and help text, the exact sentence per
 state, and the no-Program-scene case, which the probe reaches through `GraphicsRailShot.SceneIdForProbe` because `ActiveSceneId` can never be
 empty); `rail-branding-switch-follows-core` (on air = on, cued = off, a click the core ignores snaps back); `rail-text-not-truncated`
-(`IsTextTrimmed`, or a no-wrap line wider than its box, for every visible text at 300 / 380 / 560 px; no exception at 380 and 560, and
-`RailTruncationAllowedAt300` lists the only allowed ones, none today); `rail-contrast` (every visible TextBlock at 300, 380 and 560 px: translucent
-scrims composited down to the nearest opaque fill, 4.5:1 for enabled text, 3:1 for text in disabled controls; text over a tile picture is judged over both
+(`IsTextTrimmed`, or a no-wrap line wider than its box, for every visible text at 300 / 380 / 560 px; the one named exception is a SHOW tile caption, allowed to trim only while its tooltip and its tile's automation name carry the full name, and the seed's long caption must trim so that path is exercised; `RailTruncationAllowedAt300` lists any other allowed text, none today); `rail-contrast` (every visible TextBlock at 300, 380 and 560 px: translucent
+scrims composited down to the nearest opaque fill, 4.5:1 for enabled text, 3:1 for text in disabled controls, with the lowest disabled ratio and the foreground and background it read printed in the check line and a failure if a disabled text reads the normal bright foreground; text over a tile picture is judged over both
 black and white beneath its scrim; an unmeasurable foreground fails); `rail-a-fold` and `rail-cued-branding-remove-cue`. Not judged: text in a
 closed flyout (pill detail) because it is not in the visual tree. Captures in `rail/`: `rail-a-300.png`, `rail-a-380.png`, `rail-a-560.png` (whole
 rail on a tall page), `rail-a-1360x768.png` and `rail-a-1904x1000.png` (three people on the shot), `rail-a-1360x768-no-people.png` (the ruled
