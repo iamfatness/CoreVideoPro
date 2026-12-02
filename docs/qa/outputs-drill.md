@@ -358,12 +358,22 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
   missing or reordered identity FAILs. It is NOT JUDGED when:
   - the capture dropped a frame or did not complete;
   - the capture does not span the whole graphics timeline.
+
+  This row reads only the counters (`qaIdentity`) of the full-run capture. It never uses a clock fit, so a sender stall
+  or clock drift cannot touch it. The judge loads every capture row into memory: about 120 k rows per capture for a
+  30-minute run.
 - **Placing each output on the frame clock.** The offset comes from the output's own counter:
-  - NDI Program: the median of identity / fps - NDI timestamp over every frame;
+  - NDI Program: the median of identity / fps - NDI timestamp, **over the graphics timeline span only** (`fit_span`,
+    fix round 3): from the first edge minus 5 s to the last window end plus 5 s. The core sends NDI video with
+    timestamp 0, so the NDI SDK stamps each frame from the system clock when it is sent
+    (`NdiOutputSenderAdapter.cpp`). A fit over the whole run would also carry every unrelated sender stall and the
+    system clock's rate drift against the frame clock, so it is never used;
   - the key: the same offset, since it comes from the same sender clock and is frame-matched to Program;
   - the Program recording and the stream: the first 120 frames' identity / fps - presentation time.
 
-  If any frame deviates by more than half a frame, that output is NOT JUDGED. The largest deviation is printed.
+  If any fitted frame deviates by more than half a frame (8.33 ms at 60 fps; never widened), that output is NOT JUDGED,
+  and the reason names the frame. For NDI that means the FTB NDI Program and FTB NDI key rows. A stall inside the span
+  therefore holds both rows; a stall outside it does not matter.
 - **The verdict.** `graphics-ftb-verdict.py` then judges, from `judges\ftb-intervals.json`, the recording, the stream,
   NDI Program and the key. Each gets an `FTB <output>` row.
 - **The virtual camera: SAMPLED, not full-frame** (coordinator ruling, fix round 0). No full-frame capture of the
@@ -385,8 +395,9 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
     `vcam: SAMPLED (N points, M in graphic box), not full-frame`.
   - **It counts.** A SAMPLED PASS counts toward the overall PASS.
 - **Overall.** The overall PASS needs every FTB row and NDI Program to PASS.
-- **Summary.** `summary.txt` prints each capture's `maxStepMs` and `minStepMs`, and each output's frame-clock deviation.
-  Read them on the first real capture for timestamp jitter.
+- **Summary.** `summary.txt` prints each capture's `maxStepMs` and `minStepMs`. It also prints each output's frame
+  clock: the span or frames it was fitted over, the frame count, the worst residual (`maxDeviationMs`) and, for NDI, the
+  frame where that residual occurs. Read them on the first real capture for timestamp jitter.
 
 **Not yet proven.** Task 7.2 runs `-GraphicsFtb` live, on the owner's go; it has not run. In particular these are
 unverified:

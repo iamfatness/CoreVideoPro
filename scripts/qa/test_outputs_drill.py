@@ -211,12 +211,16 @@ class RowsAndAggregation(unittest.TestCase):
 
 # ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
 
-def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fps=60, invalid=()):
-    """ndi-receive.py capture rows: timestamp = (identity / fps - offset) s in 100 ns ticks."""
+def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fps=60, invalid=(), late=None, drift_ppm=0.0):
+    """ndi-receive.py capture rows: timestamp = (identity / fps - offset) s in 100 ns ticks.
+    late: {identity: ms} sent that much late (a sender stall); drift_ppm: the sender's
+    system clock running that much fast against the frame clock."""
     rows = []
+    late = late or {}
     for index, identity in enumerate(identities):
         lit = identity in on
-        rows.append({'index': index, 'timecode': 0, 'timestamp': int(round((identity / fps - offset) * 10_000_000)),
+        seconds = identity / fps * (1 + drift_ppm * 1e-6) - offset + late.get(identity, 0) / 1000
+        rows.append({'index': index, 'timecode': 0, 'timestamp': int(round(seconds * 10_000_000)),
                      'width': 1920, 'height': 1080, 'fourcc': 'BGRA' if key else 'BGRX',
                      'frameRateN': fps * 1000, 'frameRateD': 1000,
                      'maxLumaOutsideCounters': 16.0 if (key or identity in black) else 128.0,
@@ -266,14 +270,38 @@ class GraphicsFtbRows(unittest.TestCase):
 
     def test_ndi_clock_offset_places_frames_on_the_frame_clock(self):
         rows = ndi_rows(range(100, 166), offset=-1_700_000_123.25)
-        offset, deviation = judge.ndi_clock_offset(rows, 60)
-        self.assertAlmostEqual(offset, -1_700_000_123.25, places=4)
-        self.assertLess(deviation, 0.01)
+        fit = judge.ndi_clock_offset(rows, 60)
+        self.assertAlmostEqual(fit['offsetSeconds'], -1_700_000_123.25, places=4)
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+        self.assertEqual((fit['frames'], fit['span']), (66, None))
         rows[10]['timestamp'] += 9 * 10_000   # 9 ms late: over half a frame (8.33 ms)
         with self.assertRaisesRegex(ValueError, 'more than half a frame'):
             judge.ndi_clock_offset(rows, 60)
         with self.assertRaisesRegex(ValueError, 'no decoded QA counter'):
             judge.ndi_clock_offset(ndi_rows(range(100, 166), key=True), 60)
+
+    def test_ndi_clock_fit_spans_the_graphics_timeline_only(self):
+        intervals = ftb_intervals()
+        span = judge.fit_span(intervals)
+        self.assertAlmostEqual(span[0], 104.5 / 60 - 5)       # the first edge minus 5 s
+        self.assertAlmostEqual(span[1], 139.5 / 60 + 5)       # the last window end plus 5 s
+        # A 20 ms stall at 50 s, far outside the span: ignored; inside it (frame 125): refused, naming the frame.
+        rows = ndi_rows(range(100, 100 + 60 * 120), late={3000: 20})
+        fit = judge.ndi_clock_offset(rows, 60, span)
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+        self.assertEqual(fit['frames'], len([i for i in range(100, 100 + 60 * 120) if span[0] <= i / 60 <= span[1]]))
+        with self.assertRaisesRegex(ValueError, r'by 20\.0 ms at frame 125 in the fitted span'):
+            judge.ndi_clock_offset(ndi_rows(range(100, 100 + 60 * 120), late={125: 20}), 60, span)
+        with self.assertRaisesRegex(ValueError, 'at frame 3000'):
+            judge.ndi_clock_offset(rows, 60)                  # the whole-capture fit would have refused it
+
+    def test_ndi_clock_fit_survives_5_ppm_drift_over_2000_s(self):
+        identities = range(100, 100 + 60 * 2000)
+        intervals = {'edges': [{'at': 1000.0, 'kind': 'show'}], 'ftbSteady': [{'start': 1030.0, 'end': 1060.0}],
+                     'graphicOn': [{'start': 1000.0, 'end': 1029.0}], 'transitions': [{'start': 1090.0, 'end': 1090.5}]}
+        fit = judge.ndi_clock_offset(ndi_rows(identities, drift_ppm=5.0), 60, judge.fit_span(intervals))
+        self.assertLess(fit['maxDeviationMs'], 0.5)           # 5 ppm over the 100.5 s span: 0.25 ms either side
+        self.assertEqual(fit['span'], [995.0, 1095.5])
 
     def test_timeline_frames_cover_windows_edges_and_transitions(self):
         intervals = {'fps': 60, 'ftbSteady': [{'start': 2.0, 'end': 3.0}],
@@ -329,11 +357,13 @@ class GraphicsFtbRows(unittest.TestCase):
         facts = judge.capture_facts(ndi_summary(rows), rows)
         self.assertEqual((facts['frames'], facts['droppedVideoFrames']), (66, 0))
         self.assertAlmostEqual(facts['maxStepMs'], 20.667, places=2)
-        verdict = judge.aggregate([], {'supplementary': {'graphicsFtb': {'captures': {'NDI Program': facts},
-                                                                          'clockOffsets': {'NDI Program': {'maxDeviationMs': 0.4}}}}})
+        offsets = {'NDI Program': {'maxDeviationMs': 0.4, 'span': [-3.258333, 7.325], 'frames': 635, 'worstFrame': 300},
+                   'Program recording': {'maxDeviationMs': 0.0, 'frames': 120, 'fitted': 'its first 120 frames'}}
+        verdict = judge.aggregate([], {'supplementary': {'graphicsFtb': {'captures': {'NDI Program': facts}, 'clockOffsets': offsets}}})
         text = judge.summary_text(verdict)
         self.assertRegex(text, r'NDI Program capture\s+frames=66 dropped=0 maxStepMs=20\.66')
-        self.assertRegex(text, r'NDI Program frame clock\s+maxDeviationMs=0\.4')
+        self.assertRegex(text, r'NDI Program frame clock\s+fitted over -3\.258\.\.7\.325 s \(635 frames\) maxDeviationMs=0\.4 worst at frame 300')
+        self.assertRegex(text, r'Program recording frame clock\s+its first 120 frames \(120 frames\) maxDeviationMs=0\.0')
 
 
 # ---------------------------------------------------------------- synthetic evidence
@@ -645,7 +675,8 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
     """run() of a -GraphicsFtb drill: NDI Program identity plus every output's FTB row
     from the real graphics-ftb-verdict.py, each output placed by its own QA counter."""
 
-    def run_ftb(self, camera=False, recording_picture=None, key_on=FTB_ON, intervals=None, vcam_luma=None):
+    def run_ftb(self, camera=False, recording_picture=None, key_on=FTB_ON, intervals=None, vcam_luma=None,
+                ndi_identities=range(100, 166), late=None, drift_ppm=0.0):
         black = lambda identity: 16 if identity in FTB_BLACK else 128
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -662,8 +693,9 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             ndi = root / 'ndi'
             (root / 'graphics' / 'captures.json').write_text(json.dumps(
                 {'folder': str(ndi), 'program': 'HOST (Program)', 'key': 'HOST (Program Graphics)'}), encoding='utf-8')
-            write_ndi_capture(ndi, 'HOST (Program)', ndi_rows(range(100, 166), black=FTB_BLACK))
-            write_ndi_capture(ndi, 'HOST (Program Graphics)', ndi_rows(range(100, 166), key=True, on=key_on), FTB_BOX)
+            write_ndi_capture(ndi, 'HOST (Program)', ndi_rows(ndi_identities, black=FTB_BLACK, late=late, drift_ppm=drift_ppm))
+            write_ndi_capture(ndi, 'HOST (Program Graphics)', ndi_rows(ndi_identities, key=True, on=key_on, late=late,
+                                                                      drift_ppm=drift_ppm), FTB_BOX)
             verdict = judge.run(root)
             return verdict, {row['output']: row for row in verdict['outputs']}
 
@@ -700,6 +732,29 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
         self.assertEqual(rows['FTB Program recording']['status'], 'FAIL', rows['FTB Program recording'])
         self.assertIn('frame 30', rows['FTB Program recording']['reason'])   # identity 130 is the file's frame 30
         self.assertEqual(verdict['overall'], 'FAIL')
+
+    def test_a_stall_outside_the_timeline_span_leaves_every_ndi_row_judged(self):
+        # A long capture (120 s) with one 20 ms sender stall at frame 3000 (50 s), far outside the fitted span.
+        verdict, rows = self.run_ftb(ndi_identities=range(100, 100 + 60 * 120), late={3000: 20})
+        for name in ('FTB NDI Program', 'FTB NDI key', 'NDI Program'):
+            self.assertEqual(rows[name]['status'], 'PASS', (name, rows[name]))
+        fit = verdict['supplementary']['graphicsFtb']['clockOffsets']['NDI Program']
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+        self.assertRegex(judge.summary_text(verdict), r'NDI Program frame clock\s+fitted over -3\.258\.\.7\.325 s')
+
+    def test_a_stall_inside_the_timeline_span_holds_the_ftb_rows_naming_the_frame(self):
+        verdict, rows = self.run_ftb(ndi_identities=range(100, 100 + 60 * 120), late={125: 20})
+        for name in ('FTB NDI Program', 'FTB NDI key'):
+            self.assertEqual(rows[name]['status'], 'NOT JUDGED', (name, rows[name]))
+            self.assertIn('20.0 ms at frame 125', rows[name]['reason'])
+        self.assertEqual(rows['NDI Program']['status'], 'PASS', rows['NDI Program'])   # identities need no clock fit
+        self.assertEqual(rows['FTB Program recording']['status'], 'PASS')
+
+    def test_a_drifting_sender_clock_leaves_the_ftb_rows_judged(self):
+        # 5 ppm over a 2000 s capture: 10 ms end to end, 0.04 ms across the fitted span.
+        verdict, rows = self.run_ftb(ndi_identities=range(100, 100 + 60 * 2000), drift_ppm=5.0)
+        for name in ('FTB NDI Program', 'FTB NDI key', 'NDI Program'):
+            self.assertEqual(rows[name]['status'], 'PASS', (name, rows[name]))
 
     def test_a_key_left_on_after_hide_fails_the_key(self):
         verdict, rows = self.run_ftb(key_on=FTB_ON | {117})

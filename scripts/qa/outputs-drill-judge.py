@@ -313,7 +313,11 @@ def summary_text(verdict):
                          f"(timestamp jitter: read it on the first real capture)")
     for name, offset in (graphics.get('clockOffsets') or {}).items():
         label = f'{name} frame clock'
-        lines.append(f"{label:<{width}}  maxDeviationMs={number(offset.get('maxDeviationMs'))}")
+        span = offset.get('span')
+        fitted = (f"fitted over {span[0]:.3f}..{span[1]:.3f} s" if span else offset.get('fitted') or 'fitted over the whole capture')
+        worst = f" worst at frame {offset['worstFrame']}" if offset.get('worstFrame') is not None else ''
+        lines.append(f"{label:<{width}}  {fitted} ({number(offset.get('frames'))} frames) "
+                     f"maxDeviationMs={number(offset.get('maxDeviationMs'))}{worst}")
     if verdict.get('notes'):
         lines.append('')
         lines.extend('Note: ' + note for note in verdict['notes'])
@@ -352,21 +356,46 @@ def capture_facts(summary, rows):
             'maxStepMs': round(max(steps), 3) if steps else None, 'minStepMs': round(min(steps), 3) if steps else None}
 
 
-def ndi_clock_offset(rows, fps):
-    """(offset seconds, largest deviation in ms) placing an NDI Program capture on the
-    frame clock, or raise ValueError. The offset is the median of identity / fps -
-    timestamp / 1e7 over every decoded frame; a deviation over half a frame period
-    means the sender timestamps do not follow the frames, and nothing is placed."""
-    pairs = [row['qaIdentity'] / fps - row['timestamp'] / NDI_TICKS_PER_SECOND for row in rows
-             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get('timestamp'), int)]
+FIT_MARGIN_SECONDS = 5   # the NDI clock fit spans the graphics timeline plus this either side
+
+
+def fit_span(intervals):
+    """(start, end) frame-clock seconds the NDI clock offset is fitted over: the first
+    edge minus 5 s to the last window end plus 5 s (Task 6.5 fix round 3). The core's
+    NDI frames are stamped from the system clock when sent (timestamp 0 in
+    NdiOutputSenderAdapter.cpp), so a fit over a whole run would also carry
+    unrelated stalls and system-clock rate drift; only the span the windows sit in
+    places the FTB rows."""
+    starts = [edge['at'] for edge in intervals.get('edges', [])] or \
+        [w['start'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
+    ends = [w['end'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
+    if not starts or not ends:
+        return None
+    return min(starts) - FIT_MARGIN_SECONDS, max(ends) + FIT_MARGIN_SECONDS
+
+
+def ndi_clock_offset(rows, fps, span=None):
+    """Place an NDI Program capture on the frame clock, or raise ValueError.
+
+    Returns {offsetSeconds, maxDeviationMs, worstFrame, frames, span}. The offset is the
+    median of identity / fps - timestamp / 1e7 over the decoded frames whose frame-clock
+    time lies in `span` (fit_span; every frame when None). A frame deviating by more than
+    half a frame period means the sender timestamps do not follow the frames there, and
+    nothing is placed: the error names that frame. The identity row never uses this."""
+    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row['timestamp'] / NDI_TICKS_PER_SECOND) for row in rows
+             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get('timestamp'), int)
+             and (span is None or span[0] <= row['qaIdentity'] / fps <= span[1])]
+    where = '' if span is None else f' in the fitted span {span[0]:.3f}..{span[1]:.3f} s'
     if len(pairs) < 2:
-        raise ValueError('the NDI Program capture has no decoded QA counter, so its frames cannot be placed on the frame clock')
-    middle = statistics.median(pairs)
-    deviation = max(abs(value - middle) for value in pairs) * 1000
+        raise ValueError(f'the NDI Program capture has no decoded QA counter{where}, so its frames cannot be placed on the frame clock')
+    middle = statistics.median(value for _, value in pairs)
+    worst_frame, worst = max(((identity, abs(value - middle)) for identity, value in pairs), key=lambda item: item[1])
+    deviation = round(worst * 1000, 3)
     if deviation > 500 / fps:
-        raise ValueError(f'NDI Program timestamps deviate from the frame clock by up to {deviation:.1f} ms '
-                         f'(more than half a frame at {fps} fps)')
-    return middle, round(deviation, 3)
+        raise ValueError(f'NDI Program timestamps deviate from the frame clock by {deviation:.1f} ms at frame {worst_frame}'
+                         f'{where} (more than half a frame at {fps} fps)')
+    return {'offsetSeconds': middle, 'maxDeviationMs': deviation, 'worstFrame': worst_frame, 'frames': len(pairs),
+            'span': None if span is None else [round(span[0], 6), round(span[1], 6)]}
 
 
 def video_counter_offset(path, fps, ffmpeg, ffprobe, decode_rows, frames=OFFSET_PROBE_FRAMES):
@@ -553,10 +582,11 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
     offsets, excluded, programs = {}, {}, []
     if 'program' in loaded:
         try:
-            offset, deviation = ndi_clock_offset(loaded['program'][1], fps)
+            # Fitted over the graphics timeline span only; the identity row (above) needs no clock fit.
+            fit = ndi_clock_offset(loaded['program'][1], fps, fit_span(intervals))
             # Same sender clock, frame-matched key sent on the same Program tick.
-            offsets['NDI Program'] = offsets[KEY_OUTPUT] = offset
-            supplementary['clockOffsets']['NDI Program'] = {'offsetSeconds': offset, 'maxDeviationMs': deviation}
+            offsets['NDI Program'] = offsets[KEY_OUTPUT] = fit['offsetSeconds']
+            supplementary['clockOffsets']['NDI Program'] = fit
             programs.append(('NDI Program', str(captures['program'])))
         except ValueError as error:
             excluded['NDI Program'] = str(error)
@@ -579,7 +609,8 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
         try:
             offset, deviation = video_counter_offset(path, fps, tools['ffmpeg'], tools['ffprobe'], record_module.decode_rows)
             offsets[name] = offset
-            supplementary['clockOffsets'][name] = {'offsetSeconds': offset, 'maxDeviationMs': deviation}
+            supplementary['clockOffsets'][name] = {'offsetSeconds': offset, 'maxDeviationMs': deviation,
+                                                   'frames': OFFSET_PROBE_FRAMES, 'fitted': f'its first {OFFSET_PROBE_FRAMES} frames'}
             programs.append((name, path))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             excluded[name] = 'cannot place it on the frame clock: ' + str(error)
