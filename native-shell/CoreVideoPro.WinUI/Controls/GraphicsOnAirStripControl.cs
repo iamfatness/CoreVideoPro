@@ -34,6 +34,30 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private StudioViewModel? _attached;
     private readonly TextBlock _status = Muted("");
     private readonly StackPanel _verticalRoot = new() { Spacing = GraphicsRailLook.HeaderGap };
+    private readonly Grid _body = new() { ColumnSpacing = 8, RowSpacing = 8 };
+    private FrameworkElement _pillsHost = null!;
+    private FrameworkElement? _lead;
+    /// <summary>Below this body width (a rail narrower than about 340 px) the pills sit under the lead instead of beside it.</summary>
+    internal const double NarrowWidth = 300;
+
+    /// <summary>The rail's key preview goes at the left of the ON AIR body (fold ruling); null removes it.</summary>
+    internal void SetLead(FrameworkElement? lead)
+    {
+        if (_lead is not null) _body.Children.Remove(_lead);
+        _lead = lead;
+        if (lead is not null) { lead.VerticalAlignment = VerticalAlignment.Top; lead.HorizontalAlignment = HorizontalAlignment.Left; _body.Children.Insert(0, lead); }
+        ApplyBodyLayout(_body.ActualWidth);
+    }
+
+    private void ApplyBodyLayout(double width)
+    {
+        var narrow = _lead is null || (width > 0 && width < NarrowWidth);
+        if (_lead is not null) { Grid.SetRow(_lead, 0); Grid.SetColumn(_lead, 0); }
+        var row = narrow && _lead is not null ? 1 : 0; var column = narrow ? 0 : 1; var span = narrow ? 2 : 1;
+        if (Grid.GetRow(_pillsHost) != row) Grid.SetRow(_pillsHost, row);
+        if (Grid.GetColumn(_pillsHost) != column) Grid.SetColumn(_pillsHost, column);
+        if (Grid.GetColumnSpan(_pillsHost) != span) Grid.SetColumnSpan(_pillsHost, span);
+    }
     private readonly RailWrapPanel _chips = new() { HorizontalSpacing = 6, VerticalSpacing = 6 };
     private readonly StackPanel _verticalAuto = new() { Spacing = GraphicsRailLook.CardGap };
     private readonly TextBlock _verticalEmpty = Muted("Nothing on air or cued");
@@ -99,7 +123,16 @@ public sealed class GraphicsOnAirStripControl : UserControl
         _verticalClearAll = GraphicsRailLook.Button(GraphicsOperateWords.ClearAll); _verticalClearAll.Click += async (_, _) => await InvokeFromOperator(GraphicsPlayoutActions.PlayOutAll);
         ToolTipService.SetToolTip(_verticalClearAll, "Hide every graphic on Program");
         Grid.SetColumn(_verticalClearAll, 2); header.Children.Add(_verticalClearAll);
-        _verticalRoot.Children.Add(header); _verticalRoot.Children.Add(_chips); _verticalRoot.Children.Add(_verticalEmpty); _verticalRoot.Children.Add(_verticalAuto);
+        // Fold ruling (fix round 0b): the header on one line, then the body: an optional lead (the rail's key preview) at the left with the pills
+        // wrapping to its right; below NarrowWidth the pills go under the lead.
+        var pills = new StackPanel { Spacing = 6 };
+        pills.Children.Add(_chips); pills.Children.Add(_verticalEmpty);
+        _pillsHost = pills;
+        _body.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _body.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        _body.RowDefinitions.Add(new() { Height = GridLength.Auto }); _body.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _body.Children.Add(pills); Grid.SetColumn(pills, 1);
+        _body.SizeChanged += (_, e) => ApplyBodyLayout(e.NewSize.Width);
+        _verticalRoot.Children.Add(header); _verticalRoot.Children.Add(_body); _verticalRoot.Children.Add(_verticalAuto);
 
         ApplyOrientation();
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
@@ -365,7 +398,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var refusalLine = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal", Visibility = Visibility.Collapsed };
         var alert = new TextBlock { Text = "!", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Tag = "pill-alert" };
         var view = new ChipView { Key = key, Id = id, Chip = chip, Item = item, Refusal = refusalLine, Members = members, Armed = isArmed, Alert = alert };
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var line = new PillLine { VerticalAlignment = VerticalAlignment.Center };
         line.Children.Add(isArmed ? new Ellipse { Width = 7, Height = 7, Stroke = accent, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center }
             : new Ellipse { Width = 7, Height = 7, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
         var titleBlock = new TextBlock { Text = item.Label, FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text,
@@ -644,5 +677,44 @@ internal sealed class RailWrapPanel : Panel
             x += w + HorizontalSpacing; lineHeight = Math.Max(lineHeight, size.Height); widest = Math.Max(widest, x - HorizontalSpacing);
         }
         return new Windows.Foundation.Size(double.IsInfinity(width) ? widest : width, y + lineHeight);
+    }
+}
+
+/// <summary>One pill's line: children left to right with 6 px between them; when the pill is narrower than its content the name (the second
+/// child, the only TextTrimming one) gives up the width, so the time, marks and buttons are never clipped (fold ruling, fix round 0b).</summary>
+internal sealed class PillLine : Panel
+{
+    private const double Gap = 6;
+
+    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available)
+    {
+        double width = 0, height = 0; var shown = 0;
+        foreach (var child in Children)
+        {
+            child.Measure(new Windows.Foundation.Size(double.PositiveInfinity, available.Height));
+            if (child.Visibility == Visibility.Collapsed) continue;
+            width += child.DesiredSize.Width; height = Math.Max(height, child.DesiredSize.Height); shown++;
+        }
+        width += Math.Max(0, shown - 1) * Gap;
+        if (double.IsFinite(available.Width) && width > available.Width && Children.Count > 1 && Children[1] is FrameworkElement name)
+        {
+            var squeeze = Math.Max(24, name.DesiredSize.Width - (width - available.Width));
+            name.Measure(new Windows.Foundation.Size(squeeze, available.Height));
+            width = available.Width;
+        }
+        return new Windows.Foundation.Size(width, height);
+    }
+
+    protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size final)
+    {
+        double x = 0;
+        foreach (var child in Children)
+        {
+            if (child.Visibility == Visibility.Collapsed) continue;
+            var w = child.DesiredSize.Width;
+            child.Arrange(new Windows.Foundation.Rect(x, (final.Height - child.DesiredSize.Height) / 2, w, child.DesiredSize.Height));
+            x += w + Gap;
+        }
+        return final;
     }
 }

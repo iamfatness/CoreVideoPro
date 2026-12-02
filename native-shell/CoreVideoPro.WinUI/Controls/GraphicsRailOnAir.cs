@@ -40,10 +40,10 @@ public sealed class GraphicsRailOnAir : UserControl
     private readonly GraphicsOnAirStripControl _strip = new();
     private readonly AspectGrid _frame = new() { CornerRadius = new CornerRadius(6), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x14, 0x17, 0x19)) };
     private readonly Grid _pictureSlot = new();
-    private readonly TextBlock _words = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 16, 0), Foreground = StudioBrushes.Text, IsHitTestVisible = false };
+    private readonly TextBlock _words = new() { FontSize = 10, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0), Foreground = StudioBrushes.Text, IsHitTestVisible = false };
     private readonly Border _wordsPlate = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(6),
-        Padding = new Thickness(0, 6, 0, 6), Margin = new Thickness(8, 30, 8, 8), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB0, 0, 0, 0)), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        Padding = new Thickness(0, 3, 0, 3), Margin = new Thickness(4, 22, 4, 4), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB0, 0, 0, 0)), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private StudioViewModel? _attached;
     private GraphicsKeyPreviewLease? _lease;
     private VideoSurfaceHost? _host;
@@ -61,9 +61,9 @@ public sealed class GraphicsRailOnAir : UserControl
         _frame.BorderBrush = StudioBrushes.Border; _frame.BorderThickness = new Thickness(1);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_frame, AutomationId);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_frame, "Live key preview");
-        var root = new StackPanel { Spacing = GraphicsRailLook.HeaderGap };
-        root.Children.Add(_frame); root.Children.Add(_strip);
-        Content = root;
+        // Fold ruling (fix round 0b): the preview is a 16:9 box capped at 96 px tall at the left of the ON AIR body, the pills to its right.
+        _strip.SetLead(_frame);
+        Content = _strip;
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
     }
 
@@ -92,7 +92,7 @@ public sealed class GraphicsRailOnAir : UserControl
     /// <summary>The "KEY · PGM" corner label (Direction A): this is the graphics key of Program, not a picture of Program.</summary>
     private static Border Corner() => new()
     {
-        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8), Padding = new Thickness(6, 2, 6, 2),
+        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(5), Padding = new Thickness(5, 1, 5, 1),
         CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xC0, 0, 0, 0)), IsHitTestVisible = false,
         Child = new TextBlock { Text = "KEY · PGM", FontSize = 9, CharacterSpacing = 120, FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.AirText }
     };
@@ -199,12 +199,14 @@ public sealed class GraphicsRailOnAir : UserControl
     }
 }
 
-/// <summary>A grid that is always 16:9 at the width it is given (W4 fix round 0): the key preview keeps its box in every state, never a strip.</summary>
+/// <summary>A grid that is always 16:9, at most <see cref="MaxHeight16x9"/> tall (fold ruling, fix round 0b): the key preview keeps its box in
+/// every state, never a strip, and never takes the rail's height.</summary>
 internal sealed class AspectGrid : Grid
 {
+    public const double MaxHeight16x9 = 96;
     protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available)
     {
-        var width = double.IsFinite(available.Width) && available.Width > 0 ? available.Width : 320;
+        var width = Math.Min(double.IsFinite(available.Width) && available.Width > 0 ? available.Width : 320, MaxHeight16x9 * 16 / 9);
         var size = new Windows.Foundation.Size(width, width * 9 / 16);
         base.MeasureOverride(size);
         return size;

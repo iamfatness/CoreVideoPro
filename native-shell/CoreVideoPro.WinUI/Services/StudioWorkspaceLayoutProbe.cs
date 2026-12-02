@@ -1542,47 +1542,38 @@ internal static class StudioWorkspaceLayoutProbe
             await Show(one, [people[0]]);
             await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-a-380-one-person.png"));
             await Show(three, people);
-            // The Studio page at the review sizes: measured first with nobody on the shot, then captured with the three people.
-            await Show(three, []);
+            // rail-a-fold (fold ruling, fix round 0b): with 3 on air and 2 cued, and the rail scrolled to the top, how much of SHOW is in view.
+            // 1360x768: one full tile row with 0 or 1 people on the shot; with 3 people the first row's top is inside the viewport.
+            // 1904x1000: two full rows with 0 or 1 people; one full row with 3.
+            var shots = new (string Label, NativeGraphicsInstance[] Plates, GraphicsTileNameCandidate[] Who)[] { ("0 people", three, []), ("1 person", one, [people[0]]), ("3 people", three, people) };
             foreach (var (w, h) in new[] { (1904, 1000), (1360, 768) })
             {
                 page.Width = w; page.Height = h;
-                await Settle(400);
-                if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll") is { } empty)
+                await Settle(300);
+                foreach (var (label, plates, who) in shots)
                 {
-                    empty.ChangeView(null, 0, null, true);
-                    await Settle(200);
-                    var fullRows = rail.TilesForProbe.Where(Visible).GroupBy(t => Math.Round(t.TransformToVisual(empty).TransformPoint(new(0, 0)).Y))
-                        .Count(g => g.All(t => t.TransformToVisual(empty).TransformPoint(new(0, 0)).Y + t.ActualHeight <= empty.ViewportHeight + 1));
-                    var top = rail.TilesForProbe.FirstOrDefault() is { } t0 ? t0.TransformToVisual(empty).TransformPoint(new(0, 0)).Y : -1;
-                    fold.Add($"nobody on the shot {w}x{h}: viewport {empty.ViewportHeight:F0} px, first tile row starts at {top:F0} px, {fullRows} full row(s) in view");
-                }
-            }
-            await Show(three, people);
-            foreach (var (w, h) in new[] { (1904, 1000), (1360, 768) })
-            {
-                page.Width = w; page.Height = h;
-                await Settle(400);
-                CheckRailFits(page, rail, failures, $"rail-a {w}x{h}");
-                // The fold (fix round 0 acceptance): with the scroller at the top, how many full rows of SHOW tiles are in view.
-                if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll") is { } scroller)
-                {
+                    await Show(plates, who);
+                    if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll") is not { } scroller) { failures.Add("rail-a-fold: no rail scroller"); break; }
                     scroller.ChangeView(null, 0, null, true);
-                    await Settle(200);
-                    var rowsInView = rail.TilesForProbe.Where(Visible).GroupBy(t => Math.Round(t.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y))
-                        .Count(g => g.All(t => t.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y + t.ActualHeight <= scroller.ViewportHeight + 1));
-                    var firstTop = rail.TilesForProbe.FirstOrDefault() is { } first ? first.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y : -1;
-                    var tileHeight = rail.TilesForProbe.FirstOrDefault()?.ActualHeight ?? 0;
-                    fold.Add($"three people on the shot {w}x{h}: viewport {scroller.ViewportHeight:F0} px, first tile row starts at {firstTop:F0} px, tile {tileHeight:F0} px tall, {rowsInView} full row(s) in view");
+                    await Settle(250);
+                    double Top(FrameworkElement e) => e.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y;
+                    var tiles = rail.TilesForProbe.Where(Visible).ToArray();
+                    var fullRows = tiles.GroupBy(t => Math.Round(Top(t))).Count(g => g.All(t => Top(t) + t.ActualHeight <= scroller.ViewportHeight + 1));
+                    var firstTop = tiles.Length > 0 ? Top(tiles[0]) : double.NaN;
+                    fold.Add($"{w}x{h} {label}: viewport {scroller.ViewportHeight:F0}, first row top {firstTop:F0}, tile {tiles.FirstOrDefault()?.ActualHeight:F0}, {fullRows} full row(s)");
+                    var few = label != "3 people";
+                    var ok = w == 1360 ? (few ? fullRows >= 1 : firstTop < scroller.ViewportHeight) : (few ? fullRows >= 2 : fullRows >= 1);
+                    if (!ok) failures.Add($"rail-a-fold: {w}x{h} with {label} on the shot shows {fullRows} full tile row(s) (first row top {firstTop:F0} of a {scroller.ViewportHeight:F0} px viewport); the fold ruling asks {(w == 1360 ? (few ? "one full row" : "the first row's top in view") : (few ? "two full rows" : "one full row"))}");
+                    if (label == "3 people") { CheckRailFits(page, rail, failures, $"rail-a {w}x{h}"); await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}.png")); }
+                    if (label == "1 person" && w == 1904) await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}-one-person.png"));
                 }
-                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}.png"));
             }
             studio.ShowGraphicsPanel = false;
             await Settle(300);
             await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-collapsed-1360x768.png"));
             studio.ShowGraphicsPanel = true;
             await Settle(200);
-            checks.Add($"rail-a-fold (measured, 3 on air + 2 cued, 3 people on the shot): {string.Join("; ", fold)}");
+            checks.Add($"rail-a-fold: with 3 on air and 2 cued, 1360x768 shows one full SHOW row with 0 or 1 people on the shot and the first row's top with 3; 1904x1000 shows two full rows with 0 or 1 and one with 3 (measured: {string.Join("; ", fold)})");
             checks.Add($"{check}: a populated Direction A rail reads ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS; SHOW holds the four SHOW rows as tiles in two columns at 380 and 300 px with every tile, F-key tag and edit button inside the rail; the on-air tile with an edit not on Program offers the amber Update; captures rail-a-380/300, one person, 1904x1000, 1360x768, collapsed");
         }
         finally

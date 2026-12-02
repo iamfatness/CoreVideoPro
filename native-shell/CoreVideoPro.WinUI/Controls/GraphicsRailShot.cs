@@ -179,13 +179,17 @@ internal sealed class GraphicsRailShot : UserControl
 
     private readonly GraphicsRailShotBehavior _behavior = new();
     private readonly KeyedRows<PersonRow> _rows;
-    private readonly StackPanel _list = new() { Spacing = GraphicsRailLook.CardGap };
+    private readonly StackPanel _list = new() { Spacing = 4 };
     private readonly TextBlock _summary = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-summary" };
     private readonly ToggleSwitch _switch = new() { OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _switchLabel = new() { Text = "Name people on screen", FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _note = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-note" };
     private readonly TextBlock _switchReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-switch-reason" };
     private readonly Button _namesRow = GraphicsRailLook.Button("Show names");
+    /// <summary>"+N more" / "Show fewer": at most <see cref="VisiblePeople"/> person rows show until it is pressed (fold ruling).</summary>
+    private readonly Button _more = GraphicsRailLook.Button("");
+    private bool _expanded;
+    internal const int VisiblePeople = 3;
     private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-names-row-reason" };
     private StudioViewModel? _attached;
     private GraphicsWorkspaceLibrary? _library;
@@ -234,23 +238,25 @@ internal sealed class GraphicsRailShot : UserControl
             Refresh();
             try { await task; } finally { Refresh(); }
         };
+        // Fold ruling (fix round 0b): the switch, its label and Show / Hide names share one line; the "changes apply from the next cut" note is
+        // the tooltip of the label and the switch (it stays in the tree, collapsed, for automation). Refusals still show under the line.
+        _namesRow.MinHeight = 22; _namesRow.Height = 22; _namesRow.Padding = new Thickness(8, 0, 8, 1); _namesRow.FontSize = GraphicsRailLook.SecondarySize; _namesRow.VerticalAlignment = VerticalAlignment.Center;
+        _switchLabel.TextWrapping = TextWrapping.NoWrap; _switchLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+        _note.Visibility = Visibility.Collapsed;
         var line = new Grid { ColumnSpacing = 8 };
-        line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        line.Children.Add(_switchLabel); Grid.SetColumn(_switch, 1); line.Children.Add(_switch);
-        // One compact card (W4 assembly): the switch line, then the note beside Show / Hide names, then any refusal; the SHOW tiles stay in view.
-        _namesRow.MinHeight = 24; _namesRow.Padding = new Thickness(8, 1, 8, 2); _namesRow.FontSize = GraphicsRailLook.SecondarySize; _namesRow.VerticalAlignment = VerticalAlignment.Center;
-        var noteLine = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 2, 0, 0) };
-        noteLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); noteLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        _note.VerticalAlignment = VerticalAlignment.Center;
-        noteLine.Children.Add(_note); Grid.SetColumn(_namesRow, 1); noteLine.Children.Add(_namesRow);
+        line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        line.Children.Add(_switchLabel); Grid.SetColumn(_namesRow, 1); line.Children.Add(_namesRow); Grid.SetColumn(_switch, 2); line.Children.Add(_switch);
         var switchBox = new Border
         {
             CornerRadius = new CornerRadius(GraphicsRailLook.ControlRadius), BorderThickness = new Thickness(1), BorderBrush = StudioBrushes.Border, Background = StudioBrushes.Surface,
-            Padding = new Thickness(GraphicsRailLook.CardPadX, 2, GraphicsRailLook.CardPadX, 6), Tag = "rail-shot-switch-box",
-            Child = new StackPanel { Children = { line, noteLine, _switchReason, _namesRowReason } },
+            Padding = new Thickness(GraphicsRailLook.CardPadX, 0, 4, 0), Tag = "rail-shot-switch-box",
+            Child = new StackPanel { Children = { line, _note, _switchReason, _namesRowReason } },
         };
-        var root = new StackPanel { Spacing = GraphicsRailLook.CardGap };
-        root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(switchBox);
+        _more.Tag = "rail-shot-more";
+        _more.MinHeight = 22; _more.Height = 24; _more.Padding = new Thickness(8, 0, 8, 1); _more.FontSize = GraphicsRailLook.SecondarySize; _more.HorizontalAlignment = HorizontalAlignment.Left;
+        _more.Click += (_, _) => { _expanded = !_expanded; Refresh(); };
+        var root = new StackPanel { Spacing = 4 };
+        root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(_more); root.Children.Add(switchBox);
         Content = root;
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
     }
@@ -335,6 +341,16 @@ internal sealed class GraphicsRailShot : UserControl
         }
         if (focused is not null && focused.FocusState == FocusState.Unfocused && _rows.All.Any(r => ReferenceEquals(r.Button, focused) || ReferenceEquals(r.Host, focused))) focused.Focus(FocusState.Programmatic);
         _list.Visibility = sync.Rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (sync.Rows.Count <= VisiblePeople) _expanded = false;
+        for (var index = 0; index < sync.Rows.Count; index++)
+        {
+            var wantRow = _expanded || index < VisiblePeople ? Visibility.Visible : Visibility.Collapsed;
+            if (sync.Rows[index].Host.Visibility != wantRow) sync.Rows[index].Host.Visibility = wantRow;
+        }
+        var hidden = sync.Rows.Count - VisiblePeople;
+        _more.Visibility = hidden > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var moreLabel = _expanded ? "Show fewer" : $"+{hidden} more";
+        if (_more.Content as string != moreLabel) { _more.Content = moreLabel; AutomationProperties.SetName(_more, _expanded ? "Show fewer people" : $"Show {hidden} more people on the shot"); }
 
         // The switch reads the document; a refusal's reason sits under it.
         _syncing = true;
@@ -342,6 +358,8 @@ internal sealed class GraphicsRailShot : UserControl
         finally { _syncing = false; }
         _switch.IsEnabled = _sceneId.Length > 0 && !_behavior.SwitchBusy;
         Set(_note, GraphicsRailShotBehavior.NamesNote(sceneName));
+        var tip = "Name people on screen. " + _note.Text;
+        if (!Equals(ToolTipService.GetToolTip(_switch), tip)) { ToolTipService.SetToolTip(_switch, tip); ToolTipService.SetToolTip(_switchLabel, tip); AutomationProperties.SetHelpText(_switch, _note.Text); }
         SetReason(_switchReason, _behavior.SwitchNotice);
 
         // Show names / Hide names: only when the row exists to toggle; the label says what the press does.
@@ -354,28 +372,31 @@ internal sealed class GraphicsRailShot : UserControl
         SetReason(_namesRowReason, _behavior.NamesRowNotice is { Length: > 0 } notice ? notice : tileRow is null ? "" : playout.Refusal(tileRow.Id) ?? "");
     }
 
+    /// <summary>One person as one line of about 32 px (fold ruling, fix round 0b): an initial badge (or their picture), the name, then a state word
+    /// or the action button on the right. Title and the full state are the row's tooltip and automation name.</summary>
     private PersonRow BuildRow(string sourceId)
     {
         var picture = new Image { Stretch = Stretch.UniformToFill, Tag = "rail-shot-picture" };
-        var initial = new TextBlock { FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-        var well = new Grid { Width = GraphicsPlayoutControl.ThumbWidth, Height = GraphicsPlayoutControl.ThumbHeight, Background = StudioBrushes.Field, VerticalAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(4) };
+        var initial = new TextBlock { FontSize = GraphicsRailLook.SecondarySize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        var well = new Grid { Width = 22, Height = 22, Background = StudioBrushes.SurfaceRaised, VerticalAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(11) };
         well.Children.Add(initial); well.Children.Add(picture);
-        var name = new TextBlock { FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
-        var title = GraphicsRailLook.Secondary("");
-        var state = new TextBlock { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap };
+        var name = new TextBlock { FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var title = GraphicsRailLook.Secondary(""); title.Visibility = Visibility.Collapsed;   // kept for the tooltip, not drawn on the one-line row
+        var state = new TextBlock { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 130, VerticalAlignment = VerticalAlignment.Center };
         var button = GraphicsRailLook.Button("");
         button.Tag = "rail-shot-button"; button.VerticalAlignment = VerticalAlignment.Center;
-        var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(name); text.Children.Add(title); text.Children.Add(state);
-        var grid = new Grid { ColumnSpacing = GraphicsRailLook.HeadSpacing };
+        button.MinHeight = 22; button.Height = 22; button.Padding = new Thickness(8, 0, 8, 1); button.FontSize = GraphicsRailLook.SecondarySize;
+        var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        grid.Children.Add(well); Grid.SetColumn(text, 1); grid.Children.Add(text); Grid.SetColumn(button, 2); grid.Children.Add(button);
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.Children.Add(well); Grid.SetColumn(name, 1); grid.Children.Add(name);
+        Grid.SetColumn(state, 2); grid.Children.Add(state); Grid.SetColumn(button, 3); grid.Children.Add(button);
         var frame = new Border
         {
             Tag = sourceId, Child = grid, CornerRadius = new CornerRadius(GraphicsRailLook.ControlRadius), BorderThickness = new Thickness(1), BorderBrush = StudioBrushes.Border,
-            Background = StudioBrushes.Surface, Padding = new Thickness(GraphicsRailLook.CardPadX, 6, GraphicsRailLook.CardPadX, 6),
+            Background = StudioBrushes.Surface, Padding = new Thickness(6, 4, 6, 4), MinHeight = 32,
         };
         var host = new GraphicsRailShotPersonHost { Content = frame, Tag = sourceId };
         AutomationProperties.SetAutomationId(host, "rail-shot-" + sourceId);
@@ -409,6 +430,9 @@ internal sealed class GraphicsRailShot : UserControl
             Set(row.Initial, display.Length > 0 ? display[..1].ToUpperInvariant() : "");
             Set(row.State, state);
             row.State.Foreground = notice.Length > 0 ? StudioBrushes.Pending : StudioBrushes.Muted;
+            // One line: the action button when there is one, else the state word; a refusal always shows (amber) beside the button.
+            row.State.Visibility = button == GraphicsRailShotButton.None || notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ToolTipService.SetToolTip(row.Frame, string.Join(" · ", new[] { display, person.Title, state }.Where(t => t.Length > 0)));
             row.Button.Visibility = button == GraphicsRailShotButton.None ? Visibility.Collapsed : Visibility.Visible;
             var label = GraphicsRailShotBehavior.ButtonLabel(button);
             if (row.Button.Content as string != label) row.Button.Content = label;

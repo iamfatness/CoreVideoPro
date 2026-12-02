@@ -37,9 +37,10 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
   default while the owner has not picked) docks on the right of Studio. One scroller, top to bottom (probe order
   `ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS, EDIT`; empty BRANDING, DATA and EDIT are omitted, and FOR THIS SHOT
   shows only when the show has a Tile names or Guest row):
-  - **ON AIR** (`GraphicsRailOnAir`: the leased live key preview, always a 16:9 box at the rail width (`AspectGrid`), see "Rail ON
-    AIR" below, over `GraphicsOnAirStripControl`): "N on air - N cued" and Hide all...; then one compact **pill** per core instance
-    (fix round 0, the mockup), wrapping (`RailWrapPanel`), on air first. An on-air, held or armed pill is one line (dot, name, **time
+  - **ON AIR** (`GraphicsOnAirStripControl`, hosted by `GraphicsRailOnAir`): the header line "N on air - N cued" and Hide all...,
+    then the leased live key preview (see "Rail ON AIR" below; always 16:9, capped at 96 px tall, about 171x96, `AspectGrid`) at the
+    left with one compact **pill** per core instance wrapping to its right (`RailWrapPanel`; below a 300 px body, a rail narrower than
+    about 340 px, the pills go under the preview), on air first. A pill's name trims before its time or buttons (`PillLine`). An on-air, held or armed pill is one line (dot, name, **time
     on air** m:ss or "held", **"hides in Ns"** when an auto-hide is armed, an amber **UPDATE** mark when edited, "!" for a refusal);
     click or Enter opens its flyout with the current text, the held reason, the refusal, the Tile names people and the actions
     (Update when edited, Hide). Right-click and the Menu key still open the chip menu. A cued pill is green with Show and X = Remove
@@ -49,7 +50,10 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     tile", "too small", "steps aside for Headline"…) and one-click Show name / Hide (Fix name… when they have none); the scene's
     **Name people on screen** switch (the document's Tile names tie; a second flick while the save runs is ignored) with its note
     and **Show names / Hide names** for the Tile names row, under which the press's failure or the core's refusal is written. A
-    person row is one keyboard stop: Enter or Space presses its button, and UI Automation Invoke does the same.
+    person row is one keyboard stop: Enter or Space presses its button, and UI Automation Invoke does the same. Fold ruling (fix round
+    0b): a person is one line of about 32 px (initial badge, name, a state word or the action button; title and full state in the
+    tooltip), at most three show and "+N more" expands the rest; the switch, its label and Show / Hide names share one line and the
+    "changes apply from the next cut" note is their tooltip.
   - **SHOW**: one `GraphicsRailTile` per SHOW row (`GraphicsRailSections.SectionOf`: not Tile names, branding or data), in
     `GraphicsRailLayout.TileColumns` columns (two at 300 and 380 px, three from about 560). A tile is the core-rendered thumbnail
     (an honest WEB / CC / TILES or empty placeholder; "Sample" when the picture uses a sample name), the F-key tag, a red / green
