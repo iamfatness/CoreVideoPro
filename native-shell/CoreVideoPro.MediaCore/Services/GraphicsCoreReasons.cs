@@ -35,13 +35,21 @@ public static class GraphicsCoreReasons
     public static string CrawlBeyondBudget(long items, long mib) =>
         $"This crawl is too long for a 4K canvas: {items} items need {mib} MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas.";
 
+    /// <summary>The raster's suffix when it keeps an on-air crawl's picture while refusing the new size (final review I3).</summary>
+    public const string RasterRetainingSuffix = " Retaining the accepted raster.";
+    /// <summary>The words that suffix becomes.</summary>
+    public const string CrawlRetainedSuffix = "The crawl on Program keeps its current picture.";
+
     public static string Describe(string? reason)
     {
         var text = (reason ?? "").Trim();
         if (text.Length == 0) return Fallback;
         if (text.StartsWith(CrawlBeyondBudgetCode + ":", StringComparison.Ordinal)) {
-            var parts = text.Split(':');
-            return parts.Length == 3 && long.TryParse(parts[1], out var items) && long.TryParse(parts[2], out var mib) ? CrawlBeyondBudget(items, mib) : Fallback;
+            var retained = text.EndsWith(RasterRetainingSuffix.Trim(), StringComparison.Ordinal) && text.Length > RasterRetainingSuffix.Length;
+            var code = retained ? text[..^RasterRetainingSuffix.Length].TrimEnd() : text;
+            var parts = code.Split(':');
+            return parts.Length == 3 && long.TryParse(parts[1], out var items) && long.TryParse(parts[2], out var mib)
+                ? CrawlBeyondBudget(items, mib) + (retained ? " " + CrawlRetainedSuffix : "") : Fallback;
         }
         if (Exact.TryGetValue(text, out var sentence)) return sentence;
         return IsCode(text) ? Fallback : text;

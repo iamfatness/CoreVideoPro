@@ -13,6 +13,9 @@ public sealed class GraphicsCoreReasonsTests
     [InlineData("some-new-core-code", GraphicsCoreReasons.Fallback)]
     [InlineData("crawl-exceeds-preparation-space:64:256", "This crawl is too long for a 4K canvas: 64 items need 256 MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas.")]
     [InlineData("crawl-exceeds-preparation-space:bad", GraphicsCoreReasons.Fallback)]
+    // Final fix round 2 (re-review minor 3): the on-air retain (final review I3) appends the raster's retaining suffix; it still reads in words.
+    [InlineData("crawl-exceeds-preparation-space:64:256 Retaining the accepted raster.", "This crawl is too long for a 4K canvas: 64 items need 256 MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas. " + GraphicsCoreReasons.CrawlRetainedSuffix)]
+    [InlineData("crawl-exceeds-preparation-space:64:256 something else", GraphicsCoreReasons.Fallback)]
     [InlineData("", GraphicsCoreReasons.Fallback)]
     [InlineData("The core pipe closed.", "The core pipe closed.")]
     public void CodesBecomePlainSentences(string reason, string expected) => Assert.Equal(expected, GraphicsCoreReasons.Describe(reason));

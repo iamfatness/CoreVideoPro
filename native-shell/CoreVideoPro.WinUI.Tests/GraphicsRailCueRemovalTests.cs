@@ -170,4 +170,15 @@ public sealed class GraphicsRailCueRemovalTests
         gate.SetResult(ControlInvokeResult.Success); await running;
         Assert.Single(calls);                             // the running step's Hide of B (B ends the list); the refused press sent nothing
     }
+
+    // Final fix round 2 (re-review minor 3): the DATA card's crawl note says the core's refusal in words, never the raw code.
+    [Fact]
+    public void TheCrawlNoteSaysAnOnAirRefusalInWords()
+    {
+        var note = GraphicsRailDataBehavior.CrawlNote("playing", "7", null, "ready", "crawl-exceeds-preparation-space:64:256 Retaining the accepted raster.");
+        Assert.DoesNotContain("crawl-exceeds-preparation-space", note);
+        Assert.Contains("This crawl is too long for a 4K canvas: 64 items need 256 MiB", note);
+        Assert.Contains(CoreVideoPro.MediaCore.Services.GraphicsCoreReasons.CrawlRetainedSuffix, note);
+        Assert.Equal("Crawl playing · Program data 7 · pending 8 (preparing)", GraphicsRailDataBehavior.CrawlNote("playing", "7", "8", "preparing", ""));
+    }
 }

@@ -75,6 +75,6 @@ public sealed class DiagnosticLogTests
         var temp = Path.Combine(Path.GetTempPath(), "fake-temp");
         Assert.Equal(Path.Combine(temp, "CoreVideoPro-test-logs"), DiagnosticLog.ResolveRoot(null, isTestHost: true, local, temp));
         Assert.Equal(Path.Combine(local, "CoreVideoPro"), DiagnosticLog.ResolveRoot(null, isTestHost: false, local, temp));
-        Assert.Equal(@"C:erify", DiagnosticLog.ResolveRoot(@"C:erify", isTestHost: true, local, temp));
+        Assert.Equal(@"C:\verify", DiagnosticLog.ResolveRoot(@"C:\verify", isTestHost: true, local, temp));
     }
 }

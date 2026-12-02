@@ -33,6 +33,12 @@ internal sealed class GraphicsRailDataBehavior
     private async Task<ControlInvokeResult> Run(string actionId, params object?[] args) =>
         Invoke is { } invoke ? await invoke(actionId, args) : ControlInvokeResult.Fail("The rail is not attached.");
 
+    /// <summary>The DATA card's crawl line. The core's warning reads in words (<see cref="GraphicsCoreReasons.Describe"/>), never a raw code
+    /// such as an on-air crawl's refused resize (final fix round 2).</summary>
+    internal static string CrawlNote(string playback, string? playing, string? pending, string preparation, string warning) =>
+        $"Crawl {playback} · Program data {playing ?? "unknown"}" + (pending is not null ? $" · pending {pending} ({preparation})" : "") +
+        (warning.Length > 0 ? $" · {GraphicsCoreReasons.Describe(warning)}" : "");
+
     internal const string NoFlushReason = "Publish refused: this rail cannot save the row's pending text first, so it would publish stale text.";
 
     /// <summary>Runs the host's row-text flush before a publish or a stage. Null = go ahead; else the reason to show. No flush wired is a refusal,
@@ -434,9 +440,7 @@ internal sealed class GraphicsRailData : UserControl
                 var pending = live.CrawlPendingRevision > 0
                     ? live.Fields.AdditionalFields?.GetValueOrDefault(GraphicsCrawlData.RevisionField).ToString()
                     : null;
-                panel.Children.Add(Note($"Crawl {live.CrawlPlayback} · Program data {playing ?? "unknown"}" +
-                    (pending is not null ? $" · pending {pending} ({live.Preparation})" : "") +
-                    (live.Warning.Length > 0 ? $" · {live.Warning}" : "")));
+                panel.Children.Add(Note(GraphicsRailDataBehavior.CrawlNote(live.CrawlPlayback, playing, pending, live.Preparation, live.Warning)));
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 foreach (var (label, action) in new[] { ("Pause", "pause"), ("Resume", "resume"), ("Restart", "restart") })
                 {
