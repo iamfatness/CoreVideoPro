@@ -837,8 +837,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     {
         if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { } row) return [];
         var strip = studio.GraphicsStrip;
-        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.ToggleUp(rowId).Count > 0, strip.OnPreview.Any(i => i.RowId == rowId), studio.GraphicsPlayout.RowDirtyOnAir(rowId),
-            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row), studio.GraphicsTieScenes);
+        // Fix round 2 (N2): "cued" is an operator cue (one Remove cue can remove); a row the core cues only by its scene tie gets a disabled
+        // Remove cue that says why, never an enabled item that does nothing.
+        var cued = GraphicsRailCues.CuedIds(strip, rowId).Count > 0;
+        var tied = !cued && strip.OnPreview.Any(i => i.RowId == rowId && i.WithScene);
+        return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.ToggleUp(rowId).Count > 0, cued, studio.GraphicsPlayout.RowDirtyOnAir(rowId),
+            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row), studio.GraphicsTieScenes, tiedPreview: tied);
     }
 
     /// <summary>Runs a row menu item through the shared <see cref="ContextMenuDispatcher"/>. Edit text, the builder fallback of Edit

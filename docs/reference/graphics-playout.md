@@ -47,7 +47,8 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     click or Enter opens its flyout with the current text, the held reason, the refusal, the Tile names people and the actions
     (Update when edited, Hide). Right-click and the Menu key still open the chip menu. Cued graphics get no pill (round 0c): each cued
     row shows green with its X = Remove cue where it lives (the SHOW tile, the BRANDING switch, the DATA card, FOR THIS SHOT's names line;
-    fix round 1), and its row menu offers Remove cue in Cue's place. Built only from what the core is compositing (`NativeGraphicsState.Instances`),
+    fix round 1), and its row menu offers Remove cue in Cue's place. A row the core cues only by its scene tie has no X and a disabled
+    "Remove cue — Cued by the scene tie; change the tie in Manage." (fix round 2). Built only from what the core is compositing (`NativeGraphicsState.Instances`),
     never from button state; pills are keyed and written in place (`ChipBuildsForProbe`).
   - **FOR THIS SHOT** (`GraphicsRailShot`): follows Program. The people on the Program shot with their state ("name on the
     tile", "too small", "steps aside for Headline"…) and one-click Show name / Hide (Fix name… when they have none); the scene's
@@ -68,7 +69,9 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     cued tile (every cued instance; a later id never wipes an earlier failure). Every gesture goes through
     `GraphicsPlayoutActions.InvokeFromOperatorAsync` after EDIT's typed text is committed; a press while the row is pending (an
     operation already in flight from a hotkey, Companion or the menu) blocks only a repeat of the same intent: a click during a pending
-    Show goes out as the toggle and hides once the Show settles (the F-key's "hide after show"); Cue, Update, Remove cue or a second
+    Show goes out as the toggle and hides once the Show settles (the F-key's "hide after show"); a press while the tile's own press is still
+    in flight is queued and sent once it settles as a Hide (`DirectionHide`, no source), so it can never show anyone, and after a refused
+    first press it sends nothing and the refusal stays (fix round 2); Cue, Update, Remove cue or a second
     toggle while anything else is pending send nothing (`GraphicsRailTileBehavior.PendingIntent`). Right-click and the Menu key open the row menu
     (`ContextMenuRenderer`; Shift+F10 is never a menu). Tiles are keyed by row id and written in place, so focus survives a live
     refresh (probe check `rail-focus-survives-state-refresh`). ＋ Add installs the starter rows on an empty show (whose SHOW

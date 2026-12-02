@@ -125,7 +125,7 @@ public sealed class GraphicsShowStepper
 
     private static ControlInvokeResult Refused(GraphicsShowStepContext context, GraphicsPlaylistRow row, ControlInvokeResult result)
     {
-        var reason = $"Step stopped at {row.Name}: {result.Error ?? "refused."}";
+        var reason = $"Step stopped at {row.Name}: {GraphicsCoreReasons.Describe(result.Error)}";
         context.Report(reason);
         return ControlInvokeResult.Fail(reason);
     }

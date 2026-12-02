@@ -92,8 +92,50 @@ public sealed class GraphicsRailCueRemovalTests
         Assert.Single(calls);
         Assert.True(behavior.IsQueued("lt1"));
         gate.SetResult(ControlInvokeResult.Success); await first;
-        Assert.Equal(["graphics.row.toggle [lt1]", "graphics.row.toggle [lt1]"], calls);   // sent once the Show settled: Hide after show
+        Assert.Equal(["graphics.row.toggle [lt1]", "graphics.row.toggle [lt1,,hide]"], calls);   // sent once the Show settled, as a Hide: Hide after show
         Assert.False(behavior.IsQueued("lt1"));
+    }
+
+    [Fact]
+    public async Task AQueuedPressAfterARefusedShowSendsNothingAndKeepsTheRefusal()
+    {
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var calls = new List<string>();
+        var behavior = new GraphicsRailTileBehavior { Invoke = (id, args) => { calls.Add($"{id} [{string.Join(",", args)}]"); return gate.Task; } };
+        var first = behavior.ToggleAsync("lt1");
+        await behavior.ToggleAsync("lt1");                // queued behind the in-flight Show (even before the playout marks it pending)
+        gate.SetResult(ControlInvokeResult.Fail("The graphics engine is busy. Try again in a moment.")); await first;
+        Assert.Equal(["graphics.row.toggle [lt1]"], calls);   // no second Show, no Hide: the refused Show left nothing to hide
+        Assert.Equal("The graphics engine is busy. Try again in a moment.", behavior.NoticeFor("lt1"));
+        Assert.False(behavior.IsQueued("lt1"));
+    }
+
+    [Fact]
+    public async Task AQueuedPressAfterACutStillOnlyHidesNeverShowsAnyone()
+    {
+        // A Guest row: the Show went out for the Program subject; Program cuts to someone else before the queued press is sent. The queued press
+        // carries DirectionHide and no source, so the surface hides only what this row has up (the instance that Show made) and shows nobody.
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var calls = new List<object?[]>();
+        var behavior = new GraphicsRailTileBehavior { Invoke = (id, args) => { calls.Add(args); return calls.Count == 1 ? gate.Task : Task.FromResult(ControlInvokeResult.Success); } };
+        var first = behavior.ToggleAsync("guest");
+        await behavior.ToggleAsync("guest");
+        gate.SetResult(ControlInvokeResult.Success); await first;
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(new object?[] { "guest", "", GraphicsRowToggle.DirectionHide }, calls[1]);
+        Assert.DoesNotContain(calls.Skip(1), a => a.Length > 2 && (string?)a[2] == GraphicsRowToggle.DirectionShow);
+    }
+
+    [Fact]
+    public void ATiePreviewsRemoveCueIsDisabledWithItsReason()
+    {
+        var row = new GraphicsPlaylistRow { Id = "t", Kind = GraphicsPlaylistRow.Title, Name = "Title" };
+        var item = GraphicsRowMenuBuilder.BuildItems(row, onProgram: false, onPreview: false, dirty: false, tiedPreview: true)[1];
+        Assert.Equal(GraphicsOperateWords.RemoveCue, item.Text);
+        Assert.False(item.Enabled);
+        Assert.Equal("Cued by the scene tie; change the tie in Manage.", item.DisabledReason);
+        // The sections' X shows only for operator cues: a tie preview has no cued id, so it stays hidden.
+        Assert.False(new GraphicsRailSwitchModel { CuedInstanceIds = _ => [] }.CanRemoveCue("logo"));
     }
 
     // ---- I2: two quick step presses -------------------------------------------------------------------------------

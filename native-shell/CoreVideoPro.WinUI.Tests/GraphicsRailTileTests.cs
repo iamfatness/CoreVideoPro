@@ -192,13 +192,14 @@ public sealed class GraphicsRailTileTests
         var gate = new TaskCompletionSource<ControlInvokeResult>();
         var rec = new Recorder { Result = () => gate.Task }; var behavior = rec.Behavior;
         var first = behavior.ToggleAsync("lt1");
-        await behavior.ToggleAsync("lt1");                     // second press while the first is in flight
-        await behavior.ClickAsync("lt1", ctrl: false);
+        await behavior.ToggleAsync("lt1");                     // second press while the first is in flight: queued as a Hide (fix round 2)
+        await behavior.ClickAsync("lt1", ctrl: false);         // a third press adds nothing
         Assert.Single(rec.Calls);
-        gate.SetResult(ControlInvokeResult.Success); await first;
         rec.Result = null;
+        gate.SetResult(ControlInvokeResult.Success); await first;
+        Assert.Equal(["graphics.row.toggle [lt1]", "graphics.row.toggle [lt1,,hide]"], rec.Calls);
         await behavior.ToggleAsync("lt1");
-        Assert.Equal(2, rec.Calls.Count);
+        Assert.Equal(3, rec.Calls.Count);
     }
 
     [Fact]

@@ -190,7 +190,7 @@ internal sealed class GraphicsRailData : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card.Update, "Update on air: " + row.Name);
         card.Remove = GraphicsRailLook.IconButton("✕"); card.Remove.Tag = "rail-data-remove-cue"; card.Remove.Visibility = Visibility.Collapsed;
         ToolTipService.SetToolTip(card.Remove, GraphicsOperateWords.RemoveCue);
-        card.Remove.Click += async (_, _) => await Run(() => _behavior.RemoveCueAsync(row.Id));
+        card.Remove.Click += async (_, _) => { card.Remove.IsEnabled = false; await Run(() => _behavior.RemoveCueAsync(row.Id)); };   // one remove per click
         var head = new Grid { ColumnSpacing = 6 };
         head.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

@@ -52,14 +52,20 @@ internal static class GraphicsRowMenuBuilder
     /// default in "Automatic (...)" while the row is on Automatic. Slot only saves the choice, so it can never change Program.
     /// <paramref name="designId"/> is the row's saved design (<c>StudioViewModel.GraphicsDesignForRow</c>): Edit design… then jumps to it
     /// through <c>ui.edit.open</c>, so Back works; without one it keeps P1's builder fallback.</summary>
+    /// <summary>Why Remove cue is disabled on a tie preview (fix round 2, N2): the core cues it with the next scene; no operator cue to remove.</summary>
+    public const string TiedCueReason = "Cued by the scene tie; change the tie in Manage.";
+
+    /// <param name="onPreview">The row has an operator cue (Remove cue removes it).</param>
+    /// <param name="tiedPreview">The row is cued only by its scene tie: Remove cue shows disabled with <see cref="TiedCueReason"/>.</param>
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(GraphicsPlaylistRow row, bool onProgram, bool onPreview, bool dirty, string? designId = null,
-        string effectiveSlot = GraphicsSlots.Free, IReadOnlyList<(string SceneId, string Name)>? scenes = null)
+        string effectiveSlot = GraphicsSlots.Free, IReadOnlyList<(string SceneId, string Name)>? scenes = null, bool tiedPreview = false)
     {
         object?[] target = [row.Id];
         var cue = (row.Kind == GraphicsPlaylistRow.Caption ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "a caption has no Preview")
             : onProgram ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "already on Program")
             // Cued (fix round 1, C1): Remove cue takes Cue's place, the same words and keys as the ✕ beside the row.
             : onPreview ? On(GraphicsOperateWords.RemoveCue, RemoveCue, "C")
+            : tiedPreview ? Off(GraphicsOperateWords.RemoveCue, RemoveCue, "C", TiedCueReason)
             : On(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C")) with { Args = target };
         var update = (dirty ? On(GraphicsOperateWords.UpdateOnAir, GraphicsPlayoutActions.RowUpdate, "U")
             : Off(GraphicsOperateWords.UpdateOnAir, GraphicsPlayoutActions.RowUpdate, "U", onProgram ? "no edits to send" : "not on air")) with { Args = target };
