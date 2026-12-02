@@ -61,23 +61,26 @@ the monitor menu, Companion/HTTP `/invoke`, OSC) goes through `ProgramBlackoutAd
 `PollSnapshotAsync`, and `MediaCoreSyncScheduler.TryPollAsync` refuses any poll while a sync is in flight, so a
 press that met the 250 ms poll, a production sync, a graphics command or an output change was never sent
 ("sync in flight; skipped for backpressure"). Now:
-- the current state comes from the last published snapshot (`LastSnapshot.ProgramBlackout`; before the first
-  snapshot, the console's own state). FTB never polls. A snapshot without `programBlackout` is refused as
-  unsupported.
+- the current state comes from the last published snapshot (`LastSnapshot.ProgramBlackout`). FTB never polls.
+  A snapshot without `programBlackout` (no snapshot yet, or the first one after the shell restarts the core) means
+  support is unknown: the command is sent anyway, and a toggle uses the console's own state. Only a core whose
+  acknowledgement snapshot lacks `programBlackout` is refused as unsupported.
 - `program-blackout` is sent with `SyncWithStopIntentAsync(..., stopIntent: true)`, the reserved stop lane. It waits
   its turn behind the in-flight sync and is not refused when the normal queue is full.
-- presses are serialized in arrival order. A second press while the first is in flight is queued, not refused, so
-  a quick on-then-off resolves to the last intent. `ToggleProgramBlackoutCommand` allows concurrent executions, so
-  the button and Ctrl+Shift+B stay executable while a press is in flight. More than 16 waiting presses is refused
-  loudly.
+- one `program-blackout` is in flight at a time. Presses that arrive meanwhile are never refused: they overwrite a
+  single desired target (a toggle flips the latest intent, a set replaces it). When the in-flight command finishes,
+  the desired target is sent once, only if it differs from what the core now reports. So 30 presses during a stall
+  give at most one follow-up, matching the last press, and an even number of toggles gives none: a stall never
+  replays a run of fades on air. `ToggleProgramBlackoutCommand` allows concurrent executions, so the button and
+  Ctrl+Shift+B stay executable while a press is in flight.
 - a genuine refusal (core offline, unsupported, an exception from the sync, a snapshot that does not acknowledge
   the target) is shown in the Studio console in the "Fade to Black was not applied" error bar over the monitors
   (`ProgramBlackoutRefusalBar`), until the next press succeeds or the operator closes it, and is written to
   `launch.log` (`ftb: refused: ...`). HTTP returns it as the 422 error; OSC refusals of any action go to
   `launch.log` (`control: [osc] refused ...`) through `OscControlServerOptions.RefusalLog`.
 
-Tests: `ProgramBlackoutAdmissionTests` (FTB applies while every poll is refused as in flight; queued second press;
-visible refusal), `MediaCoreSyncSchedulerTests.StopLaneCommandWaitsForAHeldSlotWherePollIsRefused`, and the
+Tests: `ProgramBlackoutAdmissionTests` (FTB applies while every poll is refused as in flight; one coalesced
+follow-up for presses during a stall, none when even toggles cancel out; unknown support is sent; visible refusal), `MediaCoreSyncSchedulerTests.StopLaneCommandWaitsForAHeldSlotWherePollIsRefused`, and the
 acceptance probe case `ftb:press-never-dropped`. Mac parity is a follow-up: the Swift
 `AppModel.performProgramBlackout` still pre-reads with an empty `media-core-sync` (a waiting request, not a
 skippable poll) and refuses a second press while one is in flight (`blackoutInFlight`).

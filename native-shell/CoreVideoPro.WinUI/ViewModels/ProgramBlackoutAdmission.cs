@@ -16,26 +16,36 @@ internal interface IProgramBlackoutCore
 
 /// <summary>
 /// Admission for every Fade to black press: the Studio button, Ctrl+Shift+B, the monitor menu, Companion/HTTP and OSC
-/// (#668, Task 6.6). A press is never dropped. It reads the current state from the last published snapshot (never a
-/// coalescible poll, which is refused whenever any sync is in flight), queues behind any earlier press, and sends
-/// <c>program-blackout</c> on the reserved stop lane, so it waits its turn behind the in-flight sync. Presses apply in the
-/// order they arrived, so the result is the operator's last intent. A genuine refusal (core down, not supported, not
-/// acknowledged) is returned to the caller and kept in <see cref="RefusalNotice"/> for the Studio console until the next
-/// press succeeds.
+/// (#668, Task 6.6). A press is never dropped or refused for load.
+/// <list type="bullet">
+/// <item>The current state comes from the last published snapshot, never a coalescible poll (a poll is refused whenever any
+/// sync is in flight). <c>program-blackout</c> goes on the reserved stop lane, so it waits its turn behind the in-flight
+/// sync.</item>
+/// <item>One command is in flight at a time. Presses that arrive meanwhile overwrite a single desired target (a toggle flips
+/// the latest intent, a set replaces it). When the in-flight command finishes, the desired target is sent once, and only if
+/// it differs from what the core now reports. A long stall therefore never replays a series of fades on air, and the
+/// result is the operator's last intent.</item>
+/// <item>Support is judged from the core's answer: a snapshot without <c>programBlackout</c> before the press (for example
+/// the first one after the shell restarts the core) means unknown, and the command is sent anyway. Only an
+/// acknowledgement without the field is refused as unsupported.</item>
+/// <item>A genuine refusal is returned to the caller and kept in <see cref="RefusalNotice"/> for the Studio console until a
+/// press succeeds.</item>
+/// </list>
 /// </summary>
 internal sealed class ProgramBlackoutAdmission
 {
-    /// <summary>Queued presses beyond this are refused loudly. An operator cannot reach it by hand; a runaway remote can.</summary>
-    internal const int MaxQueuedPresses = 16;
     internal const int FadeDurationMs = 300;
 
     private readonly IProgramBlackoutCore _core;
     private readonly Func<bool> _lastKnownBlackout;
-    private readonly SemaphoreSlim _turn = new(1, 1);
-    private int _queued;
+    private readonly object _gate = new();
+    private bool _driving;
+    private bool _inFlightTarget;
+    private bool? _desired;
+    private TaskCompletionSource<ControlInvokeResult>? _followUp;
 
-    /// <param name="lastKnownBlackout">The console's own state, used only for a toggle before the core has published any
-    /// snapshot.</param>
+    /// <param name="lastKnownBlackout">The console's own state, used for a toggle when the core has not reported its
+    /// blackout state.</param>
     public ProgramBlackoutAdmission(IProgramBlackoutCore core, Func<bool> lastKnownBlackout)
     {
         _core = core;
@@ -48,34 +58,84 @@ internal sealed class ProgramBlackoutAdmission
     /// <summary>Raised with each acknowledged snapshot so the console's FTB key follows at once.</summary>
     public event Action<NativeMediaCoreStateSnapshot>? Acknowledged;
 
-    /// <summary>Presses accepted and not yet finished, including the one being sent.</summary>
-    public int Pending => Volatile.Read(ref _queued);
+    /// <summary>Presses are waiting behind the in-flight command (they share one follow-up).</summary>
+    public bool HasFollowUp { get { lock (_gate) return _followUp is not null; } }
 
-    /// <param name="enabled">The target; null toggles relative to the state left by every earlier press.</param>
-    public async Task<ControlInvokeResult> SetAsync(bool? enabled)
+    /// <param name="enabled">The target; null toggles the latest intent.</param>
+    public Task<ControlInvokeResult> SetAsync(bool? enabled)
     {
-        if (Interlocked.Increment(ref _queued) > MaxQueuedPresses)
+        TaskCompletionSource<ControlInvokeResult> batch;
+        lock (_gate)
         {
-            Interlocked.Decrement(ref _queued);
-            return Refuse($"FTB refused: {MaxQueuedPresses} Fade to Black requests are already waiting for the media core.");
+            if (_driving)
+            {
+                _desired = enabled ?? !(_desired ?? _inFlightTarget);
+                return (_followUp ??= NewBatch()).Task;
+            }
+            _driving = true;
+            _inFlightTarget = enabled ?? !(_core.LastSnapshot?.ProgramBlackout ?? _lastKnownBlackout());
+            batch = NewBatch();
         }
-        try
-        {
-            await _turn.WaitAsync();
-            try { return await ApplyAsync(enabled); }
-            finally { _turn.Release(); }
-        }
-        finally { Interlocked.Decrement(ref _queued); }
+        _ = DriveAsync(batch);
+        return batch.Task;
     }
 
-    private async Task<ControlInvokeResult> ApplyAsync(bool? enabled)
+    private static TaskCompletionSource<ControlInvokeResult> NewBatch() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private async Task DriveAsync(TaskCompletionSource<ControlInvokeResult> batch)
     {
-        if (!_core.Running) return Refuse("FTB unavailable: media core is offline.");
-        var last = _core.LastSnapshot;
-        if (last is not null && last.ProgramBlackout is null)
-            return Refuse("FTB unavailable: this media core does not support Fade to Black.");
-        // Every earlier press has been acknowledged by now, and its snapshot published, so a toggle reverses the latest intent.
-        var target = enabled ?? !(last?.ProgramBlackout ?? _lastKnownBlackout());
+        try
+        {
+            while (true)
+            {
+                bool target;
+                lock (_gate) target = _inFlightTarget;
+                var (result, reported) = await SendAsync(target);
+                batch.TrySetResult(result);
+                lock (_gate)
+                {
+                    var next = _followUp;
+                    var desired = _desired;
+                    _followUp = null;
+                    _desired = null;
+                    if (next is null)
+                    {
+                        _driving = false;
+                        return;
+                    }
+                    if (desired is not bool wanted || wanted == reported)
+                    {
+                        // The core already shows the last intent: nothing more goes on air.
+                        _driving = false;
+                        next.TrySetResult(ControlInvokeResult.Success);
+                        return;
+                    }
+                    _inFlightTarget = wanted;
+                    batch = next;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            var failure = Refuse($"FTB unavailable: {ex.Message}");
+            TaskCompletionSource<ControlInvokeResult>? next;
+            lock (_gate)
+            {
+                next = _followUp;
+                _followUp = null;
+                _desired = null;
+                _driving = false;
+            }
+            batch.TrySetResult(failure);
+            next?.TrySetResult(failure);
+        }
+    }
+
+    /// <returns>The result, and the blackout state the core reported afterwards (null when unknown).</returns>
+    private async Task<(ControlInvokeResult Result, bool? Reported)> SendAsync(bool target)
+    {
+        if (!_core.Running) return (Refuse("FTB unavailable: media core is offline."), null);
         NativeMediaCoreStateSnapshot snapshot;
         try
         {
@@ -91,13 +151,15 @@ internal sealed class ProgramBlackoutAdmission
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return Refuse($"FTB unavailable: {ex.Message}");
+            return (Refuse($"FTB unavailable: {ex.Message}"), null);
         }
         Acknowledged?.Invoke(snapshot);
-        if (snapshot.ProgramBlackout != target)
-            return Refuse("FTB refused: the media core did not acknowledge Fade to Black.");
+        if (snapshot.ProgramBlackout is not bool reported)
+            return (Refuse("FTB unavailable: this media core does not support Fade to Black."), null);
+        if (reported != target)
+            return (Refuse("FTB refused: the media core did not acknowledge Fade to Black."), reported);
         SetNotice(null);
-        return ControlInvokeResult.Success;
+        return (ControlInvokeResult.Success, reported);
     }
 
     private ControlInvokeResult Refuse(string reason)
