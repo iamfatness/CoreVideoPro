@@ -54,7 +54,7 @@ done
     echo "       corevideo-zoom-engine target first)" >&2; exit 2; }
 OUT_DIR="${OUT_DIR:-$BUILD_DIR}"
 SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="$(node -p "require('$SRC_DIR/package.json').version" 2>/dev/null || echo 0.0.0)"
+VERSION="$("$SRC_DIR/scripts/macos-version.sh")"
 # Same scheme as the shell app (make-macos-shell-bundle.sh): release builds
 # pass the app's build number down; standalone runs keep the old value.
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$VERSION}"
