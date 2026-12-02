@@ -2065,6 +2065,23 @@ edit a lower third's text, add a logo or title, see what is live versus staged
 and clear it. For every Show on the tab, find and use its Hide within 5 s
 while it is on Program.
 
+Outputs drill with graphics (W6 Task 6.5): `scripts\qa\outputs-drill.ps1 -GraphicsFtb` (see `docs/qa/outputs-drill.md`) puts a
+news-signal title on air and fades to black over it, then judges every output per frame:
+- the Program recording, the stream and NDI Program: black outside the counter rows under FTB;
+- the NDI graphics key: alpha follows the title and goes to 0 under FTB;
+- NDI Program also gets a zero-tolerance identity row.
+
+The drill reads and writes its own graphics document under the evidence folder, never the owner's. The virtual camera's FTB row
+is NOT JUDGED, because no full-frame capture of it exists, so the drill cannot PASS overall until one does. Its first live run is
+Task 7.2, on the owner's go.
+
+Owner-only, never done by a probe or the drill:
+- **A real show with real guests:** names, Tile names, lower thirds, Update on air and Fade to black over them, on the owner's
+  outputs and downstream receivers.
+- **The stutter check:** Studio and the rail at the owner's real mixed-refresh desk while graphics play and FTB runs. This is the
+  Studio tolerance metric, not the outputs gate.
+- **The soak:** the installed 1.3.0 build through a long session with graphics in use. Claims stay bounded by the window soaked.
+
 ## Designer content (Slice 4)
 
 Use **Shape** to add a rectangle, ellipse or line. In the **Layer** inspector,

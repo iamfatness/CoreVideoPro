@@ -543,7 +543,8 @@ class Receiver(unittest.TestCase):
                                    'width': W, 'height': H, 'fourcc': 'BGRA', 'frameRateN': 60, 'frameRateD': 1,
                                    # key pixel B40 G80 R120 -> weight 2126*120+7152*80+722*40
                                    'maxLumaOutsideCounters': 16 + 219 * (2126 * 120 + 7152 * 80 + 722 * 40) / 2_550_000,
-                                   'maxAlpha': 200, 'maxAlphaInBounds': [200, 0, None], 'maxAlphaOutsideBounds': 0})
+                                   'maxAlpha': 200, 'maxAlphaInBounds': [200, 0, None], 'maxAlphaOutsideBounds': 0,
+                                   'qaIdentity': None})  # a key has no Program counter bands
         self.assertEqual(rows[0]['maxLumaOutsideCounters'], 16.0)
         self.assertEqual((rows[0]['maxAlpha'], rows[0]['maxAlphaInBounds']), (0, [0, 0, None]))
         on_disk = json.loads((self.dir / f'{stem}.receive.json').read_text())
@@ -1015,6 +1016,52 @@ class SummaryMatchesFullFrame(unittest.TestCase):
         self.assertEqual(full['status'], ftb.PASS)
         self.assert_same(full, ftb.judge_key(summary, intervals(**STANDARD)))
 
+
+
+def counter_frame(identity, width=1920, height=1080, picture=(0, 0, 0)):
+    """A BGRA frame with the Program QA counter bands the compositor draws
+    (drawDeliveryCounter: 36 cells, top light = 1, bottom the inverse, 32 rows)."""
+    frame = np.zeros((height, width, 4), dtype=np.uint8)
+    frame[:, :, :3] = picture
+    frame[:, :, 3] = 255
+    cell = (width // 36) & ~1
+    for index in range(36):
+        bit = True if index in (0, 35) else False if index in (1, 34) else bool(identity >> (index - 2) & 1)
+        top, bottom = (255, 0) if bit else (0, 255)
+        frame[0:32, index * cell:(index + 1) * cell, :3] = top
+        frame[height - 32:height, index * cell:(index + 1) * cell, :3] = bottom
+    return frame
+
+
+class ProgramCounter(unittest.TestCase):
+    """qaIdentity: NDI Program joins the per-frame identity judgment (Task 6.5)."""
+
+    def test_decodes_the_frame_number_from_the_bands(self):
+        for identity in (0, 1, 123456, 0xFFFFFFFF):
+            self.assertEqual(ndi.decode_counter(counter_frame(identity)), identity)
+
+    def test_broken_bands_or_no_bands_decode_to_none(self):
+        frame = counter_frame(77)
+        frame[16, (1920 // 36 & ~1) // 2, :3] = 128          # cell 0 top centre neither light nor dark
+        self.assertIsNone(ndi.decode_counter(frame))
+        guard = counter_frame(77)
+        cell = (1920 // 36) & ~1
+        guard[0:32, 0:cell, :3] = 0                             # guard cell 0 dark on top
+        guard[1048:1080, 0:cell, :3] = 255
+        self.assertIsNone(ndi.decode_counter(guard))
+        self.assertIsNone(ndi.decode_counter(np.zeros((1080, 1920, 4), dtype=np.uint8)))
+        self.assertIsNone(ndi.decode_counter(np.zeros((40, 1920, 4), dtype=np.uint8)))
+
+    def test_counter_survives_a_black_picture(self):
+        # Fade to black covers the picture, never the counter rows (drawn after every layer).
+        self.assertEqual(ndi.decode_counter(counter_frame(4242, picture=(0, 0, 0))), 4242)
+
+    def test_receive_writes_qa_identity_per_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            frames = [(i, counter_frame(500 + i, W, H).tobytes(), (100 * FPS + i) * TICKS // FPS) for i in range(3)]
+            summary = ndi.receive(FakeNdi(frames), 'p', directory, seconds=1.0, clock=StepClock())
+            rows = [json.loads(line) for line in pathlib.Path(summary['ndjson']).read_text().splitlines()]
+            self.assertEqual([r['qaIdentity'] for r in rows], [500, 501, 502])
 
 if __name__ == '__main__':
     unittest.main()

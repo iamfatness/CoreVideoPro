@@ -649,6 +649,174 @@ Check 'camera serving proof from Get-Content lines serializes at depth 8 and nam
   Assert ($null -eq (Get-DrillCameraServingProof -ServeLines @() -ExpectedDll $dll)) 'proof from no lines'
 }
 
+# ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
+$ftbTemp = Join-Path ([IO.Path]::GetTempPath()) ('outputs-drill-ftb-test-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $ftbTemp
+Check 'GraphicsFtb sets the graphics env only for the launch' {
+  $names = $script:DrillLaunchEnvironmentNames
+  $plain = Get-DrillLaunchEnvironment -Out 'D:\CoreVideo-QA\drills\t'
+  Assert (-not $plain.Contains('COREVIDEO_GRAPHICS_DOCUMENT_PATH') -and -not $plain.Contains('COREVIDEO_GRAPHICS_ASSET_ROOT')) 'graphics env without -GraphicsFtb'
+  Assert ($plain.COREVIDEO_QA_PROGRAM_COUNTER -eq '1' -and $plain.COREVIDEO_DELIVERY_TRACE_PATH -eq 'D:\CoreVideo-QA\drills\t\arrival-trace.bin') 'QA counters lost'
+  $ftb = Get-DrillLaunchEnvironment -Out 'D:\CoreVideo-QA\drills\t' -GraphicsFtb -ProbeMaxSessions 8
+  Assert ($ftb.COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq 'D:\CoreVideo-QA\drills\t\graphics\drill-show.json') $ftb.COREVIDEO_GRAPHICS_DOCUMENT_PATH
+  Assert ($ftb.COREVIDEO_GRAPHICS_ASSET_ROOT -eq 'D:\CoreVideo-QA\drills\t\graphics\assets') $ftb.COREVIDEO_GRAPHICS_ASSET_ROOT
+  Assert ($ftb.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS -eq '8') 'probe sessions'
+  foreach ($key in $ftb.Keys) { Assert ($names -contains $key) "$key is not restored after the launch" }
+  $saved = @{}; foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+  try {
+    [Environment]::SetEnvironmentVariable('COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'C:\owner\graphics\default.json', 'Process')
+    [Environment]::SetEnvironmentVariable('COREVIDEO_GRAPHICS_ASSET_ROOT', $null, 'Process')
+    $seen = Invoke-DrillWithEnvironment -Names $names -Values $ftb -Action {
+      [ordered]@{ doc = $env:COREVIDEO_GRAPHICS_DOCUMENT_PATH; assets = $env:COREVIDEO_GRAPHICS_ASSET_ROOT; counter = $env:COREVIDEO_QA_PROGRAM_COUNTER }
+    }
+    Assert ($seen.doc -eq $ftb.COREVIDEO_GRAPHICS_DOCUMENT_PATH -and $seen.assets -eq $ftb.COREVIDEO_GRAPHICS_ASSET_ROOT -and $seen.counter -eq '1') "launch saw $($seen.doc) / $($seen.assets)"
+    Assert ($env:COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq 'C:\owner\graphics\default.json') 'document path not restored after the launch'
+    Assert ($null -eq [Environment]::GetEnvironmentVariable('COREVIDEO_GRAPHICS_ASSET_ROOT', 'Process')) 'asset root left set after the launch'
+    Assert ($null -eq [Environment]::GetEnvironmentVariable('COREVIDEO_QA_PROGRAM_COUNTER', 'Process') -or $saved['COREVIDEO_QA_PROGRAM_COUNTER']) 'QA counter leaked'
+    $inherited = Invoke-DrillWithEnvironment -Names $names -Values $plain -Action { $env:COREVIDEO_GRAPHICS_DOCUMENT_PATH }
+    Assert ($null -eq $inherited) 'a plain launch inherited a graphics document path'
+    $threw = $false
+    try { Invoke-DrillWithEnvironment -Names $names -Values $ftb -Action { throw 'launch failed' } } catch { $threw = $true }
+    Assert ($threw -and $env:COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq 'C:\owner\graphics\default.json') 'not restored after a failed launch'
+    $refused = $false
+    try { Invoke-DrillWithEnvironment -Names @('A') -Values ([ordered]@{ B = '1' }) -Action { } } catch { $refused = $true }
+    Assert $refused 'a variable outside the restore list was accepted'
+  } finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') } }
+}
+Check 'GraphicsFtb needs 120 s or more and puts NDI in the plan' {
+  Assert ((Test-DrillParameters -Seconds 119 -Out 'D:\x' -GraphicsFtb $true).Count -eq 1) '119 accepted'
+  Assert ((Test-DrillParameters -Seconds 120 -Out 'D:\x' -GraphicsFtb $true).Count -eq 0) '120 refused'
+  Assert ((Test-DrillParameters -Seconds 60 -Out 'D:\x').Count -eq 0) 'plain 60 refused'
+  $p = Get-DrillWorkloadPlan -WebcamSourceId 'capture:f4978a7f6d614c0d' -GraphicsFtb $true
+  Assert ($p.Ndi -and (($p.NdiDestinations -join '|') -eq 'ndi|ndi-graphics')) 'NDI not in the plan'
+  $q = Get-DrillWorkloadPlan -WebcamSourceId 'capture:f4978a7f6d614c0d'
+  Assert (-not $q.Ndi -and @($q.NdiDestinations | Where-Object { $_ }).Count -eq 0) 'NDI in a plain plan'
+}
+Check 'GraphicsFtb show document: Title row on the news-signal lower third and a Tile names row' {
+  $path = Join-Path $ftbTemp 'ftb\graphics\drill-show.json'
+  Write-DrillJsonFile -Path $path -Value (New-DrillGraphicsShow -TitleTemplateVersion 1)
+  $bytes = [IO.File]::ReadAllBytes($path)
+  Assert (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB)) 'BOM written'
+  $doc = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+  Assert ($doc.schemaVersion -eq 3 -and $doc.showId -eq 'outputs-drill') 'schema/showId'
+  Assert ((@($doc.playlist | ForEach-Object { $_.id }) -join '|') -eq 'drill-title|drill-tile-names') 'rows'
+  $title = $doc.playlist[0]
+  Assert ($title.kind -eq 'title' -and $title.templateId -eq 'news-signal-lower-third' -and $title.templateVersion -eq 1 -and $title.fields.name -eq 'Outputs drill') 'title row'
+  Assert ($doc.playlist[1].kind -eq 'tileNames' -and $null -eq $doc.playlist[1].PSObject.Properties['sceneTies']) 'tile names row (no scene tie)'
+  Assert ([IO.File]::ReadAllText($path) -match '"cues":\s*\[\s*\]' -and [IO.File]::ReadAllText($path) -match '"variants":\s*\[\s*\]') 'empty lists must stay JSON arrays'
+  Assert ($doc.soloNamesMigrated2 -and $doc.tileNamesMigrated) 'migration flags'
+}
+Check 'graphic box from the installed template follows the core placement rule' {
+  $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+  $t = Read-DrillTitleTemplate (Join-Path $repoRoot 'native\resources\graphics-packs\news-signal\templates\lower-third.json')
+  Assert ($t.TemplateVersion -ge 1 -and $t.Anchor -eq 'lower-left') "template $($t.TemplateVersion) $($t.Anchor)"
+  $box = Get-DrillGraphicBox -Template $t -Width 1920 -Height 1080
+  Assert ((($box.x, $box.y, $box.width, $box.height) -join ',') -eq '96,920,1080,96') (($box.Values) -join ',')
+  $uhd = Get-DrillGraphicBox -Template $t -Width 3840 -Height 2160
+  Assert ((($uhd.x, $uhd.y, $uhd.width, $uhd.height) -join ',') -eq '192,1840,2160,192') (($uhd.Values) -join ',')
+  $right = [pscustomobject]@{ BoundsWidth = 192; BoundsHeight = 192; Anchor = 'upper-right'; X = -64; Y = 48; Scale = 1 }
+  $bug = Get-DrillGraphicBox -Template $right -Width 1920 -Height 1080
+  Assert ((($bug.x, $bug.y, $bug.width, $bug.height) -join ',') -eq '1664,48,192,192') (($bug.Values) -join ',')
+  $missing = $false; try { $null = Read-DrillTitleTemplate (Join-Path $ftbTemp 'no-pack.json') } catch { $missing = $_.Exception.Message -match 'packs' }
+  Assert $missing 'a missing pack template was not refused by name'
+}
+function New-FtbActions {
+  @{
+    show   = @{ utc = '2026-12-02T10:00:10.000Z'; frameBefore = 1000; firstDrawFrame = 1006 }
+    ftbOn  = @{ utc = '2026-12-02T10:00:40.000Z'; frameBefore = 2800; seenFrame = 2812; seenOpacity = 0.5; oneFrame = 2825 }
+    ftbOff = @{ utc = '2026-12-02T10:01:10.000Z'; frameBefore = 4600; seenFrame = 4610; seenOpacity = 0.6 }
+    hide   = @{ utc = '2026-12-02T10:01:40.000Z'; frameBefore = 6400; goneFrame = 6420 }
+  }
+}
+$ftbBox = [ordered]@{ x = 96; y = 920; width = 1080; height = 96 }
+Check 'GraphicsFtb timeline writes intervals.json with frame numbers' {
+  $doc = New-DrillFtbIntervals -Actions (New-FtbActions) -Fps 60 -Bounds $ftbBox -Outputs @('Program recording', 'NDI Program', 'NDI key')
+  Assert (@($doc.planProblems).Count -eq 0) ('plan problems: ' + (@($doc.planProblems) -join '; '))
+  $show = 1005.5 / 60; $on = 2801.5 / 60; $off = 4600.5 / 60; $hide = 6400.5 / 60
+  $near = { param($a, $b) [Math]::Abs([double]$a - [double]$b) -lt 1e-6 }
+  Assert (@($doc.graphicOn).Count -eq 2) 'two graphic-on windows'
+  Assert ((& $near $doc.graphicOn[0].start $show) -and (& $near $doc.graphicOn[0].end $on)) 'graphic-on 1'
+  Assert ((& $near $doc.graphicOn[1].start $off) -and (& $near $doc.graphicOn[1].end $hide)) 'graphic-on 2'
+  Assert ($doc.graphicOn[0].bounds.y -eq 920) 'bounds'
+  # Steady: 300 ms after the frame where opacity read 1 (2825) plus the 4-frame margin, to the frame before FTB off.
+  Assert (@($doc.ftbSteady).Count -eq 1 -and (& $near $doc.ftbSteady[0].start (2829.5 / 60 + 0.3)) -and (& $near $doc.ftbSteady[0].end $off)) "steady $($doc.ftbSteady[0].start)..$($doc.ftbSteady[0].end)"
+  Assert ((@($doc.edges | ForEach-Object { $_.kind }) -join '|') -eq 'show|ftbOn|ftbOff|hide') 'edges'
+  Assert (@($doc.transitions | Where-Object { [Math]::Abs(($_.end - $_.start) - 0.5) -gt 1e-6 }).Count -eq 0) 'every transition is 0.5 s'
+  Assert ($doc.actions.ftbOn.frameBefore -eq 2800 -and $doc.actions.show.utc -eq '2026-12-02T10:00:10.000Z' -and $doc.actions.hide.goneFrame -eq 6420) 'actions keep wall time and frame numbers'
+  Assert ((@($doc.outputs | ForEach-Object { "$($_.name)=$($_.fps)" }) -join '|') -eq 'Program recording=60/1|NDI Program=60/1|NDI key=60/1') 'outputs fps'
+  $path = Join-Path $ftbTemp 'ftb\graphics\intervals.json'
+  Write-DrillJsonFile -Path $path -Value $doc
+  if (-not $SkipPython) {
+    $python = (Get-Command python -ErrorAction Stop).Source
+    $verdictScript = (Join-Path $PSScriptRoot 'graphics-ftb-verdict.py').Replace('\', '/')
+    $code = "import importlib.util,json,sys;s=importlib.util.spec_from_file_location('v',r'$verdictScript');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);" +
+            "p=m.parse_intervals(json.load(open(sys.argv[1],encoding='utf-8')));print(json.dumps([p['transitionSeconds'],len(p['ftbSteady']),len(p['graphicOn']),str(p['fps']['NDI key'])]))"
+    $out = & $python -c $code $path
+    Assert ($LASTEXITCODE -eq 0) "graphics-ftb-verdict.py refused the drill's intervals.json: $out"
+    Assert (([string]$out).Trim() -eq '[2.0, 1, 2, "60"]') "verdict parse (transition s, steady, graphic-on, key fps): $out"
+  }
+}
+Check 'GraphicsFtb plan problems hold the key, never PASS it' {
+  $a = New-FtbActions; $a.hide.goneFrame = 6440
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit may outlast') 'slow exit not reported'
+  $a = New-FtbActions; $a.ftbOn.Remove('seenFrame'); $a.ftbOn.Remove('seenOpacity'); $a.ftbOn.oneFrame = 2830
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'fade may outlast') 'unproven fade not reported'
+  $a = New-FtbActions; $a.ftbOn.Remove('oneFrame')
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  Assert (@($doc.ftbSteady).Count -eq 0 -and (@($doc.planProblems) -match 'never read 1')) 'steady window without opacity 1'
+  $a = New-FtbActions; $a.show.firstDrawFrame = 990
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  Assert (@($doc.graphicOn).Count -eq 1 -and (@($doc.planProblems) -match 'frame numbers disagree')) 'first draw before the Show accepted'
+  $a = New-FtbActions; $a.ftbOff.seenOpacity = 1.0; $a.ftbOff.seenFrame = 4640
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'stay black') 'late fade back not reported'
+  $a = New-FtbActions; $a.Remove('hide')
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  Assert (@($doc.graphicOn).Count -eq 1 -and (@($doc.planProblems) -match 'Hide: not performed')) 'missing hide'
+}
+Check 'NDI source names: exact host match, NetBIOS prefix, otherwise refused' {
+  Assert ((Select-DrillNdiSourceName -Found @('OTHER (Program)', 'STUDIO-PC (Program)') -ProgramName 'Program' -Machine 'studio-pc') -eq 'STUDIO-PC (Program)') 'exact'
+  Assert ((Select-DrillNdiSourceName -Found @('STUDIO-WORKSTATION-01 (Program Graphics)') -ProgramName 'Program Graphics' -Machine 'STUDIO-WORKSTAT') -eq 'STUDIO-WORKSTATION-01 (Program Graphics)') 'netbios prefix'
+  $refused = $false; try { $null = Select-DrillNdiSourceName -Found @('OTHER (Program)') -ProgramName 'Program' -Machine 'STUDIO-PC' } catch { $refused = $_.Exception.Message -match 'OTHER \(Program\)' }
+  Assert $refused 'another machine''s source accepted'
+  $s = [pscustomobject]@{ outputSenderSession = [pscustomobject]@{ senders = @([pscustomobject]@{ destination = 'ndi-graphics'; runtimeDetail = 'ndi connections=0 program="Program Graphics" groups="" instance=1 video=graphics-key-bgra-straight-alpha' }) } }
+  Assert ((Get-DrillNdiProgramName $s 'ndi-graphics') -eq 'Program Graphics') 'program name from runtimeDetail'
+  Assert ($null -eq (Get-DrillNdiProgramName $s 'ndi')) 'absent sender'
+}
+function Add-NdiSenders($Envelope, [string]$KeyStatus = 'live', [string]$ProgramVideo = 'program-nv12', [switch]$NoKey) {
+  $e = $Envelope
+  $e.snapshot.outputSenderSession.senders[0] | Add-Member -NotePropertyName status -NotePropertyValue 'live' -Force
+  $e.snapshot.outputSenderSession.senders += [pscustomobject]@{ destination = 'ndi'; status = 'live'; framesSent = 900; retryCount = 0; fps = 60; runtimeDetail = "ndi program=""Program"" video=$ProgramVideo" }
+  if (-not $NoKey) { $e.snapshot.outputSenderSession.senders += [pscustomobject]@{ destination = 'ndi-graphics'; status = $KeyStatus; framesSent = 900; retryCount = 0; fps = 60; runtimeDetail = 'ndi program="Program Graphics" video=graphics-key-bgra-straight-alpha' } }
+  $e.snapshot.outputSenderSession.activeSenderCount = @($e.snapshot.outputSenderSession.senders).Count
+  return $e
+}
+Check 'GraphicsFtb readiness: the stream is judged apart from the NDI senders, which must be live' {
+  $ftbPlan = Get-DrillWorkloadPlan -WebcamSourceId 'capture:f4978a7f6d614c0d' -RecordingFolder 'D:\CoreVideo-QA\drills\t\recordings' -GraphicsFtb $true
+  $r = Test-DrillReadiness -Envelope (Add-NdiSenders (New-Envelope)) -Plan $ftbPlan
+  Assert $r.Ready ('not ready: ' + ($r.Reasons -join '; '))
+  Assert (-not (Test-DrillReadiness -Envelope (Add-NdiSenders (New-Envelope)) -Plan $plan).Ready) 'a plain plan accepted three senders (its stream check changed)'
+  foreach ($case in @(@{ KeyStatus = 'warning' }, @{ ProgramVideo = 'PREVIEW-THUMBNAIL' }, @{ NoKey = $true })) {
+    $r = Test-DrillReadiness -Envelope (Add-NdiSenders (New-Envelope) @case) -Plan $ftbPlan
+    Assert (-not $r.Ready -and ($r.Reasons -join ';') -match 'NDI') ("ready with " + ($case.Keys -join ','))
+  }
+  $slow = Add-NdiSenders (New-Envelope -Fps 50)
+  Assert ((((Test-DrillReadiness -Envelope $slow -Plan $ftbPlan).Reasons) -join ';') -match 'stream fps 50') 'slow stream hidden behind NDI'
+  $t = New-DrillThroughout -Plan $ftbPlan; $progress = @{}
+  Assert ($t.Contains('ndiHealthyThroughout') -and -not (New-DrillThroughout -Plan $plan).Contains('ndiHealthyThroughout')) 'ndi flag presence'
+  $null = Update-DrillThroughout -Throughout $t -Envelope (Add-NdiSenders (New-Envelope) -KeyStatus 'failed') -Plan $ftbPlan -Progress $progress -ElapsedMs 0
+  Assert (-not $t.ndiHealthyThroughout -and $t.streamHealthyThroughout) 'a failed key sender did not fail ndiHealthyThroughout alone'
+}
+Check 'GraphicsFtb finds the drill graphics in the snapshot' {
+  $s = [pscustomobject]@{ graphics = [pscustomobject]@{ instances = @(
+        [pscustomobject]@{ instanceId = 'playlist-drill-title'; programRevision = 3; visibility = 'on-air'; firstDrawSubmittedFrame = 1006 },
+        [pscustomobject]@{ instanceId = 'playlist-drill-tile-names'; programRevision = 0; visibility = 'hidden'; firstDrawSubmittedFrame = 0 }) } }
+  $title = Get-DrillFtbInstance $s 'drill-title'
+  Assert ($title.firstDrawSubmittedFrame -eq 1006 -and (Test-DrillFtbInstanceOnProgram $title)) 'title on Program'
+  Assert (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $s 'drill-tile-names'))) 'hidden tile names on Program'
+  Assert (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $s 'absent'))) 'absent row on Program'
+}
+Remove-Item -LiteralPath $ftbTemp -Recurse -Force -ErrorAction SilentlyContinue
+
 # ---------------------------------------------------------------- verdict aggregation (Python)
 if (-not $SkipPython) {
   Check 'verdict aggregation + offline judge orchestration (test_outputs_drill.py)' {

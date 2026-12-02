@@ -30,6 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 | `-CameraReceiver` | `native\build-dev\corevideo-shared-camera-receiver.exe` | build target `corevideo-shared-camera-receiver`; it is not in the installer |
 | `-SkipStream`, `-SkipVirtualCamera` | off | see below: skipping the camera means the run cannot PASS |
 | `-ProbeMaxSessions` | unset | 1..16; sets `COREVIDEO_ENCODER_PROBE_MAX_SESSIONS` for the launch (discovery depth only) to force a software-ISO spill; recorded in `drill.json` and the workload line |
+| `-GraphicsFtb` | off | graphics 1.3.0: a title on air and Fade to black, judged per frame on every output, plus NDI Program as an output; needs `-Seconds 120` or more, numpy and the NDI runtime. See the `-GraphicsFtb` section below |
 
 Local-only runs never call `transport.engine.set`: the capture engine is the
 Zoom media engine and the control is refused (HTTP 422) outside a meeting, while
@@ -229,6 +230,132 @@ printed as supplementary evidence only, outside the overall verdict.
 summary (#443), and #1030 extended its pass rule as follows.
 **Held frames (#1030):** a repeat is excused only when it repeats the immediately preceding picture at least 1 s (minus one frame period, the median packet interval clamped to 1/frameRate) after it AND the excused count equals that ISO's `heldFrames` in the finalized recording snapshot; the close-time tail hold is excused only as the file's last frame repeating the one before it when that ISO's `tailFrames` is 1 (a stall that runs through Stop); any other repeat fails, and an excused stall is reported on the row as `held=N, source stalled` with the longest arrival gap. The summary's `repeated=` column excludes excused repeats by design. Accepted narrow hole: a stale-stamped duplicate from upstream that lands in a hold's slot is pixel-identical to the hold, so it passes as that hold. A source stall by itself never counted as missing: the ISO judge expects only arrivals the trace OFFERED, so a stall (no arrivals) passed before held frames existed and still does (pinned by `test_iso_pixels.test_a_source_stall_without_holds_loses_no_arrival`); the stall shows in `coverage.maximumSourceArrivalGapMs`.
 
+## `-GraphicsFtb`: a graphic on air and Fade to black
+
+Graphics 1.3.0 Task 6.5. The owner ruled on 2026-11-30 that "the fade to black needs to be over everything".
+`-GraphicsFtb` adds a graphic and Fade to black (FTB) to the normal drill and judges them per frame on every output.
+The judges are `scripts/qa/ndi-receive.py` and `scripts/qa/graphics-ftb-verdict.py` from Task 6.4, and the
+intervals format is defined in the verdict script's header.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -Seconds 300 -GraphicsFtb
+```
+
+**Before launch.** The drill refuses to start without three things:
+- the installed `packs\news-signal\templates\lower-third.json`;
+- the NDI runtime (`NDI_RUNTIME_DIR_V6` or `_V5`);
+- numpy for the receiver.
+
+It also needs `-Seconds 120` or more.
+
+It then writes `<Out>\graphics\drill-show.json` (schema 3) with two rows:
+- `drill-title`: a Title row on `news-signal-lower-third`, pinned to the installed template version, with the text
+  "Outputs drill";
+- `drill-tile-names`: a Tile names row with no scene tie.
+
+`COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT` point at `<Out>\graphics` for the launch only.
+`Get-DrillLaunchEnvironment` builds the launch variables. `Invoke-DrillWithEnvironment` clears them, sets them,
+starts the app and puts every one back as soon as the app is found, also when the launch throws. So the owner's
+graphics document is never read or written.
+
+The timeline toggles only the title. The Tile names row stays hidden. While the lower third is on air it would be
+suspended ("Lower third hides tile names"), and a toggle on a suspended group shows it instead of hiding it. Every
+drill instance (`playlist-drill-*`) still counts for the Hide check, so a plate that appeared by itself would show on
+the key and fail it.
+
+The usual safety rules are unchanged:
+- the drill refuses to start while the app runs;
+- it launches detached through `StartCoreVideo.cmd`;
+- it restores the preferences byte for byte after the app exits (`transport.ndi.set` persists into them);
+- it never passes a `Get-Content` line to `ConvertTo-Json`. The JSON files are written from values the drill built
+  (`Write-DrillJsonFile`, UTF-8 without a BOM).
+
+**Outputs.** After the Take and before Record, the drill turns on `transport.ndi.set true` and
+`transport.ndi.graphicsKey.set true`. The NDI senders then share `outputSenderSession` with the stream:
+- the stream checks run on the other senders (`Get-DrillStreamProblems -ExcludeDestinations ndi,ndi-graphics`), and
+  exactly one of them must be active. Without `-GraphicsFtb` the check is unchanged.
+- readiness and the gating `ndiHealthyThroughout` flag require both NDI senders `live` with frames sent;
+- the Program sender's `runtimeDetail` must carry `video=program-` (never the preview thumbnail);
+- the key sender's `runtimeDetail` must carry `video=graphics-key-bgra`.
+
+At shutdown the drill sends FTB off, then the key off, then NDI off, before the close-guard wait.
+
+**Captures.** After "Outputs ready" the drill finds the two NDI sources and starts one capture for each.
+- **Names.** The program names come from each sender's `runtimeDetail program="..."`. `ndi-find.py` then finds
+  `<COMPUTERNAME> (<name>)`, or the one source whose machine part starts with this host's name.
+- **Captures.** Each `ndi-receive.py` runs for 45 + 100 + 15 + 30 s and writes per-frame summaries, never raw frames.
+  Each must deliver a first frame within 20 s, or the run stops before any graphic goes on air. Both start before the
+  first window and stop past the last one.
+- **The title's box.** The key receiver gets `--bounds <Out>\graphics\key-bounds.json`. `intervals.json` is written
+  after the timeline, so the receiver cannot read it.
+- **Where the box comes from.** It is the installed template's `bounds` and `defaultPlacement`, placed by the core's
+  own rule (`GraphicsInstances::revisionRect`) at the Program size read from `programFrame.width/height`. That gives
+  `{x 96, y 920, width 1080, height 96}` at 1920x1080.
+- **Evidence.** The paths and pids go to `graphics\captures.json`, and the exit codes to
+  `graphics\ndi-receivers.json`.
+- **NDI Program identities.** The NDI Program capture now records `qaIdentity` per frame. That is the Program QA
+  counter read at rows 16 and height-16, by the same rule as `recording-pixel-verdict.py`.
+
+**Timeline.** It is counted from the start of the measured interval, after the 45 s settle:
+- +10 s: `graphics.row.toggle [drill-title]`;
+- +40 s: `transport.ftb.set true`, which the shell always sends with `durationMs` 300;
+- +70 s: `transport.ftb.set false`;
+- +100 s: the title is hidden with the same toggle, refused if the title is not on Program.
+
+For each action the drill reads `programFrame.frameNumber` just before sending it. It then polls the snapshot every
+20 ms, for 5 s at most, for:
+- Show: the title's `firstDrawSubmittedFrame`;
+- FTB on: the first snapshot with the fade under way, and the first reading `programBlackoutOpacity` 1;
+- FTB off: the first snapshot with the fade back under way;
+- Hide: the first snapshot with no `playlist-drill-*` instance on Program.
+
+Each action's wall time and frame numbers go to `graphics\intervals.json` under `actions`.
+
+**intervals.json** (`New-DrillFtbIntervals`). Times are on the compositor's frame clock: second = frame number / fps,
+the clock of `programFrame.timestampMs`. Window edges sit on half frames. A snapshot frame can trail the rendered frame
+by up to the Program buffer plus one tick, so every bound read from a snapshot is widened by 4 frames on the unsafe side.
+- `edges`: one each for Show, FTB on, FTB off and Hide.
+- `transitions`: one 0.5 s transition starting at each edge (the verdict's cap), 2 s in all over a judged span of about
+  90 s.
+- `graphicOn`: [Show, FTB on) and [FTB off, Hide), each with the title's box. The Show edge is the title's first composed
+  frame.
+- `ftbSteady`: from 300 ms after the frame where the opacity read 1 (plus the margin) to the last frame rendered before
+  FTB off was sent.
+- `outputs[].fps`: `<programFrame.fps>/1`. The core's output rate is an integer, and the NDI senders declare `fps*1000/1000`.
+- `offsets`: left empty here. The judge fills them in from each output's own pixels (below).
+- `planProblems`: filled when a fade or exit cannot be proven to fit its 0.5 s transition, or an observation is missing.
+  The judge then holds the key NOT JUDGED, unless the key failed inside an FTB-steady window, which no transition
+  touches. A window that cannot be built leaves the verdict nothing to judge, which is NOT JUDGED too.
+
+**Judging** (`outputs-drill-judge.py`, offline).
+- **NDI Program** is an output row judged by its QA counter with zero tolerance, like the stream. Any invalid, repeated,
+  missing or reordered identity FAILs. It is NOT JUDGED when:
+  - the capture dropped a frame or did not complete;
+  - the capture does not span the whole graphics timeline.
+- **Placing each output on the frame clock.** The offset comes from the output's own counter:
+  - NDI Program: the median of identity / fps - NDI timestamp over every frame;
+  - the key: the same offset, since it comes from the same sender clock and is frame-matched to Program;
+  - the Program recording and the stream: the first 120 frames' identity / fps - presentation time.
+
+  If any frame deviates by more than half a frame, that output is NOT JUDGED. The largest deviation is printed.
+- **The verdict.** `graphics-ftb-verdict.py` then judges, from `judges\ftb-intervals.json`, the recording, the stream,
+  NDI Program and the key. Each gets an `FTB <output>` row.
+- **The virtual camera.** Its FTB row is NOT JUDGED: no full-frame capture of the virtual camera exists, and
+  `corevideo-shared-camera-receiver` keeps only the counter (and at most 256 picture points), while the FTB rule judges
+  every pixel. **So a `-GraphicsFtb` run with the camera can never PASS overall today.** Without the camera, Program and
+  the stream are UNBOUNDED, so no `-GraphicsFtb` configuration can PASS until a full-frame camera capture exists.
+- **Overall.** The overall PASS needs every FTB row and NDI Program to PASS.
+- **Summary.** `summary.txt` prints each capture's `maxStepMs` and `minStepMs`, and each output's frame-clock deviation.
+  Read them on the first real capture for timestamp jitter.
+
+**Not yet proven.** Task 7.2 runs `-GraphicsFtb` live, on the owner's go; it has not run. In particular these are
+unverified:
+- the NDI source names on the owner's network;
+- the snapshot cadence, which decides whether the fades and the exit can be proven inside their 0.5 s transitions
+  (`planProblems`);
+- the sender timestamp jitter;
+- the 30 s receiver start allowance.
+
 ## Tests
 
 ```powershell
@@ -250,6 +377,10 @@ The PowerShell test covers:
   any gating flag; an encoder-path change is reported; `Get-DrillEncoderCost`
   and the cost record give null, not 0, for anything unmeasured.
 - The close-guard predicate.
+- `-GraphicsFtb`: the graphics variables are set for the launch only and restored (also after a failed launch); the
+  show document; the title's box from the template; `intervals.json` from sample observations, parsed by
+  `graphics-ftb-verdict.py` itself; the plan problems for a slow fade or exit or a missing observation; the NDI
+  source-name choice; readiness with the NDI senders, including that a plain run's stream check is unchanged.
 - When dotnet and an installed app are present, the installed app's own
   `ProductionOutputPreferencesSerializer`, loaded by reflection through
   `scripts/qa/outputs-drill-prefs-probe`. It must load the patched profile and
@@ -257,7 +388,12 @@ The PowerShell test covers:
 
 It then runs the Python tests: verdict aggregation, plus the offline
 orchestration on synthetic 1080p60 videos, a synthetic trace, synthetic OS
-camera NDJSON and admission samples, decoded by the real judges.
+camera NDJSON and admission samples, decoded by the real judges. For
+`-GraphicsFtb` they cover the NDI Program identity row, the frame-clock offsets,
+the FTB rows (an FTB FAIL fails the drill, the camera row is NOT JUDGED), and an
+end-to-end run with lossless synthetic recordings and NDI captures through the
+real `graphics-ftb-verdict.py`. `scripts/qa/test_graphics_ftb_verdict.py` covers
+the receiver's `qaIdentity`.
 
 ## Not yet proven
 

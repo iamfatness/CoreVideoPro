@@ -7,7 +7,8 @@ Program source (judged for black under Fade to black) and the NDI graphics key
 Every received frame is measured as it arrives (numpy, vectorised) and one
 line is appended to <out>/<source>.ndjson:
   {index, timecode, timestamp, width, height, fourcc, frameRateN, frameRateD,
-   maxLumaOutsideCounters, maxAlpha, maxAlphaInBounds, maxAlphaOutsideBounds}
+   maxLumaOutsideCounters, maxAlpha, maxAlphaInBounds, maxAlphaOutsideBounds,
+   qaIdentity}
   timecode, timestamp    the sender's raw 100 ns NDI values;
   fourcc                 BGRA or BGRX as received;
   frameRateN, frameRateD the sender's declared frame rate (the judge's frame
@@ -19,7 +20,14 @@ line is appended to <out>/<source>.ndjson:
   maxAlpha               the largest alpha byte in the frame;
   maxAlphaInBounds       one value per --bounds box, in order (null for a box
                          that lies off the frame); a box is clipped to the frame;
-  maxAlphaOutsideBounds  the largest alpha outside every box.
+  maxAlphaOutsideBounds  the largest alpha outside every box;
+  qaIdentity             the Program QA counter (COREVIDEO_QA_PROGRAM_COUNTER):
+                         the 32-bit compositor frame number in the 36-cell bands
+                         of the top and bottom 32 rows, read at rows 16 and
+                         height-16 exactly as recording-pixel-verdict.py reads a
+                         recording (cell centres, limited-range Y < 64 / > 192,
+                         guard cells 0 and 35 light on top), or null when the
+                         bands do not decode (a key, a frame without counters).
 Max Y <= 18 is the same test as every pixel Y <= 18, and max alpha 0 the same
 as every alpha 0, so the verdict judges each frame from this line.
 
@@ -206,6 +214,36 @@ def summarize_frame(pixels, boxes):
             'maxAlphaInBounds': inside, 'maxAlphaOutsideBounds': int(outside.max())}
 
 
+COUNTER_CELLS = 36
+COUNTER_SAMPLE_ROW = 16      # recording-pixel-verdict.py crops rows 16 and height - 16
+
+
+def decode_counter(pixels):
+    """The Program QA counter identity of an (h, w, 4) BGRA frame, or None.
+    Same rule as recording-pixel-verdict.decode_rows, on exact limited-range Y."""
+    height, width = pixels.shape[0], pixels.shape[1]
+    cell = (width // COUNTER_CELLS) & ~1
+    if height < 2 * COUNTER_ROWS or cell < 4:
+        return None
+    xs = np.arange(COUNTER_CELLS) * cell + cell // 2
+    rows = pixels[[COUNTER_SAMPLE_ROW, height - COUNTER_SAMPLE_ROW]][:, xs, :].astype(np.int64)
+    weight = 2126 * rows[:, :, 2] + 7152 * rows[:, :, 1] + 722 * rows[:, :, 0]
+    luma = LIMITED_BLACK_Y + 219 * weight / WEIGHT_SCALE
+    top, bottom = luma[0], luma[1]
+    identity = 0
+    for index in range(COUNTER_CELLS):
+        t, b = top[index], bottom[index]
+        if not ((t < 64 and b > 192) or (t > 192 and b < 64)):
+            return None
+        bit = t > 192
+        if index in (0, 1, 34, 35):
+            if bit != (index in (0, 35)):
+                return None
+        elif bit:
+            identity |= 1 << (index - 2)
+    return identity
+
+
 def frame_pixels(frame):
     """A zero-copy (h, w, 4) view of an NDI video frame (row stride honoured)."""
     row = frame.xres * 4
@@ -268,6 +306,7 @@ def receive(lib, source, out_dir, seconds, clock=time.monotonic, boxes=(), raw=F
                                 'timestamp': frame.timestamp, 'width': frame.xres, 'height': frame.yres,
                                 'fourcc': fourcc, 'frameRateN': frame.frame_rate_N, 'frameRateD': frame.frame_rate_D}
                         line.update(summarize_frame(pixels, boxes))
+                        line['qaIdentity'] = decode_counter(pixels)
                         if raw_file:
                             summary['rawBytes'] += write_raw(raw_file, pixels)
                         index.write(json.dumps(line) + '\n')
