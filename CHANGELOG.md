@@ -8,55 +8,62 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 First Apple Silicon release of the native macOS app. This is its own version line,
 independent of the Windows 1.0.0 below (macOS 13+, arm64 only; no Intel
-build). Acceptance by the owner is pending: see `docs/qa/macos-1.0-owner-acceptance.md`.
+build). It is not yet qualified or released, and acceptance by the owner is pending:
+see `docs/qa/macos-1.0-owner-acceptance.md`.
+
+**The Mac has no Program buffer.** Windows holds a few finished Program frames to absorb
+a late render. The Mac does not, so nothing absorbs one, and a buffer underrun count of
+zero on a Mac says nothing about frame delivery.
 
 ### Added
 
-- **Live production on the Mac.** Take with Fade or Cut and rollback when the transition
-  cannot start; Fade to Black that fades to true black and restores; keyboard Space /
-  Cmd+Return / Cmd+Shift+B (Space typed into a text field does not Take); remote-control
-  footer and health line.
-- **Native media core.** Metal compositor, AVFoundation/VideoToolbox recording with ISO
-  recordings, CoreAudio, AVFoundation camera and ScreenCaptureKit capture, RTMP output
-  (now compiled and built in CI; needs an external FFmpeg), and Zoom ingest through the separately signed Zoom engine.
-- **Local control API on `127.0.0.1:8011`** with the Windows contract (Take, Fade to Black,
-  Record, Stream, scene select/list). LAN access needs `COREVIDEO_HTTP_LAN=1` and
-  `COREVIDEO_CONTROL_TOKEN`. The Companion module accepts both PascalCase and camelCase
-  manifests.
-- **Signed, notarized .pkg** (the only Mac installer since 2026-11-15; no DMG) from `scripts/release-macos.sh` (rehearsal builds are marked
-  `-UNNOTARIZED` and cannot overwrite a release). The script runs the full native test
-  suite on the release core, including the `realtime` AVF timing tests CI excludes, and
-  stops the release on any failure. FFmpeg is not bundled; Homebrew and
-  MacPorts installs are found automatically, including from a Finder launch.
-- **Quit protection.** Cmd+Q while recording or streaming asks first, finishes the files so
-  the recording stays playable, and falls back to a standalone panel when the main window
-  is closed.
-
-### Fixed
-
-- The main window is single-instance: File > New Window is gone, and a Dock click or
-  reopen brings the existing window forward. Opening a second main window used to
-  re-run startup, overwriting live settings and launching a second media core that
-  orphaned the first, possibly mid-recording.
-- Companion/WebSocket feedback no longer freezes while a menu is open, the window is
-  being resized, or the app is finishing files on quit.
-
-- Quit-confirmation panel (main window closed) now has real margins around its card instead
-  of sitting flush to the panel edge.
-- A native build configured with the AVFoundation encoder and dev adapters but
-  `COREVIDEO_STUB=ON` no longer fails to link.
-- `release-macos.sh` no longer deletes the previous release before the new one is moved in.
+- **Live production.** Take with Cut, Fade, Dip or Wipe; Fade to Black. On the Studio tab,
+  Space or Cmd+Return Takes and Cmd+Shift+B toggles Fade to Black (typing in a text field
+  does not Take).
+- **10 show inputs** from Zoom guests, cameras and capture devices, screens and windows,
+  stills and media clips, with a multiview that can pop out to a second display.
+- **Native media core.** Metal compositor, CoreAudio, AVFoundation camera capture,
+  ScreenCaptureKit screen and window capture, and Zoom through a separately signed Zoom
+  engine.
+- **Recording** in H.264 or H.265, with ISO recordings of up to 8 inputs.
+- **Streaming** to RTMP/RTMPS, SRT and HLS, in H.264 at 30 fps. FFmpeg is included in
+  the app, so nothing needs to be installed.
+- **NDI output** of Program. Needs the NDI runtime installed on your Mac (NDI Tools); it
+  is not included in the app. There is no NDI graphics key.
+- **Virtual camera** ("CoreVideo Pro Camera") that offers Program to other apps, with
+  framer and mirror options. macOS asks you to approve it, and the app must be in
+  Applications.
+- **CoreVideo Tiles** walls, edited in Scenes.
+- **Colour grading** per source, and a Program Look for sources without their own grade.
+- **Graphics playout.** Playlist with Cue, Show and Hide, an On Air strip, Shot Layouts,
+  F-key hotkeys, and tables and crawls made from a data file.
+- **Social review** of YouTube and Twitch chat before it goes on air, using your own
+  YouTube API key or Twitch app Client ID.
+- **Local control** over HTTP, WebSocket and OSC, open only to this Mac unless you enable
+  LAN access (HTTP and WebSocket are on port 8011; their LAN access needs
+  `COREVIDEO_HTTP_LAN=1` and `COREVIDEO_CONTROL_TOKEN`). Works with the Companion module.
+  Only 50 of the 110 control actions are available on the Mac so far.
+- **Quit protection.** Cmd+Q while recording or streaming asks first and finishes the
+  files before quitting, even if the main window is closed.
+- **Installer.** A signed, notarized `.pkg` (there is no DMG).
 
 ### Not yet on the Mac
 
-- Graphics designer and graphics operate surfaces.
-- Comms (Zoom talkback).
-- Social review.
-- Tiles and the multiview inspector.
-- Virtual camera.
-- Anything that needs the Windows-only WinUI shell.
-- SRT output and SRT/RTMP ingest. RTMP output is the only network output, and it needs an
-  external FFmpeg.
+- Program buffer (see above).
+- Graphics Builder and Designer.
+- The newer Windows graphics controls (1.2 and later), including the show palette editor,
+  the colour picker with eyedropper and a style pack picker.
+- More than 10 show inputs (Windows has 16).
+- Comms (Zoom talkback). The tab is hidden until it has passed a live test.
+- Browser sources and browser overlays.
+- SRT and RTMP ingest.
+- NDI receive.
+- System audio capture. A loopback device such as BlackHole can be chosen as an input.
+- Crash report upload.
+- Stream codec and frame rate choices.
+- Live captions: there is no transcription source.
+- The input inspector beside the multiview (the Sources page shows each input's details).
+- Scene automation.
 
 ## [Unreleased]
 
