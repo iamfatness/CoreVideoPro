@@ -605,12 +605,22 @@ let lastFrameSample = null;
 let senderSnapshot = null;
 // Last polled values of the two stream-stage loss counters. Diagnostic only:
 // nothing below gates on them.
-let lastStageCounters = { coalescedFrames: null, framesPacerRejected: null, framesSent: 0 };
+let lastStageCounters = { coalescedFrames: null, framesPacerRejected: null, framesSent: 0,
+                          droppedSyncs: null, retryCount: null };
 function printStageCounters(receivedFrames) {
   const show = (value) => (value === null || value === undefined ? "n/a" : String(value));
+  // Below the Program rate the wall pacer refuses frames on purpose, so the
+  // count there includes intended decimation; at the Program rate every
+  // refusal is a frame that never reached the encoder.
+  const decimationNote = TARGET_FPS < PROGRAM_FPS
+    ? `, includes intended decimation below the ${PROGRAM_FPS}fps Program rate`
+    : "";
   console.log(`stage counts  : framesSent=${show(lastStageCounters.framesSent)} ` +
               `received=${show(receivedFrames)} coalesced=${show(lastStageCounters.coalescedFrames)} ` +
-              `pacerRejected=${show(lastStageCounters.framesPacerRejected)} (diagnostic, not gated)`);
+              `pacerRejected=${show(lastStageCounters.framesPacerRejected)} ` +
+              `(destination ${TARGET_FPS}fps${decimationNote}) ` +
+              `droppedSyncs=${show(lastStageCounters.droppedSyncs)} ` +
+              `retryCount=${show(lastStageCounters.retryCount)} (diagnostic, not gated)`);
 }
 // One row per poll: everything the slow-sink assertions are decided from.
 const samples = [];
@@ -795,7 +805,9 @@ try {
       bp: senderSnapshot?.backpressure ?? null,
     };
     lastStageCounters = { coalescedFrames: row.coalescedFrames, framesPacerRejected: row.framesPacerRejected,
-                          framesSent: row.framesSent };
+                          framesSent: row.framesSent,
+                          droppedSyncs: senderSnapshot?.asyncWorker?.droppedSyncs ?? null,
+                          retryCount: senderSnapshot?.retryCount ?? null };
     samples.push(row);
 
     if (senderSnapshot) {
