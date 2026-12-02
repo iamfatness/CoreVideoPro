@@ -970,10 +970,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // pictures from the tick grid; otherwise (a destination at the Program rate,
     // the raw path, an encoder timed by the destination fps) the wall pacer.
     const int tickRate = streamTickRate();
-    const bool due = useGpuDirect_ && tickRate > configuredFps_
+    const bool useTickGrid = useGpuDirect_ && tickRate > configuredFps_;
+    const bool due = useTickGrid
         ? programCadence_.shouldEncode(programClockTick(*frame), tickRate, configuredFps_)
         : videoFramePacer_.shouldWrite(elapsedMs, configuredFps_);
     if (!due) {
+      // Count wall-pacer refusals only: the tick grid's skips are the intended
+      // decimation for a destination slower than Program.
+      if (!useTickGrid) ++sender_.framesPacerRejected;
       sender_.status = hasWrittenVideo_ ? "live" : "starting";
       sender_.warning.clear();
       sender_.runtimeDetail = runtimeDetail_;
@@ -1114,6 +1118,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.lastResultCode = "recovered";
     sender_.lastError.clear();
     sender_.framesSent = sender_.audioFramesSent = 0;
+    sender_.framesPacerRejected = 0;
     sender_.bytesSent = sender_.audioBytesSent = 0;
     stdinBytesWritten_.store(0, std::memory_order_relaxed);
     return snapshot();

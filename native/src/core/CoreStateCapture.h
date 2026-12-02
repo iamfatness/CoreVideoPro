@@ -223,6 +223,7 @@ class CoreStateCapture {
   SnapshotCounter<typename decltype(MediaCore::renderWorkerSkippedSlots_)::value_type> renderWorkerSkippedSlots_;
   SnapshotCounter<typename decltype(MediaCore::renderWorkerWorkMaximumNs_)::value_type> renderWorkerWorkMaximumNs_;
   SnapshotCounter<typename decltype(MediaCore::renderWorkerWorkTotalNs_)::value_type> renderWorkerWorkTotalNs_;
+  SnapshotCounter<typename decltype(MediaCore::videoOutputCoalescedFrames_)::value_type> videoOutputCoalescedFrames_;
   SnapshotCounter<typename decltype(MediaCore::videoOutputWorkerCompletedTicks_)::value_type> videoOutputWorkerCompletedTicks_;
   SnapshotCounter<typename decltype(MediaCore::videoOutputWorkerGeneration_)::value_type> videoOutputWorkerGeneration_;
   SnapshotCounter<typename decltype(MediaCore::videoOutputWorkerLastProgressNs_)::value_type> videoOutputWorkerLastProgressNs_;

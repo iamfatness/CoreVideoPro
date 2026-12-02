@@ -24,6 +24,7 @@
 #include "core/ZoomBusRoster.h"
 #include "core/LockHoldGuardrail.h"
 #include "core/RenderTickPhases.h"
+#include "core/ProgramPublishCoalescing.h"
 #include "core/Protocol.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/SpeakerFloor.h"
@@ -7836,6 +7837,20 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
     ScopedLockHoldTimer holdTimer("video.gather", LockHoldGuardrail::kDefaultBudgetUs);
     const bool wanted = !outputDestinations_.empty() || virtualCameraEnabled_ ||
                         recordingStatus_ == "recording" || recordingStatus_ == "warning";
+    // Count Program frames replaced before this tick copied the latest one.
+    // programPublishSeq_ is bumped under coreMutex together with
+    // lastProgramFrame_, so the value read here belongs to the frame copied
+    // below. Counted only while an output is wanted; the sequence is tracked
+    // regardless so an idle stretch is never counted when outputs return.
+    {
+      const uint64_t publishSeq = programPublishSeq_.load(std::memory_order_acquire);
+      if (wanted) {
+        videoOutputCoalescedFrames_.fetch_add(
+            coalescedProgramFrames(lastVideoOutCopiedPublishSeq_, publishSeq),
+            std::memory_order_relaxed);
+      }
+      lastVideoOutCopiedPublishSeq_ = publishSeq;
+    }
     // Keep ticking one more time after the last destination goes away: the
     // senders are STOPPED by a sync() carrying no destinations, so returning
     // early the instant outputs clear would strand a live stream running.
