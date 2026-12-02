@@ -24,8 +24,7 @@ public sealed class GraphicsCommandGateway
     public GraphicsCommandGateway(IMediaCoreBridge bridge)
         : this(() => bridge.Running && bridge.Profile?.HasAvailableCapability("graphics-instances") == true, () => bridge.LastSnapshot,
             (commands, cancellation) => bridge.SyncAsync(commands, cancellationToken: cancellation),
-            new GraphicsPackageReader(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT") ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics")),
+            new GraphicsPackageReader(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT") ?? CoreVideoAppData.PathOf("graphics")),
             (keys, cancellation) => bridge.FetchGraphicsThumbnailsAsync(keys, cancellation)) { }
 
     /// <param name="fetch">Row thumbnail pixels (<c>graphics-template-thumbnail-fetch</c>, P2 Task 12); null when the transport has none.</param>

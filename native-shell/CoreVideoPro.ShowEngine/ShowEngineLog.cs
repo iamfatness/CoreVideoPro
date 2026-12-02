@@ -23,9 +23,11 @@ public sealed class ShowEngineLog
     /// <c>%LOCALAPPDATA%\CoreVideoPro\show-engine.log</c>. Injectable so tests never touch it.</param>
     public ShowEngineLog(string? path = null)
     {
+        // COREVIDEO_APP_DATA_DIR (CoreVideoAppData.RootVariable in MediaCore, which this project does not reference) moves the app
+        // folder for an isolated run such as the outputs drill.
         _path = path ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro",
+            Environment.GetEnvironmentVariable("COREVIDEO_APP_DATA_DIR") is { Length: > 0 } root ? root
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro"),
             "show-engine.log");
     }
 

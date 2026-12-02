@@ -21,9 +21,7 @@ public sealed class SourcesWorkspacePreferenceStore(string path) : ISourcesWorks
     /// <summary>Probes and tests point the store at an isolated file so they never touch the owner's real settings.</summary>
     public const string PathEnvironmentVariable = "COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH";
     public SourcesWorkspacePreferenceStore() : this(DefaultPath()) { }
-    internal static string DefaultPath() => Environment.GetEnvironmentVariable(PathEnvironmentVariable) is { Length: > 0 } overridePath ? overridePath : Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreVideoPro", "sources-workspace.json");
+    internal static string DefaultPath() => Environment.GetEnvironmentVariable(PathEnvironmentVariable) is { Length: > 0 } overridePath ? overridePath : CoreVideoPro.MediaCore.Services.CoreVideoAppData.PathOf("sources-workspace.json");
 
     public SourcesWorkspacePreferences Load()
     {

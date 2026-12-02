@@ -478,7 +478,7 @@ public sealed partial class GraphicsWorkspaceSession
     /// <summary>The graphics image folder this session uses (the show file service stages imported images there).</summary>
     public string AssetRootPath => AssetRoot;
     private string AssetRoot => _assetRoot ?? Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT") ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics");
+        CoreVideoAppData.PathOf("graphics");
 
     public async Task<bool> ImportDesignImageAsync(string path, CancellationToken cancellation = default)
     {

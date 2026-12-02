@@ -35,11 +35,7 @@ public static class CrashDumpScanner
 
     /// <summary>The folder the installer's WER LocalDumps keys point at when nothing else
     /// is configured: <c>%LOCALAPPDATA%\CoreVideoPro\crashes</c> (#433 / #1039).</summary>
-    public static string InstallerCrashDumpDirectory() =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro",
-            "crashes");
+    public static string InstallerCrashDumpDirectory() => CoreVideoAppData.PathOf("crashes");
 
     private const string LocalDumpsKeyPath = @"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps";
 
@@ -88,6 +84,8 @@ public static class CrashDumpScanner
     public static IReadOnlyList<string> ResolveDumpDirectories(
         Func<string, string?>? readConfiguredFolder = null)
     {
+        // An isolated run (COREVIDEO_APP_DATA_DIR, the outputs drill) lists only its own crash folder, never the owner's.
+        if (CoreVideoAppData.Overridden) return [InstallerCrashDumpDirectory()];
         readConfiguredFolder ??= ReadConfiguredDumpFolderFromRegistry;
         var folders = new List<string> { DefaultCrashDumpDirectory() };
         var anyConfigured = false;

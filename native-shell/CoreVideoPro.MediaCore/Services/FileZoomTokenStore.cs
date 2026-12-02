@@ -32,16 +32,24 @@ public sealed class FileZoomTokenStore : IZoomTokenStore
         _decrypt = decrypt;
     }
 
-    public static string DefaultTokenStorePath()
-    {
-        var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro");
-        return Path.Combine(root, "zoom-oauth.json");
-    }
+    /// <summary>Points the token file elsewhere (final fix round 2: the outputs drill in a meeting names the owner's file, read-only).</summary>
+    public const string PathVariable = "COREVIDEO_ZOOM_TOKEN_PATH";
+    /// <summary>"1": the store reads the file but never writes it; a refreshed or new token lives in memory for this run only.</summary>
+    public const string ReadOnlyVariable = "COREVIDEO_ZOOM_TOKEN_READ_ONLY";
+
+    public static bool ReadOnlyFromEnvironment => Environment.GetEnvironmentVariable(ReadOnlyVariable) == "1";
+
+    /// <summary>When true, <see cref="SaveAsync"/> and <see cref="ClearAsync"/> never touch the file: the run keeps its tokens in memory.</summary>
+    public bool ReadOnly { get; init; }
+    private ZoomOAuthTokens? _memory;
+    private bool _memoryCleared;
+
+    public static string DefaultTokenStorePath() =>
+        Environment.GetEnvironmentVariable(PathVariable) is { Length: > 0 } path ? path : CoreVideoAppData.PathOf("zoom-oauth.json");
 
     public async Task<ZoomOAuthTokens?> LoadAsync(CancellationToken cancellationToken = default)
     {
+        if (ReadOnly && (_memory is not null || _memoryCleared)) return _memory;
         if (!File.Exists(_filePath))
         {
             return null;
@@ -74,7 +82,7 @@ public sealed class FileZoomTokenStore : IZoomTokenStore
             // decrypt delegate unchanged. When an encrypt delegate is configured,
             // re-save so the secrets land encrypted at rest. A failed rewrite must
             // never lose a working token, so it is best-effort.
-            if (_encrypt is not null &&
+            if (_encrypt is not null && !ReadOnly &&
                 (WasStoredPlaintext(parsed.AccessToken, tokens.AccessToken) ||
                  WasStoredPlaintext(parsed.RefreshToken, tokens.RefreshToken)))
             {
@@ -98,6 +106,7 @@ public sealed class FileZoomTokenStore : IZoomTokenStore
 
     public async Task SaveAsync(ZoomOAuthTokens tokens, CancellationToken cancellationToken = default)
     {
+        if (ReadOnly) { _memory = tokens; _memoryCleared = false; return; }
         Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
         var stored = new StoredTokens
         {
@@ -111,6 +120,7 @@ public sealed class FileZoomTokenStore : IZoomTokenStore
 
     public Task ClearAsync(CancellationToken cancellationToken = default)
     {
+        if (ReadOnly) { _memory = null; _memoryCleared = true; return Task.CompletedTask; }
         try
         {
             if (File.Exists(_filePath))

@@ -221,9 +221,7 @@ public sealed partial class MainWindow : Window
         adapter = null;
         try
         {
-            var folder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CoreVideoPro");
+            var folder = CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
             var store = new ShowConfigStore(folder);
             _ohgConfigFolder = folder;
             _ohgEffectiveConfigPath = Path.Combine(folder, EffectiveConfigFileName);
@@ -540,9 +538,7 @@ public sealed partial class MainWindow : Window
 
                     case OhgConfigApplySteps.Materialize:
                     {
-                        var folder = _ohgConfigFolder ?? Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "CoreVideoPro");
+                        var folder = _ohgConfigFolder ?? CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
                         _ohgConfigFolder = folder;
                         _ohgEffectiveConfigPath ??= Path.Combine(folder, EffectiveConfigFileName);
                         Directory.CreateDirectory(folder);

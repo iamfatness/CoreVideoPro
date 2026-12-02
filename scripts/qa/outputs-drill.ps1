@@ -20,14 +20,21 @@
   and finalized before WM_CLOSE (the shell's close guard would otherwise prompt
   and activate its window).
 
-  Owner data (final review I6, owner rule "probes and tests never touch real
-  settings"): the drill never reads, patches, backs up or restores anything in
-  the owner's %LOCALAPPDATA%\CoreVideoPro. It launches the app on a fresh profile
+  Owner data (final review I6 and fix round 2, owner rule "probes and tests
+  never touch real settings"): neither the drill nor the app it launches writes
+  anything in the owner's %LOCALAPPDATA%\CoreVideoPro, and the drill script reads
+  nothing there. The one owner read: with -RemoteIds the app reads the owner's
+  zoom-oauth.json READ-ONLY to join the meeting (Sign in with Zoom is required
+  to join; COREVIDEO_ZOOM_TOKEN_READ_ONLY=1 keeps a refreshed token in memory and
+  never writes the file). It launches the app on a fresh profile
   in <Out>\profile, seeded from scripts\qa\outputs-drill-profile
   (New-DrillIsolatedProfile): LOCALAPPDATA, APPDATA and WEBVIEW2_USER_DATA_FOLDER
   point there for the core and its children, and the shell's own stores
-  (output preferences, Input roster, media bin, Sources workspace, Studio layout,
-  graphics document and assets) are redirected by their overrides, because the
+  (COREVIDEO_APP_DATA_DIR: logs, recent meetings, crash watermark and folder,
+  telemetry consent, update dismissal, OAuth relay, OHG config, RTMP ingest,
+  credentials; plus output preferences, Input roster, media bin, Sources
+  workspace, Studio layout, graphics document and assets) are redirected by
+  their overrides, because the
   .NET shell resolves its folders through the Known Folder API, which ignores
   LOCALAPPDATA. The launch is refused, before anything starts, when the
   installed shell lacks any of those overrides (an older build would fall back
@@ -195,7 +202,7 @@ $ffprobe = (Get-Command ffprobe -ErrorAction Stop).Source
 $decodeFfmpeg = if (Test-Path (Join-Path $InstallRoot 'ffmpeg.exe')) { Join-Path $InstallRoot 'ffmpeg.exe' } else { (Get-Command ffmpeg -ErrorAction Stop).Source }
 # The drill never reads the owner's profile: an installed shell that cannot be
 # pointed at the isolated one is refused before anything starts.
-$isolationMissing = @(Test-DrillIsolationSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll') -MediaBin:$NoWebcam)
+$isolationMissing = @(Test-DrillIsolationSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll') -MediaBin:$NoWebcam -ZoomToken:([bool]$RemoteIds.Count))
 if ($isolationMissing.Count) {
   throw ('This install cannot run the drill on an isolated profile (it does not honour: ' + ($isolationMissing -join ', ') + '). The drill never runs against the owner''s settings; install a build with drill isolation (graphics 1.3.0 or later).')
 }
@@ -234,7 +241,9 @@ $null = New-Item -ItemType Directory -Path $Out -Force
 $Out = (Resolve-Path -LiteralPath $Out).Path
 # The app's whole profile for this run, seeded from the drill template (final review I6).
 $isolatedProfile = New-DrillIsolatedProfile -Out $Out
-$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+# A meeting join needs the owner's Zoom sign-in: named for a read-only read by the app, never opened by the drill.
+$readOnlyZoomToken = if ($RemoteIds.Count) { Get-DrillOwnerZoomTokenPath -OwnerLocalAppData $env:LOCALAPPDATA } else { $null }
+$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ReadOnlyZoomTokenPath $readOnlyZoomToken) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
 if ($isolationProblems.Count) { throw ('Owner-data guard: the launch would not be isolated; nothing was started: ' + ($isolationProblems -join '; ')) }
 if ($GraphicsFtb) {
   # The drill's own graphics document and asset cache; the launch points the app here (Get-DrillLaunchEnvironment).
@@ -288,7 +297,9 @@ $drill = [ordered]@{
   tools = [ordered]@{ python = $python; node = $node; ffmpeg = $decodeFfmpeg; ffprobe = $ffprobe; sinkFfmpeg = $sinkFfmpeg; cameraReceiver = $CameraReceiver }
   isolation = [ordered]@{ profile = $isolatedProfile.Root; template = $isolatedProfile.Template; localAppData = $isolatedProfile.LocalAppData
     appData = $isolatedProfile.AppData; preferences = $isolatedProfile.PreferencesPath; mediaBin = $isolatedProfile.MediaBinRoot
-    rule = 'The app runs on a fresh profile in the evidence folder; no file in the owner''s %LOCALAPPDATA%\CoreVideoPro is read or written by the drill.' }
+    appDataRoot = $isolatedProfile.AppDataRoot; zoomTokenReadOnly = $readOnlyZoomToken
+    rule = $(if ($readOnlyZoomToken) { 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): nothing is written in the owner''s %LOCALAPPDATA%\CoreVideoPro and the drill script reads nothing there. The one owner read: the app reads zoom-oauth.json read-only to join the meeting (COREVIDEO_ZOOM_TOKEN_READ_ONLY=1; a refreshed token is kept in memory and never written).' }
+             else { 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): nothing in the owner''s %LOCALAPPDATA%\CoreVideoPro is read or written by the drill or the app.' }) }
   notes = $notes; startedUtc = [DateTime]::UtcNow.ToString('o')
   operator = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
@@ -345,7 +356,7 @@ try {
   # Launch through StartCoreVideo.cmd with the QA counters, the trace path and
   # the isolated profile, plus the drill's graphics document with -GraphicsFtb
   # (all fixed at launch, and put back as soon as the app is found).
-  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb
+  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ReadOnlyZoomTokenPath $readOnlyZoomToken
   $app = Invoke-DrillWithEnvironment -Names $envNames -Values $launchEnvironment -Action {
     $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -WindowStyle Hidden -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(90)

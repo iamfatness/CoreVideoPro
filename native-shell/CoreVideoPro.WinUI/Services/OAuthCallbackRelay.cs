@@ -5,10 +5,7 @@ namespace CoreVideoPro.WinUI.Services;
 
 internal static class OAuthCallbackRelay
 {
-    private static readonly string PendingPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreVideoPro",
-        "oauth-callback.pending");
+    private static string PendingPath => CoreVideoPro.MediaCore.Services.CoreVideoAppData.PathOf("oauth-callback.pending");
 
     public static void Persist(string callbackUrl)
     {

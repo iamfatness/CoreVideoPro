@@ -1597,7 +1597,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             new FileZoomTokenStore(
                 FileZoomTokenStore.DefaultTokenStorePath(),
                 encrypt: DpapiSecretProtector.Protect,
-                decrypt: DpapiSecretProtector.Unprotect),
+                decrypt: DpapiSecretProtector.Unprotect) { ReadOnly = FileZoomTokenStore.ReadOnlyFromEnvironment },
             openUrl: ExternalUriLauncher.OpenAsync);
         _zoomOAuthCoordinator = new ZoomOAuthAppCoordinator(
             _zoomOAuth,
@@ -11954,10 +11954,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             try
             {
-                var folder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoreVideoPro");
-                return CreateFileStore(folder);
+                return CreateFileStore(CoreVideoAppData.Root);
             }
             catch (Exception)
             {
@@ -12624,10 +12621,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             // local-folder JSON file when possible, otherwise in-memory.
             try
             {
-                var folder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoreVideoPro");
-                return new FileShowInputRosterStore(folder);
+                return new FileShowInputRosterStore(CoreVideoAppData.Root);
             }
             catch (Exception)
             {

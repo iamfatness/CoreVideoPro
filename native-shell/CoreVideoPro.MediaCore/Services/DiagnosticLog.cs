@@ -42,13 +42,16 @@ public static class DiagnosticLog
 
     /// <summary>Where logs go: an explicit verification directory; else, for a test host, the temp folder (final review I2:
     /// a test run never writes under the owner's %LOCALAPPDATA%\CoreVideoPro); else the app's own folder.</summary>
-    public static string ResolveRoot(string? verificationDirectory, bool isTestHost, string localAppData, string tempPath) =>
-        verificationDirectory ?? (isTestHost ? Path.Combine(tempPath, "CoreVideoPro-test-logs") : Path.Combine(localAppData, "CoreVideoPro"));
+    /// <param name="appDataOverride">The <see cref="CoreVideoAppData.RootVariable"/> folder of an isolated run (final fix round 2: the
+    /// outputs drill's launch.log, media-core.log and perf.log stay in its evidence folder).</param>
+    public static string ResolveRoot(string? verificationDirectory, bool isTestHost, string localAppData, string tempPath, string? appDataOverride = null) =>
+        verificationDirectory ?? (isTestHost ? Path.Combine(tempPath, "CoreVideoPro-test-logs") : CoreVideoAppData.ResolveRoot(appDataOverride, localAppData));
 
     /// <summary>The file a <see cref="Write"/> to <paramref name="fileName"/> lands in from this process.</summary>
     public static string ResolveLogPath(string fileName) =>
         ResolvePath(ResolveRoot(_verificationDirectory, IsTestHost,
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath()), fileName, IsTestHost, Session);
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath(),
+            Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable)), fileName, IsTestHost, Session);
 
     public static void Write(string fileName, string message)
     {

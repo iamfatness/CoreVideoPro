@@ -745,13 +745,29 @@ function Get-DrillRemoteWarmupProblems($Envelope, $Plan) {
 # inside the evidence folder, seeded from scripts\qa\outputs-drill-profile.
 # LOCALAPPDATA / APPDATA / WEBVIEW2_USER_DATA_FOLDER cover the core and its
 # children (they read the environment). The .NET shell resolves its folders with
-# the Known Folder API, which ignores those variables, so every shell store the
-# drill depends on is redirected by its own override as well.
+# the Known Folder API, which ignores those variables, so the shell is pointed at
+# the profile by COREVIDEO_APP_DATA_DIR (every store that defaults into the app
+# folder: logs, recent meetings, crash watermark and folder, telemetry consent,
+# update dismissal, OAuth relay, OHG config, RTMP ingest, credentials, the Zoom
+# token) plus the per-store overrides (fix round 2). With -RemoteIds the joined
+# meeting needs the owner's Zoom sign-in, so the app reads the owner's
+# zoom-oauth.json READ-ONLY (COREVIDEO_ZOOM_TOKEN_PATH + COREVIDEO_ZOOM_TOKEN_READ_ONLY=1:
+# a refreshed token stays in memory, the file is never written). That is the
+# only owner file the app touches, and only with -RemoteIds.
 $script:DrillProfileTemplate = Join-Path $PSScriptRoot 'outputs-drill-profile'
 # The overrides an install must honour to run isolated (the shell binary names each one).
 $script:DrillIsolationVariables = @('COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH',
-  'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT')
+  'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT', 'COREVIDEO_APP_DATA_DIR')
+# Only with -RemoteIds: the read-only Zoom token (the shell must know both names, or it would write the owner's token on refresh).
+$script:DrillZoomTokenVariables = @('COREVIDEO_ZOOM_TOKEN_PATH', 'COREVIDEO_ZOOM_TOKEN_READ_ONLY')
 $script:DrillMediaBinVariable = 'COREVIDEO_MEDIA_BIN_DIR'
+
+function Get-DrillOwnerZoomTokenPath {
+  # The owner's Zoom sign-in file, named only so the app can read it READ-ONLY for a
+  # meeting join (-RemoteIds). The drill script never opens it.
+  param([Parameter(Mandatory)][string]$OwnerLocalAppData)
+  return [IO.Path]::Combine($OwnerLocalAppData, 'CoreVideoPro', 'zoom-oauth.json')
+}
 
 function New-DrillIsolatedProfile {
   # Creates <Out>\profile and seeds it from the template. Returns every path the
@@ -767,7 +783,7 @@ function New-DrillIsolatedProfile {
     Root = $root; Template = $TemplateDirectory
     LocalAppData = $local; AppData = (Join-Path $root 'RoamingAppData'); WebViewUserData = (Join-Path $app 'browser-host')
     PreferencesFolder = $app; PreferencesPath = (Join-Path $app 'production-output-preferences.json')
-    RosterFolder = $app; MediaBinRoot = (Join-Path $app 'media')
+    RosterFolder = $app; MediaBinRoot = (Join-Path $app 'media'); AppDataRoot = $app
     SourcesWorkspacePath = (Join-Path $app 'sources-workspace.json'); StudioLayoutPath = (Join-Path $app 'studio-layout.json')
     GraphicsDocument = (Join-Path $app 'graphics\default.json'); GraphicsAssetRoot = (Join-Path $app 'graphics\assets')
   }
@@ -784,6 +800,16 @@ function Test-DrillOwnerDataIsolation {
   $root = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\'
   $owner = if ($OwnerLocalAppData) { [IO.Path]::GetFullPath((Join-Path $OwnerLocalAppData 'CoreVideoPro')).TrimEnd('\') + '\' } else { $null }
   $problems = @()
+  # The one allowed owner path: the Zoom token, exactly the owner's zoom-oauth.json, and only read-only.
+  if ($Environment.Contains('COREVIDEO_ZOOM_TOKEN_PATH')) {
+    $token = [IO.Path]::GetFullPath([string]$Environment['COREVIDEO_ZOOM_TOKEN_PATH'])
+    $ownerToken = if ($OwnerLocalAppData) { [IO.Path]::GetFullPath((Get-DrillOwnerZoomTokenPath -OwnerLocalAppData $OwnerLocalAppData)) } else { $null }
+    $readOnly = $Environment.Contains('COREVIDEO_ZOOM_TOKEN_READ_ONLY') -and [string]$Environment['COREVIDEO_ZOOM_TOKEN_READ_ONLY'] -eq '1'
+    $insideOut = ($token.TrimEnd('\') + '\').StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+    if (-not $insideOut -and -not ($ownerToken -and $token -ieq $ownerToken -and $readOnly)) {
+      $problems += "COREVIDEO_ZOOM_TOKEN_PATH is ${token}: it must be inside the evidence folder, or the owner's zoom-oauth.json with COREVIDEO_ZOOM_TOKEN_READ_ONLY=1"
+    }
+  } elseif ($Environment.Contains('COREVIDEO_ZOOM_TOKEN_READ_ONLY')) { $problems += 'COREVIDEO_ZOOM_TOKEN_READ_ONLY is set without COREVIDEO_ZOOM_TOKEN_PATH' }
   foreach ($name in @('LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', $script:DrillMediaBinVariable) + $script:DrillIsolationVariables) {
     if (-not $Environment.Contains($name) -or [string]::IsNullOrWhiteSpace([string]$Environment[$name])) { $problems += "$name is not set for the launch, so the app would use the owner's folder"; continue }
     $full = [IO.Path]::GetFullPath([string]$Environment[$name]).TrimEnd('\') + '\'
@@ -799,13 +825,13 @@ function Test-DrillIsolationSupport {
   # on; an older build would silently use the owner's profile. .NET keeps string
   # literals as UTF-16LE in the assembly, so each variable name is searched for
   # there. Returns the names the shell does not contain; empty = supported.
-  param([Parameter(Mandatory)][string]$ShellDll, [switch]$MediaBin)
+  param([Parameter(Mandatory)][string]$ShellDll, [switch]$MediaBin, [switch]$ZoomToken)
   if (-not (Test-Path -LiteralPath $ShellDll)) { return @("shell assembly not found: $ShellDll") }
   # The shell and its MediaCore assembly (beside it) between them hold every override.
   $text = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($ShellDll))
   $media = Join-Path (Split-Path -Parent $ShellDll) 'CoreVideoPro.MediaCore.dll'
   if (Test-Path -LiteralPath $media) { $text += [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($media)) }
-  $names = @($script:DrillIsolationVariables) + $(if ($MediaBin) { @($script:DrillMediaBinVariable) } else { @() })
+  $names = @($script:DrillIsolationVariables) + $(if ($MediaBin) { @($script:DrillMediaBinVariable) } else { @() }) + $(if ($ZoomToken) { $script:DrillZoomTokenVariables } else { @() })
   return @($names | Where-Object { $text.IndexOf($_, [StringComparison]::Ordinal) -lt 0 })   # callers wrap in @()
 }
 
@@ -820,14 +846,17 @@ $script:DrillLaunchEnvironmentNames = @('COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_Q
   'COREVIDEO_ENCODER_PROBE_MAX_SESSIONS', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT',
   # Final review I6: the isolated profile.
   'LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', 'COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR',
-  'COREVIDEO_MEDIA_BIN_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH', 'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH')
+  'COREVIDEO_MEDIA_BIN_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH', 'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH',
+  # Fix round 2: the shell's whole app folder, and the read-only Zoom token for a meeting join.
+  'COREVIDEO_APP_DATA_DIR', 'COREVIDEO_ZOOM_TOKEN_PATH', 'COREVIDEO_ZOOM_TOKEN_READ_ONLY')
 
 function Get-DrillLaunchEnvironment {
   # The variables the installed app is launched with (all fixed at launch): the
   # QA counters, and the isolated profile (New-DrillIsolatedProfile) for every
   # store, so no owner file is read or written. With -GraphicsFtb the graphics
   # document and asset cache point into <Out>\graphics instead of the profile's.
-  param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)]$IsolatedProfile, [int]$ProbeMaxSessions = 0, [switch]$GraphicsFtb)
+  param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)]$IsolatedProfile, [int]$ProbeMaxSessions = 0, [switch]$GraphicsFtb,
+        [string]$ReadOnlyZoomTokenPath)
   $values = [ordered]@{ COREVIDEO_QA_ISO_COUNTER = '1'; COREVIDEO_QA_PROGRAM_COUNTER = '1'; COREVIDEO_DELIVERY_TRACE = '1'
     COREVIDEO_DELIVERY_TRACE_STAGES = 'all'; COREVIDEO_DELIVERY_TRACE_PATH = (Join-Path $Out 'arrival-trace.bin') }
   if ($ProbeMaxSessions -gt 0) { $values.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS = [string]$ProbeMaxSessions }
@@ -839,6 +868,9 @@ function Get-DrillLaunchEnvironment {
   $values.COREVIDEO_MEDIA_BIN_DIR = $IsolatedProfile.MediaBinRoot
   $values.COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH = $IsolatedProfile.SourcesWorkspacePath
   $values.COREVIDEO_STUDIO_LAYOUT_PREFS_PATH = $IsolatedProfile.StudioLayoutPath
+  $values.COREVIDEO_APP_DATA_DIR = $IsolatedProfile.AppDataRoot
+  # Without -ReadOnlyZoomTokenPath the token follows COREVIDEO_APP_DATA_DIR (the fresh profile has none).
+  if ($ReadOnlyZoomTokenPath) { $values.COREVIDEO_ZOOM_TOKEN_PATH = $ReadOnlyZoomTokenPath; $values.COREVIDEO_ZOOM_TOKEN_READ_ONLY = '1' }
   if ($GraphicsFtb) {
     $values.COREVIDEO_GRAPHICS_DOCUMENT_PATH = Join-Path $Out 'graphics\drill-show.json'
     $values.COREVIDEO_GRAPHICS_ASSET_ROOT = Join-Path $Out 'graphics\assets'

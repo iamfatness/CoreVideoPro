@@ -40,10 +40,12 @@ public sealed partial class StudioViewModel
     private static IRtmpIngestSourceStore CreateRtmpIngestSourceStore()
     {
         string folder;
-        try { folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path; }
-        catch (Exception)
+        // An isolated run (COREVIDEO_APP_DATA_DIR) keeps its RTMP ingest sources in its own folder.
+        if (CoreVideoPro.MediaCore.Services.CoreVideoAppData.Overridden) folder = CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
+        else
         {
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro");
+            try { folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path; }
+            catch (Exception) { folder = CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root; }
         }
         return new FileRtmpIngestSourceStore(folder, DpapiSecretProtector.Protect, DpapiSecretProtector.Unprotect);
     }

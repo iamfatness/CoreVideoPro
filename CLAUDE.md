@@ -143,7 +143,9 @@ reported a confident "380 tests passed" from a binary a MONTH old, silently
 omitting every test file added since. If a newly added test does not appear in
 the output, check which binary you ran before suspecting CMake.
 
-Logs: `%LOCALAPPDATA%\CoreVideoPro\launch.log` (WinUI) and `media-core.log` (core).
+Logs: `%LOCALAPPDATA%\CoreVideoPro\launch.log` (WinUI) and `media-core.log` (core). An isolated run (the outputs
+drill, `--verify-*` probes) sets `COREVIDEO_APP_DATA_DIR`, which moves the shell's whole app folder, logs included
+(`CoreVideoAppData`; `docs/qa/outputs-drill.md` "Owner data").
 Support bundle (Diagnostics → "Export support bundle"): writes redacted JSON **and a
 zip** to `%LOCALAPPDATA%\CoreVideoPro\support-bundles\` — the zip packs ~2MB
 secret-filtered tails of launch/media-core/perf/vcam-serve logs + a crash-dump

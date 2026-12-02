@@ -181,10 +181,7 @@ public static class SupportBundleBuilder
     public static string DefaultBundlePath(DateTimeOffset? createdAt = null)
     {
         var stamp = (createdAt ?? DateTimeOffset.UtcNow).UtcDateTime;
-        var folder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro",
-            "support-bundles");
+        var folder = CoreVideoAppData.PathOf("support-bundles");
         return Path.Combine(folder, $"support-{stamp:yyyyMMddHHmmss}.json");
     }
 

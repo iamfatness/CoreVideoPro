@@ -8,8 +8,7 @@ internal sealed class GraphicsFeedCredentialStore(string directory)
 {
     private const int MaxFileBytes = 64 * 1024;
 
-    public GraphicsFeedCredentialStore() : this(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics", "feed-credentials")) { }
+    public GraphicsFeedCredentialStore() : this(CoreVideoPro.MediaCore.Services.CoreVideoAppData.PathOf("graphics", "feed-credentials")) { }
 
     public string Store(string showId, GraphicsFeedDefinition feed, string token)
     {

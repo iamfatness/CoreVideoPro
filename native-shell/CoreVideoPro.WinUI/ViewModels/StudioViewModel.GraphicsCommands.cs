@@ -36,8 +36,7 @@ public sealed partial class StudioViewModel
         (commands, cancellation) => _bridge.SyncAsync(commands, cancellationToken: cancellation));
 
     /// <summary>The show's graphics document: <c>%LOCALAPPDATA%\CoreVideoPro\graphics\default.json</c> (or COREVIDEO_GRAPHICS_DOCUMENT_PATH).</summary>
-    private static string GraphicsDocumentPath => Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH") ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics", "default.json");
+    private static string GraphicsDocumentPath => Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH") ?? CoreVideoAppData.PathOf("graphics", "default.json");
 
     private GraphicsWorkspaceLibrary CreateGraphicsLibrary()
     {

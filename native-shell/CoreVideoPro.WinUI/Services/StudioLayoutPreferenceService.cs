@@ -26,10 +26,7 @@ public sealed class StudioLayoutPreferenceService
     {
     }
 
-    internal static string DefaultPath() => Environment.GetEnvironmentVariable(PathEnvironmentVariable) is { Length: > 0 } overridePath ? overridePath : Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreVideoPro",
-        "studio-layout.json");
+    internal static string DefaultPath() => Environment.GetEnvironmentVariable(PathEnvironmentVariable) is { Length: > 0 } overridePath ? overridePath : CoreVideoPro.MediaCore.Services.CoreVideoAppData.PathOf("studio-layout.json");
 
     public StudioLayoutPreferenceService(string preferencePath)
     {

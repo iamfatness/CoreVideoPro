@@ -13,6 +13,7 @@ public sealed class VerificationIsolationTests
         SourcesWorkspacePreferenceStore.PathEnvironmentVariable, StudioLayoutPreferenceService.PathEnvironmentVariable,
         VerificationIsolation.GraphicsDocumentVariable, VerificationIsolation.GraphicsAssetRootVariable, VerificationIsolation.OutputPreferencesFolderVariable,
         VerificationIsolation.ShowInputRosterFolderVariable, CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable,
+        CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable,
     ];
 
     [Fact]

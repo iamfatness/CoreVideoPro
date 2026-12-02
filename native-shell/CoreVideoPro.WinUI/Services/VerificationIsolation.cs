@@ -28,5 +28,7 @@ internal static class VerificationIsolation
         Environment.SetEnvironmentVariable(OutputPreferencesFolderVariable, Path.Combine(isolatedDirectory, "isolated-output-preferences"));
         Environment.SetEnvironmentVariable(ShowInputRosterFolderVariable, Path.Combine(isolatedDirectory, "isolated-show-input-roster"));
         Environment.SetEnvironmentVariable(CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable, Path.Combine(isolatedDirectory, "isolated-media"));
+        // Everything else that defaults into the app folder (recent meetings, crash watermark, consent, update dismissal, OAuth relay, ...).
+        Environment.SetEnvironmentVariable(CoreVideoPro.MediaCore.Services.CoreVideoAppData.RootVariable, Path.Combine(isolatedDirectory, "isolated-app-data"));
     }
 }

@@ -86,9 +86,7 @@ internal sealed class CrashReportCoordinator
         Func<string, Task<bool>> writeSupportBundleAsync)
     {
         var stamp = DateTimeOffset.UtcNow.UtcDateTime;
-        var appData = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro");
+        var appData = CoreVideoAppData.Root;
         var bundleDirectory = Path.Combine(appData, "support-bundles");
         var zipPath = Path.Combine(bundleDirectory, $"crash-report-{stamp:yyyyMMddHHmmss}.zip");
         var bundlePath = Path.Combine(bundleDirectory, $"crash-support-{stamp:yyyyMMddHHmmss}.json");
