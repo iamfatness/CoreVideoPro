@@ -1937,6 +1937,23 @@ TEST(GraphicsTileNames, AGroupHideWithNoPlatesStillHoldsLaterPlates) {
   EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
 }
 
+// Fix round 4 (review M11): a hold set while the row's scenes were unknown (a respawned core's "hold" before any scene) is
+// ended by the first cut that enters the row's scenes from outside them: the plates enter and the hold is gone.
+TEST(GraphicsTileNames, AHoldSetBeforeAnySceneEndsWhenACutEntersTheRowsScenes) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44}));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "hold"))) << reason(state);  // no scene loaded yet
+  ASSERT_TRUE(followPlate(state, "a44", 44, Json::Array{"closing"})) << reason(state);
+  prepareAll(state, "a44", framesFor({44}));
+  state.observeProgramScene("closing", true);  // the first scene: outside the row's scenes, not a cut
+  EXPECT_EQ(std::vector<std::string>{"tile-row"}, groupHoldsOf(state));
+  state.observeProgramScene("interview", true);  // a cut into the scenes from outside them
+  EXPECT_EQ(std::vector<std::string>{"a44"}, idsOf(lastCutOf(state).get("entered")));
+  EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
+  EXPECT_EQ("", rowFor(state, "a44").getString("tieHold"));
+}
+
 // Clear all holds a follow group the same way as the group Hide.
 TEST(GraphicsTileNames, ClearAllHoldsAFollowGroupThroughPlateReplacement) {
   double clock = 0;

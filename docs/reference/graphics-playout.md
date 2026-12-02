@@ -1266,7 +1266,10 @@ the shell only saves the tie and shows it.
     (`GraphicsPlayoutService.ReassertGroupHolds`, at most 3 tries per epoch, until the new core lists it).
     - Each re-assert runs under the playout gate that serializes operator commands, and only while it is still owed.
     - The operator's Show or Hide of the row drops the owed re-assert under that gate before it sends (fix round 3), so a `hold`
-      never lands after the operator's Show.
+      never lands after the operator's Show. A Show the core then refuses still dropped it: the operator's last intent was Show,
+      so the respawned core is left without the hold (review M13).
+  - A cut that enters the row's scenes from outside them ends the hold (fix round 4). This covers a hold set while the scenes were
+    unknown: a respawned core's `hold` before any scene, or a Hide with no plates.
   - A `hold` from the control API obeys the Hide's rule: it is refused outside the row's scenes (`graphics-hold-outside-scenes`).
     It is accepted while no scene is loaded (a respawned core) or the group's ties are not known yet.
   - Each hold keeps the group's ties as last seen on a member. A cut out of the row's scenes clears it even while the group has no

@@ -240,7 +240,10 @@ void GraphicsInstances::applyCut(const std::string& from, const std::string& to)
   // the hold kept from the last member it saw, so a group with no plates at this instant (the re-pin window) is judged too.
   for (auto it = groupHolds_.begin(); it != groupHolds_.end();) {
     if (auto ties = memberTies(it->first)) it->second.ties = std::move(ties);
-    it = it->second.ties && !it->second.ties->follows(to) ? groupHolds_.erase(it) : std::next(it);
+    // Fix round 4 (M11): a cut that enters the scenes from outside them ends the hold too ("the next entry shows it"), for a
+    // hold set while its scenes were unknown (a respawned core's "hold" before any scene, a Hide with no plates).
+    const auto& ties = it->second.ties;
+    it = ties && (!ties->follows(to) || !ties->follows(from)) ? groupHolds_.erase(it) : std::next(it);
   }
   for (const auto& id : plan.exit) hideForScene(instances_.at(id));
   for (const auto& id : plan.hold) suspend(instances_.at(id), std::string(kSceneHold));

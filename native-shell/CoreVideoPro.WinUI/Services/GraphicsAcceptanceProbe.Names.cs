@@ -100,10 +100,14 @@ internal sealed partial class GraphicsAcceptanceProbe
     private Dictionary<string, long> Entrances(NativeGraphicsState state) => Plates(state).ToDictionary(i => i.InstanceId, i => (long)i.Entrances, StringComparer.Ordinal);
 
     /// <summary>Any plate whose entrance count moved since <paramref name="before"/> (a replayed entrance), or null.</summary>
-    /// A plate at 0 had not entered yet at the baseline (its Show still pending preparation, or not shown); its first entrance is that Show
-    /// finishing, never a replay, so only a plate that had entered (1 or more) is judged. The baselines also wait for no pending Show.
+    /// Every plate is judged, drawn or not, including one at 0 (fix round 4, review I3): an off-screen plate's first entrance in the
+    /// window is a plate entering Program with no operator action. The baselines wait until no plate has a pending Show
+    /// (<see cref="SettledPlates"/>), so a Show still finishing its preparation cannot land inside the window.
     private string? EntranceMoved(Dictionary<string, long> before, NativeGraphicsState state) =>
-        Plates(state).Where(i => before.TryGetValue(i.InstanceId, out var was) && was > 0 && i.Entrances != was).Select(i => $"{Who(i)} entrances {before[i.InstanceId]} -> {i.Entrances}").FirstOrDefault();
+        Plates(state).Where(i => before.TryGetValue(i.InstanceId, out var was) && i.Entrances != was).Select(i => $"{Who(i)} entrances {before[i.InstanceId]} -> {i.Entrances}").FirstOrDefault();
+
+    /// <summary>No plate of the row has a Show waiting for its preparation.</summary>
+    private bool SettledPlates(NativeGraphicsState state) => Plates(state).All(p => !p.ShowPending);
 
     // ---- operator actions ------------------------------------------------------------------------------------------------------------
 
@@ -207,7 +211,7 @@ internal sealed partial class GraphicsAcceptanceProbe
     private async Task<string?> RenameWaitsForUpdateAsync()
     {
         var person = Person(2);
-        var before = await WaitForState(s => PlateOf(s, person) is { } p && IsDrawn(p), StepTimeout);
+        var before = await WaitForState(s => PlateOf(s, person) is { } p && IsDrawn(p) && SettledPlates(s), StepTimeout);
         if (before is null) return $"{person}'s plate is not drawn before the rename: {DrawnSummary(await GraphicsNowAsync())}";
         if (!await Until(() => !_studio.GraphicsPlayout.RowDirtyOnAir(_namesRow), TimeSpan.FromSeconds(3))) return "the Tile names row was already amber before the rename";
         var plate = PlateOf(before, person)!;
@@ -324,7 +328,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         await _studio.GraphicsLibrary.LoadAsync();
         if (Pinned() is not var (full, _)) return "blocked: the row pins no designed pair (names:designed-plates failed)";
         // Every plate's Show settled (none pending preparation), so the entrance baseline is the airing's own.
-        var before = await WaitForState(s => DrawnPlates(s).Count == 2 && DrawnPlates(s).All(p => p.TemplateId == full.TemplateId) && Plates(s).All(p => !p.ShowPending), StepTimeout);
+        var before = await WaitForState(s => DrawnPlates(s).Count == 2 && DrawnPlates(s).All(p => p.TemplateId == full.TemplateId) && SettledPlates(s), StepTimeout);
         if (before is null) return "the designed plates are not drawn before the edit: " + DrawnSummary(await GraphicsNowAsync());
         var program = string.Join(",", DrawnPlates(before).OrderBy(p => p.InstanceId, StringComparer.Ordinal).Select(p => $"{Who(p)}@{p.ProgramTemplateVersion}/{p.Tile!.CompactTemplateVersion}"));
         var entrances = Entrances(before);
@@ -410,7 +414,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         var first = await WaitForState(s => DrawnPlates(s).Count == 1 && Who(DrawnPlates(s)[0]) == Person(1), StepTimeout);
         if (first is null) return $"with Active speaker {Person(1)} on the solo {scene} (layer mode {layer.Mode}) its plate is not the one drawn: {DrawnSummary(await GraphicsNowAsync())}";
         await SettleAsync();
-        first = (await GraphicsNowAsync())!;
+        if (await WaitForState(SettledPlates, StepTimeout) is not { } settled) return "a plate's Show was still pending 10 s after the Take: " + DrawnSummary(await GraphicsNowAsync());
+        first = settled;
         var entrances = Entrances(first);
         var programScene = _studio.ActiveSceneId;
         var oldId = PlateOf(first, Person(1))!.InstanceId; var newId = PlateOf(first, Person(2))?.InstanceId;
