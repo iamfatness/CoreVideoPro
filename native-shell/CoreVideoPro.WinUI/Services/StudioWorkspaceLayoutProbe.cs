@@ -1447,6 +1447,7 @@ internal static class StudioWorkspaceLayoutProbe
             new GraphicsPlaylistRow { Id = "a-sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card", Hotkey = "F8" },
             new GraphicsPlaylistRow { Id = "a-clock", Kind = GraphicsPlaylistRow.Title, Name = "Countdown", Hotkey = "F9", Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 300 } },
             new GraphicsPlaylistRow { Id = "a-qa", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Hotkey = "F10", Feed = GraphicsPlaylistRow.QuestionFeed },
+            new GraphicsPlaylistRow { Id = "a-table", Kind = GraphicsPlaylistRow.Title, Name = "League table", Hotkey = "F11", DataBinding = new GraphicsDataBinding("scores", "id", ["a"], null, 5, 1) },
         };
         string Id(string row, string source = "") => GraphicsPlayoutService.InstanceIdFor(row, source);
         NativeGraphicsInstance Plate(string person, string label, string tileState, string variant) => new()
@@ -1502,7 +1503,8 @@ internal static class StudioWorkspaceLayoutProbe
         try
         {
             fixture.Pending(State(three));
-            if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, [new ShotLayout { Id = "a-open", Name = "Open", RowIds = ["a-title"], Hotkey = ShotLayout.HotkeyPrefix + "1" }]))
+            var aLayouts = new[] { new ShotLayout { Id = "a-open", Name = "Open", RowIds = ["a-title"], Hotkey = ShotLayout.HotkeyPrefix + "1" } };
+            if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, aLayouts))
             { failures.Add($"{check}: could not seed the playlist: {studio.GraphicsLibrary.Status}"); return; }
             studio.GraphicsRailWidth = 380; studio.ShowGraphicsPanel = true;
             studio.GraphicsPlayout.Observe(State(three)); fixture.Thumbnails.Observe(State(three));
@@ -1538,24 +1540,43 @@ internal static class StudioWorkspaceLayoutProbe
             checks.Add("rail-cued-branding-remove-cue: a cued BRANDING row (no tile, no ON AIR pill) shows 'Remove cue: Sponsor card' beside its switch and carries the row menu");
             if (rail.TileForProbe("a-headline") is { } air && Descendants(air).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update") is not { Visibility: Visibility.Visible })
                 failures.Add($"{check}: the Headline tile with an edit not on Program shows no amber Update");
+            await CheckRailTallyAsync(rail, checks, failures);
+            await CheckRailKeyPreviewStatesAsync(studio, rail, checks, failures, async () => await Settle(250));
+            await CheckRailForThisShotAsync(studio, rail, rows, r => studio.GraphicsLibrary.SavePlaylistAsync(r, aLayouts), checks, failures, async () => await Show(three, people));
+            await CheckRailBrandingFollowsCoreAsync(studio, rail, fixture, () => State(three), checks, failures, async () => await Settle(600));
+            await Show(three, people);
 
             // The whole rail (tall page), FOR THIS SHOT with three people, at the default width and at the 300 px minimum.
-            foreach (var width in new[] { 380, 300 })
+            var fitSummary = new List<string>();
+            var contrastSummary = new List<string>();
+            foreach (var (width, columns) in new[] { (300, 2), (380, 2), (560, 3) })
             {
                 studio.GraphicsRailWidth = width;
                 page.Width = 3840; page.Height = 2160;
                 await Settle(400);
-                if (rail.TileColumnsForProbe != 2) failures.Add($"{check}: {rail.TileColumnsForProbe} tile columns at {width} px, expected 2");
-                foreach (var tile in rail.TilesForProbe.Where(Visible))
+                var fitCheck = $"rail-tiles-fit-{width}";
+                if (rail.TileColumnsForProbe != columns) failures.Add($"{fitCheck}: {rail.TileColumnsForProbe} tile columns at {width} px, expected {columns}");
+                var inView = rail.TilesForProbe.Where(Visible).ToArray();
+                if (inView.Length != 4) failures.Add($"{fitCheck}: {inView.Length} tiles are visible, expected 4");
+                var distinctLeft = inView.Select(t => Math.Round(t.TransformToVisual(rail).TransformPoint(new(0, 0)).X)).Distinct().Count();
+                if (distinctLeft != columns) failures.Add($"{fitCheck}: tiles stand in {distinctLeft} columns, expected {columns}");
+                foreach (var tile in inView)
                 {
+                    // The tile itself carries the tally border, so the tile inside the rail is the tally border inside the rail.
                     foreach (var part in Descendants(tile).OfType<FrameworkElement>().Where(e => e.Tag is "row-hotkey" or "rail-tile-edit").Append(tile).Where(Visible).Where(e => e.ActualWidth > 0))
                     {
                         var at = part.TransformToVisual(rail).TransformPoint(new(0, 0));
-                        if (at.X < -1 || at.X + part.ActualWidth > rail.ActualWidth + 1) failures.Add($"{check}: tile '{tile.RowId}' part '{part.Tag}' leaves the rail at {width} px (x {at.X:F0}..{at.X + part.ActualWidth:F0} of {rail.ActualWidth:F0})");
+                        if (at.X < -1 || at.X + part.ActualWidth > rail.ActualWidth + 1) failures.Add($"{fitCheck}: tile '{tile.RowId}' part '{part.Tag ?? part.GetType().Name}' leaves the rail at {width} px (x {at.X:F0}..{at.X + part.ActualWidth:F0} of {rail.ActualWidth:F0})");
                     }
                 }
+                var scroller = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll");
+                if (scroller is null || scroller.ScrollableWidth > 1) failures.Add($"{fitCheck}: the rail scrolls horizontally ({scroller?.ScrollableWidth:F0} px)");
+                fitSummary.Add($"{width} px: {columns} columns, {inView.Length} tiles, tile {inView.FirstOrDefault()?.ActualWidth:F0}x{inView.FirstOrDefault()?.ActualHeight:F0}");
+                checks.Add($"{fitCheck}: every SHOW tile, its F-key tag, edit button and tally border sit inside the {width} px rail in {columns} columns with no horizontal scroll");
+                contrastSummary.Add(CheckRailContrast(page, rail, failures, width));
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, $"rail-a-{width}.png"));
             }
+            checks.Add($"rail-contrast: every visible text in the rail (tiles, F-key tags, time chips, UPDATE, pills, section words, switches, cards) is at least 4.5:1 against its own background; text over a picture is judged against the worst case (black or white) beneath its scrim ({string.Join("; ", contrastSummary)})");
             // FOR THIS SHOT with one person (a solo shot: the full plate).
             studio.GraphicsRailWidth = 380;
             await Show(one, [people[0]]);
@@ -1596,11 +1617,12 @@ internal static class StudioWorkspaceLayoutProbe
             }
             studio.ShowGraphicsPanel = false;
             await Settle(300);
-            await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-collapsed-1360x768.png"));
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-collapsed.png"));
             studio.ShowGraphicsPanel = true;
             await Settle(200);
+            await CheckRailNothingOnAirAsync(studio, rail, checks, failures, async () => await Settle(300));
             checks.Add($"rail-a-fold: with 3 on air and 2 cued, 1904x1000 shows two full SHOW rows with nobody on the shot and one with up to 3 people; 1360x768 shows the first row's top with 0 or 1 people (3 people measured only) (measured: {string.Join("; ", fold)})");
-            checks.Add($"{check}: a populated Direction A rail reads ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS; SHOW holds the four SHOW rows as tiles in two columns at 380 and 300 px with every tile, F-key tag and edit button inside the rail; the on-air tile with an edit not on Program offers the amber Update; captures rail-a-380/300, one person, 1904x1000, 1360x768, collapsed");
+            checks.Add($"{check}: a populated Direction A rail reads ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS; SHOW holds the four SHOW rows as tiles with every tile, F-key tag and edit button inside the rail (the fit checks rail-tiles-fit-300/380/560 carry the columns); the on-air tile with an edit not on Program offers the amber Update; captures rail-a-300/380/560, one person, 1904x1000, 1360x768, collapsed");
         }
         finally
         {
@@ -1611,6 +1633,199 @@ internal static class StudioWorkspaceLayoutProbe
             studio.GraphicsWorkspace.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
             await Settle(150);
         }
+    }
+
+    // ---- W4 Task 4.10: the picture rail's colour, state-word, switch and contrast checks -----------------------------
+
+    private static bool SameColor(Brush? brush, byte r, byte g, byte b) => brush is SolidColorBrush { Color: var c } && c.A == 255 && c.R == r && c.G == g && c.B == b;
+    private static string Hex(Brush? brush) => brush is SolidColorBrush { Color: var c } ? $"#{c.R:X2}{c.G:X2}{c.B:X2}{(c.A == 255 ? "" : $"/{c.A}")}" : brush?.GetType().Name ?? "none";
+
+    /// <summary>rail-tile-tally: the tile's border is red #E5433F on air, green #22C86E cued, and neither of those (the hairline) for a row that is neither; the
+    /// amber #E8A41F of "changed" is the UPDATE button's fill on the on-air tile whose edit is not on Program (its border stays red: changed never recolours it).</summary>
+    private static Task CheckRailTallyAsync(Controls.GraphicsRailControl rail, List<string> checks, List<string> failures)
+    {
+        const string check = "rail-tile-tally";
+        var onAir = rail.TileForProbe("a-headline"); var cued = rail.TileForProbe("a-title"); var none = rail.TileForProbe("a-guest");
+        if (onAir is null || cued is null || none is null) { failures.Add($"{check}: the Headline, Show title or Guest tile is missing"); return Task.CompletedTask; }
+        if (!SameColor(onAir.TallyBrushForProbe, 0xE5, 0x43, 0x3F)) failures.Add($"{check}: the on-air tile's border is {Hex(onAir.TallyBrushForProbe)}, expected #E5433F");
+        if (!SameColor(cued.TallyBrushForProbe, 0x22, 0xC8, 0x6E)) failures.Add($"{check}: the cued tile's border is {Hex(cued.TallyBrushForProbe)}, expected #22C86E");
+        if (SameColor(none.TallyBrushForProbe, 0xE5, 0x43, 0x3F) || SameColor(none.TallyBrushForProbe, 0x22, 0xC8, 0x6E) || SameColor(none.TallyBrushForProbe, 0xE8, 0xA4, 0x1F))
+            failures.Add($"{check}: a tile that is neither on air nor cued wears a tally colour ({Hex(none.TallyBrushForProbe)})");
+        var update = Descendants(onAir).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update");
+        if (update is not { Visibility: Visibility.Visible } || !SameColor(update.Background, 0xE8, 0xA4, 0x1F)) failures.Add($"{check}: the changed tile's Update is {(update is null ? "missing" : Hex(update.Background))}, expected an amber #E8A41F fill");
+        checks.Add($"{check}: on-air border {Hex(onAir.TallyBrushForProbe)}, cued {Hex(cued.TallyBrushForProbe)}, an idle tile the hairline {Hex(none.TallyBrushForProbe)}, changed (Update) {Hex(update?.Background)}");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>rail-key-preview-states: the key preview says why it has no picture, in words, for the three cases the core and the strip can know.</summary>
+    private static async Task CheckRailKeyPreviewStatesAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, List<string> checks, List<string> failures, Func<Task> settle)
+    {
+        const string check = "rail-key-preview-states";
+        try
+        {
+            studio.ApplyGraphicsKeyPreviewStateForProbe("unsupported"); await settle();
+            if (rail.KeyPreviewWordsForProbe != "Live key preview is not available on this computer.") failures.Add($"{check}: unsupported reads '{rail.KeyPreviewWordsForProbe}'");
+            studio.ApplyGraphicsKeyPreviewStateForProbe("starting"); await settle();
+            if (rail.KeyPreviewWordsForProbe != "Starting the key preview…") failures.Add($"{check}: starting (graphics on air, no texture yet) reads '{rail.KeyPreviewWordsForProbe}'");
+        }
+        finally { studio.ApplyGraphicsKeyPreviewStateForProbe(""); await settle(); }
+        checks.Add($"{check}: unsupported reads 'Live key preview is not available on this computer.', starting reads 'Starting the key preview…' (the nothing-on-air word is checked once Program is empty)");
+    }
+
+    private static async Task CheckRailNothingOnAirAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, List<string> checks, List<string> failures, Func<Task> settle)
+    {
+        const string check = "rail-key-preview-states";
+        var empty = new NativeGraphicsState { CoreEpoch = "rail-a" };
+        try
+        {
+            studio.GraphicsPlayout.Observe(empty); studio.GraphicsWorkspace.Observe(empty); await settle();
+            if (rail.KeyPreviewWordsForProbe != "Nothing on air") failures.Add($"{check}: an empty Program reads '{rail.KeyPreviewWordsForProbe}', expected 'Nothing on air'");
+            studio.ApplyGraphicsKeyPreviewStateForProbe("unsupported"); await settle();
+            if (rail.KeyPreviewWordsForProbe != "Live key preview is not available on this computer.") failures.Add($"{check}: unsupported with nothing on air reads '{rail.KeyPreviewWordsForProbe}' (unsupported wins)");
+        }
+        finally { studio.ApplyGraphicsKeyPreviewStateForProbe(""); await settle(); }
+        checks.Add($"{check}: with nothing on Program the preview reads 'Nothing on air', and unsupported still wins over it");
+    }
+
+    /// <summary>rail-for-this-shot: the section's names switch follows the document for Program's scene (off until a Tile names tie follows that scene, then on),
+    /// and its summary line (the switch row's tooltip and help text) says the same thing in words.</summary>
+    private static async Task CheckRailForThisShotAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, GraphicsPlaylistRow[] rows, Func<GraphicsPlaylistRow[], Task<bool>> save,
+        List<string> checks, List<string> failures, Func<Task> settle)
+    {
+        const string check = "rail-for-this-shot";
+        var scene = studio.ActiveSceneId ?? "";
+        var shot = Descendants(rail).OfType<Controls.GraphicsRailShot>().FirstOrDefault();
+        Microsoft.UI.Xaml.Controls.ToggleSwitch? Switch() => shot is null ? null : Descendants(shot).OfType<Microsoft.UI.Xaml.Controls.ToggleSwitch>().FirstOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(t) == Controls.GraphicsRailShot.SwitchAutomationId);
+        if (shot is null || Switch() is not { } toggle) { failures.Add($"{check}: FOR THIS SHOT or its names switch is missing"); return; }
+        if (Controls.GraphicsRailShotBehavior.NamesOn(studio.GraphicsPlayout.Playlist, scene)) failures.Add($"{check}: the seeded Tile names row is untied yet NamesOn is true (precondition)");
+        if (toggle.IsOn) failures.Add($"{check}: the names switch is on for '{scene}' while no Tile names tie follows that scene");
+        if (toggle.IsEnabled != (scene.Length > 0)) failures.Add($"{check}: the names switch is {(toggle.IsEnabled ? "enabled" : "disabled")} with Program scene '{scene}'");
+        if (!shot.SummaryForProbe.Contains("is off for this scene", StringComparison.Ordinal)) failures.Add($"{check}: with the switch off the summary reads '{shot.SummaryForProbe}'");
+        var offSummary = shot.SummaryForProbe;
+        var followed = rows.Select(r => r.Kind == GraphicsPlaylistRow.TileNames ? r with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } } : r).ToArray();
+        var onSummary = "";
+        try
+        {
+            if (!await save(followed)) { failures.Add($"{check}: could not save the following Tile names row: {studio.GraphicsLibrary.Status}"); return; }
+            await settle();
+            toggle = Switch()!;
+            onSummary = shot.SummaryForProbe;
+            if (scene.Length > 0 && !toggle.IsOn) failures.Add($"{check}: the names switch stayed off after a Tile names tie began following '{scene}'");
+            if (scene.Length > 0 && !(onSummary.Contains("named on screen", StringComparison.Ordinal) || onSummary.Contains("press Show names", StringComparison.Ordinal))) failures.Add($"{check}: with the switch on the summary reads '{onSummary}'");
+        }
+        finally
+        {
+            if (!await save(rows)) failures.Add($"{check}: could not restore the seeded rows");
+            await settle();
+        }
+        if (Switch() is { IsOn: true }) failures.Add($"{check}: the names switch stayed on after the tie was removed");
+        checks.Add($"{check}: for Program's scene the names switch reads the document (off untied: '{offSummary}'; on once a Tile names tie follows the scene: '{onSummary}') and is enabled only with a Program scene");
+    }
+
+    /// <summary>rail-branding-switch-follows-core: a BRANDING switch shows the core's state (on air = on, cued or idle = off), changes only when the core's state
+    /// changes, and snaps back when its own click does not change the core.</summary>
+    private static async Task CheckRailBrandingFollowsCoreAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, GraphicsThumbnailProbeFixture fixture, Func<NativeGraphicsState> state,
+        List<string> checks, List<string> failures, Func<Task> settle)
+    {
+        const string check = "rail-branding-switch-follows-core";
+        Microsoft.UI.Xaml.Controls.ToggleSwitch? Switch(string row) =>
+            Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "rail-branding-" + row) is { } frame
+                ? Descendants(frame).OfType<Microsoft.UI.Xaml.Controls.ToggleSwitch>().FirstOrDefault() : null;
+        var logo = Switch("a-logo"); var sponsor = Switch("a-sponsor");
+        if (logo is null || sponsor is null) { failures.Add($"{check}: the Logo or Sponsor card switch is missing"); return; }
+        if (!logo.IsOn) failures.Add($"{check}: the on-air Logo's switch is off");
+        if (sponsor.IsOn) failures.Add($"{check}: the cued Sponsor card's switch is on (cued is not on air)");
+        // The core takes the Logo off Program: the switch follows.
+        var current = state();
+        var without = current with { Instances = [.. current.Instances.Where(i => i.Label != "Logo")] };
+        var published = fixture.Publish(without);
+        studio.GraphicsPlayout.Observe(published); studio.GraphicsWorkspace.Observe(published);
+        await settle();
+        logo = Switch("a-logo")!;
+        if (logo.IsOn) failures.Add($"{check}: the Logo's switch stayed on after the core took it off Program");
+        // The operator flips it: the core does not change, so the switch must snap back to what the core says.
+        logo.IsOn = true;
+        await settle();
+        if (Switch("a-logo") is { IsOn: true }) failures.Add($"{check}: the Logo's switch stayed on after a click the core did not act on (it must show the core's state)");
+        var back = fixture.Publish(state());
+        studio.GraphicsPlayout.Observe(back); studio.GraphicsWorkspace.Observe(back);
+        await settle();
+        if (Switch("a-logo") is { IsOn: false }) failures.Add($"{check}: the Logo's switch stayed off after the core put it back on Program");
+        checks.Add($"{check}: on air reads on and cued reads off; the switch follows the core off and on, and a click the core does not act on snaps back to the core's state");
+    }
+
+    /// <summary>rail-contrast: every visible, enabled text in the rail against its own background. The background is the nearest opaque fill behind the text
+    /// (translucent scrims are composited down to it). Text that sits on a picture (an Image earlier in the same panel) is judged over both black and white
+    /// beneath its scrim, whichever is worse. Returns a one-line summary (lowest ratio and the text).</summary>
+    private static string CheckRailContrast(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, int width)
+    {
+        var worst = (Ratio: double.MaxValue, Text: "");
+        var count = 0;
+        foreach (var text in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Text.Length > 0 && t.Foreground is SolidColorBrush && Visible(t) && t.ActualWidth > 0 && t.ActualHeight > 0))
+        {
+            if (RailTextExempt(text)) continue;
+            var ratio = RailTextContrast(text);
+            count++;
+            if (ratio < worst.Ratio) worst = (ratio, text.Text);
+            if (ratio < 4.5) failures.Add($"rail-contrast: at {width} px '{text.Text}' ({Hex(text.Foreground)}, tag '{text.Tag}') is {ratio:F2}:1 on its background, below 4.5:1");
+        }
+        return $"{width} px: {count} texts, lowest {worst.Ratio:F1}:1 '{(worst.Text.Length > 24 ? worst.Text[..24] + "…" : worst.Text)}'";
+    }
+
+    private static bool RailTextExempt(FrameworkElement text)
+    {
+        for (DependencyObject? p = text; p is not null; p = VisualTreeHelper.GetParent(p))
+            if (p is Microsoft.UI.Xaml.Controls.Control { IsEnabled: false } || p is UIElement { Opacity: 0 }) return true;   // a disabled control and a transparent layer are not read
+        return false;
+    }
+
+    private static double RailLuminance(double r, double g, double b)
+    {
+        static double F(double v) { var x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
+        return 0.2126 * F(r) + 0.7152 * F(g) + 0.0722 * F(b);
+    }
+
+    private static double RailTextContrast(Microsoft.UI.Xaml.Controls.TextBlock text)
+    {
+        var fore = (SolidColorBrush)text.Foreground;
+        var foreAlpha = fore.Color.A / 255.0 * fore.Opacity;
+        // Layers behind the text, nearest first, until an opaque one or a picture.
+        var layers = new List<(Windows.UI.Color Color, double Alpha)>();
+        var overPicture = false;
+        DependencyObject? child = text;
+        for (var parent = VisualTreeHelper.GetParent(text); parent is not null; child = parent, parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is Microsoft.UI.Xaml.Controls.Panel panel)
+            {
+                var index = panel.Children.IndexOf(child as UIElement);
+                if (index > 0 && panel.Children.Take(index).Any(c => c is Microsoft.UI.Xaml.Controls.Image)) { overPicture = true; break; }
+            }
+            Brush? back = parent switch
+            {
+                Microsoft.UI.Xaml.Controls.Border b => b.Background,
+                Microsoft.UI.Xaml.Controls.Panel p => p.Background,
+                Microsoft.UI.Xaml.Controls.Control c => c.Background,
+                _ => null,
+            };
+            if (back is SolidColorBrush solid && solid.Color.A > 0)
+            {
+                var alpha = solid.Color.A / 255.0 * solid.Opacity * ((UIElement)parent).Opacity;
+                layers.Add((solid.Color, alpha));
+                if (alpha >= 0.999) break;
+            }
+        }
+        double Ratio(double baseR, double baseG, double baseB)
+        {
+            double r = baseR, g = baseG, b = baseB;
+            for (var i = layers.Count - 1; i >= 0; i--) { var (c, a) = layers[i]; r = c.R * a + r * (1 - a); g = c.G * a + g * (1 - a); b = c.B * a + b * (1 - a); }
+            var fr = fore.Color.R * foreAlpha + r * (1 - foreAlpha); var fg = fore.Color.G * foreAlpha + g * (1 - foreAlpha); var fb = fore.Color.B * foreAlpha + b * (1 - foreAlpha);
+            var (hi, lo) = (RailLuminance(fr, fg, fb), RailLuminance(r, g, b));
+            if (hi < lo) (hi, lo) = (lo, hi);
+            return (hi + 0.05) / (lo + 0.05);
+        }
+        var opaque = layers.Count > 0 && layers[^1].Alpha >= 0.999 && !overPicture;
+        // Unknown base (a picture, or nothing opaque found): the worse of black and white. A known opaque base: that one.
+        return opaque ? Ratio(0, 0, 0) : Math.Min(Ratio(0, 0, 0), Ratio(255, 255, 255));
     }
 
     /// <summary>P6 Back: the nav bar with the Back button visible (longest label) keeps its height, contains the button,

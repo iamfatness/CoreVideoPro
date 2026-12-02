@@ -103,6 +103,25 @@ list vertically at rail width, with no horizontal scroller. EDIT uses the theme'
 Time on air uses `StudioAirTextBrush` (6.2:1 on the tint; `StudioAirBrush` text measured about 4.3:1).
 Critique and before/after captures: `.superpowers/sdd/programme-final/rail-redesign/`.
 
+**Picture rail (1.3.0 W4, Direction A).** The rail is now ON AIR (header, a 16:9 key preview capped at 96 px tall and Program-only
+pills), FOR THIS SHOT, SHOW picture tiles, BRANDING switches, DATA cards, SHOT LAYOUTS (the "Rail look" paragraph above
+describes the retired row list; the tokens and `GraphicsRailLook` still apply). `CaptureRailDirectionAAsync` seeds ten rows (Headline,
+Guest, Show title, a long-named Coming up next, Tile names, Logo, Live bug, Sponsor, Countdown, Q&A, a data-bound League
+table) with the thumbnail fixture's pictures and checks, each as a `checks.Add` line plus a failure:
+`rail-section-order`, `rail-tiles-fit-300|380|560` (4 tiles, 2 / 2 / 3 columns, every tile, F-key tag, edit button and tally border
+inside the rail, no horizontal scroll), `rail-tile-tally` (border `#E5433F` on air, `#22C86E` cued, the hairline when idle, the amber `#E8A41F`
+UPDATE fill for changed), `rail-focus-survives-state-refresh`, `rail-key-preview-states` (unsupported, starting, nothing on air),
+`rail-for-this-shot` (the names switch follows the document for Program's scene; the summary line says the same),
+`rail-branding-switch-follows-core` (on air = on, cued = off, a click the core ignores snaps back), `rail-contrast`,
+`rail-a-fold` (first tile row in view at 1904x1000 and 1360x768) and `rail-cued-branding-remove-cue`. `rail-contrast` walks every
+visible enabled TextBlock in the rail at 300, 380 and 560 px, composites its translucent scrims down to the nearest opaque
+fill and requires 4.5:1; text over a tile picture (the F-key tag, time, UPDATE) is judged over both black and white beneath its
+scrim, so it passes whatever the picture shows. Disabled controls are not read (the countdown's greyed transport is not judged),
+and a flyout that is closed is not in the visual tree (pill detail text is not judged). Captures: `rail/rail-a-300.png`,
+`rail-a-380.png`, `rail-a-560.png` (whole rail on a tall page), `rail-a-1360x768.png`, `rail-a-1904x1000.png`
+(three people on the shot), `rail-a-collapsed.png`, plus `rail-a-380-one-person.png`. The probe has no core, so the pictures are
+the fixture's mock-ups and the footer says the slot settings were not applied.
+
 ## Edit Back button (P6)
 
 The Studio nav shows **Back to <tab>** after an Edit… jump (`EditBackButton`, Alt+Left). Fit rule: below 1400 px of nav width

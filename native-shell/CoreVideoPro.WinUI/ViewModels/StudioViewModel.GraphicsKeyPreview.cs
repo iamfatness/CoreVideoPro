@@ -54,6 +54,9 @@ public sealed partial class StudioViewModel
         RunOnUiThread(() => { if (KeyPreviewFeed.ApplyState(state)) _graphicsKeyPreviewChanged?.Invoke(); });
     }
 
+    /// <summary>The layout probe's seam: the core's key preview state word, applied as a snapshot would.</summary>
+    internal void ApplyGraphicsKeyPreviewStateForProbe(string state) { if (KeyPreviewFeed.ApplyState(state)) _graphicsKeyPreviewChanged?.Invoke(); }
+
     /// <summary>The rail stopped the lease (collapsed, tab left, window hidden): the old texture is no longer live.</summary>
     internal void GraphicsKeyPreviewLeaseStopped() => KeyPreviewFeed.LeaseStopped();
 

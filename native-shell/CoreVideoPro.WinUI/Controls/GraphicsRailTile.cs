@@ -254,6 +254,8 @@ internal sealed class GraphicsRailTile : UserControl
     public GraphicsRailTileBehavior? Behavior { get => _behavior; set { _behavior = value; _edit2 = new GraphicsRailTileEdit(value ?? new GraphicsRailTileBehavior()); } }
     public string RowId => _row.Id;
     internal bool IsEditing => _editing;
+    /// <summary>The border brush the tile wears (red on air, green cued, amber armed or held), for the probe's colour check.</summary>
+    internal Brush? TallyBrushForProbe => _frame.BorderBrush;
     /// <summary>The child element objects, for the probe's proof that a state-only change rebuilt nothing.</summary>
     internal IReadOnlyList<object> ElementsForProbe => [_picture, _image, _placeholder, _hotkeyTag, _timeChip, _sampleChip, _remove, _edit, _update, _editBox, _strip, _name, _state, _hint, _tieBadge];
 

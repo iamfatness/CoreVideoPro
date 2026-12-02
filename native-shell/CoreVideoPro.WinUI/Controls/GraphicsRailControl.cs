@@ -476,6 +476,7 @@ public sealed class GraphicsRailControl : UserControl
     internal bool IsCollapsedForProbe => !Expanded;
     internal IReadOnlyList<string> TallyForProbe => _collapsed.Visibility == Visibility.Visible ? _tallyIds.ToArray() : [];
     internal string FooterTextForProbe => _footer.Text;
+    internal string KeyPreviewWordsForProbe => _strip.WordsForProbe;
     internal string SelectedLayoutIdForProbe => _playout.SelectedLayoutId;
     internal ButtonBase CollapseButtonForProbe => _collapseButton;
     internal ButtonBase MenuButtonForProbe => _menuButton;
