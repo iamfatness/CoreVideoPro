@@ -211,26 +211,47 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (start?.ProgramBlackout != false || start.ProgramBlackoutOpacity != 0) return "FTB was not off before the case: " + FtbBrief(start);
         var (graphics, noGraphics) = FtbOnAirGraphics(await GraphicsNowAsync());
         if (graphics is null) return "no graphics on air for the presses: " + noGraphics;
-        int presses = 0, refused = 0, slow = 0; var failures = new List<string>(); var hygiene = new List<string>();
-        foreach (var delay in FtbPressDelaysMs)
-            foreach (var on in new[] { true, false }) {
-                var sync = Invoke("graphics.layout.cue", layout.Id);   // a graphics sync, deliberately in flight when FTB is pressed
-                if (delay > 0) await Task.Delay(delay);
-                var clock = Stopwatch.StartNew();
-                var refusal = await FtbSetAsync(on); presses++;
-                var late = false;
-                if (refusal is not null) { refused++; failures.Add($"delay {delay} ms, {(on ? "on" : "off")}: {refusal}"); }
-                else if (await WaitFtbAsync(on, FtbReach, clock) is null) { slow++; late = true; failures.Add($"delay {delay} ms, {(on ? "on" : "off")}: not fully {(on ? "on" : "off")} within {FtbReach.TotalMilliseconds:0} ms: {FtbBrief(await CoreSnapshotAsync())}"); }
-                await sync;
-                // A press that did not take effect leaves FTB in the other state: put it where this step expected it (hygiene, not judged),
-                // then make sure the next iteration starts with FTB off.
-                if (refusal is not null || late) await FtbHygieneAsync(on, hygiene.Add);
-                if ((await CoreSnapshotAsync())?.ProgramBlackout == true && !on) await FtbHygieneAsync(false, hygiene.Add);
-            }
-        _setup.Add($"ftb: press-never-dropped: {presses} presses, {refused} refused, {slow} slow" + (hygiene.Count > 0 ? "; hygiene: " + string.Join(" | ", hygiene.Take(5)) : ""));
-        var summary = $"{presses} presses ({FtbPressDelaysMs.Length} delays x on and off) with a graphics sync in flight: {refused} refused, {slow} slow";
-        return failures.Count == 0 ? Passed(summary) : $"{summary}. First: {string.Join(" | ", failures.Take(3))}";
+        int presses = 0, refused = 0, slow = 0, contendedOn = 0, contendedOff = 0, cueFailed = 0; var failures = new List<string>(); var hygiene = new List<string>();
+        var syncUsed = new List<string>();
+        async Task Pass(bool heavy)
+        {
+            syncUsed.Add(heavy ? "graphics.layout.cue + a second cue + graphics.row.update title, all started together" : "graphics.layout.cue");
+            foreach (var delay in FtbPressDelaysMs)
+                foreach (var on in new[] { true, false }) {
+                    // A graphics sync, deliberately in flight when FTB is pressed (the heavy one is three graphics commands at once).
+                    var cue = Invoke("graphics.layout.cue", layout.Id);
+                    var more = heavy ? Task.WhenAll(Invoke("graphics.layout.cue", _studio.GraphicsPlayout.Layouts.Last().Id), Invoke("graphics.row.update", FtbTitleRow)) : Task.CompletedTask;
+                    var sync = Task.WhenAll(cue, more);
+                    if (delay > 0) await Task.Delay(delay);
+                    // Contention is measured, not assumed: the sync is still running at the moment of the press, and (below) it succeeded.
+                    var running = !sync.IsCompleted;
+                    var clock = Stopwatch.StartNew();
+                    var refusal = await FtbSetAsync(on); presses++;
+                    var late = false;
+                    if (refusal is not null) { refused++; failures.Add($"delay {delay} ms, {(on ? "on" : "off")}: {refusal}"); }
+                    else if (await WaitFtbAsync(on, FtbReach, clock) is null) { slow++; late = true; failures.Add($"delay {delay} ms, {(on ? "on" : "off")}: not fully {(on ? "on" : "off")} within {FtbReach.TotalMilliseconds:0} ms: {FtbBrief(await CoreSnapshotAsync())}"); }
+                    await sync;
+                    if (!cue.Result.Ok) cueFailed++;
+                    else if (running) { if (on) contendedOn++; else contendedOff++; }
+                    // A press that did not take effect leaves FTB in the other state: put it where this step expected it (hygiene, not judged),
+                    // then make sure the next iteration starts with FTB off.
+                    if (refusal is not null || late) await FtbHygieneAsync(on, hygiene.Add);
+                    if ((await CoreSnapshotAsync())?.ProgramBlackout == true && !on) await FtbHygieneAsync(false, hygiene.Add);
+                }
+        }
+        await Pass(false);
+        // A sync that finishes before the press proves nothing: if no press was refused and fewer than 8 overlapped a running sync, go again with a heavier one.
+        if (failures.Count == 0 && contendedOn + contendedOff < MinContendedPresses && _studio.GraphicsPlayout.Layouts.Count > 0) await Pass(true);
+        var contended = contendedOn + contendedOff;
+        _setup.Add($"ftb: press-never-dropped: {presses} presses, {refused} refused, {slow} slow, {contended} contended (on {contendedOn}, off {contendedOff}), sync used: {string.Join("; then ", syncUsed)}" + (hygiene.Count > 0 ? "; hygiene: " + string.Join(" | ", hygiene.Take(5)) : ""));
+        var summary = $"{presses} presses ({FtbPressDelaysMs.Length} delays x on and off per pass) with a graphics sync in flight: {refused} refused, {slow} slow; {contended} contended (the sync still running and Ok at the press: on {contendedOn}, off {contendedOff}; cue refused {cueFailed}); sync: {string.Join("; then ", syncUsed)}";
+        if (failures.Count > 0) return $"{summary}. First: {string.Join(" | ", failures.Take(3))}";
+        if (contended < MinContendedPresses || contendedOn == 0 || contendedOff == 0)
+            return Unverified("ftb:press-never-dropped", $"no press was dropped, but too few presses met a running sync to prove it: {summary} (needs at least {MinContendedPresses}, covering on and off)");
+        return Passed(summary);
     }
+
+    private const int MinContendedPresses = 8;
 
     private async Task<string?> FtbNdiKeyFadedAsync()
     {
