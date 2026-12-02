@@ -66,6 +66,20 @@ it (`backdropsEnabled_`). A glass look keyed downstream needs the receiver's own
   as it is fixed. Only a compositor that produces the key (`supportsGraphicsKey`,
   D3D11 today) gets the sender; on Metal and stub builds `ndi-graphics-output` reads
   `omitted` (`compositor-has-no-graphics-key`).
+- **Reporting the capability (Task 6.6; the bug shipped in v1.0 to v1.2).** Composition
+  recorded `ndi-graphics-output`, but `capabilityReport` in `CoreStateCapture.cpp` emits only
+  the factory names it lists, and the name was not on that list or in
+  `kNativeMediaCoreCapabilities` (`core/Protocol.h`). So `profile()` never reported it, the
+  shell read it as missing, and `transport.ndi.graphicsKey.set true` was always refused
+  ("missing ndi-graphics-output"): the key never started in any release. Both lists now carry
+  it, the dead duplicate `capabilityReport` in `MediaCore.cpp` is gone, and
+  `ContractParity.EveryRecordedCapabilityIsReportedBy{Stub,Default}Core` fails for any name
+  composition records that `profile()` does not report with the same state. A new
+  factory capability must be added to composition, the report list and the manifest
+  together. On the shell side, `NdiGraphicsKeyOutputTests.EveryCapabilityTheShellGatesOnIsInTheCoreContract`
+  reads `Protocol.h` and fails for any `HasAvailableCapability`/`HasNativeOutputCapability`
+  literal that the core never reports. The Mac shell has no key toggle (Metal makes no key),
+  so no Swift change; Mac parity for the key itself is the existing follow-up.
 - **Program NDI never flaps.** Toggling the key changes only the destination list;
   each sender reacts to its own id, so the Program NDI writer sees `ndi` in every
   sync and is never interrupted or recovered

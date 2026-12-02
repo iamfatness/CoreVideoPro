@@ -277,7 +277,10 @@ CapabilityReport capabilityReport(const modules::ModuleSet& modules, bool zoomCo
         : modules::ModuleSet::CapabilityConstruction{"omitted",
               encoderName.empty() ? "no-platform-gpu-encoder" : "compositor-exports-no-encoder-texture", ""});
   }
-  for (const char* name : {"rtmp-output", "ndi-output", "ndi-ingest", "srt-output", "hls-output",
+  // Every name ModuleComposition records must be listed here (and in Protocol.h kNativeMediaCoreCapabilities); a name
+  // left off is never reported and the shell reads it as missing. ContractParity.EveryRecordedCapabilityIsReported
+  // guards it (Task 6.6: ndi-graphics-output was recorded but dropped here from v1.0 to v1.2).
+  for (const char* name : {"rtmp-output", "ndi-output", "ndi-graphics-output", "ndi-ingest", "srt-output", "hls-output",
                            "srt-ingest", "rtmp-ingest",
                            "decklink-capture", "aja-capture", "uvc-capture", "media-clip-playback"}) factory(name);
   return report;

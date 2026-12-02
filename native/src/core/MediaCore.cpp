@@ -233,53 +233,6 @@ std::vector<modules::OutputDestinationSettings> readOutputDestinationSettings(co
   return result;
 }
 
-struct CapabilityReport {
-  rpc::Json::Array available;
-  rpc::Json::Object states;
-};
-
-CapabilityReport capabilityReport(const modules::ModuleSet& modules, bool zoomConfigured,
-                                  const modules::OutputSession& encoderSession) {
-  CapabilityReport report;
-  const auto add = [&](const std::string& name, modules::ModuleSet::CapabilityConstruction status) {
-    rpc::Json::Object value{{"state", status.state}, {"detail", status.detail}};
-    if (!status.failureScope.empty()) value.emplace("failureScope", status.failureScope);
-    report.states.emplace(name, std::move(value));
-    if (status.state == "available") report.available.emplace_back(name);
-  };
-  const auto intrinsic = [&](const char* name, bool constructed) {
-    add(name, {constructed ? "available" : "omitted", "", ""});
-  };
-  const auto factory = [&](const char* name) {
-    const auto found = modules.capabilityConstruction.find(name);
-    add(name, found == modules.capabilityConstruction.end()
-        ? modules::ModuleSet::CapabilityConstruction{"omitted", "not-reported-by-factory", ""}
-        : found->second);
-  };
-
-  intrinsic("audio-mixer", modules.mixer != nullptr);
-  intrinsic("scene-graph-rendering", modules.compositor != nullptr);
-  intrinsic("dynamic-overlays", modules.compositor != nullptr);
-  factory("gpu-compositor");
-  const bool gpu = modules.compositor && modules.compositor->rendererName() != "software";
-  intrinsic("chroma-key", gpu);
-  intrinsic("smart-framing", gpu);
-  intrinsic("source-grade-preview", modules.compositor && modules.compositor->supportsGradePreview());
-  factory("local-audio-capture");
-  factory("audio-monitor-output");
-  const char* zoomState = COREVIDEO_WITH_ZOOM && zoomConfigured ? "available" : "omitted";
-  const char* zoomDetail = COREVIDEO_STUB ? "stub-build" : !COREVIDEO_WITH_ZOOM
-      ? "zoom-sdk-not-built" : !zoomConfigured ? "engine-path-not-configured" : "";
-  add("zoom-raw-video", {zoomState, zoomDetail, ""});
-  add("zoom-raw-audio", {zoomState, zoomDetail, ""});
-  intrinsic("program-recording", encoderSession.hardwareAccelerated);
-  intrinsic("iso-recording", encoderSession.hardwareAccelerated);
-  for (const char* name : {"rtmp-output", "ndi-output", "ndi-ingest", "srt-output", "hls-output",
-                           "srt-ingest", "rtmp-ingest",
-                           "decklink-capture", "aja-capture", "uvc-capture"}) factory(name);
-  return report;
-}
-
 rpc::Json captureDeviceJson(const modules::CaptureDeviceInfo& device) {
   rpc::Json::Array inputs;
   for (size_t index = 0; index < device.inputIds.size(); ++index) {

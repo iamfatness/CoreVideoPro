@@ -96,6 +96,46 @@ public sealed class NdiGraphicsKeyOutputTests
         Assert.Equal(0, applied);
     }
 
+    // Task 6.6 P1: the capability gate passed every test while the real core never reported ndi-graphics-output, because
+    // the tests handed the gate a capability the core did not have. Read the core's own contract instead:
+    // kNativeMediaCoreCapabilities in native/src/core/Protocol.h is exactly what profile() reports (native
+    // ContractParity enforces both directions), so every name the shell gates on must be in it.
+    [Fact]
+    public void EveryCapabilityTheShellGatesOnIsInTheCoreContract()
+    {
+        var protocol = File.ReadAllText(FindRepoFile(Path.Combine("native", "src", "core", "Protocol.h")));
+        var start = protocol.IndexOf("kNativeMediaCoreCapabilities", StringComparison.Ordinal);
+        Assert.True(start >= 0, "kNativeMediaCoreCapabilities not found in Protocol.h");
+        var end = protocol.IndexOf("};", start, StringComparison.Ordinal);
+        var contract = System.Text.RegularExpressions.Regex.Matches(protocol[start..end], "\"([a-z0-9-]+)\"")
+            .Select(m => m.Groups[1].Value).ToHashSet();
+        Assert.Contains("ndi-graphics-output", contract);
+
+        var shellRoot = Path.GetDirectoryName(FindRepoFile(Path.Combine("native-shell", "CoreVideoPro.WinUI", "CoreVideoPro.WinUI.csproj")))!;
+        var mediaCoreRoot = Path.Combine(Path.GetDirectoryName(shellRoot)!, "CoreVideoPro.MediaCore");
+        var gate = new System.Text.RegularExpressions.Regex(
+            "(?:HasAvailableCapability|HasNativeOutputCapability)\\([^)\"]*\"([a-z0-9-]+)\"");
+        var gated = new[] { shellRoot, mediaCoreRoot }
+            .SelectMany(root => Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
+                           !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .SelectMany(path => gate.Matches(File.ReadAllText(path)).Select(m => (Name: m.Groups[1].Value, File: Path.GetFileName(path))))
+            .ToList();
+        Assert.Contains(gated, g => g.Name == "ndi-graphics-output");
+        Assert.All(gated, g => Assert.True(contract.Contains(g.Name),
+            $"{g.File} gates on '{g.Name}', which the core never reports (not in kNativeMediaCoreCapabilities)"));
+    }
+
+    private static string FindRepoFile(string relativePath)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, relativePath);
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException($"Could not locate {relativePath} above {AppContext.BaseDirectory}.");
+    }
+
     // Review 4C: on + name is ONE edit: a single apply carrying both, so the caller saves and
     // syncs once instead of two concurrent syncs flapping the key sender.
     [Fact]

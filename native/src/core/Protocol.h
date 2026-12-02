@@ -8,7 +8,7 @@ namespace corevideo::core {
 // Exactly the capability names MediaCore::profile() reports in capabilityStates.
 // ContractParity compares this with a constructed core in both directions, so a
 // name the core never reports cannot sit here looking supported.
-inline constexpr std::array<std::string_view, 26> kNativeMediaCoreCapabilities = {
+inline constexpr std::array<std::string_view, 27> kNativeMediaCoreCapabilities = {
     "zoom-raw-video",
     "zoom-raw-audio",
     "gpu-compositor",
@@ -25,6 +25,7 @@ inline constexpr std::array<std::string_view, 26> kNativeMediaCoreCapabilities =
     "iso-recording",
     "rtmp-output",
     "ndi-output",
+    "ndi-graphics-output",
     "srt-output",
     "hls-output",
     "srt-ingest",
