@@ -28,7 +28,11 @@ stability at 1904x1000, 1600x900, a conservative default-startup client budget o
 1424x860, and 1360x768 with raster-scale evidence. It also
 checks Graphics inside the complete shell, private-authoring footer visibility,
 and restoration on return to Studio. These are geometry/UI checks, not native
-video-presentation or output-performance acceptance.
+video-presentation or output-performance acceptance. `ftb-refusal-bar` (graphics
+1.3.0 final review row 26): with no core, a Fade to black press through
+`SetProgramBlackoutAsync` is refused "media core is offline"; the
+`ProgramBlackoutRefusalBar` error bar must open with that text inside Studio, is
+captured as `studio-ftb-refused.png`, and closing it dismisses the refusal.
 
 `scripts/test-studio-layout.ps1` runs the Studio and Graphics probes against the
 prepared build, rejects old/missing/failed reports, and is part of the Windows

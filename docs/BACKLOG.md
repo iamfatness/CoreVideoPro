@@ -13,6 +13,39 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 |---|---|---|
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
 
+## Graphics 1.3.0 carry-overs — December 2 (PR #1285, unranked intake)
+
+The 1.3.0 final review (`feat/graphics-operate`, `.superpowers/sdd/2026-11-30-graphics-130-completion/final-review.md`) triaged
+these to BACKLOG; the final fix wave fixed every must-fix row. No GitHub issue is filed yet: the owner ranks them and an issue
+follows. Mac rows are parity work ruled out of scope for 1.3.0 (Mac UI is a non-goal of the 1.3.0 spec).
+
+| Unranked intake | Finding |
+|---|---|
+| Mac parity: picture rail | The Mac shell has no Studio graphics rail (W4 Direction A: ON AIR key preview, FOR THIS SHOT, SHOW picture tiles, BRANDING, DATA, SHOT LAYOUTS, EDIT). |
+| Mac parity: designed tile names | Design tile names… (the linked full/compact pair, Save to Tile names, the plate budget) and solo-shot names are Windows-only. |
+| Mac parity: key preview | The Metal core reports the key preview `unsupported`; the leased graphics-only key picture is D3D11 only. |
+| Mac parity: FTB second press and respawn | Swift `AppModel.performProgramBlackout` pre-reads with an empty `media-core-sync` and refuses a second press while one is in flight (`blackoutInFlight`); it has neither the coalesced admission, the toggle-against-confirmed-state rule (R2-1) nor the respawn re-assert (final review I5). |
+| Mac parity: `ndi-graphics-output` | Confirm the Metal core reports `ndi-graphics-output` in its capability list (Windows fixed in 6.6, bdf68e07). |
+| Mac parity: crawl budget check (I5 on Metal) | `CoreTextOverlayRaster` has no crawl-beyond-budget refusal and no on-air retain (final review I3); a crawl that cannot fit can wait "preparing" forever on Metal. |
+| Designer preview of an oversize crawl | The Designer's private preview shows no picture and no reason for a crawl over the 256 MiB preparation space; it has no channel for a preparation reason. Not Program. |
+| 4K crawl limit | About 64 long items on a 4K canvas exceed the 256 MiB preparation space and are refused loudly (on air the picture is kept). Tiling the strip would remove the limit. |
+| FTB log noise (6.6 R1-3) | Every waiter in a failed FTB batch writes its own `ftb: refused:` line: 30 presses sharing one failure give 30 identical `launch.log` lines. Cosmetic. |
+| Acceptance probe in CI | The Windows CI job builds only the stub core, so `graphics-acceptance` writes MISSING_EVIDENCE with a warning. Needs one Windows job building shell + real core + fake engine. |
+| Crawl probe strength (6.1) | The 25 s hold is not proven against the loop; the entrance count is watched about 1 s; reasons are shown generically. Probe strength only. |
+| Key preview respawn edges (4.5 parked) | A clear depends on a rail refresh; the host `CacheHostedResource` lacks a process gate; the duplicate filter resets on a host epoch. Preview only, never Program. |
+| Remove… on a tie-preview-only row (4.9) | Enabled although nothing can be removed; refused with a message when clicked. Cosmetic. |
+| Rail switch label at 300 px (4.9) | Truncates; the tooltip and automation name carry it (accepted by the 4.10 truncation rule). |
+| Branding decode retry (4.10, final review M8) | A PNG that fails to decode is decoded again on every 1 Hz refresh on the UI thread. Remember failed byte arrays by reference. |
+| Rail polish (4.10) | Pill focus restore not exercised; floating Q&A notice; the ✎ always visible; plain-text F-keys in DATA and SHOT LAYOUTS. |
+| Re-pin right after Hide (6.2) | A re-pin less than 100 ms after Hide reads "Show again". Wording only; Program correct. |
+| Group hold outlives a Take (final review M5) | A Tile names row riding a Take presents plates while `sceneTies.groupHolds` still lists the group; after a respawn the hold is re-asserted for a group the operator last showed. Clear the hold when a Take rider presents a member; needs a native test. |
+| Rail fit at 16 rows (final review M6) | `rail-tiles-fit-*` seeds 4 tiles; Review Focus 4 asks for 16 rows with long names plus a live refresh at 300 px. |
+| Trimmed paste in the tile edit (final review M9) | A paste longer than `MaxLength` is cut with no message; show "Trimmed to N characters". |
+| Save to Tile names asks for a retry (final review M10) | "Try Save again in a moment" while the plate is unmeasured; await the measurement for a bounded time instead. |
+| Key tap join on the render thread (final review M11) | Pre-existing: `releaseGraphicsKey` joins the key tap's reader thread on the render thread (`D3D11CompositorAdapter.cpp`). |
+| Full-frame vcam FTB judgement (6.5) | The OS virtual camera's FTB row is SAMPLED (256 points per frame), not full-frame. |
+| Outputs drill measurement items (6.4/6.5) | Key/Program skew, receiver CPU, snapshot cadence, maxStepMs and NDI names are measured in the owner-gated drill, not gated. |
+
 ## Completed — owner-reported Tiles scene shortcut, November 6
 
 The owner requested a quick Tiles scene option immediately after the scene naming fix. The fix merged in #1200. No subagents are authorized.

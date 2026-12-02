@@ -2092,6 +2092,12 @@ works: a Hide then Show of the Title moves the count, read 1 s after the entranc
 `GraphicsInstances.EntranceCounterCountsEntrancesNotProgramUpdates`. Polls take fresh snapshots back to back, with no delay, and each
 case reports the cadence it achieved.
 
+`rail:branding-thumbnails` (final review row 17; `GraphicsAcceptanceProbe.Branding.cs`, "branding" in the focused list runs it alone):
+every BRANDING row (Logo, Live bug, Sponsor; `GraphicsRailSwitchModel.SwitchRows`) must get a picture through the shell's own thumbnail
+path within 30 s, the core's snapshot entry for the row's subject must be `ready` with a revision above 0 and the same key, and the PNG
+must decode to a picture with painted (non-transparent) pixels. The PNGs are saved as `branding-thumbnail-<row>.png` in the report
+folder. This proves the real core renders the rail's Branding pictures, which the layout fixture (kind labels only) cannot.
+
 `edit-on-air` and `update` (fix round 2):
 - the row must not be amber before the edit;
 - the edit turns it amber;

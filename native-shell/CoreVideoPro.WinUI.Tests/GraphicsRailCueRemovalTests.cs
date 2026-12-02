@@ -106,7 +106,8 @@ public sealed class GraphicsRailCueRemovalTests
         await behavior.ToggleAsync("lt1");                // queued behind the in-flight Show (even before the playout marks it pending)
         gate.SetResult(ControlInvokeResult.Fail("The graphics engine is busy. Try again in a moment.")); await first;
         Assert.Equal(["graphics.row.toggle [lt1]"], calls);   // no second Show, no Hide: the refused Show left nothing to hide
-        Assert.Equal("The graphics engine is busy. Try again in a moment.", behavior.NoticeFor("lt1"));
+        // Final review I4: the refusal stays and the tile says the second press was not sent (never a silent drop).
+        Assert.Equal("The graphics engine is busy. Try again in a moment." + GraphicsRailTileBehavior.QueuedNotSentSuffix, behavior.NoticeFor("lt1"));
         Assert.False(behavior.IsQueued("lt1"));
     }
 

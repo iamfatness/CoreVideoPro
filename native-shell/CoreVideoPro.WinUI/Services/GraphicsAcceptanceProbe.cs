@@ -85,6 +85,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         var only = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (only is { Length: > 0 }) _setup.Add("focused run: only " + string.Join(", ", only));
         foreach (var kind in Kinds().Where(k => only is not { Length: > 0 } || only.Contains(k.Kind))) await RunKindAsync(kind);
+        // Final review row 17: the real core renders the BRANDING rows' thumbnails; "branding" in the focused list runs it alone.
+        if (only is not { Length: > 0 } || only.Contains("branding")) await Case("rail:branding-thumbnails", BrandingThumbnailsAsync);
         // I2 proof: the entrance detector catches a deliberate replay (Hide then Show of the Title).
         if (only is not { Length: > 0 } || only.Contains("title")) await Case("harness:entrance-detector", EntranceDetectorAsync);
         // W6 Task 6.2: automatic names (solo, multi-up, designed plates, hand-over, no double names); "names" in the focused list runs them alone.

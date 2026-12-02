@@ -110,6 +110,7 @@ internal static class StudioWorkspaceLayoutProbe
             await Task.Delay(30); page.UpdateLayout();
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "studio-ftb-active.png"));
             studio.ProgramBlackout = false; studio.ProgramBlackoutLabel = "Fade to Black";
+            await CheckProgramBlackoutRefusalBarAsync(page, studio, failures, checks, directory);
             page.Width = 1424; page.Height = 860;
             foreach (var state in new[] { "preparing", "producing", "interrupted", "failed", "finalizing", "completed", "idle" })
             {
@@ -1921,6 +1922,29 @@ internal static class StudioWorkspaceLayoutProbe
 
     /// <summary>P6 Back: the nav bar with the Back button visible (longest label) keeps its height, contains the button,
     /// leaves the Studio button visible, does not overlap its neighbours and adds no horizontal scroll.</summary>
+    /// <summary>Final review row 26 (W7): the Studio FTB error bar is the only surface for a refused Fade to black. The layout probe has no
+    /// core, so a real press through the button's own path (<see cref="StudioViewModel.SetProgramBlackoutAsync"/>) is refused "media core is
+    /// offline": the bar must open with that text inside Studio, be captured, and close when the operator closes it.</summary>
+    private static async Task CheckProgramBlackoutRefusalBarAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, List<string> checks, string directory)
+    {
+        var bar = (Microsoft.UI.Xaml.Controls.InfoBar)page.FindName("ProgramBlackoutRefusalBar");
+        var refused = await studio.SetProgramBlackoutAsync(true);
+        await Task.Delay(60); page.UpdateLayout();
+        if (refused.Ok) failures.Add("ftb-refusal-bar: a Fade to black press with no core was not refused");
+        if (!bar.IsOpen) failures.Add("ftb-refusal-bar: the refusal bar did not open after a refused press");
+        if (bar.Message != studio.ProgramBlackoutRefusal || !bar.Message.Contains("media core is offline", StringComparison.Ordinal))
+            failures.Add($"ftb-refusal-bar: the bar says '{bar.Message}', not the refusal '{studio.ProgramBlackoutRefusal}'");
+        var at = bar.TransformToVisual(page).TransformPoint(new(0, 0));
+        if (bar.ActualWidth <= 0 || bar.ActualHeight <= 0 || at.X < -1 || at.Y < -1 || at.X + bar.ActualWidth > page.ActualWidth + 1 || at.Y + bar.ActualHeight > page.ActualHeight + 1)
+            failures.Add($"ftb-refusal-bar: the bar is not inside Studio ({at.X:F0},{at.Y:F0},{bar.ActualWidth:F0}x{bar.ActualHeight:F0} in {page.ActualWidth:F0}x{page.ActualHeight:F0})");
+        var shown = $"{bar.ActualWidth:F0}x{bar.ActualHeight:F0} at {at.X:F0},{at.Y:F0}";
+        await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "studio-ftb-refused.png"));
+        studio.HasProgramBlackoutRefusal = false;
+        await Task.Delay(30); page.UpdateLayout();
+        if (bar.IsOpen || studio.HasProgramBlackoutRefusal) failures.Add("ftb-refusal-bar: closing the bar did not dismiss the refusal");
+        checks.Add($"ftb-refusal-bar: a refused Fade to black press opens the Studio error bar with the refusal ('{refused.Error}') inside Studio ({shown}), captured as studio-ftb-refused.png, and closing it dismisses the refusal");
+    }
+
     private static async Task CheckBackButtonFitsAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, string size, string directory, int width, int height)
     {
         var navigation = studio.EditNavigation;
