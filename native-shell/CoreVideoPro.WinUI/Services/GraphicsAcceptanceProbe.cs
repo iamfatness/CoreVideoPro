@@ -56,8 +56,12 @@ internal sealed partial class GraphicsAcceptanceProbe
     private async Task RunAllAsync(string core, string fake)
     {
         if (!File.Exists(fake)) throw new FileNotFoundException(SyntheticEngineRequired, fake);
+        // Twelve fake people (W6 Task 6.2: the 12-up wall); the scripted speaker file drives the names hand-over (the roster stays frozen).
+        Directory.CreateDirectory(_evidence);
+        _speakerFile = Path.Combine(_evidence, "fake-active-speaker.txt");
         var environment = new Dictionary<string, string> {
-            ["COREVIDEO_ZOOM_ENGINE_PATH"] = fake, ["COREVIDEO_FAKE_ENGINE_PARTICIPANTS"] = "10", ["COREVIDEO_FAKE_NO_CHURN"] = "1",
+            ["COREVIDEO_ZOOM_ENGINE_PATH"] = fake, ["COREVIDEO_FAKE_ENGINE_PARTICIPANTS"] = "12", ["COREVIDEO_FAKE_NO_CHURN"] = "1",
+            ["COREVIDEO_FAKE_ACTIVE_SPEAKER_FILE"] = _speakerFile,
             ["COREVIDEO_FAKE_ENGINE_RES"] = "2", ["COREVIDEO_ISOLATE_MONITORS"] = "1",
             ["COREVIDEO_GRAPHICS_PACKS_DIR"] = DesignerPreviewProbe.PacksDirectory(core) ?? Path.Combine(Path.GetDirectoryName(core)!, "packs"),
         };
@@ -83,6 +87,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         foreach (var kind in Kinds().Where(k => only is not { Length: > 0 } || only.Contains(k.Kind))) await RunKindAsync(kind);
         // I2 proof: the entrance detector catches a deliberate replay (Hide then Show of the Title).
         if (only is not { Length: > 0 } || only.Contains("title")) await Case("harness:entrance-detector", EntranceDetectorAsync);
+        // W6 Task 6.2: automatic names (solo, multi-up, designed plates, hand-over, no double names); "names" in the focused list runs them alone.
+        if (only is not { Length: > 0 } || only.Contains("names")) await RunNamesAsync();
     }
 
     private async Task ShutdownAsync()

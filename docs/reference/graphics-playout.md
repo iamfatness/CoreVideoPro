@@ -2006,7 +2006,7 @@ runs the Release shell as `--verify-graphics-acceptance <corevideo-native.exe> <
 `.Kinds.cs`). The script needs a fresh report folder, a 600 s deadline, and exits 1 on any failed case. The probe:
 
 - starts its **own** core with `corevideo-zoom-engine-fake.exe` from beside the core. It refuses to run without it: "Synthetic engine
-  required; this probe must never join real Zoom". The fake engine runs with 10 participants, no churn and 1080p video.
+  required; this probe must never join real Zoom". The fake engine runs with 12 participants (10 before Task 6.2), no churn and 1080p video.
   The core's `LOCALAPPDATA` points at the report folder, because the browser host keeps its WebView2 profile under
   `%LOCALAPPDATA%\CoreVideoPro\browser-host`. The shell side is isolated by `VerificationIsolation`.
   It never launches, closes or drives the operator's app;
@@ -2056,6 +2056,36 @@ Owner-data guard (W6 fix round 1): before the core starts, `OwnerDataGuard.Refus
 core's `LOCALAPPDATA` and `APPDATA` and the browser host's WebView2 user-data folder (`WEBVIEW2_USER_DATA_FOLDER`, and the host's
 own `%LOCALAPPDATA%\CoreVideoPro\browser-host` rule) all resolve inside the evidence folder. Every child process inherits them: the
 browser host and its msedgewebview2 processes, and the synthetic Zoom engine. The report's `setup` lists them.
+
+Automatic names (W6 Task 6.2, `GraphicsAcceptanceProbe.Names.cs`; `COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS=names` runs them alone). They
+run after the kinds. Show Inputs 3 to 12 get the other fake people, and every person gets a Sources name and title (Fix name and the
+Sources title box). A person with no title is drawn on the compact look as their full plate, so without titles a 12-up would read
+`full`. Program truth is the core's per-plate `tile` (`state`, `variant`, `drawn`, `asideFor`), the plate's Program template and text,
+and the `entrances` count. The cases:
+- `names:solo-full`: Take to Intro brings the plate with the cut, then Hide and Show: one drawn plate, shown/full.
+- `names:two-up-full`: two drawn full plates.
+- `names:rename-waits-for-update`: Fix name turns the row amber, Program text is held 2 s, and Update carries the name with no entrance.
+- `names:no-double-names` (S10, the default): a Guest lower third for a person makes their plate step aside (`lower-third`, `asideFor`
+  the Guest instance) while the other plate stays drawn.
+- `names:lower-third-suspends`: with "Lower third hides tile names" on (`graphics.slots.settings.set`, put back off afterwards), the
+  Guest suspends the whole group.
+- `names:designed-plates`: with the row hidden, `GraphicsTileNamesDesigns.OpenAsync` then `SaveToRowAsync` pin the pair, and the next
+  Show draws the full design with the compact design as `tile.compactTemplateId`. A refused first Open fails the case, as Show does
+  in the kinds.
+- `names:designed-on-air-show-again`: a new version saved while drawn says `TileNamesLookShowAgain`. Update is refused with those
+  words, and the row shows a plain sentence. Program's template version and entrances hold for 2 s, and Hide plus Show airs the new version.
+- `names:nine-up-full` and `names:twelve-up-compact`: Tiles walls (`scene.dynamicGallery.create`, `scene.tiles.exclusion.set`): every
+  member drawn, all full on 9 and all compact on 12.
+- `names:speaker-handover`: Closing's layer is set to Active speaker in the Scene Builder, then Take. The fake engine's scripted
+  speaker (`COREVIDEO_FAKE_ACTIVE_SPEAKER_FILE`: the probe writes a participant id, polled every 50 ms; the roster stays frozen) changes
+  101 to 102 with no Take. The old plate stops drawing and the new one is drawn within 1 s, with no entrance.
+- `names:cut-takes-names`: a Take to Speaker + Slides with its person route cleared (`scene.cueWithRoutes`) draws nothing, and
+  `RowArmed` holds.
+- `names:hide-holds-through-cuts`: after an operator Hide, a Take to Interview and then to a new Tiles wall bring no plate up (core
+  `tieHold` `hidden-until-entry`, "Hidden until the next cut"). A case that needs the cut to bring plates first shows the row when an
+  earlier case left it hidden, and logs that in `setup`.
+
+`names:plate-pixels` is unverified: where a plate sits and the 200 ms cross-fade are not in the snapshot.
 
 ## Acceptance (owner at the keyboard, installed build)
 
