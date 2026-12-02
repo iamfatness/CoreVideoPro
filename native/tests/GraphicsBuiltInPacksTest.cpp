@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -259,6 +260,39 @@ TEST(GraphicsBuiltInPacks, ThumbnailsRenderInTheRequestedPaletteAndRerenderWhenI
   EXPECT_NE(a->get("thumbnail")->getString("pngBase64"), b->get("thumbnail")->getString("pngBase64"))
       << "the card must show the palette, not static art";
 #endif
+}
+
+TEST(GraphicsBuiltInPacks, ThumbnailRequestsAreNeverRefusedWhileTheWorkerLoadsAndPublishes) {
+  // The library worker holds the registry mutex for every publish (each pack it
+  // loads, each thumbnail it renders). A palette request that arrives meanwhile
+  // is the normal case (the Builder opens while packs load), not contention:
+  // it must be admitted, never refused as template-library-busy.
+  GraphicsTemplateRegistry registry;
+  ASSERT_TRUE(registry.requestThumbnails());
+  ASSERT_TRUE(registry.loadBuiltInPacks(utf8(kShippedPacks)));
+  auto palette = Json::Object{{"brand.primary", "#0B1F3AFF"}, {"brand.accent", "#E63946FF"}};
+  std::string last;
+  size_t refused = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+    char hex[16]; std::snprintf(hex, sizeof hex, "#%06XFF", unsigned(i) & 0xFFFFFFu);
+    palette["brand.primary"] = std::string(hex);
+    if (registry.requestThumbnails(palette)) last = Json(palette).stringify(); else ++refused;
+  }
+  EXPECT_EQ(0u, refused) << "palette requests refused while the worker published";
+  // The newest admitted palette wins, and every declarative thumbnail settles in it.
+  ASSERT_TRUE(waitFor([&] {
+    const auto out = registry.poll();
+    const auto* applied = out->thumbnailPalette.get("palette");
+    if (!applied || applied->stringify() != last || out->packs.asArray().size() < 7) return false;
+    const double revision = out->thumbnailPalette.getNumber("revision");
+    for (const auto& row : out->catalog.asArray()) {
+      const auto* thumb = row.get("thumbnail");
+      if (!thumb || thumb->getString("state") == "pending" || thumb->getString("state") == "not-requested") return false;
+      if (row.getString("runtime") == "declarative" && thumb->getNumber("paletteRevision", -1) != revision) return false;
+    }
+    return true;
+  }, std::chrono::seconds(60))) << "the last admitted palette must settle";
 }
 
 TEST(GraphicsBuiltInPacks, TemplateListCarriesThePaletteAndObservesPacksAndThumbnailPalette) {

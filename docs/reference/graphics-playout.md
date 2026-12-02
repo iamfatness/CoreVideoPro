@@ -435,7 +435,12 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   the new palette (`renderGraphicsThumbnail(id, definition, palette)`), bumps
   `templateThumbnailPalette.revision` and stamps each thumbnail with the
   `paletteRevision` it was drawn under; a render overtaken by a newer palette is
-  dropped. `GraphicsBuilder.ThumbnailCurrent` decides whether a card is current;
+  dropped. The request never takes the registry mutex once the package worker
+  runs (`requestThumbnails` posts the palette to a mailbox the worker applies,
+  newest wins), so it is not refused as `template-library-busy` while packs load
+  or thumbnails publish; the revision moves when the worker applies it, not when
+  the command returns (2026-12-02 flake: the old try-lock refused it under load).
+  `GraphicsBuilder.ThumbnailCurrent` decides whether a card is current;
   until it is, the card keeps the old image dimmed and says "Recolouring in your
   show palette…". Compatibility presets ignore the palette.
 - **Row thumbnails (core, P2).** `graphics-template-thumbnail {subjectId,

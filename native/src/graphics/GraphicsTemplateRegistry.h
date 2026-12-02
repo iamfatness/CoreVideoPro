@@ -63,6 +63,11 @@ class GraphicsTemplateRegistry {
   // palette re-renders them (compatibility presets ignore it) and bumps
   // thumbnailPalette.revision; each declarative thumbnail names the revision
   // it was rendered under, so a stale card is never shown as current.
+  // Never waits and, once the worker exists, never takes the registry mutex:
+  // the palette is posted to a mailbox and the worker applies the newest one
+  // (the revision moves when it does, not on return). false
+  // ("template-library-busy") only for the very first request, when the worker
+  // must be started and another caller holds the mutex.
   bool requestThumbnails(const rpc::Json& palette = {});
   // Row thumbnails (P2): admits one render of a row's resolved template input.
   // Never waits and, once the worker exists, never takes the registry mutex:
@@ -127,6 +132,14 @@ class GraphicsTemplateRegistry {
   // publishes. workerRunning_ lets thumbnail admission skip the mutex entirely.
   std::atomic<bool> instanceThumbnailsDirty_{false}, workerRunning_{false};
   void startWorkerLocked();
+  // Library thumbnail requests (requestThumbnails): the newest palette waits
+  // here, set under requestMutex_ only (below mutex_ in lock order); the worker
+  // applies it under mutex_ (applyThumbnailRequestLocked), so a request is
+  // never refused because the worker is publishing.
+  std::mutex requestMutex_;
+  rpc::Json requestedPalette_;
+  std::atomic<bool> thumbnailRequestDirty_{false};
+  void applyThumbnailRequestLocked();
   rpc::Json thumbnailPalette_;
   uint64_t thumbnailPaletteRevision_ = 0;
   // Built-in pack templates (key -> {id, name, genre}) and per-pack status rows.

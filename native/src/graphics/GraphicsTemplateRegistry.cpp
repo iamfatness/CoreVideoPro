@@ -27,9 +27,28 @@ std::shared_ptr<const GraphicsTemplateRegistry::Publication> GraphicsTemplateReg
   return std::atomic_load(&publication_);
 }
 bool GraphicsTemplateRegistry::requestThumbnails(const Json& palette) {
-  std::unique_lock lock(mutex_,std::try_to_lock);if(!lock.owns_lock() || stopping_) return false;
   // An empty map is the reference appearance, the same as no palette.
   const Json next = palette.isObject() && !palette.asObject().empty() ? palette : Json{};
+  if (!workerRunning_.load(std::memory_order_acquire)) {
+    // First request only: the worker thread is created under the mutex.
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || stopping_) return false;
+    startWorkerLocked();
+  }
+  // Never the registry mutex once the worker runs: the worker holds it for every
+  // publish (each pack it loads, each thumbnail it renders), so a try-lock here
+  // refused ordinary palette changes as template-library-busy. The newest
+  // palette waits in this mailbox (its own short lock) and the worker applies it.
+  { std::lock_guard request(requestMutex_); requestedPalette_ = next; }
+  thumbnailRequestDirty_.store(true, std::memory_order_release);
+  // A notify lost while the worker holds the mutex is covered by its bounded wait.
+  wake_.notify_one();
+  return true;
+}
+void GraphicsTemplateRegistry::applyThumbnailRequestLocked() {
+  if (!thumbnailRequestDirty_.exchange(false, std::memory_order_acq_rel)) return;
+  Json next;
+  { std::lock_guard request(requestMutex_); next = requestedPalette_; }
   const bool recolour = next.stringify() != thumbnailPalette_.stringify();
   if (recolour) {
     thumbnailPalette_ = next; ++thumbnailPaletteRevision_;
@@ -37,10 +56,9 @@ bool GraphicsTemplateRegistry::requestThumbnails(const Json& palette) {
     for (auto it = thumbnails_.begin(); it != thumbnails_.end();)
       it = definitions_.count(it->first) ? thumbnails_.erase(it) : std::next(it);
   }
-  if(thumbnailsRequested_ && !recolour) return true;
-  thumbnailsRequested_=thumbnailsPending_=true;
+  if (thumbnailsRequested_ && !recolour) return;
+  thumbnailsRequested_ = thumbnailsPending_ = true;
   if (recolour) publishLocked();
-  startWorkerLocked();wake_.notify_one();return true;
 }
 void GraphicsTemplateRegistry::startWorkerLocked() {
   if (worker_.joinable()) return;
@@ -327,13 +345,14 @@ void GraphicsTemplateRegistry::run() {
     {
       std::unique_lock lock(mutex_);
       const auto ready = [&] {
-        return stopping_ || !jobs_.empty() || thumbnailsPending_ ||
+        return stopping_ || !jobs_.empty() || thumbnailsPending_ || thumbnailRequestDirty_.load(std::memory_order_acquire) ||
             instanceThumbnailsDirty_.load(std::memory_order_acquire) || instanceThumbnails_.hasWork();
       };
-      // Row thumbnails are admitted without this mutex, so their notify can
-      // race the predicate; a bounded wait re-checks within 100 ms.
+      // Row and library thumbnail requests are admitted without this mutex, so
+      // their notify can race the predicate; a bounded wait re-checks within 100 ms.
       while (!ready()) wake_.wait_for(lock, std::chrono::milliseconds(100));
       if (stopping_) return;
+      applyThumbnailRequestLocked();
       if (instanceThumbnailsDirty_.exchange(false, std::memory_order_acq_rel)) publishLocked();
       if(thumbnailsPending_) {
         thumbnailsPending_=false;
@@ -347,6 +366,7 @@ void GraphicsTemplateRegistry::run() {
         auto result=renderGraphicsThumbnail(key.first,definition,definition?thumbnailPalette:Json{});
         if(definition && result.isObject()) {auto row=result.asObject();row["paletteRevision"]=double(thumbnailRevision);result=std::move(row);}
         std::lock_guard lock(mutex_);if(stopping_) return;
+        applyThumbnailRequestLocked();
         // A newer palette arrived mid-pass: drop this render; the pending pass redraws in it.
         if(definition && thumbnailRevision!=thumbnailPaletteRevision_) break;
         thumbnails_[key]=std::move(result);publishLocked();
@@ -360,7 +380,7 @@ void GraphicsTemplateRegistry::run() {
         });
         std::lock_guard lock(mutex_); if (stopping_) return;
         instanceThumbnails_.complete(work->key, png); publishLocked();
-        if (!jobs_.empty() || thumbnailsPending_) break;
+        if (!jobs_.empty() || thumbnailsPending_ || thumbnailRequestDirty_.load(std::memory_order_acquire)) break;
       }
       continue;
     }
@@ -451,6 +471,8 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
     }
     std::lock_guard lock(mutex_);
     if (stopping_) return;
+    // A palette requested while packs load applies now, not after the last pack.
+    applyThumbnailRequestLocked();
     for (const auto& definition : definitions) {
       if (!error.empty()) break;
       const auto key = std::make_pair(definition->id(), definition->version());
