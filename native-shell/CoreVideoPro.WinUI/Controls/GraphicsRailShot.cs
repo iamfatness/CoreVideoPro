@@ -189,6 +189,7 @@ internal sealed class GraphicsRailShot : UserControl
     /// <summary>"+N more" / "Show fewer": at most <see cref="VisiblePeople"/> person rows show until it is pressed (fold ruling).</summary>
     private readonly Button _more = GraphicsRailLook.Button("");
     private bool _expanded;
+    private Border? _switchBox;
     internal const int VisiblePeople = 3;
     private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-names-row-reason" };
     private StudioViewModel? _attached;
@@ -256,7 +257,11 @@ internal sealed class GraphicsRailShot : UserControl
         _more.MinHeight = 22; _more.Height = 24; _more.Padding = new Thickness(8, 0, 8, 1); _more.FontSize = GraphicsRailLook.SecondarySize; _more.HorizontalAlignment = HorizontalAlignment.Left;
         _more.Click += (_, _) => { _expanded = !_expanded; Refresh(); };
         var root = new StackPanel { Spacing = 4 };
+        // Fold ruling (round 0c): the summary ("Name people on screen is off for this scene.", "Nobody on screen to name.") is the switch row's
+        // tooltip and help text, not a line of its own; it stays in the tree, collapsed, for automation and probes.
+        _summary.Visibility = Visibility.Collapsed;
         root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(_more); root.Children.Add(switchBox);
+        _switchBox = switchBox;
         Content = root;
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
     }
@@ -326,6 +331,7 @@ internal sealed class GraphicsRailShot : UserControl
         var rowUp = tileRow is not null && playout.ToggleUp(tileRow.Id).Count > 0;
         var shot = GraphicsRailShotBehavior.Describe(_people, namesOn, rowUp);
         Set(_summary, shot.Summary);
+        if (_switchBox is { } box && !Equals(ToolTipService.GetToolTip(box), shot.Summary)) { ToolTipService.SetToolTip(box, shot.Summary); AutomationProperties.SetHelpText(box, shot.Summary); }
 
         // Rows: keyed by source id, inserted / removed / moved in place; a person who stayed is the same element.
         var sync = _rows.Sync(shot.Keys);

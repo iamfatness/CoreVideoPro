@@ -258,8 +258,9 @@ internal static class StudioWorkspaceLayoutProbe
         var chips = Descendants(rail).OfType<FrameworkElement>().Where(e => e.Tag is string tag && (tag == titleInstance || tag == logoInstance)).Where(Visible).ToArray();
         string[] ChipButtons(string instanceId) => Pill(instanceId).Buttons.Select(b => b.Content?.ToString() ?? "").ToArray();
         if (!ChipButtons(titleInstance).Contains(GraphicsOperateWords.Hide)) failures.Add("rail: the on-air chip has no Hide");
-        var cuedButtons = ChipButtons(logoInstance);
-        if (!cuedButtons.Contains(GraphicsOperateWords.Show) || !cuedButtons.Any(c => c.Contains('✕'))) failures.Add($"rail: the cued chip shows [{string.Join(", ", cuedButtons)}], expected Show and ✕ (Remove cue)");
+        // Round 0c: ON AIR pills are what is on Program; a cued graphic has no pill and is counted in the header (its actions are on its tile).
+        if (ChipButtons(logoInstance).Length != 0) failures.Add("rail: a cued graphic still has an ON AIR pill");
+        if (!texts.Contains("1 on air · 1 cued")) failures.Add("rail: the ON AIR header does not count the cued graphic ('1 on air · 1 cued')");
         if (!texts.Any(t => System.Text.RegularExpressions.Regex.IsMatch(t, @"^\d+:\d\d$"))) failures.Add("rail: the on-air chip shows no m:ss time on air");
         if (!texts.Contains("Rail lands in Studio today") && !Pill(titleInstance).Words.Any(w => w.Contains("Rail lands in Studio today"))) failures.Add("rail: the on-air chip and row do not show the row's current text");
         foreach (var name in new[] { "Headline", "Guest", "Logo", "Countdown", "Panel names" })
@@ -268,7 +269,7 @@ internal static class StudioWorkspaceLayoutProbe
             if (rail.TileForProbe(tileRow) is not { } shownTile || !Visible(shownTile)) failures.Add($"rail: the SHOW row '{tileRow}' has no picture tile");
         foreach (var transport in new[] { "Start", "Pause", "Resume", "Reset" })
             if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == transport)) failures.Add($"rail: the countdown row lost its {transport} transport");
-        checks.Add("rail: on-air chip (Hide, m:ss, current text) and cued chip (Show, ✕) render from the native strip; every row, the countdown transport and no retired wording are listed");
+        checks.Add("rail: the on-air pill (Hide, m:ss, current text) renders from the native strip, a cued graphic has no pill and is counted in the header; every row, the countdown transport and no retired wording are listed");
         await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-populated.png"));
         await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-populated-1600x900.png"));
 
@@ -1118,31 +1119,30 @@ internal static class StudioWorkspaceLayoutProbe
                 };
                 studio.GraphicsPlayout.Observe(Ties(hold: false));
                 await Task.Delay(200); page.UpdateLayout();
-                var chip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == headlineId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
+                // Round 0c: cued graphics have no ON AIR pill; the tied Headline's tile says "with <scene>" and offers no Remove cue.
+                var tile = rail.TileForProbe("slots-headline");
                 var expected = GraphicsOperateWords.WithScene(tiePreviewScene.Value ?? "");
-                if (chip is null) failures.Add($"{check}: no Preview chip for the tied Headline graphic");
+                if (tile is null) failures.Add($"{check}: no SHOW tile for the tied Headline");
                 else
                 {
-                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
-                    if (!words.Contains(expected)) failures.Add($"{check}: the Preview chip reads [{string.Join(" | ", words)}], expected '{expected}'");
-                    if (Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == "✕")) failures.Add($"{check}: a tie preview offers Remove cue");
+                    var words = Texts(tile, "slot-hint").Where(Visible).Select(t => t.Text).ToArray();
+                    if (!words.Any(w => w.StartsWith(expected, StringComparison.Ordinal))) failures.Add($"{check}: the Headline tile's note reads [{string.Join(" | ", words)}], expected '{expected}'");
+                    if (Descendants(tile).OfType<ButtonBase>().Any(b => Visible(b) && b.Tag as string == "rail-tile-remove-cue")) failures.Add($"{check}: a tie preview tile offers Remove cue");
+                    if (Pill(headlineId).Buttons.Count != 0) failures.Add($"{check}: the cued tie preview has an ON AIR pill");
                 }
-                // The staying row: its own "with <scene>" Preview chip next to the on-air one, no Show and no Remove cue, and the header counts both previews.
-                var stayChip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag as string == sponsorId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b))
-                    .FirstOrDefault(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Any(t => Visible(t) && t.Text == expected));
-                if (stayChip is null) failures.Add($"{check}: the tied row that stays on air has no Preview chip reading '{expected}'");
-                else if (Descendants(stayChip).OfType<ButtonBase>().Any(b => Visible(b))) failures.Add($"{check}: the staying chip offers a button");
+                // The staying row keeps its on-air pill with Hide; the header counts both previews.
+                if (!Pill(sponsorId).Buttons.Any(b => b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the tied row that stays on air lost its ON AIR pill or Hide");
                 var header = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).FirstOrDefault(t => t.Contains("on air", StringComparison.Ordinal) && t.Contains("cued", StringComparison.Ordinal));
                 if (header != "1 on air · 2 cued") failures.Add($"{check}: the ON AIR header reads '{header}', expected '1 on air · 2 cued' (the entering and the staying tie preview)");
-                var chipBefore = chip;
+                var tileElements = tile?.ElementsForProbe.ToArray() ?? [];
                 studio.GraphicsPlayout.Observe(Ties(hold: true));
                 await Task.Delay(200); page.UpdateLayout();
-                var chipAfter = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == headlineId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
-                if (chipBefore is null || !ReferenceEquals(chipBefore, chipAfter)) failures.Add($"{check}: a tie hold on another row rebuilt the Preview chip");
+                if (tile is null || !ReferenceEquals(tile, rail.TileForProbe("slots-headline")) || !tile.ElementsForProbe.SequenceEqual(tileElements, ReferenceEqualityComparer.Instance))
+                    failures.Add($"{check}: a tie hold on another row rebuilt the Headline tile");
                 var hints = Texts(rail, "slot-hint").Where(Visible).Select(t => t.Text).ToArray();
                 if (!hints.Contains(GraphicsOperateWords.HiddenUntilNextCut)) failures.Add($"{check}: no row note reads '{GraphicsOperateWords.HiddenUntilNextCut}' (visible: [{string.Join(" | ", hints)}])");
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-preview-with-chip.png"));
-                checks.Add($"{check}: a tied graphic the core marks tiePreview and a tied row that stays on air each show a Preview chip reading '{expected}' with no Remove cue, and a tie hold adds the row note '{GraphicsOperateWords.HiddenUntilNextCut}' without rebuilding the chip");
+                checks.Add($"{check}: a tied graphic the core marks tiePreview reads '{expected}' on its SHOW tile with no Remove cue and no ON AIR pill, the tied row that stays on air keeps its pill with Hide, the header counts both previews, and a tie hold adds the row note '{GraphicsOperateWords.HiddenUntilNextCut}' without rebuilding the tile");
             }
             // rail-held-scene-chip-says-hidden-in-this-scene (P3 Task 6): the core's "@scene" hold is the chip's own words, not "hidden under ...".
             {
@@ -1255,12 +1255,13 @@ internal static class StudioWorkspaceLayoutProbe
                     studio.GraphicsPlayout.Observe(TieState("", preview: true, sceneHeld: false));
                     await Task.Delay(250); page.UpdateLayout();
                     const string chipCheck = "rail-preview-chip-says-with-interview";
-                    var chip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == headlineTie && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
-                    var words = chip is null ? [] : Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
-                    if (!words.Contains("with Interview")) failures.Add($"{chipCheck}: the Preview chip reads [{string.Join(" | ", words)}], expected 'with Interview'");
-                    if (chip is not null && Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == "✕")) failures.Add($"{chipCheck}: the tie preview chip has a ✕");
+                    // Round 0c: the words are on the tied row's SHOW tile (cued graphics have no ON AIR pill).
+                    var chip = rail.TileForProbe("slots-headline");
+                    var words = chip is null ? [] : Texts(chip, "slot-hint").Where(Visible).Select(t => t.Text).ToArray();
+                    if (!words.Any(w => w.StartsWith("with Interview", StringComparison.Ordinal))) failures.Add($"{chipCheck}: the Headline tile's note reads [{string.Join(" | ", words)}], expected 'with Interview'");
+                    if (chip is not null && Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Tag as string == "rail-tile-remove-cue")) failures.Add($"{chipCheck}: the tie preview tile offers Remove cue");
                     await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-with-interview-chip.png"));
-                    checks.Add($"{chipCheck}: a tied graphic the core marks tiePreview for Interview shows a Preview chip reading 'with Interview' with no ✕");
+                    checks.Add($"{chipCheck}: a tied graphic the core marks tiePreview for Interview reads 'with Interview' on its SHOW tile with no Remove cue");
 
                     studio.GraphicsPlayout.Observe(TieState("hidden-until-entry", preview: false, sceneHeld: true));
                     await Task.Delay(250); page.UpdateLayout();
@@ -1517,6 +1518,17 @@ internal static class StudioWorkspaceLayoutProbe
             var tileIds = rail.TilesForProbe.Select(t => t.RowId).ToArray();
             if (!tileIds.SequenceEqual(["a-headline", "a-guest", "a-title", "a-next"]))
                 failures.Add($"{check}: SHOW tiles are [{string.Join(", ", tileIds)}], expected Headline, Guest name, Show title, Coming up next (Tile names, branding and data rows have no tile)");
+            // Round 0c: the cued Show title has no ON AIR pill; its tile is green with Remove cue, and its automation name says cued.
+            var strip0 = Descendants(rail).OfType<Controls.GraphicsOnAirStripControl>().FirstOrDefault();
+            if (strip0?.PillForProbe(Id("a-title")) is not null) failures.Add($"{check}: the cued Show title still has an ON AIR pill");
+            if (rail.TileForProbe("a-title") is not { } cuedTile) failures.Add($"{check}: the cued Show title has no SHOW tile");
+            else
+            {
+                if (!Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cuedTile).Contains("cued", StringComparison.Ordinal)) failures.Add($"{check}: the cued tile's automation name '{Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cuedTile)}' does not say cued");
+                if (Descendants(cuedTile).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-remove-cue") is not { Visibility: Visibility.Visible } removeCue
+                    || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(removeCue) != "Remove cue: Show title") failures.Add($"{check}: the cued tile offers no 'Remove cue: Show title'");
+                if (cuedTile.ToggleState != Microsoft.UI.Xaml.Automation.ToggleState.Off) failures.Add($"{check}: the cued tile reads on Program (its click is Show)");
+            }
             if (rail.TileForProbe("a-headline") is { } air && Descendants(air).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update") is not { Visibility: Visibility.Visible })
                 failures.Add($"{check}: the Headline tile with an edit not on Program shows no amber Update");
 
@@ -1561,9 +1573,16 @@ internal static class StudioWorkspaceLayoutProbe
                     var fullRows = tiles.GroupBy(t => Math.Round(Top(t))).Count(g => g.All(t => Top(t) + t.ActualHeight <= scroller.ViewportHeight + 1));
                     var firstTop = tiles.Length > 0 ? Top(tiles[0]) : double.NaN;
                     fold.Add($"{w}x{h} {label}: viewport {scroller.ViewportHeight:F0}, first row top {firstTop:F0}, tile {tiles.FirstOrDefault()?.ActualHeight:F0}, {fullRows} full row(s)");
-                    var few = label != "3 people";
-                    var ok = w == 1360 ? (few ? fullRows >= 1 : firstTop < scroller.ViewportHeight) : (few ? fullRows >= 2 : fullRows >= 1);
-                    if (!ok) failures.Add($"rail-a-fold: {w}x{h} with {label} on the shot shows {fullRows} full tile row(s) (first row top {firstTop:F0} of a {scroller.ViewportHeight:F0} px viewport); the fold ruling asks {(w == 1360 ? (few ? "one full row" : "the first row's top in view") : (few ? "two full rows" : "one full row"))}");
+                    // Round 0c acceptance: 1904x1000 two full rows with nobody, one with up to 3 people; 1360x768 the first row's top in view with
+                    // 0 or 1 people; 1360x768 with 3 people is measured only.
+                    var (ok, asks) = (w, label) switch
+                    {
+                        (1904, "0 people") => (fullRows >= 2, "two full rows"),
+                        (1904, _) => (fullRows >= 1, "one full row"),
+                        (1360, "3 people") => (true, "measured only"),
+                        _ => (firstTop < scroller.ViewportHeight, "the first row's top in view"),
+                    };
+                    if (!ok) failures.Add($"rail-a-fold: {w}x{h} with {label} on the shot shows {fullRows} full tile row(s) (first row top {firstTop:F0} of a {scroller.ViewportHeight:F0} px viewport); the fold ruling asks {asks}");
                     if (label == "3 people") { CheckRailFits(page, rail, failures, $"rail-a {w}x{h}"); await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}.png")); }
                     if (label == "1 person" && w == 1904) await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}-one-person.png"));
                 }
@@ -1573,7 +1592,7 @@ internal static class StudioWorkspaceLayoutProbe
             await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-collapsed-1360x768.png"));
             studio.ShowGraphicsPanel = true;
             await Settle(200);
-            checks.Add($"rail-a-fold: with 3 on air and 2 cued, 1360x768 shows one full SHOW row with 0 or 1 people on the shot and the first row's top with 3; 1904x1000 shows two full rows with 0 or 1 and one with 3 (measured: {string.Join("; ", fold)})");
+            checks.Add($"rail-a-fold: with 3 on air and 2 cued, 1904x1000 shows two full SHOW rows with nobody on the shot and one with up to 3 people; 1360x768 shows the first row's top with 0 or 1 people (3 people measured only) (measured: {string.Join("; ", fold)})");
             checks.Add($"{check}: a populated Direction A rail reads ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS; SHOW holds the four SHOW rows as tiles in two columns at 380 and 300 px with every tile, F-key tag and edit button inside the rail; the on-air tile with an edit not on Program offers the amber Update; captures rail-a-380/300, one person, 1904x1000, 1360x768, collapsed");
         }
         finally

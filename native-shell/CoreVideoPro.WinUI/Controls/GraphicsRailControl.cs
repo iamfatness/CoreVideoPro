@@ -328,6 +328,12 @@ public sealed class GraphicsRailControl : UserControl
             if (playout.Row(id) is not { } row || !_tiles.TryGetValue(id, out var tile)) continue;
             // The slot / tie note the old row card carried ("will replace …", "hidden until the next cut …") and the purple scene badge.
             var hint = GraphicsPlayoutActions.ResolveEntry(studio, id, null) is { } entry ? playout.HintOf(entry) : "";
+            // A tied graphic the next cut brings (P3 tie preview) says so on its tile now that cued graphics have no ON AIR pill (round 0c).
+            if (GraphicsRailSections.AirOf(studio.GraphicsStrip, i => i.RowId == id) is { Kind: GraphicsTileTallyKind.Cued, Tied: true } && playout.TiePreviewSceneId.Length > 0)
+            {
+                var scene = sceneNames.TryGetValue(playout.TiePreviewSceneId, out var sceneName) ? sceneName : playout.TiePreviewSceneId;
+                hint = hint.Length > 0 ? GraphicsOperateWords.WithScene(scene) + " · " + hint : GraphicsOperateWords.WithScene(scene);
+            }
             var tie = row.SceneTies is { } ties ? GraphicsSceneTieRules.BadgeText(ties, LiveName) : "";
             tile.Bind(row, GraphicsRailSections.TallyOf(playout, state, row, now), thumbnails.Bytes(id), thumbnails.IsSample(id), _playout.TileFields(row), hint, tie);
         }

@@ -240,7 +240,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused) || ReferenceEquals(v.Opener, focused));
         IReadOnlyDictionary<string, string>? tieNames = null; // read once per refresh, only if a "with ..." chip exists
         var desired = new List<ChipView>();
-        foreach (var (item, air, text, group, isArmed, place, members) in onAir.Concat(held).Concat(cued).Concat(armed))
+        // Fold ruling (round 0c): the pills are what is on Program (on air, held, armed). Cued graphics are counted in the header and stay as
+        // green tiles in SHOW with Show and Remove cue there; they get no pill.
+        foreach (var (item, air, text, group, isArmed, place, members) in onAir.Concat(held).Concat(armed))
         {
             var dirty = air && (group ? playout.RowDirtyOnAir(item.RowId) : IsDirty(playout, item));
             var id = ChipId(item, group, place);
@@ -298,7 +300,9 @@ public sealed class GraphicsOnAirStripControl : UserControl
             if (_chipViews.ContainsValue(focusedChip)) focused.Focus(FocusState.Programmatic);
             else if (desired.FirstOrDefault() is { } first && ((Microsoft.UI.Xaml.Controls.Control?)first.Opener ?? first.Gated.FirstOrDefault(b => b.IsEnabled)) is { } next) next.Focus(FocusState.Programmatic);
         }
-        _verticalEmpty.Visibility = onAir.Length + held.Length + cued.Length + armed.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _verticalEmpty.Visibility = onAir.Length + held.Length + armed.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var emptyWords = cued.Length > 0 ? "Nothing on air" : "Nothing on air or cued";
+        if (_verticalEmpty.Text != emptyWords) _verticalEmpty.Text = emptyWords;
         // Armed is counted apart from on air: the tally and this count read drawn plates only (ruling 5).
         var count = onAir.Length + held.Length + cued.Length + armed.Length == 0 ? "" : $"{onAir.Length} on air" + (held.Length > 0 ? $" · {held.Length} held" : "") + (cued.Length > 0 ? $" · {cued.Length} cued" : "") + (armed.Length > 0 ? $" · {armed.Length} armed" : "");
         if (_verticalCount.Text != count) _verticalCount.Text = count;

@@ -303,7 +303,8 @@ internal sealed class GraphicsRailTile : UserControl
         SetText(_time, _tally.HidesIn.Length > 0 ? _tally.AirTime + " · " + _tally.HidesIn : _tally.AirTime); SetVisible(_timeChip, onProgram);
         SetVisible(_sampleChip, sample);
         SetVisible(_update, _tally.Changed);
-        SetVisible(_remove, _tally.Kind == GraphicsTileTallyKind.Cued);
+        // Remove cue only for an operator cue: a tie preview (the core's own, no cue behind it) has no cued id to remove.
+        SetVisible(_remove, _tally.Kind == GraphicsTileTallyKind.Cued && (_behavior?.CuedInstanceIds?.Invoke(_row.Id).Count ?? 1) > 0);
         var border = GraphicsRailLook.TallyBorder(_tally.Kind);
         if (!ReferenceEquals(_frame.BorderBrush, border)) _frame.BorderBrush = border;
         var name = GraphicsRailTileBehavior.AutomationName(_row, _tally, hotkey) + (_tieWords.Length > 0 ? ", scenes " + _tieWords : "") + (_hintWords.Length > 0 ? ", " + _hintWords : "");
