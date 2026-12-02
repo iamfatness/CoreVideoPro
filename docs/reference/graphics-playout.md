@@ -1974,6 +1974,46 @@ Target: the tally follows the app within 1 s (owner acceptance, unmeasured).
 - Outputs drill: unaffected (it reads `graphics.coreEpoch` only); never rename an action id, the Companion manifest is
   generated from the registry.
 
+## Acceptance (headless probe, W6)
+
+`powershell -NoProfile -File scripts/qa/graphics-acceptance.ps1 -NativeExe native/build-dev/corevideo-native.exe -ReportDirectory artifacts/test-results/gfx-acceptance-<stamp>`
+runs the Release shell as `--verify-graphics-acceptance <corevideo-native.exe> <report.json>` (`GraphicsAcceptanceProbe`,
+`.Kinds.cs`). The script needs a fresh report folder, a 600 s deadline, and exits 1 on any failed case. The probe:
+
+- starts its **own** core with `corevideo-zoom-engine-fake.exe` from beside the core. It refuses to run without it: "Synthetic engine
+  required; this probe must never join real Zoom". The fake engine runs with 10 participants, no churn and 1080p video.
+  The core's `LOCALAPPDATA` points at the report folder, because the browser host keeps its WebView2 profile under
+  `%LOCALAPPDATA%\CoreVideoPro\browser-host`. The shell side is isolated by `VerificationIsolation`.
+  It never launches, closes or drives the operator's app;
+- builds a real `StudioViewModel` (`allowMediaCore: true`: the Program scene, caption cue and Web page key reach the core only
+  through the production sync) and drives it through `StudioControlSurface.InvokeAsync`, the HTTP `/invoke` method. Paths the
+  control surface does not offer use the view-model entry the rail or builder uses, and each case says which: Edit design…
+  (`OpenGraphicInDesign`), the builder's Save changes (`GraphicsBuilder.RowFrom` / `SponsorRow` / `GraphicsTileNamesLook.EditorSave`
+  and the library save), and the rail tile's inline EDIT (row save plus `RefreshRowCueAsync`);
+- sets up a show: the synthetic join, Engine on, people on Show Inputs 1 and 2, the starter rows (`graphics.playlist.default`), the
+  Interview scene on Program (Take). It then waits until Program's graphics stop changing after the cut;
+- runs six cases for each of the 14 kinds (Guest, Title, Logo, LIVE bug, Sponsor with image, Names list, Countdown, Web page, Caption,
+  Q&A question, Headline, Tile names, Data table, Data crawl): `{kind}:open`, `:edit-save` (kind, id, hotkey, slot, ties and the
+  kind's own binding kept), `:show` (on Program with the edited text in `programFields`), `:edit-on-air` (`RowDirtyOnAir`, Program
+  text unchanged), `:update` (new text on Program, sampled every 50 ms for at least 1 s, no replayed entrance) and `:hide`. Web page is
+  judged by the browser key in the core's `programFrame.videoSources`, and Caption by the core's caption cue. A row a scene tie
+  already put on Program (Tile names, All except) is hidden first. Data rows publish with `graphics.data.publish`;
+- writes `{passed, core, fakeEngine, setup, cases:[{id, passed, detail}], unverified:[{id, reason}]}`. A step it cannot judge without
+  a screen goes into `unverified` with the reason and is never a pass. Examples: Logo and Sponsor have no text, Web page and Caption
+  have no design editor, and the builder form itself is XAML (the workspace probe's `edit-round-trip` renders it);
+- records a listing of `%LOCALAPPDATA%\CoreVideoPro` before and after the run, with relative path, size and last-write time only;
+  contents are never read. Any change fails the run;
+- takes two optional settings for focused reruns, both recorded in the report: `COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS=title,data-crawl`
+  and `COREVIDEO_GRAPHICS_ACCEPTANCE_CANVAS=1920x1080`.
+
+Entrance judgement: native instances report their entrance as `entering` (or `awaiting-composition` before the first frame).
+`building-in` is the legacy keyer's phase. Update also resets the core's first-draw marker, which reads `entering` for about one
+frame. So Update counts as a replayed entrance when the instance shows `building-in`, or when it stays in an entrance phase for
+4 or more consecutive 50 ms samples after it had settled `on-air`.
+
+What stays the owner's: pixels on a real output, the compiled builder, Designer and rail at the keyboard, real Zoom names and
+renames, and everything in the list below.
+
 ## Acceptance (owner at the keyboard, installed build)
 
 Designer acceptance 1 (spec §4): Design → New design → Lower third blank →

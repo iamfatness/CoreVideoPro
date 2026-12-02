@@ -56,7 +56,7 @@ internal static class DesignerPreviewProbe
         }
     }
 
-    private static string? PacksDirectory(string core)
+    internal static string? PacksDirectory(string core)
     {
         var beside = Path.Combine(Path.GetDirectoryName(core)!, "packs");
         if (Directory.Exists(beside)) return null; // the core's own default
