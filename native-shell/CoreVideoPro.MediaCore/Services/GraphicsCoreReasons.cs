@@ -17,6 +17,10 @@ public static class GraphicsCoreReasons
         ["unsupported-graphics-action"] = "This graphics engine does not support that action. Update CoreVideo Pro.",
         ["thumbnail-queue-full"] = GraphicsInstallReasons.Busy,
         ["template-library-capacity"] = GraphicsInstallReasons.LibraryFull,
+        // W6 Task 6.2 fix round 3: the group hold table is full (64), never reachable for a group with plates.
+        ["graphics-group-holds-full"] = "Tile names could not be held down: too many hidden name groups. Show or remove an old Tile names row, then try again.",
+        ["cleared-group-holds-full"] = "Cleared. Some tile names could not be held down; the next cut may bring them back.",
+        ["graphics-hold-outside-scenes"] = "Tile names are not held down: Program is not in a scene that names people.",
     };
 
     /// <summary>True when the text looks like a raw code (one lowercase word with hyphens or underscores, no spaces).</summary>

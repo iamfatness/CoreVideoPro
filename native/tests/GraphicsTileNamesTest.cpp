@@ -1871,6 +1871,72 @@ TEST(GraphicsTileNames, AGroupHoldReassertedOnAFreshCoreHoldsPlatesCreatedAfterI
   EXPECT_EQ(std::vector<std::string>{"a44"}, idsOf(lastCutOf(state).get("heldDown")));
 }
 
+// ---- W6 Task 6.2 fix round 3 ----
+
+// Review M8: a raw "hold" obeys the Hide's in-scenes rule. Outside the row's scenes it is refused; inside it holds.
+TEST(GraphicsTileNames, AGroupHoldOutsideTheRowsScenesIsRefused) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44}));
+  ASSERT_TRUE(followPlate(state, "a44", 44, Json::Array{"closing"})) << reason(state);
+  state.observeProgramScene("closing", true);
+  EXPECT_FALSE(state.apply(groupRequest("tile-row", "hold")));
+  EXPECT_EQ("graphics-hold-outside-scenes", reason(state));
+  EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
+  state.observeProgramScene("interview", true);
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "hold"))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{"tile-row"}, groupHoldsOf(state));
+}
+
+// Review M9: a full hold table refuses loudly and never evicts a hold.
+TEST(GraphicsTileNames, AFullGroupHoldTableRefusesInsteadOfEvicting) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  for (int i = 0; i < 64; ++i) ASSERT_TRUE(state.apply(groupRequest("row-" + std::to_string(100 + i), "hold"))) << i << " " << reason(state);
+  EXPECT_FALSE(state.apply(groupRequest("row-extra", "hold")));
+  EXPECT_EQ("graphics-group-holds-full", reason(state));
+  const auto holds = groupHoldsOf(state);
+  EXPECT_EQ(64u, holds.size());
+  EXPECT_EQ("row-100", holds.front());  // nothing was evicted
+  EXPECT_TRUE(state.apply(groupRequest("row-100", "hold"))) << reason(state);  // an existing hold is still accepted
+}
+
+// Review M9: a cut out of the row's scenes clears the hold even while the group has no plates (the re-pin window), so the
+// plates created after it enter at the next cut into the set.
+TEST(GraphicsTileNames, ACutOutOfTheScenesClearsTheHoldWhileTheGroupHasNoPlates) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  const auto frames = framesFor({44, 45});
+  ASSERT_EQ(std::string(), hiddenTwoUp(state, clock, frames, Json::Array{"closing"}));
+  for (const auto& id : {"a44", "b45"}) ASSERT_TRUE(removePlate(state, id)) << id << " " << reason(state);
+  state.observeProgramScene("closing", true);  // no plate exists at this cut
+  EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
+  ASSERT_TRUE(followPlate(state, "a44-v2", 44, Json::Array{"closing"})) << reason(state);
+  prepareAll(state, "a44-v2", frames);
+  state.observeProgramScene("panel", true);
+  EXPECT_EQ(std::vector<std::string>{"a44-v2"}, idsOf(lastCutOf(state).get("entered")));
+}
+
+// Review M10: the operator's Hide of a group with no plates still holds it, so plates created later stay down until Show.
+TEST(GraphicsTileNames, AGroupHideWithNoPlatesStillHoldsLaterPlates) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44}));
+  state.observeProgramScene("opening", true);
+  state.observeProgramScene("interview", true);
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "hide"))) << reason(state);
+  EXPECT_EQ("graphics-group-held", reason(state));
+  EXPECT_EQ(std::vector<std::string>{"tile-row"}, groupHoldsOf(state));
+  ASSERT_TRUE(followPlate(state, "a44", 44)) << reason(state);
+  prepareAll(state, "a44", framesFor({44}));
+  state.observeProgramScene("panel", true);
+  EXPECT_EQ(std::vector<std::string>{}, idsOf(lastCutOf(state).get("entered")));
+  EXPECT_EQ(std::vector<std::string>{"a44"}, idsOf(lastCutOf(state).get("heldDown")));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
+}
+
 // Clear all holds a follow group the same way as the group Hide.
 TEST(GraphicsTileNames, ClearAllHoldsAFollowGroupThroughPlateReplacement) {
   double clock = 0;

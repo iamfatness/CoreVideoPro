@@ -237,6 +237,7 @@ public sealed partial class GraphicsPlayoutService
         await SweepLeavers(rowId, cancellation); await SweepLeavers(rowId, cancellation);
         var state = Available(); _epoch = state.CoreEpoch;
         _tileGroupDown.Remove(rowId); // an explicit Show: the group's intent is up again
+        SupersedeOwedHold(rowId, shown: true); // no respawn re-assert may land after this Show (fix round 3, review I2)
         // A hidden person's plate (or a leaver's) that is still in the core, even one finishing its exit, is never presented by the Show:
         // the core's group Show re-presents every member it is not told to leave alone.
         var show = new Dictionary<string, object?> { ["slotGroup"] = rowId, ["action"] = "show" };
@@ -271,10 +272,11 @@ public sealed partial class GraphicsPlayoutService
         if (TileRow(rowId) is null) return Refuse("That playlist row is not a Tile names row.");
         var state = Available(); _epoch = state.CoreEpoch;
         lock (_showsInFlight) foreach (var id in TileIds(rowId)) _showsAwaitingProgram.Remove(id);
+        SupersedeOwedHold(rowId, shown: false); // the operator's own Hide sets the hold on this core
         var sent = await Send("graphics.group.trigger", new() { ["slotGroup"] = rowId, ["action"] = "hide" }, cancellation);
         if (!sent.Accepted && sent.Reason == "graphics-group-empty") return new() { Accepted = true, Reason = "Tile names are not up." };
         if (sent.Accepted) _tileGroupDown.Add(rowId); // down until the next explicit Show: a joiner during or after the exit is never shown
-        return sent.Accepted ? sent with { Reason = "Tile names hidden." } : sent;
+        return sent.Accepted ? sent with { Reason = "Tile names hidden." } : sent with { Reason = GraphicsCoreReasons.Describe(sent.Reason) };
     }
 
     private async Task<NativeGraphicsOperationResult> CueTileNames(string rowId, CancellationToken cancellation)

@@ -121,16 +121,43 @@ public sealed partial class GraphicsPlayoutService
             send = [.. _holdsToReassert.Where(p => p.Value < HoldReassertAttempts && !_holdsInFlight.Contains(p.Key)).Select(p => p.Key)];
             foreach (var group in send) { _holdsToReassert[group]++; _holdsInFlight.Add(group); }
         }
-        // Addressed to the observed core's epoch (the playout's own epoch may still name the core that died).
-        foreach (var group in send)
-            _ = _invoke("graphics.group.trigger", JsonSerializer.Serialize(new Dictionary<string, object?> { ["schemaVersion"] = 1, ["clientId"] = ClientId,
-                ["requestId"] = "playout-hold-" + Guid.NewGuid().ToString("N"), ["coreEpoch"] = state.CoreEpoch, ["slotGroup"] = group, ["action"] = "hold" }, Json),
-                CancellationToken.None).ContinueWith(task => {
-                // Accepted: the next snapshot lists it and confirms it. Refused or faulted: a later snapshot asks again while attempts remain.
-                lock (_holdGate) _holdsInFlight.Remove(group);
-            }, TaskScheduler.Default);
+        foreach (var group in send) _ = ReassertHoldAsync(group, state.CoreEpoch);
     }
     private readonly HashSet<string> _holdsInFlight = new(StringComparer.Ordinal);
+
+    /// <summary>Fix round 3 (review I2): one re-assert, under the playout gate that serializes every operator command, and only while it is
+    /// still owed. An operator Show or Hide of the row on this core drops the owed entry (<see cref="SupersedeOwedHold"/>) under the same
+    /// gate, so a re-assert either lands before that command or is never sent. Addressed to the observed core's epoch (the playout's own
+    /// epoch may still name the core that died). Accepted: the next snapshot lists the hold and confirms it. Refused or faulted: a later
+    /// snapshot asks again while attempts remain.</summary>
+    private async Task ReassertHoldAsync(string group, string epoch)
+    {
+        try {
+            await _gate.WaitAsync();
+            try {
+                lock (_holdGate) if (_holdsEpoch != epoch || !_holdsToReassert.ContainsKey(group)) return;
+                await _invoke("graphics.group.trigger", JsonSerializer.Serialize(new Dictionary<string, object?> { ["schemaVersion"] = 1, ["clientId"] = ClientId,
+                    ["requestId"] = "playout-hold-" + Guid.NewGuid().ToString("N"), ["coreEpoch"] = epoch, ["slotGroup"] = group, ["action"] = "hold" }, Json),
+                    CancellationToken.None);
+            }
+            finally { _gate.Release(); }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        finally { lock (_holdGate) _holdsInFlight.Remove(group); }
+    }
+
+    /// <summary>Called under the playout gate by the operator's Show and Hide of a Tile names row, before the command is sent: the row's owed
+    /// respawn re-assert is dropped (the operator's latest action on this core decides), and the shell's view of the hold follows it.</summary>
+    private void SupersedeOwedHold(string rowId, bool shown)
+    {
+        lock (_holdGate) {
+            _holdsToReassert.Remove(rowId);
+            if (shown) _groupHolds.Remove(rowId); else _groupHolds.Add(rowId);
+        }
+    }
+
+    /// <summary>Tests: the groups owed a respawn re-assert.</summary>
+    internal IReadOnlyList<string> OwedHolds() { lock (_holdGate) return [.. _holdsToReassert.Keys.Order(StringComparer.Ordinal)]; }
 
     /// <summary>A tied row the next cut brings: the core marks it <c>tiePreview</c> and no operator cue is behind it.</summary>
     private static bool IsTiePreview(NativeGraphicsInstance instance) => instance.TiePreview && instance.CueRevision == 0;

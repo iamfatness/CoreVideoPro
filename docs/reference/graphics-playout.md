@@ -1264,7 +1264,18 @@ the shell only saves the tie and shows it.
     or leaving.
   - Respawn: a respawned core starts without it, so the shell re-asserts each hold with `graphics.group.trigger {action:"hold"}`
     (`GraphicsPlayoutService.ReassertGroupHolds`, at most 3 tries per epoch, until the new core lists it).
+    - Each re-assert runs under the playout gate that serializes operator commands, and only while it is still owed.
+    - The operator's Show or Hide of the row drops the owed re-assert under that gate before it sends (fix round 3), so a `hold`
+      never lands after the operator's Show.
+  - A `hold` from the control API obeys the Hide's rule: it is refused outside the row's scenes (`graphics-hold-outside-scenes`).
+    It is accepted while no scene is loaded (a respawned core) or the group's ties are not known yet.
+  - Each hold keeps the group's ties as last seen on a member. A cut out of the row's scenes clears it even while the group has no
+    plates (the re-pin window).
+  - A Hide of a group with no plates still sets the hold (`graphics-group-held`), so plates created later stay down until Show.
   - Bounds: at most 64 holds, and never read in `append()`.
+    - A `static_assert` keeps 64 above the 32-instance cap, so every group with a plate fits.
+    - A full table refuses loudly (`graphics-group-holds-full`, the whole Hide refused before any plate changes; Clear all still
+      clears and answers `cleared-group-holds-full`) and never evicts.
   - `sceneTies.lastCut.heldDown` lists what each cut held down.
   - Before this, a plate created after the Hide entered at the next cut. The shell then saw the group up and showed every other plate
     as a joiner, so names came back with no Show.

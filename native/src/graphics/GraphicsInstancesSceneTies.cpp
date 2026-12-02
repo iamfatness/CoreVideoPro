@@ -199,17 +199,29 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
   return plan;
 }
 
-void GraphicsInstances::holdGroup(const std::string& group) {
-  if (group.empty() || groupHolds_.count(group)) return;
-  if (groupHolds_.size() >= kMaxGroupHolds) {
-    // Bounded: drop holds of groups with no member left first (a deleted row), then the smallest id.
-    for (auto it = groupHolds_.begin(); it != groupHolds_.end();) {
-      const bool empty = std::none_of(instances_.begin(), instances_.end(), [&](const auto& entry) { return entry.second.slotGroup == *it; });
-      it = empty ? groupHolds_.erase(it) : std::next(it);
-    }
-    if (groupHolds_.size() >= kMaxGroupHolds) groupHolds_.erase(groupHolds_.begin());
+std::optional<GraphicsSceneTies> GraphicsInstances::memberTies(const std::string& group) const {
+  for (const auto& [_, instance] : instances_)
+    if (instance.slotGroup == group && instance.ties.followScene) return instance.ties;
+  return std::nullopt;
+}
+
+bool GraphicsInstances::holdGroup(const std::string& group) {
+  if (group.empty()) return false;
+  auto found = groupHolds_.find(group);
+  if (found == groupHolds_.end()) {
+    // Full: refused loudly by the caller (fix round 3), never an eviction. Unreachable for groups with members (static_assert).
+    if (groupHolds_.size() >= kMaxGroupHolds) return false;
+    found = groupHolds_.emplace(group, GroupHold{}).first;
   }
-  groupHolds_.insert(group);
+  if (auto ties = memberTies(group)) found->second.ties = std::move(ties);
+  return true;
+}
+
+bool GraphicsInstances::groupFollows(const std::string& group, const std::string& sceneId) const {
+  if (sceneId.empty() || sceneId == "unloaded") return true;
+  std::optional<GraphicsSceneTies> ties = memberTies(group);
+  if (!ties) if (const auto held = groupHolds_.find(group); held != groupHolds_.end()) ties = held->second.ties;
+  return !ties || ties->follows(sceneId);
 }
 
 void GraphicsInstances::applyCut(const std::string& from, const std::string& to) {
@@ -222,11 +234,13 @@ void GraphicsInstances::applyCut(const std::string& from, const std::string& to)
   nextCutSceneId_.clear();
   nextCutSuppress_ = false;
   // Leaving a row's scene set ends its manual hold: the next entry shows it.
-  // A group's hold ends the same way: a cut to a scene its rows do not follow (judged on the members' ties).
-  for (auto& [_, instance] : instances_) {
-    if (!instance.ties.followScene || instance.ties.follows(to)) continue;
-    instance.tieHiddenUntilEntry = false;
-    if (!instance.slotGroup.empty()) groupHolds_.erase(instance.slotGroup);
+  for (auto& [_, instance] : instances_)
+    if (instance.ties.followScene && !instance.ties.follows(to)) instance.tieHiddenUntilEntry = false;
+  // A group's hold ends the same way: a cut to a scene its rows do not follow. Judged on a member's ties, else on the ties
+  // the hold kept from the last member it saw, so a group with no plates at this instant (the re-pin window) is judged too.
+  for (auto it = groupHolds_.begin(); it != groupHolds_.end();) {
+    if (auto ties = memberTies(it->first)) it->second.ties = std::move(ties);
+    it = it->second.ties && !it->second.ties->follows(to) ? groupHolds_.erase(it) : std::next(it);
   }
   for (const auto& id : plan.exit) hideForScene(instances_.at(id));
   for (const auto& id : plan.hold) suspend(instances_.at(id), std::string(kSceneHold));

@@ -671,19 +671,22 @@ bool GraphicsInstances::apply(const Json& command) {
     // Do not silently interpret a selective channel request as clearing all.
     if (body->getString("channel") != "all") return finish(requestId, false, "unsupported-channel");
     for (auto& [_, instance] : instances_) instance.suspendedBy.clear();  // nothing restores during a clear
+    bool holdRefused = false;
     for (auto& [_, instance] : instances_) {
       // Scene ties (P3): Clear all is a manual Hide, so tied rows in their
       // scenes stay down until Program next enters their set.
       if (instance.ties.followScene && instance.ties.follows(programSceneId_)) {
         instance.tieHiddenUntilEntry = true;
-        holdGroup(instance.slotGroup);  // a Tile names group stays down as a group (W6 Task 6.2 fix round 2)
+        // A Tile names group stays down as a group (W6 Task 6.2 fix round 2). Clear all still clears when the hold table is
+        // full (fix round 3): the reason says so instead of a silent drop.
+        if (!instance.slotGroup.empty() && !holdGroup(instance.slotGroup)) holdRefused = true;
       }
       endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
       instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
     }
-    return finish(requestId, true, "cleared");
+    return finish(requestId, true, holdRefused ? "cleared-group-holds-full" : "cleared");
   }
   if (type == "graphics-slots-configure") {
     // Per-show slot settings (P2): both keys required. Nothing on Program
@@ -2453,7 +2456,7 @@ void GraphicsInstances::publish() {
   // Scene ties (P3): the settled on-air scene and the last cut (null until one).
   Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"previewSceneId", previewSceneId_},
       {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_},
-      {"groupHolds", Json::Array(groupHolds_.begin(), groupHolds_.end())}};
+      {"groupHolds", [&] { Json::Array ids; for (const auto& [id, _] : groupHolds_) ids.emplace_back(id); return ids; }()}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
   Json::Object state{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},

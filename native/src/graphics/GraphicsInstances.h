@@ -368,9 +368,19 @@ class GraphicsInstances {
   // the group's scenes, or by the shell's re-assert after a core respawn (group trigger "hold"); cleared only by the
   // group Show or by a cut out of the group's scenes. It survives every member being removed and re-created.
   // Bounded (kMaxGroupHolds); read and written on the command and publish paths only, never in append().
+  // Fix round 3: each hold keeps the group's ties as last seen on a member, so a cut out of the scenes clears it even
+  // while the group has no plates (the re-pin window), and a full table refuses loudly, never evicts.
   static constexpr std::size_t kMaxGroupHolds = 64;
-  std::set<std::string> groupHolds_;
-  void holdGroup(const std::string& group);
+  // Every group with a member can always be held: members are bounded by the instance cap.
+  static_assert(kMaxGroupHolds > kMaxGraphicsInstances, "every slot group with a member must fit in the group hold table");
+  struct GroupHold { std::optional<GraphicsSceneTies> ties; };
+  std::map<std::string, GroupHold> groupHolds_;
+  // The ties of a follow-scene member of `group`, or nullopt when it has none.
+  std::optional<GraphicsSceneTies> memberTies(const std::string& group) const;
+  // False (nothing recorded) when the table is full and `group` is not in it.
+  bool holdGroup(const std::string& group);
+  // Does a known tie set put Program (or `sceneId`) in the group's scenes? True when nothing is known or no scene is loaded.
+  bool groupFollows(const std::string& group, const std::string& sceneId) const;
   bool heldDown(const Instance& instance) const {
     return instance.tieHiddenUntilEntry || (!instance.slotGroup.empty() && groupHolds_.count(instance.slotGroup) != 0);
   }

@@ -19,6 +19,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     private TaskCompletionSource? _blockCreate;
     private Exception? _throwOnCreate;
     private GraphicsWorkspaceLibrary? _library;
+    private int _refuseHolds;
 
     private static NativeGraphicsTemplate Template(string id, string tileName, params string[] fields) => new() {
         TemplateId = id, TemplateVersion = 1, Name = id, Family = "lower-third", Runtime = "declarative", TileName = tileName,
@@ -57,6 +58,10 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         // A one-shot gate on the next create, so a test can hold a sync step in flight.
         if (action == "graphics.instance.create" && Interlocked.Exchange(ref _blockCreate, null) is { } block) await block.Task;
         if (action == "graphics.instance.create" && _throwOnCreate is { } boom) throw boom;
+        if (action == "graphics.group.trigger" && body.Contains("\"hold\"", StringComparison.Ordinal) && _refuseHolds > 0) {
+            _refuseHolds--; lock (_commands) _commands.Add((action, JsonDocument.Parse(body).RootElement.Clone()));
+            return new NativeGraphicsOperationResult { Reason = "graphics-command-overloaded" };
+        }
         return await InvokeCore(action, body, cancellation);
     }
 
@@ -180,6 +185,48 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         var holds = Of("graphics.group.trigger");
         Assert.All(holds, h => Assert.Equal("tile-names", h.Body.GetProperty("slotGroup").GetString()));
         Assert.InRange(holds.Length, 1, GraphicsPlayoutService.HoldReassertAttempts);
+    }
+
+    private static bool IsHold((string Action, JsonElement Body) c) => c.Action == "graphics.group.trigger" && c.Body.GetProperty("action").GetString() == "hold";
+    private static bool IsGroupShow((string Action, JsonElement Body) c) => c.Action == "graphics.group.trigger" && c.Body.GetProperty("action").GetString() == "show";
+
+    // Review I2 (fix round 3): the operator's Show on the respawned core supersedes an owed re-assert, so no "hold" lands after it.
+    [Fact] public async Task AnOperatorShowAfterARespawnSupersedesTheOwedHoldReassert()
+    {
+        SetSources("Ada", "Bo");
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        _state = WithHolds("core-a", "tile-names"); service.Observe(_state);
+        _refuseHolds = 1; // the first re-assert is refused, so the hold stays owed into the retry window
+        _state = WithHolds("core-b"); service.Observe(_state);
+        Assert.True(await Eventually(() => Commands.Count(IsHold) == 1));
+        Assert.True(await Eventually(() => service.OwedHolds().Count == 1));
+        await Task.Delay(30); // the refused attempt is no longer in flight
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        Assert.Empty(service.OwedHolds());
+        var showAt = Array.FindLastIndex(Commands, c => IsGroupShow(c));
+        Assert.True(showAt >= 0);
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(15); } // the core still lists no hold
+        Assert.DoesNotContain(Commands.Skip(showAt + 1), c => IsHold(c));
+        Assert.Equal(1, Commands.Count(IsHold));
+    }
+
+    // The operator's Hide on the respawned core supersedes the owed re-assert too: its own Hide sets the hold there.
+    [Fact] public async Task AnOperatorHideAfterARespawnSupersedesTheOwedHoldReassert()
+    {
+        SetSources("Ada");
+        var (_, service) = await Build();
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        _state = WithHolds("core-a", "tile-names"); service.Observe(_state);
+        _refuseHolds = 1;
+        _state = WithHolds("core-b") with { Instances = _state.Instances }; service.Observe(_state);
+        Assert.True(await Eventually(() => Commands.Count(IsHold) == 1));
+        await Task.Delay(30);
+        Assert.True((await service.HideTileNamesAsync("tile-names")).Accepted);
+        Assert.Empty(service.OwedHolds());
+        for (var i = 0; i < 10; i++) { service.Observe(_state); await Task.Delay(15); }
+        Assert.Equal(1, Commands.Count(IsHold));
     }
 
     [Fact] public void HoldsToReassertIsTheOldCoresHoldsTheNewCoreLacks()

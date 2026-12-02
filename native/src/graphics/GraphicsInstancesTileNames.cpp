@@ -219,10 +219,14 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   if (intent != "show" && intent != "hide" && intent != "hold") return finish(requestId, false, "invalid-group-trigger");
   // "hold" (W6 Task 6.2 fix round 2): the shell re-asserts an operator Hide's group hold on a respawned core. It touches
   // no member and needs none (plates are re-created after it); excludeIds make no sense with it.
+  const auto emptyResult = [&] { lastGroupResult_ = Json::Object{{"shown", Json::Array{}}, {"hidden", Json::Array{}}, {"refused", Json::Object{}}}; };
   if (intent == "hold") {
     if (body.get("excludeIds")) return finish(requestId, false, "invalid-group-trigger");
-    holdGroup(group->asString());
-    lastGroupResult_ = Json::Object{{"shown", Json::Array{}}, {"hidden", Json::Array{}}, {"refused", Json::Object{}}};
+    // Fix round 3 (M8): the same in-scenes rule as the Hide. A respawned core with no scene loaded yet, or a group whose
+    // ties are not known yet, takes it.
+    if (!groupFollows(group->asString(), programSceneId_)) return finish(requestId, false, "graphics-hold-outside-scenes");
+    if (!holdGroup(group->asString())) return finish(requestId, false, "graphics-group-holds-full");
+    emptyResult();
     return finish(requestId, true, "graphics-group-held");
   }
   // excludeIds: members a Show must not present (a hidden person's plate, even one still exiting: its exit finishes).
@@ -230,17 +234,27 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   if (const auto* ids = body.get("excludeIds"); ids && ids->isArray()) for (const auto& id : ids->asArray()) excluded.insert(id.asString());
   std::vector<Instance*> members;
   for (auto& [_, instance] : instances_) if (instance.slotGroup == group->asString()) members.push_back(&instance);
-  if (members.empty()) return finish(requestId, false, "graphics-group-empty");
+  // The group's manual hold (fix rounds 2-3): an operator Hide inside the group's scenes sets it, before any member is touched
+  // (a full table refuses the whole Hide), and also with no member at all (M10: plates created later stay down until Show);
+  // the group Show ends it, for every member, refused ones included (an excluded member is a hidden person and keeps its own).
+  bool held = false;
+  if (!automationApplying_ && intent == "hide") {
+    const bool inScenes = members.empty() ? groupFollows(group->asString(), programSceneId_)
+        : std::any_of(members.begin(), members.end(), [&](const Instance* m) { return m->ties.followScene && m->ties.follows(programSceneId_); });
+    if (inScenes) {
+      if (!holdGroup(group->asString())) return finish(requestId, false, "graphics-group-holds-full");
+      held = true;
+    }
+  }
+  if (!automationApplying_ && intent == "show") groupHolds_.erase(group->asString());
+  if (members.empty()) {
+    if (!held) return finish(requestId, false, "graphics-group-empty");
+    emptyResult();
+    return finish(requestId, true, "graphics-group-held");
+  }
   std::stable_sort(members.begin(), members.end(), [](const Instance* a, const Instance* b) { return a->rackOrder < b->rackOrder; });
   Json::Array shown, hidden;
   Json::Object refused;
-  // The group's manual hold (fix round 2): an operator Hide inside the group's scenes sets it; the group Show ends it, for
-  // every member, refused ones included (an excluded member is a hidden person and keeps its own hold).
-  if (!automationApplying_) {
-    if (intent == "show") groupHolds_.erase(group->asString());
-    else if (std::any_of(members.begin(), members.end(), [&](const Instance* m) { return m->ties.followScene && m->ties.follows(programSceneId_); }))
-      holdGroup(group->asString());
-  }
   for (auto* member : members) {
     auto& instance = *member;
     if (intent == "show" && excluded.count(instance.id)) continue;
