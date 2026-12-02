@@ -63,6 +63,14 @@ internal sealed class GraphicsRailTileBehavior
     /// anything else while the row is pending sends nothing. The host binds it from the playout (<c>ShowsPending</c> / <c>IsRowPending</c>).</summary>
     public Func<string, string>? PendingIntent { get; set; }
     public const string PendingShow = "show", PendingOther = "other";
+    /// <summary>Whether the row is on Program now (the host binds it from the strip): a toggle on an on-air row is a Hide.</summary>
+    public Func<string, bool>? OnProgram { get; set; }
+
+    // Final review I4: a press the tile cannot act on now is never silent; it is queued as the hide-after-show or answered here.
+    public const string StillApplyingNotice = "Still applying the last press: press again when it finishes.";
+    public const string StillHidingNotice = "Still hiding: press again to show.";
+    public const string HiddenPressAgainNotice = "Hidden. Your second press was not sent: press again to show.";
+    public const string QueuedNotSentSuffix = " Your second press was not sent.";
 
     private readonly Dictionary<string, string> _notices = new(StringComparer.Ordinal);
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
@@ -91,7 +99,8 @@ internal sealed class GraphicsRailTileBehavior
     public async Task RemoveCueAsync(string rowId)
     {
         var ids = CuedInstanceIds?.Invoke(rowId) ?? [];
-        if (ids.Count == 0 || Invoke is null || Pending(rowId).Length > 0 || _inFlight.Contains(rowId)) return;
+        if (ids.Count == 0 || Invoke is null) return;
+        if (Pending(rowId).Length > 0 || _inFlight.Contains(rowId)) { SetNotice(rowId, StillApplyingNotice); return; }
         SetNotice(rowId, "");
         var failure = "";
         foreach (var id in ids)
@@ -114,21 +123,32 @@ internal sealed class GraphicsRailTileBehavior
     private string Pending(string rowId) => PendingIntent?.Invoke(rowId) ?? "";
 
     private readonly HashSet<string> _inFlightToggle = new(StringComparer.Ordinal);
+    /// <summary>Rows whose in-flight toggle is a Hide (the row was on Program at the press).</summary>
+    private readonly HashSet<string> _inFlightHide = new(StringComparer.Ordinal);
 
     private async Task Run(string actionId, string arg, string? rowId = null, bool clearNotice = true, bool toggle = false, object?[]? args = null)
     {
         rowId ??= arg;
-        // Only a toggle during a pending Show passes the gate (it hides once the Show settles); every other press on a pending row is a repeat.
+        // Only a toggle during a pending Show passes the gate (it hides once the Show settles); every other press on a pending row is a repeat,
+        // and the tile says so (final review I4: never a silent drop).
         var pending = Pending(rowId);
-        if (Invoke is not { } invoke || (pending.Length > 0 && !(toggle && pending == PendingShow))) return;
+        if (Invoke is not { } invoke) return;
+        if (pending.Length > 0 && !(toggle && pending == PendingShow)) { SetNotice(rowId, StillApplyingNotice); return; }
         if (!_inFlight.Add(rowId))
         {
-            // A toggle while this tile's own toggle is still in flight is the F-key's "hide after show": queued, sent once that press settles,
-            // never dropped (also in the moment before the playout has registered the Show). One queued toggle per row; a further press adds nothing.
-            if (toggle && _inFlightToggle.Contains(rowId)) _queued.Add(rowId);
+            // A toggle while this tile's own Show is still in flight is the F-key's "hide after show": queued, sent once that press settles
+            // (also in the moment before the playout has registered the Show). One queued toggle per row. A toggle during the tile's own Hide
+            // is not queued: after the Hide a queued Hide would do nothing, and a queued Show could name a different person after a cut. Every
+            // press that is not queued says so on the tile.
+            if (toggle && _inFlightToggle.Contains(rowId) && !_inFlightHide.Contains(rowId) && _queued.Add(rowId)) return;
+            SetNotice(rowId, toggle && _inFlightHide.Contains(rowId) ? StillHidingNotice : StillApplyingNotice);
             return;
         }
-        if (toggle) _inFlightToggle.Add(rowId);
+        if (toggle)
+        {
+            _inFlightToggle.Add(rowId);
+            if (pending != PendingShow && OnProgram?.Invoke(rowId) == true) _inFlightHide.Add(rowId);
+        }
         var accepted = false;
         try
         {
@@ -138,12 +158,20 @@ internal sealed class GraphicsRailTileBehavior
             if (!result.Ok) SetNotice(rowId, result.Error ?? "The action was refused.");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { SetNotice(rowId, ex.Message); }
-        finally { _inFlight.Remove(rowId); _inFlightToggle.Remove(rowId); }
-        // Fix round 2 (N1): the queued press is a Hide, never a toggle. After a refused first press it does nothing and the refusal stays on the
-        // tile. After an accepted Show it is sent with DirectionHide and an empty source: the surface hides exactly the instance that Show made
-        // (Hide after show) or, when nothing of the row is up any more, does nothing; it can never show anyone, even after a cut.
-        if (_queued.Remove(rowId) && accepted)
-            await Run(GraphicsPlayoutActions.RowToggle, rowId, clearNotice: false, toggle: true, args: [rowId, "", GraphicsRowToggle.DirectionHide]);
+        finally
+        {
+            _inFlight.Remove(rowId); _inFlightToggle.Remove(rowId);
+            if (_inFlightHide.Remove(rowId) && accepted && NoticeFor(rowId) == StillHidingNotice) SetNotice(rowId, HiddenPressAgainNotice);
+        }
+        // Fix round 2 (N1): the queued press is a Hide, never a toggle. After an accepted Show it is sent with DirectionHide and an empty source:
+        // the surface hides exactly the instance that Show made (Hide after show) or, when nothing of the row is up any more, does nothing; it can
+        // never show anyone, even after a cut. After a refused first press it is not sent, and the tile says so after the refusal.
+        if (_queued.Remove(rowId))
+        {
+            if (accepted)
+                await Run(GraphicsPlayoutActions.RowToggle, rowId, clearNotice: false, toggle: true, args: [rowId, "", GraphicsRowToggle.DirectionHide]);
+            else SetNotice(rowId, NoticeFor(rowId) + QueuedNotSentSuffix);
+        }
     }
 
     /// <summary>Whether an action for the row is still running (the tile greys its buttons).</summary>

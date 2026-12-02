@@ -90,7 +90,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         _addCaption.Click += async (_, _) => await AddCaptionRowAsync();
         _addTileNames.Click += async (_, _) => await AddTileNamesRowAsync();
-        ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per person in multi-up scenes.");
+        ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per person on Program, solo or multi-up.");
         ToolTipService.SetToolTip(_addCaption, "Add the Caption row: text pushed to the caption track. One per show.");
         ToolTipService.SetToolTip(_addWeb, "Add a web page (a browser source) as a downstream key you can Show and Hide like any other row.");
         _addWeb.Flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };

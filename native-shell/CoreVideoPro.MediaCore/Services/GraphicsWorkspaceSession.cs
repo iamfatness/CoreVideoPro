@@ -579,7 +579,10 @@ public sealed partial class GraphicsWorkspaceSession
         var result = await _invoke(action, JsonSerializer.Serialize(body, Json), cancellation);
         Observe(_observe());
         if(State?.CoreEpoch!=epoch) result=new() {RequestId=result.RequestId,Reason="Native core restarted. The old operation was not replayed."};
-        Status = result.Reason; return result;
+        // Final review M2: a refusal reads in words on the status line (the 4.9 table), never the raw core code.
+        Status = result.Accepted ? result.Reason
+            : action == "graphics.template.install" ? GraphicsInstallReasons.Describe(result.Reason) : GraphicsCoreReasons.Describe(result.Reason);
+        return result;
     }
     private async Task<bool> Run(Func<Task<bool>> action)
     {

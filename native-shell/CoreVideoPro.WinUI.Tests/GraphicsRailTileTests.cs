@@ -225,4 +225,90 @@ public sealed class GraphicsRailTileTests
         Assert.Equal("0:12 · hides in 4s", GraphicsRailTileBehavior.StateLine(onAir, ""));
         Assert.Equal("The core said no", GraphicsRailTileBehavior.StateLine(Off with { Refusal = "The core said no" }, ""));
     }
+
+    // ---- Final review I4: a press the tile cannot act on now is never silent ---------------------------------------------------
+
+    [Fact]
+    public async Task APressWhileAnotherActionIsPendingOnTheRowSaysSo()
+    {
+        var rec = new Recorder(); var behavior = rec.Behavior;
+        behavior.PendingIntent = _ => GraphicsRailTileBehavior.PendingOther;   // a Hide, an Update or a cue from an F-key or Companion
+        foreach (var press in new Func<Task>[] { () => behavior.ToggleAsync("lt1"), () => behavior.CueAsync("lt1"), () => behavior.UpdateAsync("lt1") })
+        {
+            behavior.SetNotice("lt1", "");
+            await press();
+            Assert.Equal(GraphicsRailTileBehavior.StillApplyingNotice, behavior.NoticeFor("lt1"));
+        }
+        rec.Cued = ["playlist-lt1"];
+        behavior.SetNotice("lt1", "");
+        await behavior.RemoveCueAsync("lt1");
+        Assert.Equal(GraphicsRailTileBehavior.StillApplyingNotice, behavior.NoticeFor("lt1"));
+        Assert.Empty(rec.Calls);
+    }
+
+    [Fact]
+    public async Task ACueUpdateOrRemoveDuringTheTilesOwnActionSaysSo()
+    {
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var rec = new Recorder { Result = () => gate.Task, Cued = ["playlist-lt1"] }; var behavior = rec.Behavior;
+        var first = behavior.ToggleAsync("lt1");
+        foreach (var press in new Func<Task>[] { () => behavior.CueAsync("lt1"), () => behavior.UpdateAsync("lt1"), () => behavior.RemoveCueAsync("lt1") })
+        {
+            behavior.SetNotice("lt1", "");
+            await press();
+            Assert.Equal(GraphicsRailTileBehavior.StillApplyingNotice, behavior.NoticeFor("lt1"));
+        }
+        Assert.Single(rec.Calls);
+        gate.SetResult(ControlInvokeResult.Success); await first;
+    }
+
+    [Fact]
+    public async Task ASecondPressDuringAHideIsNotQueuedAndTheTileSaysPressAgainToShow()
+    {
+        // Review I4 (a): the row is on Program, the operator presses to Hide and at once again to bring it back. A queued Hide would do
+        // nothing after the accepted Hide; a queued Show could name a different person after a cut. So nothing is queued and the tile says so.
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var rec = new Recorder { Result = () => gate.Task }; var behavior = rec.Behavior;
+        behavior.OnProgram = _ => true;
+        var hide = behavior.ToggleAsync("lt1");
+        await behavior.ToggleAsync("lt1");
+        Assert.False(behavior.IsQueued("lt1"));
+        Assert.Equal(GraphicsRailTileBehavior.StillHidingNotice, behavior.NoticeFor("lt1"));
+        rec.Result = null;
+        gate.SetResult(ControlInvokeResult.Success); await hide;
+        Assert.Equal(["graphics.row.toggle [lt1]"], rec.Calls);   // no silent extra command
+        Assert.Equal(GraphicsRailTileBehavior.HiddenPressAgainNotice, behavior.NoticeFor("lt1"));
+        await behavior.ToggleAsync("lt1");                         // the next press is a fresh Show and clears the notice
+        Assert.Equal(2, rec.Calls.Count);
+        Assert.Equal("", behavior.NoticeFor("lt1"));
+    }
+
+    [Fact]
+    public async Task APressQueuedBehindARefusedShowIsNotSentAndTheTileSaysSo()
+    {
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var rec = new Recorder { Result = () => gate.Task }; var behavior = rec.Behavior;
+        var show = behavior.ToggleAsync("lt1");
+        await behavior.ToggleAsync("lt1");
+        Assert.True(behavior.IsQueued("lt1"));
+        gate.SetResult(ControlInvokeResult.Fail("No slot is free.")); await show;
+        Assert.Single(rec.Calls);
+        Assert.Equal("No slot is free." + GraphicsRailTileBehavior.QueuedNotSentSuffix, behavior.NoticeFor("lt1"));
+        Assert.False(behavior.IsQueued("lt1"));
+    }
+
+    [Fact]
+    public async Task AThirdPressBehindAQueuedHideSaysSo()
+    {
+        var gate = new TaskCompletionSource<ControlInvokeResult>();
+        var rec = new Recorder { Result = () => gate.Task }; var behavior = rec.Behavior;
+        var show = behavior.ToggleAsync("lt1");
+        await behavior.ToggleAsync("lt1");                         // queued as the Hide after show
+        Assert.Equal("", behavior.NoticeFor("lt1"));
+        await behavior.ToggleAsync("lt1");                         // nothing more can be queued
+        Assert.Equal(GraphicsRailTileBehavior.StillApplyingNotice, behavior.NoticeFor("lt1"));
+        rec.Result = null;
+        gate.SetResult(ControlInvokeResult.Success); await show;
+        Assert.Equal(["graphics.row.toggle [lt1]", "graphics.row.toggle [lt1,,hide]"], rec.Calls);
+    }
 }

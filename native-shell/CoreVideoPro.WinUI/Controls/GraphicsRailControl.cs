@@ -195,7 +195,7 @@ public sealed class GraphicsRailControl : UserControl
         _attached = null; _library = null; _refusals?.Detach();
         // Clearing the children's Studio detaches their handlers and stops the ON AIR tick and the key preview lease.
         _strip.Studio = null; _shot.Studio = null; _branding.Studio = null; _data.Studio = null; _playout.Studio = null;
-        _tileBehavior.Invoke = null; _tileBehavior.SaveField = null; _tileBehavior.CuedInstanceIds = null; _tileBehavior.PendingIntent = null;
+        _tileBehavior.Invoke = null; _tileBehavior.SaveField = null; _tileBehavior.CuedInstanceIds = null; _tileBehavior.PendingIntent = null; _tileBehavior.OnProgram = null;
         foreach (var tile in _tiles.Values) tile.Behavior = null;
         StopTick();
         EndDrag(commit: false);
@@ -216,6 +216,7 @@ public sealed class GraphicsRailControl : UserControl
             ? s.GraphicsStrip.OnPreview.Where(i => i.RowId == rowId && !i.WithScene).Select(i => i.InstanceId).Distinct(StringComparer.Ordinal).ToArray() : [];
         _tileBehavior.PendingIntent = rowId => _attached?.GraphicsPlayout is not { } playout ? ""
             : playout.ShowsPending(rowId).Count > 0 ? GraphicsRailTileBehavior.PendingShow : playout.IsRowPending(rowId) ? GraphicsRailTileBehavior.PendingOther : "";
+        _tileBehavior.OnProgram = rowId => _attached?.GraphicsStrip.OnProgram.Any(i => i.RowId == rowId) == true;
     }
 
     private void OnLibraryChanged(object? sender, EventArgs e) { RefreshSections(); RefreshTally(); }

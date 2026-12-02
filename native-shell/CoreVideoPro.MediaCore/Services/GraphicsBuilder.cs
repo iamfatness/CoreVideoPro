@@ -27,7 +27,7 @@ public static partial class GraphicsBuilder
     /// new graphic (a show has one Tile names row). Its looks are the catalog's full tile name templates, one per pack
     /// (<see cref="GraphicsTileNamesLook"/>).</summary>
     public static GraphicsBuilderKind TileNamesKind { get; } = new("tile-names", "Tile names", "lower-third",
-        "The name plate on each person's tile in a multi-up scene. Pick its look, colours, place in the tile, size and motion.", GraphicsPlaylistRow.TileNames);
+        "One name plate per person on Program, solo or multi-up: on each person's tile, or the full plate in a solo shot. Pick its look, colours, place in the tile, size and motion.", GraphicsPlaylistRow.TileNames);
 
     public static GraphicsBuilderKind? Kind(string id) => id == TileNamesKind.Id ? TileNamesKind : Kinds.FirstOrDefault(k => k.Id == id);
 

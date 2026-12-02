@@ -190,7 +190,21 @@ public sealed class GraphicsWorkspaceSessionTests
         state = state with { Instances = [state.Instances[0] with { Revision = 9 }] }; workspace.Observe(state);
         Assert.False(await workspace.CueAsync()); Assert.Equal(2,sent.Count);
         Assert.Equal("My edit",workspace.Draft!.Fields.GetProperty("name").GetString());
-        Assert.Equal("revision-conflict",workspace.Status);
+        // Final review M2: the status line says the refusal in words, never the raw core code.
+        Assert.Equal(GraphicsCoreReasons.Describe("revision-conflict"),workspace.Status);
+        Assert.DoesNotContain("revision-conflict",workspace.Status);
+    }
+
+    [Theory]
+    [InlineData("template-library-busy")]
+    [InlineData("template-manifest-size")]
+    public async Task AWorkspaceInstallRefusalIsSaidInWordsNotTheCoreCode(string code)
+    {
+        var workspace = new GraphicsWorkspaceSession((_,_,_) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = false, Reason = code }), () => Initial);
+        workspace.Observe(Initial);
+        Assert.False(await workspace.ImportAsync("{}"));
+        Assert.Equal(GraphicsInstallReasons.Describe(code), workspace.Status);
+        Assert.DoesNotContain(code, workspace.Status);
     }
 
     [Fact]

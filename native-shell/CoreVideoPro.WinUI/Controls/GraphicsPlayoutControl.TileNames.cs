@@ -111,8 +111,8 @@ public sealed partial class GraphicsPlayoutControl
         design.Click += async (_, _) => await OpenTileNamesDesignAsync();
         _inspector.Children.Add(design);
         _inspector.Children.Add(new TextBlock { Text = chosen
-                ? "One name plate per person in multi-up scenes. Names come from Sources first, then Zoom. A plate on air takes a renamed person with Update."
-                : "Pick a style. Until you do, plates use the Minimal line style (or this pack's). One name plate per person in multi-up scenes.",
+                ? "One name plate per person on Program, solo or multi-up. Names come from Sources first, then Zoom. A plate on air takes a renamed person with Update."
+                : "Pick a style. Until you do, plates use the Minimal line style (or this pack's). One name plate per person on Program, solo or multi-up.",
             FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
     }
 }
