@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
@@ -82,6 +83,54 @@ public sealed partial class GraphicsPlayoutService
         }
         if (ask) _ = ArmTiedRowsAsync().ContinueWith(_ => { }, TaskScheduler.Default);
     }
+
+    // ---- W6 Task 6.2 fix round 2: an operator Hide's group hold survives a core respawn ----------------------------------------
+    private readonly object _holdGate = new();
+    private string _holdsEpoch = "";
+    private HashSet<string> _groupHolds = new(StringComparer.Ordinal);
+    /// <summary>Holds the previous core had that this core has not confirmed yet, with the attempts made (at most <see cref="HoldReassertAttempts"/>).</summary>
+    private readonly Dictionary<string, int> _holdsToReassert = new(StringComparer.Ordinal);
+    internal const int HoldReassertAttempts = 3;
+
+    /// <summary>Pure decision: on a new core epoch, the previous core's group holds that the new core lacks, for rows that are still Tile names
+    /// rows. The first core of a session (no previous epoch) re-asserts nothing.</summary>
+    internal static IReadOnlyList<string> HoldsToReassert(string previousEpoch, IReadOnlySet<string> previousHolds, string epoch, IReadOnlyList<string> holds,
+        Func<string, bool> isTileNamesRow) =>
+        previousEpoch.Length == 0 || epoch.Length == 0 || previousEpoch == epoch ? []
+            : [.. previousHolds.Where(g => !holds.Contains(g, StringComparer.Ordinal) && isTileNamesRow(g)).Order(StringComparer.Ordinal)];
+
+    /// <summary>Called from every snapshot. The core keeps an operator Hide's group hold (<c>sceneTies.groupHolds</c>); a respawned core starts
+    /// without it, so the shell re-asserts it with <c>graphics.group.trigger {action:"hold"}</c>, as it re-installs designs and re-arms ties.
+    /// Bounded: a hold is asked for at most <see cref="HoldReassertAttempts"/> times per epoch, and only while the new core does not list it.</summary>
+    private void ReassertGroupHolds(NativeGraphicsState state)
+    {
+        if (state.CoreEpoch.Length == 0 || state.SceneTies?.GroupHolds is not { } holds) return;
+        List<string> send;
+        lock (_holdGate)
+        {
+            if (state.CoreEpoch != _holdsEpoch)
+            {
+                _holdsToReassert.Clear();
+                foreach (var group in HoldsToReassert(_holdsEpoch, _groupHolds, state.CoreEpoch, holds, id => Row(id)?.Kind == GraphicsPlaylistRow.TileNames))
+                    _holdsToReassert[group] = 0;
+                _holdsEpoch = state.CoreEpoch;
+            }
+            foreach (var confirmed in holds) _holdsToReassert.Remove(confirmed);
+            // What this core holds plus what is still owed to it: a second respawn before the re-assert lands keeps the hold.
+            _groupHolds = new HashSet<string>(holds.Concat(_holdsToReassert.Keys), StringComparer.Ordinal);
+            send = [.. _holdsToReassert.Where(p => p.Value < HoldReassertAttempts && !_holdsInFlight.Contains(p.Key)).Select(p => p.Key)];
+            foreach (var group in send) { _holdsToReassert[group]++; _holdsInFlight.Add(group); }
+        }
+        // Addressed to the observed core's epoch (the playout's own epoch may still name the core that died).
+        foreach (var group in send)
+            _ = _invoke("graphics.group.trigger", JsonSerializer.Serialize(new Dictionary<string, object?> { ["schemaVersion"] = 1, ["clientId"] = ClientId,
+                ["requestId"] = "playout-hold-" + Guid.NewGuid().ToString("N"), ["coreEpoch"] = state.CoreEpoch, ["slotGroup"] = group, ["action"] = "hold" }, Json),
+                CancellationToken.None).ContinueWith(task => {
+                // Accepted: the next snapshot lists it and confirms it. Refused or faulted: a later snapshot asks again while attempts remain.
+                lock (_holdGate) _holdsInFlight.Remove(group);
+            }, TaskScheduler.Default);
+    }
+    private readonly HashSet<string> _holdsInFlight = new(StringComparer.Ordinal);
 
     /// <summary>A tied row the next cut brings: the core marks it <c>tiePreview</c> and no operator cue is behind it.</summary>
     private static bool IsTiePreview(NativeGraphicsInstance instance) => instance.TiePreview && instance.CueRevision == 0;

@@ -674,7 +674,10 @@ bool GraphicsInstances::apply(const Json& command) {
     for (auto& [_, instance] : instances_) {
       // Scene ties (P3): Clear all is a manual Hide, so tied rows in their
       // scenes stay down until Program next enters their set.
-      if (instance.ties.followScene && instance.ties.follows(programSceneId_)) instance.tieHiddenUntilEntry = true;
+      if (instance.ties.followScene && instance.ties.follows(programSceneId_)) {
+        instance.tieHiddenUntilEntry = true;
+        holdGroup(instance.slotGroup);  // a Tile names group stays down as a group (W6 Task 6.2 fix round 2)
+      }
       endProgramPresence(instance);
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
@@ -2375,7 +2378,7 @@ void GraphicsInstances::publish() {
       {"sceneId", instance.ties.sceneIds.size() == 1 ? *instance.ties.sceneIds.begin() : std::string{}},
       {"sceneIds", sortedIds(instance.ties.sceneIds)}, {"exceptSceneIds", sortedIds(instance.ties.exceptSceneIds)},
       {"followScene", instance.ties.followScene}, {"tieOrder", double(instance.ties.tieOrder)},
-      {"tieHold", instance.tieHiddenUntilEntry ? "hidden-until-entry" : ""}, {"tieRefusal", instance.tieRefusal},
+      {"tieHold", heldDown(instance) ? "hidden-until-entry" : ""}, {"tieRefusal", instance.tieRefusal},
       {"tiePreview", tiePreview_.count(instance.id) != 0}, {"tieStays", tieStays_.count(instance.id) != 0},
       {"slot", std::string(graphicsSlotName(instance.slot))}, {"stack", instance.stack}, {"slotGroup", instance.slotGroup},
       {"occupiedSlot", instance.occupied ? std::string(graphicsSlotName(*instance.occupied)) : std::string{}},
@@ -2449,7 +2452,8 @@ void GraphicsInstances::publish() {
       {"occupancy", std::move(occupancy)}};
   // Scene ties (P3): the settled on-air scene and the last cut (null until one).
   Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"previewSceneId", previewSceneId_},
-      {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_}};
+      {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_},
+      {"groupHolds", Json::Array(groupHolds_.begin(), groupHolds_.end())}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
   Json::Object state{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},

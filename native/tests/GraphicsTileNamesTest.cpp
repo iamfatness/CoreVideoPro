@@ -1764,6 +1764,133 @@ TEST(GraphicsTileNames, AGroupHideHoldsAPlateCreatedAfterItThroughLaterCuts) {
   for (const auto& id : {"a44", "b45", "c46"}) EXPECT_EQ("", rowFor(state, id).getString("tieHold")) << id;
 }
 
+// ---- W6 Task 6.2 fix round 2: the group hold is group state, never derived from surviving members ----
+
+namespace {
+// A follow-scene ("All except") plate of the tile-row group; `except` lists scenes the row does not follow.
+bool followPlate(GraphicsInstances& state, const std::string& id, int person, const Json::Array& except = {}) {
+  auto body = fullPlateBody(bindingOf(state, "zoom:" + std::to_string(person)), "Guest " + std::to_string(person));
+  body["followScene"] = true; body["exceptSceneIds"] = except;
+  return state.apply(requestFor(id, "graphics-instance-create", body));
+}
+bool removePlate(GraphicsInstances& state, const std::string& id) {
+  return state.apply(requestFor(id, "graphics-instance-remove", {{"expectedRevision", rowFor(state, id).getNumber("revision")}}));
+}
+const Json& lastCutOf(const GraphicsInstances& state) { return *state.snapshot().get("sceneTies")->get("lastCut"); }
+std::vector<std::string> groupHoldsOf(const GraphicsInstances& state) { return idsOf(state.snapshot().get("sceneTies")->get("groupHolds")); }
+// Two follow plates entered on "interview", then the operator's group Hide; the exit is finished (the plates can be removed).
+// Returns "" when set up, else what failed.
+std::string hiddenTwoUp(GraphicsInstances& state, double& clock, const std::vector<corevideo::modules::VideoFrame>& frames, const Json::Array& except = {}) {
+  if (!followPlate(state, "a44", 44, except) || !followPlate(state, "b45", 45, except)) return "create: " + reason(state);
+  state.observeProgramScene("opening", true);
+  state.observeProgramScene("interview", true);
+  for (const auto& id : {"a44", "b45"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a44", "b45"}) composed(state, id);
+  if (rowFor(state, "a44").getString("visibility") == "hidden") return "the plates did not enter at the cut";
+  if (!state.apply(groupRequest("tile-row", "hide"))) return "group hide: " + reason(state);
+  clock += 5000; appended(state, withAda(), frames);
+  if (groupHoldsOf(state) != std::vector<std::string>{"tile-row"}) return "the group Hide set no group hold";
+  return "";
+}
+}  // namespace
+
+// Review C1: Save to Tile names while hidden (or a title change for everyone) makes the shell remove and re-create EVERY
+// plate. No member that saw the Hide survives, and the hold must still keep the next cuts from putting names on Program.
+TEST(GraphicsTileNames, AGroupHideSurvivesEveryPlateBeingReplacedBeforeTheNextCut) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  const auto frames = framesFor({44, 45});
+  ASSERT_EQ(std::string(), hiddenTwoUp(state, clock, frames));
+  for (const auto& id : {"a44", "b45"}) ASSERT_TRUE(removePlate(state, id)) << id << " " << reason(state);
+  ASSERT_TRUE(followPlate(state, "a44-v2", 44)) << reason(state);
+  ASSERT_TRUE(followPlate(state, "b45-v2", 45)) << reason(state);
+  for (const auto& id : {"a44-v2", "b45-v2"}) prepareAll(state, id, frames);
+  for (const auto* scene : {"panel", "custom-wall"}) {
+    state.observeProgramScene(scene, true);
+    EXPECT_EQ(std::vector<std::string>{}, idsOf(lastCutOf(state).get("entered"))) << scene;
+    EXPECT_EQ((std::vector<std::string>{"a44-v2", "b45-v2"}), idsOf(lastCutOf(state).get("heldDown"))) << scene;
+    for (const auto& id : {"a44-v2", "b45-v2"}) EXPECT_EQ("hidden-until-entry", rowFor(state, id).getString("tieHold")) << scene << " " << id;
+  }
+  EXPECT_EQ(std::vector<std::string>{"tile-row"}, groupHoldsOf(state));
+}
+
+// The group Show ends the hold: a plate created after it enters at the next cut, and nothing is held down.
+TEST(GraphicsTileNames, AGroupShowEndsTheGroupHoldSoTheNextCutEnters) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45, 46}));
+  const auto frames = framesFor({44, 45, 46});
+  ASSERT_EQ(std::string(), hiddenTwoUp(state, clock, frames));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
+  ASSERT_TRUE(followPlate(state, "c46", 46)) << reason(state);
+  prepareAll(state, "c46", frames);
+  state.observeProgramScene("panel", true);
+  EXPECT_EQ(std::vector<std::string>{"c46"}, idsOf(lastCutOf(state).get("entered")));
+  EXPECT_EQ(std::vector<std::string>{}, idsOf(lastCutOf(state).get("heldDown")));
+  for (const auto& id : {"a44", "b45", "c46"}) EXPECT_EQ("", rowFor(state, id).getString("tieHold")) << id;
+}
+
+// Program leaving the row's scenes ends the hold (review M6): re-entering the set enters every plate, the ones created
+// after the Hide included.
+TEST(GraphicsTileNames, LeavingTheRowsScenesEndsTheGroupHoldAndReEntryEntersEveryPlate) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45}));
+  const auto frames = framesFor({44, 45});
+  ASSERT_EQ(std::string(), hiddenTwoUp(state, clock, frames, Json::Array{"closing"}));
+  for (const auto& id : {"a44", "b45"}) ASSERT_TRUE(removePlate(state, id)) << id << " " << reason(state);
+  ASSERT_TRUE(followPlate(state, "a44-v2", 44, Json::Array{"closing"})) << reason(state);
+  ASSERT_TRUE(followPlate(state, "b45-v2", 45, Json::Array{"closing"})) << reason(state);
+  for (const auto& id : {"a44-v2", "b45-v2"}) prepareAll(state, id, frames);
+  state.observeProgramScene("closing", true);  // out of the set
+  EXPECT_EQ(std::vector<std::string>{}, groupHoldsOf(state));
+  state.observeProgramScene("panel", true);  // back in
+  EXPECT_EQ((std::vector<std::string>{"a44-v2", "b45-v2"}), idsOf(lastCutOf(state).get("entered")));
+  EXPECT_EQ(std::vector<std::string>{}, idsOf(lastCutOf(state).get("heldDown")));
+}
+
+// A respawned core starts without the hold; the shell re-asserts it with action "hold", which needs no member (the
+// plates are re-created after it) and refuses excludeIds. Plates created after it stay down at the next cut.
+TEST(GraphicsTileNames, AGroupHoldReassertedOnAFreshCoreHoldsPlatesCreatedAfterIt) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44}));
+  auto held = groupRequest("tile-row", "hold");
+  auto withExclude = held.get("graphics")->asObject(); withExclude["excludeIds"] = Json::Array{"a44"};
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", withExclude}}));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "hold"))) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{"tile-row"}, groupHoldsOf(state));
+  ASSERT_TRUE(followPlate(state, "a44", 44)) << reason(state);
+  prepareAll(state, "a44", framesFor({44}));
+  state.observeProgramScene("opening", true);
+  state.observeProgramScene("interview", true);
+  EXPECT_EQ(std::vector<std::string>{}, idsOf(lastCutOf(state).get("entered")));
+  EXPECT_EQ(std::vector<std::string>{"a44"}, idsOf(lastCutOf(state).get("heldDown")));
+}
+
+// Clear all holds a follow group the same way as the group Hide.
+TEST(GraphicsTileNames, ClearAllHoldsAFollowGroupThroughPlateReplacement) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44}));
+  const auto frames = framesFor({44});
+  ASSERT_TRUE(followPlate(state, "a44", 44)) << reason(state);
+  state.observeProgramScene("opening", true);
+  state.observeProgramScene("interview", true);
+  prepareAll(state, "a44", frames); composed(state, "a44");
+  ASSERT_TRUE(state.apply(Json::Object{{"type", "graphics-program-clear"}, {"graphics", Json::Object{{"schemaVersion", 1}, {"requestId", "clear-all-1"},
+      {"clientId", "test-client"}, {"coreEpoch", "test-core"}, {"channel", "all"}}}})) << reason(state);
+  EXPECT_EQ(std::vector<std::string>{"tile-row"}, groupHoldsOf(state));
+  ASSERT_TRUE(removePlate(state, "a44")) << reason(state);
+  ASSERT_TRUE(followPlate(state, "a44-v2", 44)) << reason(state);
+  prepareAll(state, "a44-v2", frames);
+  state.observeProgramScene("panel", true);
+  EXPECT_EQ(std::vector<std::string>{}, idsOf(lastCutOf(state).get("entered")));
+}
+
 // ---- Solo names (owner ruling 2026-11-30): Tile names covers solo shots ----
 
 namespace {

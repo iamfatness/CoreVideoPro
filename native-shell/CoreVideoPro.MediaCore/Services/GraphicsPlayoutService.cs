@@ -421,6 +421,7 @@ public sealed partial class GraphicsPlayoutService
         AutoConfigureSlots(state);
         ReArmWhenCapacityChanges(state);
         ReArmWhenStaleGoesOffAir(state);
+        ReassertGroupHolds(state);
         ReleaseExitedUnderPressure(state);
         SettleShows(state);
         var rows = Playlist;

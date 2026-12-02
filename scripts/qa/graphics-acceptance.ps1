@@ -21,7 +21,7 @@ param(
     [Parameter(Mandatory = $true)][string]$NativeExe,
     [Parameter(Mandatory = $true)][string]$ReportDirectory,
     [int]$DeadlineSeconds = 600,
-    # W6 Task 6.2 fix round 1: iterations of names:hide-holds-stress (default 9 in the probe). Give a longer -DeadlineSeconds for 30+.
+    # W6 Task 6.2 fix round 1: iterations of names:hide-holds-stress (default 15 in the probe). Give a longer -DeadlineSeconds for 30+.
     [int]$HoldStressIterations = 0
 )
 $ErrorActionPreference = 'Stop'

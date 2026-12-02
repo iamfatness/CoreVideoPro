@@ -216,7 +216,15 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   if (!group || !action || body.get("instanceId") || body.get("expectedRevision"))
     return finish(requestId, false, "invalid-group-trigger");
   const auto& intent = action->asString();
-  if (intent != "show" && intent != "hide") return finish(requestId, false, "invalid-group-trigger");
+  if (intent != "show" && intent != "hide" && intent != "hold") return finish(requestId, false, "invalid-group-trigger");
+  // "hold" (W6 Task 6.2 fix round 2): the shell re-asserts an operator Hide's group hold on a respawned core. It touches
+  // no member and needs none (plates are re-created after it); excludeIds make no sense with it.
+  if (intent == "hold") {
+    if (body.get("excludeIds")) return finish(requestId, false, "invalid-group-trigger");
+    holdGroup(group->asString());
+    lastGroupResult_ = Json::Object{{"shown", Json::Array{}}, {"hidden", Json::Array{}}, {"refused", Json::Object{}}};
+    return finish(requestId, true, "graphics-group-held");
+  }
   // excludeIds: members a Show must not present (a hidden person's plate, even one still exiting: its exit finishes).
   std::set<std::string> excluded;
   if (const auto* ids = body.get("excludeIds"); ids && ids->isArray()) for (const auto& id : ids->asArray()) excluded.insert(id.asString());
@@ -226,6 +234,13 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   std::stable_sort(members.begin(), members.end(), [](const Instance* a, const Instance* b) { return a->rackOrder < b->rackOrder; });
   Json::Array shown, hidden;
   Json::Object refused;
+  // The group's manual hold (fix round 2): an operator Hide inside the group's scenes sets it; the group Show ends it, for
+  // every member, refused ones included (an excluded member is a hidden person and keeps its own hold).
+  if (!automationApplying_) {
+    if (intent == "show") groupHolds_.erase(group->asString());
+    else if (std::any_of(members.begin(), members.end(), [&](const Instance* m) { return m->ties.followScene && m->ties.follows(programSceneId_); }))
+      holdGroup(group->asString());
+  }
   for (auto* member : members) {
     auto& instance = *member;
     if (intent == "show" && excluded.count(instance.id)) continue;
@@ -235,6 +250,7 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
       automation_.manual(instance.id);
     }
     if (intent == "show") {
+      if (!automationApplying_) instance.tieHiddenUntilEntry = false;  // a refused member's hold must not outlive the Show (review M1)
       // The graphics-instance-trigger {action:"show"} draft path, per member.
       if (instance.draft->binding && !sources_->contains(*instance.draft->binding)) { refused[instance.id] = "source-identity-changed"; continue; }
       if (!instance.draft->fieldsReady) { refused[instance.id] = "required-field-empty"; continue; }

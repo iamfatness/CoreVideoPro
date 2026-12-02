@@ -142,6 +142,55 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         return (library, service);
     }
 
+    // ---- W6 Task 6.2 fix round 2: an operator Hide's group hold survives a core respawn ----
+    private NativeGraphicsState WithHolds(string epoch, params string[] holds) =>
+        _state with { CoreEpoch = epoch, SceneTies = new("interview", "", null, null) { GroupHolds = holds } };
+
+    private async Task<bool> Eventually(Func<bool> ready)
+    {
+        for (var i = 0; i < 200 && !ready(); i++) await Task.Delay(10);
+        return ready();
+    }
+
+    [Fact] public async Task AGroupHoldTheOldCoreHadIsReassertedOnARespawnedCoreUntilItIsListed()
+    {
+        var (_, service) = await Build();
+        _state = WithHolds("core-a", "tile-names"); service.Observe(_state);
+        Assert.Empty(Of("graphics.group.trigger")); // the first core of the session: nothing to re-assert
+        _state = WithHolds("core-b"); service.Observe(_state); // respawned: no hold yet
+        Assert.True(await Eventually(() => Of("graphics.group.trigger").Length == 1));
+        var (_, body) = Of("graphics.group.trigger").Single();
+        Assert.Equal(("tile-names", "hold", "core-b"), (body.GetProperty("slotGroup").GetString(), body.GetProperty("action").GetString(), body.GetProperty("coreEpoch").GetString()));
+        Assert.False(body.TryGetProperty("excludeIds", out _));
+        _state = WithHolds("core-b", "tile-names"); // the core lists it: confirmed, never asked again
+        for (var i = 0; i < 5; i++) service.Observe(_state);
+        await Task.Delay(50);
+        Assert.Single(Of("graphics.group.trigger"));
+        // A second respawn re-asserts it again.
+        _state = WithHolds("core-c"); service.Observe(_state);
+        Assert.True(await Eventually(() => Of("graphics.group.trigger").Length == 2));
+    }
+
+    [Fact] public async Task AGroupHoldReassertIsBoundedAndSkipsRowsThatAreNoLongerTileNames()
+    {
+        var (_, service) = await Build();
+        _state = WithHolds("core-a", "tile-names", "deleted-row"); service.Observe(_state);
+        _state = WithHolds("core-b");
+        for (var i = 0; i < 20; i++) { service.Observe(_state); await Task.Delay(20); }
+        var holds = Of("graphics.group.trigger");
+        Assert.All(holds, h => Assert.Equal("tile-names", h.Body.GetProperty("slotGroup").GetString()));
+        Assert.InRange(holds.Length, 1, GraphicsPlayoutService.HoldReassertAttempts);
+    }
+
+    [Fact] public void HoldsToReassertIsTheOldCoresHoldsTheNewCoreLacks()
+    {
+        static bool Tile(string id) => id != "gone";
+        Assert.Empty(GraphicsPlayoutService.HoldsToReassert("", new HashSet<string> { "t" }, "b", [], Tile));
+        Assert.Empty(GraphicsPlayoutService.HoldsToReassert("a", new HashSet<string> { "t" }, "a", [], Tile));
+        Assert.Equal(["t"], GraphicsPlayoutService.HoldsToReassert("a", new HashSet<string> { "t", "gone" }, "b", [], Tile));
+        Assert.Empty(GraphicsPlayoutService.HoldsToReassert("a", new HashSet<string> { "t" }, "b", ["t"], Tile));
+    }
+
     private async Task<GraphicsPlayoutService> ShownThree(bool drawn = true)
     {
         SetSources("Ada", "Bo", "Cy");

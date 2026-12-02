@@ -391,6 +391,18 @@ public sealed class GraphicsCommandGatewayTests
         Instances = [new() { InstanceId = "featured", Revision = 1, Fields = new() { Name = "Guest" } }]
     };
 
+    [Fact]
+    public void GroupTriggerAcceptsHoldWithoutExcludeIds()
+    {
+        static string Group(string action, string extra = "") =>
+            "{\"schemaVersion\":1,\"requestId\":\"group-1\",\"clientId\":\"graphics-playout\",\"coreEpoch\":\"test-core\",\"slotGroup\":\"tile-names\",\"action\":\"" + action + "\"" + extra + "}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Group("hold"), Observed, out _, out _, out var error), error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Group("hold", ",\"excludeIds\":[\"a\"]"), Observed, out _, out _, out error));
+        Assert.Equal("invalid-group-trigger", error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Group("toggle"), Observed, out _, out _, out error));
+        Assert.Equal("invalid-group-trigger", error);
+    }
+
     private static string Request(string extra = "", string id = "request-one") =>
         "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," +
         "\"instanceId\":\"featured\",\"expectedRevision\":1" + (extra.Length == 0 ? "" : "," + extra) + "}";

@@ -363,11 +363,16 @@ class GraphicsInstances {
     // Follow-scene graphics an operator Hide holds down through this cut (theirs, or their slot group's).
     std::vector<std::string> heldDown;
   };
-  // W6 Task 6.2 fix round 1: the slot groups (a Tile names row) with a member under a manual "hidden until entry"
-  // hold. The hold is the group's: a member created after the Hide stays down with the others.
-  std::set<std::string> manuallyHeldGroups() const;
-  static bool heldDown(const Instance& instance, const std::set<std::string>& heldGroups) {
-    return instance.tieHiddenUntilEntry || (!instance.slotGroup.empty() && heldGroups.count(instance.slotGroup) != 0);
+  // W6 Task 6.2 fix rounds 1-2: the manual "hidden until entry" hold of a slot group (a Tile names row) is group
+  // state, never derived from which members survive. Set by an operator group Hide or Clear all while Program is in
+  // the group's scenes, or by the shell's re-assert after a core respawn (group trigger "hold"); cleared only by the
+  // group Show or by a cut out of the group's scenes. It survives every member being removed and re-created.
+  // Bounded (kMaxGroupHolds); read and written on the command and publish paths only, never in append().
+  static constexpr std::size_t kMaxGroupHolds = 64;
+  std::set<std::string> groupHolds_;
+  void holdGroup(const std::string& group);
+  bool heldDown(const Instance& instance) const {
+    return instance.tieHiddenUntilEntry || (!instance.slotGroup.empty() && groupHolds_.count(instance.slotGroup) != 0);
   }
   CutPlan planCut(const std::string& from, const std::string& to, const std::set<std::string>& riders, bool suppress) const;
   void applyCut(const std::string& from, const std::string& to);

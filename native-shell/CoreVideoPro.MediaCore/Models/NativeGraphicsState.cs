@@ -521,7 +521,13 @@ public sealed record NativeGraphicsInstance
 
 /// <summary>The core's scene-tie facts (P3). Program and Preview scene ids as the core last saw them, the cut spec the next cut will use,
 /// and the outcome of the last cut (null until the first).</summary>
-public sealed record NativeGraphicsSceneTies(string ProgramSceneId, string PreviewSceneId, NativeGraphicsNextCut? NextCut, NativeGraphicsLastCut? LastCut);
+public sealed record NativeGraphicsSceneTies(string ProgramSceneId, string PreviewSceneId, NativeGraphicsNextCut? NextCut, NativeGraphicsLastCut? LastCut)
+{
+    /// <summary>W6 Task 6.2 fix round 2: the slot groups (Tile names rows) an operator Hide or Clear all holds down until the group's Show or a
+    /// cut out of its scenes. Null from a core that predates it; omitted when writing so older vectors stay byte-identical.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GroupHolds { get; init; }
+}
 
 /// <summary>What <c>graphics-cut-ties</c> armed for the next cut: a PlayOutOthers layout suppresses tie entries into that scene.</summary>
 public sealed record NativeGraphicsNextCut(string SceneId, bool SuppressEntries);
@@ -539,6 +545,9 @@ public sealed record NativeGraphicsLastCut
     public IReadOnlyList<string> Restored { get; init; } = [];
     public IReadOnlyList<string> Cleared { get; init; } = [];
     public IReadOnlyList<string> Yielded { get; init; } = [];
+    /// <summary>Follow-scene graphics an operator Hide kept down through this cut (their own hold or their group's). Null from an older core.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? HeldDown { get; init; }
 }
 
 /// <summary>The core's per-show slot settings and occupancy.</summary>
