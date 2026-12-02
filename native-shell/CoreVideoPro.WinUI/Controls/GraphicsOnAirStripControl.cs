@@ -15,9 +15,10 @@ namespace CoreVideoPro.WinUI.Controls;
 /// <summary>The Studio rail's ON AIR section (issue #1076, P1 spec 6.1). Bound ONLY to
 /// <see cref="StudioViewModel.GraphicsStrip"/>, which is native instance truth; a button press never
 /// changes a chip here, only the next native snapshot does. The old horizontal strip left the Graphics
-/// tab with Task 5 (Manage has no Show / Hide / Cue; ON AIR lives here). One full-width chip per
-/// instance, on air first. An on-air chip shows its label, current text, time on air (m:ss) and
-/// "hides in Ns" when an auto-hide is armed, an amber Update when its row has edits not on air, plus Hide; a cued chip shows Show and ✕ (Remove cue).
+/// tab with Task 5 (Manage has no Show / Hide / Cue; ON AIR lives here). One compact pill per instance
+/// (W4 fix round 0, the mockup), wrapping, on air first. An on-air pill shows its name, time on air (m:ss),
+/// "hides in Ns" when an auto-hide is armed and an amber UPDATE mark when its row has edits not on air; click or
+/// Enter opens a flyout with the detail and Update / Hide. A cued pill shows Show and ✕ (Remove cue) inline.
 /// A 1 Hz tick rewrites only the two time strings, never the chip list (stutter anti-goal).</summary>
 public sealed class GraphicsOnAirStripControl : UserControl
 {
@@ -33,7 +34,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private StudioViewModel? _attached;
     private readonly TextBlock _status = Muted("");
     private readonly StackPanel _verticalRoot = new() { Spacing = GraphicsRailLook.HeaderGap };
-    private readonly StackPanel _chips = new() { Spacing = GraphicsRailLook.CardGap };
+    private readonly RailWrapPanel _chips = new() { HorizontalSpacing = 6, VerticalSpacing = 6 };
     private readonly StackPanel _verticalAuto = new() { Spacing = GraphicsRailLook.CardGap };
     private readonly TextBlock _verticalEmpty = Muted("Nothing on air or cued");
     private readonly TextBlock _verticalCount = Muted("");
@@ -66,6 +67,13 @@ public sealed class GraphicsOnAirStripControl : UserControl
         public GraphicsPlaylistEntry? HintEntry { get; set; }
         /// <summary>P3: a tied graphic's "with Interview" line on a Preview chip the next cut brings; written in place, null on other chips.</summary>
         public TextBlock? With { get; set; }
+        /// <summary>The pill's own button (on air, held, armed) and the flyout it opens; null on a cued pill.</summary>
+        public Button? Opener { get; set; }
+        public Flyout? Menu { get; set; }
+        /// <summary>The "!" on the pill while its row has a refusal (the words are in the flyout and the rail footer).</summary>
+        public required TextBlock Alert { get; init; }
+        /// <summary>Every word and button the pill shows, in the pill or its flyout (the probe seam).</summary>
+        public List<FrameworkElement> Parts { get; } = [];
     }
     private readonly Dictionary<string, ChipView> _chipViews = new(StringComparer.Ordinal);
     /// <summary>One chip to draw: the strip item (for a Tile names group, its first plate carrying the count), where it is shown, and the plates it stands for.</summary>
@@ -196,7 +204,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (_signature.Length == 0) { _chipViews.Clear(); _armedKey = ""; }
         _signature = "v";
         var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as UIElement;
-        var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused));
+        var focusedChip = focused is null ? null : _chipViews.Values.FirstOrDefault(v => v.Gated.Contains(focused) || ReferenceEquals(v.Update, focused) || ReferenceEquals(v.Chip, focused) || ReferenceEquals(v.Opener, focused));
         IReadOnlyDictionary<string, string>? tieNames = null; // read once per refresh, only if a "with ..." chip exists
         var desired = new List<ChipView>();
         foreach (var (item, air, text, group, isArmed, place, members) in onAir.Concat(held).Concat(cued).Concat(armed))
@@ -247,13 +255,15 @@ public sealed class GraphicsOnAirStripControl : UserControl
             var refusal = RefusalOf(playout, view.Item);
             if (view.Refusal.Text != refusal) view.Refusal.Text = refusal;
             view.Refusal.Visibility = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var alertWanted = refusal.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (view.Alert.Visibility != alertWanted) { view.Alert.Visibility = alertWanted; ToolTipService.SetToolTip(view.Alert, refusal.Length == 0 ? null : refusal); }
         }
         // Focus that sat on a chip that is still here, but lost it while the chip moved, goes back to the same element; focus on a
         // chip that left (hidden or taken) moves to the first remaining chip rather than to the window root.
         if (focused is not null && focusedChip is not null && focused.FocusState == FocusState.Unfocused)
         {
             if (_chipViews.ContainsValue(focusedChip)) focused.Focus(FocusState.Programmatic);
-            else if (desired.FirstOrDefault()?.Gated.FirstOrDefault(b => b.IsEnabled) is { } next) next.Focus(FocusState.Programmatic);
+            else if (desired.FirstOrDefault() is { } first && ((Microsoft.UI.Xaml.Controls.Control?)first.Opener ?? first.Gated.FirstOrDefault(b => b.IsEnabled)) is { } next) next.Focus(FocusState.Programmatic);
         }
         _verticalEmpty.Visibility = onAir.Length + held.Length + cued.Length + armed.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         // Armed is counted apart from on air: the tally and this count read drawn plates only (ruling 5).
@@ -336,6 +346,10 @@ public sealed class GraphicsOnAirStripControl : UserControl
         if (ContextMenuDispatcher.RouteOf(menuItem.ActionId) == ContextMenuRoute.Playout) Refresh();
     }
 
+    /// <summary>One ON AIR pill (W4 fix round 0, the mockup's compact chips): one line, wrapping with the others. On air, held and armed pills
+    /// are a button (dot, name, time on air, "hides in Ns", an amber UPDATE mark while edited, "!" for a refusal) that opens a small flyout with
+    /// the detail, the refusal, the Tile names people and the actions: Update (when edited) and Hide. Cued pills are green with Show and ✕ inline.
+    /// Keyed like the old chips: pending, refusal, times and people are written in place, so a refresh never rebuilds a pill under focus.</summary>
     private ChipView RailChip(GraphicsStripItem item, bool onAir, string text, GraphicsPlayoutService playout, string key, string id, bool group, bool isArmed, IReadOnlyList<GraphicsStripItem> members)
     {
         ChipBuildsForProbe++;
@@ -343,129 +357,163 @@ public sealed class GraphicsOnAirStripControl : UserControl
         // Held (P2): waiting for a slot is pending (amber, not on air); suspended is dim. Never the red of Program. An armed Tile names group
         // (P4) is up but not on air: the red outline only, a hollow dot.
         var accent = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Dim) : onAir || isArmed ? StudioBrushes.Air : StudioBrushes.Preview;
-        // The Scenes column's tally language: on air is a red border on the red card fill, cued a green border on the green fill.
-        // Held and armed keep the plain card (held is not on Program; armed is the red outline only, nothing drawn).
         var fill = held || isArmed ? StudioBrushes.Surface : onAir ? StudioBrushes.AirTint : StudioBrushes.PreviewTint;
         var chip = new Border { Tag = item.InstanceId, Background = fill, BorderBrush = accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(GraphicsRailLook.CardRadius),
-            Padding = new Thickness(GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadY), MinHeight = 44 };
+            MinHeight = PillHeight, HorizontalAlignment = HorizontalAlignment.Left };
         if (held) chip.Opacity = 0.75;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, (held ? "Held: " : isArmed ? "Armed: " : onAir ? "On air: " : "Cued: ") + item.Label);
-        var grid = new Grid { ColumnSpacing = GraphicsRailLook.HeadSpacing };
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) grid.ColumnDefinitions.Add(new() { Width = width });
-        grid.Children.Add(isArmed ? new Ellipse { Width = 8, Height = 8, Stroke = accent, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center }
-            : new Ellipse { Width = 8, Height = 8, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
-        var lines = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var titleBlock = new TextBlock { Text = item.Label, FontSize = GraphicsRailLook.NameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
-        lines.Children.Add(titleBlock);
-        var detail = new List<string>();
-        if (text.Length > 0) detail.Add(text);
-        if (item.Owner != "playlist") detail.Add(item.Owner);
-        if (item.CuePending) detail.Add("preparing");
-        if (detail.Count > 0) lines.Children.Add(GraphicsRailLook.Secondary(string.Join(" · ", detail)));
-        if (held)
-        {
-            // The core's scene hold ("@scene") arrives already worded: "hidden in this scene", not "hidden under ...".
-            var why = item.Held == "waiting" ? (item.HeldBy.Length > 0 ? GraphicsOperateWords.WaitingFor(item.HeldBy) : "waiting for a slot")
-                : item.HeldBy == GraphicsOperateWords.HiddenInThisScene ? item.HeldBy
-                : item.HeldBy.Length > 0 ? GraphicsOperateWords.HiddenUnder(item.HeldBy) : "hidden";
-            lines.Children.Add(new TextBlock { Text = why, Tag = "held-reason", FontSize = 11, Foreground = item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis });
-        }
+        var state = held ? "Held: " : isArmed ? "Armed: " : onAir ? "On air: " : "Cued: ";
         var refusalLine = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal", Visibility = Visibility.Collapsed };
-        TextBlock? withLine = null;
-        if (!onAir && item.WithScene)
+        var alert = new TextBlock { Text = "!", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Tag = "pill-alert" };
+        var view = new ChipView { Key = key, Id = id, Chip = chip, Item = item, Refusal = refusalLine, Members = members, Armed = isArmed, Alert = alert };
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        line.Children.Add(isArmed ? new Ellipse { Width = 7, Height = 7, Stroke = accent, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center }
+            : new Ellipse { Width = 7, Height = 7, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
+        var titleBlock = new TextBlock { Text = item.Label, FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = PillLabelMax, VerticalAlignment = VerticalAlignment.Center };
+        line.Children.Add(titleBlock);
+        view.Parts.Add(titleBlock); view.Parts.Add(refusalLine);
+        if (group) view.Title = titleBlock;
+        if (onAir || isArmed)
         {
-            withLine = new TextBlock { Tag = "with-scene", FontSize = 11, Foreground = StudioBrushes.Preview, TextTrimming = TextTrimming.CharacterEllipsis };
-            lines.Children.Add(withLine);
-        }
-        lines.Children.Add(refusalLine);
-        var view = new ChipView { Key = key, Id = id, Chip = chip, Item = item, Refusal = refusalLine, With = withLine, Members = members, Armed = isArmed };
-        if (group) { view.Title = titleBlock; GroupPeople(view, lines); }
-        if (!onAir && !group && item.Owner == "playlist" && item.RowId.Length > 0)
-        {
-            // A cued chip says what its Show would replace or hide (P2); the refresh writes the words in place.
-            view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 11, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
-            view.HintEntry = new GraphicsPlaylistEntry(item.RowId, item.SourceId, item.Label, "");
-            lines.Children.Add(view.Hint);
-        }
-        Grid.SetColumn(lines, 1); grid.Children.Add(lines);
-        if (onAir)
-        {
-            var times = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-            var since = new TextBlock { FontSize = 12, FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted) : StudioBrushes.AirText, HorizontalAlignment = HorizontalAlignment.Right };
-            var hides = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Muted, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
-            ToolTipService.SetToolTip(since, held ? "Held off air: not on Program right now" : "Time on air, as this app observed it");
-            times.Children.Add(since); times.Children.Add(hides);
-            view.Since = since; view.Hides = hides;
-            Grid.SetColumn(times, 2); grid.Children.Add(times);
-        }
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        if (onAir)
-        {
-            if (IsDirty(playout, item))
+            // ---- the pill is the flyout's button ------------------------------------------------------------------------------------
+            if (onAir)
+            {
+                var since = new TextBlock { FontSize = GraphicsRailLook.SecondarySize, FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = held ? (item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted) : StudioBrushes.AirText };
+                var hides = new TextBlock { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+                ToolTipService.SetToolTip(since, held ? "Held off air: not on Program right now" : "Time on air, as this app observed it");
+                line.Children.Add(since); line.Children.Add(hides);
+                view.Since = since; view.Hides = hides; view.Parts.Add(since); view.Parts.Add(hides);
+            }
+            var dirty = onAir && (group ? playout.RowDirtyOnAir(item.RowId) : IsDirty(playout, item));
+            if (dirty)
+            {
+                var mark = new Border { Background = StudioBrushes.Pending, CornerRadius = new CornerRadius(3), Padding = new Thickness(4, 0, 4, 1), VerticalAlignment = VerticalAlignment.Center, Tag = "pill-changed",
+                    Child = new TextBlock { Text = "UPDATE", FontSize = 9, FontFamily = StudioBrushes.Mono, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1A, 0x12, 0x02)) } };
+                line.Children.Add(mark);
+            }
+            line.Children.Add(alert);
+
+            var panel = new StackPanel { Spacing = 6, MinWidth = 200, MaxWidth = 300 };
+            panel.Children.Add(new TextBlock { Text = item.Label, FontSize = GraphicsRailLook.NameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
+            var detail = new List<string>();
+            if (text.Length > 0) detail.Add(text);
+            if (item.Owner != "playlist") detail.Add(item.Owner);
+            if (item.CuePending) detail.Add("preparing");
+            if (isArmed) detail.Add("Nothing is drawn yet: nobody is on screen to name (no multi-up tile and no solo shot). Not on air.");
+            if (detail.Count > 0) { var words = new TextBlock { Text = string.Join(" · ", detail), FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap }; panel.Children.Add(words); view.Parts.Add(words); }
+            if (held)
+            {
+                // The core's scene hold ("@scene") arrives already worded: "hidden in this scene", not "hidden under ...".
+                var why = item.Held == "waiting" ? (item.HeldBy.Length > 0 ? GraphicsOperateWords.WaitingFor(item.HeldBy) : "waiting for a slot")
+                    : item.HeldBy == GraphicsOperateWords.HiddenInThisScene ? item.HeldBy
+                    : item.HeldBy.Length > 0 ? GraphicsOperateWords.HiddenUnder(item.HeldBy) : "hidden";
+                var reason = new TextBlock { Text = why, Tag = "held-reason", FontSize = 11, Foreground = item.Held == "waiting" ? StudioBrushes.Pending : StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap };
+                panel.Children.Add(reason); view.Parts.Add(reason);
+                // The pill's clock already reads "held" (GraphicsRailText.AirTime); the reason is the tooltip and the flyout.
+                ToolTipService.SetToolTip(chip, why);
+            }
+            if (group)
+            {
+                var people = new StackPanel { Spacing = 2, Tag = "tile-names-chip-people" };
+                panel.Children.Add(new TextBlock { Text = "People", FontSize = 11, Foreground = StudioBrushes.Muted });
+                panel.Children.Add(people);
+                view.People = people;
+            }
+            panel.Children.Add(refusalLine);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
+            if (dirty)
             {
                 var update = GraphicsRailLook.Fill(GraphicsRailLook.Button(GraphicsOperateWords.Update), StudioBrushes.Pending); view.Update = update;
                 update.Tag = "update";
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(update, GraphicsOperateWords.Update + " " + item.Label);
                 ToolTipService.SetToolTip(update, "This row has edits not on air. Update puts them on Program without replaying the entrance.");
-                update.Click += async (_, _) => { if (!Inert(update)) await UpdateRow(item.RowId); };
-                buttons.Children.Add(update);
+                update.Click += async (_, _) => { if (Inert(update)) return; view.Menu?.Hide(); await UpdateRow(item.RowId); };
+                buttons.Children.Add(update); view.Parts.Add(update);
             }
             var hide = GraphicsRailLook.Button(GraphicsOperateWords.Hide); view.Gated.Add(hide);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + (group ? "tile names" : item.Label));
-            // A grouped chip's Hide is the group's, read from the chip as it is now (never the plate it was built from).
-            if (group) hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
-            else hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); };
-            buttons.Children.Add(hide);
-        }
-        else if (isArmed)
-        {
-            // Armed: a press hides it (a toggle treats armed as up), so the chip's one button is Hide.
-            var hide = GraphicsRailLook.Button(GraphicsOperateWords.Hide); view.Gated.Add(hide);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " tile names");
-            ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet: nobody is on screen to name (no multi-up tile and no solo shot).");
-            hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
-            buttons.Children.Add(hide);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + (group || isArmed ? "tile names" : item.Label));
+            if (isArmed) ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet: nobody is on screen to name (no multi-up tile and no solo shot).");
+            // A grouped (or armed) chip's Hide is the group's, read from the chip as it is now (never the plate it was built from).
+            if (group || isArmed) hide.Click += async (_, _) => { if (Inert(hide)) return; view.Menu?.Hide(); await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
+            else hide.Click += async (_, _) => { if (Inert(hide)) return; view.Menu?.Hide(); await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); };
+            buttons.Children.Add(hide); view.Parts.Add(hide);
+            panel.Children.Add(buttons);
+            var flyout = new Flyout { Content = panel, Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+            var opener = new Button
+            {
+                Content = line, Flyout = flyout, Padding = new Thickness(8, 3, 8, 3), MinHeight = PillHeight - 2, CornerRadius = new CornerRadius(GraphicsRailLook.CardRadius - 1),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Left, Tag = "pill-open",
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(opener, state + item.Label + (dirty ? ", edited: Update" : ""));
+            ToolTipService.SetToolTip(opener, group
+                ? (isArmed ? "Tile names are up but nothing is drawn: nobody is on screen to name on Program (no multi-up tile and no solo shot). Not on air." : "One name plate per person on screen: a compact plate per tile, or the full plate in a solo shot. Click for the people, Update and Hide.")
+                : $"{item.Label}{(text.Length > 0 ? " · " + text : "")}. Click for Update and Hide." + (item.AutoOutArmed ? " Hides automatically." : ""));
+            view.Opener = opener; view.Menu = flyout;
+            chip.Child = opener;
         }
         else
         {
+            // ---- cued: a green pill with Show and ✕ inline ----------------------------------------------------------------------
+            if (item.WithScene)
+            {
+                var withLine = new TextBlock { Tag = "with-scene", FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Preview, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 130 };
+                line.Children.Add(withLine); view.With = withLine; view.Parts.Add(withLine);
+            }
+            line.Children.Add(alert);
+            if (!group && item.Owner == "playlist" && item.RowId.Length > 0)
+            {
+                // What its Show would replace or hide (P2): the pill's tooltip; the tile carries the same words visibly.
+                view.Hint = new TextBlock { Tag = "slot-hint", FontSize = 11, TextWrapping = TextWrapping.Wrap };
+                view.HintEntry = new GraphicsPlaylistEntry(item.RowId, item.SourceId, item.Label, "");
+            }
             if (item.Owner == "playlist" && item.RowId.Length > 0 && !item.Stays)
             {
-                var show = GraphicsRailLook.Button(GraphicsOperateWords.Show); view.Gated.Add(show);
+                var show = Small(GraphicsRailLook.Button(GraphicsOperateWords.Show)); view.Gated.Add(show);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(show, GraphicsOperateWords.Show + " " + item.Label);
                 object?[] target = item.SourceId.Length == 0 || group ? [item.RowId] : [item.RowId, item.SourceId];
                 show.Click += async (_, _) => { if (!Inert(show)) await Invoke(GraphicsPlayoutActions.PlayIn, target); };
-                buttons.Children.Add(show);
+                line.Children.Add(show); view.Parts.Add(show);
             }
             // A tie preview is the core's own (no operator cue behind it), so there is no cue to remove.
             if (!item.WithScene)
             {
-                var remove = GraphicsRailLook.IconButton("✕"); view.Gated.Add(remove);
+                var remove = Small(GraphicsRailLook.IconButton("✕")); remove.Width = 22; remove.Padding = new Thickness(0); view.Gated.Add(remove);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, GraphicsOperateWords.RemoveCue + " " + item.Label);
                 ToolTipService.SetToolTip(remove, GraphicsOperateWords.RemoveCue);
                 // A grouped chip removes the cue of every plate it stands for, as it is now.
                 if (group) remove.Click += async (_, _) => { if (Inert(remove)) return; foreach (var member in view.Members.ToArray()) await Invoke(GraphicsPlayoutActions.PreviewRemove, member.InstanceId); };
                 else remove.Click += async (_, _) => { if (!Inert(remove)) await Invoke(GraphicsPlayoutActions.PreviewRemove, item.InstanceId); };
-                buttons.Children.Add(remove);
+                line.Children.Add(remove); view.Parts.Add(remove);
             }
+            line.Margin = new Thickness(8, 2, 3, 2);
+            chip.Child = line;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, state + item.Label);
+            ToolTipService.SetToolTip(chip, view.Hint is { } tip ? tip : $"{item.Label} · cued: Show puts it on Program now; the next Take carries it.");
         }
-        Grid.SetColumn(buttons, 3); grid.Children.Add(buttons);
-        chip.Child = grid;
         if (onAir) ContextMenuRenderer.Attach(chip, () => ChipMenuItems(view.Item), menuItem => RunChipMenuAsync(view.Item, menuItem, chip));
-        ToolTipService.SetToolTip(lines, group
-            ? (isArmed ? "Tile names are up but nothing is drawn: nobody is on screen to name on Program (no multi-up tile and no solo shot). Not on air." : "One name plate per person on screen: a compact plate per tile, or the full plate in a solo shot. Hide takes them all down.")
-            : $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
         return view;
     }
 
-    /// <summary>The grouped chip's expandable people list (names only: the people list with Fix name… is the row's, under SHOW GRAPHICS).</summary>
-    private static void GroupPeople(ChipView view, StackPanel lines)
+    private const double PillHeight = 30, PillLabelMax = 150;
+
+    private static Button Small(Button button)
     {
-        var list = new StackPanel { Spacing = 2, Padding = new Thickness(0, 2, 0, 0) };
-        var expander = new Expander { Tag = "tile-names-chip-people", Header = new TextBlock { Text = "People", FontSize = 11, Foreground = StudioBrushes.Muted }, Content = list,
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 4, 8, 6), MinHeight = 0 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander, "People with tile names");
-        view.People = list; lines.Children.Add(expander);
+        button.MinHeight = 22; button.Height = 22; button.Padding = new Thickness(8, 0, 8, 1); button.FontSize = GraphicsRailLook.SecondarySize;
+        return button;
     }
+
+    /// <summary>Probe seam: the words and buttons a pill shows, in the pill or in its flyout (a closed flyout is not in the visual tree).</summary>
+    internal (IReadOnlyList<string> Words, IReadOnlyList<Button> Buttons)? PillForProbe(string instanceId, bool stays = false)
+    {
+        var view = _chipViews.Values.FirstOrDefault(v => v.Item.InstanceId == instanceId && v.Item.Stays == stays) ?? _chipViews.Values.FirstOrDefault(v => v.Members.Any(m => m.InstanceId == instanceId));
+        if (view is null) return null;
+        var parts = view.Parts.Where(p => p.Visibility == Visibility.Visible).ToArray();
+        return ([.. parts.OfType<TextBlock>().Select(t => t.Text).Where(t => t.Length > 0)], [.. parts.OfType<Button>()]);
+    }
+
+    /// <summary>Probe seam: the people names a grouped Tile names pill lists in its flyout.</summary>
+    internal IReadOnlyList<string> PillPeopleForProbe() => [.. _chipViews.Values.Where(v => v.People is not null).SelectMany(v => v.PersonLines.Values.Select(l => l.Text))];
 
     /// <summary>Writes a grouped chip's title and people in place: only the text that changed, and a person's line is added or removed, never the chip.</summary>
     private void SyncGroupChip(ChipView view, TextBlock title, GraphicsPlayoutService playout)
@@ -570,4 +618,31 @@ internal static class StudioBrushes
     /// <summary>Hotkey badge: Consolas on purpose (the approved canvas), distinct from telemetry mono labels.</summary>
     public static Border HotkeyBadge(string hotkey) => new() { Width = 36, Height = 24, Background = Field, BorderBrush = Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), VerticalAlignment = VerticalAlignment.Center,
         Child = new TextBlock { Text = hotkey.Length == 0 ? "—" : hotkey, FontSize = 11, FontFamily = new FontFamily("Consolas"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = hotkey.Length == 0 ? Dim : Text, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+}
+
+/// <summary>A left-to-right wrapping panel for the ON AIR pills (WinUI has none built in). Each child is measured at the panel's width,
+/// placed on the current line while it fits and wrapped otherwise.</summary>
+internal sealed class RailWrapPanel : Panel
+{
+    public double HorizontalSpacing { get; set; }
+    public double VerticalSpacing { get; set; }
+
+    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available) => Layout(available.Width, arrange: false);
+    protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size final) { Layout(final.Width, arrange: true); return final; }
+
+    private Windows.Foundation.Size Layout(double width, bool arrange)
+    {
+        double x = 0, y = 0, lineHeight = 0, widest = 0;
+        foreach (var child in Children)
+        {
+            if (!arrange) child.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
+            var size = child.DesiredSize;
+            if (child.Visibility == Visibility.Collapsed) continue;
+            var w = Math.Min(size.Width, double.IsInfinity(width) ? size.Width : width);
+            if (x > 0 && x + w > width + 0.5) { x = 0; y += lineHeight + VerticalSpacing; lineHeight = 0; }
+            if (arrange) child.Arrange(new Windows.Foundation.Rect(x, y, w, size.Height));
+            x += w + HorizontalSpacing; lineHeight = Math.Max(lineHeight, size.Height); widest = Math.Max(widest, x - HorizontalSpacing);
+        }
+        return new Windows.Foundation.Size(double.IsInfinity(width) ? widest : width, y + lineHeight);
+    }
 }

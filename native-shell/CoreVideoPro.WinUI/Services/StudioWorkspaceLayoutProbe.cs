@@ -209,6 +209,12 @@ internal static class StudioWorkspaceLayoutProbe
             GraphicsOperateWords.DataHeader, GraphicsOperateWords.ShotLayoutsHeader];
         // A row is listed on its tile (its name), its BRANDING switch ("Logo · F3") or its DATA card ("Countdown  ·  F4").
         static bool Listed(IEnumerable<string> words, string name) => words.Any(t => t == name || t.StartsWith(name + " ", StringComparison.Ordinal));
+        // W4 fix round 0: ON AIR is compact pills; an on-air pill's words and actions live in its flyout (not in the visual tree while closed).
+        (IReadOnlyList<string> Words, IReadOnlyList<ButtonBase> Buttons) Pill(string instanceId, bool stays = false)
+        {
+            var strip = Descendants(rail).OfType<Controls.GraphicsOnAirStripControl>().FirstOrDefault();
+            return strip?.PillForProbe(instanceId, stays) is { } pill ? (pill.Words, pill.Buttons.Cast<ButtonBase>().ToArray()) : ([], []);
+        }
         var otherScene = studio.Scenes.FirstOrDefault(s => s.Id != studio.PreviewSceneId && s.Id != studio.ActiveSceneId)?.Id ?? "";
         var rows = new[]
         {
@@ -250,12 +256,12 @@ internal static class StudioWorkspaceLayoutProbe
         foreach (var banned in new[] { "CUED", "Clear cued", "Play In", "Play Out", "To Preview", "Check Take" })
             if (texts.Contains(banned)) failures.Add($"rail: retired wording '{banned}' is visible in the rail");
         var chips = Descendants(rail).OfType<FrameworkElement>().Where(e => e.Tag is string tag && (tag == titleInstance || tag == logoInstance)).Where(Visible).ToArray();
-        string[] ChipButtons(string instanceId) => chips.Where(c => (string)c.Tag == instanceId).SelectMany(c => Descendants(c).OfType<ButtonBase>()).Where(Visible).Select(b => b.Content?.ToString() ?? "").ToArray();
+        string[] ChipButtons(string instanceId) => Pill(instanceId).Buttons.Select(b => b.Content?.ToString() ?? "").ToArray();
         if (!ChipButtons(titleInstance).Contains(GraphicsOperateWords.Hide)) failures.Add("rail: the on-air chip has no Hide");
         var cuedButtons = ChipButtons(logoInstance);
         if (!cuedButtons.Contains(GraphicsOperateWords.Show) || !cuedButtons.Any(c => c.Contains('✕'))) failures.Add($"rail: the cued chip shows [{string.Join(", ", cuedButtons)}], expected Show and ✕ (Remove cue)");
         if (!texts.Any(t => System.Text.RegularExpressions.Regex.IsMatch(t, @"^\d+:\d\d$"))) failures.Add("rail: the on-air chip shows no m:ss time on air");
-        if (!texts.Contains("Rail lands in Studio today")) failures.Add("rail: the on-air chip and row do not show the row's current text");
+        if (!texts.Contains("Rail lands in Studio today") && !Pill(titleInstance).Words.Any(w => w.Contains("Rail lands in Studio today"))) failures.Add("rail: the on-air chip and row do not show the row's current text");
         foreach (var name in new[] { "Headline", "Guest", "Logo", "Countdown", "Panel names" })
             if (!Listed(texts, name)) failures.Add($"rail: row '{name}' is not listed");
         foreach (var tileRow in new[] { "rail-title", "rail-guest", "rail-names" })
@@ -449,8 +455,7 @@ internal static class StudioWorkspaceLayoutProbe
             studio.GraphicsPlayout.Observe(dirtyState);
             rail.SelectRowForProbe("rail-title");
             await Task.Delay(200); page.UpdateLayout();
-            var titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
-            var update = titleChip is null ? null : Descendants(titleChip).OfType<ButtonBase>().Where(Visible).FirstOrDefault(b => b.Content as string == GraphicsOperateWords.Update);
+            var update = Pill(titleInstance).Buttons.FirstOrDefault(b => b.Content as string == GraphicsOperateWords.Update);
             if (update is null) failures.Add("rail-update-amber-on-dirty: the on-air chip of a row with edits not on air has no Update button");
             else if (ColorOf(update.Background) is not { } fill || fill != ColorOf(Controls.StudioBrushes.Pending))
                 failures.Add("rail-update-amber-on-dirty: the Update button is not amber");
@@ -464,8 +469,7 @@ internal static class StudioWorkspaceLayoutProbe
             // entrance, so the chip offers no Update and EDIT says to Show again (review fix 1).
             studio.GraphicsPlayout.Observe(dirtyState with { Instances = dirtyState.Instances.Select(i => i.InstanceId == titleInstance ? i with { TemplateVersion = 2, Revision = 6 } : i).ToArray() });
             await Task.Delay(200); page.UpdateLayout();
-            titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
-            if (titleChip is null || Descendants(titleChip).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Update))
+            if (Pill(titleInstance).Buttons.Count == 0 || Pill(titleInstance).Buttons.Any(b => b.Content as string == GraphicsOperateWords.Update))
                 failures.Add("rail-update-amber-on-dirty: a chip whose draft design differs from Program still offers Update");
             if (!Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == GraphicsOperateWords.DesignChangedShowAgain))
                 failures.Add("rail-update-amber-on-dirty: EDIT does not say the design changed and needs a Show");
@@ -474,8 +478,7 @@ internal static class StudioWorkspaceLayoutProbe
                 ? i with { Revision = 7, ProgramRevision = 7, ProgramFields = new NativeGraphicsFields { Title = "Rail lands in Studio today" },
                     ProgramPalette = studio.GraphicsPlayout.DesiredPalette(i) is { } palette ? JsonSerializer.SerializeToElement(palette) : null } : i).ToArray() });
             await Task.Delay(200); page.UpdateLayout();
-            titleChip = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
-            if (titleChip is null || Descendants(titleChip).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Update))
+            if (Pill(titleInstance).Buttons.Count == 0 || Pill(titleInstance).Buttons.Any(b => b.Content as string == GraphicsOperateWords.Update))
                 failures.Add("rail-update-amber-on-dirty: Update stayed on the chip after Program matched the row");
             if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == GraphicsOperateWords.EditsNotOnAir))
                 failures.Add("rail-update-amber-on-dirty: 'edits not on air' stayed after Program matched the row");
@@ -664,8 +667,7 @@ internal static class StudioWorkspaceLayoutProbe
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows.Where(r => r.Id != "rail-title").ToArray())) failures.Add("rail: could not remove the on-air row");
         studio.GraphicsPlayout.Observe(State(2));
         await Task.Delay(150); page.UpdateLayout();
-        var orphan = Descendants(rail).OfType<FrameworkElement>().Where(Visible).FirstOrDefault(e => e.Tag as string == titleInstance);
-        if (orphan is null || !Descendants(orphan).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == GraphicsOperateWords.Hide))
+        if (!Pill(titleInstance).Buttons.Any(b => b.Content as string == GraphicsOperateWords.Hide))
             failures.Add("rail-removed-row-keeps-on-air-chip-with-hide: removing the row lost its ON AIR chip or its Hide");
         checks.Add("rail-removed-row-keeps-on-air-chip-with-hide: a row removed while on air keeps its ON AIR chip with Hide (nothing orphans on Program)");
         if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts)) failures.Add("rail: could not restore the playlist");
@@ -901,7 +903,7 @@ internal static class StudioWorkspaceLayoutProbe
                     if (!guestStillThere) failures.Add($"{check}: grouping the plates lost the Guest chip");
                     await Shoot("rail-tile-names-380");
                     await ShootChip("rail-tile-names-chip-380");
-                    var chipNames = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().Where(x => x.Tag as string == "tile-names-chip-people").SelectMany(x => Descendants(x).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).Select(t => t.Text).ToArray();
+                    var chipNames = Descendants(rail).OfType<Controls.GraphicsOnAirStripControl>().FirstOrDefault()?.PillPeopleForProbe().ToArray() ?? [];
                     if (!chipNames.Contains("Ada Otieno") || !chipNames.Contains("zoom:ben") && !chipNames.Any(n => n.Contains("Ben"))) failures.Add($"{check}: the chip's people list reads [{string.Join(" | ", chipNames)}], expected Ada and Ben");
                     checks.Add($"{check}: the drawn plates of the Tile names row are ONE ON AIR chip reading 'Tile names · 2 people' (not one chip per person)");
                 }
@@ -1074,10 +1076,10 @@ internal static class StudioWorkspaceLayoutProbe
                 if (chip is null) failures.Add($"{check}: no held chip for the Guest graphic in the rail");
                 else
                 {
-                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).Concat(Pill(guestId).Words).ToArray();
                     if (!words.Contains(GraphicsOperateWords.HiddenUnder("Sponsor card"))) failures.Add($"{check}: the held chip reads [{string.Join(" | ", words)}], expected 'hidden under Sponsor card'");
                     if (!words.Contains(GraphicsOperateWords.Held)) failures.Add($"{check}: the held chip's clock does not read 'held' (it reads [{string.Join(" | ", words)}])");
-                    if (!Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
+                    if (!Pill(guestId).Buttons.Any(b => b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
                     if (ReferenceEquals(chip.BorderBrush, Controls.StudioBrushes.Air)) failures.Add($"{check}: the held chip wears the on-air red");
                     if (chip.Opacity >= 1) failures.Add($"{check}: the held chip is not dimmed");
                     // Held is off air: no part of the chip (border, dot, clock, text) may wear the on-air red.
@@ -1156,10 +1158,10 @@ internal static class StudioWorkspaceLayoutProbe
                 if (chip is null) failures.Add($"{check}: no held chip for the scene-held graphic");
                 else
                 {
-                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    var words = Descendants(chip).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).Concat(Pill(logoId).Words).ToArray();
                     if (!words.Contains(GraphicsOperateWords.HiddenInThisScene)) failures.Add($"{check}: the held chip reads [{string.Join(" | ", words)}], expected '{GraphicsOperateWords.HiddenInThisScene}'");
                     if (words.Any(t => t.StartsWith("hidden under", StringComparison.Ordinal))) failures.Add($"{check}: the held chip says 'hidden under ...'");
-                    if (!Descendants(chip).OfType<ButtonBase>().Any(b => Visible(b) && b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
+                    if (!Pill(logoId).Buttons.Any(b => b.Content as string == GraphicsOperateWords.Hide)) failures.Add($"{check}: the held chip has no Hide button");
                 }
                 if (studio.GraphicsStrip.OnProgram.Count != 0) failures.Add($"{check}: a scene-held graphic counts as on Program");
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-ties-held-in-this-scene-chip.png"));
@@ -1264,7 +1266,7 @@ internal static class StudioWorkspaceLayoutProbe
                     await Task.Delay(250); page.UpdateLayout();
                     const string heldCheck = "rail-held-chip-hidden-in-this-scene";
                     var held = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == sponsorId && b.BorderThickness.Left == 1 && b.CornerRadius.TopLeft == 8 && Visible(b));
-                    var heldWords = held is null ? [] : Descendants(held).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
+                    var heldWords = held is null ? [] : Descendants(held).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).Concat(Pill(sponsorId).Words).ToArray();
                     if (!heldWords.Contains("hidden in this scene")) failures.Add($"{heldCheck}: the held chip reads [{string.Join(" | ", heldWords)}], expected 'hidden in this scene'");
                     checks.Add($"{heldCheck}: an instance the core holds with \"@scene\" keeps a held chip reading 'hidden in this scene'");
 
@@ -1480,6 +1482,7 @@ internal static class StudioWorkspaceLayoutProbe
         NativeGraphicsInstance[] three = [Plate("ada", "Tile names · Ada Otieno", "shown", "compact"), Plate("ben", "Tile names · Ben Achterberg", "shown", "compact"), Plate("chi", "Tile names · Chi Nwosu", "too-small", "")];
         NativeGraphicsInstance[] one = [Plate("ada", "Tile names · Ada Otieno", "shown", "full")];
         var originalWidth = studio.GraphicsRailWidth;
+        var fold = new List<string>();
         async Task Settle(int ms = 250) { await Task.Delay(ms); page.UpdateLayout(); }
         async Task Show(NativeGraphicsInstance[] plates, IReadOnlyList<GraphicsTileNameCandidate> who)
         {
@@ -1539,12 +1542,39 @@ internal static class StudioWorkspaceLayoutProbe
             await Show(one, [people[0]]);
             await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-a-380-one-person.png"));
             await Show(three, people);
-            // The Studio page at the review sizes.
+            // The Studio page at the review sizes: measured first with nobody on the shot, then captured with the three people.
+            await Show(three, []);
+            foreach (var (w, h) in new[] { (1904, 1000), (1360, 768) })
+            {
+                page.Width = w; page.Height = h;
+                await Settle(400);
+                if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll") is { } empty)
+                {
+                    empty.ChangeView(null, 0, null, true);
+                    await Settle(200);
+                    var fullRows = rail.TilesForProbe.Where(Visible).GroupBy(t => Math.Round(t.TransformToVisual(empty).TransformPoint(new(0, 0)).Y))
+                        .Count(g => g.All(t => t.TransformToVisual(empty).TransformPoint(new(0, 0)).Y + t.ActualHeight <= empty.ViewportHeight + 1));
+                    var top = rail.TilesForProbe.FirstOrDefault() is { } t0 ? t0.TransformToVisual(empty).TransformPoint(new(0, 0)).Y : -1;
+                    fold.Add($"nobody on the shot {w}x{h}: viewport {empty.ViewportHeight:F0} px, first tile row starts at {top:F0} px, {fullRows} full row(s) in view");
+                }
+            }
+            await Show(three, people);
             foreach (var (w, h) in new[] { (1904, 1000), (1360, 768) })
             {
                 page.Width = w; page.Height = h;
                 await Settle(400);
                 CheckRailFits(page, rail, failures, $"rail-a {w}x{h}");
+                // The fold (fix round 0 acceptance): with the scroller at the top, how many full rows of SHOW tiles are in view.
+                if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll") is { } scroller)
+                {
+                    scroller.ChangeView(null, 0, null, true);
+                    await Settle(200);
+                    var rowsInView = rail.TilesForProbe.Where(Visible).GroupBy(t => Math.Round(t.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y))
+                        .Count(g => g.All(t => t.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y + t.ActualHeight <= scroller.ViewportHeight + 1));
+                    var firstTop = rail.TilesForProbe.FirstOrDefault() is { } first ? first.TransformToVisual(scroller).TransformPoint(new(0, 0)).Y : -1;
+                    var tileHeight = rail.TilesForProbe.FirstOrDefault()?.ActualHeight ?? 0;
+                    fold.Add($"three people on the shot {w}x{h}: viewport {scroller.ViewportHeight:F0} px, first tile row starts at {firstTop:F0} px, tile {tileHeight:F0} px tall, {rowsInView} full row(s) in view");
+                }
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}.png"));
             }
             studio.ShowGraphicsPanel = false;
@@ -1552,6 +1582,7 @@ internal static class StudioWorkspaceLayoutProbe
             await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-collapsed-1360x768.png"));
             studio.ShowGraphicsPanel = true;
             await Settle(200);
+            checks.Add($"rail-a-fold (measured, 3 on air + 2 cued, 3 people on the shot): {string.Join("; ", fold)}");
             checks.Add($"{check}: a populated Direction A rail reads ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS; SHOW holds the four SHOW rows as tiles in two columns at 380 and 300 px with every tile, F-key tag and edit button inside the rail; the on-air tile with an edit not on Program offers the amber Update; captures rail-a-380/300, one person, 1904x1000, 1360x768, collapsed");
         }
         finally

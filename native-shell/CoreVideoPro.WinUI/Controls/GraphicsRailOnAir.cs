@@ -38,12 +38,12 @@ public sealed class GraphicsRailOnAir : UserControl
     internal const string AutomationId = "RailKeyPreview";
 
     private readonly GraphicsOnAirStripControl _strip = new();
-    private readonly Grid _frame = new() { CornerRadius = new CornerRadius(6), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x14, 0x17, 0x19)) };
+    private readonly AspectGrid _frame = new() { CornerRadius = new CornerRadius(6), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x14, 0x17, 0x19)) };
     private readonly Grid _pictureSlot = new();
     private readonly TextBlock _words = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 16, 0), Foreground = StudioBrushes.Text, IsHitTestVisible = false };
     private readonly Border _wordsPlate = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(6),
-        Padding = new Thickness(0, 6, 0, 6), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB0, 0, 0, 0)), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        Padding = new Thickness(0, 6, 0, 6), Margin = new Thickness(8, 30, 8, 8), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB0, 0, 0, 0)), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private StudioViewModel? _attached;
     private GraphicsKeyPreviewLease? _lease;
     private VideoSurfaceHost? _host;
@@ -58,7 +58,6 @@ public sealed class GraphicsRailOnAir : UserControl
         _frame.Children.Add(Corner());
         _wordsPlate.Child = _words;
         _frame.Children.Add(_wordsPlate);
-        _frame.SizeChanged += (_, e) => { var height = e.NewSize.Width * 9 / 16; if (e.NewSize.Width > 0 && System.Math.Abs(_frame.Height - height) > 0.5) _frame.Height = height; };
         _frame.BorderBrush = StudioBrushes.Border; _frame.BorderThickness = new Thickness(1);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_frame, AutomationId);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_frame, "Live key preview");
@@ -197,5 +196,17 @@ public sealed class GraphicsRailOnAir : UserControl
         if (_host is null) return;
         _pictureSlot.Children.Remove(_host);
         _host = null; _shownKey = "";
+    }
+}
+
+/// <summary>A grid that is always 16:9 at the width it is given (W4 fix round 0): the key preview keeps its box in every state, never a strip.</summary>
+internal sealed class AspectGrid : Grid
+{
+    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available)
+    {
+        var width = double.IsFinite(available.Width) && available.Width > 0 ? available.Width : 320;
+        var size = new Windows.Foundation.Size(width, width * 9 / 16);
+        base.MeasureOverride(size);
+        return size;
     }
 }

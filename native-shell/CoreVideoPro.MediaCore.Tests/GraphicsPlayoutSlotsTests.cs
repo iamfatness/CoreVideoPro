@@ -550,6 +550,9 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         service.Observe(_state);
         Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
         Assert.Contains("Retrying", service.Status);
+        // W4 fix round 0: the operator reads a sentence, never the core's code.
+        Assert.DoesNotContain("graphics-native-state-unavailable", service.Status);
+        Assert.Equal("Graphics slot settings were not applied. The graphics engine is not running yet. Retrying.", service.Status);
         service.Observe(_state); // inside the backoff: no resend
         Assert.Single(Commands, c => c.Action == "graphics.slots.configure");
         _now += GraphicsPlayoutService.SlotsRetryFirst;

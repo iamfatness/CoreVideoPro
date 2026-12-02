@@ -37,11 +37,14 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
   default while the owner has not picked) docks on the right of Studio. One scroller, top to bottom (probe order
   `ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS, EDIT`; empty BRANDING, DATA and EDIT are omitted, and FOR THIS SHOT
   shows only when the show has a Tile names or Guest row):
-  - **ON AIR** (`GraphicsRailOnAir`: the leased live key preview, see "Rail ON AIR" below, over `GraphicsOnAirStripControl`):
-    "N on air - N cued" and Hide all...; one chip per core instance, on air first. An on-air chip shows its label, current
-    text, **time on air** (m:ss, shell-observed) and **"hides in Ns"** when an auto-hide is armed, with Hide (and an amber Update
-    when edited). A cued chip shows Show and X = Remove cue. Built only from what the core is compositing
-    (`NativeGraphicsState.Instances`), never from button state.
+  - **ON AIR** (`GraphicsRailOnAir`: the leased live key preview, always a 16:9 box at the rail width (`AspectGrid`), see "Rail ON
+    AIR" below, over `GraphicsOnAirStripControl`): "N on air - N cued" and Hide all...; then one compact **pill** per core instance
+    (fix round 0, the mockup), wrapping (`RailWrapPanel`), on air first. An on-air, held or armed pill is one line (dot, name, **time
+    on air** m:ss or "held", **"hides in Ns"** when an auto-hide is armed, an amber **UPDATE** mark when edited, "!" for a refusal);
+    click or Enter opens its flyout with the current text, the held reason, the refusal, the Tile names people and the actions
+    (Update when edited, Hide). Right-click and the Menu key still open the chip menu. A cued pill is green with Show and X = Remove
+    cue inline ("with <scene>" for a tie preview, no X). Built only from what the core is compositing (`NativeGraphicsState.Instances`),
+    never from button state; pills are keyed and written in place (`ChipBuildsForProbe`).
   - **FOR THIS SHOT** (`GraphicsRailShot`): follows Program. The people on the Program shot with their state ("name on the
     tile", "too small", "steps aside for Headline"…) and one-click Show name / Hide (Fix name… when they have none); the scene's
     **Name people on screen** switch (the document's Tile names tie; a second flick while the save runs is ignored) with its note
@@ -56,7 +59,9 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     EDIT's save path: Preview follows, Program waits for Update), the amber Update on an edited on-air tile, X = Remove cue on a
     cued tile (every cued instance; a later id never wipes an earlier failure). Every gesture goes through
     `GraphicsPlayoutActions.InvokeFromOperatorAsync` after EDIT's typed text is committed; a press while the row is pending (an
-    operation already in flight from a hotkey, Companion or the menu) sends nothing. Right-click and the Menu key open the row menu
+    operation already in flight from a hotkey, Companion or the menu) blocks only a repeat of the same intent: a click during a pending
+    Show goes out as the toggle and hides once the Show settles (the F-key's "hide after show"); Cue, Update, Remove cue or a second
+    toggle while anything else is pending send nothing (`GraphicsRailTileBehavior.PendingIntent`). Right-click and the Menu key open the row menu
     (`ContextMenuRenderer`; Shift+F10 is never a menu). Tiles are keyed by row id and written in place, so focus survives a live
     refresh (probe check `rail-focus-survives-state-refresh`). ＋ Add installs the starter rows on an empty show (whose SHOW
     shows the "Your graphics will live here" card), otherwise opens Design.
@@ -79,7 +84,9 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
   graphic, a green ring per cued one. Width and collapsed state persist; a fresh profile opens expanded at 380 px. While the
   core is reconnecting (`StudioViewModel.GraphicsRailBlockedReason`, from bridge health; cleared by the next core handshake
   profile) every rail control is disabled, the tiles stay listed and the footer names the reason; otherwise the footer shows
-  the latest refusal or status. A 1 Hz tick (only while something is on Program and the rail is expanded) rewrites only the time
+  the latest refusal or status, never a raw core code (`GraphicsCoreReasons.Describe`: a known code becomes its sentence, an unknown
+  one a plain fallback; the slot-settings notice reads "Graphics slot settings were not applied. The graphics engine is not running
+  yet. Retrying."). A 1 Hz tick (only while something is on Program and the rail is expanded) rewrites only the time
   strings (`GraphicsAirClock`, `GraphicsRailText`) on the chips, tiles and DATA cards, never the chip or tile list. At 1360 px and below the multiviewer header buttons drop their labels to keep the Graphics toggle visible.
 - **Design | Manage.** The Graphics tab header toggle (was Operate | Design). **Design** is the graphics workspace (builder,
   Designer, Palette, Cues & automation), unchanged. **Manage** (`GraphicsPlayoutControl Mode="Manage"`, the default; a saved

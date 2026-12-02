@@ -145,7 +145,8 @@ public sealed partial class GraphicsPlayoutService
                 _slotsRetryAt = _utcNow() + _slotsBackoff;
                 _slotsBackoff = TimeSpan.FromTicks(Math.Min(_slotsBackoff.Ticks * 2, SlotsRetryMax.Ticks));
             }
-        Status = "Graphics slot settings were not applied: " + result.Reason + (retry ? ". Retrying." : "");
+        // Plain words on the rail, never the raw code (W4 fix round 0): "… not applied. The graphics engine is not running yet. Retrying."
+        Status = "Graphics slot settings were not applied. " + GraphicsCoreReasons.Describe(result.Reason) + (retry ? " Retrying." : "");
         Changed?.Invoke(this, EventArgs.Empty);
     }
 

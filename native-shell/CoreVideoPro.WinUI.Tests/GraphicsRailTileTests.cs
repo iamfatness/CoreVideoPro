@@ -155,16 +155,30 @@ public sealed class GraphicsRailTileTests
     }
 
     [Fact]
-    public async Task APressWhileTheRowIsPendingSendsNothing()
+    public async Task APressDuringAPendingShowSendsHideLikeTheFKey()
+    {
+        // P1 hide-after-show from a tile: the toggle goes out as is and the surface turns it into "Hide once the Show settles".
+        var rec = new Recorder(); var behavior = rec.Behavior;
+        behavior.PendingIntent = _ => GraphicsRailTileBehavior.PendingShow;
+        await behavior.ClickAsync("lt1", ctrl: false);
+        Assert.Equal(["graphics.row.toggle [lt1]"], rec.Calls);
+    }
+
+    [Fact]
+    public async Task APendingRowBlocksOnlyARepeatOfTheSameIntent()
     {
         var rec = new Recorder(); var behavior = rec.Behavior;
-        var pending = true;
-        behavior.IsPending = _ => pending;
-        await behavior.ClickAsync("lt1", ctrl: false);
+        // A Hide (or another change) is already in flight on the row: a second toggle, a Cue, an Update or Remove cue sends nothing.
+        behavior.PendingIntent = _ => GraphicsRailTileBehavior.PendingOther;
+        await behavior.ToggleAsync("lt1");
         await behavior.CueAsync("lt1");
         await behavior.UpdateAsync("lt1");
-        Assert.Empty(rec.Calls);                               // an operation already in flight on the row (a hotkey, Companion): no second command
-        pending = false;
+        Assert.Empty(rec.Calls);
+        // A pending Show blocks a Cue (the row is already on its way to Program) but not the toggle.
+        behavior.PendingIntent = _ => GraphicsRailTileBehavior.PendingShow;
+        await behavior.CueAsync("lt1");
+        Assert.Empty(rec.Calls);
+        behavior.PendingIntent = _ => "";
         await behavior.ToggleAsync("lt1");
         Assert.Single(rec.Calls);
     }

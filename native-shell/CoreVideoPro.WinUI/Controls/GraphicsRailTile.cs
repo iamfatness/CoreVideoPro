@@ -29,9 +29,12 @@ internal sealed class GraphicsRailTileBehavior
     public Func<string, string, string, Task<string?>>? SaveField { get; set; }
     /// <summary>The row's cued instance ids from the playout strip (a person-specific or grouped cue has several), for the cue's remove button.</summary>
     public Func<string, IReadOnlyList<string>>? CuedInstanceIds { get; set; }
-    /// <summary>Whether an operation is already in flight on the row (the tally's Pending: a hotkey, Companion or the menu started it). A press
-    /// then sends nothing; the host binds the playout's <c>IsRowPending</c>.</summary>
-    public Func<string, bool>? IsPending { get; set; }
+    /// <summary>What is already in flight on the row (a hotkey, Companion, the menu or this tile started it): <see cref="PendingShow"/> while a
+    /// Show is pending, <see cref="PendingOther"/> for any other change (a Hide, an Update, a cue), "" when nothing is. Only a repeat of the same
+    /// intent is blocked: a toggle during a pending Show goes out as is and means Hide once the Show settles (P1, the same as the F-key);
+    /// anything else while the row is pending sends nothing. The host binds it from the playout (<c>ShowsPending</c> / <c>IsRowPending</c>).</summary>
+    public Func<string, string>? PendingIntent { get; set; }
+    public const string PendingShow = "show", PendingOther = "other";
 
     private readonly Dictionary<string, string> _notices = new(StringComparer.Ordinal);
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
@@ -49,7 +52,7 @@ internal sealed class GraphicsRailTileBehavior
 
     /// <summary>A click: Show / Hide, or Cue with Ctrl.</summary>
     public Task ClickAsync(string rowId, bool ctrl) => ctrl ? CueAsync(rowId) : ToggleAsync(rowId);
-    public Task ToggleAsync(string rowId) => Run(GraphicsPlayoutActions.RowToggle, rowId);
+    public Task ToggleAsync(string rowId) => Run(GraphicsPlayoutActions.RowToggle, rowId, toggle: true);
     public Task CueAsync(string rowId) => Run(GraphicsPlayoutActions.ToPreview, rowId);
     public Task UpdateAsync(string rowId) => Run(GraphicsPlayoutActions.RowUpdate, rowId);
     /// <summary>Removes every cued instance of the row. The notice is cleared once, before the first id; a later id that succeeds never wipes an
@@ -57,7 +60,7 @@ internal sealed class GraphicsRailTileBehavior
     public async Task RemoveCueAsync(string rowId)
     {
         var ids = CuedInstanceIds?.Invoke(rowId) ?? [];
-        if (ids.Count == 0 || Invoke is null || IsPending?.Invoke(rowId) == true || _inFlight.Contains(rowId)) return;
+        if (ids.Count == 0 || Invoke is null || Pending(rowId).Length > 0 || _inFlight.Contains(rowId)) return;
         SetNotice(rowId, "");
         var failure = "";
         foreach (var id in ids)
@@ -77,10 +80,14 @@ internal sealed class GraphicsRailTileBehavior
 
     /// <summary>One operator action. A press while the same row's previous action is still in flight is ignored (no second command). A
     /// failure is kept as the row's notice, never thrown away; the next action clears it.</summary>
-    private async Task Run(string actionId, string arg, string? rowId = null, bool clearNotice = true)
+    private string Pending(string rowId) => PendingIntent?.Invoke(rowId) ?? "";
+
+    private async Task Run(string actionId, string arg, string? rowId = null, bool clearNotice = true, bool toggle = false)
     {
         rowId ??= arg;
-        if (Invoke is not { } invoke || IsPending?.Invoke(rowId) == true || !_inFlight.Add(rowId)) return;
+        // Only a toggle during a pending Show passes the gate (it hides once the Show settles); every other press on a pending row is a repeat.
+        var pending = Pending(rowId);
+        if (Invoke is not { } invoke || (pending.Length > 0 && !(toggle && pending == PendingShow)) || !_inFlight.Add(rowId)) return;
         try
         {
             if (clearNotice) SetNotice(rowId, "");
