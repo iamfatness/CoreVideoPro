@@ -4,8 +4,10 @@ Every frame here is synthetic and generated in the test. No NDI runtime is
 needed: the receiver is driven through a fake of its ctypes layer. The video
 file case needs ffmpeg and ffprobe on PATH and is skipped without them.
 """
+import contextlib
 import ctypes
 import importlib.util
+import io
 import json
 import pathlib
 import shutil
@@ -13,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -58,22 +62,28 @@ def key_frame(width=W, height=H, box=None, alpha=200):
     return bytes(frame)
 
 
-def write_capture(directory, stem, frames, fourcc='BGRA', start_seconds=100.0, dropped=0, complete=True, summary=True):
-    """Write a capture the way ndi-receive.py does: <stem>.bgra, <stem>.ndjson
-    and <stem>.receive.json. frames is a list of packed BGRA byte strings."""
+def write_capture(directory, stem, frames, fourcc='BGRA', start_seconds=100.0, dropped=0, complete=True,
+                  summary=True, bounds=None, suffix='.bgra'):
+    """Write a capture the way ndi-receive.py --raw does: <stem>.bgra and
+    <stem>.ndjson (with the per-frame summaries, computed by the receiver's own
+    summarize_frame) and <stem>.receive.json. frames is a list of packed BGRA
+    byte strings. Returns the path with `suffix` (.bgra full frames, .ndjson
+    summaries)."""
     directory = pathlib.Path(directory)
+    boxes = [dict(zip(('x', 'y', 'width', 'height'), LOWER_THIRD))] if bounds is None else bounds
     with open(directory / f'{stem}.bgra', 'wb') as raw, open(directory / f'{stem}.ndjson', 'w') as index:
         for i, frame in enumerate(frames):
             raw.write(frame)
             stamp = round((start_seconds + i / FPS) * TICKS)
-            index.write(json.dumps({'index': i, 'timecode': stamp, 'timestamp': stamp,
-                                    'width': W, 'height': H, 'fourcc': fourcc}) + '\n')
+            line = {'index': i, 'timecode': stamp, 'timestamp': stamp, 'width': W, 'height': H, 'fourcc': fourcc}
+            line.update(ndi.summarize_frame(np.frombuffer(frame, dtype=np.uint8).reshape(H, W, 4), boxes))
+            index.write(json.dumps(line) + '\n')
     if summary:
         (directory / f'{stem}.receive.json').write_text(json.dumps({
-            'schema': ndi.SUMMARY_SCHEMA, 'source': stem, 'frames': len(frames),
+            'schema': ndi.SUMMARY_SCHEMA, 'source': stem, 'frames': len(frames), 'bounds': boxes,
             'totalVideoFrames': len(frames) + dropped, 'droppedVideoFrames': dropped,
             'complete': complete, 'error': None if complete else 'stopped'}))
-    return str(directory / f'{stem}.bgra')
+    return str(directory / f'{stem}{suffix}')
 
 
 def intervals(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, (20, 40, 60, 14)),), transitions=(), offsets=None):
@@ -115,6 +125,11 @@ STANDARD = dict(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, LOWER_T
 
 
 class ProgramJudgment(unittest.TestCase):
+    SUFFIX = '.bgra'  # full frames; the *Summaries subclasses below rerun every case from the .ndjson
+
+    def capture(self, *args, **kwargs):
+        return write_capture(self.dir, *args, suffix=self.SUFFIX, **kwargs)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
@@ -123,20 +138,24 @@ class ProgramJudgment(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_black_with_counter_rows_passes(self):
-        path = write_capture(self.dir, 'program', program_frames(), fourcc='BGRX')
+        path = self.capture('program', program_frames(), fourcc='BGRX')
         row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.PASS, row)
         self.assertEqual(row['framesInFtb'], 60)
         self.assertEqual(row['failedFrames'], 0)
 
     def test_lower_third_over_black_fails_with_its_frame_index(self):
-        path = write_capture(self.dir, 'program', program_frames(lower_third_at={75, 76}))
+        path = self.capture('program', program_frames(lower_third_at={75, 76}))
         row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.FAIL)
         self.assertEqual(row['failedFrames'], 2)
         self.assertEqual(row['firstFailure']['frame'], 75)
         self.assertEqual(row['failedFrameIndexes'], [75, 76])
-        self.assertEqual((row['firstFailure']['x'], row['firstFailure']['y']), (20, 40))
+        if self.SUFFIX == '.bgra':
+            self.assertEqual((row['firstFailure']['x'], row['firstFailure']['y']), (20, 40))
+        else:
+            self.assertEqual((row['firstFailure']['x'], row['firstFailure']['y']), (None, None))
+        self.assertEqual(row['firstFailure']['luma'], 235.0)
         self.assertIn('frame 75', row['reason'])
 
     def test_luma_threshold_is_limited_black_plus_two(self):
@@ -173,44 +192,54 @@ class ProgramJudgment(unittest.TestCase):
         self.assertEqual(key['status'], ftb.NOT_JUDGED)
 
     def test_receiver_drops_mean_not_judged(self):
-        path = write_capture(self.dir, 'program', program_frames(), dropped=3)
+        path = self.capture('program', program_frames(), dropped=3)
         row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.NOT_JUDGED)
         self.assertIn('dropped 3', row['reason'])
 
     def test_incomplete_or_summaryless_receive_is_not_judged(self):
-        path = write_capture(self.dir, 'a', program_frames(), complete=False)
+        path = self.capture('a', program_frames(), complete=False)
         self.assertEqual(ftb.judge_program('NDI Program', path, intervals(**STANDARD))['status'], ftb.NOT_JUDGED)
-        path = write_capture(self.dir, 'b', program_frames(), summary=False)
+        path = self.capture('b', program_frames(), summary=False)
         self.assertEqual(ftb.judge_program('NDI Program', path, intervals(**STANDARD))['status'], ftb.NOT_JUDGED)
 
     def test_truncated_capture_is_not_judged(self):
-        path = write_capture(self.dir, 'program', program_frames())
+        path = self.capture('program', program_frames())
+        if self.SUFFIX == '.ndjson':
+            index = pathlib.Path(path)
+            index.write_text(''.join(index.read_text().splitlines(keepends=True)[:-1]))
+            self.assertEqual(ftb.judge_program('NDI Program', path, intervals(**STANDARD))['status'], ftb.NOT_JUDGED)
+            return
         with open(path, 'r+b') as raw:
             raw.truncate(W * H * 4 * 179 + 10)
         row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.NOT_JUDGED)
 
     def test_window_without_frames_is_not_judged(self):
-        path = write_capture(self.dir, 'program', program_frames())
+        path = self.capture('program', program_frames())
         row = ftb.judge_program('NDI Program', path, intervals(ftb_steady=((101.0, 102.0), (500.0, 501.0)),
                                                              graphic_on=STANDARD['graphic_on']))
         self.assertEqual(row['status'], ftb.NOT_JUDGED)
         self.assertIn('500', row['reason'])
 
     def test_a_failure_wins_over_an_empty_window(self):
-        path = write_capture(self.dir, 'program', program_frames(lower_third_at={61}))
+        path = self.capture('program', program_frames(lower_third_at={61}))
         row = ftb.judge_program('NDI Program', path, intervals(ftb_steady=((101.0, 102.0), (500.0, 501.0)),
                                                              graphic_on=STANDARD['graphic_on']))
         self.assertEqual(row['status'], ftb.FAIL)
 
     def test_offsets_shift_one_output_onto_the_timeline(self):
-        path = write_capture(self.dir, 'program', program_frames(), start_seconds=0.0)
+        path = self.capture('program', program_frames(), start_seconds=0.0)
         row = ftb.judge_program('NDI Program', path, intervals(**STANDARD, offsets={'NDI Program': 100.0}))
         self.assertEqual((row['status'], row['framesInFtb']), (ftb.PASS, 60))
 
 
 class KeyJudgment(unittest.TestCase):
+    SUFFIX = '.bgra'  # full frames; the *Summaries subclasses below rerun every case from the .ndjson
+
+    def capture(self, *args, **kwargs):
+        return write_capture(self.dir, *args, suffix=self.SUFFIX, **kwargs)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
@@ -219,53 +248,73 @@ class KeyJudgment(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_key_behaving_passes(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames()), intervals(**STANDARD))
+        row = ftb.judge_key(self.capture('key', key_frames()), intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.PASS, row)
         self.assertEqual((row['framesInFtb'], row['framesGraphicOn'], row['framesOutside']), (60, 30, 90))
 
     def test_key_alpha_during_ftb_fails(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames(alpha_during_ftb_at={90})), intervals(**STANDARD))
+        row = ftb.judge_key(self.capture('key', key_frames(alpha_during_ftb_at={90})), intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.FAIL)
         self.assertEqual(row['firstFailure']['frame'], 90)
         self.assertEqual(row['firstFailure']['window'], 'ftbSteady')
         self.assertEqual(row['failedFrameIndexes'], [90])
 
     def test_key_without_graphic_while_on_fails(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames(drop_graphic_at={45})), intervals(**STANDARD))
+        row = ftb.judge_key(self.capture('key', key_frames(drop_graphic_at={45})), intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.FAIL)
         self.assertEqual((row['firstFailure']['frame'], row['firstFailure']['window']), (45, 'graphicOn'))
 
     def test_key_alpha_outside_the_graphic_bounds_does_not_count(self):
         frames = key_frames(drop_graphic_at={45})
         frames[45] = key_frame(box=(100, 70, 10, 5))  # alpha, but not where the graphic is
-        row = ftb.judge_key(write_capture(self.dir, 'key', frames), intervals(**STANDARD))
+        row = ftb.judge_key(self.capture('key', frames), intervals(**STANDARD))
         self.assertEqual((row['status'], row['firstFailure']['frame']), (ftb.FAIL, 45))
 
     def test_key_alpha_outside_both_windows_fails(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames(alpha_outside_at={150})), intervals(**STANDARD))
+        row = ftb.judge_key(self.capture('key', key_frames(alpha_outside_at={150})), intervals(**STANDARD))
         self.assertEqual((row['status'], row['firstFailure']['frame'], row['firstFailure']['window']),
                          (ftb.FAIL, 150, 'outside'))
 
     def test_transition_frames_are_counted_not_judged(self):
         frames = key_frames(alpha_outside_at={121, 122})  # an animate-out tail
-        row = ftb.judge_key(write_capture(self.dir, 'key', frames),
+        row = ftb.judge_key(self.capture('key', frames),
                             intervals(**STANDARD, transitions=((102.0, 102.06),)))
         self.assertEqual(row['status'], ftb.PASS, row)
         self.assertEqual(row['framesInTransition'], 4)
 
     def test_ftb_steady_wins_over_an_overlapping_transition(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames(alpha_during_ftb_at={61})),
+        row = ftb.judge_key(self.capture('key', key_frames(alpha_during_ftb_at={61})),
                             intervals(**STANDARD, transitions=((100.9, 101.1),)))
         self.assertEqual((row['status'], row['firstFailure']['frame']), (ftb.FAIL, 61))
 
     def test_key_received_without_alpha_is_not_judged(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames(), fourcc='BGRX'), intervals(**STANDARD))
+        row = ftb.judge_key(self.capture('key', key_frames(), fourcc='BGRX'), intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.NOT_JUDGED)
         self.assertIn('BGRX', row['reason'])
 
     def test_key_with_no_graphic_window_is_not_judged(self):
-        row = ftb.judge_key(write_capture(self.dir, 'key', key_frames()), intervals(ftb_steady=((101.0, 102.0),), graphic_on=()))
+        row = ftb.judge_key(self.capture('key', key_frames()), intervals(ftb_steady=((101.0, 102.0),), graphic_on=()))
         self.assertEqual(row['status'], ftb.NOT_JUDGED)
+
+
+class ProgramJudgmentFromSummaries(ProgramJudgment):
+    SUFFIX = '.ndjson'
+
+
+class KeyJudgmentFromSummaries(KeyJudgment):
+    SUFFIX = '.ndjson'
+
+    def test_key_bounds_the_receiver_did_not_measure_are_not_judged(self):
+        path = self.capture('key', key_frames(), bounds=[{'x': 0, 'y': 0, 'width': 5, 'height': 5}])
+        row = ftb.judge_key(path, intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED)
+        self.assertIn('did not measure', row['reason'])
+
+    def test_summary_without_fields_is_not_judged(self):
+        path = pathlib.Path(self.capture('key', key_frames()))
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        path.write_text(''.join(json.dumps({k: v for k, v in r.items() if k != 'maxAlpha'}) + '\n' for r in rows))
+        self.assertEqual(ftb.judge_key(str(path), intervals(**STANDARD))['status'], ftb.NOT_JUDGED)
 
 
 class IntervalsAndVerdict(unittest.TestCase):
@@ -462,27 +511,83 @@ class Receiver(unittest.TestCase):
         return [(i, key_frame(box=LOWER_THIRD) if i % 2 else key_frame(), (100 * FPS + i) * TICKS // FPS)
                 for i in range(count)]
 
-    def test_writes_packed_frames_index_and_summary(self):
+    BOXES = [{'x': 20, 'y': 40, 'width': 60, 'height': 14}, {'x': 0, 'y': 0, 'width': 4, 'height': 4},
+             {'x': W + 5, 'y': 0, 'width': 4, 'height': 4}]
+
+    def test_summarises_every_frame_without_raw_by_default(self):
         frames = self.frames()
-        fake = FakeNdi(frames, stride_pad=8)
-        summary = ndi.receive(fake, 'HOST (CoreVideo Pro Key)', str(self.dir), seconds=1.0, clock=StepClock())
+        fake = FakeNdi(frames, stride_pad=8)  # 0xee padding: must never reach a summary
         stem = 'HOST (CoreVideo Pro Key)'
+        summary = ndi.receive(fake, stem, str(self.dir), seconds=1.0, clock=StepClock(), boxes=self.BOXES)
         self.assertEqual(fake.created, (stem.encode(), ndi.RECV_COLOR_BGRX_BGRA, ndi.RECV_BANDWIDTH_HIGHEST))
-        self.assertEqual((self.dir / f'{stem}.bgra').read_bytes(), b''.join(f[1] for f in frames))
+        self.assertFalse((self.dir / f'{stem}.bgra').exists())
         rows = [json.loads(line) for line in (self.dir / f'{stem}.ndjson').read_text().splitlines()]
         self.assertEqual([r['index'] for r in rows], [0, 1, 2, 3, 4])
-        self.assertEqual(rows[2], {'index': 2, 'timecode': frames[2][2] + 7, 'timestamp': frames[2][2],
-                                   'width': W, 'height': H, 'fourcc': 'BGRA'})
+        self.assertEqual(rows[1], {'index': 1, 'timecode': frames[1][2] + 7, 'timestamp': frames[1][2],
+                                   'width': W, 'height': H, 'fourcc': 'BGRA',
+                                   # key pixel B40 G80 R120 -> weight 2126*120+7152*80+722*40
+                                   'maxLumaOutsideCounters': 16 + 219 * (2126 * 120 + 7152 * 80 + 722 * 40) / 2_550_000,
+                                   'maxAlpha': 200, 'maxAlphaInBounds': [200, 0, None], 'maxAlphaOutsideBounds': 0})
+        self.assertEqual(rows[0]['maxLumaOutsideCounters'], 16.0)
+        self.assertEqual((rows[0]['maxAlpha'], rows[0]['maxAlphaInBounds']), (0, [0, 0, None]))
         on_disk = json.loads((self.dir / f'{stem}.receive.json').read_text())
         self.assertEqual(on_disk, summary)
-        self.assertEqual((summary['frames'], summary['droppedVideoFrames'], summary['complete']), (5, 0, True))
+        self.assertEqual((summary['frames'], summary['droppedVideoFrames'], summary['complete'], summary['raw']),
+                         (5, 0, True, False))
+        self.assertEqual(summary['bounds'], self.BOXES)
         self.assertEqual(fake.freed, 5)
         self.assertTrue(fake.destroyed)
 
+    def test_raw_keeps_packed_frames(self):
+        frames = self.frames()
+        summary = ndi.receive(FakeNdi(frames, stride_pad=8), 'k', str(self.dir), seconds=1.0, clock=StepClock(),
+                              raw=True)
+        self.assertEqual((self.dir / 'k.bgra').read_bytes(), b''.join(f[1] for f in frames))
+        self.assertEqual(summary['rawBytes'], 5 * W * H * 4)
+
+    def test_alpha_outside_bounds_is_measured(self):
+        frame = key_frame(box=(100, 70, 3, 2), alpha=9)
+        line = ndi.summarize_frame(np.frombuffer(frame, dtype=np.uint8).reshape(H, W, 4), self.BOXES[:1])
+        self.assertEqual((line['maxAlpha'], line['maxAlphaInBounds'], line['maxAlphaOutsideBounds']), (9, [0], 9))
+
+    def test_luma_weight_is_exact_at_full_size(self):
+        pixels = np.zeros((1080, 1920, 4), dtype=np.uint8)
+        pixels[1000, 1919, :3] = (255, 255, 255)
+        self.assertEqual(ndi.max_luma_weight(pixels), 2_550_000)
+        pixels[1000, 1919, :3] = (33, 0, 0)    # B 33: Y 18.04
+        pixels[5, 7, :3] = (0, 3, 0)           # G 3: weight 21456, smaller
+        self.assertEqual(ndi.max_luma_weight(pixels), 722 * 33)
+
+    def test_bounds_from_a_list_or_an_intervals_file(self):
+        box = {'x': 1, 'y': 2, 'width': 3, 'height': 4}
+        self.assertEqual(ndi.parse_bounds(json.dumps([box, box])), [box])
+        doc = {'schema': ftb.INTERVALS_SCHEMA, 'ftbSteady': [],
+               'graphicOn': [{'start': 0, 'end': 1, 'bounds': box}, {'start': 2, 'end': 3, 'bounds': box}]}
+        (self.dir / 'intervals.json').write_text(json.dumps(doc))
+        self.assertEqual(ndi.parse_bounds(str(self.dir / 'intervals.json')), [box])
+        for bad in ('[{"x": 1}]', '{"ftbSteady": []}', '[{"x": -1, "y": 0, "width": 1, "height": 1}]'):
+            with self.assertRaises(ValueError):
+                ndi.parse_bounds(bad)
+
+    def test_without_numpy_it_refuses_and_never_writes_raw(self):
+        saved = ndi.np
+        ndi.np = None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = ndi.main(['--source', 'k', '--seconds', '1', '--out', str(self.dir), '--runtime', 'unused.dll'])
+            summary = ndi.receive(FakeNdi(self.frames()), 'j', str(self.dir), seconds=1.0, clock=StepClock(), raw=True)
+        finally:
+            ndi.np = saved
+        self.assertEqual(code, 1)
+        self.assertIn('numpy', json.loads((self.dir / 'k.receive.json').read_text())['error'])
+        self.assertFalse(summary['complete'])
+        self.assertIn('numpy', summary['error'])
+        self.assertEqual(list(self.dir.glob('*.bgra')), [])
+
     def test_capture_feeds_the_verdict(self):
         fake = FakeNdi([(i, f, round((100.0 + i / FPS) * TICKS)) for i, f in enumerate(key_frames())])
-        ndi.receive(fake, 'key', str(self.dir), seconds=5.0, clock=StepClock())
-        row = ftb.judge_key(str(self.dir / 'key.bgra'), intervals(**STANDARD))
+        ndi.receive(fake, 'key', str(self.dir), seconds=5.0, clock=StepClock(), boxes=self.BOXES[:1])
+        row = ftb.judge_key(str(self.dir / 'key.ndjson'), intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.PASS, row)
 
     def test_unsafe_name_characters_are_replaced(self):
@@ -507,6 +612,89 @@ class Receiver(unittest.TestCase):
                               seconds=1.0, clock=StepClock())
         self.assertFalse(summary['complete'])
         self.assertIn('error', summary['error'])
+
+
+class SummaryMatchesFullFrame(unittest.TestCase):
+    """One receiver run with --raw writes both the .bgra and the .ndjson; judging
+    either must give the identical verdict, frame for frame."""
+
+    COMPARED = ('status', 'framesJudged', 'framesInFtb', 'failedFrames', 'failedFrameIndexes',
+                'framesGraphicOn', 'framesOutside', 'framesInTransition')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def capture(self, stem, frames):
+        fake = FakeNdi([(i, f, round((100.0 + i / FPS) * TICKS)) for i, f in enumerate(frames)], stride_pad=4)
+        summary = ndi.receive(fake, stem, str(self.dir), seconds=10.0, clock=StepClock(0.001),
+                              boxes=[dict(zip(('x', 'y', 'width', 'height'), LOWER_THIRD))], raw=True)
+        self.assertTrue(summary['complete'], summary)
+        return str(self.dir / f'{stem}.bgra'), str(self.dir / f'{stem}.ndjson')
+
+    def assert_same(self, full, summarised):
+        for field in self.COMPARED:
+            self.assertEqual(full.get(field), summarised.get(field), field)
+        first_full, first_summary = full['firstFailure'], summarised['firstFailure']
+        self.assertEqual(first_full is None, first_summary is None)
+        if first_full:
+            self.assertEqual((first_full['frame'], first_full['window']), (first_summary['frame'], first_summary['window']))
+
+    def test_program_single_bad_pixel(self):
+        frames = program_frames()
+        frames[64] = bgra_frame(box=(W - 1, H - 33, 1, 1), box_color=(0, 4, 0, 255))   # Y 18.46: fails
+        frames[65] = bgra_frame(box=(0, 32, 1, 1), box_color=(32, 0, 0, 255))           # Y 17.98: passes
+        frames[66] = bgra_frame(box=(80, 45, 1, 1), box_color=(0, 0, 11, 255))          # Y 18.01: fails
+        raw, summary = self.capture('program', frames)
+        full = ftb.judge_program('NDI Program', raw, intervals(**STANDARD))
+        summarised = ftb.judge_program('NDI Program', summary, intervals(**STANDARD))
+        self.assertEqual(full['status'], ftb.FAIL)
+        self.assertEqual(full['failedFrameIndexes'], [64, 66])
+        self.assert_same(full, summarised)
+
+    def test_program_near_threshold_noise(self):
+        rng = np.random.default_rng(7)
+        frames = program_frames()
+        for i in range(60, 120):
+            pixels = np.frombuffer(frames[i], dtype=np.uint8).reshape(H, W, 4).copy()
+            y, x = int(rng.integers(32, H - 32)), int(rng.integers(0, W))
+            channel = int(rng.integers(0, 3))  # one channel just either side of its own limit
+            pixels[y, x, channel] = int(rng.integers(*((30, 36), (2, 6), (9, 14))[channel]))
+            frames[i] = pixels.tobytes()
+        raw, summary = self.capture('noise', frames)
+        full = ftb.judge_program('NDI Program', raw, intervals(**STANDARD))
+        summarised = ftb.judge_program('NDI Program', summary, intervals(**STANDARD))
+        self.assertGreater(full['failedFrames'], 0)
+        self.assertLess(full['failedFrames'], 60)
+        self.assert_same(full, summarised)
+
+    def test_program_clean_run(self):
+        raw, summary = self.capture('clean', program_frames())
+        full = ftb.judge_program('NDI Program', raw, intervals(**STANDARD))
+        self.assertEqual(full['status'], ftb.PASS)
+        self.assert_same(full, ftb.judge_program('NDI Program', summary, intervals(**STANDARD)))
+
+    def test_key_single_alpha_pixels(self):
+        frames = key_frames(drop_graphic_at={44})
+        frames[44] = key_frame(box=(LOWER_THIRD[0] + LOWER_THIRD[2] - 1, LOWER_THIRD[1], 1, 1), alpha=1)  # on: passes
+        frames[45] = key_frame(box=(100, 70, 1, 1), alpha=1)    # alpha only outside the bounds while on: fails
+        frames[90] = key_frame(box=(0, 0, 1, 1), alpha=1)       # one alpha 1 pixel under FTB: fails
+        frames[150] = key_frame(box=(W - 1, H - 1, 1, 1), alpha=1)  # one pixel with nothing on air: fails
+        raw, summary = self.capture('key', frames)
+        windows = intervals(**STANDARD, transitions=((102.0, 102.05),))
+        full = ftb.judge_key(raw, windows)
+        summarised = ftb.judge_key(summary, windows)
+        self.assertEqual(full['failedFrameIndexes'], [45, 90, 150])
+        self.assert_same(full, summarised)
+
+    def test_key_clean_run(self):
+        raw, summary = self.capture('key', key_frames())
+        full = ftb.judge_key(raw, intervals(**STANDARD))
+        self.assertEqual(full['status'], ftb.PASS)
+        self.assert_same(full, ftb.judge_key(summary, intervals(**STANDARD)))
 
 
 if __name__ == '__main__':

@@ -18,14 +18,20 @@ or NOT JUDGED per output. Exit code 0 = PASS, 1 = FAIL, 2 = NOT JUDGED.
     window), alpha is 0 everywhere.
 
 Inputs, chosen by file name:
-  *.bgra  a capture written by ndi-receive.py: the sibling .ndjson and
-          .receive.json are required. Luma is computed from BGRA as
-          Y = 16 + 219/255 * (0.2126 R + 0.7152 G + 0.0722 B), exact, unrounded.
-          Frame time = the sender's NDI timestamp / 1e7 s. The key must have
-          arrived as BGRA.
-  other   a video file decoded by ffmpeg to yuv420p; the Y plane is judged as
-          stored. Frame time = the frame's presentation timestamp (ffprobe
-          best_effort_timestamp_time).
+  *.ndjson  an ndi-receive.py capture judged from its per-frame summaries (the
+            default capture): maxLumaOutsideCounters, maxAlpha and
+            maxAlphaInBounds. The thresholds are the same tests as the
+            full-frame path: max Y <= 18 is every pixel Y <= 18, and max alpha
+            0 is every alpha 0. The sibling .receive.json is required; the key
+            capture must have measured each graphic-on window's bounds.
+  *.bgra    an ndi-receive.py --raw capture judged pixel by pixel (debugging;
+            the sibling .ndjson and .receive.json are required).
+  NDI luma is Y = 16 + 219/255 * (0.2126 R + 0.7152 G + 0.0722 B), exact and
+  unrounded; frame time = the sender's NDI timestamp / 1e7 s; the key must have
+  arrived as BGRA.
+  other     a video file decoded by ffmpeg to yuv420p; the Y plane is judged as
+            stored. Frame time = the frame's presentation timestamp (ffprobe
+            best_effort_timestamp_time).
 
 intervals.json (schema graphics-ftb-intervals-v1), times in output timeline
 seconds, windows half-open [start, end):
@@ -63,11 +69,14 @@ KEY_OUTPUT = 'NDI key'
 COUNTER_ROWS = 32
 LIMITED_BLACK_Y = 16
 MAX_FTB_Y = LIMITED_BLACK_Y + 2
-# Exact integer form of 16 + 219/255 * (2126 R + 7152 G + 722 B) / 10000 <= 18.
-_WEIGHT_LIMIT = (MAX_FTB_Y - LIMITED_BLACK_Y) * 255 * 10000
+# Y = 16 + 219 * weight / 2_550_000 with weight = 2126 R + 7152 G + 722 B.
+# The exact integer form of Y <= 18 is 219 * weight <= 2 * 2_550_000.
+WEIGHT_SCALE = 255 * 10000
+_WEIGHT_LIMIT = (MAX_FTB_Y - LIMITED_BLACK_Y) * WEIGHT_SCALE
 LISTED_FAILURES = 50
 NDI_TICKS_PER_SECOND = 10_000_000
 NDI_TIMESTAMP_UNDEFINED = 0x7FFFFFFFFFFFFFFF
+SUMMARY_FIELDS = ('maxLumaOutsideCounters', 'maxAlpha', 'maxAlphaInBounds', 'maxAlphaOutsideBounds')
 
 
 class NotJudged(Exception):
@@ -87,15 +96,18 @@ def _window(entry, where, bounds=False):
         raise ValueError(f'{where}: start must be before end')
     window = {'start': float(start), 'end': float(end)}
     if bounds:
-        box = entry.get('bounds')
-        if not isinstance(box, dict):
-            raise ValueError(f'{where}: graphic bounds are required')
-        values = [box.get(k) for k in ('x', 'y', 'width', 'height')]
-        if any(isinstance(v, bool) or not isinstance(v, int) for v in values) or values[0] < 0 or values[1] < 0 \
-                or values[2] <= 0 or values[3] <= 0:
-            raise ValueError(f'{where}: bounds need integer x, y >= 0 and width, height > 0')
-        window['bounds'] = dict(zip(('x', 'y', 'width', 'height'), values))
+        window['bounds'] = parse_box(entry.get('bounds'), where)
     return window
+
+
+def parse_box(box, where='bounds'):
+    if not isinstance(box, dict):
+        raise ValueError(f'{where}: graphic bounds are required')
+    values = [box.get(k) for k in ('x', 'y', 'width', 'height')]
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in values) or values[0] < 0 or values[1] < 0 \
+            or values[2] <= 0 or values[3] <= 0:
+        raise ValueError(f'{where}: bounds need integer x, y >= 0 and width, height > 0')
+    return dict(zip(('x', 'y', 'width', 'height'), values))
 
 
 def parse_intervals(doc):
@@ -126,12 +138,24 @@ def _inside(windows, t):
 
 # ---------------------------------------------------------------- pixel tests
 
+def luma_from_weight(weight):
+    """Limited-range Y of a BGRA pixel from weight = 2126 R + 7152 G + 722 B (exact)."""
+    return LIMITED_BLACK_Y + 219 * weight / WEIGHT_SCALE
+
+
 def bgra_pixel_within_black(b, g, r):
     return 219 * (2126 * r + 7152 * g + 722 * b) <= _WEIGHT_LIMIT
 
 
+def summary_luma_within_black(y):
+    """The summary test. Y comes from luma_from_weight of an integer weight; no
+    integer weight lands on Y = 18 exactly (the limit is weight 23287.67), so this
+    agrees with bgra_pixel_within_black for every pixel."""
+    return y <= MAX_FTB_Y
+
+
 def _bgra_luma(b, g, r):
-    return round(LIMITED_BLACK_Y + 219 / 255 * (0.2126 * r + 0.7152 * g + 0.0722 * b), 2)
+    return round(luma_from_weight(2126 * r + 7152 * g + 722 * b), 2)
 
 
 def bgra_black_violation(frame, width, height):
@@ -175,15 +199,84 @@ def first_alpha(frame, width, height, box=None):
     return None
 
 
+# ---------------------------------------------------------------- per-frame measures
+# Each frame reader yields (index, seconds, measure). A measure answers the three
+# questions the rules ask, from full pixels or from the receiver's summary, and
+# raises NotJudged when it cannot answer.
+
+def _need_picture(width, height):
+    if height <= 2 * COUNTER_ROWS:
+        raise NotJudged(f'frame is {width}x{height}: no picture between the counter rows')
+
+
+def _box_on_frame(box, width, height):
+    if box['x'] >= width or box['y'] >= height:
+        raise NotJudged(f'graphic bounds {box} lie outside the {width}x{height} frame')
+
+
+class BgraPixels:
+    def __init__(self, frame, width, height):
+        self.frame, self.width, self.height = frame, width, height
+
+    def black_violation(self):
+        _need_picture(self.width, self.height)
+        return bgra_black_violation(self.frame, self.width, self.height)
+
+    def alpha_anywhere(self):
+        return first_alpha(self.frame, self.width, self.height)
+
+    def alpha_in(self, box):
+        _box_on_frame(box, self.width, self.height)
+        return first_alpha(self.frame, self.width, self.height, box) is not None
+
+
+class LumaPlane:
+    def __init__(self, plane, width, height):
+        self.plane, self.width, self.height = plane, width, height
+
+    def black_violation(self):
+        _need_picture(self.width, self.height)
+        return luma_black_violation(self.plane, self.width, self.height)
+
+
+class FrameSummary:
+    """The receiver's per-frame maxima; no pixel position is known."""
+
+    def __init__(self, row, boxes):
+        self.row, self.boxes = row, boxes
+
+    def black_violation(self):
+        y = self.row['maxLumaOutsideCounters']
+        if y is None:
+            _need_picture(self.row['width'], self.row['height'])
+            raise NotJudged('frame has no maxLumaOutsideCounters')
+        return None if summary_luma_within_black(y) else (None, None, round(y, 2))
+
+    def alpha_anywhere(self):
+        alpha = self.row['maxAlpha']
+        return (None, None, alpha) if alpha else None
+
+    def alpha_in(self, box):
+        _box_on_frame(box, self.row['width'], self.row['height'])
+        if box not in self.boxes:
+            raise NotJudged(f'the key capture did not measure graphic bounds {box} (receiver --bounds)')
+        value = self.row['maxAlphaInBounds'][self.boxes.index(box)]
+        if value is None:
+            raise NotJudged(f'the key capture has no alpha for graphic bounds {box}')
+        return value > 0
+
+
 # ---------------------------------------------------------------- frame readers
 
-def read_bgra_capture(path, require_alpha=False):
-    """Yield (index, seconds, width, height, frame) from an ndi-receive.py capture."""
+def _load_capture(path, require_alpha, layout):
+    """Validate an ndi-receive.py capture; returns (summary, rows)."""
     path = pathlib.Path(path)
-    index_path, summary_path = path.with_suffix('.ndjson'), path.with_suffix('.receive.json')
-    for needed in (path, index_path, summary_path):
-        if not needed.is_file():
-            raise NotJudged(f'capture file missing: {needed.name}')
+    base = path.with_suffix('')
+    index_path, summary_path = base.with_suffix('.ndjson'), base.with_suffix('.receive.json')
+    needed = [index_path, summary_path] + ([base.with_suffix('.bgra')] if layout == 'bgra' else [])
+    for file in needed:
+        if not file.is_file():
+            raise NotJudged(f'capture file missing: {file.name}')
     try:
         summary = json.loads(summary_path.read_text(encoding='utf-8'))
         rows = [json.loads(line) for line in index_path.read_text(encoding='utf-8').splitlines() if line.strip()]
@@ -200,7 +293,6 @@ def read_bgra_capture(path, require_alpha=False):
         raise NotJudged(f'receiver dropped {dropped} video frames; those frames were never judged')
     if summary.get('frames') != len(rows):
         raise NotJudged(f"receive summary says {summary.get('frames')} frames, index has {len(rows)}")
-    expected_size = 0
     for number, row in enumerate(rows):
         if row.get('index') != number:
             raise NotJudged(f'capture index out of order at line {number + 1}')
@@ -213,18 +305,41 @@ def read_bgra_capture(path, require_alpha=False):
         if fourcc not in ('BGRA', 'BGRX') or (require_alpha and fourcc != 'BGRA'):
             raise NotJudged(f'frame {number} arrived as {fourcc}; ' +
                             ('the key needs BGRA (alpha)' if require_alpha else 'expected BGRA or BGRX'))
-        expected_size += width * height * 4
-    actual = path.stat().st_size
+        if layout == 'summary' and any(field not in row for field in SUMMARY_FIELDS):
+            raise NotJudged(f'frame {number} has no per-frame summary (receiver too old?)')
+    return summary, rows
+
+
+def read_bgra_capture(path, require_alpha=False):
+    """Yield (index, seconds, BgraPixels) from an ndi-receive.py --raw capture."""
+    _, rows = _load_capture(path, require_alpha, 'bgra')
+    raw_path = pathlib.Path(path).with_suffix('.bgra')
+    expected_size = sum(row['width'] * row['height'] * 4 for row in rows)
+    actual = raw_path.stat().st_size
     if actual != expected_size:
         raise NotJudged(f'capture holds {actual} bytes, its index describes {expected_size}: truncated or mismatched')
-    with open(path, 'rb') as raw:
+    with open(raw_path, 'rb') as raw:
         for row in rows:
             frame = raw.read(row['width'] * row['height'] * 4)
-            yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, row['width'], row['height'], frame
+            yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, BgraPixels(frame, row['width'], row['height'])
+
+
+def read_summary_capture(path, require_alpha=False):
+    """Yield (index, seconds, FrameSummary) from an ndi-receive.py capture's summaries."""
+    summary, rows = _load_capture(path, require_alpha, 'summary')
+    try:
+        boxes = [parse_box(box) for box in summary.get('bounds') or []]
+    except ValueError as error:
+        raise NotJudged(f'receive summary bounds unreadable: {error}')
+    for row in rows:
+        if len(row['maxAlphaInBounds']) != len(boxes):
+            raise NotJudged(f"frame {row['index']} measured {len(row['maxAlphaInBounds'])} boxes, "
+                            f'the receive summary lists {len(boxes)}')
+        yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, FrameSummary(row, boxes)
 
 
 def read_video_luma(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
-    """Yield (index, seconds, width, height, y_plane) from a video file, every decoded frame."""
+    """Yield (index, seconds, LumaPlane) from a video file, every decoded frame."""
     if not pathlib.Path(path).is_file():
         raise NotJudged(f'output file missing: {path}')
     if not (shutil.which(ffmpeg) and shutil.which(ffprobe)):
@@ -262,7 +377,7 @@ def read_video_luma(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
                     raise NotJudged(f'decoder ended inside frame {decoded}')
                 if decoded >= len(seconds):
                     raise NotJudged(f'decoder produced more frames than ffprobe timestamped ({len(seconds)})')
-                yield decoded, seconds[decoded], width, height, plane
+                yield decoded, seconds[decoded], LumaPlane(plane, width, height)
                 decoded += 1
             code = process.wait(timeout=60)
             errors.seek(0)
@@ -279,9 +394,14 @@ def read_video_luma(path, ffmpeg='ffmpeg', ffprobe='ffprobe'):
 
 
 def _frames(path, require_alpha=False):
-    if str(path).lower().endswith('.bgra'):
-        return read_bgra_capture(path, require_alpha), 'bgra'
-    return read_video_luma(path), 'y'
+    suffix = pathlib.Path(path).suffix.lower()
+    if suffix == '.ndjson':
+        return read_summary_capture(path, require_alpha)
+    if suffix == '.bgra':
+        return read_bgra_capture(path, require_alpha)
+    if require_alpha:
+        raise NotJudged('the key is judged from an ndi-receive.py capture (.ndjson, or .bgra with --raw)')
+    return read_video_luma(path)
 
 
 # ---------------------------------------------------------------- rows
@@ -297,6 +417,18 @@ def _empty_windows(name, windows, counts):
     return [f"{name} [{w['start']:g}, {w['end']:g}) s" for w, n in zip(windows, counts) if n == 0]
 
 
+def _fail_text(first, count):
+    where = f" pixel ({first['x']}, {first['y']})" if first['x'] is not None else ' max'
+    return (f"{count} FTB-steady frame(s) show picture over black; first at frame {first['frame']} "
+            f"({first['seconds']:g} s),{where} Y={first['luma']} > {MAX_FTB_Y}")
+
+
+def _key_fail_text(first, count):
+    what = {'ftbSteady': 'alpha > 0 during FTB', 'graphicOn': 'no alpha inside the graphic bounds while on air',
+            'outside': 'alpha > 0 with no graphic on air'}[first['window']]
+    return f"{count} key frame(s) misbehave; first at frame {first['frame']} ({first['seconds']:g} s): {what}"
+
+
 def judge_program(name, path, intervals):
     """(a): FTB-steady frames of one Program output are black outside the counter rows."""
     base = dict(framesJudged=0, framesInFtb=0, failedFrames=0, failedFrameIndexes=[], firstFailure=None)
@@ -305,49 +437,36 @@ def judge_program(name, path, intervals):
     offset = intervals['offsets'].get(name, 0.0)
     per_window = [0] * len(intervals['ftbSteady'])
     failures, first = [], None
+
+    def counts():
+        return dict(base, framesInFtb=sum(per_window), failedFrames=len(failures),
+                    failedFrameIndexes=failures[:LISTED_FAILURES], firstFailure=first)
+
     try:
         if path is None or not pathlib.Path(path).is_file():
             raise NotJudged(f'output file missing: {path}')
-        frames, layout = _frames(path)
-        for index, seconds, width, height, pixels in frames:
+        for index, seconds, measure in _frames(path):
             base['framesJudged'] += 1
             window = _inside(intervals['ftbSteady'], seconds + offset)
             if window is None:
                 continue
-            if height <= 2 * COUNTER_ROWS:
-                raise NotJudged(f'frame {index} is {width}x{height}: no picture between the counter rows')
             per_window[window] += 1
-            violation = (bgra_black_violation if layout == 'bgra' else luma_black_violation)(pixels, width, height)
+            violation = measure.black_violation()
             if violation:
                 failures.append(index)
                 if first is None:
                     first = {'frame': index, 'seconds': round(seconds + offset, 6), 'x': violation[0],
                              'y': violation[1], 'luma': violation[2], 'window': window}
     except NotJudged as reason:
-        status = FAIL if failures else NOT_JUDGED
-        counts = dict(base, framesInFtb=sum(per_window), failedFrames=len(failures),
-                      failedFrameIndexes=failures[:LISTED_FAILURES], firstFailure=first)
-        text = str(reason) if not failures else f'{_fail_text(first, len(failures))}; and {reason}'
-        return _row(name, 'program', path, status, text, **counts)
-    counts = dict(base, framesInFtb=sum(per_window), failedFrames=len(failures),
-                  failedFrameIndexes=failures[:LISTED_FAILURES], firstFailure=first)
+        if failures:
+            return _row(name, 'program', path, FAIL, f'{_fail_text(first, len(failures))}; and {reason}', **counts())
+        return _row(name, 'program', path, NOT_JUDGED, str(reason), **counts())
     if failures:
-        return _row(name, 'program', path, FAIL, _fail_text(first, len(failures)), **counts)
+        return _row(name, 'program', path, FAIL, _fail_text(first, len(failures)), **counts())
     empty = _empty_windows('FTB-steady', intervals['ftbSteady'], per_window)
     if empty:
-        return _row(name, 'program', path, NOT_JUDGED, 'no frames inside ' + ', '.join(empty), **counts)
-    return _row(name, 'program', path, PASS, None, **counts)
-
-
-def _fail_text(first, count):
-    return (f"{count} FTB-steady frame(s) show picture over black; first at frame {first['frame']} "
-            f"({first['seconds']:g} s), pixel ({first['x']}, {first['y']}) Y={first['luma']} > {MAX_FTB_Y}")
-
-
-def _key_fail_text(first, count):
-    what = {'ftbSteady': 'alpha > 0 during FTB', 'graphicOn': 'no alpha inside the graphic bounds while on air',
-            'outside': 'alpha > 0 with no graphic on air'}[first['window']]
-    return f"{count} key frame(s) misbehave; first at frame {first['frame']} ({first['seconds']:g} s): {what}"
+        return _row(name, 'program', path, NOT_JUDGED, 'no frames inside ' + ', '.join(empty), **counts())
+    return _row(name, 'program', path, PASS, None, **counts())
 
 
 def judge_key(path, intervals):
@@ -370,19 +489,21 @@ def judge_key(path, intervals):
         if first is None:
             first = dict({'frame': index, 'seconds': round(t, 6), 'window': window}, **detail)
 
+    def counts():
+        return dict(base, failedFrames=len(failures), failedFrameIndexes=failures[:LISTED_FAILURES],
+                    firstFailure=first)
+
     try:
         if not pathlib.Path(path).is_file():
             raise NotJudged(f'capture file missing: {path}')
-        if not str(path).lower().endswith('.bgra'):
-            raise NotJudged('the key is judged from an ndi-receive.py .bgra capture (alpha)')
-        for index, seconds, width, height, frame in read_bgra_capture(path, require_alpha=True):
+        for index, seconds, measure in _frames(path, require_alpha=True):
             base['framesJudged'] += 1
             t = seconds + offset
             in_ftb = _inside(intervals['ftbSteady'], t)
             if in_ftb is not None:
                 ftb_counts[in_ftb] += 1
                 base['framesInFtb'] += 1
-                hit = first_alpha(frame, width, height)
+                hit = measure.alpha_anywhere()
                 if hit:
                     fail(index, t, 'ftbSteady', {'x': hit[0], 'y': hit[1], 'alpha': hit[2]})
                 continue
@@ -394,33 +515,28 @@ def judge_key(path, intervals):
                 on_counts[on] += 1
                 base['framesGraphicOn'] += 1
                 box = intervals['graphicOn'][on]['bounds']
-                if box['x'] >= width or box['y'] >= height:
-                    raise NotJudged(f'graphic bounds {box} lie outside the {width}x{height} key frame')
-                if not first_alpha(frame, width, height, box):
+                if not measure.alpha_in(box):
                     fail(index, t, 'graphicOn', {'bounds': box})
                 continue
             base['framesOutside'] += 1
-            hit = first_alpha(frame, width, height)
+            hit = measure.alpha_anywhere()
             if hit:
                 fail(index, t, 'outside', {'x': hit[0], 'y': hit[1], 'alpha': hit[2]})
     except NotJudged as reason:
-        counts = dict(base, failedFrames=len(failures), failedFrameIndexes=failures[:LISTED_FAILURES],
-                      firstFailure=first)
         if failures:
             return _row(KEY_OUTPUT, 'ndi-key', path, FAIL, f'{_key_fail_text(first, len(failures))}; and {reason}',
-                        **counts)
-        return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED, str(reason), **counts)
-    counts = dict(base, failedFrames=len(failures), failedFrameIndexes=failures[:LISTED_FAILURES], firstFailure=first)
+                        **counts())
+        return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED, str(reason), **counts())
     if failures:
-        return _row(KEY_OUTPUT, 'ndi-key', path, FAIL, _key_fail_text(first, len(failures)), **counts)
+        return _row(KEY_OUTPUT, 'ndi-key', path, FAIL, _key_fail_text(first, len(failures)), **counts())
     empty = (_empty_windows('FTB-steady', intervals['ftbSteady'], ftb_counts) +
              _empty_windows('graphic-on', intervals['graphicOn'], on_counts))
     if empty:
-        return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED, 'no judged frames inside ' + ', '.join(empty), **counts)
+        return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED, 'no judged frames inside ' + ', '.join(empty), **counts())
     if base['framesOutside'] == 0:
         return _row(KEY_OUTPUT, 'ndi-key', path, NOT_JUDGED,
-                    'no frames outside FTB and the graphic, so a key stuck on could not be seen', **counts)
-    return _row(KEY_OUTPUT, 'ndi-key', path, PASS, None, **counts)
+                    'no frames outside FTB and the graphic, so a key stuck on could not be seen', **counts())
+    return _row(KEY_OUTPUT, 'ndi-key', path, PASS, None, **counts())
 
 
 def overall(rows):
@@ -447,8 +563,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--intervals', required=True)
     parser.add_argument('--program', action='append', default=[], type=_program_arg, metavar='NAME=PATH',
-                        help='a decoded Program output; repeat for each (recording, stream, vcam, NDI Program)')
-    parser.add_argument('--ndi-key', default=None, help='the NDI graphics key capture (.bgra from ndi-receive.py)')
+                        help='a Program output; repeat for each (recording, stream, vcam, NDI Program .ndjson)')
+    parser.add_argument('--ndi-key', default=None, help='the NDI graphics key capture (.ndjson from ndi-receive.py)')
     parser.add_argument('--out', required=True)
     args = parser.parse_args(argv)
 
