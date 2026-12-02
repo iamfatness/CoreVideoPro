@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
@@ -23,7 +24,8 @@ internal interface IProgramBlackoutCore
 /// sync.</item>
 /// <item>One command is in flight at a time. Presses that arrive meanwhile overwrite a single desired target (a toggle flips
 /// the latest intent, a set replaces it). When the in-flight command finishes, the desired target is sent once, and only if
-/// it differs from what the core now reports. A long stall therefore never replays a series of fades on air, and the
+/// it differs from what the core now reports; after a refused or failed in-flight press it is always sent, so a press made
+/// during a refusal never reports Success with nothing sent. A long stall therefore never replays a series of fades on air, and the
 /// result is the operator's last intent.</item>
 /// <item>Support is judged from the core's answer: a snapshot without <c>programBlackout</c> before the press (for example
 /// the first one after the shell restarts the core) means unknown, and the command is sent anyway. Only an
@@ -104,9 +106,12 @@ internal sealed class ProgramBlackoutAdmission
                         _driving = false;
                         return;
                     }
-                    if (desired is not bool wanted || wanted == reported)
+                    var wanted = desired ?? _inFlightTarget;
+                    // Skip the follow-up only when the in-flight press succeeded and the core already shows the last
+                    // intent. After a refusal or failure the applied state is not what was asked, so the pending target
+                    // is always sent and its own result (Success or the refusal) goes to every waiting press.
+                    if (result.Ok && wanted == reported)
                     {
-                        // The core already shows the last intent: nothing more goes on air.
                         _driving = false;
                         next.TrySetResult(ControlInvokeResult.Success);
                         return;
@@ -118,7 +123,10 @@ internal sealed class ProgramBlackoutAdmission
         }
         catch (Exception ex)
         {
-            var failure = Refuse($"FTB unavailable: {ex.Message}");
+            // Release the gate and every waiter before anything that runs operator-facing handlers, so nothing raised
+            // here can leave a batch that no one drives.
+            var reason = $"FTB unavailable: {ex.Message}";
+            var failure = ControlInvokeResult.Fail(reason);
             TaskCompletionSource<ControlInvokeResult>? next;
             lock (_gate)
             {
@@ -129,6 +137,7 @@ internal sealed class ProgramBlackoutAdmission
             }
             batch.TrySetResult(failure);
             next?.TrySetResult(failure);
+            SetNotice(reason);
         }
     }
 
@@ -153,7 +162,8 @@ internal sealed class ProgramBlackoutAdmission
         {
             return (Refuse($"FTB unavailable: {ex.Message}"), null);
         }
-        Acknowledged?.Invoke(snapshot);
+        try { Acknowledged?.Invoke(snapshot); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Debug.WriteLine($"[ftb] acknowledged handler threw: {ex}"); }
         if (snapshot.ProgramBlackout is not bool reported)
             return (Refuse("FTB unavailable: this media core does not support Fade to Black."), null);
         if (reported != target)
@@ -175,6 +185,8 @@ internal sealed class ProgramBlackoutAdmission
     {
         if (RefusalNotice == notice) return;
         RefusalNotice = notice;
-        RefusalNoticeChanged?.Invoke();
+        // A throwing handler must not stop the press that raised it, or wedge the admission for later presses.
+        try { RefusalNoticeChanged?.Invoke(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Debug.WriteLine($"[ftb] notice handler threw: {ex}"); }
     }
 }

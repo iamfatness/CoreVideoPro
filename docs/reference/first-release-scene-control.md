@@ -69,7 +69,9 @@ press that met the 250 ms poll, a production sync, a graphics command or an outp
   its turn behind the in-flight sync and is not refused when the normal queue is full.
 - one `program-blackout` is in flight at a time. Presses that arrive meanwhile are never refused: they overwrite a
   single desired target (a toggle flips the latest intent, a set replaces it). When the in-flight command finishes,
-  the desired target is sent once, only if it differs from what the core now reports. So 30 presses during a stall
+  the desired target is sent once, only if it differs from what the core now reports. After a refused or failed
+  in-flight press it is always sent, and its own result (Success or the refusal) goes to every waiting press, so a
+  press made during a refusal never reports Success with nothing sent. So 30 presses during a stall
   give at most one follow-up, matching the last press, and an even number of toggles gives none: a stall never
   replays a run of fades on air. `ToggleProgramBlackoutCommand` allows concurrent executions, so the button and
   Ctrl+Shift+B stay executable while a press is in flight.

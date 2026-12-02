@@ -22,6 +22,14 @@ public sealed class ProgramBlackoutAdmissionTests
         public bool Acknowledge { get; set; } = true;
         public Exception? Fail { get; set; }
         public bool FailOnce { get; set; }
+        /// <summary>The next N sends are answered with the opposite state (not acknowledged).</summary>
+        public int RefuseNext { get; set; }
+        private bool TakeRefusal()
+        {
+            if (RefuseNext <= 0) return false;
+            RefuseNext--;
+            return true;
+        }
         public NativeMediaCoreStateSnapshot? LastSnapshot { get; set; } = new() { ProgramBlackout = false };
 
         public Task<NativeMediaCoreStateSnapshot> PollSnapshotAsync()
@@ -45,7 +53,7 @@ public sealed class ProgramBlackoutAdmissionTests
                 lock (Sent) Sent.Add(enabled);
                 var snapshot = new NativeMediaCoreStateSnapshot
                 {
-                    ProgramBlackout = Supported ? (Acknowledge ? enabled : !enabled) : null
+                    ProgramBlackout = Supported ? (Acknowledge && !TakeRefusal() ? enabled : !enabled) : null
                 };
                 LastSnapshot = snapshot;
                 return snapshot;
@@ -194,6 +202,83 @@ public sealed class ProgramBlackoutAdmissionTests
         Assert.True(followUp.Ok, followUp.Error);
         Assert.Equal([true], core.Sent); // the failed send recorded nothing; the follow-up applied the intent
         Assert.Null(admission.RefusalNotice);
+    }
+
+    // Fix round 2 (R1-1): a press made while the core refuses the previous one never reports Success with nothing sent.
+    // Review example: Program clear, A sets on, the core answers off, toggle B arrived during A. B used to resolve to off,
+    // match the reported off, and return Success with no command.
+    [Fact]
+    public async Task ATogglePressedDuringARefusedPressIsSentNotResolvedToSuccess()
+    {
+        var core = new BusyCore { RefuseNext = 1 };
+        await core.Slot.WaitAsync();
+        var admission = new ProgramBlackoutAdmission(core, () => false);
+
+        var a = admission.SetAsync(true);
+        var b = admission.SetAsync(null);
+        core.Slot.Release();
+
+        var refused = await a.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(refused.Ok);
+        Assert.Contains("did not acknowledge", refused.Error);
+        var followUp = await b.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(followUp.Ok, followUp.Error);
+        Assert.Equal([true, false], core.Sent); // B's target went to the core
+    }
+
+    [Fact]
+    public async Task ARetryPressedDuringARefusedPressIsSent()
+    {
+        var core = new BusyCore { RefuseNext = 1 };
+        await core.Slot.WaitAsync();
+        var admission = new ProgramBlackoutAdmission(core, () => false);
+
+        var a = admission.SetAsync(true);
+        var retry = admission.SetAsync(true);
+        core.Slot.Release();
+
+        Assert.False((await a.WaitAsync(TimeSpan.FromSeconds(5))).Ok);
+        Assert.True((await retry.WaitAsync(TimeSpan.FromSeconds(5))).Ok);
+        Assert.Equal([true, true], core.Sent);
+        Assert.True(core.LastSnapshot!.ProgramBlackout);
+        Assert.Null(admission.RefusalNotice);
+    }
+
+    [Fact]
+    public async Task WhenTheFollowUpIsAlsoRefusedEveryWaitingPressGetsTheRefusal()
+    {
+        var core = new BusyCore { Acknowledge = false };
+        await core.Slot.WaitAsync();
+        var admission = new ProgramBlackoutAdmission(core, () => false);
+
+        var a = admission.SetAsync(true);
+        var waiting = new[] { admission.SetAsync(true), admission.SetAsync(null), admission.SetAsync(null) };
+        core.Slot.Release();
+        var results = await Task.WhenAll(waiting.Prepend(a)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.All(results, r => Assert.Contains("did not acknowledge", r.Error));
+        Assert.Equal([true, true], core.Sent); // one follow-up, carrying the last intent (true, toggled twice)
+    }
+
+    // Fix round 2 (R1-2): an operator-facing handler that throws cannot wedge the admission.
+    [Fact]
+    public async Task AThrowingNoticeHandlerDoesNotWedgeLaterPresses()
+    {
+        var core = new BusyCore { Running = false };
+        var admission = new ProgramBlackoutAdmission(core, () => false);
+        admission.RefusalNoticeChanged += () => throw new InvalidOperationException("handler bug");
+        admission.Acknowledged += _ => throw new InvalidOperationException("handler bug");
+
+        var refused = await admission.SetAsync(true).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(refused.Ok);
+        Assert.Equal(refused.Error, admission.RefusalNotice);
+
+        core.Running = true;
+        var next = await admission.SetAsync(true).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(next.Ok, next.Error);
+        Assert.Equal([true], core.Sent);
+        Assert.Null(admission.RefusalNotice);
+        Assert.False(admission.HasFollowUp);
     }
 
     [Theory]
