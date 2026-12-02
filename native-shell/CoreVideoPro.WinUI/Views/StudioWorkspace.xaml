@@ -1263,6 +1263,20 @@
                           Title="Review restored settings"
                           Message="{x:Bind ViewModel.ProductionPreferencesWarning, Mode=OneWay}" />
 
+        <!-- Task 6.6: a refused Fade to Black press is shown here, never only in CommandStatus. It stays until the next
+             press succeeds or the operator closes it. -->
+        <controls:InfoBar x:Name="ProgramBlackoutRefusalBar"
+                          Grid.Row="2"
+                          VerticalAlignment="Bottom"
+                          HorizontalAlignment="Stretch"
+                          Margin="16,0,16,10"
+                          Canvas.ZIndex="1000"
+                          IsOpen="{x:Bind ViewModel.HasProgramBlackoutRefusal, Mode=TwoWay}"
+                          IsClosable="True"
+                          Severity="Error"
+                          Title="Fade to Black was not applied"
+                          Message="{x:Bind ViewModel.ProgramBlackoutRefusal, Mode=OneWay}" />
+
         <!-- S1 crash pipeline (docs/beta-engineering-spec.md §S1): one-shot consent
              surface for last session's crash dumps. Deliberately STATIC — populated
              once from code-behind after the launch scan, no bound collections, no

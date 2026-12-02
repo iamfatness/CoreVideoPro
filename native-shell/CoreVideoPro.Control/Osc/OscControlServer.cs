@@ -18,6 +18,10 @@ public sealed record OscControlServerOptions
     public IPEndPoint? FeedbackEndpoint { get; init; }
 
     public OscAddressMap AddressMap { get; init; } = new();
+
+    /// <summary>Where a refused action is reported (the shell passes its launch log). An OSC sender gets no reply, so a
+    /// refusal must land somewhere the operator or support can read; <c>Debug.WriteLine</c> is silent in Release.</summary>
+    public Action<string>? RefusalLog { get; init; }
 }
 
 /// <summary>UDP OSC transport: receives OSC command datagrams, routes them through
@@ -92,7 +96,9 @@ public sealed class OscControlServer : IAsyncDisposable
                     var result = await _router.RouteAsync(message, received.RemoteEndPoint, cancellationToken).ConfigureAwait(false);
                     if (result is { Ok: false })
                     {
-                        System.Diagnostics.Debug.WriteLine($"[osc] refused from {received.RemoteEndPoint}: {result.Error}");
+                        var line = $"[osc] refused {message.Address} from {received.RemoteEndPoint}: {result.Error}";
+                        System.Diagnostics.Debug.WriteLine(line);
+                        _options.RefusalLog?.Invoke(line);
                     }
                 }
                 catch (OperationCanceledException)

@@ -55,6 +55,33 @@ RC button has a black fill with no visible text and a red outline when black is 
 preference automatically engages FTB; a new media-core session starts clear.
 Older cores without the blackout observation reject FTB rather than implying success.
 
+**FTB admission (Task 6.6; the bug shipped in v1.0 to v1.2).** Every FTB press (the button, Ctrl+Shift+B,
+the monitor menu, Companion/HTTP `/invoke`, OSC) goes through `ProgramBlackoutAdmission`
+(`native-shell/CoreVideoPro.WinUI/ViewModels/ProgramBlackoutAdmission.cs`). It used to pre-read the state with
+`PollSnapshotAsync`, and `MediaCoreSyncScheduler.TryPollAsync` refuses any poll while a sync is in flight, so a
+press that met the 250 ms poll, a production sync, a graphics command or an output change was never sent
+("sync in flight; skipped for backpressure"). Now:
+- the current state comes from the last published snapshot (`LastSnapshot.ProgramBlackout`; before the first
+  snapshot, the console's own state). FTB never polls. A snapshot without `programBlackout` is refused as
+  unsupported.
+- `program-blackout` is sent with `SyncWithStopIntentAsync(..., stopIntent: true)`, the reserved stop lane. It waits
+  its turn behind the in-flight sync and is not refused when the normal queue is full.
+- presses are serialized in arrival order. A second press while the first is in flight is queued, not refused, so
+  a quick on-then-off resolves to the last intent. `ToggleProgramBlackoutCommand` allows concurrent executions, so
+  the button and Ctrl+Shift+B stay executable while a press is in flight. More than 16 waiting presses is refused
+  loudly.
+- a genuine refusal (core offline, unsupported, an exception from the sync, a snapshot that does not acknowledge
+  the target) is shown in the Studio console in the "Fade to Black was not applied" error bar over the monitors
+  (`ProgramBlackoutRefusalBar`), until the next press succeeds or the operator closes it, and is written to
+  `launch.log` (`ftb: refused: ...`). HTTP returns it as the 422 error; OSC refusals of any action go to
+  `launch.log` (`control: [osc] refused ...`) through `OscControlServerOptions.RefusalLog`.
+
+Tests: `ProgramBlackoutAdmissionTests` (FTB applies while every poll is refused as in flight; queued second press;
+visible refusal), `MediaCoreSyncSchedulerTests.StopLaneCommandWaitsForAHeldSlotWherePollIsRefused`, and the
+acceptance probe case `ftb:press-never-dropped`. Mac parity is a follow-up: the Swift
+`AppModel.performProgramBlackout` still pre-reads with an empty `media-core-sync` (a waiting request, not a
+skippable poll) and refuses a second press while one is in flight (`blackoutInFlight`).
+
 Layout checks run in an isolated offscreen window. GPU pixel tests prove the native
 compositor fade and restoration; these checks are not a live multi-output soak.
 

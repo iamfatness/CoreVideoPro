@@ -169,7 +169,8 @@ public sealed partial class MainWindow : Window
             _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
             {
                 ListenPort = port,
-                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback
+                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
+                RefusalLog = line => LaunchLog.Write("control: " + line)
             }, catalog);
             _controlServer.Start();
             LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
