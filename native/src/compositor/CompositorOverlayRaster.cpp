@@ -854,6 +854,16 @@ std::shared_ptr<const std::string> CompositorOverlayRaster::internedWarning(cons
   return compositor::overlayRasterFront::internedWarning(text);
 }
 
+const std::shared_ptr<const std::string>& CompositorOverlayRaster::crawlRefusalWarning(uint64_t items, uint64_t bytes, bool retained) {
+  const CrawlRefusalKey key{items, bytes, retained};
+  if (!crawlRefusal_ || !(key == crawlRefusalKey_)) {
+    crawlRefusalKey_ = key;
+    crawlRefusal_ = std::make_shared<const std::string>(compositor::overlayRasterFront::crawlBeyondBudgetReason(items, bytes) +
+                                                        (retained ? compositor::overlayRasterFront::kRetainingSuffix : ""));
+  }
+  return crawlRefusal_;
+}
+
 void CompositorOverlayRaster::setWarning(std::shared_ptr<const std::string> warning) {
   if (warning) lastWarning_.assign(*warning);  // reuses capacity: no steady-state allocation
   else lastWarning_.clear();
@@ -898,16 +908,25 @@ ID3D11ShaderResourceView* CompositorOverlayRaster::rasterOverlayTexture(
     // Bounds the atlas for layered motion AND crawls (shared with Metal).
     // The worker charges the actual atlas dimensions after layout.
     const uint64_t admissionBytes = graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), width, height);
+    // The request is charged its atlas plus 128 MiB when it carries an image; the refusal below compares that same charge.
+    const uint64_t chargedBytes = admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024);
     // W6 fix round 2: a crawl that can never fit beside a resident graphic fails now, with its reason, instead of waiting forever.
+    // Final review I3: a crawl already on Program (a compatible prepared picture) keeps drawing that picture and the resize is
+    // refused loudly, the same way a failed scale retains the accepted raster; Program never loses it without an operator action.
     if (overlay.graphicsTemplate && overlay.graphicsTemplate->definition &&
-        overlay.graphicsTemplate->definition->motionSummary().crawl && admissionBytes >= kPreparationBudgetBytes) {
-      activeLease_.reset(); lastState_ = "failed"; failedThisFrame_ = true;
-      setWarning(std::make_shared<const std::string>(
-          front::crawlBeyondBudgetReason(graphics::crawlItemCount(*overlay.graphicsTemplate), admissionBytes)));
-      return nullptr;
+        overlay.graphicsTemplate->definition->motionSummary().crawl && chargedBytes >= kPreparationBudgetBytes) {
+      lastState_ = "failed"; failedThisFrame_ = true;
+      const auto& reason = crawlRefusalWarning(graphics::crawlItemCount(*overlay.graphicsTemplate), chargedBytes, compatible);
+      if (!compatible) { activeLease_.reset(); setWarning(reason); return nullptr; }
+      activeLease_ = std::static_pointer_cast<const Cache::Result>(prepared->native);
+      activeResource_ = prepared;
+      activeDevice_ = key.device; activeSignature_ = key.signature;
+      activeContentHash_ = overlay.graphicsContentHash; activeHasContentHash_ = overlay.hasGraphicsContentHash;
+      activeWidth_ = width; activeHeight_ = height;
+      setWarning(reason);
+      return activeLease_ && activeLease_->asset ? activeLease_->asset->view.get() : nullptr;
     }
-    activeLease_ = cache_.findOrRequest(key, std::move(request),
-        admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024), preparationSlot);
+    activeLease_ = cache_.findOrRequest(key, std::move(request), chargedBytes, preparationSlot);
   }
   const bool failedScale = activeLease_ && !activeLease_->asset && compatible;
   const std::string scaleWarning = failedScale ? activeLease_->warning : "";

@@ -617,7 +617,18 @@ Any failed cue preparation now refuses at once with its plain reason (`GraphicsP
 private preview of such a crawl fails at once too (the raster refuses it), but the Designer has no channel that shows a
 preparation reason yet, so it shows no picture rather than the words. Native test:
 `D3D11OverlayRaster.CrawlBeyondThePreparationBudgetFailsAtOnceWithItsReason`. The Metal raster (CoreTextOverlayRaster) does not
-have this check yet. Tiling the strip would remove the limit and is not built.
+have this check yet (docs/BACKLOG.md). Tiling the strip would remove the limit and is not built.
+
+A crawl already on Program never stops drawing because of this check (final review I3; Program changes only through an operator
+action). When a resize, an output-resolution change or a re-prepare asks an on-air crawl for more than the budget, the raster keeps
+drawing the prepared picture it has, reports `failed` for the new size, and the warning is the refusal followed by "Retaining the
+accepted raster." (the same retaining path as a failed scale). Only a crawl with nothing prepared yet is refused outright. The check
+compares the whole charge the request would make: an image crawl is charged its atlas plus 128 MiB, so one whose atlas fits but
+whose atlas plus image does not is refused at once instead of waiting forever. The refusal text is built once per (items, bytes,
+retained) and reused on every frame the refusal holds, so the render thread does not allocate or format it per frame. Native tests:
+`D3D11OverlayRaster.AnOnAirCrawlResizedBeyondTheBudgetKeepsItsPictureAndRefusesLoudly` (prepared at 1080p, re-planned at 4K: the
+old picture stays drawn for 120 frames, the warning object stays the same, nothing is queued) and
+`D3D11OverlayRaster.AnImageCrawlIsRefusedOnItsWholeCharge`.
 
 ## Remote graphics feeds
 

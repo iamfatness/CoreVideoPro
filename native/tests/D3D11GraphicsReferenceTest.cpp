@@ -419,6 +419,78 @@ TEST(D3D11OverlayRaster, CrawlBeyondThePreparationBudgetFailsAtOnceWithItsReason
   EXPECT_EQ(1u, raster.preparationCounters().admitted) << "only the held plate was admitted";
 }
 
+// Final review I3: an on-air crawl whose new size can no longer fit (a resize, an output-resolution change, a re-prepare)
+// keeps drawing the picture already on Program and refuses the resize loudly. It never stops drawing: Program changes only
+// through an operator action. The refusal text is built once per refusal, not on every frame.
+TEST(D3D11OverlayRaster, AnOnAirCrawlResizedBeyondTheBudgetKeepsItsPictureAndRefusesLoudly) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  ASSERT_LT(overlayAdmissionBytes(overlay.graphicsTemplate.get(), 1920, 96), corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes)
+      << "fixture: the 1080p crawl must fit";
+  ASSERT_GE(overlayAdmissionBytes(overlay.graphicsTemplate.get(), 3840, 192), corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes)
+      << "fixture: the 4K crawl must not fit";
+  corevideo::modules::CompositorOverlayRaster onAir;
+  const auto accepted = overlayContract::waitTerminal<B>(onAir, device, overlay, 1920, 96, true);
+  ASSERT_EQ(accepted.state, "ready") << accepted.warning;
+  const auto prepared = onAir.preparedResource();
+  ASSERT_TRUE(prepared);
+  const auto admittedBefore = onAir.preparationCounters().admitted;
+
+  // Program re-plans the same crawl at 4K, with the accepted picture as its prepared resource.
+  const auto first = overlayContract::call<B>(onAir, device, overlay, 3840, 192, true, prepared);
+  EXPECT_TRUE(first.texture) << "the crawl on Program stopped drawing";
+  EXPECT_EQ(first.state, "failed");
+  EXPECT_EQ(first.warning, "crawl-exceeds-preparation-space:64:256 Retaining the accepted raster.");
+  EXPECT_TRUE(onAir.failedThisFrame());
+  const auto warning = onAir.sharedWarning();
+  for (int frame = 0; frame < 120; ++frame) {
+    const auto again = overlayContract::call<B>(onAir, device, overlay, 3840, 192, true, prepared);
+    EXPECT_TRUE(again.texture) << "frame " << frame;
+    EXPECT_EQ(again.warning, first.warning);
+    EXPECT_EQ(onAir.sharedWarning().get(), warning.get()) << "frame " << frame << ": the refusal text was rebuilt";
+  }
+  EXPECT_EQ(onAir.preparationCounters().admitted, admittedBefore) << "an unfittable crawl was queued";
+
+  // With nothing on Program it is still refused at once, with its reason.
+  corevideo::modules::CompositorOverlayRaster fresh;
+  const auto refused = overlayContract::call<B>(fresh, device, overlay, 3840, 192, true);
+  EXPECT_FALSE(refused.texture);
+  EXPECT_EQ(refused.state, "failed");
+  EXPECT_EQ(refused.warning, "crawl-exceeds-preparation-space:64:256");
+}
+
+// Final review I3 (b): an image crawl is charged its atlas plus 128 MiB for the image. The refusal compares that charge, so
+// an image crawl between budget - 128 MiB and the budget fails with its reason instead of waiting forever.
+TEST(D3D11OverlayRaster, AnImageCrawlIsRefusedOnItsWholeCharge) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  constexpr uint64_t budget = corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes;
+  constexpr uint64_t image = 128ull * 1024 * 1024;
+  int width = 0, height = 0;
+  uint64_t atlas = 0;
+  for (int h = 96; h <= 192 && !width; h += 2) {
+    const int w = h * 20;
+    const auto bytes = overlayAdmissionBytes(overlay.graphicsTemplate.get(), w, h);
+    if (bytes + image >= budget && bytes < budget) { width = w; height = h; atlas = bytes; }
+  }
+  ASSERT_GT(width, 0) << "fixture: no size whose atlas fits but whose atlas plus the image charge does not";
+  overlay.imageUri = "data:image/png;base64,iVBORw0KGgo=";
+  corevideo::modules::CompositorOverlayRaster raster;
+  const auto out = overlayContract::call<B>(raster, device, overlay, width, height, true);
+  EXPECT_FALSE(out.texture);
+  EXPECT_EQ(out.state, "failed") << "the image crawl waits instead of failing (" << width << "x" << height << ", atlas " << atlas << ")";
+  EXPECT_TRUE(overlayContract::startsWith(out.warning, "crawl-exceeds-preparation-space:64:")) << out.warning;
+  EXPECT_EQ(0u, raster.preparationCounters().admitted);
+}
+
 TEST(OverlayRasterContract, StaggeredWordsPrepareWithinTheirAdmission) {
   overlayContract::contractStaggeredWordsPrepareWithinTheirAdmission<B>();
 }

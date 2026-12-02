@@ -185,6 +185,16 @@ class CompositorOverlayRaster {
   ComPtrLite<IWICImagingFactory> wicFactory_;
   std::string lastWarning_;
   std::shared_ptr<const std::string> sharedWarning_;
+  // Final review I3: the crawl-beyond-budget refusal text, built once per (items, charged bytes, retained) and reused on
+  // every frame the refusal holds, so the render thread does not allocate or format it per frame.
+  struct CrawlRefusalKey {
+    uint64_t items = 0, bytes = 0;
+    bool retained = false;
+    bool operator==(const CrawlRefusalKey&) const = default;
+  };
+  CrawlRefusalKey crawlRefusalKey_{};
+  std::shared_ptr<const std::string> crawlRefusal_;
+  const std::shared_ptr<const std::string>& crawlRefusalWarning(uint64_t items, uint64_t bytes, bool retained);
   std::string workerWarning_;
   bool pendingThisFrame_ = false, failedThisFrame_ = false;
   const char* lastState_ = "unprepared";
