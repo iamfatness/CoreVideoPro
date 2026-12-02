@@ -28,7 +28,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         }
         try {
             // Start from a known picture: FTB off, Tile names up on the two-up, the Title on Program.
-            if (await FtbSetAsync(false) is { } off) Step("could not start with FTB off: " + off);
+            if (await FtbHygieneAsync(false, Step) is { } off) Step("could not start with FTB off: " + off);
             if (await EnsureNamesUpAsync("ftb") is { } notUp) Step("Tile names not up: " + notUp);
             if (_studio.ActiveSceneId != "interview" && await TakeAsync("interview") is { } cut) Step("Take to interview: " + cut);
             var shown = await Invoke("graphics.row.toggle", FtbTitleRow, "", "show");
@@ -37,15 +37,16 @@ internal sealed partial class GraphicsAcceptanceProbe
             await Case("ftb:graphics-under-black", FtbGraphicsUnderBlackAsync);
             await Case("ftb:preview-not-blacked", FtbPreviewNotBlackedAsync);
             await Case("ftb:release-keeps-graphics", FtbReleaseKeepsGraphicsAsync);
+            await Case("ftb:press-never-dropped", FtbPressNeverDroppedAsync);
             await Case("ftb:ndi-key-faded", FtbNdiKeyFadedAsync);
         } finally {
-            var restore = await FtbSetAsync(false);
+            var restore = await FtbHygieneAsync(false, Step);
             Step("restored FTB off: " + (restore ?? "ok"));
             await Invoke("graphics.row.toggle", FtbTitleRow, "", "hide");
         }
     }
 
-    private static readonly string[] FtbCaseIds = ["ftb:graphics-under-black", "ftb:preview-not-blacked", "ftb:release-keeps-graphics", "ftb:ndi-key-faded"];
+    private static readonly string[] FtbCaseIds = ["ftb:graphics-under-black", "ftb:preview-not-blacked", "ftb:release-keeps-graphics", "ftb:press-never-dropped", "ftb:ndi-key-faded"];
 
     private async Task<NativeMediaCoreStateSnapshot?> CoreSnapshotAsync()
     {
@@ -53,17 +54,33 @@ internal sealed partial class GraphicsAcceptanceProbe
         catch (Exception ex) when (ex is not OutOfMemoryException) { return _bridge.LastSnapshot; }
     }
 
-    /// <summary>The operator's FTB command; null when the core acknowledged it, else the refusal.</summary>
+    /// <summary>The operator's FTB press, exactly once, through the control surface path the on-screen button uses
+    /// (<c>StudioViewModel.SetProgramBlackoutAsync</c>). Null when the core acknowledged it, else the refusal. Never retried: a refusal
+    /// (including "media-core sync in flight; skipped for backpressure") is a dropped press and every case that judges a press fails on it.</summary>
     private async Task<string?> FtbSetAsync(bool on)
     {
-        // The shell refuses while another media-core sync is in flight ("skipped for backpressure"); that is a busy core, not an FTB verdict,
-        // so the command is repeated for up to 3 s. Any other refusal, or a busy core past 3 s, is returned as the failure.
-        var result = await Invoke("transport.ftb.set", on); var retry = Stopwatch.StartNew();
-        while (!result.Ok && result.Error?.Contains("in flight", StringComparison.Ordinal) == true && retry.Elapsed < TimeSpan.FromSeconds(3)) {
-            await Task.Delay(100); result = await Invoke("transport.ftb.set", on);
-        }
+        var result = await Invoke("transport.ftb.set", on);
         return result.Ok ? null : $"transport.ftb.set {on} refused: {result.Error}";
     }
+
+    private const string FtbBackpressure = "sync in flight; skipped for backpressure";
+
+    /// <summary>Setup and cleanup only (harness hygiene, never a verdict): the press is repeated for up to 3 s while the shell refuses it
+    /// with the sync-in-flight backpressure message, and every refusal is logged.</summary>
+    private async Task<string?> FtbHygieneAsync(bool on, Action<string> log)
+    {
+        var clock = Stopwatch.StartNew(); string? refusal;
+        while ((refusal = await FtbSetAsync(on)) is not null) {
+            log($"hygiene press {(on ? "on" : "off")} refused at {clock.ElapsedMilliseconds} ms: {refusal}");
+            if (!refusal.Contains(FtbBackpressure, StringComparison.Ordinal) || clock.Elapsed > TimeSpan.FromSeconds(3)) return refusal;
+            await Task.Delay(100);
+        }
+        return null;
+    }
+
+    /// <summary>Program's marks (revision, visibility, entrances) taken before FTB in the first case; the later cases prove Program unchanged
+    /// from before FTB to after its release against these.</summary>
+    private Dictionary<string, FtbMark>? _ftbMarks;
 
     /// <summary>Waits for FTB to be fully on or fully off; the elapsed time, or null at the timeout.</summary>
     private async Task<TimeSpan?> WaitFtbAsync(bool on, TimeSpan timeout, Stopwatch since)
@@ -113,6 +130,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (beforeSnapshot?.ProgramBlackout != false || beforeSnapshot.ProgramBlackoutOpacity != 0) return "FTB was not off before the case: " + FtbBrief(beforeSnapshot);
         var (marks, failure) = FtbOnAirGraphics(await GraphicsNowAsync());
         if (marks is null) return "before FTB: " + failure;
+        _ftbMarks = marks;
         var clock = Stopwatch.StartNew();
         if (await FtbSetAsync(true) is { } refused) return refused;
         if (await WaitFtbAsync(true, FtbReach, clock) is not { } reached)
@@ -145,7 +163,9 @@ internal sealed partial class GraphicsAcceptanceProbe
             .ToDictionary(i => i.InstanceId, i => i.CueRevision, StringComparer.Ordinal) ?? [];
         if (cued.Count == 0) return "the cued graphics did not survive settling";
         // FTB is a Program black: it must neither clear the cue nor change it while it is on.
+        if (_ftbMarks is not { } programMarks) return "ftb:graphics-under-black recorded no pre-FTB Program marks, so Program cannot be shown unchanged";
         var (drift, samples) = await HoldAsync(TimeSpan.FromSeconds(1), s => {
+            if (FtbDrift(programMarks, s) is { } moved) return "the layout cue under FTB changed Program: " + moved;
             foreach (var (id, revision) in cued) {
                 var i = s.Instances.FirstOrDefault(x => x.InstanceId == id);
                 if (i is null || i.CueRevision != revision || i.CueRevision <= 0) return $"{id} cueRevision {revision} -> {(i is null ? "gone" : i.CueRevision.ToString())} under FTB";
@@ -163,8 +183,10 @@ internal sealed partial class GraphicsAcceptanceProbe
     {
         var now = await CoreSnapshotAsync();
         if (now?.ProgramBlackout != true || now.ProgramBlackoutOpacity < 1.0) return "FTB is not fully on for the case: " + FtbBrief(now);
-        var (marks, failure) = FtbOnAirGraphics(await GraphicsNowAsync());
-        if (marks is null) return "under FTB: " + failure;
+        if (_ftbMarks is not { } marks) return "ftb:graphics-under-black recorded no pre-FTB Program marks, so Program cannot be shown unchanged";
+        // Start: Program under FTB is still the Program from before FTB (the layout cue of the previous case included).
+        if (await GraphicsNowAsync() is not { } underBlack) return "no graphics snapshot under FTB";
+        if (FtbDrift(marks, underBlack) is { } movedUnder) return "before the release, Program already differs from before FTB: " + movedUnder;
         var clock = Stopwatch.StartNew();
         if (await FtbSetAsync(false) is { } refused) return refused;
         if (await WaitFtbAsync(false, TimeSpan.FromSeconds(2), clock) is not { } reached)
@@ -172,7 +194,42 @@ internal sealed partial class GraphicsAcceptanceProbe
         var (drift, samples) = await HoldAsync(TimeSpan.FromSeconds(1.5), s => FtbDrift(marks, s));
         if (drift is not null) return "releasing FTB changed a graphic: " + drift;
         // The revisions are the same, so the same pictures are back; the entrance counter proves nothing replayed.
-        return Passed($"transport.ftb.set false: programBlackout false, opacity 0 after {reached.TotalMilliseconds:0} ms (before: on, 1). Same revisions, visibility and entrances before and after: {FtbMarks(marks)} ({Cadence(samples)})");
+        return Passed($"transport.ftb.set false: programBlackout false, opacity 0 after {reached.TotalMilliseconds:0} ms (before: on, 1). Same revisions, visibility and entrances as BEFORE FTB (recorded in ftb:graphics-under-black), under FTB and after the release: {FtbMarks(marks)} ({Cadence(samples)})");
+    }
+
+    private static readonly int[] FtbPressDelaysMs = [0, 2, 5, 10, 15, 25, 40, 60, 90, 130, 200, 300];
+
+    /// <summary>The operator presses FTB while a graphics sync is in flight. With graphics on air, a graphics command (the layout cue, left
+    /// un-awaited) is started, then after a varied delay FTB is pressed through the button's own path; then the same for the release. Every
+    /// press must be accepted and take full effect within 500 ms. Any refusal fails the case with its text (a dropped press is a defect, not
+    /// something to retry). All presses are counted and the count is in the result either way.</summary>
+    private async Task<string?> FtbPressNeverDroppedAsync()
+    {
+        var layout = _studio.GraphicsPlayout.Layouts.FirstOrDefault();
+        if (layout is null) return "the show has no shot layout to start a graphics sync with";
+        var start = await CoreSnapshotAsync();
+        if (start?.ProgramBlackout != false || start.ProgramBlackoutOpacity != 0) return "FTB was not off before the case: " + FtbBrief(start);
+        var (graphics, noGraphics) = FtbOnAirGraphics(await GraphicsNowAsync());
+        if (graphics is null) return "no graphics on air for the presses: " + noGraphics;
+        int presses = 0, refused = 0, slow = 0; var failures = new List<string>(); var hygiene = new List<string>();
+        foreach (var delay in FtbPressDelaysMs)
+            foreach (var on in new[] { true, false }) {
+                var sync = Invoke("graphics.layout.cue", layout.Id);   // a graphics sync, deliberately in flight when FTB is pressed
+                if (delay > 0) await Task.Delay(delay);
+                var clock = Stopwatch.StartNew();
+                var refusal = await FtbSetAsync(on); presses++;
+                var late = false;
+                if (refusal is not null) { refused++; failures.Add($"delay {delay} ms, {(on ? "on" : "off")}: {refusal}"); }
+                else if (await WaitFtbAsync(on, FtbReach, clock) is null) { slow++; late = true; failures.Add($"delay {delay} ms, {(on ? "on" : "off")}: not fully {(on ? "on" : "off")} within {FtbReach.TotalMilliseconds:0} ms: {FtbBrief(await CoreSnapshotAsync())}"); }
+                await sync;
+                // A press that did not take effect leaves FTB in the other state: put it where this step expected it (hygiene, not judged),
+                // then make sure the next iteration starts with FTB off.
+                if (refusal is not null || late) await FtbHygieneAsync(on, hygiene.Add);
+                if ((await CoreSnapshotAsync())?.ProgramBlackout == true && !on) await FtbHygieneAsync(false, hygiene.Add);
+            }
+        _setup.Add($"ftb: press-never-dropped: {presses} presses, {refused} refused, {slow} slow" + (hygiene.Count > 0 ? "; hygiene: " + string.Join(" | ", hygiene.Take(5)) : ""));
+        var summary = $"{presses} presses ({FtbPressDelaysMs.Length} delays x on and off) with a graphics sync in flight: {refused} refused, {slow} slow";
+        return failures.Count == 0 ? Passed(summary) : $"{summary}. First: {string.Join(" | ", failures.Take(3))}";
     }
 
     private async Task<string?> FtbNdiKeyFadedAsync()

@@ -2110,6 +2110,13 @@ back off:
   Program plan alone), so the Preview picture itself is `ftb:preview-pixels`, unverified.
 - `ftb:release-keeps-graphics`: FTB on and full before; `transport.ftb.set false`; blackout false and opacity 0; every graphic has the same
   `programRevision`, visibility and `entrances` as before for 1.5 s, so nothing re-entered.
+- `ftb:press-never-dropped` (fix round 1): with graphics on air, a graphics command (the layout cue, left un-awaited) is in flight
+  when FTB is pressed, then again for the release, over 12 delays from 0 to 300 ms (24 presses). Every press goes once through the
+  button's own path (`transport.ftb.set` to `SetProgramBlackoutAsync`) and must be accepted and take full effect within 500 ms. Any
+  refusal, such as "media-core sync in flight; skipped for backpressure", fails the case with its text; the report gives the count
+  of refused presses. No judged press is ever retried; only setup and cleanup presses are, and each refusal there is logged.
+  Program continuity: the marks taken before FTB in the first case are checked again during the cue under FTB and at the start and
+  end of the release, so Program is proven unchanged from before FTB to after its release.
 - `ftb:ndi-key-faded`: turns NDI and the graphics key on, checks the `ndi-graphics` sender, and turns both off. It is always `unverified`:
   commit 9e2a4324 changed the compositor key pass only, and no sender or snapshot field reports the key alpha. The reason also names the
   core's `ndi-graphics-output` capability when the key cannot start. The key alpha under FTB is judged on received NDI pixels by the

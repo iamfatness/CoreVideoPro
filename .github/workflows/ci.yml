@@ -466,7 +466,7 @@ jobs:
           $fake = 'native/build-dev/corevideo-zoom-engine-fake.exe'
           if (-not ((Test-Path $core) -and (Test-Path $fake))) {
             $note = "MISSING_EVIDENCE: graphics acceptance did not run; $core and $fake are not built in this job (only the stub core is)."
-            Write-Host $note
+            Write-Host "::warning title=Graphics acceptance MISSING_EVIDENCE::$note"
             Add-Content $env:GITHUB_STEP_SUMMARY $note
             exit 0
           }
