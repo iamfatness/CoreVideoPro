@@ -286,8 +286,11 @@ and starts one capture for each. That way a slow NDI setup cannot eat into the c
 (review I1).
 - **Names.** The program names come from each sender's `runtimeDetail program="..."`. `ndi-find.py` then finds
   `<COMPUTERNAME> (<name>)`, or the one source whose machine part starts with this host's name.
-- **Captures.** Each `ndi-receive.py` runs for `Get-DrillNdiCaptureSeconds` = 45 + 100 + 20 + 125 = 290 s and writes
-  per-frame summaries, never raw frames. The 125 s allowance covers the setup that follows the captures:
+- **Captures.** Each `ndi-receive.py` runs for `Get-DrillNdiCaptureSeconds` = 45 + `Seconds` + 20 + 125 s: the settle,
+  the whole measured interval (which holds the timeline, since `Seconds` >= 120), a 20 s tail and the setup allowance.
+  That is 310 s at the minimum and scales with `-Seconds`, so NDI Program is judged over the same run as the other
+  outputs. The captures write per-frame summaries, never raw frames. The 125 s allowance covers the setup that follows
+  the captures:
   - their own first-frame waits (2 x 20 s);
   - the camera's device discovery (20 s);
   - the camera's first frame and serving proof (35 s);
@@ -299,9 +302,12 @@ and starts one capture for each. That way a slow NDI setup cannot eat into the c
   - each NDI capture and the camera receiver must end at least 10 s after the latest possible end of the graphics
     timeline: settle + Hide + its 0.5 s transition + the 5 s step poll;
   - the camera must also end at least 10 s after the measured interval;
-  - the planned end is the receiver's start plus its duration, which is a lower bound.
+  - the planned end is the receiver's start (taken before `Start-Process`) plus its duration, which is a lower bound.
 
-  If any receiver falls short, the run aborts with each receiver's shortfall named.
+  If any receiver falls short, the run aborts with each receiver's shortfall named. The collection loop waits for
+  every receiver and gives up only 60 s after the latest planned end of any of them (`Get-DrillCollectionDeadlineUtc`),
+  never earlier than the original 45 + `Seconds` + 55 + 60 s. So a run that finished cleanly is never thrown away while
+  its last NDI capture is still running.
 - **The title's box.** The key receiver gets `--bounds <Out>\graphics\key-bounds.json`. `intervals.json` is written
   after the timeline, so the receiver cannot read it.
 - **Where the box comes from.** It is the installed template's `bounds` and `defaultPlacement`, placed by the core's

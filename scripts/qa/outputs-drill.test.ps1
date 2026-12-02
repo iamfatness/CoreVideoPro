@@ -837,7 +837,7 @@ Check 'GraphicsFtb vcam sample points: a 96-point grid in the title box, 256 in 
 }
 Check 'GraphicsFtb receiver coverage: a slow NDI setup is refused before any graphics action' {
   $t0 = [DateTime]::new(2026, 12, 2, 10, 0, 0, [DateTimeKind]::Utc)
-  $ndi = Get-DrillNdiCaptureSeconds
+  $ndi = Get-DrillNdiCaptureSeconds -Seconds 120
   $receivers = { param([DateTime]$CollectionStart, [DateTime]$CameraStart)
     @([pscustomobject]@{ Name = 'NDI program receiver'; StartedUtc = $t0; Seconds = $ndi },
       [pscustomobject]@{ Name = 'NDI key receiver'; StartedUtc = $t0.AddSeconds(1); Seconds = $ndi },
@@ -862,6 +862,34 @@ Check 'GraphicsFtb receiver coverage: a slow NDI setup is refused before any gra
   $ndiAt = $drillText.IndexOf("ndi-receive.py')"); $cameraAt = $drillText.IndexOf('$receiver = Start-Process -FilePath $CameraReceiver')
   $checkAt = $drillText.IndexOf('Get-DrillReceiverCoverageProblems'); $loopAt = $drillText.IndexOf('$samples = [IO.StreamWriter]')
   Assert ($ndiAt -gt 0 -and $ndiAt -lt $cameraAt -and $cameraAt -lt $checkAt -and $checkAt -lt $loopAt) "order: ndi $ndiAt camera $cameraAt check $checkAt loop $loopAt"
+}
+Check 'GraphicsFtb collection deadline outlasts every receiver, at the minimum and a large -Seconds' {
+  $t0 = [DateTime]::new(2026, 12, 2, 10, 0, 0, [DateTimeKind]::Utc)
+  Assert ((Get-DrillNdiCaptureSeconds -Seconds 7200) - (Get-DrillNdiCaptureSeconds -Seconds 120) -eq 7080) 'NDI capture length does not scale with -Seconds'
+  foreach ($seconds in $script:DrillFtbMinimumSeconds, 7200) {
+    # A fast setup: the NDI captures start, the camera 3 s later, the collection 5 s after them.
+    $ndi = Get-DrillNdiCaptureSeconds -Seconds $seconds
+    $camera = 45 + $seconds + 55
+    $collection = $t0.AddSeconds(5)
+    $receivers = @([pscustomobject]@{ Name = 'NDI program receiver'; StartedUtc = $t0; Seconds = $ndi },
+                   [pscustomobject]@{ Name = 'NDI key receiver'; StartedUtc = $t0; Seconds = $ndi },
+                   [pscustomobject]@{ Name = 'OS camera receiver'; StartedUtc = $t0.AddSeconds(3); Seconds = $camera })
+    $deadline = Get-DrillCollectionDeadlineUtc -Receivers $receivers -CollectionStartUtc $collection -Seconds $seconds
+    # Each NDI capture counts from its own connect (up to 30 s after its start), and must still exit before the deadline.
+    $ndiExit = $t0.AddSeconds($ndi + 30)
+    Assert ($deadline -gt $ndiExit) "Seconds ${seconds}: the loop gives up at $($deadline.ToString('o')) before the NDI captures exit at $($ndiExit.ToString('o'))"
+    Assert ($deadline -gt $t0.AddSeconds(3 + $camera)) "Seconds ${seconds}: deadline before the camera end"
+    Assert ($deadline -ge $collection.AddSeconds(45 + $seconds + 55 + 60)) "Seconds ${seconds}: deadline earlier than the original 45 + Seconds + 115"
+    # The captures cover the measured interval (NDI Program is judged over the run) and the timeline, with the margin.
+    Assert ($t0.AddSeconds($ndi) -ge $collection.AddSeconds(45 + $seconds + 10)) "Seconds ${seconds}: NDI capture ends inside the measured interval"
+    $p = @(Get-DrillReceiverCoverageProblems -Receivers $receivers -RequiredEndUtc (Get-DrillFtbTimelineEndUtc -CollectionStartUtc $collection) -Covering 'the graphics timeline') +
+         @(Get-DrillReceiverCoverageProblems -Receivers @($receivers[2]) -RequiredEndUtc $collection.AddSeconds(45 + $seconds) -Covering 'the measured interval')
+    Assert ($p.Count -eq 0) ("Seconds ${seconds}: " + ($p -join '; '))
+  }
+  # No receivers (plain run, no camera): the original deadline.
+  Assert ((Get-DrillCollectionDeadlineUtc -CollectionStartUtc $t0 -Seconds 600) -eq $t0.AddSeconds(45 + 600 + 55 + 60)) 'plain deadline changed'
+  $drillText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
+  Assert ($drillText -notmatch 'receiverSeconds \+ 60') 'the loop still gives up at the camera duration + 60 s'
 }
 Remove-Item -LiteralPath $ftbTemp -Recurse -Force -ErrorAction SilentlyContinue
 

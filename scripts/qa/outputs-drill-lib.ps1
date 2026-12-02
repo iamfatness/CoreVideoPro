@@ -976,8 +976,24 @@ function Test-DrillFtbInstanceOnProgram {
 
 function Get-DrillNdiCaptureSeconds {
   # How long each NDI capture runs from its start: the setup after it, the
-  # 45 s settle, the timeline to Hide and the tail.
-  return 45 + $script:DrillFtbTimeline.hide + $script:DrillFtbCaptureTailSeconds + $script:DrillFtbSetupAllowanceSeconds
+  # 45 s settle, the whole measured interval (which holds the timeline: Seconds
+  # is at least DrillFtbMinimumSeconds, past Hide) and the tail. It scales with
+  # -Seconds, so NDI Program is judged over the same run as the other outputs.
+  param([Parameter(Mandatory)][int]$Seconds)
+  return 45 + [Math]::Max($Seconds, $script:DrillFtbTimeline.hide) + $script:DrillFtbCaptureTailSeconds + $script:DrillFtbSetupAllowanceSeconds
+}
+
+function Get-DrillCollectionDeadlineUtc {
+  # When the collection loop gives up waiting: 60 s after the latest planned end
+  # of any receiver ({StartedUtc, Seconds}), and never earlier than the original
+  # 45 + Seconds + 55 + 60 s from the collection start.
+  param([object[]]$Receivers = @(), [Parameter(Mandatory)][DateTime]$CollectionStartUtc, [Parameter(Mandatory)][int]$Seconds)
+  $latest = $CollectionStartUtc.AddSeconds(45 + $Seconds + 55)
+  foreach ($r in @($Receivers | Where-Object { $_ })) {
+    $end = ([DateTime]$r.StartedUtc).AddSeconds([double]$r.Seconds)
+    if ($end -gt $latest) { $latest = $end }
+  }
+  return $latest.AddSeconds(60)
 }
 
 function Get-DrillFtbTimelineEndUtc {

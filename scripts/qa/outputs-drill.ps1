@@ -250,9 +250,10 @@ if ($ProbeMaxSessions -gt 0) {
 $ndiSeconds = 0
 if ($GraphicsFtb) {
   $workload += '; graphics on air and Fade to black (-GraphicsFtb), NDI Program and NDI graphics key captured'
-  # Started before the camera receiver; long enough for the worst-case setup
-  # after them, the settle, the timeline and the tail (Get-DrillNdiCaptureSeconds).
-  $ndiSeconds = Get-DrillNdiCaptureSeconds
+  # Started before the camera receiver; they run the whole measured interval
+  # plus the worst-case setup after them and the tail (Get-DrillNdiCaptureSeconds),
+  # so they cover the timeline at any -Seconds.
+  $ndiSeconds = Get-DrillNdiCaptureSeconds -Seconds $Seconds
   if ($plan.Camera) { $notes += 'Fade to black on the OS virtual camera is judged SAMPLED, not full-frame: the receiver records the luma at 256 fixed points per frame (at least 96 in the title''s box), so a leak between the points is not seen.' }
 }
 $backupDir = Join-Path $env:LOCALAPPDATA ('CoreVideoPro\outputs-drill-backups\' + (Split-Path -Leaf $Out) + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -493,11 +494,12 @@ try {
       $arguments = @(('"' + (Join-Path $PSScriptRoot 'ndi-receive.py') + '"'), '--source', ('"' + $sources[$role] + '"'), '--seconds', [string]$ndiSeconds,
         '--out', ('"' + $ndiDir + '"'), '--runtime', ('"' + $ndiRuntime + '"'))
       if ($role -eq 'key') { $arguments += @('--bounds', ('"' + $boundsFile + '"')) }
+      $receiverStartUtc = [DateTime]::UtcNow   # before Start-Process: a lower bound of the receiver's own start
       $process = Start-Process -FilePath $python -ArgumentList $arguments -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $ndiDir "$role.stdout.json") -RedirectStandardError (Join-Path $ndiDir "$role.stderr.log")
       $null = $process.Handle
       if ($process.PriorityClass -ne 'Normal') { throw "NDI $role receiver is not at Normal priority ($($process.PriorityClass))" }
-      $ndiReceivers += [pscustomobject]@{ Role = $role; Source = $sources[$role]; Process = $process; StartedUtc = [DateTime]::UtcNow }
+      $ndiReceivers += [pscustomobject]@{ Role = $role; Source = $sources[$role]; Process = $process; StartedUtc = $receiverStartUtc }
     }
     Write-DrillJsonFile -Path (Join-Path $graphicsDir 'captures.json') -Value ([ordered]@{ folder = $ndiDir; program = $sources.program; key = $sources.key
         programName = $programName; keyName = $keyName; seconds = $ndiSeconds; bounds = $ftbBox; fps = $ftbFps; startedUtc = [DateTime]::UtcNow.ToString('o')
@@ -538,10 +540,10 @@ try {
           points = $vcamPoints.Points; pointsFile = $pointsFile; note = 'SAMPLED, not full-frame: a leak between the points is not seen' })
       $cameraArguments += @('--picture-points', ('"' + $pointsFile + '"'))
     }
+    $cameraStartedUtc = [DateTime]::UtcNow   # before Start-Process: a lower bound of the receiver's own start
     $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList $cameraArguments -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $receiverDir 'receiver.ndjson') -RedirectStandardError (Join-Path $receiverDir 'receiver.stderr.log')
     $null = $receiver.Handle
-    $cameraStartedUtc = [DateTime]::UtcNow
     if ($receiver.PriorityClass -ne 'Normal') { throw "OS camera receiver is not at Normal priority ($($receiver.PriorityClass))" }
     Write-DrillJson ([ordered]@{ startedUtc = [DateTime]::UtcNow.ToString('o'); deviceId = $device; requestedSeconds = $receiverSeconds; receiverPid = $receiver.Id
         priorityClass = $receiver.PriorityClass.ToString(); receiverSha256 = (Get-FileHash $CameraReceiver).Hash }) 'os-camera\identity.json'
@@ -587,6 +589,8 @@ try {
   Write-DrillJsonFile -Path (Join-Path $Out 'receiver-coverage.json') -Value ([ordered]@{ collectionStartUtc = $collectionStartUtc.ToString('o')
       receivers = @($planned | ForEach-Object { [ordered]@{ name = $_.Name; startedUtc = $_.StartedUtc.ToString('o'); seconds = $_.Seconds } }); problems = $coverageProblems })
   if ($coverageProblems.Count) { throw ('Receiver coverage too short; no graphics action was sent: ' + ($coverageProblems -join '; ')) }
+  # The loop waits for every receiver, so it gives up only 60 s after the latest planned end of any of them.
+  $collectionDeadlineUtc = Get-DrillCollectionDeadlineUtc -Receivers $planned -CollectionStartUtc $collectionStartUtc -Seconds $Seconds
   $samples = [IO.StreamWriter]::new((Join-Path $Out 'samples.ndjson'), $false, [Text.UTF8Encoding]::new($false))
   $throughout = New-DrillThroughout -Plan $plan
   $progress = @{}
@@ -651,7 +655,7 @@ try {
       }
       $ndiDone = -not $GraphicsFtb -or ($ftbNext -eq $ftbSteps.Count -and -not @($ndiReceivers | Where-Object { -not $_.Process.HasExited }).Count)
       if ($end -and (-not $plan.Camera -or $receiver.HasExited) -and $ndiDone) { break }
-      if ($clock.Elapsed.TotalSeconds -gt $receiverSeconds + 60) { throw 'OS camera receiver did not complete normally' }
+      if ([DateTime]::UtcNow -gt $collectionDeadlineUtc) { throw "Receivers did not complete normally by $($collectionDeadlineUtc.ToString('o')) (OS camera and NDI captures)" }
       Start-Sleep -Seconds 1
     } while ($true)
   } finally { $samples.Dispose() }
