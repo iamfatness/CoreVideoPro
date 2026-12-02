@@ -18,34 +18,52 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   -RemoteIds 16778240,16783360 -MeetingUrl '<full test-meeting link with pwd>' -WebcamSourceId capture:<16 hex>
 ```
 
-**Owner data (final review I6 and fix round 2, owner rule "probes and tests never touch real settings").** Neither the
-drill nor the app it launches writes anything in the owner's `%LOCALAPPDATA%\CoreVideoPro`, and the drill script reads
-nothing there: not `production-output-preferences.json`, not `show-input-roster.json`, not the media bin, not the logs,
-not `recent-meetings.json`. It launches the installed app on a fresh profile in `<Out>\profile`, seeded from
-`scripts\qa\outputs-drill-profile\production-output-preferences.json` (a 1080p60 template with RTMP off, the OH Framer
-off and no SRT passphrase; `New-DrillIsolatedProfile`):
+**Owner data (final review I6, fix rounds 2 and 3, owner rule "probes and tests never touch real settings").** Neither
+the drill nor the app it launches reads or writes the owner's settings, logs, meetings or Zoom sign-in in
+`%LOCALAPPDATA%\CoreVideoPro`: not `production-output-preferences.json`, not `show-input-roster.json`, not the media
+bin, not the logs, not `recent-meetings.json`, not `zoom-oauth.json`. It launches the installed app on a fresh profile in
+`<Out>\profile`, seeded from `scripts\qa\outputs-drill-profile\production-output-preferences.json` (a 1080p60 template
+with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfile`):
 - `LOCALAPPDATA`, `APPDATA` and `WEBVIEW2_USER_DATA_FOLDER` point into `<Out>\profile` for the core and its children
   (the browser host reads `LOCALAPPDATA`; the core resolves no folder of its own);
 - the .NET shell resolves its folders with the Known Folder API, which ignores those variables, so the shell's app
   folder is moved by `COREVIDEO_APP_DATA_DIR` (`CoreVideoAppData`): `launch.log`, `media-core.log`, `perf.log`,
-  `show-engine.log`, `recent-meetings.json` (written on `zoom.join`), the crash watermark and crash folder (the crash
-  scan then lists only that folder), telemetry consent, update dismissal, the OAuth callback relay, support bundles,
-  the OHG show config, RTMP ingest sources, feed and social credentials and the Zoom token all follow it. The stores with
-  their own override keep it: `COREVIDEO_OUTPUT_PREFS_DIR`, `COREVIDEO_SHOW_INPUT_ROSTER_DIR`, `COREVIDEO_MEDIA_BIN_DIR`,
-  `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH`, `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH`, `COREVIDEO_GRAPHICS_DOCUMENT_PATH`
-  and `COREVIDEO_GRAPHICS_ASSET_ROOT` (`VerificationIsolation.Apply` sets the same set for the `--verify-*` probes);
-- **the one owner read**: with `-RemoteIds` the drill joins a real meeting, and the shell requires Sign in with Zoom to
-  join (`SettingsViewModel`, "Sign in with Zoom before joining a meeting"). So, and only then, the launch names the
-  owner's `zoom-oauth.json` in `COREVIDEO_ZOOM_TOKEN_PATH` with `COREVIDEO_ZOOM_TOKEN_READ_ONLY=1`: the app reads the
-  token, a refreshed or new token is kept in memory for the run, the legacy re-encrypt is skipped and the file is never
-  written (`FileZoomTokenStore.ReadOnly`). The drill script never opens it. A local run names no token, so its app is
-  not signed in and reads nothing of the owner's;
+  `show-engine.log`, `recent-meetings.json` (written on `zoom.join`), the crash watermark, telemetry consent, update
+  dismissal, the OAuth callback relay, support bundles, the OHG show config, RTMP ingest sources, feed and social
+  credentials and the Zoom token all follow it. The stores with their own override keep it: `COREVIDEO_OUTPUT_PREFS_DIR`,
+  `COREVIDEO_SHOW_INPUT_ROSTER_DIR`, `COREVIDEO_MEDIA_BIN_DIR`, `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH`,
+  `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH`, `COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT`
+  (`VerificationIsolation.Apply` sets the same set for the `--verify-*` probes). Every override must be an absolute
+  path: a blank or relative `COREVIDEO_APP_DATA_DIR` or `COREVIDEO_ZOOM_TOKEN_PATH` makes the app refuse to start (exit 2,
+  the reason on stderr and in `%TEMP%\CoreVideoPro-startup-refusal.txt`), so it can never write beside the install or
+  fall back to the owner's folder;
+- **Zoom (fix round 3)**: the drill never reads or uses the owner's Zoom sign-in. Zoom refresh tokens are single-use: a
+  drill that refreshed the owner's token would spend it, and the owner's next join would get `invalid_grant` and lose
+  the sign-in. A meeting run (`-RemoteIds`) uses the drill's own sign-in file, `D:\CoreVideo-QA\drill-credentials\zoom-oauth.json`
+  by default (`-ZoomCredentialFolder`), named in `COREVIDEO_ZOOM_TOKEN_PATH`. It persists across runs, lives outside any
+  evidence folder (evidence is shared; the token is DPAPI-protected but still a credential) and outside the owner's
+  folder, and the app writes rotated tokens back to it normally. **One-time step, run by the owner:**
+  `scripts\qa\outputs-drill.ps1 -SignInZoom` opens the isolated app in a normal window (profile under
+  `<credential folder>\signin-<time>`); sign in with Zoom on the Zoom page, finish in the browser, close the app. The
+  browser's callback reaches the isolated instance by redirected activation; while an isolated primary is up the
+  browser-launched secondary skips its pending-callback file (it would land in the owner's folder; the kernel object
+  `Local\CoreVideoPro.IsolatedPrimary` tells it). A meeting run without a usable drill sign-in (missing, or the `{}`
+  the app leaves after Zoom refuses a refresh) refuses before launch with one sentence naming `-SignInZoom`; a join the
+  app refuses fails the run with the same step. A local run names no token and needs none;
 - before anything starts, the drill refuses when the installed shell does not contain every override name it relies on
-  (`Test-DrillIsolationSupport`, including `COREVIDEO_APP_DATA_DIR`, and both token names for `-RemoteIds`; an older
-  build would fall back to the owner's folder), and when any path in the launch environment lands outside the evidence
-  folder or overlaps the owner's folder, with the single exception of the read-only token above, which must be exactly
-  the owner's `zoom-oauth.json` with `COREVIDEO_ZOOM_TOKEN_READ_ONLY=1` (`Test-DrillOwnerDataIsolation`, the same rule
-  as the acceptance probe's `OwnerDataGuard`). `drill.json` (`isolation.rule`) states which of the two cases ran.
+  (`Test-DrillIsolationSupport`, including `COREVIDEO_APP_DATA_DIR`, and `COREVIDEO_ZOOM_TOKEN_PATH` for `-RemoteIds`;
+  an older build would fall back to the owner's folder), and when any path in the launch environment is not absolute,
+  lands outside the evidence folder or overlaps the owner's folder; the drill's token may sit outside the evidence
+  folder but never in the owner's `CoreVideoPro` or roaming folder (`Test-DrillOwnerDataIsolation`, the same rule as the
+  acceptance probe's `OwnerDataGuard`).
+
+**The one thing the drill cannot redirect: Windows crash dumps.** The installer's WER LocalDumps key names
+`%LOCALAPPDATA%\CoreVideoPro\crashes` (REG_EXPAND_SZ), which WerFault expands in the user's own environment, not the
+drill's. So if the shell, core or engine crashes during a run, Windows very likely writes the dump into the owner's
+`crashes` folder. The drill lists that folder (metadata only: name, size, time) before the launch and after the app
+exits; `drill.json` `ownerCrashCheck` records `unchanged` or the added/changed entries with "OWNER FOLDER CHANGED", and
+the log and console say so in red. Nothing is ever deleted; the owner decides. The drill-run app's own crash scan looks
+only at its profile's `crashes` folder, so it does not offer the owner's dumps either.
 
 Outside `%LOCALAPPDATA%\CoreVideoPro`: the drill reads the registered camera's serve log in `C:\ProgramData\CoreVideoPro`
 (as before). Zoom, the registered virtual camera and NDI use their real paths, which need no owner file. An output that
@@ -65,6 +83,8 @@ isolated. The cost of the rule: the drill exercises a fresh-profile app, not the
 | `-SkipStream`, `-SkipVirtualCamera` | off | see below: skipping the camera means the run cannot PASS |
 | `-ProbeMaxSessions` | unset | 1..16; sets `COREVIDEO_ENCODER_PROBE_MAX_SESSIONS` for the launch (discovery depth only) to force a software-ISO spill; recorded in `drill.json` and the workload line |
 | `-GraphicsFtb` | off | graphics 1.3.0: a title on air and Fade to black, judged per frame on every output, plus NDI Program as an output; needs `-Seconds 120` or more, numpy and the NDI runtime. See the `-GraphicsFtb` section below |
+| `-SignInZoom` | off | one-time: opens the isolated app so the owner signs the drill in to Zoom by hand, saves it to the drill's credential file, starts no output and exits; required once before any `-RemoteIds` run (see Owner data) |
+| `-ZoomCredentialFolder` | `D:\CoreVideo-QA\drill-credentials` | where the drill keeps its own Zoom sign-in (`zoom-oauth.json`); never the owner's folder |
 
 Local-only runs never call `transport.engine.set`: the capture engine is the
 Zoom media engine and the control is refused (HTTP 422) outside a meeting, while
@@ -457,11 +477,14 @@ The PowerShell test covers:
   JSON kind kept, every launch path is inside the evidence folder, the owner-data guard catches a leaked or missing
   variable and an evidence folder inside the owner's folder, an install whose shell lacks an override is refused, and
   neither drill script names a file in the owner's `CoreVideoPro` folder or backs anything up. Fix round 2:
-  `COREVIDEO_APP_DATA_DIR` is set into the profile and a leaked or missing one is refused; a meeting run names only the
-  owner's `zoom-oauth.json` with `COREVIDEO_ZOOM_TOKEN_READ_ONLY=1`, and a writable token or any other owner file is
-  refused; a shell without the app-folder override (or, for a meeting run, the token overrides) is refused. .NET:
-  `CoreVideoAppDataTests` (every app-folder store follows the override; the crash scan lists only the run's folder; a
-  read-only token store never writes its file).
+  `COREVIDEO_APP_DATA_DIR` is set into the profile and a leaked, missing, blank or relative one is refused; fix round 3:
+  a meeting run names only the drill's own token file, and the owner's `zoom-oauth.json` (or any token in the owner's
+  folder, or a relative path) is refused; the drill's sign-in is judged from its file (missing, `{}` or damaged means
+  "run -SignInZoom"); the owner's crashes listing is compared by metadata and a change is reported, never deleted; a
+  shell without the app-folder override (or, for a meeting run, the token override) is refused. .NET:
+  `CoreVideoAppDataTests` (every app-folder store follows the override; the crash scan lists only the run's folder; the
+  token store writes a rotated token to its own file; a blank or relative override refuses startup and is never used),
+  `ShowEngineLogTests`, and the activation rule that an isolated primary gets no pending-callback file.
 - Readiness, invariants and throughout flags on sample snapshots: a frozen
   webcam, a 720p remote, a software Program encoder and a slow stream each fail;
   a software ISO is recorded as a fact and in `encoderPlacement` without failing

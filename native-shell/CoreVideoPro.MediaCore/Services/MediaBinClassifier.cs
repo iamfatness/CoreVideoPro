@@ -44,12 +44,12 @@ public static class MediaBinClassifier
 
     public static string DefaultMediaRoot =>
         ResolveDefaultMediaRoot(Environment.GetEnvironmentVariable(MediaRootVariable),
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), CoreVideoAppData.ValidatedOverride());
 
-    public static string ResolveDefaultMediaRoot(string? overrideFolder, string localAppData) =>
-        string.IsNullOrWhiteSpace(overrideFolder)
-            ? Path.Combine(CoreVideoAppData.ResolveRoot(Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable), localAppData), "media")
-            : overrideFolder;
+    /// <param name="appDataOverride">The app-folder override (<see cref="CoreVideoAppData.RootVariable"/>), passed in so the result depends
+    /// only on the arguments.</param>
+    public static string ResolveDefaultMediaRoot(string? overrideFolder, string localAppData, string? appDataOverride = null) =>
+        string.IsNullOrWhiteSpace(overrideFolder) ? Path.Combine(CoreVideoAppData.ResolveRoot(appDataOverride, localAppData), "media") : overrideFolder;
 
     public static string? ResolvePackagedMediaRoot()
     {

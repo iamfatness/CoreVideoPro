@@ -66,4 +66,13 @@ public sealed class VerificationIsolationTests
 
     [Fact]
     public void ARunWithoutArgumentsIsNotAVerificationRun() => Assert.False(VerificationIsolation.IsVerificationRun([]));
+
+    // Fix round 3: the browser-launched secondary never persists an OAuth callback file when an isolated primary (the drill's sign-in
+    // run) is up; it cannot see that primary's folder, so it would write into the owner's. The redirected activation carries the callback.
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public void TheSecondaryPersistsTheCallbackOnlyForANonIsolatedPrimary(bool hasCallback, bool isolatedPrimary, bool persists) =>
+        Assert.Equal(persists, AppActivationCoordinator.ShouldPersistCallback(hasCallback, isolatedPrimary));
 }

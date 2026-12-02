@@ -1597,7 +1597,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             new FileZoomTokenStore(
                 FileZoomTokenStore.DefaultTokenStorePath(),
                 encrypt: DpapiSecretProtector.Protect,
-                decrypt: DpapiSecretProtector.Unprotect) { ReadOnly = FileZoomTokenStore.ReadOnlyFromEnvironment },
+                decrypt: DpapiSecretProtector.Unprotect),
             openUrl: ExternalUriLauncher.OpenAsync);
         _zoomOAuthCoordinator = new ZoomOAuthAppCoordinator(
             _zoomOAuth,

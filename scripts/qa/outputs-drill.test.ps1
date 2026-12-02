@@ -573,7 +573,7 @@ Check 'fix round 2: the shell''s whole app folder is redirected, and the guard a
   $env1 = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso
   Assert ($env1.COREVIDEO_APP_DATA_DIR -eq $iso.AppDataRoot) "app data dir is '$($env1.COREVIDEO_APP_DATA_DIR)'"
   Assert ($iso.AppDataRoot.StartsWith(([IO.Path]::GetFullPath($out) + '\'), [StringComparison]::OrdinalIgnoreCase)) 'app data root outside the evidence folder'
-  Assert (-not $env1.Contains('COREVIDEO_ZOOM_TOKEN_PATH') -and -not $env1.Contains('COREVIDEO_ZOOM_TOKEN_READ_ONLY')) 'a local run names a token'
+  Assert (-not $env1.Contains('COREVIDEO_ZOOM_TOKEN_PATH')) 'a local run names a token'
   foreach ($key in $env1.Keys) { Assert ($script:DrillLaunchEnvironmentNames -contains $key) "$key is not restored after the launch" }
   Assert (@(Test-DrillOwnerDataIsolation -Environment $env1 -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming).Count -eq 0) 'clean launch refused'
   $leak = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso; $leak.COREVIDEO_APP_DATA_DIR = Join-Path $ownerLocal 'CoreVideoPro'
@@ -583,33 +583,73 @@ Check 'fix round 2: the shell''s whole app folder is redirected, and the guard a
   $p = @(Test-DrillOwnerDataIsolation -Environment $leak -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
   Assert (@($p | Where-Object { $_ -match '^COREVIDEO_APP_DATA_DIR is not set' }).Count -eq 1) ($p -join '; ')
 }
-Check 'fix round 2: a meeting run reads only the owner''s Zoom token, read-only; anything else is refused' {
+Check 'fix round 3: a meeting run uses the drill''s own Zoom sign-in, never the owner''s; the guard refuses any owner token' {
   $out = Join-Path $temp 'drill-token'
   $iso = New-DrillIsolatedProfile -Out $out
   $ownerLocal = Join-Path $temp 'owner-local3'; $ownerRoaming = Join-Path $temp 'owner-roaming3'
-  $token = Get-DrillOwnerZoomTokenPath -OwnerLocalAppData $ownerLocal
-  Assert ($token -eq [IO.Path]::Combine($ownerLocal, 'CoreVideoPro', 'zoom-oauth.json')) $token
-  $env1 = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -ReadOnlyZoomTokenPath $token
-  Assert ($env1.COREVIDEO_ZOOM_TOKEN_PATH -eq $token -and $env1.COREVIDEO_ZOOM_TOKEN_READ_ONLY -eq '1') 'read-only token not set'
-  Assert (@(Test-DrillOwnerDataIsolation -Environment $env1 -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming).Count -eq 0) 'the read-only token was refused'
-  $writable = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -ReadOnlyZoomTokenPath $token; $writable.Remove('COREVIDEO_ZOOM_TOKEN_READ_ONLY')
-  $p = @(Test-DrillOwnerDataIsolation -Environment $writable -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
-  Assert (@($p | Where-Object { $_ -match 'COREVIDEO_ZOOM_TOKEN_PATH' }).Count -eq 1) "a writable owner token was accepted: $($p -join '; ')"
-  $other = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -ReadOnlyZoomTokenPath ([IO.Path]::Combine($ownerLocal, 'CoreVideoPro', 'recent-meetings.json'))
-  $p = @(Test-DrillOwnerDataIsolation -Environment $other -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
-  Assert (@($p | Where-Object { $_ -match 'COREVIDEO_ZOOM_TOKEN_PATH' }).Count -eq 1) "another owner file was accepted: $($p -join '; ')"
-  $stray = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso; $stray.COREVIDEO_ZOOM_TOKEN_READ_ONLY = '1'
-  Assert (@(Test-DrillOwnerDataIsolation -Environment $stray -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming | Where-Object { $_ -match 'READ_ONLY is set without' }).Count -eq 1) 'read-only without a path accepted'
+  $credentials = Join-Path $temp 'drill-credentials'
+  $token = Get-DrillZoomTokenPath -CredentialFolder $credentials
+  Assert ($token -eq (Join-Path $credentials 'zoom-oauth.json')) $token
+  Assert ($script:DrillZoomCredentialFolder -eq 'D:\CoreVideo-QA\drill-credentials') "default credential folder $($script:DrillZoomCredentialFolder)"
+  $env1 = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -ZoomTokenPath $token
+  Assert ($env1.COREVIDEO_ZOOM_TOKEN_PATH -eq $token -and -not $env1.Contains('COREVIDEO_ZOOM_TOKEN_READ_ONLY')) 'drill token not set, or a read-only mode is still sent'
+  Assert ($script:DrillLaunchEnvironmentNames -notcontains 'COREVIDEO_ZOOM_TOKEN_READ_ONLY') 'the read-only variable is still in the launch list'
+  Assert (@(Test-DrillOwnerDataIsolation -Environment $env1 -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming).Count -eq 0) 'the drill''s own token was refused'
+  foreach ($owned in @([IO.Path]::Combine($ownerLocal, 'CoreVideoPro', 'zoom-oauth.json'), [IO.Path]::Combine($ownerRoaming, 'tokens', 'zoom-oauth.json'))) {
+    $bad = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -ZoomTokenPath $owned
+    $p = @(Test-DrillOwnerDataIsolation -Environment $bad -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
+    Assert (@($p | Where-Object { $_ -match 'COREVIDEO_ZOOM_TOKEN_PATH' }).Count -eq 1) "an owner token ($owned) was accepted: $($p -join '; ')"
+  }
+  $relative = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -ZoomTokenPath 'zoom-oauth.json'
+  Assert (@(Test-DrillOwnerDataIsolation -Environment $relative -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming | Where-Object { $_ -match 'COREVIDEO_ZOOM_TOKEN_PATH' -and $_ -match 'absolute' }).Count -eq 1) 'a relative token path was accepted'
+  Assert (-not (Get-Command Get-DrillOwnerZoomTokenPath -ErrorAction SilentlyContinue)) 'the owner-token helper still exists'
 }
-Check 'fix round 2: the shell must know the app-folder override, and the token overrides for a meeting run' {
+Check 'fix round 3: every override must be an absolute, non-blank path' {
+  $out = Join-Path $temp 'drill-abs'
+  $iso = New-DrillIsolatedProfile -Out $out
+  foreach ($bad in '   ', 'relative\app', '\rooted-no-drive') {
+    $e = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso; $e.COREVIDEO_APP_DATA_DIR = $bad
+    $p = @(Test-DrillOwnerDataIsolation -Environment $e -Out $out -OwnerLocalAppData (Join-Path $temp 'ol') -OwnerAppData (Join-Path $temp 'or'))
+    Assert (@($p | Where-Object { $_ -match '^COREVIDEO_APP_DATA_DIR' }).Count -ge 1) "'$bad' accepted: $($p -join '; ')"
+  }
+}
+Check 'fix round 3: the drill''s sign-in is judged from its own file; missing, cleared or damaged means sign in again' {
+  $dir = Join-Path $temp 'signin'; $null = New-Item -ItemType Directory -Path $dir -Force
+  $file = Join-Path $dir 'zoom-oauth.json'
+  Assert (-not (Test-DrillZoomSignIn -Path $file)) 'a missing file counted as signed in'
+  [IO.File]::WriteAllText($file, '{}')   # what the app leaves after invalid_grant (ClearAsync)
+  Assert (-not (Test-DrillZoomSignIn -Path $file)) 'a cleared file counted as signed in'
+  [IO.File]::WriteAllText($file, 'not json')
+  Assert (-not (Test-DrillZoomSignIn -Path $file)) 'a damaged file counted as signed in'
+  [IO.File]::WriteAllText($file, '{"AccessToken":"dpapi:a","RefreshToken":"dpapi:r","ExpiresAt":1}')
+  Assert (Test-DrillZoomSignIn -Path $file) 'a signed-in file was refused'
+  Assert ((Get-DrillZoomSignInNeeded -Path $file) -eq $null) 'a signed-in file needs sign-in'
+  Remove-Item $file
+  $msg = Get-DrillZoomSignInNeeded -Path $file
+  Assert ($msg -match '-SignInZoom' -and $msg -match [regex]::Escape($file)) "message: $msg"
+}
+Check 'fix round 3: the owner''s crashes listing is compared by metadata only; a change is reported, nothing deleted' {
+  $crashes = Join-Path $temp 'owner-crashes'
+  Assert (@(Get-DrillFolderListing -Path $crashes).Count -eq 0) 'a missing folder lists entries'
+  $null = New-Item -ItemType Directory -Path $crashes -Force
+  [IO.File]::WriteAllBytes((Join-Path $crashes 'old.dmp'), [byte[]](1..4))
+  $before = @(Get-DrillFolderListing -Path $crashes)
+  Assert (@(Compare-DrillFolderListing -Before $before -After @(Get-DrillFolderListing -Path $crashes)).Count -eq 0) 'an unchanged folder reported a change'
+  [IO.File]::WriteAllBytes((Join-Path $crashes 'CoreVideoPro.WinUI.exe.1234.dmp'), [byte[]](1..8))
+  $changes = @(Compare-DrillFolderListing -Before $before -After @(Get-DrillFolderListing -Path $crashes))
+  Assert ($changes.Count -eq 1 -and $changes[0] -match '^added CoreVideoPro\.WinUI\.exe\.1234\.dmp') ($changes -join '; ')
+  Assert (Test-Path (Join-Path $crashes 'CoreVideoPro.WinUI.exe.1234.dmp')) 'the new dump was deleted'
+  Assert ((Get-DrillOwnerCrashFolder -OwnerLocalAppData 'C:\Users\x\AppData\Local') -eq 'C:\Users\x\AppData\Local\CoreVideoPro\crashes') 'owner crash folder path'
+}
+Check 'fix round 3: the shell must know the app-folder override, and the token override for a meeting run' {
   $dir = Join-Path $temp 'install2'; $null = New-Item -ItemType Directory -Path $dir -Force
   $dll = Join-Path $dir 'CoreVideoPro.WinUI.dll'
   $old = @($script:DrillIsolationVariables | Where-Object { $_ -ne 'COREVIDEO_APP_DATA_DIR' }) -join ' '
   [IO.File]::WriteAllBytes($dll, [Text.Encoding]::Unicode.GetBytes("MZ $old"))
   Assert ((@(Test-DrillIsolationSupport -ShellDll $dll) -join ',') -eq 'COREVIDEO_APP_DATA_DIR') 'a shell without the app-folder override was accepted'
-  [IO.File]::WriteAllBytes((Join-Path $dir 'CoreVideoPro.MediaCore.dll'), [Text.Encoding]::Unicode.GetBytes('COREVIDEO_APP_DATA_DIR COREVIDEO_ZOOM_TOKEN_PATH'))
+  [IO.File]::WriteAllBytes((Join-Path $dir 'CoreVideoPro.MediaCore.dll'), [Text.Encoding]::Unicode.GetBytes('COREVIDEO_APP_DATA_DIR'))
   Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq 0) 'the override in MediaCore was not found'
-  Assert ((@(Test-DrillIsolationSupport -ShellDll $dll -ZoomToken) -join ',') -eq 'COREVIDEO_ZOOM_TOKEN_READ_ONLY') 'a meeting run without the read-only token override was accepted'
+  Assert ((@(Test-DrillIsolationSupport -ShellDll $dll -ZoomToken) -join ',') -eq 'COREVIDEO_ZOOM_TOKEN_PATH') 'a meeting run without the token override was accepted'
 }
 Check 'the drill never names a file in the owner''s CoreVideoPro folder' {
   foreach ($file in 'outputs-drill.ps1', 'outputs-drill-lib.ps1') {

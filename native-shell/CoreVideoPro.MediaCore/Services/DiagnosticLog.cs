@@ -51,7 +51,8 @@ public static class DiagnosticLog
     public static string ResolveLogPath(string fileName) =>
         ResolvePath(ResolveRoot(_verificationDirectory, IsTestHost,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath(),
-            Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable)), fileName, IsTestHost, Session);
+            // An invalid override throws here (Write swallows it): a log never lands beside the install or in the owner's folder instead.
+            CoreVideoAppData.ValidatedOverride()), fileName, IsTestHost, Session);
 
     public static void Write(string fileName, string message)
     {

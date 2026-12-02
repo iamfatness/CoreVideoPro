@@ -20,13 +20,17 @@
   and finalized before WM_CLOSE (the shell's close guard would otherwise prompt
   and activate its window).
 
-  Owner data (final review I6 and fix round 2, owner rule "probes and tests
-  never touch real settings"): neither the drill nor the app it launches writes
-  anything in the owner's %LOCALAPPDATA%\CoreVideoPro, and the drill script reads
-  nothing there. The one owner read: with -RemoteIds the app reads the owner's
-  zoom-oauth.json READ-ONLY to join the meeting (Sign in with Zoom is required
-  to join; COREVIDEO_ZOOM_TOKEN_READ_ONLY=1 keeps a refreshed token in memory and
-  never writes the file). It launches the app on a fresh profile
+  Owner data (final review I6, fix rounds 2 and 3, owner rule "probes and
+  tests never touch real settings"): neither the drill nor the app it launches
+  reads or writes the owner's settings, logs, meetings or Zoom sign-in in
+  %LOCALAPPDATA%\CoreVideoPro. A meeting run (-RemoteIds) uses the drill's own
+  Zoom sign-in (D:\CoreVideo-QA\drill-credentials\zoom-oauth.json by default,
+  -ZoomCredentialFolder), created once with -SignInZoom and refreshed in place;
+  without it a meeting run refuses before launch. The one exception the drill
+  cannot redirect: a crash dump Windows writes during the run lands in the
+  owner's crashes folder (the installer's WER LocalDumps), so the drill compares
+  that folder's listing (metadata only) before and after and reports any change
+  loudly in drill.json; it never deletes. It launches the app on a fresh profile
   in <Out>\profile, seeded from scripts\qa\outputs-drill-profile
   (New-DrillIsolatedProfile): LOCALAPPDATA, APPDATA and WEBVIEW2_USER_DATA_FOLDER
   point there for the core and its children, and the shell's own stores
@@ -84,7 +88,11 @@ param(
   [switch]$SkipStream,
   [switch]$SkipVirtualCamera,
   [int]$ProbeMaxSessions = 0,
-  [switch]$GraphicsFtb
+  [switch]$GraphicsFtb,
+  # Fix round 3: the drill's own Zoom sign-in (never the owner's). -SignInZoom opens the isolated app once so the
+  # owner can sign the drill in to Zoom by hand; no output starts and nothing is judged.
+  [switch]$SignInZoom,
+  [string]$ZoomCredentialFolder = 'D:\CoreVideo-QA\drill-credentials'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
@@ -196,6 +204,36 @@ $InstallRoot = (Resolve-Path -LiteralPath $InstallRoot).Path
 $launcher = Join-Path $InstallRoot 'StartCoreVideo.cmd'
 $shellExe = Join-Path $InstallRoot 'CoreVideoPro.WinUI.exe'
 foreach ($required in $launcher, $shellExe) { if (-not (Test-Path -LiteralPath $required)) { throw "Not an installed app folder (missing $required)" } }
+$zoomTokenPath = Get-DrillZoomTokenPath -CredentialFolder $ZoomCredentialFolder
+if ($SignInZoom) {
+  # One-time sign-in (fix round 3): the isolated app opens in a normal window with the drill's token file; the owner signs in
+  # with Zoom by hand and closes the app. The browser's callback reaches this isolated instance by redirected activation.
+  $signInMissing = @(Test-DrillIsolationSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll') -ZoomToken)
+  if ($signInMissing.Count) { throw ('This install cannot sign the drill in on an isolated profile (it does not honour: ' + ($signInMissing -join ', ') + ').') }
+  $null = New-Item -ItemType Directory -Path $ZoomCredentialFolder -Force
+  $signInOut = Join-Path $ZoomCredentialFolder ('signin-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  $signInProfile = New-DrillIsolatedProfile -Out $signInOut
+  $signInEnvironment = Get-DrillLaunchEnvironment -Out $signInOut -IsolatedProfile $signInProfile -ZoomTokenPath $zoomTokenPath
+  $signInProblems = @(Test-DrillOwnerDataIsolation -Environment $signInEnvironment -Out $signInOut -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+  if ($signInProblems.Count) { throw ('Owner-data guard: the sign-in launch would not be isolated; nothing was started: ' + ($signInProblems -join '; ')) }
+  $signInApp = Invoke-DrillWithEnvironment -Names $script:DrillLaunchEnvironmentNames -Values $signInEnvironment -Action {
+    $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+      $found = @(Get-Process CoreVideoPro.WinUI -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shellExe })
+      if ($found.Count -eq 1) { return $found[0] }
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'StartCoreVideo.cmd did not start the installed app' }
+      Start-Sleep -Milliseconds 300
+    } while ($true)
+  }
+  Write-Host "Sign the drill in to Zoom: in the CoreVideo Pro window that opened, open Zoom and press Sign in with Zoom, finish in the browser, then close the app. The sign-in is saved to $zoomTokenPath (never your own sign-in)."
+  $null = $signInApp.WaitForExit(1800000)
+  if (-not $signInApp.HasExited) { throw 'The sign-in app is still open after 30 minutes; close it and run -SignInZoom again.' }
+  if ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath) { throw "No Zoom sign-in was saved. $needed" }
+  Write-Host "The drill is signed in to Zoom ($zoomTokenPath). Meeting runs (-RemoteIds) will use it."
+  exit 0
+}
+if ($RemoteIds.Count -and ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath)) { throw $needed }
 $python = (Get-Command python -ErrorAction Stop).Source
 $node = (Get-Command node -ErrorAction Stop).Source
 $ffprobe = (Get-Command ffprobe -ErrorAction Stop).Source
@@ -241,9 +279,9 @@ $null = New-Item -ItemType Directory -Path $Out -Force
 $Out = (Resolve-Path -LiteralPath $Out).Path
 # The app's whole profile for this run, seeded from the drill template (final review I6).
 $isolatedProfile = New-DrillIsolatedProfile -Out $Out
-# A meeting join needs the owner's Zoom sign-in: named for a read-only read by the app, never opened by the drill.
-$readOnlyZoomToken = if ($RemoteIds.Count) { Get-DrillOwnerZoomTokenPath -OwnerLocalAppData $env:LOCALAPPDATA } else { $null }
-$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ReadOnlyZoomTokenPath $readOnlyZoomToken) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+# A meeting join uses the drill's own Zoom sign-in (fix round 3); a local run names no token.
+$drillZoomToken = if ($RemoteIds.Count) { $zoomTokenPath } else { $null }
+$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
 if ($isolationProblems.Count) { throw ('Owner-data guard: the launch would not be isolated; nothing was started: ' + ($isolationProblems -join '; ')) }
 if ($GraphicsFtb) {
   # The drill's own graphics document and asset cache; the launch points the app here (Get-DrillLaunchEnvironment).
@@ -297,9 +335,11 @@ $drill = [ordered]@{
   tools = [ordered]@{ python = $python; node = $node; ffmpeg = $decodeFfmpeg; ffprobe = $ffprobe; sinkFfmpeg = $sinkFfmpeg; cameraReceiver = $CameraReceiver }
   isolation = [ordered]@{ profile = $isolatedProfile.Root; template = $isolatedProfile.Template; localAppData = $isolatedProfile.LocalAppData
     appData = $isolatedProfile.AppData; preferences = $isolatedProfile.PreferencesPath; mediaBin = $isolatedProfile.MediaBinRoot
-    appDataRoot = $isolatedProfile.AppDataRoot; zoomTokenReadOnly = $readOnlyZoomToken
-    rule = $(if ($readOnlyZoomToken) { 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): nothing is written in the owner''s %LOCALAPPDATA%\CoreVideoPro and the drill script reads nothing there. The one owner read: the app reads zoom-oauth.json read-only to join the meeting (COREVIDEO_ZOOM_TOKEN_READ_ONLY=1; a refreshed token is kept in memory and never written).' }
-             else { 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): nothing in the owner''s %LOCALAPPDATA%\CoreVideoPro is read or written by the drill or the app.' }) }
+    appDataRoot = $isolatedProfile.AppDataRoot; drillZoomToken = $drillZoomToken
+    ownerCrashFolder = (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA)
+    rule = 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): neither the drill nor the app reads or writes the owner''s settings, logs, meetings or Zoom sign-in in %LOCALAPPDATA%\CoreVideoPro.' +
+      $(if ($drillZoomToken) { ' The meeting join uses the drill''s own Zoom sign-in (drillZoomToken), never the owner''s.' } else { ' No Zoom sign-in is used.' }) +
+      ' Exception: a crash dump Windows writes during the run lands in the owner''s crashes folder (installer WER LocalDumps); its listing (metadata only) is compared before and after, see ownerCrashCheck.' }
   notes = $notes; startedUtc = [DateTime]::UtcNow.ToString('o')
   operator = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
@@ -317,7 +357,7 @@ foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentV
 $self = [Diagnostics.Process]::GetCurrentProcess()
 $savedPriority = $self.PriorityClass
 $app = $null; $sink = $null; $receiver = $null; $stagedClip = $null; $ndiReceivers = @()
-$measured = $false; $failure = $null; $safe = $false
+$measured = $false; $failure = $null; $safe = $false; $ownerCrashListed = $false; $ownerCrashBefore = @()
 Add-Type 'using System;using System.Runtime.InteropServices; public static class DrillPowerRequest { [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); }'
 try {
   # Children inherit IDLE/BELOW_NORMAL from their parent, so the drill runs at
@@ -356,7 +396,11 @@ try {
   # Launch through StartCoreVideo.cmd with the QA counters, the trace path and
   # the isolated profile, plus the drill's graphics document with -GraphicsFtb
   # (all fixed at launch, and put back as soon as the app is found).
-  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ReadOnlyZoomTokenPath $readOnlyZoomToken
+  # The owner's crashes folder, metadata only, before the launch (a crash dump Windows writes there is the one thing the drill
+  # cannot redirect; it is reported after the app exits, never deleted).
+  $ownerCrashBefore = @(Get-DrillFolderListing -Path (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA))
+  $ownerCrashListed = $true
+  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken
   $app = Invoke-DrillWithEnvironment -Names $envNames -Values $launchEnvironment -Action {
     $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -WindowStyle Hidden -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -394,7 +438,12 @@ try {
   if ($webcamMissing.Count) { throw ($webcamMissing -join '; ') }
 
   # Workload (Prepare-LiveWorkload.ps1).
-  if ($plan.RemoteIds.Count -and $e.snapshot.meetingState -ne 'in_meeting') { Invoke-DrillAction 'zoom.join' @($MeetingUrl); Write-DrillLog 'Joining the meeting' }
+  if ($plan.RemoteIds.Count -and $e.snapshot.meetingState -ne 'in_meeting') {
+    # A refused join is most often an expired or revoked drill sign-in (the app clears it after invalid_grant): say the one step.
+    try { Invoke-DrillAction 'zoom.join' @($MeetingUrl) }
+    catch { throw ("The meeting join was refused ($($_.Exception.Message)). " + $(if ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath) { $needed } else { "If the drill's Zoom sign-in has expired, run scripts\qa\outputs-drill.ps1 -SignInZoom once." })) }
+    Write-DrillLog 'Joining the meeting'
+  }
   # Scene auto-take is disabled by the first-release policy; no legacy command is advertised.
   Invoke-DrillAction 'automation.autoAssignInputs.set' @($false)
   if ($plan.EngineRequired) { Invoke-DrillAction 'transport.engine.set' @($true) }
@@ -771,6 +820,18 @@ try {
   if ($app -and -not $app.HasExited) {
     Write-DrillLog 'Waiting up to 10 min for the app to exit (close it yourself if it asked a question)'
     $null = $app.WaitForExit(600000)
+  }
+  if ($ownerCrashListed) {
+    # Metadata only; nothing is deleted. A change means Windows wrote a crash dump of this run into the owner's folder.
+    $ownerCrashChanges = @(Compare-DrillFolderListing -Before $ownerCrashBefore -After @(Get-DrillFolderListing -Path (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA)))
+    $drill.ownerCrashCheck = [ordered]@{ folder = (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA); unchanged = ($ownerCrashChanges.Count -eq 0)
+      changes = $ownerCrashChanges; checkedUtc = [DateTime]::UtcNow.ToString('o')
+      note = $(if ($ownerCrashChanges.Count) { 'OWNER FOLDER CHANGED: a crash dump from this run is in the owner''s crashes folder. Nothing was deleted; the owner decides.' } else { 'unchanged' }) }
+    try { Write-DrillJson $drill 'drill.json' } catch { }
+    if ($ownerCrashChanges.Count) {
+      Write-DrillLog ('!!! OWNER CRASHES FOLDER CHANGED during the run (nothing deleted): ' + ($ownerCrashChanges -join '; '))
+      Write-Host "!!! The owner's crashes folder changed during the drill: $($ownerCrashChanges -join '; ')" -ForegroundColor Red
+    } else { Write-DrillLog "Owner crashes folder unchanged (metadata only)" }
   }
   if ($stagedClip) {
     try { Remove-DrillMediaClip -Path $stagedClip; Write-DrillLog 'Motion clip removed from the isolated media bin' }

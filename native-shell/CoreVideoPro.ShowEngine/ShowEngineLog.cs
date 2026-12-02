@@ -25,13 +25,20 @@ public sealed class ShowEngineLog
     {
         // COREVIDEO_APP_DATA_DIR (CoreVideoAppData.RootVariable in MediaCore, which this project does not reference) moves the app
         // folder for an isolated run such as the outputs drill.
-        _path = path ?? Path.Combine(
-            Environment.GetEnvironmentVariable("COREVIDEO_APP_DATA_DIR") is { Length: > 0 } root ? root
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro"),
-            "show-engine.log");
+        _path = path ?? Path.Combine(AppFolder(Environment.GetEnvironmentVariable("COREVIDEO_APP_DATA_DIR")), "show-engine.log");
     }
 
     public string FilePath => _path;
+
+    /// <summary>The same rule as CoreVideoAppData (fix round 3): unset means the app folder; set means an absolute path, else refused.</summary>
+    public static string AppFolder(string? overrideRoot)
+    {
+        if (string.IsNullOrEmpty(overrideRoot))
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro");
+        if (string.IsNullOrWhiteSpace(overrideRoot) || !Path.IsPathFullyQualified(overrideRoot))
+            throw new InvalidOperationException($"COREVIDEO_APP_DATA_DIR must be an absolute path, not '{overrideRoot}'.");
+        return overrideRoot;
+    }
 
     /// <summary>Append one line. Never throws — a log that fails must not take the show with it.</summary>
     public void Append(string line)

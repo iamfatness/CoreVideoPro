@@ -12,12 +12,13 @@ public sealed class AppDataEnvironmentCollection;
 [Collection("AppDataEnvironment")]
 public sealed class CoreVideoAppDataTests
 {
+    private const string BS = "\\";
+
     [Fact]
     public void TheRootIsTheOverrideWhenSetAndTheAppFolderOtherwise()
     {
         var local = Path.Combine(Path.GetTempPath(), "fake-local");
         Assert.Equal(Path.Combine(local, "CoreVideoPro"), CoreVideoAppData.ResolveRoot(null, local));
-        Assert.Equal(Path.Combine(local, "CoreVideoPro"), CoreVideoAppData.ResolveRoot(" ", local));
         var isolated = Path.Combine(Path.GetTempPath(), "drill", "app");
         Assert.Equal(isolated, CoreVideoAppData.ResolveRoot(isolated, local));
         Assert.Equal(isolated, DiagnosticLog.ResolveRoot(null, isTestHost: false, local, Path.GetTempPath(), isolated));
@@ -43,7 +44,7 @@ public sealed class CoreVideoAppDataTests
                 ["update dismissal"] = DismissedUpdateVersionStore.DefaultStorePath(),
                 ["zoom token"] = FileZoomTokenStore.DefaultTokenStorePath(),
                 ["crash folder"] = CrashDumpScanner.InstallerCrashDumpDirectory(),
-                ["media bin"] = MediaBinClassifier.ResolveDefaultMediaRoot(null, "C:\\unused"),
+                ["media bin"] = MediaBinClassifier.ResolveDefaultMediaRoot(null, "C:\\unused", isolated),
             };
             foreach (var (name, path) in paths)
                 Assert.True(path.StartsWith(isolated, StringComparison.OrdinalIgnoreCase), $"{name} resolves to {path}, not under {isolated}");
@@ -60,28 +61,63 @@ public sealed class CoreVideoAppDataTests
         }
     }
 
+    // Fix round 3 (re-review 1): the read-only owner-token mode is gone. A meeting run uses a drill-owned token file, written normally.
     [Fact]
-    public async Task AReadOnlyTokenStoreReadsTheFileButNeverWritesIt()
+    public async Task TheTokenStoreWritesARefreshedTokenToItsOwnFile()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"cvp-token-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "zoom-oauth.json");
         try
         {
-            // A legacy plaintext file would normally be re-saved encrypted on load; read-only must not.
-            await File.WriteAllTextAsync(file, JsonSerializer.Serialize(new { AccessToken = "a1", RefreshToken = "r1", ExpiresAt = 5L }));
-            var before = await File.ReadAllBytesAsync(file);
-            var store = new FileZoomTokenStore(file, encrypt: s => "enc:" + s, decrypt: s => s) { ReadOnly = true };
-
-            var loaded = await store.LoadAsync();
-            Assert.Equal("a1", loaded?.AccessToken);
+            var store = new FileZoomTokenStore(file);
             await store.SaveAsync(new ZoomOAuthTokens { AccessToken = "a2", RefreshToken = "r2", ExpiresAt = 9 });
-            Assert.Equal("a2", (await store.LoadAsync())?.AccessToken);   // the refreshed token lives in memory for the run
-            await store.ClearAsync();
-            Assert.Null(await store.LoadAsync());
-
-            Assert.Equal(before, await File.ReadAllBytesAsync(file));     // the file was never written
+            Assert.Equal("r2", (await new FileZoomTokenStore(file).LoadAsync())?.RefreshToken);
+            Assert.Null(typeof(FileZoomTokenStore).GetProperty("ReadOnly"));
+            Assert.Null(typeof(FileZoomTokenStore).GetField("ReadOnlyVariable"));
         }
-        finally { Directory.Delete(dir, true); }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    // Fix round 3 (re-review 3): an override must be an absolute path; blank or relative is refused loudly, never used and never ignored.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", true)]
+    [InlineData("relative" + BS + "app", true)]
+    [InlineData(BS + "rooted-no-drive", true)]
+    [InlineData("C:" + BS + "drill" + BS + "app", false)]
+    public void AnOverrideMustBeAnAbsolutePath(string? value, bool refused)
+    {
+        var refusal = CoreVideoAppData.OverrideRefusal(CoreVideoAppData.RootVariable, value);
+        Assert.Equal(refused, refusal is not null);
+        if (refused) Assert.Contains(CoreVideoAppData.RootVariable, refusal);
+    }
+
+    [Theory]
+    [InlineData(CoreVideoAppData.RootVariable)]
+    [InlineData(FileZoomTokenStore.PathVariable)]
+    public void ABlankOrRelativeOverrideRefusesStartupAndIsNeverUsed(string variable)
+    {
+        var previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            foreach (var bad in new[] { "   ", "relative-folder" })
+            {
+                Environment.SetEnvironmentVariable(variable, bad);
+                var refusal = CoreVideoAppData.StartupRefusal();
+                Assert.NotNull(refusal);
+                Assert.Contains(variable, refusal);
+                if (variable == CoreVideoAppData.RootVariable)
+                {
+                    Assert.Throws<InvalidOperationException>(() => CoreVideoAppData.Root);
+                    Assert.Throws<InvalidOperationException>(() => DiagnosticLog.ResolveLogPath("launch.log").Length);
+                }
+                Assert.Throws<InvalidOperationException>(() => FileZoomTokenStore.DefaultTokenStorePath());
+            }
+            Environment.SetEnvironmentVariable(variable, Path.Combine(Path.GetTempPath(), "cvp-ok"));
+            Assert.Null(CoreVideoAppData.StartupRefusal());
+        }
+        finally { Environment.SetEnvironmentVariable(variable, previous); }
     }
 }
+

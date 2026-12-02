@@ -9,6 +9,15 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Fix round 3: a blank or relative COREVIDEO_APP_DATA_DIR / COREVIDEO_ZOOM_TOKEN_PATH is refused before anything is read or written:
+        // it would write beside the install folder or, ignored, fall back to the owner's folder. No log folder is usable yet, so the
+        // refusal goes to stderr and to %TEMP%\CoreVideoPro-startup-refusal.txt, and the process exits 2.
+        if (CoreVideoPro.MediaCore.Services.CoreVideoAppData.StartupRefusal() is { } refusal)
+        {
+            try { Console.Error.WriteLine(refusal); } catch { }
+            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "CoreVideoPro-startup-refusal.txt"), $"[{DateTimeOffset.Now:O}] {refusal}{Environment.NewLine}"); } catch { }
+            Environment.Exit(2);
+        }
         try
         {
             var inspectProbe = args.Length == 2 && args[0] == "--verify-inspect-video";
