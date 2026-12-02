@@ -75,7 +75,9 @@
 #include "engine-command.h"
 #include "SubscriptionEvidenceLines.h"
 #include "end-other-meeting.h"
+#include "engine-quit-plan.h"
 #include <set>
+#include <signal.h>
 #include "engine-writer.h"
 #include "i420-content-range-tracker.h"
 #include "i420-even-frame.h"
@@ -130,6 +132,11 @@ static std::atomic<bool> g_running{true};
 // pings directly (same blind spot the pre-main-queue heartbeat always had);
 // afterwards pings go via the main queue so a hung main thread is detected.
 static std::atomic<bool> g_heartbeat_via_main_queue{false};
+
+// Quit path (engine-quit-plan.h). Main queue only. Declared here because the
+// meeting delegate resumes the quit when the SDK reports the meeting ended.
+static bool g_quit_awaiting_end = false;
+static void finish_quit(const char *why);
 
 // ── JSON helpers ─────────────────────────────────────────────────────────────
 // Deliberately identical to the ones in main.cpp so both engines parse the
@@ -670,6 +677,11 @@ static bool g_end_other_meeting = false;
     default:
         break;
     }
+
+    // A quit is waiting on this leave: resume it, but from a fresh main-queue
+    // turn so unInitSDK never runs inside the SDK's own callback stack.
+    if (g_quit_awaiting_end && engine_quit::meetingEnded(static_cast<int>(state)))
+        dispatch_async(dispatch_get_main_queue(), ^{ finish_quit("meeting_ended"); });
 }
 
 // ── Join-time prompt: this account is already in the meeting (#475) ─────────
@@ -2397,6 +2409,123 @@ static void ipc_teardown(IpcFd p2e, IpcFd e2p, const std::string &token)
     unlink(ipc_sock_e2p(token).c_str());
 }
 
+// ── Quit ─────────────────────────────────────────────────────────────────────
+// The order lives in engine-quit-plan.h (tested without the SDK); this runs it.
+// Before this, every quit went straight to unInitSDK + exit(0) and never left
+// the meeting, leaving a ghost participant until Zoom's server timed it out.
+//
+// The wait for the ended state is NOT a blocking loop on the main thread: the
+// SDK's status callback is delivered on this run loop, so blocking it would
+// guarantee the wait always times out. Instead the sequence stops at
+// AwaitMeetingEnded and resumes from either the delegate (-onMeetingStatusChange:
+// with Ended/Failed/Idle) or a dispatch_after deadline, whichever comes first.
+// finish_quit is idempotent. Main queue only.
+static IpcFd g_quit_p2e = kIpcInvalidFd;
+static IpcFd g_quit_e2p = kIpcInvalidFd;
+static std::string g_quit_token;
+static std::vector<engine_quit::QuitStep> g_quit_steps;
+static size_t g_quit_next = 0;
+static bool g_quit_started = false;
+
+static const char *quit_trigger_name(engine_quit::QuitTrigger trigger)
+{
+    switch (trigger) {
+    case engine_quit::QuitTrigger::QuitCommand: return "quit";
+    case engine_quit::QuitTrigger::PeerClosed:  return "peer_closed";
+    case engine_quit::QuitTrigger::Signal:      return "signal";
+    }
+    return "unknown";
+}
+
+static void arm_quit_deadline(int wait_ms)
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 static_cast<int64_t>(wait_ms) * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{ finish_quit("leave_wait_deadline"); });
+}
+
+// Runs steps from g_quit_next until the sequence ends (exit) or reaches the
+// asynchronous wait.
+static void run_quit_steps()
+{
+    using engine_quit::QuitStep;
+    while (g_quit_next < g_quit_steps.size()) {
+        const QuitStep step = g_quit_steps[g_quit_next++];
+        switch (step) {
+        case QuitStep::StopComms:
+            // Comms first, while IPC is still open (it writes debug lines):
+            // stops the timer, releases the bank, joins the audio worker
+            // (Windows main.cpp runs EngineComms::shutdown before Leave).
+            EngineCommsMac::instance().shutdown();
+            break;
+        case QuitStep::StopRawMedia:
+            // ZoomISO teardown rule, as Windows: renderers go before the SDK.
+            handle_stop_media("shutdown");
+            break;
+        case QuitStep::LeaveMeeting: {
+            ZoomSDKMeetingService *svc = meeting_service();
+            if (svc) [svc leaveMeetingWithCmd:LeaveMeetingCmd_Leave];
+            EngineIpc::write(R"({"cmd":"debug","stage":"quit_leave_sent"})");
+            break;
+        }
+        case QuitStep::AwaitMeetingEnded: {
+            // The leave may already have completed synchronously.
+            ZoomSDKMeetingService *svc = meeting_service();
+            if (!svc || engine_quit::meetingEnded(static_cast<int>([svc getMeetingStatus])))
+                break;
+            g_quit_awaiting_end = true;
+            return; // resumed by finish_quit
+        }
+        case QuitStep::StopHeartbeat:
+            // Before the sockets close, or the heartbeat can write into a
+            // descriptor teardown already closed (and the process reused).
+            g_running.store(false, std::memory_order_release);
+            break;
+        case QuitStep::CloseIpc:
+            ipc_teardown(g_quit_p2e, g_quit_e2p, g_quit_token);
+            g_quit_p2e = g_quit_e2p = kIpcInvalidFd;
+            break;
+        case QuitStep::UnInitSdk:
+            [[ZoomSDK sharedSDK] unInitSDK];
+            break;
+        case QuitStep::Exit:
+            exit(0);
+        }
+    }
+}
+
+static void finish_quit(const char *why)
+{
+    if (!g_quit_awaiting_end) return; // not waiting, or already resumed
+    g_quit_awaiting_end = false;
+    EngineIpc::write(std::string(R"({"cmd":"debug","stage":"quit_leave_done","why":")") +
+                     why + "\"}");
+    run_quit_steps();
+}
+
+static void begin_quit(engine_quit::QuitTrigger trigger)
+{
+    const int wait_ms = engine_quit::leaveWaitMs(trigger);
+    if (g_quit_started) {
+        // A second trigger (typically the core's SIGTERM right behind its quit)
+        // may only SHORTEN the wait: whichever deadline fires first resumes.
+        if (g_quit_awaiting_end) arm_quit_deadline(wait_ms);
+        return;
+    }
+    g_quit_started = true;
+    ZoomSDKMeetingService *svc = meeting_service();
+    const int status = svc ? static_cast<int>([svc getMeetingStatus]) : 0;
+    const bool leave = engine_quit::needsLeave(svc != nil, status);
+    EngineIpc::write(std::string(R"({"cmd":"debug","stage":"quit_begin","trigger":")") +
+                     quit_trigger_name(trigger) + R"(","meeting_status":)" +
+                     std::to_string(status) + R"(,"leave":)" +
+                     (leave ? "true" : "false") + "}");
+    g_quit_steps = engine_quit::quitSequence(leave);
+    g_quit_next = 0;
+    run_quit_steps();
+    if (g_quit_awaiting_end) arm_quit_deadline(wait_ms);
+}
+
 int main(int argc, char **argv)
 {
     // Per-instance IPC token from the parent (ZoomEngineProcessClient). Isolates
@@ -2412,7 +2541,35 @@ int main(int argc, char **argv)
     if (!ipc_setup(p2e, e2p, ipc_token))
         return 1;
     EngineIpc::init(e2p); // must be called before any writes
+    g_quit_p2e = p2e;
+    g_quit_e2p = e2p;
+    g_quit_token = ipc_token;
     trace_engine_stage("main:ipc_ready");
+
+    // The core closes its end right after sending quit, so every line written
+    // during the leave wait goes to a dead socket. Default SIGPIPE would kill
+    // the engine on the first one — before the leave completes. With SIGPIPE
+    // ignored, write() returns EPIPE and EngineIpc::write reports false.
+    signal(SIGPIPE, SIG_IGN);
+
+    // SIGTERM/SIGINT run the same quit (leave first) instead of dying on the
+    // spot. The core's POSIX stop() sends SIGTERM immediately after quit and
+    // SIGKILLs ~1 s later, so a signal shortens the leave wait to fit
+    // (engine_quit::kSignalLeaveWaitMs). Handled on the main queue via a
+    // dispatch source, never in an async-signal context.
+    for (int sig : {SIGTERM, SIGINT}) {
+        signal(sig, SIG_IGN);
+        dispatch_source_t src = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_SIGNAL, static_cast<uintptr_t>(sig), 0,
+            dispatch_get_main_queue());
+        dispatch_source_set_event_handler(src, ^{
+            begin_quit(engine_quit::QuitTrigger::Signal);
+        });
+        dispatch_resume(src);
+        // Intentionally never released: lives for the process.
+        static std::vector<dispatch_source_t> keep;
+        keep.push_back(src);
+    }
 
     EngineIpc::write(R"({"cmd":"ready"})");
 
@@ -2449,7 +2606,9 @@ int main(int argc, char **argv)
     // stay in the Cocoa run loop so the SDK's delegate callbacks can be
     // delivered. Reading here and dispatching SDK work to the main queue is what
     // makes asynchronous auth possible at all.
-    std::thread reader([p2e, e2p, ipc_token]() {
+    std::thread reader([]() {
+        const IpcFd p2e = g_quit_p2e;
+        bool quit_command = false;
         std::string line;
         std::set<std::string> unknown_cmds_logged;
         while (ipc_read_line(p2e, line)) {
@@ -2467,8 +2626,10 @@ int main(int argc, char **argv)
             }
 
             const EngineCommand command = engine_parse_command(line);
-            if (command == EngineCommand::Quit)
+            if (command == EngineCommand::Quit) {
+                quit_command = true;
                 break;
+            }
 
             // Copy for the block: `line` is reused by the next read.
             const std::string msg = line;
@@ -2535,20 +2696,10 @@ int main(int argc, char **argv)
         }
 
         // Peer closed the socket or sent quit: unwind from the main thread,
-        // which owns the run loop.
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // Comms first, while IPC is still open (it writes debug lines):
-            // stops the timer, releases the bank, joins the audio worker
-            // (Windows main.cpp:1668 runs EngineComms::shutdown before Leave).
-            EngineCommsMac::instance().shutdown();
-            // Stop the heartbeat before closing the sockets, or it can write
-            // into a descriptor that teardown has already closed (and that the
-            // process may have handed to something else).
-            g_running.store(false, std::memory_order_release);
-            ipc_teardown(p2e, e2p, ipc_token);
-            [[ZoomSDK sharedSDK] unInitSDK];
-            exit(0);
-        });
+        // which owns the run loop. begin_quit leaves a joined meeting first.
+        const auto trigger = quit_command ? engine_quit::QuitTrigger::QuitCommand
+                                          : engine_quit::QuitTrigger::PeerClosed;
+        dispatch_async(dispatch_get_main_queue(), ^{ begin_quit(trigger); });
     });
     reader.detach();
 
