@@ -116,6 +116,18 @@ Start a recording first, then repeat with a stream running instead.
    ingest on the Mac.)
 3. Pass: each stream goes live and stays up using the bundled FFmpeg; the destination shows
    a clean picture and sound, in sync, with no stalls.
+4. While each stream is live, prove the bundled FFmpeg is the one running (quit any other
+   FFmpeg first):
+   `for p in $(pgrep -x ffmpeg); do lsof -a -p $p -d txt -Fn | grep '/ffmpeg$'; done`
+   Pass: at least one line prints, and every line is
+   `n/Applications/CoreVideo Pro.app/Contents/Resources/ffmpeg`. No output, or any other
+   path, is a fail.
+5. A broken FFmpeg must be reported, not hidden. Quit the app, then in a terminal:
+   `d=$(mktemp -d); printf '#!/bin/sh\nexit 1\n' > "$d/ffmpeg"; chmod +x "$d/ffmpeg"; COREVIDEO_FFMPEG_BIN_DIR="$d" "/Applications/CoreVideo Pro.app/Contents/MacOS/CoreVideoProShell"`
+   and start a stream. Pass: the destination never reads Live and shows a failure, and the app
+   keeps running. Quit and relaunch normally afterwards.
+   (The old "FFmpeg is missing" check is retired, for the owner to accept: the FFmpeg is now
+   sealed inside the signed app, and removing it to test would break the signature.)
 
 ## 10. 1080p60 frame delivery
 
@@ -206,9 +218,12 @@ not run them against a build without those tasks.
 
 1. Join a meeting with at least one guest sending HD video and put that guest on Program.
    While in the meeting run `bash scripts/qa/check-zoom-receive-resolution.sh`.
-2. Pass: the HD guest's `receiving=` size is above 640x360, and the `enable_hd_video` line
-   is present. Read the sizes: the script marks only sources below 360p as LOW, so an `ok`
-   at 640x360 is not a pass.
+2. Pass, both required:
+   - The HD guest's `receiving=` size is above 640x360. Read the sizes: the script marks only
+     sources below 360p as LOW, so an `ok` at 640x360 is not a pass.
+   - The line under "HD video evidence" shows `"stage":"enable_hd_video"` with `"code":0` and
+     `"enabled":true`. A `create_setting_service_failed` line, any other code, `"enabled":false`
+     or no line at all is a fail.
 3. With Virtual camera on, select "CoreVideo Pro Camera" (or your camera name) in another
    app on this Mac. Pass: it shows live Program.
 4. Assign a webcam to a show input. Pass: its multiview tile shows live video, as do Preview
@@ -228,10 +243,14 @@ not run them against a build without those tasks.
 4. **Pending #1290:** helper processes' SIGTERM default. macOS `ps` cannot show which signals
    a process ignores (`ps -o pid,sigignore` fails with "keyword not found"), so test the
    behaviour, in a throwaway session after step 2, never during a show: relaunch, join a test
-   meeting, start a stream, list the helpers with
-   `pgrep -fl 'corevideo-zoom-engine|corevideo-child-guard|Resources/ffmpeg'`, and send
-   `kill -TERM <pid>` to one helper at a time (restart the session as needed).
-   Pass: each exits within 2 seconds (`ps -p <pid>` lists nothing). After quitting,
+   meeting, start a stream, and share a screen from the second device. List the Zoom SDK
+   helpers and our own:
+   `pgrep -fl 'CoreVideo Pro.app/.*(aomhost|CptHost|airhost|capHost)'`
+   `pgrep -fl 'corevideo-zoom-engine|corevideo-child-guard|Resources/ffmpeg'`
+   Send `kill -TERM <pid>` to one helper at a time, the Zoom SDK helpers (`aomhost`,
+   `CptHost`, `airhost`, `capHost`) first (restart the session as needed).
+   Pass: each exits within 2 seconds (`ps -p <pid>` lists nothing). Record any of the four
+   Zoom helpers that never appeared as not observed, not as a pass. After quitting,
    `pgrep -fl 'CoreVideo Pro.app'` prints no app, core, engine or FFmpeg process (the camera
    extension may stay resident).
 
