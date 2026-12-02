@@ -76,9 +76,26 @@ internal static class GraphicsRailLook
         return button;
     }
 
+    /// <summary>Disabled rail buttons stay readable (3:1 or better): the theme's disabled text and fill are replaced with a mid grey on the control plate.</summary>
+    private static Brush DisabledText => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x8A, 0x94, 0x9C));
+
+    /// <summary>The rail's switch: the tally red when on (no theme blue anywhere in the rail), the hairline track when off.</summary>
+    public static ToggleSwitch TallySwitch(ToggleSwitch toggle)
+    {
+        var red = StudioBrushes.Air;
+        foreach (var key in new[] { "ToggleSwitchFillOn", "ToggleSwitchFillOnPointerOver", "ToggleSwitchFillOnPressed", "ToggleSwitchStrokeOn", "ToggleSwitchStrokeOnPointerOver", "ToggleSwitchStrokeOnPressed" })
+            toggle.Resources[key] = red;
+        var knob = new SolidColorBrush(Microsoft.UI.Colors.White);
+        foreach (var key in new[] { "ToggleSwitchKnobFillOn", "ToggleSwitchKnobFillOnPointerOver", "ToggleSwitchKnobFillOnPressed" }) toggle.Resources[key] = knob;
+        return toggle;
+    }
+
     /// <summary>Gives an existing button the rail's look (it keeps its content, handlers and names).</summary>
     public static Button Restyle(Button button)
     {
+        button.Resources["ButtonForegroundDisabled"] = DisabledText;
+        button.Resources["ButtonBackgroundDisabled"] = StudioBrushes.ControlFill;
+        button.Resources["ButtonBorderBrushDisabled"] = StudioBrushes.Border;
         button.FontSize = ControlSize; button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         button.Padding = new Thickness(10, 3, 10, 4); button.MinHeight = ControlHeight; button.MinWidth = 0;
         button.CornerRadius = new CornerRadius(ControlRadius);
@@ -95,6 +112,9 @@ internal static class GraphicsRailLook
         button.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1A, 0x12, 0x02));
         return button;
     }
+
+    /// <summary>The "Changed · Update" strip's fill under a tile caption (amber tint).</summary>
+    public static Brush ChangedTint => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x2B, 0x20, 0x0A));
 
     private static Brush Scrim => new SolidColorBrush(Windows.UI.Color.FromArgb(0xE6, 0x0A, 0x0B, 0x0C));
 

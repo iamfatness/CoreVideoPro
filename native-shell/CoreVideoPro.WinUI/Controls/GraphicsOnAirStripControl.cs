@@ -49,9 +49,47 @@ public sealed class GraphicsOnAirStripControl : UserControl
         ApplyBodyLayout(_body.ActualWidth);
     }
 
+    private readonly RailWrapPanel _chipsBelow = new() { HorizontalSpacing = 6, VerticalSpacing = 6, Visibility = Visibility.Collapsed, Tag = "pills-below" };
+    private bool _narrow;
+    private IReadOnlyList<UIElement> _lastWanted = [];
+
+    /// <summary>The width of the pill column beside the key preview, 0 until the first layout.</summary>
+    private double BesideWidth() => _lead is null || _body.ActualWidth <= 0 ? 0 : _body.ActualWidth - Math.Max(_lead.ActualWidth, _lead.DesiredSize.Width) - _body.ColumnSpacing;
+
+    /// <summary>I3: a pill that fits beside the preview stays there; one that cannot gets a full-width line under the preview (its name never truncates at
+    /// 380 or 560). At the 300 px minimum every pill sits under the preview and <see cref="PillLine"/> may squeeze the name first. Pills move between the
+    /// two panels only when their placement changes, so a refresh never rebuilds one under focus.</summary>
+    private void PlaceChips(IReadOnlyList<UIElement> wanted)
+    {
+        _lastWanted = wanted;
+        var beside = new List<UIElement>(); var below = new List<UIElement>();
+        var column = BesideWidth();
+        foreach (var chip in wanted)
+        {
+            if (_narrow || _lead is null || column <= 0) { beside.Add(chip); continue; }
+            chip.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            (chip.DesiredSize.Width > column + 0.5 ? below : beside).Add(chip);
+        }
+        foreach (var (panel, mine) in new[] { ((Panel)_chips, beside), (_chipsBelow, below) })
+            for (var i = panel.Children.Count - 1; i >= 0; i--) if (!mine.Contains(panel.Children[i])) panel.Children.RemoveAt(i);
+        foreach (var (panel, mine) in new[] { ((Panel)_chips, beside), (_chipsBelow, below) })
+            for (var i = 0; i < mine.Count; i++)
+            {
+                var at = panel.Children.IndexOf(mine[i]);
+                if (at == i) continue;
+                if (at < 0) panel.Children.Insert(i, mine[i]); else panel.Children.Move((uint)at, (uint)i);
+            }
+        var wantBelow = below.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_chipsBelow.Visibility != wantBelow) _chipsBelow.Visibility = wantBelow;
+        foreach (var view in _chipViews.Values) if (view.Line is { } line && line.SqueezeName != _narrow) { line.SqueezeName = _narrow; line.InvalidateMeasure(); }
+    }
+
     private void ApplyBodyLayout(double width)
     {
         var narrow = _lead is null || (width > 0 && width < NarrowWidth);
+        var changed = narrow != _narrow;
+        _narrow = narrow;
+        if (_lastWanted.Count > 0 || changed) PlaceChips(_lastWanted);
         if (_lead is not null) { Grid.SetRow(_lead, 0); Grid.SetColumn(_lead, 0); }
         var row = narrow && _lead is not null ? 1 : 0; var column = narrow ? 0 : 1; var span = narrow ? 2 : 1;
         if (Grid.GetRow(_pillsHost) != row) Grid.SetRow(_pillsHost, row);
@@ -80,6 +118,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
         public Dictionary<string, TextBlock> PersonLines { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<GraphicsStripItem> Members { get; set; } = [];
         public bool Armed { get; set; }
+        /// <summary>The pill's line, so the strip can let it squeeze the name at the 300 px minimum only.</summary>
+        public PillLine? Line { get; set; }
         public string PeopleSignature { get; set; } = ""; 
         public required TextBlock Refusal { get; init; }
         public List<Button> Gated { get; } = [];
@@ -131,6 +171,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         _body.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); _body.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _body.RowDefinitions.Add(new() { Height = GridLength.Auto }); _body.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _body.Children.Add(pills); Grid.SetColumn(pills, 1);
+        _body.Children.Add(_chipsBelow); Grid.SetRow(_chipsBelow, 1); Grid.SetColumnSpan(_chipsBelow, 2);
         _body.SizeChanged += (_, e) => ApplyBodyLayout(e.NewSize.Width);
         _verticalRoot.Children.Add(header); _verticalRoot.Children.Add(_body); _verticalRoot.Children.Add(_verticalAuto);
 
@@ -255,14 +296,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             desired.Add(view);
         }
         _chipViews.Clear(); foreach (var view in desired) _chipViews[view.Id] = view;
-        var wanted = desired.Select(v => (UIElement)v.Chip).ToList();
-        for (var i = _chips.Children.Count - 1; i >= 0; i--) if (!wanted.Contains(_chips.Children[i])) _chips.Children.RemoveAt(i);
-        for (var i = 0; i < wanted.Count; i++)
-        {
-            var at = _chips.Children.IndexOf(wanted[i]);
-            if (at == i) continue;
-            if (at < 0) _chips.Children.Insert(i, wanted[i]); else _chips.Children.Move((uint)at, (uint)i);
-        }
+        PlaceChips(desired.Select(v => (UIElement)v.Chip).ToList());
         _timed.Clear();
         foreach (var view in desired)
         {
@@ -402,7 +436,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
         var refusalLine = new TextBlock { FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Tag = "refusal", Visibility = Visibility.Collapsed };
         var alert = new TextBlock { Text = "!", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Tag = "pill-alert" };
         var view = new ChipView { Key = key, Id = id, Chip = chip, Item = item, Refusal = refusalLine, Members = members, Armed = isArmed, Alert = alert };
-        var line = new PillLine { VerticalAlignment = VerticalAlignment.Center };
+        var line = new PillLine { VerticalAlignment = VerticalAlignment.Center, SqueezeName = _narrow };
+        view.Line = line;
         line.Children.Add(isArmed ? new Ellipse { Width = 7, Height = 7, Stroke = accent, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center }
             : new Ellipse { Width = 7, Height = 7, Fill = accent, VerticalAlignment = VerticalAlignment.Center });
         var titleBlock = new TextBlock { Text = item.Label, FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text,
@@ -493,7 +528,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         return view;
     }
 
-    private const double PillHeight = 30, PillLabelMax = 150;
+    private const double PillHeight = 30, PillLabelMax = 200;
 
     private static Button Small(Button button)
     {
@@ -650,6 +685,8 @@ internal sealed class RailWrapPanel : Panel
 internal sealed class PillLine : Panel
 {
     private const double Gap = 6;
+    /// <summary>Only the 300 px minimum lets the name give up width (I3); at 380 and above a pill that does not fit beside the key preview wraps instead.</summary>
+    public bool SqueezeName { get; set; }
 
     protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available)
     {
@@ -661,7 +698,7 @@ internal sealed class PillLine : Panel
             width += child.DesiredSize.Width; height = Math.Max(height, child.DesiredSize.Height); shown++;
         }
         width += Math.Max(0, shown - 1) * Gap;
-        if (double.IsFinite(available.Width) && width > available.Width && Children.Count > 1 && Children[1] is FrameworkElement name)
+        if (SqueezeName && double.IsFinite(available.Width) && width > available.Width && Children.Count > 1 && Children[1] is FrameworkElement name)
         {
             var squeeze = Math.Max(24, name.DesiredSize.Width - (width - available.Width));
             name.Measure(new Windows.Foundation.Size(squeeze, available.Height));

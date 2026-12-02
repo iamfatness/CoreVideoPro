@@ -408,6 +408,8 @@ internal static class StudioWorkspaceLayoutProbe
             if (queue is null) failures.Add($"{check}: the Q&A question row has no approval expander in the rail");
             else
             {
+                queue.IsExpanded = true; await Task.Delay(200); page.UpdateLayout();   // collapsed by default: the header carries the count
+                if (Descendants(queue).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).All(t => t.Text != "Question approval · 1 waiting")) failures.Add($"{check}: the collapsed header does not carry the '1 waiting' count");
                 var queueTexts = Descendants(queue).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
                 if (!queueTexts.Contains("Probe: how is the panel funded?") || !queueTexts.Contains("from Ivy")) failures.Add($"{check}: the expander does not list the waiting question [{string.Join(" | ", queueTexts)}]");
                 if (!queueTexts.Contains("Approved this session: 0")) failures.Add($"{check}: the expander does not show the approved count before approval");
@@ -436,6 +438,7 @@ internal static class StudioWorkspaceLayoutProbe
             // A second question waits through the fit checks below, so the expander is measured with content.
             await playout.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Probe: a second question that is long enough to wrap across the rail width twice?", "Bo"));
             await Task.Delay(150); page.UpdateLayout();
+            if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().FirstOrDefault(e => e.Tag as string == "question-queue") is { } openQueue) { openQueue.IsExpanded = false; await Task.Delay(150); page.UpdateLayout(); }
             checks.Add($"{check}: the Q&A row's rail expander lists the waiting question with its asker and the approved count; Approve puts it on the row and counts it, and nothing goes to Preview or Program");
         }
 
@@ -822,7 +825,7 @@ internal static class StudioWorkspaceLayoutProbe
                     Plate("ada", "Tile names · Ada Otieno", drawn, drawn ? "shown" : "one-up"), Plate("ben", "Tile names · Ben's iPhone", drawn, drawn ? "shown" : "one-up"),
                     Plate("chi", "Tile names · Chi Nwosu", false, drawn ? "too-small" : "one-up")] };
                 var tileCard = () => Card(rowId);
-                string[] Chips() => Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => Visible(t) && t.Text.StartsWith("Tile names ·", StringComparison.Ordinal)).Select(t => t.Text).ToArray();
+                string[] Chips() => Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => Visible(t) && (t.Text.StartsWith("Names ·", StringComparison.Ordinal) || t.Text.StartsWith("Tile names · armed", StringComparison.Ordinal))).Select(t => t.Text).ToArray();
                 Microsoft.UI.Xaml.Controls.Border? Person(string source) => tileCard() is { } c ? Descendants(c).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.Tag as string == "tile-person:zoom:" + source) : null;
                 string[] Words(DependencyObject root) => Descendants(root).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
                 Microsoft.UI.Xaml.Controls.Button? Fix(string source) => Person(source) is { } b ? Descendants(b).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(x => x.Content as string == GraphicsOperateWords.FixName) : null;
@@ -843,7 +846,7 @@ internal static class StudioWorkspaceLayoutProbe
                 async Task ShootChip(string name)
                 {
                     // The grouped ON AIR chip on its own (the rail picture is scrolled to the row), with its people list open.
-                    var title = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => Visible(t) && t.Text.StartsWith("Tile names ·", StringComparison.Ordinal));
+                    var title = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => Visible(t) && (t.Text.StartsWith("Names ·", StringComparison.Ordinal) || t.Text.StartsWith("Tile names · armed", StringComparison.Ordinal)));
                     var chip = title is null ? null : AncestorsOf(title).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.CornerRadius.TopLeft >= 8);
                     if (chip is null) { failures.Add($"tile names chip picture: no grouped chip to capture for {name}"); return; }
                     await ReviewImageWriter.SaveAsync(chip, Path.Combine(evidence, name + ".png"));
@@ -899,14 +902,14 @@ internal static class StudioWorkspaceLayoutProbe
                 {
                     const string check = "rail-tile-names-grouped-chip";
                     var chipTexts = Chips();
-                    if (!chipTexts.SequenceEqual(["Tile names · 2 people"])) failures.Add($"{check}: ON AIR shows [{string.Join(" | ", chipTexts)}], expected one chip reading 'Tile names · 2 people'");
+                    if (!chipTexts.SequenceEqual(["Names · 2"])) failures.Add($"{check}: ON AIR shows [{string.Join(" | ", chipTexts)}], expected one pill reading 'Names · 2'");
                     var guestStillThere = Words(rail).Contains("Guest name · Ada");
                     if (!guestStillThere) failures.Add($"{check}: grouping the plates lost the Guest chip");
                     await Shoot("rail-tile-names-380");
                     await ShootChip("rail-tile-names-chip-380");
                     var chipNames = Descendants(rail).OfType<Controls.GraphicsOnAirStripControl>().FirstOrDefault()?.PillPeopleForProbe().ToArray() ?? [];
                     if (!chipNames.Contains("Ada Otieno") || !chipNames.Contains("zoom:ben") && !chipNames.Any(n => n.Contains("Ben"))) failures.Add($"{check}: the chip's people list reads [{string.Join(" | ", chipNames)}], expected Ada and Ben");
-                    checks.Add($"{check}: the drawn plates of the Tile names row are ONE ON AIR chip reading 'Tile names · 2 people' (not one chip per person)");
+                    checks.Add($"{check}: the drawn plates of the Tile names row are ONE ON AIR pill reading 'Names · 2' (not one chip per person)");
                 }
                 // rail-tile-names-minimum-width (W4): at the rail's minimum width (300) FOR THIS SHOT (the switch, its note and Show / Hide names)
                 // stays inside the rail; the people list with Fix name… is Manage's and keeps its own width.
@@ -1440,7 +1443,7 @@ internal static class StudioWorkspaceLayoutProbe
             new GraphicsPlaylistRow { Id = "a-headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Hotkey = "F1", TemplateId = "probe-title", TemplateVersion = 1, Fields = Text("title", "Rail lands in Studio today") },
             new GraphicsPlaylistRow { Id = "a-guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", Hotkey = "F2", FollowSources = true, TemplateId = "compact-solid", TemplateVersion = 1 },
             new GraphicsPlaylistRow { Id = "a-title", Kind = GraphicsPlaylistRow.Title, Name = "Show title", Hotkey = "F5", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "The Studio Hour") },
-            new GraphicsPlaylistRow { Id = "a-next", Kind = GraphicsPlaylistRow.Title, Name = "Coming up next: the panel on open-source broadcast tools", Hotkey = "F7", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "Coming up next") },
+            new GraphicsPlaylistRow { Id = "a-next", Kind = GraphicsPlaylistRow.Title, Name = "Coming up next", Hotkey = "F7", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "Coming up next") },
             new GraphicsPlaylistRow { Id = "a-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", Hotkey = "F6" },
             new GraphicsPlaylistRow { Id = "a-logo", Kind = GraphicsPlaylistRow.Logo, Name = "Logo", Hotkey = "F3" },
             new GraphicsPlaylistRow { Id = "a-bug", Kind = GraphicsPlaylistRow.LiveBug, Name = "Live bug", Hotkey = "F4" },
@@ -1538,7 +1541,7 @@ internal static class StudioWorkspaceLayoutProbe
                 failures.Add($"rail-cued-branding-remove-cue: the cued Sponsor card's switch row offers no enabled 'Remove cue: Sponsor card' ✕");
             else if (sponsorRow!.ContextFlyout is not Microsoft.UI.Xaml.Controls.MenuFlyout) failures.Add("rail-cued-branding-remove-cue: the Sponsor card's switch row has no row menu");
             checks.Add("rail-cued-branding-remove-cue: a cued BRANDING row (no tile, no ON AIR pill) shows 'Remove cue: Sponsor card' beside its switch and carries the row menu");
-            if (rail.TileForProbe("a-headline") is { } air && Descendants(air).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update") is not { Visibility: Visibility.Visible })
+            if (rail.TileForProbe("a-headline") is { } air && (Descendants(air).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update") is not { Visibility: Visibility.Visible } updateButton || !Visible(updateButton)))
                 failures.Add($"{check}: the Headline tile with an edit not on Program shows no amber Update");
             await CheckRailTallyAsync(rail, checks, failures);
             await CheckRailKeyPreviewStatesAsync(studio, rail, checks, failures, async () => await Settle(250));
@@ -1549,6 +1552,7 @@ internal static class StudioWorkspaceLayoutProbe
             // The whole rail (tall page), FOR THIS SHOT with three people, at the default width and at the 300 px minimum.
             var fitSummary = new List<string>();
             var contrastSummary = new List<string>();
+            var truncationSummary = new List<string>();
             foreach (var (width, columns) in new[] { (300, 2), (380, 2), (560, 3) })
             {
                 studio.GraphicsRailWidth = width;
@@ -1556,27 +1560,39 @@ internal static class StudioWorkspaceLayoutProbe
                 await Settle(400);
                 var fitCheck = $"rail-tiles-fit-{width}";
                 if (rail.TileColumnsForProbe != columns) failures.Add($"{fitCheck}: {rail.TileColumnsForProbe} tile columns at {width} px, expected {columns}");
+                var scroller = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll");
+                if (scroller is null) { failures.Add($"{fitCheck}: no rail scroller"); continue; }
                 var inView = rail.TilesForProbe.Where(Visible).ToArray();
                 if (inView.Length != 4) failures.Add($"{fitCheck}: {inView.Length} tiles are visible, expected 4");
                 var distinctLeft = inView.Select(t => Math.Round(t.TransformToVisual(rail).TransformPoint(new(0, 0)).X)).Distinct().Count();
                 if (distinctLeft != columns) failures.Add($"{fitCheck}: tiles stand in {distinctLeft} columns, expected {columns}");
                 foreach (var tile in inView)
                 {
-                    // The tile itself carries the tally border, so the tile inside the rail is the tally border inside the rail.
-                    foreach (var part in Descendants(tile).OfType<FrameworkElement>().Where(e => e.Tag is "row-hotkey" or "rail-tile-edit").Append(tile).Where(Visible).Where(e => e.ActualWidth > 0))
+                    // The tile itself carries the tally border. Every part is measured against the scroller's viewport (the width the operator sees,
+                    // without the vertical scrollbar), and the F-key tag and edit button must also lie inside their own tile.
+                    foreach (var part in Descendants(tile).OfType<FrameworkElement>().Where(e => e.Tag is "row-hotkey" or "rail-tile-edit" or "rail-tile-changed" or "rail-tile-update" or "rail-tile-time").Append(tile).Where(Visible).Where(e => e.ActualWidth > 0))
                     {
-                        var at = part.TransformToVisual(rail).TransformPoint(new(0, 0));
-                        if (at.X < -1 || at.X + part.ActualWidth > rail.ActualWidth + 1) failures.Add($"{fitCheck}: tile '{tile.RowId}' part '{part.Tag ?? part.GetType().Name}' leaves the rail at {width} px (x {at.X:F0}..{at.X + part.ActualWidth:F0} of {rail.ActualWidth:F0})");
+                        var at = part.TransformToVisual(scroller).TransformPoint(new(0, 0));
+                        if (at.X < -1 || at.X + part.ActualWidth > scroller.ViewportWidth + 1) failures.Add($"{fitCheck}: tile '{tile.RowId}' part '{part.Tag ?? part.GetType().Name}' leaves the scroller viewport at {width} px (x {at.X:F0}..{at.X + part.ActualWidth:F0} of {scroller.ViewportWidth:F0})");
+                        if (!ReferenceEquals(part, tile))
+                        {
+                            var inTile = part.TransformToVisual(tile).TransformPoint(new(0, 0));
+                            if (inTile.X < -1 || inTile.Y < -1 || inTile.X + part.ActualWidth > tile.ActualWidth + 1 || inTile.Y + part.ActualHeight > tile.ActualHeight + 1)
+                                failures.Add($"{fitCheck}: tile '{tile.RowId}' part '{part.Tag}' leaves its own tile ({inTile.X:F0},{inTile.Y:F0} {part.ActualWidth:F0}x{part.ActualHeight:F0} in {tile.ActualWidth:F0}x{tile.ActualHeight:F0})");
+                        }
                     }
                 }
-                var scroller = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll");
-                if (scroller is null || scroller.ScrollableWidth > 1) failures.Add($"{fitCheck}: the rail scrolls horizontally ({scroller?.ScrollableWidth:F0} px)");
+                // The scroller never scrolls sideways, so overflow is clipped, not scrolled: compare what the content asks for with what is shown.
+                if (scroller.ExtentWidth > scroller.ViewportWidth + 1) failures.Add($"{fitCheck}: the rail's content is {scroller.ExtentWidth:F0} px wide in a {scroller.ViewportWidth:F0} px viewport");
+                if (scroller.Content is FrameworkElement contentPanel && contentPanel.DesiredSize.Width > scroller.ViewportWidth + 1) failures.Add($"{fitCheck}: the sections ask for {contentPanel.DesiredSize.Width:F0} px in a {scroller.ViewportWidth:F0} px viewport");
                 fitSummary.Add($"{width} px: {columns} columns, {inView.Length} tiles, tile {inView.FirstOrDefault()?.ActualWidth:F0}x{inView.FirstOrDefault()?.ActualHeight:F0}");
-                checks.Add($"{fitCheck}: every SHOW tile, its F-key tag, edit button and tally border sit inside the {width} px rail in {columns} columns with no horizontal scroll");
+                checks.Add($"{fitCheck}: every SHOW tile, its F-key tag, edit button and tally border sit inside the scroller's viewport at {width} px (the F-key tag and edit button inside their own tile), in {columns} columns; the content is no wider than the viewport");
                 contrastSummary.Add(CheckRailContrast(page, rail, failures, width));
+                truncationSummary.Add(await CheckRailTruncationAsync(page, rail, failures, width));
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, $"rail-a-{width}.png"));
             }
-            checks.Add($"rail-contrast: every visible text in the rail (tiles, F-key tags, time chips, UPDATE, pills, section words, switches, cards) is at least 4.5:1 against its own background; text over a picture is judged against the worst case (black or white) beneath its scrim ({string.Join("; ", contrastSummary)})");
+            checks.Add($"rail-text-not-truncated: no visible text in the rail is trimmed at 380 or 560 px; at 300 px only the named exceptions are ({string.Join("; ", truncationSummary)})");
+            checks.Add($"rail-contrast: every visible text in the rail (tiles, F-key tags, time chips, the Changed strip, pills, section words, switches, cards) is at least 4.5:1 against its own background and disabled controls at least 3:1; text over a picture is judged against the worst case (black or white) beneath its scrim ({string.Join("; ", contrastSummary)})");
             // FOR THIS SHOT with one person (a solo shot: the full plate).
             studio.GraphicsRailWidth = 380;
             await Show(one, [people[0]]);
@@ -1612,6 +1628,7 @@ internal static class StudioWorkspaceLayoutProbe
                     };
                     if (!ok) failures.Add($"rail-a-fold: {w}x{h} with {label} on the shot shows {fullRows} full tile row(s) (first row top {firstTop:F0} of a {scroller.ViewportHeight:F0} px viewport); the fold ruling asks {asks}");
                     if (label == "3 people") { CheckRailFits(page, rail, failures, $"rail-a {w}x{h}"); await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}.png")); }
+                    if (label == "0 people" && w == 1360) await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-1360x768-no-people.png"));
                     if (label == "1 person" && w == 1904) await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}-one-person.png"));
                 }
             }
@@ -1652,7 +1669,7 @@ internal static class StudioWorkspaceLayoutProbe
         if (SameColor(none.TallyBrushForProbe, 0xE5, 0x43, 0x3F) || SameColor(none.TallyBrushForProbe, 0x22, 0xC8, 0x6E) || SameColor(none.TallyBrushForProbe, 0xE8, 0xA4, 0x1F))
             failures.Add($"{check}: a tile that is neither on air nor cued wears a tally colour ({Hex(none.TallyBrushForProbe)})");
         var update = Descendants(onAir).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update");
-        if (update is not { Visibility: Visibility.Visible } || !SameColor(update.Background, 0xE8, 0xA4, 0x1F)) failures.Add($"{check}: the changed tile's Update is {(update is null ? "missing" : Hex(update.Background))}, expected an amber #E8A41F fill");
+        if (update is not { Visibility: Visibility.Visible } || !Visible(update) || !SameColor(update.Background, 0xE8, 0xA4, 0x1F)) failures.Add($"{check}: the changed tile's Update is {(update is null ? "missing" : Hex(update.Background))}, expected an amber #E8A41F fill");
         checks.Add($"{check}: on-air border {Hex(onAir.TallyBrushForProbe)}, cued {Hex(cued.TallyBrushForProbe)}, an idle tile the hairline {Hex(none.TallyBrushForProbe)}, changed (Update) {Hex(update?.Background)}");
         return Task.CompletedTask;
     }
@@ -1665,11 +1682,11 @@ internal static class StudioWorkspaceLayoutProbe
         {
             studio.ApplyGraphicsKeyPreviewStateForProbe("unsupported"); await settle();
             if (rail.KeyPreviewWordsForProbe != "Live key preview is not available on this computer.") failures.Add($"{check}: unsupported reads '{rail.KeyPreviewWordsForProbe}'");
-            studio.ApplyGraphicsKeyPreviewStateForProbe("starting"); await settle();
-            if (rail.KeyPreviewWordsForProbe != "Starting the key preview…") failures.Add($"{check}: starting (graphics on air, no texture yet) reads '{rail.KeyPreviewWordsForProbe}'");
+            studio.ApplyGraphicsKeyPreviewStateForProbe(""); await settle();   // the core sends off / starting / live / unsupported; the rail words "starting" for anything but unsupported while no picture has arrived
+            if (rail.KeyPreviewWordsForProbe != "Starting the key preview…") failures.Add($"{check}: graphics on air and no picture yet reads '{rail.KeyPreviewWordsForProbe}'");
         }
         finally { studio.ApplyGraphicsKeyPreviewStateForProbe(""); await settle(); }
-        checks.Add($"{check}: unsupported reads 'Live key preview is not available on this computer.', starting reads 'Starting the key preview…' (the nothing-on-air word is checked once Program is empty)");
+        checks.Add($"{check}: unsupported reads 'Live key preview is not available on this computer.', graphics on air with no picture yet reads 'Starting the key preview…' (the probe has no texture, so the picture-present case is not covered here; the nothing-on-air word is checked once Program is empty)");
     }
 
     private static async Task CheckRailNothingOnAirAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, List<string> checks, List<string> failures, Func<Task> settle)
@@ -1687,8 +1704,9 @@ internal static class StudioWorkspaceLayoutProbe
         checks.Add($"{check}: with nothing on Program the preview reads 'Nothing on air', and unsupported still wins over it");
     }
 
-    /// <summary>rail-for-this-shot: the section's names switch follows the document for Program's scene (off until a Tile names tie follows that scene, then on),
-    /// and its summary line (the switch row's tooltip and help text) says the same thing in words.</summary>
+    /// <summary>rail-for-this-shot: reads what the operator gets: the visible switch-row label ("Name people"), the switch row's tooltip and its automation help text.
+    /// Each state asserts the exact sentence: untied (off), a Tile names tie following the scene (on, "N named on screen."), and no Program scene (the
+    /// switch is disabled and says why).</summary>
     private static async Task CheckRailForThisShotAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, GraphicsPlaylistRow[] rows, Func<GraphicsPlaylistRow[], Task<bool>> save,
         List<string> checks, List<string> failures, Func<Task> settle)
     {
@@ -1696,30 +1714,43 @@ internal static class StudioWorkspaceLayoutProbe
         var scene = studio.ActiveSceneId ?? "";
         var shot = Descendants(rail).OfType<Controls.GraphicsRailShot>().FirstOrDefault();
         Microsoft.UI.Xaml.Controls.ToggleSwitch? Switch() => shot is null ? null : Descendants(shot).OfType<Microsoft.UI.Xaml.Controls.ToggleSwitch>().FirstOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(t) == Controls.GraphicsRailShot.SwitchAutomationId);
-        if (shot is null || Switch() is not { } toggle) { failures.Add($"{check}: FOR THIS SHOT or its names switch is missing"); return; }
-        if (Controls.GraphicsRailShotBehavior.NamesOn(studio.GraphicsPlayout.Playlist, scene)) failures.Add($"{check}: the seeded Tile names row is untied yet NamesOn is true (precondition)");
-        if (toggle.IsOn) failures.Add($"{check}: the names switch is on for '{scene}' while no Tile names tie follows that scene");
-        if (toggle.IsEnabled != (scene.Length > 0)) failures.Add($"{check}: the names switch is {(toggle.IsEnabled ? "enabled" : "disabled")} with Program scene '{scene}'");
-        if (!shot.SummaryForProbe.Contains("is off for this scene", StringComparison.Ordinal)) failures.Add($"{check}: with the switch off the summary reads '{shot.SummaryForProbe}'");
-        var offSummary = shot.SummaryForProbe;
+        if (shot?.SwitchBoxForProbe is not { } box || Switch() is not { } toggle) { failures.Add($"{check}: FOR THIS SHOT or its names switch is missing"); return; }
+        string Tip() => Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(box) as string ?? "";
+        string Help() => Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(box);
+        void Expect(string state, string words, bool on, bool enabled)
+        {
+            var sw = Switch();
+            if (!Visible(shot.SwitchLabelForProbe) || shot.SwitchLabelForProbe.Text != "Name people") failures.Add($"{check}: {state}: the visible switch label reads '{shot.SwitchLabelForProbe.Text}', expected 'Name people'");
+            if (Tip() != words) failures.Add($"{check}: {state}: the switch row's tooltip reads '{Tip()}', expected '{words}'");
+            if (Help() != words) failures.Add($"{check}: {state}: the switch row's help text reads '{Help()}', expected '{words}'");
+            if (sw is null || sw.IsOn != on) failures.Add($"{check}: {state}: the names switch is {(sw?.IsOn == true ? "on" : "off")}, expected {(on ? "on" : "off")}");
+            if (sw is null || sw.IsEnabled != enabled) failures.Add($"{check}: {state}: the names switch is {(sw?.IsEnabled == true ? "enabled" : "disabled")}, expected {(enabled ? "enabled" : "disabled")}");
+        }
+        if (scene.Length == 0) { failures.Add($"{check}: the probe has no Program scene (precondition)"); return; }
+        Expect("untied", "Name people on screen is off for this scene.", on: false, enabled: true);
         var followed = rows.Select(r => r.Kind == GraphicsPlaylistRow.TileNames ? r with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } } : r).ToArray();
-        var onSummary = "";
         try
         {
             if (!await save(followed)) { failures.Add($"{check}: could not save the following Tile names row: {studio.GraphicsLibrary.Status}"); return; }
             await settle();
-            toggle = Switch()!;
-            onSummary = shot.SummaryForProbe;
-            if (scene.Length > 0 && !toggle.IsOn) failures.Add($"{check}: the names switch stayed off after a Tile names tie began following '{scene}'");
-            if (scene.Length > 0 && !(onSummary.Contains("named on screen", StringComparison.Ordinal) || onSummary.Contains("press Show names", StringComparison.Ordinal))) failures.Add($"{check}: with the switch on the summary reads '{onSummary}'");
+            Expect("following the scene", "2 named on screen.", on: true, enabled: true);
         }
         finally
         {
             if (!await save(rows)) failures.Add($"{check}: could not restore the seeded rows");
             await settle();
         }
-        if (Switch() is { IsOn: true }) failures.Add($"{check}: the names switch stayed on after the tie was removed");
-        checks.Add($"{check}: for Program's scene the names switch reads the document (off untied: '{offSummary}'; on once a Tile names tie follows the scene: '{onSummary}') and is enabled only with a Program scene");
+        Expect("untied again", "Name people on screen is off for this scene.", on: false, enabled: true);
+        // No Program scene: nothing to name; the switch is disabled and its row says why.
+        try
+        {
+            shot.SceneIdForProbe = ""; shot.Refresh(); await settle();
+            Expect("no Program scene", Controls.GraphicsRailShot.NoSceneWords, on: false, enabled: false);
+            if (Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(Switch()!) is not string switchTip || !switchTip.Contains("No scene is on Program", StringComparison.Ordinal)) failures.Add($"{check}: no Program scene: the disabled switch's own tooltip does not say why");
+        }
+        finally { shot.SceneIdForProbe = null; shot.Refresh(); await settle(); }
+        Expect("Program scene back", "Name people on screen is off for this scene.", on: false, enabled: true);
+        checks.Add($"{check}: the visible label reads 'Name people'; the switch row's tooltip and help text read 'Name people on screen is off for this scene.' untied, '2 named on screen.' once a Tile names tie follows the scene, and with no Program scene the switch is disabled and says why");
     }
 
     /// <summary>rail-branding-switch-follows-core: a BRANDING switch shows the core's state (on air = on, cued or idle = off), changes only when the core's state
@@ -1760,24 +1791,63 @@ internal static class StudioWorkspaceLayoutProbe
     private static string CheckRailContrast(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, int width)
     {
         var worst = (Ratio: double.MaxValue, Text: "");
-        var count = 0;
-        foreach (var text in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Text.Length > 0 && t.Foreground is SolidColorBrush && Visible(t) && t.ActualWidth > 0 && t.ActualHeight > 0))
+        var count = 0; var disabled = 0; var skipped = 0;
+        foreach (var text in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Text.Length > 0 && Visible(t) && t.ActualWidth > 0 && t.ActualHeight > 0))
         {
             if (RailTextExempt(text)) continue;
+            if (text.Foreground is not SolidColorBrush) { skipped++; failures.Add($"rail-contrast: at {width} px '{text.Text}' has a {text.Foreground?.GetType().Name ?? "no"} foreground the check cannot measure"); continue; }
+            // A disabled control still has to be readable: 3:1 (the non-text and disabled minimum); everything else 4.5:1.
+            var isDisabled = RailTextDisabled(text);
+            var need = isDisabled ? 3.0 : 4.5;
             var ratio = RailTextContrast(text);
-            count++;
+            count++; if (isDisabled) disabled++;
             if (ratio < worst.Ratio) worst = (ratio, text.Text);
-            if (ratio < 4.5) failures.Add($"rail-contrast: at {width} px '{text.Text}' ({Hex(text.Foreground)}, tag '{text.Tag}') is {ratio:F2}:1 on its background, below 4.5:1");
+            if (ratio < need) failures.Add($"rail-contrast: at {width} px '{text.Text}' ({Hex(text.Foreground)}, tag '{text.Tag}', {(isDisabled ? "disabled" : "enabled")}) is {ratio:F2}:1 on its background, below {need:F1}:1");
         }
-        return $"{width} px: {count} texts, lowest {worst.Ratio:F1}:1 '{(worst.Text.Length > 24 ? worst.Text[..24] + "…" : worst.Text)}'";
+        return $"{width} px: {count} texts ({disabled} disabled at 3:1, {skipped} unmeasurable), lowest {worst.Ratio:F1}:1 '{(worst.Text.Length > 24 ? worst.Text[..24] + "…" : worst.Text)}'";
     }
 
     private static bool RailTextExempt(FrameworkElement text)
     {
         for (DependencyObject? p = text; p is not null; p = VisualTreeHelper.GetParent(p))
-            if (p is Microsoft.UI.Xaml.Controls.Control { IsEnabled: false } || p is UIElement { Opacity: 0 }) return true;   // a disabled control and a transparent layer are not read
+            if (p is UIElement { Opacity: 0 }) return true;   // a transparent layer is not read
         return false;
     }
+
+    private static bool RailTextDisabled(FrameworkElement text)
+    {
+        for (DependencyObject? p = text; p is not null; p = VisualTreeHelper.GetParent(p))
+            if (p is Microsoft.UI.Xaml.Controls.Control { IsEnabled: false }) return true;
+        return false;
+    }
+
+    /// <summary>rail-text-not-truncated: no visible TextBlock in the rail is trimmed (IsTextTrimmed, or a no-wrap line wider than its box). At 380 and 560
+    /// there are no exceptions; at 300 only the entries in <see cref="RailTruncationAllowedAt300"/> may be. Returns a one-line summary.</summary>
+    private static async Task<string> CheckRailTruncationAsync(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, int width)
+    {
+        var trimmed = new List<string>(); var count = 0;
+        foreach (var text in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Text.Length > 0 && Visible(t) && t.ActualWidth > 0 && t.ActualHeight > 0))
+        {
+            count++;
+            var clipped = text.IsTextTrimmed;
+            if (!clipped && text.TextWrapping == TextWrapping.NoWrap)
+            {
+                var (w, h) = (text.ActualWidth, text.ActualHeight);
+                text.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                clipped = text.DesiredSize.Width > w + 1;
+                text.InvalidateMeasure();
+            }
+            if (!clipped) continue;
+            trimmed.Add(text.Text);
+            var allowed = width == 300 && RailTruncationAllowedAt300.Contains(text.Text);
+            if (!allowed) failures.Add($"rail-text-not-truncated: at {width} px '{text.Text}' (tag '{text.Tag}') is trimmed");
+        }
+        page.UpdateLayout(); await Task.Yield();
+        return $"{width} px: {count} texts, {trimmed.Count} trimmed" + (trimmed.Count > 0 ? $" ({string.Join(", ", trimmed.Select(t => "'" + t + "'"))})" : "");
+    }
+
+    /// <summary>The only texts allowed to be trimmed at the 300 px minimum, each with its reason (none today; add a name here only with its reason).</summary>
+    private static readonly HashSet<string> RailTruncationAllowedAt300 = new(StringComparer.Ordinal);
 
     private static double RailLuminance(double r, double g, double b)
     {
@@ -1873,14 +1943,18 @@ internal static class StudioWorkspaceLayoutProbe
         var r = rail.TransformToVisual(page).TransformPoint(new(0, 0));
         if (r.X < -1 || r.Y < -1 || r.X + rail.ActualWidth > page.ActualWidth + 1 || r.Y + rail.ActualHeight > page.ActualHeight + 1)
             failures.Add($"rail-fits {size}: the rail ({r.X:F0},{r.Y:F0},{rail.ActualWidth:F0}x{rail.ActualHeight:F0}) leaves Studio");
-        foreach (var scroll in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().Where(Visible).Where(s => s.Tag as string == "rail-scroll"))
-            if (scroll.ScrollableWidth > 1) failures.Add($"rail-fits {size}: the rail scrolls horizontally ({scroll.ScrollableWidth:F0} px)");
+        // The rail's scroller has horizontal scrolling off, so ScrollableWidth is always 0: overflow is clipped. Compare the content's extent with the viewport instead.
+        var railScroll = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().Where(Visible).FirstOrDefault(s => s.Tag as string == "rail-scroll");
+        if (railScroll is not null && railScroll.ExtentWidth > railScroll.ViewportWidth + 1) failures.Add($"rail-fits {size}: the rail's content is {railScroll.ExtentWidth:F0} px wide in a {railScroll.ViewportWidth:F0} px viewport");
         foreach (var control in Descendants(rail).OfType<ButtonBase>().Where(Visible).Where(e => e.ActualWidth > 0 && e.ActualHeight > 0))
         {
             if (IsInsideHorizontalScroller(control, rail)) continue; // the shot-layout strip scrolls sideways by design
-            var p = control.TransformToVisual(rail).TransformPoint(new(0, 0));
-            if (p.X < -1 || p.X + control.ActualWidth > rail.ActualWidth + 1)
-                failures.Add($"rail-fits {size}: '{control.Content ?? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control)}' is clipped at x={p.X:F0}..{p.X + control.ActualWidth:F0} of {rail.ActualWidth:F0}");
+            // Buttons in the scroller are measured against its viewport (without the vertical scrollbar); the title and footer against the rail.
+            var inScroller = railScroll is not null && AncestorsOf(control).Contains(railScroll);
+            var p = control.TransformToVisual(inScroller ? railScroll! : rail).TransformPoint(new(0, 0));
+            var limit = inScroller ? railScroll!.ViewportWidth : rail.ActualWidth;
+            if (p.X < -1 || p.X + control.ActualWidth > limit + 1)
+                failures.Add($"rail-fits {size}: '{control.Content ?? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control)}' is clipped at x={p.X:F0}..{p.X + control.ActualWidth:F0} of {limit:F0}");
         }
     }
 

@@ -85,7 +85,7 @@ internal sealed class GraphicsRailData : UserControl
         typeof(GraphicsRailData), new PropertyMetadata(null, (d, e) => ((GraphicsRailData)d).OnStudioChanged(e.NewValue)));
     public StudioViewModel? Studio { get => (StudioViewModel?)GetValue(StudioProperty); set => SetValue(StudioProperty, value); }
 
-    private static bool _questionQueueExpanded = true;
+    private static bool _questionQueueExpanded;   // collapsed by default: the header carries the "N waiting" count
     private readonly StackPanel _cards = new() { Spacing = GraphicsRailLook.CardGap };
     private readonly TextBlock _status = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private readonly GraphicsRailDataBehavior _behavior = new();
@@ -331,17 +331,15 @@ internal sealed class GraphicsRailData : UserControl
     {
         var panel = new StackPanel { Spacing = 6 };
         var source = library.Document.DataSources.FirstOrDefault(item => item.Id == binding.SourceId);
-        panel.Children.Add(new TextBlock
-        {
-            Text = $"Data · published {binding.Revision} · loaded {source?.Revision.ToString() ?? "unavailable"}",
-            TextWrapping = TextWrapping.Wrap
-        });
+        // The rail's type scale (11 px muted, like a tile's state line); plain words, not status jargon.
+        static TextBlock Note(string text) => new() { Text = text, FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(Note(source is null ? $"Nothing loaded yet · published revision {binding.Revision}" : $"Loaded revision {source.Revision} · published revision {binding.Revision}"));
         var push = binding.Remote && library.Document.Feeds.Any(feed => feed.Id == binding.SourceId && feed.Format == "wss");
-        var reload = StudioBrushes.GhostButton(binding.Remote ? push ? "Reconnect now" : "Refresh now" : "Load CSV / JSON…");
+        var reload = GraphicsRailLook.Button(binding.Remote ? push ? "Reconnect now" : "Refresh now" : "Load CSV / JSON…");
         if (binding.Remote && host.Studio() is { } attached)
         {
             var feeds = attached.GraphicsFeeds;
-            var feedStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var feedStatus = Note("");
             void UpdateStatus()
             {
                 feedStatus.Text = GraphicsFeedStatusText.Describe(feeds.Status(binding.SourceId), source, push);
@@ -357,15 +355,11 @@ internal sealed class GraphicsRailData : UserControl
                 var revision = live.ProgramFields?.AdditionalFields?.GetValueOrDefault(GraphicsDataTable.RevisionField).ToString() ?? "unknown";
                 var pending = live.ProgramRevision != live.Revision
                     ? live.Fields.AdditionalFields?.GetValueOrDefault(GraphicsDataTable.RevisionField).ToString() : null;
-                panel.Children.Add(new TextBlock
-                {
-                    Text = $"Program data {revision}" + (pending is null ? "" : $" · requested {pending} ({live.Preparation})"),
-                    TextWrapping = TextWrapping.Wrap
-                });
+                panel.Children.Add(Note($"Program data {revision}" + (pending is null ? "" : $" · requested {pending} ({live.Preparation})")));
             }
         }
-        var publish = StudioBrushes.AccentButton("Publish data");
-        reload.HorizontalAlignment = publish.HorizontalAlignment = HorizontalAlignment.Stretch;
+        // Publish data is a quiet secondary button beside Load / Refresh (never a full-width accent fill).
+        var publish = GraphicsRailLook.Button("Publish data");
         reload.Click += async (_, _) =>
         {
             if (host.Studio() is not { } studio) return;
@@ -414,19 +408,17 @@ internal sealed class GraphicsRailData : UserControl
                 try
                 {
                     var items = GraphicsCrawlData.Items(source.Data, binding.Columns[0], binding.Limit);
-                    panel.Children.Add(new TextBlock
-                    {
-                        Text = $"Loaded {items.Length} {(items.Length == 1 ? "item" : "items")} · " +
-                            string.Join("  •  ", items.Take(3)),
-                        TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
-                    });
+                    var loaded = Note($"Loaded {items.Length} {(items.Length == 1 ? "item" : "items")} · " + string.Join("  •  ", items.Take(3)));
+                    loaded.MaxLines = 3; loaded.TextTrimming = TextTrimming.CharacterEllipsis;
+                    panel.Children.Add(loaded);
                 }
                 catch (InvalidDataException ex)
                 {
-                    panel.Children.Add(new TextBlock { Text = ex.Message, TextWrapping = TextWrapping.Wrap });
+                    panel.Children.Add(Note(ex.Message));
                 }
             }
-            var follow = new ToggleSwitch { Header = binding.Remote ? "Live follow feed updates" : "Live follow local reloads", IsOn = binding.LiveFollow };
+            var follow = GraphicsRailLook.TallySwitch(new ToggleSwitch { Header = binding.Remote ? "Live follow feed updates" : "Live follow local reloads", IsOn = binding.LiveFollow, FontSize = GraphicsRailLook.ControlSize });
+            if (Application.Current?.Resources.TryGetValue("StudioFieldHeaderTemplate", out var header) == true && header is DataTemplate template) follow.HeaderTemplate = template;
             follow.Toggled += async (_, _) =>
             {
                 if (host.Studio() is not { } studio) return;
@@ -442,17 +434,13 @@ internal sealed class GraphicsRailData : UserControl
                 var pending = live.CrawlPendingRevision > 0
                     ? live.Fields.AdditionalFields?.GetValueOrDefault(GraphicsCrawlData.RevisionField).ToString()
                     : null;
-                panel.Children.Add(new TextBlock
-                {
-                    Text = $"Crawl {live.CrawlPlayback} · Program data {playing ?? "unknown"}" +
-                        (pending is not null ? $" · pending {pending} ({live.Preparation})" : "") +
-                        (live.Warning.Length > 0 ? $" · {live.Warning}" : ""),
-                    TextWrapping = TextWrapping.Wrap
-                });
+                panel.Children.Add(Note($"Crawl {live.CrawlPlayback} · Program data {playing ?? "unknown"}" +
+                    (pending is not null ? $" · pending {pending} ({live.Preparation})" : "") +
+                    (live.Warning.Length > 0 ? $" · {live.Warning}" : "")));
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 foreach (var (label, action) in new[] { ("Pause", "pause"), ("Resume", "resume"), ("Restart", "restart") })
                 {
-                    var button = StudioBrushes.GhostButton(label);
+                    var button = GraphicsRailLook.Button(label);
                     button.IsEnabled = GraphicsRailDataBehavior.CrawlEnabled(action, live.CrawlPlayback);
                     button.Click += async (_, _) =>
                     {
@@ -465,8 +453,9 @@ internal sealed class GraphicsRailData : UserControl
                 panel.Children.Add(buttons);
             }
         }
-        panel.Children.Add(reload);
-        panel.Children.Add(publish);
+        var actions = new RailWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
+        actions.Children.Add(reload); actions.Children.Add(publish);
+        panel.Children.Add(actions);
         return panel;
     }
 }

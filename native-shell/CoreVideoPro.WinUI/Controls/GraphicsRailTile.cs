@@ -245,6 +245,7 @@ internal sealed class GraphicsRailTile : UserControl
     private string _hintWords = "", _tieWords = "";
     private Border _hotkeyTag = null!, _timeChip = null!, _sampleChip = null!;
     private Button _remove = null!, _edit = null!, _update = null!;
+    private Border _changedBand = null!;
     private TextBox _editBox = null!;
     private StackPanel _strip = null!;
 
@@ -256,8 +257,10 @@ internal sealed class GraphicsRailTile : UserControl
     internal bool IsEditing => _editing;
     /// <summary>The border brush the tile wears (red on air, green cued, amber armed or held), for the probe's colour check.</summary>
     internal Brush? TallyBrushForProbe => _frame.BorderBrush;
+    internal Button UpdateForProbe => _update;
+    internal FrameworkElement ChangedBandForProbe => _changedBand;
     /// <summary>The child element objects, for the probe's proof that a state-only change rebuilt nothing.</summary>
-    internal IReadOnlyList<object> ElementsForProbe => [_picture, _image, _placeholder, _hotkeyTag, _timeChip, _sampleChip, _remove, _edit, _update, _editBox, _strip, _name, _state, _hint, _tieBadge];
+    internal IReadOnlyList<object> ElementsForProbe => [_picture, _image, _placeholder, _hotkeyTag, _timeChip, _sampleChip, _remove, _edit, _update, _changedBand, _editBox, _strip, _name, _state, _hint, _tieBadge];
 
     /// <summary>Writes the tile. <paramref name="hint"/> is the playout's slot / tie note for the row ("will replace Guest name · Ada", "hidden until
     /// the next cut into its scenes"); <paramref name="tieBadge"/> is the row's scene-tie badge words ("Interview", "not in Slides"). Both "" when none.</summary>
@@ -294,10 +297,15 @@ internal sealed class GraphicsRailTile : UserControl
         var corner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 4, 0) };
         corner.Children.Add(_edit); corner.Children.Add(_remove);
         _update = GraphicsRailLook.Fill(GraphicsRailLook.Button(GraphicsOperateWords.Update), StudioBrushes.Pending); _update.Tag = "rail-tile-update";
-        _update.MinHeight = 22; _update.Padding = new Thickness(8, 1, 8, 2); _update.FontSize = GraphicsRailLook.SecondarySize; _update.HorizontalAlignment = HorizontalAlignment.Right; _update.VerticalAlignment = VerticalAlignment.Bottom; _update.Margin = new Thickness(0, 0, 4, 4);
+        // V2: the changed state is a strip under the caption ("Changed · Update"), never a button on the picture.
+        _update.MinHeight = 20; _update.Height = 20; _update.Padding = new Thickness(6, 0, 6, 1); _update.FontSize = GraphicsRailLook.SecondarySize; _update.HorizontalAlignment = HorizontalAlignment.Left; _update.VerticalAlignment = VerticalAlignment.Center;
         _update.Click += async (_, _) => await ActAsync(b => b.UpdateAsync(_row.Id));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_update, "Update on air: " + row.Name);
-        foreach (var child in new UIElement[] { _placeholder, _image, _hotkeyTag, _timeChip, _sampleChip, corner, _update }) _picture.Children.Add(child);
+        foreach (var child in new UIElement[] { _placeholder, _image, _hotkeyTag, _timeChip, _sampleChip, corner }) _picture.Children.Add(child);
+        var changedLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        changedLine.Children.Add(new TextBlock { Text = "Changed ·", FontSize = GraphicsRailLook.TileStateSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Pending, VerticalAlignment = VerticalAlignment.Center });
+        changedLine.Children.Add(_update);
+        _changedBand = new Border { Tag = "rail-tile-changed", Background = GraphicsRailLook.ChangedTint, CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 1, 2, 1), Visibility = Visibility.Collapsed, Child = changedLine };
 
         _name = new TextBlock { FontSize = GraphicsRailLook.TileNameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         _state = new TextBlock { FontSize = GraphicsRailLook.TileStateSize, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -309,7 +317,7 @@ internal sealed class GraphicsRailTile : UserControl
         nameLine.Children.Add(_name); Grid.SetColumn(_tieBadge, 1); nameLine.Children.Add(_tieBadge);
         _tieBadge.MaxWidth = 90;
         _strip = new StackPanel { Padding = new Thickness(8, 5, 8, 6), Tag = "rail-tile-name-strip" };
-        _strip.Children.Add(nameLine); _strip.Children.Add(_state); _strip.Children.Add(_hint);
+        _strip.Children.Add(nameLine); _strip.Children.Add(_state); _strip.Children.Add(_changedBand); _strip.Children.Add(_hint);
         _editBox = new TextBox { FontSize = GraphicsRailLook.TileNameSize, Visibility = Visibility.Collapsed, MinHeight = 28, Margin = new Thickness(4), Tag = "rail-tile-edit-box" };
         if (_field is { } field)
         {
@@ -340,6 +348,7 @@ internal sealed class GraphicsRailTile : UserControl
     {
         var hotkey = _row.Hotkey;
         SetText(_name, _row.Name);
+        if (!Equals(ToolTipService.GetToolTip(_name), _row.Name)) ToolTipService.SetToolTip(_name, _row.Name);
         SetText(_hotkeyText, hotkey); SetVisible(_hotkeyTag, hotkey.Length > 0);
         var notice = _behavior?.NoticeFor(_row.Id) ?? "";
         var onProgram = _tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && _tally.AirTime.Length > 0;
@@ -352,7 +361,10 @@ internal sealed class GraphicsRailTile : UserControl
         if (!Equals(ToolTipService.GetToolTip(_tieBadge), _tieWords)) ToolTipService.SetToolTip(_tieBadge, _tieWords.Length == 0 ? null : "Scenes: " + _tieWords + ". Set in Graphics, Manage.");
         SetText(_time, _tally.HidesIn.Length > 0 ? _tally.AirTime + " · " + _tally.HidesIn : _tally.AirTime); SetVisible(_timeChip, onProgram);
         SetVisible(_sampleChip, sample);
-        SetVisible(_update, _tally.Changed);
+        // The strip takes the state line's place (the tile keeps its height) unless the line carries a failure the operator must read.
+        var showChanged = _tally.Changed;
+        SetVisible(_changedBand, showChanged);
+        SetVisible(_state, !(showChanged && notice.Length == 0 && _tally.Refusal.Length == 0));
         // Remove cue only for an operator cue: a tie preview (the core's own, no cue behind it) has no cued id to remove.
         SetVisible(_remove, _tally.Kind == GraphicsTileTallyKind.Cued && (_behavior?.CuedInstanceIds?.Invoke(_row.Id).Count ?? 1) > 0);
         var border = GraphicsRailLook.TallyBorder(_tally.Kind);

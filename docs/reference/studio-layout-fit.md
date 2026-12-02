@@ -103,24 +103,31 @@ list vertically at rail width, with no horizontal scroller. EDIT uses the theme'
 Time on air uses `StudioAirTextBrush` (6.2:1 on the tint; `StudioAirBrush` text measured about 4.3:1).
 Critique and before/after captures: `.superpowers/sdd/programme-final/rail-redesign/`.
 
-**Picture rail (1.3.0 W4, Direction A).** The rail is now ON AIR (header, a 16:9 key preview capped at 96 px tall and Program-only
-pills), FOR THIS SHOT, SHOW picture tiles, BRANDING switches, DATA cards, SHOT LAYOUTS (the "Rail look" paragraph above
-describes the retired row list; the tokens and `GraphicsRailLook` still apply). `CaptureRailDirectionAAsync` seeds ten rows (Headline,
-Guest, Show title, a long-named Coming up next, Tile names, Logo, Live bug, Sponsor, Countdown, Q&A, a data-bound League
-table) with the thumbnail fixture's pictures and checks, each as a `checks.Add` line plus a failure:
-`rail-section-order`, `rail-tiles-fit-300|380|560` (4 tiles, 2 / 2 / 3 columns, every tile, F-key tag, edit button and tally border
-inside the rail, no horizontal scroll), `rail-tile-tally` (border `#E5433F` on air, `#22C86E` cued, the hairline when idle, the amber `#E8A41F`
-UPDATE fill for changed), `rail-focus-survives-state-refresh`, `rail-key-preview-states` (unsupported, starting, nothing on air),
-`rail-for-this-shot` (the names switch follows the document for Program's scene; the summary line says the same),
-`rail-branding-switch-follows-core` (on air = on, cued = off, a click the core ignores snaps back), `rail-contrast`,
-`rail-a-fold` (first tile row in view at 1904x1000 and 1360x768) and `rail-cued-branding-remove-cue`. `rail-contrast` walks every
-visible enabled TextBlock in the rail at 300, 380 and 560 px, composites its translucent scrims down to the nearest opaque
-fill and requires 4.5:1; text over a tile picture (the F-key tag, time, UPDATE) is judged over both black and white beneath its
-scrim, so it passes whatever the picture shows. Disabled controls are not read (the countdown's greyed transport is not judged),
-and a flyout that is closed is not in the visual tree (pill detail text is not judged). Captures: `rail/rail-a-300.png`,
-`rail-a-380.png`, `rail-a-560.png` (whole rail on a tall page), `rail-a-1360x768.png`, `rail-a-1904x1000.png`
-(three people on the shot), `rail-a-collapsed.png`, plus `rail-a-380-one-person.png`. The probe has no core, so the pictures are
-the fixture's mock-ups and the footer says the slot settings were not applied.
+**Picture rail (1.3.0 W4, Direction A).** The rail is ON AIR (header, a 16:9 key preview capped at 96 px tall and Program-only
+pills: "Names · N" for Tile names, a pill that cannot fit beside the preview wraps to a full-width line under it; only the 300 px
+minimum lets `PillLine` squeeze a name), FOR THIS SHOT, SHOW picture tiles (a changed graphic shows a "Changed · Update" strip under
+its caption, never a button on the picture), BRANDING rows (64x36 picture with the F-key tag, a tally ring, "on air 0:13" / "cued" /
+"off", a tally-red switch), DATA cards (rail type scale, Q&A approval collapsed with its "N waiting" count, Publish data a quiet button)
+and SHOT LAYOUTS. No theme blue anywhere in the rail. The collapsed 44 px column has one entry per row and an amber ring for a changed
+graphic. (The "Rail look" paragraph above describes the retired row list; the tokens and `GraphicsRailLook` still apply.)
+`CaptureRailDirectionAAsync` seeds eleven rows (Headline, Guest, Show title, Coming up next, Tile names, Logo, Live bug, Sponsor, Countdown,
+Q&A, a data-bound League table) with the thumbnail fixture's pictures and checks, each a `checks.Add` line plus a failure:
+`rail-section-order`; `rail-tiles-fit-300|380|560` (4 tiles, 2 / 2 / 3 columns; every tile, F-key tag, edit button, time chip, Changed strip and
+tally border inside the **scroller's viewport** (`ViewportWidth`, without the vertical scrollbar), the F-key tag, edit and Update inside their
+own tile, and `ExtentWidth` no wider than the viewport: the scroller has horizontal scrolling off, so `ScrollableWidth` is always 0 and proves
+nothing); `rail-tile-tally` (border `#E5433F` on air, `#22C86E` cued, the hairline when idle, the amber `#E8A41F` Update fill for changed);
+`rail-focus-survives-state-refresh`; `rail-key-preview-states` (unsupported; graphics on air with no picture; nothing on air; unsupported wins);
+`rail-for-this-shot` (reads what the operator gets: the visible label "Name people", the switch row's tooltip and help text, the exact sentence per
+state, and the no-Program-scene case, which the probe reaches through `GraphicsRailShot.SceneIdForProbe` because `ActiveSceneId` can never be
+empty); `rail-branding-switch-follows-core` (on air = on, cued = off, a click the core ignores snaps back); `rail-text-not-truncated`
+(`IsTextTrimmed`, or a no-wrap line wider than its box, for every visible text at 300 / 380 / 560 px; no exception at 380 and 560, and
+`RailTruncationAllowedAt300` lists the only allowed ones, none today); `rail-contrast` (every visible TextBlock at 300, 380 and 560 px: translucent
+scrims composited down to the nearest opaque fill, 4.5:1 for enabled text, 3:1 for text in disabled controls; text over a tile picture is judged over both
+black and white beneath its scrim; an unmeasurable foreground fails); `rail-a-fold` and `rail-cued-branding-remove-cue`. Not judged: text in a
+closed flyout (pill detail) because it is not in the visual tree. Captures in `rail/`: `rail-a-300.png`, `rail-a-380.png`, `rail-a-560.png` (whole
+rail on a tall page), `rail-a-1360x768.png` and `rail-a-1904x1000.png` (three people on the shot), `rail-a-1360x768-no-people.png` (the ruled
+fold at its best), `rail-a-collapsed.png`, plus `rail-a-380-one-person.png` and `rail-a-1904x1000-one-person.png`. The probe has no core, so
+the pictures are the fixture's mock-ups and the footer says the slot settings were not applied.
 
 ## Edit Back button (P6)
 

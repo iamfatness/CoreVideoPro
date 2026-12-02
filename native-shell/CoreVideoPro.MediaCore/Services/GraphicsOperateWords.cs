@@ -9,8 +9,8 @@ public static class GraphicsOperateWords
     /// <summary>P4 ruling 8: a Shot Layout holding a Lower third row and Tile names while "Lower third hides tile names" is on.</summary>
     public const string LayoutLowerThirdWithTileNames = "This layout puts a lower third and tile names up together while 'Lower third hides tile names' is on. Remove one, or turn that off.";
     // ---- P4 Task 9: Tile names (smart tile names) --------------------------------------------------------------------
-    /// <summary>The grouped ON AIR chip: "Tile names · 4 people" (one plate per person that is drawn).</summary>
-    public static string TileNamesPeople(int drawn) => drawn == 1 ? "Tile names · 1 person" : $"Tile names · {drawn} people";
+    /// <summary>The grouped ON AIR pill: "Names · 4" (one plate per person that is drawn). Short so the name never truncates beside the key preview.</summary>
+    public static string TileNamesPeople(int drawn) => $"Names · {drawn}";
     /// <summary>The grouped chip while the group is up but nothing is drawn (nobody on screen to name: no multi-up tile and no solo shot of a
     /// named person): armed, never on air.</summary>
     public const string TileNamesArmed = "Tile names · armed (nobody on screen)";

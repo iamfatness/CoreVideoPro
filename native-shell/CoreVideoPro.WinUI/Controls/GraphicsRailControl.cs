@@ -218,7 +218,7 @@ public sealed class GraphicsRailControl : UserControl
             : playout.ShowsPending(rowId).Count > 0 ? GraphicsRailTileBehavior.PendingShow : playout.IsRowPending(rowId) ? GraphicsRailTileBehavior.PendingOther : "";
     }
 
-    private void OnLibraryChanged(object? sender, EventArgs e) => RefreshSections();
+    private void OnLibraryChanged(object? sender, EventArgs e) { RefreshSections(); RefreshTally(); }
     private void OnThumbnailChanged(string rowId) { if (_tiles.ContainsKey(rowId)) RefreshTiles(); }
 
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -361,7 +361,7 @@ public sealed class GraphicsRailControl : UserControl
     private void OnTick(DispatcherQueueTimer sender, object args)
     {
         if (_attached is null) { StopTick(); return; }
-        RefreshTiles(); _data.Refresh();
+        RefreshTiles(); _data.Refresh(); _branding.Refresh();
     }
 
     private void StopTick()
@@ -398,31 +398,39 @@ public sealed class GraphicsRailControl : UserControl
     private static void SetVisible(UIElement element, bool visible) { var wanted = visible ? Visibility.Visible : Visibility.Collapsed; if (element.Visibility != wanted) element.Visibility = wanted; }
 
     // ---- collapsed tally ------------------------------------------------------------------
+    /// <summary>One entry per row (Tile names' plates and a Guest row's people are one), on air first, then cued; a row on air that has edits not on
+    /// Program wears an amber ring (the same "changed" signal the tile's strip gives).</summary>
     private void RefreshTally()
     {
         if (_attached is not { } studio) return;
         var strip = studio.GraphicsStrip;
-        var cued = strip.OnPreview.Where(i => i.Stays || strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).ToArray();
-        var signature = string.Join('|', strip.OnProgram.Select(i => "p:" + i.InstanceId + ":" + i.Label)) + "#" + string.Join('|', cued.Select(i => "c:" + (i.Stays ? "stay:" : "") + i.InstanceId + ":" + i.Label));
+        var playout = studio.GraphicsPlayout;
+        var cuedItems = strip.OnPreview.Where(i => i.Stays || strip.OnProgram.All(p => p.InstanceId != i.InstanceId)).ToArray();
+        static string KeyOf(GraphicsStripItem item) => item.RowId.Length > 0 ? "row:" + item.RowId : "id:" + item.InstanceId;
+        var air = strip.OnProgram.GroupBy(KeyOf, StringComparer.Ordinal).Select(g => (Item: g.First(), Air: true, Changed: g.First().RowId.Length > 0 && playout.RowDirtyOnAir(g.First().RowId))).ToArray();
+        var airKeys = air.Select(a => KeyOf(a.Item)).ToHashSet(StringComparer.Ordinal);
+        var cued = cuedItems.GroupBy(KeyOf, StringComparer.Ordinal).Where(g => !airKeys.Contains(g.Key)).Select(g => (Item: g.First(), Air: false, Changed: false)).ToArray();
+        string NameOf(GraphicsStripItem item) => item.RowId.Length > 0 && playout.Row(item.RowId) is { } row ? row.Name : item.Label;
+        var entries = air.Concat(cued).ToArray();
+        var signature = string.Join('|', entries.Select(e => (e.Air ? "p:" : "c:") + KeyOf(e.Item) + ":" + e.Item.InstanceId + ":" + NameOf(e.Item) + (e.Changed ? ":changed" : "")));
         if (signature == _tallySignature) return;
         _tallySignature = signature;
         _tally.Children.Clear(); _tallyIds.Clear();
-        foreach (var item in strip.OnProgram) _tally.Children.Add(TallyDot(item, onAir: true));
-        foreach (var item in cued) _tally.Children.Add(TallyDot(item, onAir: false));
+        foreach (var entry in entries) _tally.Children.Add(TallyDot(entry.Item, NameOf(entry.Item), entry.Air, entry.Changed));
     }
 
-    private Border TallyDot(GraphicsStripItem item, bool onAir)
+    private Border TallyDot(GraphicsStripItem item, string name, bool onAir, bool changed)
     {
         _tallyIds.Add(item.InstanceId);
-        var initials = string.Concat(item.Label.Split([' ', '·', '-'], StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => char.ToUpperInvariant(w[0])));
+        var initials = string.Concat(name.Split([' ', '·', '-'], StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => char.ToUpperInvariant(w[0])));
         var dot = new Border
         {
             Tag = item.InstanceId, Width = 28, Height = 28, CornerRadius = new CornerRadius(14),
-            Background = onAir ? StudioBrushes.Air : StudioBrushes.PreviewTint, BorderBrush = onAir ? StudioBrushes.Air : StudioBrushes.Preview, BorderThickness = new Thickness(onAir ? 0 : 1.5),
+            Background = onAir ? StudioBrushes.Air : StudioBrushes.PreviewTint, BorderBrush = changed ? StudioBrushes.Pending : onAir ? StudioBrushes.Air : StudioBrushes.Preview, BorderThickness = new Thickness(changed ? 2.5 : onAir ? 0 : 1.5),
             Child = new TextBlock { Text = initials.Length == 0 ? "•" : initials, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = onAir ? new SolidColorBrush(Microsoft.UI.Colors.White) : StudioBrushes.Preview, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         };
-        var label = (onAir ? "On air: " : "Cued: ") + item.Label;
+        var label = (onAir ? "On air: " : "Cued: ") + name + (changed ? " (changed, not updated)" : "");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dot, label);
         ToolTipService.SetToolTip(dot, label);
         return dot;

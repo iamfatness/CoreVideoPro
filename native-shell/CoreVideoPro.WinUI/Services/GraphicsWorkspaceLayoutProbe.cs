@@ -934,7 +934,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("Program data 1 · requested 2")) &&
                 Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("Feed stale") &&
                     text.Text.Contains("Next retry") && text.Text.Contains("Accepted sequence · 2")) &&
-                Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("published 1 · loaded 2")),
+                Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("Loaded revision 2 · published revision 1")),
                 "Remote table freshness and Program revision are missing.");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"graphics-feed-operate-{label}.png"));
         }

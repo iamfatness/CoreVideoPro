@@ -190,7 +190,7 @@ internal sealed class GraphicsRailShot : UserControl
     private readonly StackPanel _list = new() { Spacing = 4 };
     private readonly TextBlock _summary = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-summary" };
     private readonly ToggleSwitch _switch = new() { OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _switchLabel = new() { Text = "Name people on screen", FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _switchLabel = new() { Text = "Name people", FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _note = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-note" };
     private readonly TextBlock _switchReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-switch-reason" };
     private readonly Button _namesRow = GraphicsRailLook.Button("Show names");
@@ -206,6 +206,7 @@ internal sealed class GraphicsRailShot : UserControl
     private Action<FrameworkElement>? AttachNamesMenu;
     private Border? _switchBox;
     internal const int VisiblePeople = 3;
+    internal const string NoSceneWords = "No scene is on Program, so there is nobody to name. The Name people on screen switch is off until a scene is on Program.";
     private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-names-row-reason" };
     private StudioViewModel? _attached;
     private GraphicsWorkspaceLibrary? _library;
@@ -235,6 +236,7 @@ internal sealed class GraphicsRailShot : UserControl
     {
         _rows = new KeyedRows<PersonRow>(BuildRow);
         _behavior.FixName = FixNameAsync;
+        GraphicsRailLook.TallySwitch(_switch);
         _switch.Tag = SwitchAutomationId;
         AutomationProperties.SetAutomationId(_switch, SwitchAutomationId);
         AutomationProperties.SetName(_switch, "Name people on screen");
@@ -288,6 +290,10 @@ internal sealed class GraphicsRailShot : UserControl
 
     internal bool IsAttachedForProbe => _attached is not null;
     internal string SummaryForProbe => _summary.Text;
+    internal Border? SwitchBoxForProbe => _switchBox;
+    /// <summary>The probe's way to show the section with no Program scene (the view model never lets ActiveSceneId go empty, so the real value cannot be cleared).</summary>
+    internal string? SceneIdForProbe { get; set; }
+    internal TextBlock SwitchLabelForProbe => _switchLabel;
     internal IReadOnlyList<string> PeopleForProbe => [.. _list.Children.OfType<GraphicsRailShotPersonHost>().Select(b => (string)b.Tag)];
 
     // ---- lifecycle ----------------------------------------------------------------------------
@@ -345,13 +351,15 @@ internal sealed class GraphicsRailShot : UserControl
         var tilePeople = tileRow is null ? [] : playout.TilePeople(tileRow.Id);
         _people = GraphicsShotPeople.OnProgram(tilePeople, guests, sourceId => guests.Any(g => g.SourceId == sourceId && onProgram.Contains(GraphicsPlayoutService.InstanceIdFor(g.RowId, sourceId))));
 
-        _sceneId = studio.ActiveSceneId ?? "";
+        _sceneId = SceneIdForProbe ?? studio.ActiveSceneId ?? "";
         var sceneName = studio.Scenes.FirstOrDefault(s => s.Id == _sceneId)?.Name ?? _sceneId;
         var namesOn = GraphicsRailShotBehavior.NamesOn(playlist, _sceneId);
         var rowUp = tileRow is not null && playout.ToggleUp(tileRow.Id).Count > 0;
         var shot = GraphicsRailShotBehavior.Describe(_people, namesOn, rowUp);
-        Set(_summary, shot.Summary);
-        if (_switchBox is { } box && !Equals(ToolTipService.GetToolTip(box), shot.Summary)) { ToolTipService.SetToolTip(box, shot.Summary); AutomationProperties.SetHelpText(box, shot.Summary); }
+        // No Program scene: nothing to name and the switch is disabled; the tooltip and help text say why (never a silent grey switch).
+        var summaryWords = _sceneId.Length == 0 ? NoSceneWords : shot.Summary;
+        Set(_summary, summaryWords);
+        if (_switchBox is { } box && !Equals(ToolTipService.GetToolTip(box), summaryWords)) { ToolTipService.SetToolTip(box, summaryWords); AutomationProperties.SetHelpText(box, summaryWords); }
 
         // Rows: keyed by source id, inserted / removed / moved in place; a person who stayed is the same element.
         var sync = _rows.Sync(shot.Keys);
@@ -384,7 +392,7 @@ internal sealed class GraphicsRailShot : UserControl
         finally { _syncing = false; }
         _switch.IsEnabled = _sceneId.Length > 0 && !_behavior.SwitchBusy;
         Set(_note, GraphicsRailShotBehavior.NamesNote(sceneName));
-        var tip = "Name people on screen. " + _note.Text;
+        var tip = _sceneId.Length == 0 ? NoSceneWords : "Name people on screen. " + _note.Text;
         if (!Equals(ToolTipService.GetToolTip(_switch), tip)) { ToolTipService.SetToolTip(_switch, tip); ToolTipService.SetToolTip(_switchLabel, tip); AutomationProperties.SetHelpText(_switch, _note.Text); }
         SetReason(_switchReason, _behavior.SwitchNotice);
 
