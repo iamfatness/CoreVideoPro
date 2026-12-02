@@ -216,6 +216,10 @@ if ($SignInZoom) {
   $signInEnvironment = Get-DrillLaunchEnvironment -Out $signInOut -IsolatedProfile $signInProfile -ZoomTokenPath $zoomTokenPath
   $signInProblems = @(Test-DrillOwnerDataIsolation -Environment $signInEnvironment -Out $signInOut -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
   if ($signInProblems.Count) { throw ('Owner-data guard: the sign-in launch would not be isolated; nothing was started: ' + ($signInProblems -join '; ')) }
+  # Fix round 4: prove THIS run saved the sign-in (stamp before), and watch the owner's crashes folder (metadata only) here too.
+  $signInBefore = Get-DrillFileStamp -Path $zoomTokenPath
+  $signInCrashFolder = Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA
+  $signInCrashBefore = @(Get-DrillFolderListing -Path $signInCrashFolder)
   $signInApp = Invoke-DrillWithEnvironment -Names $script:DrillLaunchEnvironmentNames -Values $signInEnvironment -Action {
     $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -228,8 +232,16 @@ if ($SignInZoom) {
   }
   Write-Host "Sign the drill in to Zoom: in the CoreVideo Pro window that opened, open Zoom and press Sign in with Zoom, finish in the browser, then close the app. The sign-in is saved to $zoomTokenPath (never your own sign-in)."
   $null = $signInApp.WaitForExit(1800000)
-  if (-not $signInApp.HasExited) { throw 'The sign-in app is still open after 30 minutes; close it and run -SignInZoom again.' }
-  if ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath) { throw "No Zoom sign-in was saved. $needed" }
+  $signInExited = $signInApp.HasExited
+  $signInCrashChanges = @(Compare-DrillFolderListing -Before $signInCrashBefore -After @(Get-DrillFolderListing -Path $signInCrashFolder))
+  $signInRecord = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); tokenPath = $zoomTokenPath; appExited = $signInExited
+    ownerCrashCheck = [ordered]@{ folder = $signInCrashFolder; unchanged = ($signInCrashChanges.Count -eq 0); changes = $signInCrashChanges; appExited = $signInExited } }
+  try { $signInRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $signInOut 'signin.json') -Encoding UTF8 } catch { }
+  if ($signInCrashChanges.Count) { Write-Host "!!! The owner's crashes folder changed during the sign-in (nothing deleted): $($signInCrashChanges -join '; ')" -ForegroundColor Red }
+  if (-not $signInExited) { throw 'The sign-in app is still open after 30 minutes; close it and run -SignInZoom again.' }
+  if (-not (Test-DrillZoomSignInSaved -Path $zoomTokenPath -Before $signInBefore)) {
+    throw ("This run did not save a Zoom sign-in to $zoomTokenPath (the file is " + $(if ((Get-DrillFileStamp -Path $zoomTokenPath) -eq $signInBefore) { 'unchanged' } else { 'not signed in' }) + "). Run -SignInZoom again and finish Sign in with Zoom in the browser before closing the app; the app's log is in $signInOut\profile\LocalAppData\CoreVideoPro\launch.log.")
+  }
   Write-Host "The drill is signed in to Zoom ($zoomTokenPath). Meeting runs (-RemoteIds) will use it."
   exit 0
 }
@@ -824,8 +836,11 @@ try {
   if ($ownerCrashListed) {
     # Metadata only; nothing is deleted. A change means Windows wrote a crash dump of this run into the owner's folder.
     $ownerCrashChanges = @(Compare-DrillFolderListing -Before $ownerCrashBefore -After @(Get-DrillFolderListing -Path (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA)))
+    # appExited false: the listing was taken with the app still running after the 10-minute wait, so a later crash is not covered.
+    $appExited = -not $app -or $app.HasExited
     $drill.ownerCrashCheck = [ordered]@{ folder = (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA); unchanged = ($ownerCrashChanges.Count -eq 0)
-      changes = $ownerCrashChanges; checkedUtc = [DateTime]::UtcNow.ToString('o')
+      changes = $ownerCrashChanges; checkedUtc = [DateTime]::UtcNow.ToString('o'); appExited = $appExited
+      when = $(if ($appExited) { 'after the app exited' } else { 'with the app still running (it did not exit within 10 minutes): a later crash is not covered' })
       note = $(if ($ownerCrashChanges.Count) { 'OWNER FOLDER CHANGED: a crash dump from this run is in the owner''s crashes folder. Nothing was deleted; the owner decides.' } else { 'unchanged' }) }
     try { Write-DrillJson $drill 'drill.json' } catch { }
     if ($ownerCrashChanges.Count) {

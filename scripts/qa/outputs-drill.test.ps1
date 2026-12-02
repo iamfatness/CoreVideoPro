@@ -649,7 +649,39 @@ Check 'fix round 3: the shell must know the app-folder override, and the token o
   Assert ((@(Test-DrillIsolationSupport -ShellDll $dll) -join ',') -eq 'COREVIDEO_APP_DATA_DIR') 'a shell without the app-folder override was accepted'
   [IO.File]::WriteAllBytes((Join-Path $dir 'CoreVideoPro.MediaCore.dll'), [Text.Encoding]::Unicode.GetBytes('COREVIDEO_APP_DATA_DIR'))
   Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq 0) 'the override in MediaCore was not found'
-  Assert ((@(Test-DrillIsolationSupport -ShellDll $dll -ZoomToken) -join ',') -eq 'COREVIDEO_ZOOM_TOKEN_PATH') 'a meeting run without the token override was accepted'
+  Assert ((@(Test-DrillIsolationSupport -ShellDll $dll -ZoomToken) -join ',') -eq 'COREVIDEO_ZOOM_TOKEN_PATH,COREVIDEO_OUTPUTS_DRILL') 'a meeting run without the token override (or, fix round 4, the drill marker) was accepted'
+}
+Check 'fix round 4: only the drill''s launch carries COREVIDEO_OUTPUTS_DRILL=1, restored after the launch' {
+  $out = Join-Path $temp 'drill-marker'
+  $iso = New-DrillIsolatedProfile -Out $out
+  $e = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso
+  Assert ($e.COREVIDEO_OUTPUTS_DRILL -eq '1') 'the drill launch does not raise the drill variable'
+  Assert ($script:DrillLaunchEnvironmentNames -contains 'COREVIDEO_OUTPUTS_DRILL') 'the drill variable is not restored after the launch'
+  Assert ($script:DrillZoomTokenVariables -contains 'COREVIDEO_OUTPUTS_DRILL') 'a meeting or sign-in run does not require a shell that knows the drill variable'
+}
+Check 'fix round 4: -SignInZoom proves THIS run saved the token (unchanged file fails)' {
+  $dir = Join-Path $temp 'signin4'; $null = New-Item -ItemType Directory -Path $dir -Force
+  $file = Join-Path $dir 'zoom-oauth.json'
+  $missing = Get-DrillFileStamp -Path $file
+  Assert ($missing -eq 'missing') "stamp of a missing file: $missing"
+  [IO.File]::WriteAllText($file, '{"AccessToken":"dpapi:a","RefreshToken":"dpapi:r1","ExpiresAt":1}')
+  Assert (Test-DrillZoomSignInSaved -Path $file -Before $missing) 'a new sign-in was refused'
+  $before = Get-DrillFileStamp -Path $file
+  Assert (-not (Test-DrillZoomSignInSaved -Path $file -Before $before)) 'an untouched old sign-in counted as saved by this run'
+  Start-Sleep -Milliseconds 20
+  [IO.File]::WriteAllText($file, '{"AccessToken":"dpapi:b","RefreshToken":"dpapi:r2","ExpiresAt":2}')
+  Assert (Test-DrillZoomSignInSaved -Path $file -Before $before) 'a re-sign-in over an old file was refused'
+  $before = Get-DrillFileStamp -Path $file
+  [IO.File]::WriteAllText($file, '{}')
+  Assert (-not (Test-DrillZoomSignInSaved -Path $file -Before $before)) 'a changed but signed-out file counted as saved'
+}
+Check 'fix round 4: crash and WerFault wording is honest; the after-listing records whether the app had exited' {
+  $docs = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'docs\qa\outputs-drill.md'))
+  $lib = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill-lib.ps1'))
+  $drillText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
+  Assert ($docs -notmatch 'which WerFault expands in the user''s own environment, not the') 'the docs state the WerFault expansion as fact'
+  Assert ($lib -notmatch 'expanded by WerFault, not by the drill''s launch') 'the lib states the WerFault expansion as fact'
+  Assert ($drillText -match 'appExited') 'ownerCrashCheck does not record whether the app had exited'
 }
 Check 'the drill never names a file in the owner''s CoreVideoPro folder' {
   foreach ($file in 'outputs-drill.ps1', 'outputs-drill-lib.ps1') {

@@ -761,7 +761,7 @@ $script:DrillProfileTemplate = Join-Path $PSScriptRoot 'outputs-drill-profile'
 $script:DrillIsolationVariables = @('COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH',
   'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT', 'COREVIDEO_APP_DATA_DIR')
 # Only with -RemoteIds: the drill's own Zoom sign-in file (the shell must honour the token path override).
-$script:DrillZoomTokenVariables = @('COREVIDEO_ZOOM_TOKEN_PATH')
+$script:DrillZoomTokenVariables = @('COREVIDEO_ZOOM_TOKEN_PATH', 'COREVIDEO_OUTPUTS_DRILL')
 # Where the drill keeps its own Zoom sign-in, across runs. Outside the owner's %LOCALAPPDATA%\CoreVideoPro and
 # outside any evidence folder (evidence is shared; the token is DPAPI-protected but still a credential).
 $script:DrillZoomCredentialFolder = 'D:\CoreVideo-QA\drill-credentials'
@@ -789,9 +789,24 @@ function Get-DrillZoomSignInNeeded {
   return "The drill is not signed in to Zoom (no usable sign-in at $Path): run scripts\qa\outputs-drill.ps1 -SignInZoom once, sign in with Zoom in the window that opens, and close the app."
 }
 
+function Get-DrillFileStamp {
+  # 'missing', or "<last-write ticks>|<SHA-256>" of a drill-owned file (fix round 4: proves a run changed it).
+  param([Parameter(Mandatory)][string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'missing' }
+  $item = Get-Item -LiteralPath $Path
+  return [string]$item.LastWriteTimeUtc.Ticks + '|' + (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+
+function Test-DrillZoomSignInSaved {
+  # True only when THIS run saved a sign-in: the file changed since -Before and now holds a refresh token.
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Before)
+  return (Test-DrillZoomSignIn -Path $Path) -and ((Get-DrillFileStamp -Path $Path) -ne $Before)
+}
+
 function Get-DrillOwnerCrashFolder {
   # Where Windows writes CoreVideo crash dumps (the installer's WER LocalDumps folder,
-  # REG_EXPAND_SZ %LOCALAPPDATA%\CoreVideoPro\crashes, expanded by WerFault, not by the drill's launch).
+  # REG_EXPAND_SZ %LOCALAPPDATA%\CoreVideoPro\crashes; WerFault very likely expands it in the user's own environment,
+  # not the drill's launch, which is unverified).
   param([Parameter(Mandatory)][string]$OwnerLocalAppData)
   return [IO.Path]::Combine($OwnerLocalAppData, 'CoreVideoPro', 'crashes')
 }
@@ -908,7 +923,9 @@ $script:DrillLaunchEnvironmentNames = @('COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_Q
   'LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', 'COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR',
   'COREVIDEO_MEDIA_BIN_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH', 'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH',
   # Fix rounds 2 and 3: the shell's whole app folder, and the drill's own Zoom sign-in for a meeting join.
-  'COREVIDEO_APP_DATA_DIR', 'COREVIDEO_ZOOM_TOKEN_PATH')
+  'COREVIDEO_APP_DATA_DIR', 'COREVIDEO_ZOOM_TOKEN_PATH',
+  # Fix round 4: marks the drill's own app (the isolated-primary marker for the sign-in callback); only this script sets it.
+  'COREVIDEO_OUTPUTS_DRILL')
 
 function Get-DrillLaunchEnvironment {
   # The variables the installed app is launched with (all fixed at launch): the
@@ -929,6 +946,7 @@ function Get-DrillLaunchEnvironment {
   $values.COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH = $IsolatedProfile.SourcesWorkspacePath
   $values.COREVIDEO_STUDIO_LAYOUT_PREFS_PATH = $IsolatedProfile.StudioLayoutPath
   $values.COREVIDEO_APP_DATA_DIR = $IsolatedProfile.AppDataRoot
+  $values.COREVIDEO_OUTPUTS_DRILL = '1'
   # Without -ZoomTokenPath the token follows COREVIDEO_APP_DATA_DIR (the fresh profile has none). With it (a meeting run, or
   # -SignInZoom), the drill's own sign-in file, written back normally when Zoom rotates the token.
   if ($ZoomTokenPath) { $values.COREVIDEO_ZOOM_TOKEN_PATH = $ZoomTokenPath }

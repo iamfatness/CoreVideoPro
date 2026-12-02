@@ -17,6 +17,7 @@ public sealed class ZoomOAuthAppCoordinator
 
     private readonly ZoomOAuthService _oauth;
     private readonly DispatcherQueue _dispatcher;
+    private readonly OAuthCallbackDedup _handled = new();
     private Action<string>? _statusChanged;
 
     public ZoomOAuthAppCoordinator(ZoomOAuthService oauth, DispatcherQueue dispatcher)
@@ -97,6 +98,14 @@ public sealed class ZoomOAuthAppCoordinator
             return;
         }
 
+        // Fix round 4: the same callback can arrive from the pending file and from the redirected activation's arguments (and an
+        // activation is handled twice, by AppInstance and by the window). It is handled once.
+        if (!_handled.TryClaim(callbackUrl!))
+        {
+            LaunchLog.Write("oauth: duplicate callback ignored");
+            return;
+        }
+
         LaunchLog.Write("oauth: callback received");
         _ = Task.Run(async () =>
         {
@@ -126,5 +135,30 @@ public sealed class ZoomOAuthAppCoordinator
 
         TryHandleActivationArguments(Environment.GetCommandLineArgs());
         TryDrainPendingCallback();
+        // Fix round 4: the redirected Launch activation's own arguments, after the pending file (a normal user's path is unchanged; the
+        // copy here is then a duplicate). An isolated primary, whose secondary writes no pending file, gets the callback only here.
+        TryHandleOAuthCallback(OAuthCallbackRelay.FindCallbackInLaunchArguments(OAuthCallbackRelay.LaunchArgumentsOf(args)));
+    }
+}
+
+/// <summary>Each OAuth callback (unique code and state) is handled once per process; bounded to the most recent <see cref="Capacity"/>.</summary>
+public sealed class OAuthCallbackDedup
+{
+    public const int Capacity = 16;
+    private readonly object _gate = new();
+    private readonly LinkedList<string> _order = new();
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+
+    public int Count { get { lock (_gate) return _seen.Count; } }
+
+    public bool TryClaim(string callback)
+    {
+        lock (_gate)
+        {
+            if (!_seen.Add(callback)) return false;
+            _order.AddLast(callback);
+            while (_order.Count > Capacity) { _seen.Remove(_order.First!.Value); _order.RemoveFirst(); }
+            return true;
+        }
     }
 }

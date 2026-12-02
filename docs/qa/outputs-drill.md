@@ -47,7 +47,13 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   `<credential folder>\signin-<time>`); sign in with Zoom on the Zoom page, finish in the browser, close the app. The
   browser's callback reaches the isolated instance by redirected activation; while an isolated primary is up the
   browser-launched secondary skips its pending-callback file (it would land in the owner's folder; the kernel object
-  `Local\CoreVideoPro.IsolatedPrimary` tells it). A meeting run without a usable drill sign-in (missing, or the `{}`
+  `Local\CoreVideoPro.IsolatedPrimary` tells it). Fix round 4: the protocol is registered by hand as `"exe" "%1"`, so
+  that hand-over arrives as a Launch activation; the running app reads the callback from the activation's own arguments
+  (after the pending file, so a normal user's path is unchanged) and handles each callback once. Only the drill's app
+  raises the marker (`COREVIDEO_OUTPUTS_DRILL=1`, set by this script alone, never by `--verify-*` probes), and while it is
+  up the browser-launched copy writes its log to `%TEMP%\CoreVideoPro-drill-signin-callback`, not the owner's
+  `launch.log`. `-SignInZoom` succeeds only if this run changed the drill's token file (last-write time and SHA-256
+  compared before and after) and it now holds a refresh token; an unchanged file fails with the step to retry. A meeting run without a usable drill sign-in (missing, or the `{}`
   the app leaves after Zoom refuses a refresh) refuses before launch with one sentence naming `-SignInZoom`; a join the
   app refuses fails the run with the same step. A local run names no token and needs none;
 - before anything starts, the drill refuses when the installed shell does not contain every override name it relies on
@@ -58,11 +64,13 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   acceptance probe's `OwnerDataGuard`).
 
 **The one thing the drill cannot redirect: Windows crash dumps.** The installer's WER LocalDumps key names
-`%LOCALAPPDATA%\CoreVideoPro\crashes` (REG_EXPAND_SZ), which WerFault expands in the user's own environment, not the
-drill's. So if the shell, core or engine crashes during a run, Windows very likely writes the dump into the owner's
-`crashes` folder. The drill lists that folder (metadata only: name, size, time) before the launch and after the app
-exits; `drill.json` `ownerCrashCheck` records `unchanged` or the added/changed entries with "OWNER FOLDER CHANGED", and
-the log and console say so in red. Nothing is ever deleted; the owner decides. The drill-run app's own crash scan looks
+`%LOCALAPPDATA%\CoreVideoPro\crashes` (REG_EXPAND_SZ), which WerFault very likely expands in the user's own
+environment rather than the drill's (unverified). So if the shell, core or engine crashes during a run, Windows likely
+writes the dump into the owner's `crashes` folder. The drill lists that folder (metadata only: name, size, time) before
+the launch and again after the app exits, or after the 10-minute wait if it did not; `drill.json` `ownerCrashCheck`
+records `unchanged` or the added/changed entries with "OWNER FOLDER CHANGED", plus `appExited` (false means the second
+listing was taken with the app still running, so a later crash is not covered), and the log and console say so in red.
+`-SignInZoom` takes the same before/after listing and writes it to `<credential folder>\signin-<time>\signin.json`. Nothing is ever deleted; the owner decides. The drill-run app's own crash scan looks
 only at its profile's `crashes` folder, so it does not offer the owner's dumps either.
 
 Outside `%LOCALAPPDATA%\CoreVideoPro`: the drill reads the registered camera's serve log in `C:\ProgramData\CoreVideoPro`

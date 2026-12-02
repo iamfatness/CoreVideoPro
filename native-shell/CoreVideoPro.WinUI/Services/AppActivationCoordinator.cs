@@ -10,24 +10,37 @@ public sealed class AppActivationCoordinator
     private readonly AppInstance _primary;
     private Action<AppActivationArguments>? _onActivated;
 
-    /// <summary>Held by an isolated primary (COREVIDEO_APP_DATA_DIR, the outputs drill's sign-in run) so the browser-launched secondary,
-    /// which does not inherit that variable, redirects the OAuth callback to it without persisting a pending file into the owner's folder
-    /// (fix round 3). A kernel object, not a file.</summary>
+    /// <summary>Held by the outputs drill's app (fix round 3; gated on <see cref="OutputsDrillVariable"/> in fix round 4, never on the
+    /// app-folder override, so a --verify-* probe never raises it) so the browser-launched secondary, which does not inherit the drill's
+    /// variables, redirects the OAuth callback without persisting a pending file into the owner's folder. A kernel object, not a file.</summary>
     internal const string IsolatedPrimaryMutexName = @"Local\CoreVideoPro.IsolatedPrimary";
+    /// <summary>Set to "1" only by scripts/qa/outputs-drill.ps1 for the app it launches.</summary>
+    public const string OutputsDrillVariable = "COREVIDEO_OUTPUTS_DRILL";
     private static Mutex? _isolatedPrimaryMarker;
+
+    public static bool IsOutputsDrillRun(string? value) => value == "1";
 
     public AppActivationCoordinator()
     {
         _primary = AppInstance.FindOrRegisterForKey(InstanceKey);
-        if (_primary.IsCurrent && CoreVideoPro.MediaCore.Services.CoreVideoAppData.Overridden)
+        if (_primary.IsCurrent && IsOutputsDrillRun(Environment.GetEnvironmentVariable(OutputsDrillVariable)))
             _isolatedPrimaryMarker ??= new Mutex(false, IsolatedPrimaryMutexName);
     }
+
+    /// <summary>Fix round 4 (re-review D): a process started with an OAuth callback while the drill's marker is up is the browser-launched
+    /// copy for the drill's sign-in. It keeps its log out of the owner's folder (Program points it at %TEMP%). The drill's own app logs
+    /// to its profile already.</summary>
+    internal static bool ShouldLogAside(bool markerUp, bool hasCallback, bool isDrillItself) => markerUp && hasCallback && !isDrillItself;
+
+    internal static bool CallbackCopyShouldLogAside(string[] args) =>
+        ShouldLogAside(IsolatedPrimaryRunning(), args.Any(ZoomOAuthAppCoordinator.IsOAuthCallbackUrl),
+            IsOutputsDrillRun(Environment.GetEnvironmentVariable(OutputsDrillVariable)));
 
     /// <summary>Whether a secondary persists the callback file before redirecting: only when it has a callback and the primary is not an
     /// isolated run (whose app folder the secondary cannot see; the redirected activation alone carries the callback to it).</summary>
     internal static bool ShouldPersistCallback(bool hasCallback, bool isolatedPrimaryRunning) => hasCallback && !isolatedPrimaryRunning;
 
-    private static bool IsolatedPrimaryRunning()
+    internal static bool IsolatedPrimaryRunning()
     {
         try { if (Mutex.TryOpenExisting(IsolatedPrimaryMutexName, out var marker)) { marker.Dispose(); return true; } }
         catch (Exception) { }

@@ -18,6 +18,10 @@ public static class Program
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "CoreVideoPro-startup-refusal.txt"), $"[{DateTimeOffset.Now:O}] {refusal}{Environment.NewLine}"); } catch { }
             Environment.Exit(2);
         }
+        // Fix round 4: the browser-launched copy for the drill's Zoom sign-in (started with the callback while the drill's marker is up)
+        // does not inherit the drill's variables; its log goes to %TEMP%, never the owner's launch.log.
+        if (Services.AppActivationCoordinator.CallbackCopyShouldLogAside(args))
+            CoreVideoPro.MediaCore.Services.DiagnosticLog.ConfigureVerificationDirectory(Path.Combine(Path.GetTempPath(), "CoreVideoPro-drill-signin-callback"));
         try
         {
             var inspectProbe = args.Length == 2 && args[0] == "--verify-inspect-video";
