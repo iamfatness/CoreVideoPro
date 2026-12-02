@@ -2096,6 +2096,30 @@ and the `entrances` count. The cases:
 
 `names:plate-pixels` is unverified: where a plate sits and the 200 ms cross-fade are not in the snapshot.
 
+**Fade to black with graphics on air** (`GraphicsAcceptanceProbe.Ftb.cs`, Task 6.3; owner ruling: "the fade to black needs to be over
+everything, the graphics are over it"). The black draws above every graphic and the graphics keep running under it. Each case records its
+before state, then waits for the change, so no wait accepts the starting state. `RunFtbAsync` runs after the names cases (`ftb` in
+`COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS` runs it alone), puts the Title and the two-up Tile names plates on Program, and always puts FTB
+back off:
+
+- `ftb:graphics-under-black`: FTB off before; `transport.ftb.set true`; `programBlackout` true and `programBlackoutOpacity` 1 within
+  500 ms (measured about 330 ms for the 300 ms fade). The Title and every drawn plate keep the same `programRevision` (above 0),
+  visibility and `entrances` for 1 s after the black is full.
+- `ftb:preview-not-blacked`: with FTB on, `graphics.layout.cue` prepares graphics (`cueRevision` above 0, newly changed); they keep their
+  `cueRevision` for 1 s under FTB and FTB is still on. The snapshot has no Preview blackout field (the black layer is added to the
+  Program plan alone), so the Preview picture itself is `ftb:preview-pixels`, unverified.
+- `ftb:release-keeps-graphics`: FTB on and full before; `transport.ftb.set false`; blackout false and opacity 0; every graphic has the same
+  `programRevision`, visibility and `entrances` as before for 1.5 s, so nothing re-entered.
+- `ftb:ndi-key-faded`: turns NDI and the graphics key on, checks the `ndi-graphics` sender, and turns both off. It is always `unverified`:
+  commit 9e2a4324 changed the compositor key pass only, and no sender or snapshot field reports the key alpha. The reason also names the
+  core's `ndi-graphics-output` capability when the key cannot start. The key alpha under FTB is judged on received NDI pixels by the
+  Task 6.5 capture.
+
+CI: the Windows job runs the probe after the layout regression step (`timeout-minutes: 10`) only when `native/build-dev/corevideo-native.exe`
+and the fake engine exist. That job builds the stub core, not the real core or the fake engine (those compile in
+`native-production-windows`, which has no shell), so today the step writes `MISSING_EVIDENCE` to the log and the step summary and passes
+without running. It is not a gate until one job builds all three.
+
 ## Acceptance (owner at the keyboard, installed build)
 
 Designer acceptance 1 (spec §4): Design → New design → Lower third blank →

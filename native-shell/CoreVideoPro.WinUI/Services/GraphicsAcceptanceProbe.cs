@@ -89,6 +89,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (only is not { Length: > 0 } || only.Contains("title")) await Case("harness:entrance-detector", EntranceDetectorAsync);
         // W6 Task 6.2: automatic names (solo, multi-up, designed plates, hand-over, no double names); "names" in the focused list runs them alone.
         if (only is not { Length: > 0 } || only.Contains("names")) await RunNamesAsync();
+        // W6 Task 6.3: Fade to black with graphics on air; "ftb" in the focused list runs it alone (it still needs the show, not the names cases).
+        if (only is not { Length: > 0 } || only.Contains("ftb")) await RunFtbAsync();
     }
 
     private async Task ShutdownAsync()
