@@ -74,8 +74,12 @@ public sealed class ZoomOAuthAppCoordinator
         }
     }
 
-    private void OnAppActivated(object? sender, AppActivationArguments args) =>
-        HandleActivationArguments(args);
+    // Raised on the activation worker thread for every second launch: nothing may escape into the running app (fix round 5).
+    private void OnAppActivated(object? sender, AppActivationArguments args)
+    {
+        try { HandleActivationArguments(args); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write($"oauth: activation handling failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
 
     private void TryHandleActivationArguments(string[] args)
     {
@@ -126,18 +130,12 @@ public sealed class ZoomOAuthAppCoordinator
     public void HandleActivationArguments(AppActivationArguments args)
     {
         LaunchLog.Write($"activation: kind={args.Kind}");
-        var callback = OAuthCallbackRelay.ExtractFromActivation(args);
-        if (!string.IsNullOrWhiteSpace(callback))
-        {
+        // One planner, shared with the tests (fix round 5): the activation's own callback alone; else this process's command line, then
+        // the pending file (a normal user's path, unchanged), then the redirected Launch activation's arguments (fix round 4: the only copy
+        // an isolated primary gets; read in a try, logged on failure). The same callback from two sources is handled once.
+        foreach (var callback in OAuthCallbackRelay.ActivationCallbacks(OAuthCallbackRelay.ExtractFromActivation(args), Environment.GetCommandLineArgs(),
+                     OAuthCallbackRelay.TryConsume, () => OAuthCallbackRelay.LaunchArgumentsOf(args), LaunchLog.Write))
             TryHandleOAuthCallback(callback);
-            return;
-        }
-
-        TryHandleActivationArguments(Environment.GetCommandLineArgs());
-        TryDrainPendingCallback();
-        // Fix round 4: the redirected Launch activation's own arguments, after the pending file (a normal user's path is unchanged; the
-        // copy here is then a duplicate). An isolated primary, whose secondary writes no pending file, gets the callback only here.
-        TryHandleOAuthCallback(OAuthCallbackRelay.FindCallbackInLaunchArguments(OAuthCallbackRelay.LaunchArgumentsOf(args)));
     }
 }
 

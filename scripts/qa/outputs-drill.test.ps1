@@ -683,6 +683,12 @@ Check 'fix round 4: crash and WerFault wording is honest; the after-listing reco
   Assert ($lib -notmatch 'expanded by WerFault, not by the drill''s launch') 'the lib states the WerFault expansion as fact'
   Assert ($drillText -match 'appExited') 'ownerCrashCheck does not record whether the app had exited'
 }
+Check 'fix round 5: the -SignInZoom failure names both logs, the isolated app''s and the browser-launched copy''s' {
+  $drillText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
+  $line = @($drillText -split "`n" | Where-Object { $_ -match 'This run did not save a Zoom sign-in' })
+  Assert ($line.Count -eq 1) 'the sign-in failure message is missing'
+  Assert ($line[0] -match 'CoreVideoPro-drill-signin-callback' -and $line[0] -match 'LocalAppData') "the message does not name both logs: $($line[0])"
+}
 Check 'the drill never names a file in the owner''s CoreVideoPro folder' {
   foreach ($file in 'outputs-drill.ps1', 'outputs-drill-lib.ps1') {
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $file))

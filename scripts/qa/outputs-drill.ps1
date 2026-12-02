@@ -240,7 +240,7 @@ if ($SignInZoom) {
   if ($signInCrashChanges.Count) { Write-Host "!!! The owner's crashes folder changed during the sign-in (nothing deleted): $($signInCrashChanges -join '; ')" -ForegroundColor Red }
   if (-not $signInExited) { throw 'The sign-in app is still open after 30 minutes; close it and run -SignInZoom again.' }
   if (-not (Test-DrillZoomSignInSaved -Path $zoomTokenPath -Before $signInBefore)) {
-    throw ("This run did not save a Zoom sign-in to $zoomTokenPath (the file is " + $(if ((Get-DrillFileStamp -Path $zoomTokenPath) -eq $signInBefore) { 'unchanged' } else { 'not signed in' }) + "). Run -SignInZoom again and finish Sign in with Zoom in the browser before closing the app; the app's log is in $signInOut\profile\LocalAppData\CoreVideoPro\launch.log.")
+    throw ("This run did not save a Zoom sign-in to $zoomTokenPath (the file is " + $(if ((Get-DrillFileStamp -Path $zoomTokenPath) -eq $signInBefore) { 'unchanged' } else { 'not signed in' }) + "). Run -SignInZoom again and finish Sign in with Zoom in the browser before closing the app; the app's log is in $signInOut\profile\LocalAppData\CoreVideoPro\launch.log and the browser-launched copy's log is in $(Join-Path ([IO.Path]::GetTempPath()) 'CoreVideoPro-drill-signin-callback')\launch.log.")
   }
   Write-Host "The drill is signed in to Zoom ($zoomTokenPath). Meeting runs (-RemoteIds) will use it."
   exit 0

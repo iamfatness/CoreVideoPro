@@ -45,6 +45,9 @@ follows. Mac rows are parity work ruled out of scope for 1.3.0 (Mac UI is a non-
 | Key tap join on the render thread (final review M11) | Pre-existing: `releaseGraphicsKey` joins the key tap's reader thread on the render thread (`D3D11CompositorAdapter.cpp`). |
 | Full-frame vcam FTB judgement (6.5) | The OS virtual camera's FTB row is SAMPLED (256 points per frame), not full-frame. |
 | Outputs drill measurement items (6.4/6.5) | Key/Program skew, receiver CPU, snapshot cadence, maxStepMs and NDI names are measured in the owner-gated drill, not gated. |
+| FTB toggle during the respawn re-assert (fix round 2 re-review, minor 2) | A toggle queued behind an in-flight respawn re-assert is computed against the re-assert's target (black), not the confirmed state the button shows (clear): the operator's "go black" becomes black then fade up. Narrow window (the re-assert's own flight, after the new core reported). Count toggles from the pre-re-assert confirmed state. |
+| Snapshots carry no core generation (fix round 2 re-review, minor 4) | `ProgramBlackoutAdmission.ObserveCore` reads the generation at call time; an old core's queued snapshot reporting black, applied after the bump and before the handshake, would clear the owed re-assert. Needs the UI thread stalled across crash-to-respawn. Stamp snapshots with the core generation. |
+| OAuth callback dedup on raw text (fix round 4 re-review, nit 4) | `OAuthCallbackDedup` compares the URL text, so the pending-file copy and the Launch-arguments copy dedupe only when byte-identical; a differently quoted or encoded copy would be handled twice ("no sign-in is in progress" on the second). Normalize (parse code and state) before comparing. |
 
 ## Completed — owner-reported Tiles scene shortcut, November 6
 

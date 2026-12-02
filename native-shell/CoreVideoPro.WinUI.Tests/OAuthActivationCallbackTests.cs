@@ -32,7 +32,7 @@ public sealed class OAuthActivationCallbackTests
     {
         var drained = 0;
         var plan = OAuthCallbackRelay.ActivationCallbacks(activationCallback: null, commandLine: ["CoreVideoPro.WinUI.exe"],
-            drainPending: () => { drained++; return Callback; }, launchArguments: "\"" + Callback + "\"");
+            drainPending: () => { drained++; return Callback; }, launchArguments: () => "\"" + Callback + "\"", log: _ => { });
         Assert.Equal([Callback, Callback], plan);   // the file's copy first, as today; the arguments copy after it
         Assert.Equal(1, drained);                  // the pending file is still consumed
         var dedup = new OAuthCallbackDedup();
@@ -42,7 +42,7 @@ public sealed class OAuthActivationCallbackTests
     [Fact]
     public void AnIsolatedPrimaryWithNoPendingFileHandlesTheArgumentsCopy()
     {
-        var plan = OAuthCallbackRelay.ActivationCallbacks(null, ["CoreVideoPro.WinUI.exe"], () => null, "\"" + Callback + "\"");
+        var plan = OAuthCallbackRelay.ActivationCallbacks(null, ["CoreVideoPro.WinUI.exe"], () => null, () => "\"" + Callback + "\"", _ => { });
         Assert.Equal([Callback], plan);
     }
 
@@ -50,14 +50,38 @@ public sealed class OAuthActivationCallbackTests
     public void AProtocolActivationIsHandledAloneAsBefore()
     {
         var drained = 0;
-        var plan = OAuthCallbackRelay.ActivationCallbacks(Callback, [], () => { drained++; return null; }, null);
+        var plan = OAuthCallbackRelay.ActivationCallbacks(Callback, [], () => { drained++; return null; }, () => null, _ => { });
         Assert.Equal([Callback], plan);
         Assert.Equal(0, drained);
     }
 
     [Fact]
     public void ALaunchWithNoCallbackAnywhereHandlesNothing() =>
-        Assert.Empty(OAuthCallbackRelay.ActivationCallbacks(null, ["CoreVideoPro.WinUI.exe"], () => null, null));
+        Assert.Empty(OAuthCallbackRelay.ActivationCallbacks(null, ["CoreVideoPro.WinUI.exe"], () => null, () => null, _ => { }));
+
+    // Fix round 5: the coordinator's HandleActivationArguments passes ExtractFromActivation(args) as activationCallback; for a Launch
+    // that is the primary's own command line. A callback there is handled alone, before the pending file is touched, as before.
+    [Fact]
+    public void ACallbackOnThePrimarysOwnCommandLineIsHandledAloneAsBefore()
+    {
+        var drained = 0;
+        string[] commandLine = ["CoreVideoPro.WinUI.exe", Callback];
+        var plan = OAuthCallbackRelay.ActivationCallbacks(AppActivationCoordinator.FindOAuthCallbackUrl(commandLine), commandLine,
+            () => { drained++; return "corevideo://oauth/callback?code=other"; }, () => "\"corevideo://oauth/callback?code=launch\"", _ => { });
+        Assert.Equal([Callback], plan);
+        Assert.Equal(0, drained);
+    }
+
+    // Fix round 5: reading the Launch arguments on the activation worker thread can never throw into the running app.
+    [Fact]
+    public void AThrowingLaunchArgumentsReadIsLoggedAndTheOtherSourcesStillCount()
+    {
+        var log = new List<string>();
+        var plan = OAuthCallbackRelay.ActivationCallbacks(null, ["CoreVideoPro.WinUI.exe"], () => Callback,
+            () => throw new InvalidOperationException("RPC_E_WRONG_THREAD"), log.Add);
+        Assert.Equal([Callback], plan);
+        Assert.Contains(log, l => l.Contains("launch arguments") && l.Contains("RPC_E_WRONG_THREAD"));
+    }
 
     [Fact]
     public void TheDedupClaimsEachCallbackOnceAndStaysBounded()

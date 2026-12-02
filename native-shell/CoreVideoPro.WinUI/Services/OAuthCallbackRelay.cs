@@ -59,15 +59,20 @@ internal static class OAuthCallbackRelay
     /// <summary>The callbacks one activation hands over, in order (before the once-only gate). A Protocol activation's URI alone, as
     /// before. Otherwise, as before, this process's own command line and then the pending file (which the secondary writes on a normal
     /// user's path, so that path is unchanged), and last, new in fix round 4, the redirected Launch activation's arguments: the only
-    /// copy an isolated primary (the drill's sign-in) receives. The same callback from two sources is handled once (OAuthCallbackDedup).</summary>
+    /// copy an isolated primary (the drill's sign-in) receives. The same callback from two sources is handled once (OAuthCallbackDedup).
+    /// ZoomOAuthAppCoordinator.HandleActivationArguments calls exactly this (fix round 5). Reading the Launch arguments runs on the
+    /// activation worker thread; a throw there is logged (<paramref name="log"/>) and never escapes into the running app.</summary>
     public static IReadOnlyList<string> ActivationCallbacks(string? activationCallback, IReadOnlyList<string> commandLine, Func<string?> drainPending,
-        string? launchArguments)
+        Func<string?> launchArguments, Action<string> log)
     {
         if (!string.IsNullOrWhiteSpace(activationCallback)) return [activationCallback];
         var callbacks = new List<string>();
         if (commandLine.FirstOrDefault(ZoomOAuthAppCoordinator.IsOAuthCallbackUrl) is { } own) callbacks.Add(own);
         if (drainPending() is { Length: > 0 } pending) callbacks.Add(pending);
-        if (FindCallbackInLaunchArguments(launchArguments) is { } launched) callbacks.Add(launched);
+        string? arguments = null;
+        try { arguments = launchArguments(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { log($"oauth: could not read the activation's launch arguments: {ex.GetType().Name}: {ex.Message}"); }
+        if (FindCallbackInLaunchArguments(arguments) is { } launched) callbacks.Add(launched);
         return callbacks;
     }
 
