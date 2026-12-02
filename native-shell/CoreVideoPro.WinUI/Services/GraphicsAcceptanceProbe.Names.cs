@@ -303,7 +303,8 @@ internal sealed partial class GraphicsAcceptanceProbe
     {
         if (await HideNamesAsync() is { } hidden) return hidden;
         var (opened, firstRefusal) = await OpenTileNamesPlateAsync();
-        if (!opened.Ok) return "Design tile names… (OpenAsync full) refused: " + opened.Message + (firstRefusal.Length > 0 ? " (first press: " + firstRefusal + ")" : "");
+        // A refused press fails the plain path (spec goals 2 and 4); the install path's own bounded busy retry is the only retry.
+        if (!opened.Ok) return "Design tile names… (OpenAsync full) refused on its one press: " + firstRefusal;
         var saved = await SaveTileNamesWithRetryAsync();
         CloseDesigner();
         if (!saved.Ok) return "Save to Tile names refused: " + saved.Message;
@@ -314,8 +315,6 @@ internal sealed partial class GraphicsAcceptanceProbe
         var state = await WaitForState(s => DrawnPlates(s).Count == 2 && DrawnPlates(s).All(p => p.TemplateId == full.TemplateId && p.Tile?.CompactTemplateId == compact.TemplateId), StepTimeout);
         var now = state ?? await GraphicsNowAsync();
         if (state is null) return $"the next Show did not draw the designed plates (full {full.TemplateId}@{full.TemplateVersion}, compact {compact.TemplateId}@{compact.TemplateVersion}): {DrawnSummary(now)}";
-        // As for Show in the kinds: a refused first press is a failure of the plain path even when the operator's retry works.
-        if (firstRefusal.Length > 0) return $"Design tile names… was refused on the first press ({firstRefusal}); the retry worked and the next Show drew the designed plates: {DrawnSummary(state)}";
         return Passed($"OpenAsync + SaveToRowAsync while hidden: \"{saved.Message}\", row pins {full.TemplateId}@{full.TemplateVersion} + compact {compact.TemplateId}@{compact.TemplateVersion}; Show: " +
             string.Join(" | ", DrawnPlates(state).Select(p => $"{PlateBrief(p)} compact={p.Tile!.CompactTemplateId}@{p.Tile.CompactTemplateVersion}")));
     }
@@ -333,8 +332,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         var program = string.Join(",", DrawnPlates(before).OrderBy(p => p.InstanceId, StringComparer.Ordinal).Select(p => $"{Who(p)}@{p.ProgramTemplateVersion}/{p.Tile!.CompactTemplateVersion}"));
         var entrances = Entrances(before);
         var (opened, firstRefusal) = await OpenTileNamesPlateAsync();
-        if (!opened.Ok) { CloseDesigner(); return "Design tile names… (OpenAsync full) refused: " + opened.Message; }
-        if (firstRefusal.Length > 0) _setup.Add("names: designed-on-air-show-again: Design tile names… first press refused: " + firstRefusal + "; retried");
+        if (!opened.Ok) { CloseDesigner(); return "Design tile names… (OpenAsync full) refused on its one press: " + firstRefusal; }
         var session = _studio.GraphicsWorkspace;
         var layer = FirstRectLayer(session.TemplateDocument?.Manifest);
         if (layer is null) { CloseDesigner(); return "the open full plate has no rect layer to recolour"; }
@@ -606,23 +604,15 @@ internal sealed partial class GraphicsAcceptanceProbe
         return full is null || compact is null ? null : (full, compact);
     }
 
-    /// <summary>Design tile names… (full plate). The refusal "The graphics engine is busy. Try again in a moment." asks for a retry, which the
-    /// operator gives: up to 10 s. Returns the result and the first refusal with the core's template installs in flight at that moment
-    /// ("" when the first press opened it).</summary>
+    /// <summary>Design tile names… (full plate), pressed once. The install path itself retries the core's transient "busy" refusal (final
+    /// review I7: at most 3 tries over 1 s), so the probe never retries: a refusal fails the case, with the core's template installs in flight
+    /// at that moment. Returns the result and that refusal ("" when the press opened it).</summary>
     private async Task<(GraphicsDesignResult Result, string FirstRefusal)> OpenTileNamesPlateAsync()
     {
-        var clock = Stopwatch.StartNew(); var first = ""; var attempts = 0;
-        while (true) {
-            attempts++;
-            var opened = await _studio.TileNamesDesigns.OpenAsync(_namesRow, GraphicsTileNamesDesigns.FullVariant);
-            if (opened.Ok || opened.Message != GraphicsInstallReasons.Busy || clock.Elapsed > TimeSpan.FromSeconds(10))
-                return (opened, first.Length == 0 ? "" : $"{first}; opened on attempt {attempts} after {clock.Elapsed.TotalSeconds:0.0} s");
-            if (first.Length == 0) {
-                var installs = (await GraphicsNowAsync())?.TemplateInstalls ?? [];
-                first = $"\"{opened.Message}\"; core template installs: {(installs.Count == 0 ? "none listed" : string.Join(", ", installs.TakeLast(6).Select(i => i.RequestId + ":" + i.State + (i.Reason.Length > 0 ? ":" + i.Reason : ""))))}";
-            }
-            await Task.Delay(250);
-        }
+        var opened = await _studio.TileNamesDesigns.OpenAsync(_namesRow, GraphicsTileNamesDesigns.FullVariant);
+        if (opened.Ok) return (opened, "");
+        var installs = (await GraphicsNowAsync())?.TemplateInstalls ?? [];
+        return (opened, $"\"{opened.Message}\"; core template installs: {(installs.Count == 0 ? "none listed" : string.Join(", ", installs.TakeLast(6).Select(i => i.RequestId + ":" + i.State + (i.Reason.Length > 0 ? ":" + i.Reason : ""))))}");
     }
 
     /// <summary>Save to Tile names; while the core has not measured a just-installed plate the save says "Try Save again in a moment", and the

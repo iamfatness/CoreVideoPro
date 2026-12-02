@@ -70,9 +70,20 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     `GraphicsPlayoutActions.InvokeFromOperatorAsync` after EDIT's typed text is committed; a press while the row is pending (an
     operation already in flight from a hotkey, Companion or the menu) blocks only a repeat of the same intent: a click during a pending
     Show goes out as the toggle and hides once the Show settles (the F-key's "hide after show"); a press while the tile's own press is still
-    in flight is queued and sent once it settles as a Hide (`DirectionHide`, no source), so it can never show anyone, and after a refused
-    first press it sends nothing and the refusal stays (fix round 2); Cue, Update, Remove cue or a second
-    toggle while anything else is pending send nothing (`GraphicsRailTileBehavior.PendingIntent`). Right-click and the Menu key open the row menu
+    in flight as a Show is queued and sent once it settles as a Hide (`DirectionHide`, no source), so it can never show anyone (fix
+    round 2). **A press the tile cannot act on now is never silent** (final review I4; the tile line shows the notice until the row's
+    next action):
+    - a toggle during the tile's own Hide (the row was on Program at the press, `GraphicsRailTileBehavior.OnProgram`) is not queued: a
+      queued Hide would do nothing after the Hide, and a queued Show could name a different person after a cut. The tile says "Still
+      hiding: press again to show.", then "Hidden. Your second press was not sent: press again to show." once the Hide is accepted;
+    - a press queued behind a refused Show is not sent; the line reads the refusal followed by " Your second press was not sent.";
+    - a third press behind a queued Hide, a Cue, Update or Remove cue during the tile's own action, and any press while another action
+      is pending on the row (an F-key, Companion or the menu; `GraphicsRailTileBehavior.PendingIntent`) send nothing and say "Still
+      applying the last press: press again when it finishes.".
+
+    The rail and the console differ on purpose after a refusal (final review M7, written down): Fade to black computes a toggle against
+    the confirmed state its button shows, so a press after a refused "go black" is a retry (ruling R2-1); a tile never replays a press
+    after a refusal, because a Show resolved later can name a different person, and it says so instead. Right-click and the Menu key open the row menu
     (`ContextMenuRenderer`; Shift+F10 is never a menu). Tiles are keyed by row id and written in place, so focus survives a live
     refresh (probe check `rail-focus-survives-state-refresh`). ＋ Add installs the starter rows on an empty show (whose SHOW
     shows the "Your graphics will live here" card), otherwise opens Design.
@@ -1535,11 +1546,16 @@ both (`TemplateId/Version` = full, `TileCompact` = compact).
   pin, the social card) goes through `GraphicsInstallReasons.Describe` inside `GraphicsTemplateInstall`, whether the core refuses at
   once or the queued install fails: `template-library-capacity` "The graphics library is full. Remove an unused design or graphic, then
   try again." (and the eviction retry keys on that sentence); `template-library-busy` / `template-import-busy` /
-  `graphics-command-overloaded` "The graphics engine is busy. Try again in a moment."; manifest size, image store full, too many images,
+  `graphics-command-overloaded` "The graphics engine is busy. Try again in a moment." (only after the install path's own bounded
+  retry: those three transient codes are retried, at most 3 tries 300 ms then 700 ms apart, 1 s in all, `GraphicsTemplateInstall.
+  BusyTries` / `BusyRetryWaits`, final review I7; a refused list after an accepted install is never re-sent, and the acceptance probe
+  presses "Design tile names…" once and fails the case on any refusal); manifest size, image store full, too many images,
   immutable version, reserved id and a reused request id each have their own sentence; image, package, pack, damaged-file
   (`template-json-*`) and other validation codes (`template-*`) read by family with the code in brackets; anything else is "The
   graphics engine could not install this design (code: X)." A test reads every code from the native install sources, so a new code
-  cannot reach the operator raw.
+  cannot reach the operator raw. The Cues & automation workspace (`GraphicsWorkspaceSession`) reads its own operations the same way
+  (final review M2): an install refusal through `GraphicsInstallReasons.Describe`, any other refusal through
+  `GraphicsCoreReasons.Describe`, so its status line never shows a raw code such as `template-library-busy` or `revision-conflict`.
 - **On air every plate is the pinned pair.** `Ensure` creates each person's plate on the pinned full design (the compact design when
   they have no title) and sends the compact design as the plate's `tile`; the sync and the tie arm (`ArmTiedRowsAsync`) both go through
   it, so hidden and armed plates are recreated on the pinned pair at once (remove + create). `GraphicsTileNamesLook.Signature` includes the

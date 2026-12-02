@@ -875,44 +875,66 @@ public sealed partial class GraphicsPlayoutService
 /// the design lifecycle both use it. Sends graphics.template.install, then lists until the exact
 /// id+version appears, the native install record for this request fails, or 5 s pass. On a
 /// <see cref="LibraryFull"/> refusal it runs <c>evictWhenFull</c> once and, when that removed at least
-/// one version, retries the install once.</summary>
+/// one version, retries the install once. A transient "busy" refusal (<see cref="IsBusy"/>) is retried, at most
+/// <see cref="BusyTries"/> tries over <see cref="BusyRetryWaits"/> (1 s in all), before the plain sentence is returned
+/// (final review I7).</summary>
 internal static class GraphicsTemplateInstall
 {
     private static readonly JsonSerializerOptions InstallJson = new(JsonSerializerDefaults.Web);
     public const string LibraryFull = GraphicsInstallReasons.LibraryFull;
+    internal const int BusyTries = 3;
+    /// <summary>The waits between busy tries: 300 ms, then 700 ms (1 s in all, inside the ruling's 2 s).</summary>
+    internal static readonly TimeSpan[] BusyRetryWaits = [TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(700)];
+
+    /// <summary>The core's transient refusals: the library or importer is mid-change, or the command lane is full.</summary>
+    internal static bool IsBusy(string? code) => code is "template-library-busy" or "template-import-busy" or "graphics-command-overloaded";
 
     public static async Task<(NativeGraphicsTemplate? Installed, NativeGraphicsOperationResult? Refusal)> RunAsync(
         Func<string, Dictionary<string, object?>, CancellationToken, Task<NativeGraphicsOperationResult>> send, Func<NativeGraphicsState> current,
         Func<TimeSpan, CancellationToken, Task> delay, Func<DateTime> utcNow, string manifest, string packageRoot, string templateId, int version, CancellationToken cancellation,
         Func<CancellationToken, Task<int>>? evictWhenFull = null)
     {
-        var attempt = await AttemptAsync(send, current, delay, utcNow, manifest, packageRoot, templateId, version, cancellation);
+        var attempt = await AttemptBusyAsync(send, current, delay, utcNow, manifest, packageRoot, templateId, version, cancellation);
         if (attempt.Refusal?.Reason == LibraryFull && evictWhenFull is not null && await evictWhenFull(cancellation) > 0)
-            attempt = await AttemptAsync(send, current, delay, utcNow, manifest, packageRoot, templateId, version, cancellation);
+            attempt = await AttemptBusyAsync(send, current, delay, utcNow, manifest, packageRoot, templateId, version, cancellation);
         return attempt;
     }
 
-    private static async Task<(NativeGraphicsTemplate? Installed, NativeGraphicsOperationResult? Refusal)> AttemptAsync(
+    private static async Task<(NativeGraphicsTemplate? Installed, NativeGraphicsOperationResult? Refusal)> AttemptBusyAsync(
+        Func<string, Dictionary<string, object?>, CancellationToken, Task<NativeGraphicsOperationResult>> send, Func<NativeGraphicsState> current,
+        Func<TimeSpan, CancellationToken, Task> delay, Func<DateTime> utcNow, string manifest, string packageRoot, string templateId, int version, CancellationToken cancellation)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            var (installed, refusal, code) = await AttemptAsync(send, current, delay, utcNow, manifest, packageRoot, templateId, version, cancellation);
+            if (!IsBusy(code) || tries >= BusyTries) return (installed, refusal);
+            await delay(BusyRetryWaits[tries - 1], cancellation);
+        }
+    }
+
+    /// <returns>The installed template, or the refusal in words and the core's raw code.</returns>
+    private static async Task<(NativeGraphicsTemplate? Installed, NativeGraphicsOperationResult? Refusal, string Code)> AttemptAsync(
         Func<string, Dictionary<string, object?>, CancellationToken, Task<NativeGraphicsOperationResult>> send, Func<NativeGraphicsState> current,
         Func<TimeSpan, CancellationToken, Task> delay, Func<DateTime> utcNow, string manifest, string packageRoot, string templateId, int version, CancellationToken cancellation)
     {
         var requestId = "install-" + Guid.NewGuid().ToString("N");
         var imported = await send("graphics.template.install", new() { ["manifest"] = manifest, ["packageRoot"] = packageRoot, ["requestId"] = requestId }, cancellation);
-        if (!imported.Accepted) return (null, imported with { Reason = GraphicsInstallReasons.Describe(imported.Reason) });
+        if (!imported.Accepted) return (null, imported with { Reason = GraphicsInstallReasons.Describe(imported.Reason) }, imported.Reason);
         var limit = utcNow().AddSeconds(5);
         NativeGraphicsTemplate? installed;
         do {
             await delay(TimeSpan.FromMilliseconds(50), cancellation);
             var listed = await send("graphics.template.list", [], cancellation);
-            if (!listed.Accepted) return (null, listed with { Reason = GraphicsInstallReasons.Describe(listed.Reason) });
+            // A refused list is not an install refusal: the install was accepted, so it is never re-sent (no busy retry).
+            if (!listed.Accepted) return (null, listed with { Reason = GraphicsInstallReasons.Describe(listed.Reason) }, "");
             var state = current();
             installed = state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version);
             // F.0 fix I1: once the core lists it, the manifest just installed is its document; never wait for the catalog fetch.
             if (installed is null && state.HasTemplate(templateId, version))
                 installed = NativeGraphicsTemplateCatalogConverter.FromDocument(JsonDocument.Parse(manifest).RootElement.Clone(), "", packageRoot, InstallJson, state.SummaryOf(templateId, version));
             if (installed is null && state.TemplateInstalls.FirstOrDefault(i => i.RequestId == requestId && i.State == "failed") is { } failed)
-                return (null, new() { RequestId = requestId, Reason = GraphicsInstallReasons.Describe(failed.Reason) });
+                return (null, new() { RequestId = requestId, Reason = GraphicsInstallReasons.Describe(failed.Reason) }, failed.Reason);
         } while (installed is null && utcNow() < limit);
-        return (installed, null);
+        return (installed, null, "");
     }
 }
