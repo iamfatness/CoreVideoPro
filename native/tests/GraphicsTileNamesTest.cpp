@@ -1713,6 +1713,57 @@ TEST(GraphicsTileNames, DirectCutIntoATiedSceneEntersPlatesThatWerePreCreatedHid
   EXPECT_EQ(2u, platesIn(appended(state, withAda(), frames)).size());
 }
 
+// ---- W6 Task 6.2 fix round 1: an operator Hide holds the whole group ----
+
+// "Hidden until the next cut": the operator hid an "All except" Tile names group
+// (every scene is in its set), then the shell created a plate in that group (a
+// person shown again, or a plate re-created on its other look). The new plate
+// never saw the Hide, so the next cut entered it, and the shell then treated the
+// group as up and showed every other plate as a joiner: names back on Program
+// with no Show. The hold belongs to the group: a member created after the Hide
+// stays down through cuts between its scenes, and a Show still brings it up.
+TEST(GraphicsTileNames, AGroupHideHoldsAPlateCreatedAfterItThroughLaterCuts) {
+  double clock = 0;
+  GraphicsInstances state{"test-core", [&clock] { return clock; }};
+  ASSERT_TRUE(peopleReady(state, {44, 45, 46}));
+  const auto follow = [&](const std::string& id, int person) {
+    auto body = fullPlateBody(bindingOf(state, "zoom:" + std::to_string(person)), "Guest " + std::to_string(person));
+    body["followScene"] = true; body["exceptSceneIds"] = Json::Array{};
+    return state.apply(requestFor(id, "graphics-instance-create", body));
+  };
+  ASSERT_TRUE(follow("a44", 44)) << reason(state);
+  ASSERT_TRUE(follow("b45", 45)) << reason(state);
+  state.observeProgramScene("opening", true);
+  state.observeProgramScene("interview", true);
+  const auto frames = framesFor({44, 45, 46});
+  for (const auto& id : {"a44", "b45"}) prepareAll(state, id, frames);
+  for (const auto& id : {"a44", "b45"}) composed(state, id);
+  ASSERT_NE("hidden", rowFor(state, "a44").getString("visibility"));
+  // The operator's Hide of the group, inside its scenes: both held down.
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "hide"))) << reason(state);
+  clock = 2000; state.observeTiles(withAda());
+  for (const auto& id : {"a44", "b45"}) ASSERT_EQ("hidden-until-entry", rowFor(state, id).getString("tieHold")) << id;
+  // A plate created in the group after the Hide (the shell's sync), prepared.
+  ASSERT_TRUE(follow("c46", 46)) << reason(state);
+  prepareAll(state, "c46", frames);
+  // Cuts between its scenes: nothing enters, the new plate included.
+  for (const auto* scene : {"panel", "custom-wall"}) {
+    state.observeProgramScene(scene, true);
+    const auto* cut = state.snapshot().get("sceneTies")->get("lastCut");
+    ASSERT_TRUE(cut && cut->isObject());
+    EXPECT_EQ(std::vector<std::string>{}, idsOf(cut->get("entered"))) << scene;
+    EXPECT_EQ((std::vector<std::string>{"a44", "b45", "c46"}), idsOf(cut->get("heldDown"))) << scene;
+    for (const auto& id : {"a44", "b45", "c46"}) {
+      EXPECT_NE("entering", rowFor(state, id).getString("visibility")) << scene << " " << id;
+      EXPECT_NE("on-air", rowFor(state, id).getString("visibility")) << scene << " " << id;
+      EXPECT_EQ("hidden-until-entry", rowFor(state, id).getString("tieHold")) << scene << " " << id;
+    }
+  }
+  // The operator's Show brings the whole group up and ends the hold.
+  ASSERT_TRUE(state.apply(groupRequest("tile-row", "show"))) << reason(state);
+  for (const auto& id : {"a44", "b45", "c46"}) EXPECT_EQ("", rowFor(state, id).getString("tieHold")) << id;
+}
+
 // ---- Solo names (owner ruling 2026-11-30): Tile names covers solo shots ----
 
 namespace {

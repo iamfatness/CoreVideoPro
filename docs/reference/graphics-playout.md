@@ -1255,7 +1255,10 @@ the shell only saves the tie and shows it.
   nothing.
 - **Hidden until the next cut.** An operator Hide (or Clear all) on a tied row inside its scenes holds it down: it stays hidden on
   cuts between its scenes and shows again on the next entry. The rail says "hidden in this scene" for an instance the core holds
-  with the `"@scene"` token.
+  with the `"@scene"` token. The hold belongs to the slot group (W6 Task 6.2 fix round 1): a Tile names plate the shell creates after
+  the Hide (a person shown again, a plate re-created on its other look when a title is added or removed) is held with the others
+  and takes the hold at that cut. Before this, such a plate entered at the next cut, the shell then saw the group up and showed every
+  other plate as a joiner, so names came back with no Show. `sceneTies.lastCut.heldDown` lists what a cut held down.
 - **Take riders win.** The graphics a Take presents (the ordinary Take's cued rows, or a layout's rows) beat entering ties in
   interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take. A
   Design workspace cue scoped to a scene keeps its meaning when it rides a Take: it shows if the Take goes into its scene and is
@@ -2084,6 +2087,12 @@ and the `entrances` count. The cases:
 - `names:hide-holds-through-cuts`: after an operator Hide, a Take to Interview and then to a new Tiles wall bring no plate up (core
   `tieHold` `hidden-until-entry`, "Hidden until the next cut"). A case that needs the cut to bring plates first shows the row when an
   earlier case left it hidden, and logs that in `setup`.
+
+- `names:hide-holds-stress` (fix round 1): Hide, then two cuts, in a loop. Each iteration varies the timing (the cut right away, after
+  100 ms, or after a snapshot shows every plate down), what is in flight (nothing, a title change that re-creates a plate on its
+  other look, or Hide/Show tile name for a person) and the order (Intro then a new Tiles wall, or the reverse). No plate may come up.
+  The normal run does 9 iterations; `-HoldStressIterations 30 -DeadlineSeconds 1500` on the script runs more. Every iteration goes
+  to `names-hold-stress.jsonl`. Before the group hold fix, 8 of 30 failed, all of them title changes.
 
 `names:plate-pixels` is unverified: where a plate sits and the 200 ms cross-fade are not in the snapshot.
 

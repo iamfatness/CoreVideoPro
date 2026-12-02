@@ -62,13 +62,18 @@ internal sealed partial class GraphicsAcceptanceProbe
         await Case("names:speaker-handover", SpeakerHandoverAsync);
         await Case("names:cut-takes-names", CutTakesNamesAsync);
         await Case("names:hide-holds-through-cuts", HideHoldsThroughCutsAsync);
+        // Fix round 1: the hold under varied timing, scene order and plate re-creation. COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS=N (the
+        // script's -HoldStressIterations) runs N iterations; the normal run runs 9: every timing with every in-flight change, Intro then a new
+        // wall (18 or more also run the reverse order).
+        var iterations = int.TryParse(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS"), out var stress) && stress > 0 ? stress : 9;
+        await Case("names:hide-holds-stress", () => HideHoldsStressAsync(iterations));
         Unverified("names:plate-pixels", "where a plate sits (a solo plate in the frame's lower third, a tile plate inside its tile) and the 200 ms cross-fade are " +
             "not in the graphics snapshot; the probe judges the core's tile state, variant, drawn flag, template and entrance count, and the pixels stay the owner's");
     }
 
     private static readonly string[] NameCaseIds = ["names:solo-full", "names:two-up-full", "names:rename-waits-for-update", "names:no-double-names",
         "names:lower-third-suspends", "names:designed-plates", "names:designed-on-air-show-again", "names:nine-up-full", "names:twelve-up-compact",
-        "names:speaker-handover", "names:cut-takes-names", "names:hide-holds-through-cuts"];
+        "names:speaker-handover", "names:cut-takes-names", "names:hide-holds-through-cuts", "names:hide-holds-stress"];
 
     // ---- Program truth for plates ----------------------------------------------------------------------------------------------------
 
@@ -472,6 +477,83 @@ internal sealed partial class GraphicsAcceptanceProbe
         var back = await WaitForState(s => DrawnPlates(s).Count >= 2, StepTimeout);
         if (back is null) return "after Show tile names on the wall no plate is drawn: " + DrawnSummary(await GraphicsNowAsync());
         return Passed($"Hide, Take interview, Take new Tiles wall {wall.Name}: no plate came up through either cut (core tieHold {tieHold}); Show tile names: {DrawnPlates(back).Count} plates drawn");
+    }
+
+    /// <summary>Fix round 1 stress of "Hidden until the next cut". Each iteration starts with plates drawn on Interview, presses Hide, then:
+    /// <list type="bullet">
+    /// <item>in flight (i / 3 % 3): nothing; a title change on zoom:102 (its plate moves between the full and compact look, so the shell
+    /// re-creates it); or Hide tile name then Show tile name for zoom:101 (its plate is removed and created again);</item>
+    /// <item>timing (i % 3): the cut right away, after 100 ms, or after a fresh snapshot shows every plate down;</item>
+    /// <item>order (i / 9 % 2): Intro then a new Tiles wall, or a new Tiles wall then Intro.</item>
+    /// </list>
+    /// After each cut no plate may come up for 1.2 s. Every iteration goes to <c>names-hold-stress.jsonl</c> in the evidence folder.</summary>
+    private async Task<string?> HideHoldsStressAsync(int iterations)
+    {
+        var file = Path.Combine(_evidence, "names-hold-stress.jsonl");
+        var failures = new List<string>(); var lines = 0;
+        for (var i = 0; i < iterations; i++) {
+            var timing = (i % 3) switch { 0 => "immediate", 1 => "after-100ms", _ => "after-snapshot" };
+            var inFlight = (i / 3 % 3) switch { 0 => "none", 1 => "title-change", _ => "person-recreated" };
+            var order = i / 9 % 2 == 0 ? "intro-then-new-wall" : "new-wall-then-intro";
+            var record = new Dictionary<string, object?> { ["iteration"] = i, ["timing"] = timing, ["inFlight"] = inFlight, ["order"] = order };
+            string? failure;
+            try { failure = await HoldIterationAsync(i, timing, inFlight, order, record); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { failure = "threw " + ex.GetType().Name + ": " + ex.Message; }
+            record["passed"] = failure is null; record["failure"] = failure;
+            await File.AppendAllTextAsync(file, JsonSerializer.Serialize(record) + Environment.NewLine);
+            lines++;
+            if (failure is not null) failures.Add($"#{i} ({timing}, {inFlight}, {order}): {failure}");
+        }
+        // Leave the row up on Interview for anything after this case.
+        await EnsureNamesUpAsync("after hold stress");
+        await TakeAsync("interview");
+        if (failures.Count > 0) return $"{failures.Count} of {iterations} iterations brought a plate up after the operator's Hide: {string.Join(" || ", failures.Take(4).Select(f => Clip(f)))} (all in names-hold-stress.jsonl)";
+        return Passed($"{iterations} iterations (timing immediate / 100 ms / after a snapshot; in flight none / title change / person re-created; Intro then a new wall or the reverse): no plate came up through any cut after Hide; {lines} lines in names-hold-stress.jsonl");
+    }
+
+    private async Task<string?> HoldIterationAsync(int i, string timing, string inFlight, string order, Dictionary<string, object?> record)
+    {
+        if (await EnsureNamesUpAsync($"hold stress #{i}") is { } notUp) return "setup: " + notUp;
+        if (_studio.ActiveSceneId != "interview" && await TakeAsync("interview") is { } toInterview) return "setup: " + toInterview;
+        if (await WaitForState(s => DrawnPlates(s).Count >= 2, StepTimeout) is null) return "setup: two plates are not drawn on Interview: " + DrawnSummary(await GraphicsNowAsync());
+        var hide = await Invoke("graphics.row.toggle", _namesRow, "", "hide");
+        if (!hide.Ok) return "Hide refused: " + hide.Error;
+        switch (inFlight) {
+            case "title-change":
+                var title = i % 2 == 0 ? "" : "Title 02";
+                _studio.SetSourceSecondaryLine(Person(2), title);
+                record["title02"] = title;
+                break;
+            case "person-recreated":
+                var off = await Invoke("graphics.tileNames.person.set", _namesRow, Person(1), false);
+                var on = await Invoke("graphics.tileNames.person.set", _namesRow, Person(1), true);
+                record["personSet"] = $"{Describe(off)}/{Describe(on)}";
+                break;
+        }
+        if (timing == "after-100ms") await Task.Delay(100);
+        else if (timing == "after-snapshot")
+            await WaitForState(s => Plates(s).All(p => !IsUp(p) || p.Visibility == "exiting") && Plates(s).All(p => p.Visibility != "exiting"), StepTimeout);
+        var wallBefore = _studio.Scenes.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        async Task<string?> NewWall()
+        {
+            var created = await Invoke("scene.dynamicGallery.create");
+            if (!created.Ok || !await Until(() => _studio.Scenes.Any(s => !wallBefore.Contains(s.Id)), StepTimeout)) return "scene.dynamicGallery.create made no scene: " + created.Error;
+            var wall = _studio.Scenes.First(s => !wallBefore.Contains(s.Id));
+            record["wall"] = wall.Id;
+            return await TakeAsync(wall.Id, cued: true);
+        }
+        var cuts = order == "intro-then-new-wall" ? new Func<Task<string?>>[] { () => TakeAsync("intro"), NewWall } : [NewWall, () => TakeAsync("intro")];
+        var names = order == "intro-then-new-wall" ? new[] { "intro", "new wall" } : ["new wall", "intro"];
+        for (var c = 0; c < cuts.Length; c++) {
+            if (await cuts[c]() is { } cut) return $"cut {c + 1} ({names[c]}): {cut}";
+            var (up, _) = await HoldAsync(TimeSpan.FromSeconds(1.2), s => Plates(s).Where(p => IsUp(p) && p.Visibility != "exiting").Select(PlateBrief).FirstOrDefault() is { } plate
+                ? $"after cut {c + 1} ({names[c]}) a plate is up: {plate}" : null);
+            var now = await GraphicsNowAsync();
+            record[$"cut{c + 1}"] = new { scene = _studio.ActiveSceneId, tieHold = now is null ? "" : string.Join(",", Plates(now).Select(p => Who(p) + ":" + (p.TieHold.Length > 0 ? p.TieHold : "-"))),
+                lastCutEntered = now?.SceneTies?.LastCut is { } last ? string.Join(",", last.Entered.Select(id => now.Instances.FirstOrDefault(x => x.InstanceId == id) is { } x ? Who(x) : id)) : "" };
+            if (up is not null) return up;
+        }
+        return null;
     }
 
     // ---- helpers -------------------------------------------------------------------------------------------------------------------

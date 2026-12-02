@@ -20,7 +20,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$NativeExe,
     [Parameter(Mandatory = $true)][string]$ReportDirectory,
-    [int]$DeadlineSeconds = 600
+    [int]$DeadlineSeconds = 600,
+    # W6 Task 6.2 fix round 1: iterations of names:hide-holds-stress (default 9 in the probe). Give a longer -DeadlineSeconds for 30+.
+    [int]$HoldStressIterations = 0
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -50,6 +52,7 @@ $ownerBefore | Set-Content -LiteralPath (Join-Path $out 'owner-data-before.txt')
 
 $binaries = @($native, $fake, $ui) | ForEach-Object { [ordered]@{ path = $_; bytes = (Get-Item -LiteralPath $_).Length; sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } }
 $started = Get-Date
+if ($HoldStressIterations -gt 0) { $env:COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS = [string]$HoldStressIterations }
 $process = Start-Process -FilePath $ui -ArgumentList @('--verify-graphics-acceptance', ('"{0}"' -f $native), ('"{0}"' -f $report)) -PassThru -WindowStyle Hidden
 $timedOut = -not $process.WaitForExit($DeadlineSeconds * 1000)
 

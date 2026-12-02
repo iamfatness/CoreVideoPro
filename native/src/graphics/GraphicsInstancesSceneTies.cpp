@@ -106,6 +106,7 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
     return {};
   };
   const auto now = monotonicMs_();
+  const auto heldGroups = manuallyHeldGroups();
   // A row playing its own exit (a cut away, a Hide, a replace) is leaving air:
   // it is absent for every rule. A cut back into its scenes re-enters it (the
   // entrance replaces the exit, same Program revision, no flash), and it is
@@ -139,7 +140,13 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
       }
       // On air and untouched by a suspension: it stays through the cut.
       if (present && instance.program && instance.suspendedBy.empty()) stayers.push_back(item);
-      if (present || (instance.tieHiddenUntilEntry && ties.follows(from))) continue;
+      // W6 Task 6.2 fix round 1: the manual hold belongs to the slot group (a Tile names row), so a plate the
+      // shell created in the group after the Hide stays down with the others.
+      if (!present && heldDown(instance, heldGroups) && ties.follows(from)) {
+        plan.heldDown.push_back(instance.id);
+        continue;
+      }
+      if (present) continue;
       if (suppress) {
         plan.refused[instance.id] = "graphics-tie-suppressed-by-layout";
         continue;
@@ -193,6 +200,13 @@ GraphicsInstances::CutPlan GraphicsInstances::planCut(const std::string& from, c
   return plan;
 }
 
+std::set<std::string> GraphicsInstances::manuallyHeldGroups() const {
+  std::set<std::string> groups;
+  for (const auto& [_, instance] : instances_)
+    if (instance.tieHiddenUntilEntry && instance.ties.followScene && !instance.slotGroup.empty()) groups.insert(instance.slotGroup);
+  return groups;
+}
+
 void GraphicsInstances::applyCut(const std::string& from, const std::string& to) {
   lastReplaced_.clear(); lastSuspended_.clear();
   // The Take's riders and suppression, plus a graphics-cut-ties request for
@@ -205,6 +219,12 @@ void GraphicsInstances::applyCut(const std::string& from, const std::string& to)
   // Leaving a row's scene set ends its manual hold: the next entry shows it.
   for (auto& [_, instance] : instances_)
     if (instance.ties.followScene && !instance.ties.follows(to)) instance.tieHiddenUntilEntry = false;
+  // A group member held down only by its group carries the hold itself from now on (it survives the others' removal,
+  // and its tieHold reads true).
+  for (const auto& id : plan.heldDown) {
+    auto& instance = instances_.at(id);
+    if (instance.ties.follows(to)) instance.tieHiddenUntilEntry = true;
+  }
   for (const auto& id : plan.exit) hideForScene(instances_.at(id));
   for (const auto& id : plan.hold) suspend(instances_.at(id), std::string(kSceneHold));
   for (const auto& id : plan.clear) {
@@ -253,7 +273,8 @@ void GraphicsInstances::applyCut(const std::string& from, const std::string& to)
     if (yielded.count(instance->id)) yieldedInRackOrder.push_back(instance->id);
   lastCut_ = Json::Object{{"sequence", double(cutSequence_)}, {"fromSceneId", from}, {"toSceneId", to},
       {"entered", idList(entered)}, {"exited", idList(plan.exit)}, {"held", idList(plan.hold)},
-      {"restored", idList(plan.release)}, {"cleared", idList(plan.clear)}, {"yielded", idList(yieldedInRackOrder)}};
+      {"restored", idList(plan.release)}, {"cleared", idList(plan.clear)}, {"yielded", idList(yieldedInRackOrder)},
+      {"heldDown", idList(plan.heldDown)}};
   lastReplaced_.clear(); lastSuspended_.clear();  // a cut is not a command result
 }
 

@@ -360,7 +360,15 @@ class GraphicsInstances {
     // rider or an entering tie in an interacting slot.
     std::vector<std::string> stay;
     std::map<std::string, std::string> refused;
+    // Follow-scene graphics an operator Hide holds down through this cut (theirs, or their slot group's).
+    std::vector<std::string> heldDown;
   };
+  // W6 Task 6.2 fix round 1: the slot groups (a Tile names row) with a member under a manual "hidden until entry"
+  // hold. The hold is the group's: a member created after the Hide stays down with the others.
+  std::set<std::string> manuallyHeldGroups() const;
+  static bool heldDown(const Instance& instance, const std::set<std::string>& heldGroups) {
+    return instance.tieHiddenUntilEntry || (!instance.slotGroup.empty() && heldGroups.count(instance.slotGroup) != 0);
+  }
   CutPlan planCut(const std::string& from, const std::string& to, const std::set<std::string>& riders, bool suppress) const;
   void applyCut(const std::string& from, const std::string& to);
   // The riders a Take from the current state would present: the ordinary
