@@ -19,7 +19,7 @@ $script:DrillWebcamSlot = 10
 $script:DrillNoWebcamScene = 'intro'
 $script:DrillScreenSourceId = 'capture:screen:0'
 # -NoWebcam Program source (owner ruling 2026-10-30): a synthetic 1080p60 motion
-# clip staged into the media bin (%LOCALAPPDATA%\CoreVideoPro\media, a folder
+# clip staged into the media bin (the drill's isolated one, COREVIDEO_MEDIA_BIN_DIR, a folder
 # the shell scans at startup; MediaBinClassifier.cs) instead of a screen capture.
 # Screen capture is event-driven: on 2026-10-30 a static display delivered one
 # frame in 32 min (source health `stalled`, Program a held black frame, the
@@ -99,20 +99,6 @@ function Resolve-DrillInstallRoot {
   return (Split-Path -Parent $link.TargetPath)
 }
 
-function Get-DrillWebcamFromPreferences {
-  # The single non-screen capture id the operator's profile already knows.
-  param([Parameter(Mandatory)]$Preferences)
-  $ids = [System.Collections.Generic.List[string]]::new()
-  foreach ($name in 'IsoRecordingSourceIds') {
-    if ($Preferences.PSObject.Properties[$name]) { foreach ($id in @($Preferences.$name)) { $ids.Add([string]$id) } }
-  }
-  foreach ($name in 'SourceDisplayNames', 'SourceSecondaryLines') {
-    $map = if ($Preferences.PSObject.Properties[$name]) { $Preferences.$name } else { $null }
-    if ($map -and $map.PSObject) { foreach ($p in $map.PSObject.Properties) { $ids.Add($p.Name) } }
-  }
-  return @($ids | Where-Object { $_ -match '^capture:[0-9a-f]{16}$' } | Select-Object -Unique)
-}
-
 function Test-DrillWebcamPresent {
   # The webcam named in the profile must be in the app's capture-device list,
   # or the shell never tries to connect it and the readiness loop waits its
@@ -128,7 +114,11 @@ function Test-DrillWebcamPresent {
   return @()
 }
 
-function Get-DrillMediaBinRoot { Join-Path $env:LOCALAPPDATA 'CoreVideoPro\media' }
+function Get-DrillMediaBinRoot {
+  # The media bin of the drill's isolated profile (COREVIDEO_MEDIA_BIN_DIR); never the owner's.
+  param([Parameter(Mandatory)]$IsolatedProfile)
+  return $IsolatedProfile.MediaBinRoot
+}
 
 function Get-DrillMediaAssetId {
   # MediaBinClassifier.cs: "media-" + first 12 lowercase hex chars of SHA-256
@@ -141,8 +131,8 @@ function Get-DrillMediaAssetId {
 
 function Install-DrillMediaClip {
   # Copies the clip to <root>\qa\outputs-drill-motion.mp4 BEFORE the app starts
-  # (the bin is scanned at startup only). Refuses to overwrite: the file is the
-  # owner's media bin. Returns the staged path; Remove-DrillMediaClip undoes it.
+  # (the bin is scanned at startup only). Refuses to overwrite. The root is the
+  # drill's isolated media bin (Get-DrillMediaBinRoot), never the owner's. Returns the staged path; Remove-DrillMediaClip undoes it.
   param([Parameter(Mandatory)][string]$ClipPath, [Parameter(Mandatory)][string]$Root)
   $target = Join-Path $Root ($script:DrillMediaRelativePath.Replace('/', '\'))
   if (Test-Path -LiteralPath $target) { throw "A file is already staged at $target; remove it first (left by an aborted drill?)." }
@@ -298,50 +288,6 @@ function Get-DrillJsonKindChanges {
     for ($i = 0; $i -lt $Before.Count; $i++) { $changes += Get-DrillJsonKindChanges $Before[$i] $After[$i] "$Path[$i]" }
   }
   return $changes
-}
-
-function Get-DrillPreferenceFiles {
-  # The primary plus the app's own AtomicJsonFile sidecar (Path + ".bak"),
-  # which holds the previous primary and so holds drill values after a run.
-  param([Parameter(Mandatory)][string]$Path)
-  return @($Path, ($Path + '.bak'))
-}
-
-function Backup-DrillPreferenceFiles {
-  # Byte copies OUTSIDE the evidence folder (the files carry the DPAPI RTMP key).
-  # -AlsoPaths: further files the run rewrites and must put back, such as the
-  # show-input roster (the drill's input.assign calls persist into it; a file
-  # that did not exist is removed on restore).
-  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$BackupDirectory, [string[]]$AlsoPaths = @())
-  if (-not (Test-Path -LiteralPath $Path)) { throw "Preferences file not found: $Path" }
-  if ((Test-Path -LiteralPath $BackupDirectory) -and @(Get-ChildItem -LiteralPath $BackupDirectory -Force).Count) { throw "Refusing to reuse a non-empty backup folder: $BackupDirectory" }
-  $null = New-Item -ItemType Directory -Path $BackupDirectory -Force
-  $manifest = @()
-  foreach ($file in @(Get-DrillPreferenceFiles $Path) + @($AlsoPaths | Where-Object { $_ })) {
-    $entry = [ordered]@{ path = $file; existed = [bool](Test-Path -LiteralPath $file); backup = $null; sha256 = $null }
-    if ($entry.existed) {
-      $entry.backup = Join-Path $BackupDirectory ([IO.Path]::GetFileName($file))
-      Copy-Item -LiteralPath $file -Destination $entry.backup
-      $entry.sha256 = (Get-FileHash -LiteralPath $entry.backup -Algorithm SHA256).Hash
-    }
-    $manifest += [pscustomobject]$entry
-  }
-  $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $BackupDirectory 'manifest.json') -Encoding UTF8
-  return , $manifest
-}
-
-function Restore-DrillPreferenceFiles {
-  # Puts every file back exactly; a file that did not exist before is removed.
-  param([Parameter(Mandatory)]$Manifest)
-  foreach ($entry in $Manifest) {
-    if ($entry.existed) {
-      Copy-Item -LiteralPath $entry.backup -Destination $entry.path -Force
-      $actual = (Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash
-      if ($actual -ne $entry.sha256) { throw "Restore mismatch for $($entry.path): $actual vs backup $($entry.sha256)" }
-    } elseif (Test-Path -LiteralPath $entry.path) {
-      Remove-Item -LiteralPath $entry.path -Force
-    }
-  }
 }
 
 function Get-DrillCameraServingProof {
@@ -793,6 +739,76 @@ function Get-DrillRemoteWarmupProblems($Envelope, $Plan) {
   return $problems
 }
 
+# ---------------------------------------------------------------- isolated profile (final review I6)
+# Owner rule: the drill never reads, patches, backs up or restores anything in the
+# owner's %LOCALAPPDATA%\CoreVideoPro. The app is launched on a fresh profile
+# inside the evidence folder, seeded from scripts\qa\outputs-drill-profile.
+# LOCALAPPDATA / APPDATA / WEBVIEW2_USER_DATA_FOLDER cover the core and its
+# children (they read the environment). The .NET shell resolves its folders with
+# the Known Folder API, which ignores those variables, so every shell store the
+# drill depends on is redirected by its own override as well.
+$script:DrillProfileTemplate = Join-Path $PSScriptRoot 'outputs-drill-profile'
+# The overrides an install must honour to run isolated (the shell binary names each one).
+$script:DrillIsolationVariables = @('COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH',
+  'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT')
+$script:DrillMediaBinVariable = 'COREVIDEO_MEDIA_BIN_DIR'
+
+function New-DrillIsolatedProfile {
+  # Creates <Out>\profile and seeds it from the template. Returns every path the
+  # launch environment points at. Refuses to reuse a non-empty profile folder.
+  param([Parameter(Mandatory)][string]$Out, [string]$TemplateDirectory = $script:DrillProfileTemplate)
+  $root = Join-Path ([IO.Path]::GetFullPath($Out)) 'profile'
+  if ((Test-Path -LiteralPath $root) -and @(Get-ChildItem -LiteralPath $root -Force).Count) { throw "Refusing to reuse a non-empty drill profile: $root" }
+  $template = Join-Path $TemplateDirectory 'production-output-preferences.json'
+  if (-not (Test-Path -LiteralPath $template)) { throw "Drill profile template not found: $template" }
+  $local = Join-Path $root 'LocalAppData'
+  $app = Join-Path $local 'CoreVideoPro'
+  $isolated = [pscustomobject][ordered]@{
+    Root = $root; Template = $TemplateDirectory
+    LocalAppData = $local; AppData = (Join-Path $root 'RoamingAppData'); WebViewUserData = (Join-Path $app 'browser-host')
+    PreferencesFolder = $app; PreferencesPath = (Join-Path $app 'production-output-preferences.json')
+    RosterFolder = $app; MediaBinRoot = (Join-Path $app 'media')
+    SourcesWorkspacePath = (Join-Path $app 'sources-workspace.json'); StudioLayoutPath = (Join-Path $app 'studio-layout.json')
+    GraphicsDocument = (Join-Path $app 'graphics\default.json'); GraphicsAssetRoot = (Join-Path $app 'graphics\assets')
+  }
+  foreach ($dir in $app, $isolated.AppData, $isolated.MediaBinRoot, (Split-Path -Parent $isolated.GraphicsDocument)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+  Copy-Item -LiteralPath $template -Destination $isolated.PreferencesPath
+  return $isolated
+}
+
+function Test-DrillOwnerDataIsolation {
+  # Mirrors the acceptance probe's OwnerDataGuard: every profile path in the
+  # launch environment must be inside the evidence folder and must not overlap
+  # the owner's CoreVideoPro folder. Returns the problems; empty = isolated.
+  param([Parameter(Mandatory)]$Environment, [Parameter(Mandatory)][string]$Out, [string]$OwnerLocalAppData, [string]$OwnerAppData)
+  $root = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\'
+  $owner = if ($OwnerLocalAppData) { [IO.Path]::GetFullPath((Join-Path $OwnerLocalAppData 'CoreVideoPro')).TrimEnd('\') + '\' } else { $null }
+  $problems = @()
+  foreach ($name in @('LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', $script:DrillMediaBinVariable) + $script:DrillIsolationVariables) {
+    if (-not $Environment.Contains($name) -or [string]::IsNullOrWhiteSpace([string]$Environment[$name])) { $problems += "$name is not set for the launch, so the app would use the owner's folder"; continue }
+    $full = [IO.Path]::GetFullPath([string]$Environment[$name]).TrimEnd('\') + '\'
+    if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $problems += "$name resolves to $full, outside the evidence folder $root" }
+    elseif ($owner -and ($full.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase) -or $owner.StartsWith($full, [StringComparison]::OrdinalIgnoreCase))) { $problems += "$name resolves to $full, which overlaps the owner's $owner" }
+  }
+  if ($Environment.Contains('LOCALAPPDATA') -and ([string]$Environment['LOCALAPPDATA']).Length -ge 260) { $problems += 'LOCALAPPDATA is 260 characters or more; the browser host would not use it. Use a shorter evidence folder.' }
+  return $problems   # callers wrap in @()
+}
+
+function Test-DrillIsolationSupport {
+  # The installed shell must honour every override the isolated launch relies
+  # on; an older build would silently use the owner's profile. .NET keeps string
+  # literals as UTF-16LE in the assembly, so each variable name is searched for
+  # there. Returns the names the shell does not contain; empty = supported.
+  param([Parameter(Mandatory)][string]$ShellDll, [switch]$MediaBin)
+  if (-not (Test-Path -LiteralPath $ShellDll)) { return @("shell assembly not found: $ShellDll") }
+  # The shell and its MediaCore assembly (beside it) between them hold every override.
+  $text = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($ShellDll))
+  $media = Join-Path (Split-Path -Parent $ShellDll) 'CoreVideoPro.MediaCore.dll'
+  if (Test-Path -LiteralPath $media) { $text += [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($media)) }
+  $names = @($script:DrillIsolationVariables) + $(if ($MediaBin) { @($script:DrillMediaBinVariable) } else { @() })
+  return @($names | Where-Object { $text.IndexOf($_, [StringComparison]::Ordinal) -lt 0 })   # callers wrap in @()
+}
+
 # ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
 
 # Every variable the drill may set for the launch. Each is cleared, then set
@@ -801,19 +817,34 @@ function Get-DrillRemoteWarmupProblems($Envelope, $Plan) {
 $script:DrillLaunchEnvironmentNames = @('COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_QA_PROGRAM_COUNTER', 'COREVIDEO_DELIVERY_TRACE',
   'COREVIDEO_DELIVERY_TRACE_STAGES', 'COREVIDEO_DELIVERY_TRACE_PATH', 'COREVIDEO_GPU_CAPTURE', 'COREVIDEO_PREPARE_PROGRAM_WITHIN_BUDGET',
   'COREVIDEO_NATIVE_MONITOR_DLL_PATH', 'COREVIDEO_ZOOM_ENGINE_PATH', 'COREVIDEO_FFMPEG_BIN_DIR', 'COREVIDEO_MONITOR_DIAGNOSTICS',
-  'COREVIDEO_ENCODER_PROBE_MAX_SESSIONS', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT')
+  'COREVIDEO_ENCODER_PROBE_MAX_SESSIONS', 'COREVIDEO_GRAPHICS_DOCUMENT_PATH', 'COREVIDEO_GRAPHICS_ASSET_ROOT',
+  # Final review I6: the isolated profile.
+  'LOCALAPPDATA', 'APPDATA', 'WEBVIEW2_USER_DATA_FOLDER', 'COREVIDEO_OUTPUT_PREFS_DIR', 'COREVIDEO_SHOW_INPUT_ROSTER_DIR',
+  'COREVIDEO_MEDIA_BIN_DIR', 'COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH', 'COREVIDEO_STUDIO_LAYOUT_PREFS_PATH')
 
 function Get-DrillLaunchEnvironment {
-  # The variables the installed app is launched with (all fixed at launch). With
-  # -GraphicsFtb the graphics document and asset cache point into
-  # <Out>\graphics, so the owner's graphics document is never read or written.
-  param([Parameter(Mandatory)][string]$Out, [int]$ProbeMaxSessions = 0, [switch]$GraphicsFtb)
+  # The variables the installed app is launched with (all fixed at launch): the
+  # QA counters, and the isolated profile (New-DrillIsolatedProfile) for every
+  # store, so no owner file is read or written. With -GraphicsFtb the graphics
+  # document and asset cache point into <Out>\graphics instead of the profile's.
+  param([Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)]$IsolatedProfile, [int]$ProbeMaxSessions = 0, [switch]$GraphicsFtb)
   $values = [ordered]@{ COREVIDEO_QA_ISO_COUNTER = '1'; COREVIDEO_QA_PROGRAM_COUNTER = '1'; COREVIDEO_DELIVERY_TRACE = '1'
     COREVIDEO_DELIVERY_TRACE_STAGES = 'all'; COREVIDEO_DELIVERY_TRACE_PATH = (Join-Path $Out 'arrival-trace.bin') }
   if ($ProbeMaxSessions -gt 0) { $values.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS = [string]$ProbeMaxSessions }
+  $values.LOCALAPPDATA = $IsolatedProfile.LocalAppData
+  $values.APPDATA = $IsolatedProfile.AppData
+  $values.WEBVIEW2_USER_DATA_FOLDER = $IsolatedProfile.WebViewUserData
+  $values.COREVIDEO_OUTPUT_PREFS_DIR = $IsolatedProfile.PreferencesFolder
+  $values.COREVIDEO_SHOW_INPUT_ROSTER_DIR = $IsolatedProfile.RosterFolder
+  $values.COREVIDEO_MEDIA_BIN_DIR = $IsolatedProfile.MediaBinRoot
+  $values.COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH = $IsolatedProfile.SourcesWorkspacePath
+  $values.COREVIDEO_STUDIO_LAYOUT_PREFS_PATH = $IsolatedProfile.StudioLayoutPath
   if ($GraphicsFtb) {
     $values.COREVIDEO_GRAPHICS_DOCUMENT_PATH = Join-Path $Out 'graphics\drill-show.json'
     $values.COREVIDEO_GRAPHICS_ASSET_ROOT = Join-Path $Out 'graphics\assets'
+  } else {
+    $values.COREVIDEO_GRAPHICS_DOCUMENT_PATH = $IsolatedProfile.GraphicsDocument
+    $values.COREVIDEO_GRAPHICS_ASSET_ROOT = $IsolatedProfile.GraphicsAssetRoot
   }
   return $values
 }

@@ -40,14 +40,22 @@ public static class DiagnosticLog
     public static string ResolvePath(string root, string fileName, bool isTestHost, string session) =>
         isTestHost ? Path.Combine(root, "test-logs", session, fileName) : Path.Combine(root, fileName);
 
+    /// <summary>Where logs go: an explicit verification directory; else, for a test host, the temp folder (final review I2:
+    /// a test run never writes under the owner's %LOCALAPPDATA%\CoreVideoPro); else the app's own folder.</summary>
+    public static string ResolveRoot(string? verificationDirectory, bool isTestHost, string localAppData, string tempPath) =>
+        verificationDirectory ?? (isTestHost ? Path.Combine(tempPath, "CoreVideoPro-test-logs") : Path.Combine(localAppData, "CoreVideoPro"));
+
+    /// <summary>The file a <see cref="Write"/> to <paramref name="fileName"/> lands in from this process.</summary>
+    public static string ResolveLogPath(string fileName) =>
+        ResolvePath(ResolveRoot(_verificationDirectory, IsTestHost,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath()), fileName, IsTestHost, Session);
+
     public static void Write(string fileName, string message)
     {
         try
         {
             var test = IsTestHost;
-            var root = _verificationDirectory ?? Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro");
-            var path = ResolvePath(root, fileName, test, Session);
+            var path = ResolveLogPath(fileName);
             BoundedLogFile.Append(path,
                 $"[{DateTimeOffset.Now:O}] [{Identity} role={(test ? "test" : "app")}] {message}{Environment.NewLine}");
         }

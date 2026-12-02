@@ -54,4 +54,27 @@ public sealed class DiagnosticLogTests
 
     [Fact]
     public void LoadedTestAssemblyRoutesThisProcessAwayFromAppLogs() => Assert.True(DiagnosticLog.IsTestHost);
+
+    // Final review I2 (owner-data rule): a test run must never write under the real %LOCALAPPDATA%\CoreVideoPro.
+    [Theory]
+    [InlineData("launch.log")]
+    [InlineData("media-core.log")]
+    [InlineData("perf.log")]
+    public void ThisTestRunsLogPathsNeverResolveUnderTheOwnersCoreVideoProFolder(string name)
+    {
+        var owner = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro"))
+            .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var path = Path.GetFullPath(DiagnosticLog.ResolveLogPath(name));
+        Assert.False(path.StartsWith(owner, StringComparison.OrdinalIgnoreCase), $"test-run log resolves into the owner's data: {path}");
+    }
+
+    [Fact]
+    public void ATestHostWithNoVerificationDirectoryLogsUnderTempNotTheOwnersFolder()
+    {
+        var local = Path.Combine(Path.GetTempPath(), "fake-localappdata");
+        var temp = Path.Combine(Path.GetTempPath(), "fake-temp");
+        Assert.Equal(Path.Combine(temp, "CoreVideoPro-test-logs"), DiagnosticLog.ResolveRoot(null, isTestHost: true, local, temp));
+        Assert.Equal(Path.Combine(local, "CoreVideoPro"), DiagnosticLog.ResolveRoot(null, isTestHost: false, local, temp));
+        Assert.Equal(@"C:erify", DiagnosticLog.ResolveRoot(@"C:erify", isTestHost: true, local, temp));
+    }
 }

@@ -11,12 +11,35 @@ tolerance and are **not** part of this command.
 
 ```powershell
 # 30-minute local-sources drill (webcam + screen capture), all outputs:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -WebcamSourceId capture:<16 hex>
 
 # Full workload with real remote feeds in the test meeting:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 `
-  -RemoteIds 16778240,16783360 -MeetingUrl '<full test-meeting link with pwd>'
+  -RemoteIds 16778240,16783360 -MeetingUrl '<full test-meeting link with pwd>' -WebcamSourceId capture:<16 hex>
 ```
+
+**Owner data (final review I6, owner rule "probes and tests never touch real settings").** The drill never reads,
+patches, backs up or restores anything in the owner's `%LOCALAPPDATA%\CoreVideoPro`: not
+`production-output-preferences.json`, not `show-input-roster.json`, not the media bin. It launches the installed app
+on a fresh profile in `<Out>\profile`, seeded from `scripts\qa\outputs-drill-profile\production-output-preferences.json`
+(a 1080p60 template with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfile`):
+- `LOCALAPPDATA`, `APPDATA` and `WEBVIEW2_USER_DATA_FOLDER` point into `<Out>\profile` for the core and its children
+  (the browser host reads `LOCALAPPDATA`);
+- the .NET shell resolves its folders with the Known Folder API, which ignores those variables, so each shell store the
+  drill depends on is redirected by its own override as well: `COREVIDEO_OUTPUT_PREFS_DIR`,
+  `COREVIDEO_SHOW_INPUT_ROSTER_DIR`, `COREVIDEO_MEDIA_BIN_DIR`, `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH`,
+  `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH`, `COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT`
+  (`VerificationIsolation.Apply` sets the same set for the `--verify-*` probes);
+- before anything starts, the drill refuses when the installed shell does not contain every one of those override
+  names (`Test-DrillIsolationSupport`; an older build would fall back to the owner's profile), and when any path in
+  the launch environment lands outside the evidence folder or overlaps the owner's folder
+  (`Test-DrillOwnerDataIsolation`, the same rule as the acceptance probe's `OwnerDataGuard`).
+
+Zoom, the registered virtual camera and NDI use their real paths, which need no owner file. An output that cannot run
+isolated is reported NOT JUDGED with the reason rather than touching owner files; today every output runs isolated.
+What still resolves through the Known Folder API is the app's own behaviour, not the drill's: the shell's logs
+(`launch.log`, `media-core.log`), crash dumps, the Zoom token, telemetry consent and the update check stay in the app's
+usual folder. The cost of the rule: the drill exercises a fresh-profile app, not the owner's exact settings.
 
 | Parameter | Default | Notes |
 |---|---|---|
@@ -24,9 +47,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 | `-Seconds` | 1800 | measured interval, 60 to 7200 |
 | `-Out` | `D:\CoreVideo-QA\drills\<timestamp>` | must be on D: and empty |
 | `-RemoteIds` | none | Zoom participant ids (up to 8, slots 1-5,7-9), recorded as ISOs; needs `-MeetingUrl` |
-| `-WebcamSourceId` | the one `capture:<id>` in the profile | refuses if the profile names zero or several |
+| `-WebcamSourceId` | none; required unless `-NoWebcam` | the drill runs on a fresh profile, so it no longer reads the owner's preferences to find the webcam |
 | `-NoWebcam` | off | run without the webcam (camera rig off the bench): Program is the single-route `intro` scene with the staged motion clip (`-MediaClip`), no screen is captured, a local-only run has no ISO, and the summary carries `Webcam source  NOT EXERCISED`; excludes `-WebcamSourceId` |
-| `-MediaClip` | none (required with `-NoWebcam`) | a 1920x1080 H.264 clip at exactly 60 fps that outlasts `45 + Seconds + 55 + 360` s; `scripts\qa\outputs-drill-clip.ps1` makes one. Staged as `%LOCALAPPDATA%\CoreVideoPro\media\qa\outputs-drill-motion.mp4` before launch and removed after |
+| `-MediaClip` | none (required with `-NoWebcam`) | a 1920x1080 H.264 clip at exactly 60 fps that outlasts `45 + Seconds + 55 + 360` s; `scripts\qa\outputs-drill-clip.ps1` makes one. Staged as `<Out>\profile\LocalAppData\CoreVideoPro\media\qa\outputs-drill-motion.mp4` (the isolated media bin, `COREVIDEO_MEDIA_BIN_DIR`) before launch and removed after |
 | `-CameraReceiver` | `native\build-dev\corevideo-shared-camera-receiver.exe` | build target `corevideo-shared-camera-receiver`; it is not in the installer |
 | `-SkipStream`, `-SkipVirtualCamera` | off | see below: skipping the camera means the run cannot PASS |
 | `-ProbeMaxSessions` | unset | 1..16; sets `COREVIDEO_ENCODER_PROBE_MAX_SESSIONS` for the launch (discovery depth only) to force a software-ISO spill; recorded in `drill.json` and the workload line |
@@ -35,7 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 Local-only runs never call `transport.engine.set`: the capture engine is the
 Zoom media engine and the control is refused (HTTP 422) outside a meeting, while
 webcam and screen capture route to Program without it. The drill also refuses,
-before any output starts, when the profile's webcam id is not in the app's
+before any output starts, when the `-WebcamSourceId` is not in the app's
 capture-device list (unplugged or renamed), naming the UVC devices it did see.
 A refused `/invoke` is reported with the action, its arguments and the router's
 reason text.
@@ -58,7 +81,7 @@ frame, Program carried that held black frame for 32 minutes (the three output
 rows still passed, 108034/108034 each, as counted holds), and the drill's
 progress rule failed from the first sample. Earlier runs had captured the live
 desktop into the evidence. The media bin (`MediaBinClassifier.cs`) is a folder
-scan of `%LOCALAPPDATA%\CoreVideoPro\media` at app start, its asset id is
+scan of the media root at app start (the drill's isolated one, `COREVIDEO_MEDIA_BIN_DIR`), its asset id is
 `media-` + the first 12 hex of SHA-256 over the forward-slash relative path, and
 there is no control-API import; so the drill copies the clip to
 `media\qa\outputs-drill-motion.mp4` before launch (asset `media-63a585ec7312`),
@@ -68,8 +91,8 @@ exits. A bin clip plays once from Take and then holds its last frame as
 drill refuses a short, non-1080p60 or non-H.264 clip with ffprobe before it
 touches anything, readiness requires the clip's `mediaSources[]` transport to
 be `live` on Program, and an `ended` transport aborts the collection. The
-show-input roster (`show-input-roster.json`) is backed up and restored with the
-preferences, since `input.assign` persists into it. Cueing `speaker-slides` with its webcam route null is
+drill's `input.assign` calls persist into the isolated profile's roster
+(`COREVIDEO_SHOW_INPUT_ROSTER_DIR`), never the owner's. Cueing `speaker-slides` with its webcam route null is
 accepted, but the shell sends that route with mode `none`, the core logs
 "unsupported mode none" and marks Program health degraded, and readiness
 ("Program source admissions not ready") never passes; the 2026-10-28 live run
@@ -97,13 +120,12 @@ With a webcam, media sources are not part of the workload.
 ## What it does
 
 1. Refuses if `CoreVideoPro.WinUI`, `corevideo-native` or `corevideo-zoom-engine`
-   is running, or anything answers on port 8011. Refuses to stream when the
-   stored SRT passphrase is DPAPI-protected (`dpapi:`), since the sink cannot use it.
-2. Copies `%LOCALAPPDATA%\CoreVideoPro\production-output-preferences.json` **and
-   its `.bak` sidecar** (the app's `AtomicJsonFile` keeps the previous primary
-   there) to `%LOCALAPPDATA%\CoreVideoPro\outputs-drill-backups\...`, outside
-   the evidence folder because the files carry the DPAPI-protected RTMP key.
-3. Patches the primary: `RecordingTargetFolder` = `<Out>\recordings`, the ISO
+   is running, or anything answers on port 8011. Refuses when the installed
+   shell cannot be isolated, or when no `-WebcamSourceId` is given without
+   `-NoWebcam` (see "Owner data" above).
+2. Creates `<Out>\profile` from the template and checks that every path in the
+   launch environment stays inside the evidence folder.
+3. Patches the isolated preferences: `RecordingTargetFolder` = `<Out>\recordings`, the ISO
    selection, RTMP **off**, the OH Framer **off** (`VirtualCameraFramerEnabled`:
    its frame graphic covers the edge identity pattern, so a framer-on profile
    makes every camera frame undecodable; 2026-11-12), SRT caller to
@@ -111,16 +133,17 @@ With a webcam, media sources are not part of the workload.
    value is written with the app model's JSON type (`StreamSrtPort` is a
    *string*). A patch that changes the JSON kind of any existing value is
    refused, because the app would reject the whole file and silently fall back
-   to its `.bak`. The stored RTMP key and URL are never changed.
+   to its `.bak`.
 4. Starts the loopback SRT listener (ffmpeg, `stream-received.ts`) right after
    choosing the port. Then it launches `StartCoreVideo.cmd`. The drill runs at
    Normal priority for the whole live phase, so the app, the sink and the
    camera receiver all start at Normal; each one's priority is checked and
-   recorded. The launch sets `COREVIDEO_QA_ISO_COUNTER=1`,
+   recorded. The launch sets the isolated profile's variables,
+   `COREVIDEO_QA_ISO_COUNTER=1`,
    `COREVIDEO_QA_PROGRAM_COUNTER=1` and a delivery trace (`all` stages) at
    `<Out>\arrival-trace.bin`. The trace path is fixed at launch. These
    counters change output pixels: use them for QA runs only, never a show.
-5. Once the control API answers, re-reads the preferences file and **refuses to
+5. Once the control API answers, re-reads the isolated preferences and **refuses to
    start any output** unless the patch is still there with the same types
    (`preferences-applied.json`). Readiness also fails hard if the recording
    writes outside `<Out>\recordings` or any RTMP sender appears.
@@ -135,9 +158,8 @@ With a webcam, media sources are not part of the workload.
    catalog position with starter routes, so the `<scene>-1` / `-2` route ids
    the plan names exist again), re-reads the rail, and refuses to start any
    output if the scene is still absent. A restore is logged and recorded in the
-   `notes` of `drill.json`; it does not outlive the run, because step 10
-   restores the preferences file byte-for-byte once the app has exited, so the
-   operator's deletion is back afterwards. An installed app that predates
+   `notes` of `drill.json`; it never reaches the owner's profile, because the
+   app runs on the isolated one. An installed app that predates
    `scene.list` (HTTP 400 "Unknown action") skips the check with a logged note
    and relies on `scene.cueWithRoutes` refusing an unknown scene. It then waits
    until every check has held for 30 s (300 s cap).
@@ -183,10 +205,9 @@ With a webcam, media sources are not part of the workload.
    - Only then it sends WM_CLOSE. If outputs are still live it does **not**
      send WM_CLOSE, because that would raise the "Stop outputs and close?"
      prompt and activate the window.
-   - Preferences are restored only after the app has exited, waiting up to
-     10 min. Otherwise it writes `preferences-restore-pending.json` (backup
-     paths and instructions), prints a red warning and exits 3. The app
-     re-saves preferences while it runs, so an earlier restore would be lost.
+   - It waits up to 10 min for the app to exit. Nothing of the owner's is
+     restored, because nothing was touched: the backup, the
+     `preferences-restore-pending.json` file and exit code 3 are gone.
 9. Judges offline with `scripts/qa/outputs-drill-judge.py`.
 
 ## Verdict
@@ -253,7 +274,8 @@ It then writes `<Out>\graphics\drill-show.json` (schema 3) with two rows:
   "Outputs drill";
 - `drill-tile-names`: a Tile names row with no scene tie.
 
-`COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT` point at `<Out>\graphics` for the launch only.
+`COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT` point at `<Out>\graphics` for the launch only
+(without `-GraphicsFtb` they point into the isolated profile).
 `Get-DrillLaunchEnvironment` builds the launch variables. `Invoke-DrillWithEnvironment` clears them, sets them,
 starts the app and puts every one back as soon as the app is found, also when the launch throws. So the owner's
 graphics document is never read or written.
@@ -266,7 +288,7 @@ the key and fail it.
 The usual safety rules are unchanged:
 - the drill refuses to start while the app runs;
 - it launches detached through `StartCoreVideo.cmd`;
-- it restores the preferences byte for byte after the app exits (`transport.ndi.set` persists into them);
+- it runs on the isolated profile, so `transport.ndi.set` persists into the drill's preferences, never the owner's;
 - it never passes a `Get-Content` line to `ConvertTo-Json`. The JSON files are written from values the drill built
   (`Write-DrillJsonFile`, UTF-8 without a BOM).
 
@@ -420,8 +442,10 @@ The PowerShell test covers:
   `"StreamSrtPort": "50999"`, every value must keep its JSON kind, and the
   original numeric-port bug must be caught.
 - The applied-check, including the `.bak` recovery case.
-- Backup and byte-exact restore of the primary and the `.bak` sidecar,
-  including removing a sidecar the drill created.
+- The isolated profile: seeded from the template inside the evidence folder, the template patches cleanly with every
+  JSON kind kept, every launch path is inside the evidence folder, the owner-data guard catches a leaked or missing
+  variable and an evidence folder inside the owner's folder, an install whose shell lacks an override is refused, and
+  neither drill script names a file in the owner's `CoreVideoPro` folder or backs anything up.
 - Readiness, invariants and throughout flags on sample snapshots: a frozen
   webcam, a 720p remote, a software Program encoder and a slow stream each fail;
   a software ISO is recorded as a fact and in `encoderPlacement` without failing
@@ -453,8 +477,10 @@ the receiver's `qaIdentity`.
 
 The live part has not been run end to end from this script. That covers the
 launch, the API driving, the preferences applied-check against the running
-app, the sink, the receiver, the stop and close sequence, and the restore
-against the real files. It is a transcription of the 2026-10-22 harness
+app, the sink, the receiver and the stop and close sequence. The isolated
+profile (final review I6) has not been run live either: that an installed
+1.3.0 shell loads `<Out>\profile` and that every output starts on a fresh
+profile is still to be shown by the owner-gated run. It is a transcription of the 2026-10-22 harness
 (`D:\CoreVideo-QA\beta-20261021-build\artifacts\qualification-1008-25`),
 which passed a 30-minute soak. Tested on Windows PowerShell 5.1 only.
 

@@ -1,6 +1,8 @@
 ﻿# Pester-free tests for scripts/qa/outputs-drill.ps1 (#443), pure parts only.
 # Never launches the app and never touches the real preferences files: the
-# patch/restore round trip runs on temp copies with fake secrets. Also runs:
+# patch runs on temp copies with fake secrets, and the isolated-profile checks
+# run in temp folders (final review I6: the drill itself no longer reads,
+# patches, backs up or restores the owner's files). Also runs:
 #  - the app's OWN serializer (outputs-drill-prefs-probe, loaded from the
 #    installed app by reflection) over the patched fixture, when dotnet and an
 #    installed app are present (skipped with a note otherwise);
@@ -66,12 +68,6 @@ Check 'remote plan: harness slots 1-5,7-9 and zoom ISOs' {
   Assert ((($p.Assignments | ForEach-Object { "$($_.slot)=$($_.source)" }) -join ',') -eq '1=zoom:11,2=zoom:22,3=zoom:33,6=capture:screen:0,10=capture:f4978a7f6d614c0d') 'slots'
   Assert (($p.IsoSourceIds -join '|') -eq 'zoom:11|zoom:22|zoom:33') 'iso'
 }
-Check 'webcam discovered from the profile' {
-  $prefs = '{"IsoRecordingSourceIds":["zoom:1"],"SourceDisplayNames":{"capture:screen:0":"Display","capture:f4978a7f6d614c0d":"Me","zoom:5":"G"},"SourceSecondaryLines":{"capture:f4978a7f6d614c0d":"x"}}' | ConvertFrom-Json
-  $ids = @(Get-DrillWebcamFromPreferences $prefs)
-  Assert (($ids -join '|') -eq 'capture:f4978a7f6d614c0d') ($ids -join '|')
-}
-
 # ---------------------------------------------------------------- preferences
 # A v14-shaped profile: every top-level key of the app's current file, with the
 # app model's JSON kinds (StreamSrtPort/LatencyMs/KeyLength are strings) and
@@ -122,13 +118,6 @@ try {
   [IO.File]::WriteAllText($sidecar, $v14.Replace('"show"', '"previous"'), [Text.UTF8Encoding]::new($false))
   $originalBytes = [IO.File]::ReadAllBytes($prefsPath); $sidecarBytes = [IO.File]::ReadAllBytes($sidecar)
 
-  Check 'backup copies the primary AND the app''s .bak sidecar, refuses a non-empty folder' {
-    $script:manifest = Backup-DrillPreferenceFiles -Path $prefsPath -BackupDirectory $backupDir
-    Assert (@($script:manifest).Count -eq 2 -and $script:manifest[1].path -eq $sidecar -and $script:manifest[1].existed) 'sidecar not in the manifest'
-    Assert (Test-Path (Join-Path $backupDir 'production-output-preferences.json.bak')) 'sidecar not copied'
-    $threw = $false; try { $null = Backup-DrillPreferenceFiles -Path $prefsPath -BackupDirectory $backupDir } catch { $threw = $true }
-    Assert $threw 'second backup reused the folder'
-  }
   Check 'patch writes StreamSrtPort as a JSON string ("50999"), as the app model requires' {
     $script:patch = Set-DrillPreferences -Path $prefsPath -RecordingFolder 'D:\CoreVideo-QA\drills\t\recordings' -IsoSourceIds @('capture:f4978a7f6d614c0d') -SrtPort 50999 -Stream
     $raw = [IO.File]::ReadAllText($prefsPath)
@@ -212,27 +201,6 @@ try {
     $null = Set-DrillPreferences -Path $old -RecordingFolder 'D:\r' -IsoSourceIds @('zoom:1') -SrtPort 40000 -Stream
     $raw = [IO.File]::ReadAllText($old)
     Assert ($raw -match '"StreamSrtPort":\s*"40000"' -and $raw -match '"StreamRtmpEnabled":\s*false' -and $raw -match '"IsoRecordingSourceIds":\s*\[') $raw
-  }
-  Check 'restore puts back the primary and the .bak sidecar byte for byte' {
-    [IO.File]::WriteAllText($sidecar, 'drill values the app saved as its sidecar')
-    Restore-DrillPreferenceFiles -Manifest $script:manifest
-    $a = [IO.File]::ReadAllBytes($prefsPath); $b = [IO.File]::ReadAllBytes($sidecar)
-    Assert ($a.Length -eq $originalBytes.Length -and -not (Compare-Object $a $originalBytes -SyncWindow 0)) 'primary differs'
-    Assert ($b.Length -eq $sidecarBytes.Length -and -not (Compare-Object $b $sidecarBytes -SyncWindow 0)) 'sidecar differs'
-  }
-  Check 'restore removes a sidecar that did not exist before the drill' {
-    $dir2 = Join-Path $temp 'second'; $null = New-Item -ItemType Directory -Path $dir2
-    $p2 = Join-Path $dir2 'production-output-preferences.json'; [IO.File]::WriteAllBytes($p2, $originalBytes)
-    $m2 = Backup-DrillPreferenceFiles -Path $p2 -BackupDirectory (Join-Path $temp 'backup2')
-    Assert (-not $m2[1].existed) 'sidecar reported as existing'
-    [IO.File]::WriteAllText($p2 + '.bak', 'created by the app during the drill')
-    Restore-DrillPreferenceFiles -Manifest $m2
-    Assert (-not (Test-Path ($p2 + '.bak'))) 'drill-created sidecar left behind'
-  }
-  Check 'restore detects a corrupted backup' {
-    [IO.File]::AppendAllText($script:manifest[0].backup, ' ')
-    $threw = $false; try { Restore-DrillPreferenceFiles -Manifest $script:manifest } catch { $threw = $true }
-    Assert $threw 'mismatch not detected'
   }
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
 
@@ -529,17 +497,82 @@ Check 'staging copies the clip under <root>\qa, refuses to overwrite, and remova
   Assert (-not (Test-Path (Join-Path $root 'qa'))) 'qa folder left behind'
   Assert (Test-Path $root) 'media root removed'
 }
-Check 'backup -AlsoPaths carries the show-input roster, restores it byte for byte, and removes one that did not exist' {
-  $prefs = Join-Path $temp 'also\production-output-preferences.json'; $null = New-Item -ItemType Directory -Path (Split-Path $prefs) -Force
-  [IO.File]::WriteAllText($prefs, $v14, [Text.UTF8Encoding]::new($false))
-  $roster = Join-Path $temp 'also\show-input-roster.json'; [IO.File]::WriteAllText($roster, '{"Version":2,"Slots":[]}', [Text.UTF8Encoding]::new($false))
-  $absent = Join-Path $temp 'also\never-existed.json'
-  $m = Backup-DrillPreferenceFiles -Path $prefs -AlsoPaths @($roster, $absent) -BackupDirectory (Join-Path $temp 'also-backup')
-  Assert (@($m).Count -eq 4) "manifest entries $(@($m).Count)"
-  [IO.File]::WriteAllText($roster, '{"Version":2,"Slots":[{"SlotNumber":6}]}'); [IO.File]::WriteAllText($absent, '{}')
-  Restore-DrillPreferenceFiles -Manifest $m
-  Assert ([IO.File]::ReadAllText($roster) -eq '{"Version":2,"Slots":[]}') 'roster not restored'
-  Assert (-not (Test-Path $absent)) 'file that did not exist before was kept'
+Check 'isolated profile: seeded from the template inside the evidence folder, refuses reuse' {
+  $out = Join-Path $temp 'drill-out'
+  $iso = New-DrillIsolatedProfile -Out $out
+  $root = [IO.Path]::GetFullPath($out) + '\'
+  foreach ($name in 'Root', 'LocalAppData', 'AppData', 'WebViewUserData', 'PreferencesPath', 'RosterFolder', 'MediaBinRoot', 'SourcesWorkspacePath', 'StudioLayoutPath', 'GraphicsDocument', 'GraphicsAssetRoot') {
+    Assert ([string]$iso.$name).StartsWith($root, [StringComparison]::OrdinalIgnoreCase) "$name is outside the evidence folder: $($iso.$name)"
+  }
+  $template = Join-Path $PSScriptRoot 'outputs-drill-profile\production-output-preferences.json'
+  Assert ((Get-FileHash $iso.PreferencesPath).Hash -eq (Get-FileHash $template).Hash) 'preferences not seeded from the template'
+  Assert (Test-Path $iso.MediaBinRoot) 'media bin not created'
+  Assert ($iso.WebViewUserData -eq (Join-Path $iso.LocalAppData 'CoreVideoPro\browser-host')) 'WebView2 folder is not the browser host''s own rule'
+  $threw = $false; try { $null = New-DrillIsolatedProfile -Out $out } catch { $threw = $true }
+  Assert $threw 'a non-empty profile was reused'
+}
+Check 'the drill template is a 1080p60 profile the patch accepts with every JSON kind kept' {
+  $template = Join-Path $PSScriptRoot 'outputs-drill-profile\production-output-preferences.json'
+  $t = Get-Content $template -Raw -Encoding UTF8 | ConvertFrom-Json
+  Assert ($t.CanvasResolution -eq '1920x1080' -and $t.CanvasFps -eq '60' -and $t.RecordingRenderFps -eq '60' -and $t.StreamRenderFps -eq '60') 'not 1080p60'
+  Assert ($t.StreamRtmpEnabled -eq $false -and $t.VirtualCameraFramerEnabled -eq $false -and $t.StreamSrtPassphrase -eq '') 'unsafe template'
+  $copy = Join-Path $temp 'template-copy.json'; Copy-Item $template $copy
+  $patch = Set-DrillPreferences -Path $copy -RecordingFolder 'D:\CoreVideo-QA\drills\t\recordings' -IsoSourceIds @('capture:f4978a7f6d614c0d') -SrtPort 50999 -Stream
+  $changes = @(Get-DrillJsonKindChanges $t (Get-Content $copy -Raw -Encoding UTF8 | ConvertFrom-Json))
+  Assert ($changes.Count -eq 0) ($changes -join '; ')
+  $problems = @(Test-DrillPreferencesApplied -Path $copy -Expected $patch.Expected)
+  Assert ($problems.Count -eq 0) ($problems -join '; ')
+}
+Check 'launch environment: every profile path is in the evidence folder; the owner-data guard catches a leak' {
+  $out = Join-Path $temp 'drill-env'
+  $iso = New-DrillIsolatedProfile -Out $out
+  $ownerLocal = Join-Path $temp 'owner-local'; $ownerRoaming = Join-Path $temp 'owner-roaming'
+  foreach ($graphics in $false, $true) {
+    $env1 = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso -GraphicsFtb:$graphics
+    foreach ($key in $env1.Keys) { Assert ($script:DrillLaunchEnvironmentNames -contains $key) "$key is not restored after the launch" }
+    Assert ($env1.LOCALAPPDATA -eq $iso.LocalAppData -and $env1.APPDATA -eq $iso.AppData -and $env1.COREVIDEO_OUTPUT_PREFS_DIR -eq $iso.PreferencesFolder) 'profile not used'
+    Assert ($env1.COREVIDEO_SHOW_INPUT_ROSTER_DIR -eq $iso.RosterFolder -and $env1.COREVIDEO_MEDIA_BIN_DIR -eq $iso.MediaBinRoot) 'roster / media bin not isolated'
+    $problems = @(Test-DrillOwnerDataIsolation -Environment $env1 -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
+    Assert ($problems.Count -eq 0) ($problems -join '; ')
+  }
+  $leak = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso
+  $leak.COREVIDEO_SHOW_INPUT_ROSTER_DIR = Join-Path $ownerLocal 'CoreVideoPro'
+  $problems = @(Test-DrillOwnerDataIsolation -Environment $leak -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
+  Assert (@($problems | Where-Object { $_ -match 'COREVIDEO_SHOW_INPUT_ROSTER_DIR' -and $_ -match 'outside the evidence folder' }).Count -eq 1) ($problems -join '; ')
+  $leak = Get-DrillLaunchEnvironment -Out $out -IsolatedProfile $iso; $leak.Remove('LOCALAPPDATA')
+  $problems = @(Test-DrillOwnerDataIsolation -Environment $leak -Out $out -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
+  Assert (@($problems | Where-Object { $_ -match '^LOCALAPPDATA is not set' }).Count -eq 1) ($problems -join '; ')
+  # The evidence folder inside the owner's CoreVideoPro folder is an overlap, not isolation.
+  $inside = Join-Path $ownerLocal 'CoreVideoPro\drill'
+  $iso2 = New-DrillIsolatedProfile -Out $inside
+  $problems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $inside -IsolatedProfile $iso2) -Out $inside -OwnerLocalAppData $ownerLocal -OwnerAppData $ownerRoaming)
+  Assert (@($problems | Where-Object { $_ -match 'overlaps the owner' }).Count -gt 0) ($problems -join '; ')
+}
+Check 'isolation support: an install whose shell lacks an override is refused' {
+  $dir = Join-Path $temp 'install'; $null = New-Item -ItemType Directory -Path $dir -Force
+  $dll = Join-Path $dir 'CoreVideoPro.WinUI.dll'
+  $all = @($script:DrillIsolationVariables) -join ' '
+  [IO.File]::WriteAllBytes($dll, [Text.Encoding]::Unicode.GetBytes("MZ $all"))
+  Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq 0) 'a supporting shell was refused'
+  $missing = @(Test-DrillIsolationSupport -ShellDll $dll -MediaBin)
+  Assert (($missing -join ',') -eq 'COREVIDEO_MEDIA_BIN_DIR') "media bin: $($missing -join ',')"
+  [IO.File]::WriteAllBytes((Join-Path $dir 'CoreVideoPro.MediaCore.dll'), [Text.Encoding]::Unicode.GetBytes('COREVIDEO_MEDIA_BIN_DIR'))
+  Assert (@(Test-DrillIsolationSupport -ShellDll $dll -MediaBin).Count -eq 0) 'the media bin override in MediaCore was not found'
+  [IO.File]::WriteAllBytes($dll, [Text.Encoding]::Unicode.GetBytes('MZ COREVIDEO_OUTPUT_PREFS_DIR'))
+  $missing = @(Test-DrillIsolationSupport -ShellDll $dll)
+  Assert ($missing -contains 'COREVIDEO_SHOW_INPUT_ROSTER_DIR' -and $missing -notcontains 'COREVIDEO_OUTPUT_PREFS_DIR') ($missing -join ',')
+  # ASCII is not how .NET stores the literal: an ASCII-only match must not count.
+  [IO.File]::WriteAllBytes($dll, [Text.Encoding]::ASCII.GetBytes($all))
+  Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq $script:DrillIsolationVariables.Count) 'ASCII names were accepted'
+  Assert (@(Test-DrillIsolationSupport -ShellDll (Join-Path $dir 'nope.dll')).Count -eq 1) 'a missing shell was accepted'
+}
+Check 'the drill never names a file in the owner''s CoreVideoPro folder' {
+  foreach ($file in 'outputs-drill.ps1', 'outputs-drill-lib.ps1') {
+    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $file))
+    $code = ($text -split "`n" | Where-Object { $_.TrimStart() -notmatch '^#' }) -join "`n"
+    Assert ($code -notmatch '\$env:LOCALAPPDATA\s+''CoreVideoPro') "$file joins a path under the owner's %LOCALAPPDATA%\CoreVideoPro"
+    Assert ($code -notmatch 'outputs-drill-backups|Backup-DrillPreferenceFiles|Restore-DrillPreferenceFiles|preferences-restore-pending') "$file still backs up or restores owner files"
+  }
 }
 Check '-NoWebcam local plan: single-route intro scene with the motion clip, no screen, no ISO, reported not exercised' {
   $p = Get-DrillWorkloadPlan -WebcamSourceId '' -MediaSourceId $clipId
@@ -654,10 +687,15 @@ $ftbTemp = Join-Path ([IO.Path]::GetTempPath()) ('outputs-drill-ftb-test-' + [Gu
 $null = New-Item -ItemType Directory -Path $ftbTemp
 Check 'GraphicsFtb sets the graphics env only for the launch' {
   $names = $script:DrillLaunchEnvironmentNames
-  $plain = Get-DrillLaunchEnvironment -Out 'D:\CoreVideo-QA\drills\t'
-  Assert (-not $plain.Contains('COREVIDEO_GRAPHICS_DOCUMENT_PATH') -and -not $plain.Contains('COREVIDEO_GRAPHICS_ASSET_ROOT')) 'graphics env without -GraphicsFtb'
+  $iso = [pscustomobject]@{ LocalAppData = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData'; AppData = 'D:\CoreVideo-QA\drills\t\profile\RoamingAppData'
+    WebViewUserData = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\browser-host'; PreferencesFolder = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro'
+    RosterFolder = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro'; MediaBinRoot = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\media'
+    SourcesWorkspacePath = 'D:\CoreVideo-QA\drills\t\profile\sw.json'; StudioLayoutPath = 'D:\CoreVideo-QA\drills\t\profile\sl.json'
+    GraphicsDocument = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\graphics\default.json'; GraphicsAssetRoot = 'D:\CoreVideo-QA\drills\t\profile\LocalAppData\CoreVideoPro\graphics\assets' }
+  $plain = Get-DrillLaunchEnvironment -Out 'D:\CoreVideo-QA\drills\t' -IsolatedProfile $iso
+  Assert ($plain.COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq $iso.GraphicsDocument -and $plain.COREVIDEO_GRAPHICS_ASSET_ROOT -eq $iso.GraphicsAssetRoot) 'a plain launch does not use the isolated graphics document'
   Assert ($plain.COREVIDEO_QA_PROGRAM_COUNTER -eq '1' -and $plain.COREVIDEO_DELIVERY_TRACE_PATH -eq 'D:\CoreVideo-QA\drills\t\arrival-trace.bin') 'QA counters lost'
-  $ftb = Get-DrillLaunchEnvironment -Out 'D:\CoreVideo-QA\drills\t' -GraphicsFtb -ProbeMaxSessions 8
+  $ftb = Get-DrillLaunchEnvironment -Out 'D:\CoreVideo-QA\drills\t' -IsolatedProfile $iso -GraphicsFtb -ProbeMaxSessions 8
   Assert ($ftb.COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq 'D:\CoreVideo-QA\drills\t\graphics\drill-show.json') $ftb.COREVIDEO_GRAPHICS_DOCUMENT_PATH
   Assert ($ftb.COREVIDEO_GRAPHICS_ASSET_ROOT -eq 'D:\CoreVideo-QA\drills\t\graphics\assets') $ftb.COREVIDEO_GRAPHICS_ASSET_ROOT
   Assert ($ftb.COREVIDEO_ENCODER_PROBE_MAX_SESSIONS -eq '8') 'probe sessions'
@@ -674,7 +712,10 @@ Check 'GraphicsFtb sets the graphics env only for the launch' {
     Assert ($null -eq [Environment]::GetEnvironmentVariable('COREVIDEO_GRAPHICS_ASSET_ROOT', 'Process')) 'asset root left set after the launch'
     Assert ($null -eq [Environment]::GetEnvironmentVariable('COREVIDEO_QA_PROGRAM_COUNTER', 'Process') -or $saved['COREVIDEO_QA_PROGRAM_COUNTER']) 'QA counter leaked'
     $inherited = Invoke-DrillWithEnvironment -Names $names -Values $plain -Action { $env:COREVIDEO_GRAPHICS_DOCUMENT_PATH }
-    Assert ($null -eq $inherited) 'a plain launch inherited a graphics document path'
+    Assert ($inherited -eq $iso.GraphicsDocument) 'a plain launch inherited the outer graphics document path'
+    $ownerLocal = $env:LOCALAPPDATA
+    $seenLocal = Invoke-DrillWithEnvironment -Names $names -Values $plain -Action { $env:LOCALAPPDATA }
+    Assert ($seenLocal -eq $iso.LocalAppData -and $env:LOCALAPPDATA -eq $ownerLocal) 'LOCALAPPDATA not redirected for the launch only'
     $threw = $false
     try { Invoke-DrillWithEnvironment -Names $names -Values $ftb -Action { throw 'launch failed' } } catch { $threw = $true }
     Assert ($threw -and $env:COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq 'C:\owner\graphics\default.json') 'not restored after a failed launch'

@@ -12,6 +12,7 @@ public sealed class VerificationIsolationTests
     [
         SourcesWorkspacePreferenceStore.PathEnvironmentVariable, StudioLayoutPreferenceService.PathEnvironmentVariable,
         VerificationIsolation.GraphicsDocumentVariable, VerificationIsolation.GraphicsAssetRootVariable, VerificationIsolation.OutputPreferencesFolderVariable,
+        VerificationIsolation.ShowInputRosterFolderVariable, CoreVideoPro.MediaCore.Services.MediaBinClassifier.MediaRootVariable,
     ];
 
     [Fact]
@@ -45,6 +46,22 @@ public sealed class VerificationIsolationTests
     [InlineData("--other", "report.json", false)]
     public void OnlyVerifyArgumentsAreVerificationRuns(string first, string second, bool expected) =>
         Assert.Equal(expected, VerificationIsolation.IsVerificationRun([first, second]));
+
+    // Final review I6: the outputs drill launches the installed app with these variables; the roster honours its override.
+    [Fact]
+    public void TheShowInputRosterFolderComesFromItsOverride()
+    {
+        var previous = Environment.GetEnvironmentVariable(VerificationIsolation.ShowInputRosterFolderVariable);
+        var folder = Path.Combine(Path.GetTempPath(), $"corevideo-roster-{Guid.NewGuid():N}");
+        try
+        {
+            Environment.SetEnvironmentVariable(VerificationIsolation.ShowInputRosterFolderVariable, folder);
+            Assert.Equal(folder, VerificationIsolation.IsolatedFolder(VerificationIsolation.ShowInputRosterFolderVariable));
+            Environment.SetEnvironmentVariable(VerificationIsolation.ShowInputRosterFolderVariable, "");
+            Assert.Null(VerificationIsolation.IsolatedFolder(VerificationIsolation.ShowInputRosterFolderVariable));
+        }
+        finally { Environment.SetEnvironmentVariable(VerificationIsolation.ShowInputRosterFolderVariable, previous); }
+    }
 
     [Fact]
     public void ARunWithoutArgumentsIsNotAVerificationRun() => Assert.False(VerificationIsolation.IsVerificationRun([]));

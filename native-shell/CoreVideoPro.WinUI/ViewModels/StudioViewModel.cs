@@ -12607,6 +12607,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // round-trip is unit-testable without a running WinUI/ApplicationData host.
     private static IShowInputRosterStore CreateShowInputRosterStore()
     {
+        // A verification run or the outputs drill points this at its own folder: the owner's roster is never touched.
+        if (VerificationIsolation.IsolatedFolder(VerificationIsolation.ShowInputRosterFolderVariable) is { } isolatedFolder)
+        {
+            Directory.CreateDirectory(isolatedFolder);
+            return new FileShowInputRosterStore(isolatedFolder);
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
