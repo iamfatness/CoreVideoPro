@@ -33,9 +33,14 @@ enum class QuitStep {
     Exit,
 };
 
+// The core's normal shutdown (ZoomEngineRuntime::stopReader ->
+// ZoomEngineProcessClient::terminate) closes IPC FIRST and sends no quit, then
+// SIGTERMs at once and SIGKILLs ~1 s later. So in production the engine sees
+// PeerClosed and Signal back to back; QuitCommand comes only from a client that
+// sends quit with the socket still open (stop() without terminate, test tools).
 enum class QuitTrigger {
-    QuitCommand,  // the core sent {"cmd":"quit"}
-    PeerClosed,   // the core's end of the socket closed (core exited/crashed)
+    QuitCommand,  // {"cmd":"quit"} arrived
+    PeerClosed,   // the core's end of the socket closed (shutdown or crash)
     Signal,       // SIGTERM/SIGINT — the core escalates to SIGKILL ~1 s later
 };
 

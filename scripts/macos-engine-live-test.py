@@ -13,8 +13,9 @@ Usage:
 
 --quit-smoke joins NOTHING and never inits the SDK: it starts the engine,
 waits for "ready", sends quit, and asserts exit code 0 within 5 s. Then it does
-the same with the socket closed instead of quit (the core-died case), and with
-SIGTERM (what the core's stop() sends right after quit).
+the same with the socket closed instead of quit (the core-died case), with
+SIGTERM alone, and with the socket closed then SIGTERM at once — the core's
+real shutdown sequence (terminate() closes IPC and sends no quit).
 
 The Zoom SDK meeting UI will appear (the engine is a Regular-activation app).
 If raw recording permission is prompted in the host's Zoom client, click Allow.
@@ -33,12 +34,16 @@ from multiprocessing import shared_memory
 def quit_smoke(engine: str) -> int:
     """No-meeting quit: every way the engine is told to stop exits 0 in 5 s."""
 
-    def one(label: str, how: str) -> bool:
+    def one(label: str, how: str, closed_stdio: bool = False) -> bool:
         token = f"quitsmoke{how}{int(time.time() * 1000) % 100000}"
         p2e_path = f"/tmp/ZoomObsPlugin_{token}_P2E.sock"
         e2p_path = f"/tmp/ZoomObsPlugin_{token}_E2P.sock"
+        # closed_stdio: stdout/stderr are pipes whose reader is gone by the
+        # time the engine quits, as when the core dies (the engine inherits
+        # the core's stdio). A write to them must not SIGPIPE the engine.
+        stdio = subprocess.PIPE if closed_stdio else subprocess.DEVNULL
         eng = subprocess.Popen([engine, "--ipc-token", token],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=stdio, stderr=stdio)
         socks = []
         try:
             for path in (p2e_path, e2p_path):
@@ -69,6 +74,9 @@ def quit_smoke(engine: str) -> int:
             if b'"ready"' not in got:
                 print(f"FAIL [{label}]: no ready line")
                 return False
+            if closed_stdio:
+                eng.stdout.close()
+                eng.stderr.close()
             t0 = time.time()
             if how == "quit":
                 to_engine.sendall(b'{"cmd":"quit"}\n')
@@ -76,6 +84,12 @@ def quit_smoke(engine: str) -> int:
                 to_engine.close()
                 from_engine.close()
             elif how == "sigterm":
+                eng.send_signal(signal.SIGTERM)
+            elif how == "eof+sigterm":
+                # The core's real shutdown: terminate() closes IPC (no quit is
+                # sent), then stop() SIGTERMs immediately.
+                to_engine.close()
+                from_engine.close()
                 eng.send_signal(signal.SIGTERM)
             try:
                 rc = eng.wait(timeout=5.0)
@@ -98,7 +112,11 @@ def quit_smoke(engine: str) -> int:
 
     results = [one("quit, no meeting", "quit"),
                one("socket EOF, no meeting", "eof"),
-               one("SIGTERM, no meeting", "sigterm")]
+               one("SIGTERM, no meeting", "sigterm"),
+               one("EOF then immediate SIGTERM (core shutdown), no meeting",
+                   "eof+sigterm"),
+               one("EOF then SIGTERM, stdout/stderr pipes already closed",
+                   "eof+sigterm", closed_stdio=True)]
     return 0 if all(results) else 1
 
 

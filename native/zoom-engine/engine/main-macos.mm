@@ -77,7 +77,9 @@
 #include "end-other-meeting.h"
 #include "engine-quit-plan.h"
 #include <set>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include "engine-writer.h"
 #include "i420-content-range-tracker.h"
 #include "i420-even-frame.h"
@@ -2503,16 +2505,37 @@ static void finish_quit(const char *why)
     run_quit_steps();
 }
 
+// The engine inherits the core's stdout/stderr (fork+exec, no redirect). If
+// they are pipes or sockets whose reader is going away with the core, a write
+// from us or the SDK during the leave wait would SIGPIPE-kill the engine.
+// Point those two at /dev/null for the rest of the process. A regular file or a
+// tty is left alone (no SIGPIPE risk, and a log file keeps teardown lines).
+// F_SETNOSIGPIPE is not used: it would change the open file description the
+// core shares with us.
+static void silence_stdio_pipes()
+{
+    const int devnull = open("/dev/null", O_WRONLY);
+    if (devnull < 0) return;
+    for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+        struct stat st {};
+        if (fstat(fd, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)))
+            dup2(devnull, fd);
+    }
+    close(devnull);
+}
+
 static void begin_quit(engine_quit::QuitTrigger trigger)
 {
     const int wait_ms = engine_quit::leaveWaitMs(trigger);
     if (g_quit_started) {
-        // A second trigger (typically the core's SIGTERM right behind its quit)
-        // may only SHORTEN the wait: whichever deadline fires first resumes.
+        // A second trigger (typically the core's SIGTERM right behind its IPC
+        // close) may only SHORTEN the wait: whichever deadline fires first
+        // resumes.
         if (g_quit_awaiting_end) arm_quit_deadline(wait_ms);
         return;
     }
     g_quit_started = true;
+    silence_stdio_pipes();
     ZoomSDKMeetingService *svc = meeting_service();
     const int status = svc ? static_cast<int>([svc getMeetingStatus]) : 0;
     const bool leave = engine_quit::needsLeave(svc != nil, status);
@@ -2546,19 +2569,34 @@ int main(int argc, char **argv)
     g_quit_token = ipc_token;
     trace_engine_stage("main:ipc_ready");
 
-    // The core closes its end right after sending quit, so every line written
-    // during the leave wait goes to a dead socket. Default SIGPIPE would kill
-    // the engine on the first one — before the leave completes. With SIGPIPE
-    // ignored, write() returns EPIPE and EngineIpc::write reports false.
-    signal(SIGPIPE, SIG_IGN);
+    // At shutdown the core closes both sockets FIRST and sends no quit at all
+    // (ZoomEngineRuntime::stopReader -> ZoomEngineProcessClient::terminate ->
+    // closeIpc, then stop()), so every line written during the leave wait goes
+    // to a dead socket. A SIGPIPE there would kill the engine before the leave
+    // completes. SO_NOSIGPIPE makes those writes return EPIPE instead
+    // (EngineIpc::write reports false). Deliberately NOT signal(SIGPIPE,
+    // SIG_IGN): an ignored disposition survives exec, so the SDK's helper
+    // processes (aomhost, CptHost, airhost, capHost) would inherit it.
+    // stdout/stderr are covered in begin_quit (silence_stdio_pipes).
+    for (int fd : {p2e, e2p}) {
+        const int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+    }
 
     // SIGTERM/SIGINT run the same quit (leave first) instead of dying on the
-    // spot. The core's POSIX stop() sends SIGTERM immediately after quit and
+    // spot. The core's POSIX stop() sends SIGTERM right after closing IPC and
     // SIGKILLs ~1 s later, so a signal shortens the leave wait to fit
     // (engine_quit::kSignalLeaveWaitMs). Handled on the main queue via a
-    // dispatch source, never in an async-signal context.
+    // dispatch source, never in an async-signal context. The disposition is an
+    // EMPTY HANDLER, not SIG_IGN: a caught signal resets to SIG_DFL on exec, so
+    // SDK helpers keep the default and the SIGTERM-based cleanup of them still
+    // works; the dispatch source fires either way.
     for (int sig : {SIGTERM, SIGINT}) {
-        signal(sig, SIG_IGN);
+        struct sigaction sa {};
+        sa.sa_handler = [](int) {};
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        sigaction(sig, &sa, nullptr);
         dispatch_source_t src = dispatch_source_create(
             DISPATCH_SOURCE_TYPE_SIGNAL, static_cast<uintptr_t>(sig), 0,
             dispatch_get_main_queue());
