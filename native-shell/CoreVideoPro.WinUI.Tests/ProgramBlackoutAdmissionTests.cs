@@ -16,7 +16,9 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         public readonly SemaphoreSlim Slot = new(1, 1);
         public readonly List<bool> Sent = [];
+        public readonly List<int> Durations = [];
         public int PollCalls;
+        public int Generation { get; set; } = 1;
         public bool Running { get; set; } = true;
         public bool Supported { get; set; } = true;
         public bool Acknowledge { get; set; } = true;
@@ -49,8 +51,7 @@ public sealed class ProgramBlackoutAdmissionTests
                 var command = Assert.Single(commands);
                 Assert.Equal("program-blackout", command.Type);
                 var enabled = command.ExtensionData!["enabled"].GetBoolean();
-                Assert.Equal(300, command.ExtensionData["durationMs"].GetInt32());
-                lock (Sent) Sent.Add(enabled);
+                lock (Sent) { Sent.Add(enabled); Durations.Add(command.ExtensionData["durationMs"].GetInt32()); }
                 var snapshot = new NativeMediaCoreStateSnapshot
                 {
                     ProgramBlackout = Supported ? (Acknowledge && !TakeRefusal() ? enabled : !enabled) : null
@@ -68,7 +69,7 @@ public sealed class ProgramBlackoutAdmissionTests
         var core = new BusyCore();
         await core.Slot.WaitAsync(); // a production sync is in flight for the whole press
         await Assert.ThrowsAsync<MediaCoreSyncInFlightException>(core.PollSnapshotAsync);
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var press = admission.SetAsync(true);
         Assert.False(press.IsCompleted); // waiting its turn, not refused
@@ -77,6 +78,7 @@ public sealed class ProgramBlackoutAdmissionTests
 
         Assert.True(result.Ok, result.Error);
         Assert.Equal([true], core.Sent);
+        Assert.Equal([300], core.Durations);
         Assert.Equal(1, core.PollCalls); // only the test's own probe of the poll; FTB never polls
         Assert.Null(admission.RefusalNotice);
     }
@@ -85,7 +87,7 @@ public sealed class ProgramBlackoutAdmissionTests
     public async Task ToggleReadsTheLastPublishedSnapshot()
     {
         var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true } };
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         Assert.True((await admission.SetAsync(null)).Ok);
         Assert.Equal([false], core.Sent);
@@ -96,7 +98,7 @@ public sealed class ProgramBlackoutAdmissionTests
     public async Task ToggleBeforeAnySnapshotUsesTheConsoleState()
     {
         var core = new BusyCore { LastSnapshot = null };
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         Assert.True((await admission.SetAsync(null)).Ok);
         Assert.Equal([true], core.Sent);
@@ -108,7 +110,7 @@ public sealed class ProgramBlackoutAdmissionTests
     public async Task SnapshotWithoutTheFieldIsUnknownSupportAndTheCommandIsSent()
     {
         var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = null } };
-        var admission = new ProgramBlackoutAdmission(core, () => true);
+        var admission = new ProgramBlackoutAdmission(core, () => true, _ => { });
 
         Assert.True((await admission.SetAsync(true)).Ok);
         core.LastSnapshot = new() { ProgramBlackout = null };
@@ -121,7 +123,7 @@ public sealed class ProgramBlackoutAdmissionTests
     public async Task OnlyACoreThatAnswersWithoutTheFieldIsRefusedAsUnsupported()
     {
         var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = null }, Supported = false };
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var result = await admission.SetAsync(true);
 
@@ -136,7 +138,7 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         var core = new BusyCore();
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var first = admission.SetAsync(true);
         var presses = Enumerable.Range(0, 30)
@@ -159,7 +161,7 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         var core = new BusyCore();
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var presses = Enumerable.Range(0, 30).Select(_ => admission.SetAsync(null)).ToArray(); // 1 in flight + 29 toggles
         core.Slot.Release();
@@ -174,7 +176,7 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         var core = new BusyCore();
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var first = admission.SetAsync(null); // on, in flight
         var during = Enumerable.Range(0, 30).Select(_ => admission.SetAsync(null)).ToArray(); // even: back to on
@@ -191,7 +193,7 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         var core = new BusyCore { Fail = new InvalidOperationException("pipe closed"), FailOnce = true };
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var first = admission.SetAsync(true);
         var second = admission.SetAsync(true); // same intent, but the core state is unknown after the failure
@@ -205,14 +207,14 @@ public sealed class ProgramBlackoutAdmissionTests
     }
 
     // Fix round 2 (R1-1): a press made while the core refuses the previous one never reports Success with nothing sent.
-    // Review example: Program clear, A sets on, the core answers off, toggle B arrived during A. B used to resolve to off,
-    // match the reported off, and return Success with no command.
+    // Final review I1 (ruling R2-1): a toggle is computed against the core-confirmed state the button shows. Program clear, A sets
+    // on, the core answers off, toggle B arrived during A because nothing went black. B means "go black" (a retry), never "clear".
     [Fact]
-    public async Task ATogglePressedDuringARefusedPressIsSentNotResolvedToSuccess()
+    public async Task ATogglePressedDuringARefusedPressIsARetryAgainstTheConfirmedState()
     {
         var core = new BusyCore { RefuseNext = 1 };
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var a = admission.SetAsync(true);
         var b = admission.SetAsync(null);
@@ -223,7 +225,225 @@ public sealed class ProgramBlackoutAdmissionTests
         Assert.Contains("did not acknowledge", refused.Error);
         var followUp = await b.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(followUp.Ok, followUp.Error);
-        Assert.Equal([true, false], core.Sent); // B's target went to the core
+        Assert.Equal([true, true], core.Sent); // B retried the black; Program went black
+        Assert.True(core.LastSnapshot!.ProgramBlackout);
+    }
+
+    [Fact]
+    public async Task ATogglePressedDuringAFailedPressIsComputedAgainstTheLastSnapshot()
+    {
+        var core = new BusyCore { Fail = new InvalidOperationException("pipe closed"), FailOnce = true };
+        await core.Slot.WaitAsync();
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+
+        var a = admission.SetAsync(true);
+        var b = admission.SetAsync(null);
+        core.Slot.Release();
+
+        Assert.False((await a.WaitAsync(TimeSpan.FromSeconds(5))).Ok);
+        Assert.True((await b.WaitAsync(TimeSpan.FromSeconds(5))).Ok);
+        Assert.Equal([true], core.Sent); // the failed send recorded nothing; the toggle against "clear" means black
+    }
+
+    [Fact]
+    public async Task TogglesAfterASetDuringARefusalCountFromTheSet()
+    {
+        var core = new BusyCore { RefuseNext = 1 };
+        await core.Slot.WaitAsync();
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+
+        var a = admission.SetAsync(true);
+        var waiting = new[] { admission.SetAsync(null), admission.SetAsync(false), admission.SetAsync(null) };
+        core.Slot.Release();
+        await Task.WhenAll(waiting.Prepend(a)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal([true, true], core.Sent); // set off, then one toggle: on
+    }
+
+    // ---- Final review I5: a respawned core is given back the black the operator chose ----------------------------------------
+
+    [Fact]
+    public async Task BlackBeforeARespawnIsReassertedOnTheNewCoreAsACut()
+    {
+        var log = new List<string>();
+        var core = new BusyCore();
+        var admission = new ProgramBlackoutAdmission(core, () => false, log.Add);
+        Assert.True((await admission.SetAsync(true)).Ok);
+        admission.ObserveCore(core.LastSnapshot);
+
+        core.Generation = 2;
+        core.LastSnapshot = new() { ProgramBlackout = false };
+        admission.ObserveCore(core.LastSnapshot); // the new core's first snapshot: clear
+        await WaitUntil(() => core.Sent.Count == 2 && !admission.ReassertOwed);
+
+        Assert.Equal([true, true], core.Sent);
+        Assert.Equal([300, 0], core.Durations);
+        Assert.Contains(log, l => l.Contains("re-asserting Fade to black"));
+        admission.ObserveCore(core.LastSnapshot);
+        Assert.Equal(2, core.Sent.Count); // confirmed: nothing more
+    }
+
+    [Fact]
+    public async Task TheHandshakeWithoutAProgramBlackoutFieldStillReasserts()
+    {
+        var core = new BusyCore();
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        Assert.True((await admission.SetAsync(true)).Ok);
+        admission.ObserveCore(core.LastSnapshot);
+
+        core.Generation = 2;
+        admission.ObserveCore(new() { ProgramBlackout = null }); // handshake: the new core has not reported yet
+        await WaitUntil(() => core.Sent.Count == 2);
+        Assert.Equal([true, true], core.Sent);
+    }
+
+    [Fact]
+    public void ClearBeforeARespawnAndTheFirstCoreReassertNothing()
+    {
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true } };
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        admission.ObserveCore(core.LastSnapshot); // the first core of the session: remembered, never re-asserted
+        Assert.False(admission.ReassertOwed);
+        admission.ObserveCore(new() { ProgramBlackout = false });
+
+        core.Generation = 2;
+        admission.ObserveCore(new() { ProgramBlackout = false });
+
+        Assert.Empty(core.Sent);
+        Assert.False(admission.ReassertOwed);
+    }
+
+    [Fact]
+    public async Task AnOperatorPressBeforeTheReassertLandsSupersedesIt()
+    {
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true } };
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        admission.ObserveCore(core.LastSnapshot);
+        await core.Slot.WaitAsync(); // the new core's first sync holds the slot
+
+        core.Generation = 2;
+        core.LastSnapshot = new() { ProgramBlackout = false };
+        admission.ObserveCore(core.LastSnapshot); // re-assert queued behind the sync
+        var press = admission.SetAsync(false);   // the operator restores the picture meanwhile
+        core.Slot.Release();
+
+        Assert.True((await press.WaitAsync(TimeSpan.FromSeconds(5))).Ok);
+        Assert.Equal([true, false], core.Sent);  // the operator's press is last and wins
+        Assert.False(core.LastSnapshot!.ProgramBlackout);
+        admission.ObserveCore(core.LastSnapshot);
+        Assert.Equal(2, core.Sent.Count);        // never re-asserted over the operator
+    }
+
+    [Fact]
+    public void AnOperatorPressBeforeTheRespawnIsObservedDropsTheOwedBlack()
+    {
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true }, Running = false };
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        admission.ObserveCore(core.LastSnapshot);
+
+        core.Generation = 2;
+        admission.ObserveCore(new() { ProgramBlackout = false }); // owed, but the core is not up yet
+        Assert.True(admission.ReassertOwed);
+        _ = admission.SetAsync(false); // the operator's own press (refused: offline) still decides
+        Assert.False(admission.ReassertOwed);
+        core.Running = true;
+        admission.ObserveCore(new() { ProgramBlackout = false });
+        Assert.Empty(core.Sent);
+    }
+
+    [Fact]
+    public async Task AnOperatorPressInFlightAcrossTheRespawnDecidesOnItsOwn()
+    {
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true } };
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        admission.ObserveCore(core.LastSnapshot);
+        await core.Slot.WaitAsync();
+
+        var press = admission.SetAsync(false); // restore, in flight while the core dies
+        core.Generation = 2;
+        admission.ObserveCore(new() { ProgramBlackout = false });
+        core.Slot.Release();
+
+        Assert.True((await press.WaitAsync(TimeSpan.FromSeconds(5))).Ok);
+        admission.ObserveCore(core.LastSnapshot);
+        Assert.Equal([false], core.Sent);
+        Assert.False(admission.ReassertOwed);
+    }
+
+    [Fact]
+    public async Task ARefusedReassertIsLoudAndBoundedPerCore()
+    {
+        var log = new List<string>();
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true } };
+        var admission = new ProgramBlackoutAdmission(core, () => false, log.Add);
+        admission.ObserveCore(core.LastSnapshot);
+        core.Acknowledge = false;
+
+        core.Generation = 2;
+        for (var i = 0; i < 10; i++)
+        {
+            admission.ObserveCore(new() { ProgramBlackout = false });
+            await Task.Delay(30);
+        }
+
+        Assert.Equal(ProgramBlackoutAdmission.ReassertAttempts, core.Sent.Count);
+        Assert.Contains("not restored after the media core restarted", admission.RefusalNotice);
+        Assert.Contains(log, l => l.Contains("re-assert after the media core restart refused"));
+    }
+
+    [Fact]
+    public void ASecondRespawnBeforeTheReassertLandsKeepsItOwed()
+    {
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true }, Running = false };
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        admission.ObserveCore(core.LastSnapshot);
+
+        core.Generation = 2;
+        admission.ObserveCore(new() { ProgramBlackout = false });
+        core.Generation = 3;
+        admission.ObserveCore(new() { ProgramBlackout = false });
+
+        Assert.True(admission.ReassertOwed);
+        Assert.Empty(core.Sent);
+    }
+
+    [Fact]
+    public void AReadOnlyShellNeverReasserts()
+    {
+        var core = new BusyCore { LastSnapshot = new() { ProgramBlackout = true } };
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
+        admission.ObserveCore(core.LastSnapshot, mayReassert: false);
+
+        core.Generation = 2;
+        admission.ObserveCore(new() { ProgramBlackout = false }, mayReassert: false);
+
+        Assert.Empty(core.Sent);
+    }
+
+    // R2-2: handler faults are loud in a Release build.
+    [Fact]
+    public async Task HandlerFaultsGoToTheLaunchLogNotDebugOutput()
+    {
+        var log = new List<string>();
+        var core = new BusyCore { Acknowledge = false };
+        var admission = new ProgramBlackoutAdmission(core, () => false, log.Add);
+        admission.Acknowledged += _ => throw new InvalidOperationException("ack bug");
+        admission.RefusalNoticeChanged += () => throw new InvalidOperationException("notice bug");
+
+        await admission.SetAsync(true);
+
+        Assert.Contains(log, l => l.Contains("acknowledged handler threw") && l.Contains("ack bug"));
+        Assert.Contains(log, l => l.Contains("notice handler threw") && l.Contains("notice bug"));
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "timed out");
+            await Task.Delay(5);
+        }
     }
 
     [Fact]
@@ -231,7 +451,7 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         var core = new BusyCore { RefuseNext = 1 };
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var a = admission.SetAsync(true);
         var retry = admission.SetAsync(true);
@@ -249,7 +469,7 @@ public sealed class ProgramBlackoutAdmissionTests
     {
         var core = new BusyCore { Acknowledge = false };
         await core.Slot.WaitAsync();
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
 
         var a = admission.SetAsync(true);
         var waiting = new[] { admission.SetAsync(true), admission.SetAsync(null), admission.SetAsync(null) };
@@ -265,7 +485,7 @@ public sealed class ProgramBlackoutAdmissionTests
     public async Task AThrowingNoticeHandlerDoesNotWedgeLaterPresses()
     {
         var core = new BusyCore { Running = false };
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
         admission.RefusalNoticeChanged += () => throw new InvalidOperationException("handler bug");
         admission.Acknowledged += _ => throw new InvalidOperationException("handler bug");
 
@@ -296,7 +516,7 @@ public sealed class ProgramBlackoutAdmissionTests
             case "throws": core.Fail = new InvalidOperationException("pipe closed"); break;
             case "unacknowledged": core.Acknowledge = false; break;
         }
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
         var noticeChanges = 0;
         admission.RefusalNoticeChanged += () => noticeChanges++;
 
@@ -321,7 +541,7 @@ public sealed class ProgramBlackoutAdmissionTests
     public async Task OperatorCanDismissTheRefusal()
     {
         var core = new BusyCore { Running = false };
-        var admission = new ProgramBlackoutAdmission(core, () => false);
+        var admission = new ProgramBlackoutAdmission(core, () => false, _ => { });
         await admission.SetAsync(true);
         Assert.NotNull(admission.RefusalNotice);
 

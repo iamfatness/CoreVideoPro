@@ -2143,6 +2143,10 @@ back off:
   button's own path (`transport.ftb.set` to `SetProgramBlackoutAsync`) and must be accepted and take full effect within 500 ms. Any
   refusal, such as "media-core sync in flight; skipped for backpressure", fails the case with its text; the report gives the count
   of refused presses. No judged press is ever retried; only setup and cleanup presses are, and each refusal there is logged.
+  A press proves the rule only when it is contended: the graphics sync is still running, and Ok, at the press. The case needs at
+  least 8 contended presses, covering both on and off (at least one of each); a first pass with fewer and no refusal runs a second
+  pass with a heavier sync. With fewer than 8, or none on one side, the case is `unverified` (no press dropped, but not proven),
+  never a pass.
   Program continuity: the marks taken before FTB in the first case are checked again during the cue under FTB and at the start and
   end of the release, so Program is proven unchanged from before FTB to after its release.
 - `ftb:ndi-key-faded`: turns NDI and the graphics key on, checks the `ndi-graphics` sender, and turns both off. It is always `unverified`:

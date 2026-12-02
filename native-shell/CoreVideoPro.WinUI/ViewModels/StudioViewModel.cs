@@ -10298,6 +10298,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             // A handshake profile means the core is back; the respawn path raises no healthy HealthChanged.
             ObserveGraphicsRailCoreReady();
             if (_bridge.Supervisor.HostedReadOnly) return;
+            // FTB first: the new core is given back the operator's black before outputs resume (final review I5).
+            ObserveProgramBlackoutCore(null);
             ScheduleMultiviewerConfigResend();
             ReannounceCaptureShmToNewCore();
             ArmGraphicsDesignResync();
@@ -10591,6 +10593,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // The compositor is always on, so surfaces always accept the latest program frame.
         _surfaces.OnMediaCoreSnapshot(snapshot);
         ApplyProgramBlackoutSnapshot(snapshot);
+        ObserveProgramBlackoutCore(snapshot);
         ApplyRtmpIngestSnapshot(snapshot);
         Tm("surfaces");
 

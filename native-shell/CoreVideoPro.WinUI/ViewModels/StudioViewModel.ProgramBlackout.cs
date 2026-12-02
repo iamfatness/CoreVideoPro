@@ -41,6 +41,11 @@ public sealed partial class StudioViewModel
         set { if (!value) _programBlackoutAdmission?.DismissNotice(); }
     }
 
+    /// <summary>Final review I5: a respawned core is given back the operator's black. Called at each core handshake (with no
+    /// snapshot: the cached one is the old core's) and with each published snapshot.</summary>
+    private void ObserveProgramBlackoutCore(NativeMediaCoreStateSnapshot? snapshot) =>
+        BlackoutAdmission.ObserveCore(snapshot, mayReassert: !_bridge.Supervisor.HostedReadOnly);
+
     private void ApplyProgramBlackoutSnapshot(NativeMediaCoreStateSnapshot snapshot)
     {
         ProgramBlackout = snapshot.ProgramBlackout == true;
@@ -72,6 +77,7 @@ public sealed partial class StudioViewModel
     private sealed class BridgeBlackoutCore(MediaCoreBridgeService bridge) : IProgramBlackoutCore
     {
         public bool Running => bridge.Running;
+        public int Generation => bridge.CoreGeneration;
         public NativeMediaCoreStateSnapshot? LastSnapshot => bridge.LastSnapshot;
         public Task<NativeMediaCoreStateSnapshot> SendOnStopLaneAsync(IReadOnlyList<NativeMediaCoreCommand> commands) =>
             bridge.SyncWithStopIntentAsync(commands, stopIntent: true);
