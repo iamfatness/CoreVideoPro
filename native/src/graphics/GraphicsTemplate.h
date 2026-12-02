@@ -151,6 +151,8 @@ struct GraphicsTemplateInput {
 // nothing). The caller attaches `motion` once the drawing is retained by a run layout.
 std::shared_ptr<GraphicsBackdropSet> collectBackdrops(const GraphicsDrawing& drawing);
 uint64_t overlayAdmissionBytes(const GraphicsTemplateInput* input, int width, int height);
+// The items a crawl template's fields hold (its items field's JSON list, 1..64), else 64 (W6).
+uint64_t crawlItemCount(const GraphicsTemplateInput& input);
 // The start and end points {x0, y0, x1, y1} of a linear gradient across `box`
 // (graphics styles P2), shared by both rasters. 90 and 180 degrees are the V1
 // horizontal and vertical forms, from the box's top-left corner exactly as V1

@@ -11,6 +11,8 @@ public sealed class GraphicsCoreReasonsTests
     [InlineData("graphics-command-overloaded", "The graphics engine is busy. Try again in a moment.")]
     [InlineData("invalid-slot-settings", "The graphics engine refused these slot settings.")]
     [InlineData("some-new-core-code", GraphicsCoreReasons.Fallback)]
+    [InlineData("crawl-exceeds-preparation-space:64:256", "This crawl is too long for a 4K canvas: 64 items need 256 MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas.")]
+    [InlineData("crawl-exceeds-preparation-space:bad", GraphicsCoreReasons.Fallback)]
     [InlineData("", GraphicsCoreReasons.Fallback)]
     [InlineData("The core pipe closed.", "The core pipe closed.")]
     public void CodesBecomePlainSentences(string reason, string expected) => Assert.Equal(expected, GraphicsCoreReasons.Describe(reason));

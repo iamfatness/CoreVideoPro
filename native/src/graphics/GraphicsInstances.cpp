@@ -1702,6 +1702,7 @@ void GraphicsInstances::setProgramRevision(Instance& instance, const std::shared
       } else {
         instance.timeline.show({}, now);
       }
+      ++instance.entrances;  // a motion-mode change restarts the timeline
       instance.visibility = "on-air";
     }
   }
@@ -1770,6 +1771,7 @@ void GraphicsInstances::advanceCrawls() {
 }
 
 void GraphicsInstances::startEntrance(Instance& instance, double now) {
+  ++instance.entrances;
   instance.crawlClock.restart(now);
   instance.crawlComplete = false;
   if (layered(*instance.program)) {
@@ -2413,6 +2415,7 @@ void GraphicsInstances::publish() {
           // An armed plate (on Program, its tile absent) is on air, not entering.
           instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 && !(instance.tile && !tileDrawn(instance, now)) ? "entering" : instance.visibility},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
+      {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},
       {"binding", instance.draft->binding ? contracts::toJson(*instance.draft->binding) : Json{}},

@@ -45,6 +45,8 @@ namespace corevideo::modules {
 
 class CompositorOverlayRaster {
  public:
+  // The shared overlay preparation cache budget (one cache per D3D11 adapter).
+  static constexpr uint64_t kPreparationBudgetBytes = 256ull * 1024 * 1024;
   CompositorOverlayRaster();
   ~CompositorOverlayRaster();
   void beginFrame() {

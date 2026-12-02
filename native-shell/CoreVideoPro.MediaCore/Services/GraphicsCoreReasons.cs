@@ -24,10 +24,21 @@ public static class GraphicsCoreReasons
         text is { Length: > 0 } t && !t.Contains(' ', StringComparison.Ordinal) && t.Any(c => c is '-' or '_') && t.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_' or '.');
 
     /// <summary>The sentence for <paramref name="reason"/>: a known code's sentence, a sentence unchanged, otherwise the plain fallback.</summary>
+    /// <summary>W6 ruling I5: the core's code for a crawl whose preparation can never fit, as <c>crawl-exceeds-preparation-space:N:MiB</c>.</summary>
+    public const string CrawlBeyondBudgetCode = "crawl-exceeds-preparation-space";
+
+    /// <summary>The words for a crawl too long for the canvas (the core's <see cref="CrawlBeyondBudgetCode"/>).</summary>
+    public static string CrawlBeyondBudget(long items, long mib) =>
+        $"This crawl is too long for a 4K canvas: {items} items need {mib} MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas.";
+
     public static string Describe(string? reason)
     {
         var text = (reason ?? "").Trim();
         if (text.Length == 0) return Fallback;
+        if (text.StartsWith(CrawlBeyondBudgetCode + ":", StringComparison.Ordinal)) {
+            var parts = text.Split(':');
+            return parts.Length == 3 && long.TryParse(parts[1], out var items) && long.TryParse(parts[2], out var mib) ? CrawlBeyondBudget(items, mib) : Fallback;
+        }
         if (Exact.TryGetValue(text, out var sentence)) return sentence;
         return IsCode(text) ? Fallback : text;
     }

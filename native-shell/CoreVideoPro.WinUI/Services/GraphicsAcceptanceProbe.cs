@@ -81,6 +81,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         var only = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (only is { Length: > 0 }) _setup.Add("focused run: only " + string.Join(", ", only));
         foreach (var kind in Kinds().Where(k => only is not { Length: > 0 } || only.Contains(k.Kind))) await RunKindAsync(kind);
+        // I2 proof: the entrance detector catches a deliberate replay (Hide then Show of the Title).
+        if (only is not { Length: > 0 } || only.Contains("title")) await Case("harness:entrance-detector", EntranceDetectorAsync);
     }
 
     private async Task ShutdownAsync()
@@ -292,6 +294,9 @@ internal static class OwnerDataGuard
         foreach (var name in Variables)
             if (Check(name, environment.TryGetValue(name, out var value) ? value : null) is { } refusal) return refusal;
         var browser = BrowserHostUserData(environment[LocalAppData]);
+        // The browser host reads LOCALAPPDATA into a MAX_PATH buffer and falls back to C:\Windows\Temp past it (browser-host/main.cpp:598).
+        if (environment[LocalAppData].Length >= 260)
+            return $"Owner-data guard: {LocalAppData} = {environment[LocalAppData]} is {environment[LocalAppData].Length} characters; the browser host would not use it. Use a shorter evidence folder; the core was not started.";
         if (Check("the browser host's WebView2 user-data folder", browser) is { } hostRefusal) return hostRefusal;
         if (!string.Equals(Path.GetFullPath(browser), Path.GetFullPath(environment[WebViewUserData]), StringComparison.OrdinalIgnoreCase))
             return $"Owner-data guard: {WebViewUserData} is {environment[WebViewUserData]} but the browser host would use {browser}; the core was not started.";

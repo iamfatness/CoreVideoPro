@@ -63,6 +63,16 @@ public sealed class OwnerDataGuardTests
     }
 
     [Fact]
+    public void AnEvidenceFolderTooLongForTheBrowserHostRefuses()
+    {
+        var evidence = Path.Combine(Path.GetTempPath(), new string('e', 250));
+        var environment = OwnerDataGuard.Redirect(evidence).ToDictionary(p => p.Name, p => p.Value);
+        var refusal = OwnerDataGuard.Refusal(environment, evidence, OwnerLocal, OwnerRoaming);
+        Assert.NotNull(refusal);
+        Assert.Contains("characters", refusal);
+    }
+
+    [Fact]
     public void AnEvidenceFolderInsideTheOwnersCoreVideoProFolderRefuses()
     {
         var evidence = Path.Combine(OwnerLocal, "CoreVideoPro", "probe");

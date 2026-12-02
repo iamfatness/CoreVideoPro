@@ -826,6 +826,31 @@ TEST(GraphicsInstances, EntranceWaitsForEligibleCompositionAndReportsLatestDrawS
   drawn.frameNumber=12; drawn.graphicsFacts.clear(); state.observe(drawn); EXPECT_FALSE(row(state).get("currentlyComposed")->asBool());
   EXPECT_EQ(11,row(state).getNumber("firstDrawSubmittedFrame"));
 }
+// W6 fix round 2: "entrances" counts every entrance that starts on Program and nothing else, so the acceptance probe can prove an
+// Update replays no entrance from any later snapshot: a Show counts one, a Program Update counts none, Hide then Show counts one more.
+TEST(GraphicsInstances, EntranceCounterCountsEntrancesNotProgramUpdates) {
+  double now=0; GraphicsInstances state{"test-core",[&]{return now;}};
+  ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","centered-title"},{"templateVersion",1},{"scope","global"}})));
+  ready(state,1); EXPECT_EQ(0,row(state).getNumber("entrances"));
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
+  EXPECT_EQ(0,row(state).getNumber("entrances"));  // waiting for composition: nothing has entered yet
+  ProgramFrame frame; frame.frameNumber=10; frame.graphicsFacts.push_back({"featured",1,"composition-eligible",""});
+  frame.graphicsFacts.push_back({"featured",1,"draw-submitted",""}); state.observe(frame);
+  EXPECT_EQ(1,row(state).getNumber("entrances"));
+  now+=1000; state.observe({}); EXPECT_EQ("on-air",row(state).getString("visibility"));
+  ASSERT_TRUE(state.apply(request("graphics-instance-update",{{"expectedRevision",1},{"target","program"},{"fields",Json::Object{{"heading","Typo fixed"}}}})));
+  ready(state,2);
+  ProgramFrame drawn; drawn.frameNumber=11; drawn.graphicsFacts.push_back({"featured",2,"draw-submitted",""}); state.observe(drawn);
+  now+=1000; state.observe({});
+  EXPECT_EQ(2,row(state).getNumber("programRevision"));
+  EXPECT_EQ(1,row(state).getNumber("entrances")) << "a Program Update must not start an entrance";
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","hide"},{"expectedRevision",2}})));
+  now+=2000; state.observe({});
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"},{"expectedRevision",2}})));
+  ProgramFrame again; again.frameNumber=20; again.graphicsFacts.push_back({"featured",2,"composition-eligible",""});
+  again.graphicsFacts.push_back({"featured",2,"draw-submitted",""}); state.observe(again);
+  EXPECT_EQ(2,row(state).getNumber("entrances")) << "Hide then Show replays the entrance once";
+}
 TEST(GraphicsInstances, PlacementIsAnExplicitAtomicTransformWithBoundsAndLegacyReset) {
   GraphicsInstances state{"test-core"}; ASSERT_TRUE(create(state)); ready(state,1);
   ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));

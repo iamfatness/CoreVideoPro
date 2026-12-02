@@ -473,6 +473,9 @@ public sealed record NativeGraphicsInstance
     public bool ShowPending { get; init; }
     /// <summary>First native draw submission. Does not establish receiver delivery.</summary>
     public long FirstDrawSubmittedFrame { get; init; }
+    /// <summary>W6: entrances started on Program, a monotonic count (a Show, Hide then Show, a restore). An Update without a trigger never
+    /// moves it, so a replayed entrance is visible in any later snapshot. 0 from a core that predates it; omitted when 0.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long Entrances { get; init; }
     public bool CurrentlyComposed { get; init; }
     public string Warning { get; init; } = "";
     public NativeGraphicsFields Fields { get; init; } = new();

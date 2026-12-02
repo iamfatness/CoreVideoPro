@@ -607,8 +607,17 @@ Preparation budget (W6 fix round 1): the crawl atlas is admitted to the shared 2
 (`overlayAdmissionBytes`) that counts the items the crawl holds, not the 64-item maximum. Before the fix, a short crawl on a
 3840x2160 canvas asked for the whole 256 MiB. The cache worker refuses any job that does not fit beside the resident graphics,
 so with any other graphic prepared (Tile names plates are on by default) the crawl stayed "Graphics preparation pending" forever.
-Native test: `D3D11OverlayRaster.DataCrawlPreparesOnA4KCanvas`. A crawl near 64 long items on a 4K canvas can still need more
-than the budget; it then waits, or fails with the atlas wording. Tiling the strip would remove that limit and is not built.
+Native test: `D3D11OverlayRaster.DataCrawlPreparesOnA4KCanvas`.
+
+A crawl whose bound is at or above the whole 256 MiB budget can never be admitted beside a resident graphic (W6 ruling I5); a crawl
+near 64 long items on a 4K canvas is one. Its preparation fails at once with the core code `crawl-exceeds-preparation-space:N:MiB`.
+`GraphicsCoreReasons.Describe` words it as "This crawl is too long for a 4K canvas: N items need X MiB of the 256 MiB preparation
+space. Shorten it or use a 1080p canvas." Show and Cue refuse with those words straight away and never answer "still preparing".
+Any failed cue preparation now refuses at once with its plain reason (`GraphicsPlayoutService.PreparationFailure`). The Designer's
+private preview of such a crawl fails at once too (the raster refuses it), but the Designer has no channel that shows a
+preparation reason yet, so it shows no picture rather than the words. Native test:
+`D3D11OverlayRaster.CrawlBeyondThePreparationBudgetFailsAtOnceWithItsReason`. The Metal raster (CoreTextOverlayRaster) does not
+have this check yet. Tiling the strip would remove the limit and is not built.
 
 ## Remote graphics feeds
 
@@ -2015,17 +2024,30 @@ runs the Release shell as `--verify-graphics-acceptance <corevideo-native.exe> <
   judged by the browser key in the core's `programFrame.videoSources`, and Caption by the core's caption cue. A row a scene tie
   already put on Program (Tile names, All except) is hidden first. A data row's Update (`graphics.row.update`) is Publish data;
 - writes `{passed, core, fakeEngine, setup, cases:[{id, passed, detail}], unverified:[{id, reason}]}`. A step it cannot judge without
-  a screen goes into `unverified` with the reason and is never a pass. Examples: Logo and Sponsor have no text, Web page and Caption
+  a screen goes into `unverified` with the reason and is never a pass. Examples: a Web page has no text to edit on air, Web page and Caption
   have no design editor, and the builder form itself is XAML (the workspace probe's `edit-round-trip` renders it);
 - records a listing of `%LOCALAPPDATA%\CoreVideoPro` before and after the run, with relative path, size and last-write time only;
   contents are never read. Any change fails the run;
 - takes two optional settings for focused reruns, both recorded in the report: `COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS=title,data-crawl`
   and `COREVIDEO_GRAPHICS_ACCEPTANCE_CANVAS=1920x1080`.
 
-Entrance judgement: native instances report their entrance as `entering` (or `awaiting-composition` before the first frame).
-`building-in` is the legacy keyer's phase. Update also resets the core's first-draw marker, which reads `entering` for about one
-frame. So Update counts as a replayed entrance when the instance shows `building-in`, or when it stays in an entrance phase for
-4 or more consecutive 50 ms samples after it had settled `on-air`.
+Entrance judgement (fix round 2): the core reports a monotonic per-instance `entrances` count. Every entrance that starts on
+Program adds one, and an Update without a trigger never does. `update` records each instance's count before the command and fails if
+any count moves, however short the replay, and also on the brief's `building-in`. `harness:entrance-detector` proves the detector
+works: a Hide then Show of the Title moves the count, read 1 s after the entrance ended. Native test:
+`GraphicsInstances.EntranceCounterCountsEntrancesNotProgramUpdates`. Polls take fresh snapshots back to back, with no delay, and each
+case reports the cadence it achieved.
+
+`edit-on-air` and `update` (fix round 2):
+- the row must not be amber before the edit;
+- the edit turns it amber;
+- Program's fingerprint (instance id, Program revision and content) is recorded, then sampled throughout a hold of at least 2 s after
+  the amber appears (25 s for a looping crawl), and must not change;
+- right before Update, Program must still match the fingerprint;
+- after the explicit Update, Program carries the edit and the amber clears.
+
+Logo and Sponsor, which have no text, are judged through a row colour override on `programPalette`. `edit-save` reads every kind's
+edit back from the saved document or the view model.
 
 What stays the owner's: pixels on a real output, the compiled builder, Designer and rail at the keyboard, real Zoom names and
 renames, and everything in the list below.

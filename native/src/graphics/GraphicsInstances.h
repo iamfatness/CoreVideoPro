@@ -219,6 +219,9 @@ class GraphicsInstances {
     // newer; the Take picks the highest cueSequence per slot.
     uint64_t cueSequence = 0;
     int64_t firstDrawSubmittedFrame = 0;
+    // Entrances started on Program (W6): +1 each time the graphic's entrance motion starts. Monotonic, so a replayed entrance
+    // shows up in any later snapshot however short it was; an Update without a trigger never moves it.
+    uint64_t entrances = 0;
     std::string preparation = "unprepared", warning;
     GraphicsTimeline timeline;
     GraphicsLayerClock layered;

@@ -13,6 +13,7 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
     private readonly List<TimeSpan> _delays = [];
     private readonly Dictionary<TimeSpan, TaskCompletionSource> _heldDelays = [];
     private int _cuePendingPolls;
+    private string? _failCuePreparation;
     private bool _showDoesNotLand, _refuseHide;
     private string? _holdCueInstance;
     private string? _lostCueReply;
@@ -82,7 +83,8 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
                 break;
             case "graphics.instance.cue":
                 var expected = input.GetProperty("expectedRevision").GetInt64();
-                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = _cuePendingPolls > 0 || id == _holdCueInstance, Cued = true, CueOwner = input.TryGetProperty("cueOwner", out var owner) ? owner.GetString()! : "" }) };
+                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = _cuePendingPolls > 0 || id == _holdCueInstance || _failCuePreparation is not null, Cued = true, CueOwner = input.TryGetProperty("cueOwner", out var owner) ? owner.GetString()! : "" }) };
+                if (_failCuePreparation is { } failure) _state = _state with { Instances = Map(i => i with { CuePreparation = "failed", CueWarning = failure }) };
                 if (id == _holdCueInstance) _heldCueReached.TrySetResult();
                 if (id == _lostCueReply) throw new InvalidOperationException("Cue response was lost.");
                 break;
@@ -360,6 +362,24 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         Assert.Equal(3, later.Document.Playlist.Single().DataBinding!.Revision);
         Assert.True((await service.PlayOutAsync(cue.InstanceId)).Accepted);
         Assert.Equal("hide", Bodies("graphics.instance.trigger").Last().GetProperty("action").GetString());
+    }
+
+    /// <summary>W6 ruling I5: a preparation the core failed (here a crawl too long for the canvas) refuses Show and Cue at once with the
+    /// plain words, never after the 5 s wait with "still preparing".</summary>
+    [Fact]
+    public async Task AFailedPreparationRefusesShowAndCueAtOnceWithItsWords()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        _failCuePreparation = "crawl-exceeds-preparation-space:64:256";
+        var row = library.Document.Playlist.Single(r => r.Id == "title");
+        var shown = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(shown.Accepted);
+        Assert.Equal("This crawl is too long for a 4K canvas: 64 items need 256 MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas.", shown.Reason);
+        Assert.DoesNotContain(TimeSpan.FromMilliseconds(50), _delays);          // no waiting loop
+        Assert.DoesNotContain(Bodies("graphics.instance.trigger"), b => b.GetProperty("action").GetString() == "show");
+        var cued = await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(cued.Accepted);
+        Assert.StartsWith("This crawl is too long for a 4K canvas", cued.Reason);
     }
 
     /// <summary>W6 ruling (amber = changed, every kind): a data row on air whose loaded revision differs from the published one is dirty on air;

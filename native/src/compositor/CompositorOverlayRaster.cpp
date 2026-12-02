@@ -394,7 +394,7 @@ bool CompositorOverlayRaster::drawOverlayTextLine(
 
 CompositorOverlayRaster::CompositorOverlayRaster()
     : cache_([this](const Request& request) { return prepareRaster(request); },
-             256ull * 1024 * 1024, 32, [this] {
+             kPreparationBudgetBytes, 32, [this] {
                // Release apartment-owned factories before the owner's thread-local
                // COM lifetime ends, including tests with no process-wide MTA.
                wicFactory_ = {}; textRenderingParams_ = {}; dwriteFactory_ = {}; d2dFactory_ = {};
@@ -898,6 +898,14 @@ ID3D11ShaderResourceView* CompositorOverlayRaster::rasterOverlayTexture(
     // Bounds the atlas for layered motion AND crawls (shared with Metal).
     // The worker charges the actual atlas dimensions after layout.
     const uint64_t admissionBytes = graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), width, height);
+    // W6 fix round 2: a crawl that can never fit beside a resident graphic fails now, with its reason, instead of waiting forever.
+    if (overlay.graphicsTemplate && overlay.graphicsTemplate->definition &&
+        overlay.graphicsTemplate->definition->motionSummary().crawl && admissionBytes >= kPreparationBudgetBytes) {
+      activeLease_.reset(); lastState_ = "failed"; failedThisFrame_ = true;
+      setWarning(std::make_shared<const std::string>(
+          front::crawlBeyondBudgetReason(graphics::crawlItemCount(*overlay.graphicsTemplate), admissionBytes)));
+      return nullptr;
+    }
     activeLease_ = cache_.findOrRequest(key, std::move(request),
         admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024), preparationSlot);
   }

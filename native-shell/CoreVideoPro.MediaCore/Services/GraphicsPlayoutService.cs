@@ -707,13 +707,22 @@ public sealed partial class GraphicsPlayoutService
             var current = Current(epoch).Instances.FirstOrDefault(i => i.InstanceId == id);
             if (current is null || (owner is null && current.Revision != revision) || (owner is not null && current.CueOwner != owner))
                 return Refuse("The graphic changed while cueing. Retry explicitly.");
-            if (owner is not null && current.CuePreparation == "failed")
-                return Refuse("Graphic preparation failed.");
+            // A preparation that failed is final: say why at once (W6 I5: a crawl too long for the canvas), never "still preparing".
+            if (current.CuePreparation == "failed") return Refuse(PreparationFailure(current.CueWarning));
             if (current.CueRevision == revision && !current.CuePending) break;
             if (_utcNow() >= until) return Refuse("The graphic is still preparing. Retry when ready.");
             await _delay(TimeSpan.FromMilliseconds(50), cancellation);
         }
         return new() { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "Cued to Preview; it rides the next Take." };
+    }
+
+    /// <summary>The words for a failed preparation: a known core reason code in plain words (W6 I5: a crawl too long for the canvas), else
+    /// "Graphic preparation failed." (the shell-vector wording the Mac shell shares).</summary>
+    internal static string PreparationFailure(string? warning)
+    {
+        var code = (warning ?? "").Trim();
+        var known = code.StartsWith(GraphicsCoreReasons.CrawlBeyondBudgetCode + ":", StringComparison.Ordinal) || GraphicsCoreReasons.IsCode(code);
+        return known && GraphicsCoreReasons.Describe(code) is var words && words != GraphicsCoreReasons.Fallback ? words : "Graphic preparation failed.";
     }
 
     private async Task<NativeGraphicsOperationResult> Hide(string instanceId, CancellationToken cancellation)

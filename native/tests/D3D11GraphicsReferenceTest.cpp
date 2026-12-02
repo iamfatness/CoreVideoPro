@@ -383,6 +383,42 @@ TEST(D3D11OverlayRaster, DataCrawlPreparesOnA4KCanvas) {
   EXPECT_LT(admission, 64ull * 1024 * 1024);
 }
 
+// W6 fix round 1 review: the bound counts the items the instance's own fields hold, not the template default.
+TEST(D3D11OverlayRaster, CrawlAdmissionCountsTheFieldsItems) {
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  auto two = std::make_shared<corevideo::graphics::GraphicsTemplateInput>(*overlay.graphicsTemplate);
+  two->fields = *corevideo::rpc::Json::parse(R"({"crawl-items":"[\"One\",\"Two\"]"})");
+  EXPECT_EQ(2u, corevideo::graphics::crawlItemCount(*two));
+  EXPECT_EQ(64u, corevideo::graphics::crawlItemCount(*overlay.graphicsTemplate));
+  EXPECT_LT(corevideo::graphics::overlayAdmissionBytes(two.get(), 1920, 96), corevideo::graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), 1920, 96));
+}
+
+// W6 fix round 2 (ruling I5): a crawl whose bound reaches the whole 256 MiB budget (64 long items on a 4K canvas) can never be
+// admitted beside a resident graphic. It fails on the first call with the reason code and its numbers, never "pending" forever.
+TEST(D3D11OverlayRaster, CrawlBeyondThePreparationBudgetFailsAtOnceWithItsReason) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  corevideo::modules::CompositorOverlayRaster raster;
+  const auto other = overlayContract::legacyLowerThird("W6 HELD PLATE B", "ON AIR");
+  ASSERT_EQ(overlayContract::waitTerminal<B>(raster, device, other, 600, 120).state, "ready");
+  const auto held = raster.preparedResource();
+  const auto admission = overlayAdmissionBytes(overlay.graphicsTemplate.get(), 3840, 192);
+  ASSERT_GE(admission, corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes) << "fixture must reach the budget";
+  const auto first = overlayContract::call<B>(raster, device, overlay, 3840, 192, true);
+  EXPECT_EQ(first.state, "failed");
+  EXPECT_EQ(first.warning, "crawl-exceeds-preparation-space:64:256");
+  EXPECT_FALSE(first.texture);
+  EXPECT_TRUE(held);
+  EXPECT_EQ(1u, raster.preparationCounters().admitted) << "only the held plate was admitted";
+}
+
 TEST(OverlayRasterContract, StaggeredWordsPrepareWithinTheirAdmission) {
   overlayContract::contractStaggeredWordsPrepareWithinTheirAdmission<B>();
 }
