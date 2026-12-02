@@ -81,6 +81,31 @@ public sealed class GraphicsRailShotTests
     }
 
     [Fact]
+    public async Task ASecondSwitchPressWhileTheFirstSaveRunsIsIgnored()
+    {
+        var gate = new TaskCompletionSource();
+        var names = new List<(string, bool)>();
+        var behavior = new GraphicsRailShotBehavior { SetSceneNames = (scene, on) => { names.Add((scene, on)); return gate.Task; } };
+        var first = behavior.SetNamesAsync("scene-program", true);
+        Assert.True(behavior.SwitchBusy);
+        await behavior.SetNamesAsync("scene-program", false);  // the switch flicked back while the first save runs
+        Assert.Equal([("scene-program", true)], names);
+        gate.SetResult(); await first;
+        Assert.False(behavior.SwitchBusy);
+        await behavior.SetNamesAsync("scene-program", false);
+        Assert.Equal(2, names.Count);
+    }
+
+    [Fact]
+    public void EnterAndSpaceOnAPersonRowPressItsButton()
+    {
+        Assert.True(GraphicsRailShotBehavior.PressesRow(Windows.System.VirtualKey.Enter, wasKeyDown: false));
+        Assert.True(GraphicsRailShotBehavior.PressesRow(Windows.System.VirtualKey.Space, wasKeyDown: false));
+        Assert.False(GraphicsRailShotBehavior.PressesRow(Windows.System.VirtualKey.Enter, wasKeyDown: true));   // a held key does not repeat
+        Assert.False(GraphicsRailShotBehavior.PressesRow(Windows.System.VirtualKey.F2, wasKeyDown: false));
+    }
+
+    [Fact]
     public async Task TheSwitchEditsTheProgramScenesTieAndNeverProgram()
     {
         var rec = new Recorder(); var behavior = rec.Behavior;

@@ -436,7 +436,8 @@ internal static class EditNavigationProbe
         FrameworkElement? SceneOwner() => FindSceneButton(stage, studio.ActiveSceneId);
         FrameworkElement? TileOwner() => Descendants(Descendants(stage).OfType<ShowMultiviewHost>().First()).OfType<Button>().FirstOrDefault(b => b.Tag is MultiviewTile t && t.Role == "source" && b.ActualWidth > 0);
         FrameworkElement? MonitorOwner() => Descendants(Descendants(stage).OfType<ShowMultiviewHost>().First()).OfType<Button>().FirstOrDefault(b => b.Tag is MultiviewTile t && t.Role == "pgm" && b.ActualWidth > 0);
-        FrameworkElement? RowOwner() => Descendants(stage).OfType<GraphicsPlayoutControl>().Where(c => c.Mode != GraphicsPlayoutMode.Manage).Select(c => c.RowCardForProbe("edit-row-a")).FirstOrDefault(c => c is not null && c.ActualHeight > 0);
+        // W4: the rail's row is its SHOW picture tile (the row menu rides on it).
+        FrameworkElement? RowOwner() => Descendants(stage).OfType<GraphicsRailControl>().Select(r => r.TileForProbe("edit-row-a")).FirstOrDefault(t => t is not null && t.ActualHeight > 0);
         FrameworkElement? LayoutOwner() => Descendants(stage).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Shot layout Sweep ten" && b.ActualWidth > 0);
         FrameworkElement? ChipOwner() => Descendants(stage).OfType<GraphicsOnAirStripControl>().SelectMany(c => Descendants(c)).OfType<FrameworkElement>().FirstOrDefault(e => e.ContextFlyout is MenuFlyout && e.ActualWidth > 0);
         FrameworkElement? SourceRowOwner() => Descendants(stage).OfType<SourcesTableRowControl>().FirstOrDefault(r => r.Input.SlotNumber == 2 && r.ActualHeight > 0);

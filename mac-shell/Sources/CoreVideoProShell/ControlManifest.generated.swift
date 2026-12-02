@@ -531,6 +531,9 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "graphics.show.next", title: "Show next graphic", description: "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "graphics.tileNames.fixName", title: "Fix tile name", description: "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.", params: [
                 ControlParam(name: "sourceId", type: .string, required: true, description: nil),
                 ControlParam(name: "name", type: .string, required: true, description: nil),

@@ -63,6 +63,10 @@ public sealed partial class StudioWorkspace : UserControl
                 KeyboardAccelerators.Add(accelerator);
             }
         }
+        // W4 step key: Ctrl+Space steps through the rail's SHOW tiles, only while the operator has it on (otherwise the press is not handled).
+        var step = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Space, Modifiers = Windows.System.VirtualKeyModifiers.Control };
+        step.Invoked += OnGraphicsHotkeyInvoked;
+        KeyboardAccelerators.Add(step);
     }
 
     private void OnGraphicsHotkeyInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -87,7 +91,7 @@ public sealed partial class StudioWorkspace : UserControl
         if (vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays)) return null;
         var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
         var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
-        var route = GraphicsHotkeyRouter.TryRoute(key, modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
+        var route = GraphicsHotkeyRouter.TryRoute(key, modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts, vm.GraphicsRailStepKeyEnabled);
         handled = GraphicsHotkeyRouter.IsHandled(key, modifiers, route);
         return route;
     }

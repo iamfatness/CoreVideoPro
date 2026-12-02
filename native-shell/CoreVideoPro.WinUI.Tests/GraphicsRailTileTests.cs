@@ -143,6 +143,33 @@ public sealed class GraphicsRailTileTests
     }
 
     [Fact]
+    public async Task RemoveCueKeepsTheFirstFailureWhenALaterIdSucceeds()
+    {
+        var calls = 0;
+        var rec = new Recorder { Cued = ["g:lt1:zoom:ada", "g:lt1:zoom:bo"],
+            Result = () => Task.FromResult(++calls == 1 ? ControlInvokeResult.Fail("Ada's cue is busy.") : ControlInvokeResult.Success) };
+        var behavior = rec.Behavior;
+        await behavior.RemoveCueAsync("lt1");
+        Assert.Equal(2, rec.Calls.Count);                      // the later id still ran
+        Assert.Equal("Ada's cue is busy.", behavior.NoticeFor("lt1"));   // and did not wipe the earlier failure
+    }
+
+    [Fact]
+    public async Task APressWhileTheRowIsPendingSendsNothing()
+    {
+        var rec = new Recorder(); var behavior = rec.Behavior;
+        var pending = true;
+        behavior.IsPending = _ => pending;
+        await behavior.ClickAsync("lt1", ctrl: false);
+        await behavior.CueAsync("lt1");
+        await behavior.UpdateAsync("lt1");
+        Assert.Empty(rec.Calls);                               // an operation already in flight on the row (a hotkey, Companion): no second command
+        pending = false;
+        await behavior.ToggleAsync("lt1");
+        Assert.Single(rec.Calls);
+    }
+
+    [Fact]
     public async Task KeyRepeatIsIgnoredAndAPressDuringAPendingToggleIsIgnored()
     {
         Assert.True(GraphicsRailTileBehavior.ShouldAct(GraphicsRailTileKey.Toggle, wasKeyDown: false));

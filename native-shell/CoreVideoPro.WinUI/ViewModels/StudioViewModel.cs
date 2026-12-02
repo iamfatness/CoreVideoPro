@@ -12128,6 +12128,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             GraphicsMode = GraphicsMode,
             ShowGraphicsRail = ShowGraphicsPanel,
             GraphicsRailWidth = GraphicsRailWidth,
+            GraphicsRailStepKeyEnabled = GraphicsRailStepKeyEnabled,
             LegacyOverlaysMigrated = _legacyOverlaysMigrated,
             CommsPrivate = CommsPrivateForSave(),
             SceneBackgroundAssetIds = CaptureWorkspaceSavedBackgrounds(),
@@ -12437,7 +12438,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         MultiviewShowMeters = preferences.MultiviewShowMeters;
         MultiviewShowClock = preferences.MultiviewShowClock;
         RestoreGraphicsMode(preferences.GraphicsMode);
-        RestoreGraphicsRail(preferences.ShowGraphicsRail, preferences.GraphicsRailWidth);
+        RestoreGraphicsRail(preferences.ShowGraphicsRail, preferences.GraphicsRailWidth, preferences.GraphicsRailStepKeyEnabled);
         RestoreLegacyOverlaysMigrated(preferences.LegacyOverlaysMigrated);
         RestoreCommsPrivate(preferences.CommsPrivate);
 

@@ -29,6 +29,9 @@ internal sealed class GraphicsRailTileBehavior
     public Func<string, string, string, Task<string?>>? SaveField { get; set; }
     /// <summary>The row's cued instance ids from the playout strip (a person-specific or grouped cue has several), for the cue's remove button.</summary>
     public Func<string, IReadOnlyList<string>>? CuedInstanceIds { get; set; }
+    /// <summary>Whether an operation is already in flight on the row (the tally's Pending: a hotkey, Companion or the menu started it). A press
+    /// then sends nothing; the host binds the playout's <c>IsRowPending</c>.</summary>
+    public Func<string, bool>? IsPending { get; set; }
 
     private readonly Dictionary<string, string> _notices = new(StringComparer.Ordinal);
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
@@ -49,9 +52,20 @@ internal sealed class GraphicsRailTileBehavior
     public Task ToggleAsync(string rowId) => Run(GraphicsPlayoutActions.RowToggle, rowId);
     public Task CueAsync(string rowId) => Run(GraphicsPlayoutActions.ToPreview, rowId);
     public Task UpdateAsync(string rowId) => Run(GraphicsPlayoutActions.RowUpdate, rowId);
+    /// <summary>Removes every cued instance of the row. The notice is cleared once, before the first id; a later id that succeeds never wipes an
+    /// earlier id's failure (the first failure stays as the row's notice).</summary>
     public async Task RemoveCueAsync(string rowId)
     {
-        foreach (var id in CuedInstanceIds?.Invoke(rowId) ?? []) await Run(GraphicsPlayoutActions.PreviewRemove, id, rowId);
+        var ids = CuedInstanceIds?.Invoke(rowId) ?? [];
+        if (ids.Count == 0 || Invoke is null || IsPending?.Invoke(rowId) == true || _inFlight.Contains(rowId)) return;
+        SetNotice(rowId, "");
+        var failure = "";
+        foreach (var id in ids)
+        {
+            await Run(GraphicsPlayoutActions.PreviewRemove, id, rowId, clearNotice: false);
+            if (failure.Length == 0) failure = NoticeFor(rowId);
+        }
+        SetNotice(rowId, failure);
     }
 
     /// <summary>A held key repeats KeyDown: only the first press of Show / Hide / Cue acts (a repeat would flip Program again and again).</summary>
@@ -63,13 +77,13 @@ internal sealed class GraphicsRailTileBehavior
 
     /// <summary>One operator action. A press while the same row's previous action is still in flight is ignored (no second command). A
     /// failure is kept as the row's notice, never thrown away; the next action clears it.</summary>
-    private async Task Run(string actionId, string arg, string? rowId = null)
+    private async Task Run(string actionId, string arg, string? rowId = null, bool clearNotice = true)
     {
         rowId ??= arg;
-        if (Invoke is not { } invoke || !_inFlight.Add(rowId)) return;
+        if (Invoke is not { } invoke || IsPending?.Invoke(rowId) == true || !_inFlight.Add(rowId)) return;
         try
         {
-            SetNotice(rowId, "");
+            if (clearNotice) SetNotice(rowId, "");
             var result = await invoke(actionId, [arg]);
             if (!result.Ok) SetNotice(rowId, result.Error ?? "The action was refused.");
         }
@@ -113,12 +127,13 @@ internal sealed class GraphicsRailTileBehavior
     public static string AutomationName(GraphicsPlaylistRow row, GraphicsTileTally tally, string hotkey) =>
         $"{row.Name}, {StateWords(tally)}, {(hotkey.Length == 0 ? "no hotkey" : hotkey)}";
 
-    /// <summary>The line under the name: the operator's last failure (<paramref name="notice"/>), the core's refusal verbatim, else time on air / "hides in Ns", else the state words.</summary>
-    public static string StateLine(GraphicsTileTally tally, string notice = "")
+    /// <summary>The line under the name: the operator's last failure (<paramref name="notice"/>), the core's refusal verbatim, else time on air / "hides in Ns", else the state words.
+    /// <paramref name="timeOnPicture"/>: the tile prints the time on its picture already, so the line says the state in words instead (never the same time twice).</summary>
+    public static string StateLine(GraphicsTileTally tally, string notice = "", bool timeOnPicture = false)
     {
         if (notice.Length > 0) return notice;
         if (tally.Refusal.Length > 0) return tally.Refusal;
-        if (tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && tally.AirTime.Length > 0)
+        if (!timeOnPicture && tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && tally.AirTime.Length > 0)
             return tally.HidesIn.Length > 0 ? tally.AirTime + " · " + tally.HidesIn : tally.AirTime;
         return StateWords(tally);
     }
@@ -170,7 +185,9 @@ internal sealed class GraphicsRailTile : UserControl
     // Elements of the current structure.
     private Grid _picture = null!;
     private Image _image = null!;
-    private TextBlock _placeholder = null!, _hotkeyText = null!, _time = null!, _name = null!, _state = null!, _sample = null!;
+    private TextBlock _placeholder = null!, _hotkeyText = null!, _time = null!, _name = null!, _state = null!, _sample = null!, _hint = null!, _tieText = null!;
+    private Border _tieBadge = null!;
+    private string _hintWords = "", _tieWords = "";
     private Border _hotkeyTag = null!, _timeChip = null!, _sampleChip = null!;
     private Button _remove = null!, _edit = null!, _update = null!;
     private TextBox _editBox = null!;
@@ -183,13 +200,15 @@ internal sealed class GraphicsRailTile : UserControl
     public string RowId => _row.Id;
     internal bool IsEditing => _editing;
     /// <summary>The child element objects, for the probe's proof that a state-only change rebuilt nothing.</summary>
-    internal IReadOnlyList<object> ElementsForProbe => [_picture, _image, _placeholder, _hotkeyTag, _timeChip, _sampleChip, _remove, _edit, _update, _editBox, _strip, _name, _state];
+    internal IReadOnlyList<object> ElementsForProbe => [_picture, _image, _placeholder, _hotkeyTag, _timeChip, _sampleChip, _remove, _edit, _update, _editBox, _strip, _name, _state, _hint, _tieBadge];
 
-    public void Bind(GraphicsPlaylistRow row, GraphicsTileTally tally, byte[]? picture, bool sample, IReadOnlyList<GraphicsRowTypeableField>? typeable = null)
+    /// <summary>Writes the tile. <paramref name="hint"/> is the playout's slot / tie note for the row ("will replace Guest name · Ada", "hidden until
+    /// the next cut into its scenes"); <paramref name="tieBadge"/> is the row's scene-tie badge words ("Interview", "not in Slides"). Both "" when none.</summary>
+    public void Bind(GraphicsPlaylistRow row, GraphicsTileTally tally, byte[]? picture, bool sample, IReadOnlyList<GraphicsRowTypeableField>? typeable = null, string hint = "", string tieBadge = "")
     {
         var key = GraphicsRailTileBehavior.StructureKey(row, typeable);
         if (key != _structure) { Rebuild(row, typeable); _structure = key; }
-        _row = row; _tally = tally; _sampleShown = sample;
+        _row = row; _tally = tally; _sampleShown = sample; _hintWords = hint; _tieWords = tieBadge;
         WriteState(sample);
         WritePicture(picture);
     }
@@ -223,10 +242,17 @@ internal sealed class GraphicsRailTile : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_update, "Update on air: " + row.Name);
         foreach (var child in new UIElement[] { _placeholder, _image, _hotkeyTag, _timeChip, _sampleChip, corner, _update }) _picture.Children.Add(child);
 
-        _name = new TextBlock { FontSize = GraphicsRailLook.TileNameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis };
+        _name = new TextBlock { FontSize = GraphicsRailLook.TileNameSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         _state = new TextBlock { FontSize = GraphicsRailLook.TileStateSize, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis };
+        _hint = new TextBlock { FontSize = GraphicsRailLook.TileStateSize, Foreground = StudioBrushes.Muted, TextTrimming = TextTrimming.CharacterEllipsis, Tag = "slot-hint", Visibility = Visibility.Collapsed };
+        _tieBadge = StudioBrushes.Badge(""); _tieBadge.Tag = "scene-badge"; _tieBadge.Visibility = Visibility.Collapsed; _tieBadge.VerticalAlignment = VerticalAlignment.Center;
+        _tieText = (TextBlock)_tieBadge.Child; _tieText.Foreground = StudioBrushes.SceneTie; _tieText.CharacterSpacing = 0; _tieText.TextTrimming = TextTrimming.CharacterEllipsis;
+        var nameLine = new Grid { ColumnSpacing = 6 };
+        nameLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); nameLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        nameLine.Children.Add(_name); Grid.SetColumn(_tieBadge, 1); nameLine.Children.Add(_tieBadge);
+        _tieBadge.MaxWidth = 90;
         _strip = new StackPanel { Padding = new Thickness(8, 5, 8, 6), Tag = "rail-tile-name-strip" };
-        _strip.Children.Add(_name); _strip.Children.Add(_state);
+        _strip.Children.Add(nameLine); _strip.Children.Add(_state); _strip.Children.Add(_hint);
         _editBox = new TextBox { FontSize = GraphicsRailLook.TileNameSize, Visibility = Visibility.Collapsed, MinHeight = 28, Margin = new Thickness(4), Tag = "rail-tile-edit-box" };
         if (_field is { } field)
         {
@@ -259,17 +285,21 @@ internal sealed class GraphicsRailTile : UserControl
         SetText(_name, _row.Name);
         SetText(_hotkeyText, hotkey); SetVisible(_hotkeyTag, hotkey.Length > 0);
         var notice = _behavior?.NoticeFor(_row.Id) ?? "";
-        var line = GraphicsRailTileBehavior.StateLine(_tally, notice);
+        var onProgram = _tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && _tally.AirTime.Length > 0;
+        var line = GraphicsRailTileBehavior.StateLine(_tally, notice, timeOnPicture: onProgram);
         SetText(_state, line);
         _state.Foreground = notice.Length > 0 || _tally.Refusal.Length > 0 ? StudioBrushes.Pending : _tally.Kind == GraphicsTileTallyKind.OnAir ? StudioBrushes.AirText : StudioBrushes.Muted;
-        var onProgram = _tally.Kind is GraphicsTileTallyKind.OnAir or GraphicsTileTallyKind.Held && _tally.AirTime.Length > 0;
+        SetText(_hint, _hintWords); SetVisible(_hint, _hintWords.Length > 0);
+        if (_hintWords.Length > 0 && !Equals(ToolTipService.GetToolTip(_hint), _hintWords)) ToolTipService.SetToolTip(_hint, _hintWords);
+        SetText(_tieText, _tieWords); SetVisible(_tieBadge, _tieWords.Length > 0);
+        if (!Equals(ToolTipService.GetToolTip(_tieBadge), _tieWords)) ToolTipService.SetToolTip(_tieBadge, _tieWords.Length == 0 ? null : "Scenes: " + _tieWords + ". Set in Graphics, Manage.");
         SetText(_time, _tally.HidesIn.Length > 0 ? _tally.AirTime + " · " + _tally.HidesIn : _tally.AirTime); SetVisible(_timeChip, onProgram);
         SetVisible(_sampleChip, sample);
         SetVisible(_update, _tally.Changed);
         SetVisible(_remove, _tally.Kind == GraphicsTileTallyKind.Cued);
         var border = GraphicsRailLook.TallyBorder(_tally.Kind);
         if (!ReferenceEquals(_frame.BorderBrush, border)) _frame.BorderBrush = border;
-        var name = GraphicsRailTileBehavior.AutomationName(_row, _tally, hotkey);
+        var name = GraphicsRailTileBehavior.AutomationName(_row, _tally, hotkey) + (_tieWords.Length > 0 ? ", scenes " + _tieWords : "") + (_hintWords.Length > 0 ? ", " + _hintWords : "");
         if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(this) != name) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, name);
         var placeholder = GraphicsRailTileBehavior.PlaceholderOf(_row);
         SetText(_placeholder, _pictureShown is null ? placeholder : "");

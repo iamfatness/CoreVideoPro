@@ -1,4 +1,6 @@
+using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
 using Windows.System;
 
 namespace CoreVideoPro.WinUI.Services;
@@ -7,12 +9,15 @@ namespace CoreVideoPro.WinUI.Services;
 /// playlist row carrying that hotkey (Show, or Hide when on air; a Guest row resolves to the current
 /// Program subject downstream, so sourceId is passed as null). Ctrl+F cues the row. Shift+F1..F11 cue
 /// the shot layout carrying that hotkey. Ctrl+Shift+F12 clears all (asking first via the operator path) (Shift+F12 is no
-/// longer bound). Nothing routes while a text input has focus, so typing a name never fires a graphic.</summary>
+/// longer bound). Ctrl+Space steps through the Show list (<see cref="ShowNextAction"/>, W4) only when the operator turned the step key on
+/// (<c>GraphicsRailStepKeyEnabled</c>, off by default); off, Ctrl+Space is not handled and passes through. Nothing routes while a text
+/// input has focus, so typing a name never fires a graphic.</summary>
 public static class GraphicsHotkeyRouter
 {
     public sealed record Route(string ActionId, IReadOnlyList<object?> Args);
 
-    public const string RowToggleAction = "graphics.row.toggle", ToPreviewAction = "graphics.toPreview", PlayOutAllAction = "graphics.playOutAll", LayoutCueAction = "graphics.layout.cue";
+    public const string RowToggleAction = "graphics.row.toggle", ToPreviewAction = "graphics.toPreview", PlayOutAllAction = "graphics.playOutAll", LayoutCueAction = "graphics.layout.cue",
+        ShowNextAction = "graphics.show.next";
 
     /// <summary>Whether the key press is consumed. Every routed key is; so is every Shift+F1..F12 even when it
     /// does nothing (typing, or unbound), so the OS never turns Shift+F10 into a context menu. Confirmation for
@@ -23,8 +28,14 @@ public static class GraphicsHotkeyRouter
     public static Route? TryRoute(VirtualKey key, VirtualKeyModifiers modifiers, bool focusedIsTextInput, IReadOnlyList<GraphicsPlaylistRow> rows) =>
         TryRoute(key, modifiers, focusedIsTextInput, rows, []);
 
-    public static Route? TryRoute(VirtualKey key, VirtualKeyModifiers modifiers, bool focusedIsTextInput, IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts)
+    public static Route? TryRoute(VirtualKey key, VirtualKeyModifiers modifiers, bool focusedIsTextInput, IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts) =>
+        TryRoute(key, modifiers, focusedIsTextInput, rows, layouts, stepKeyEnabled: false);
+
+    /// <summary>The routes above plus the step key: Ctrl+Space is <see cref="ShowNextAction"/> when <paramref name="stepKeyEnabled"/>, else unrouted.</summary>
+    public static Route? TryRoute(VirtualKey key, VirtualKeyModifiers modifiers, bool focusedIsTextInput, IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout> layouts, bool stepKeyEnabled)
     {
+        if (key == VirtualKey.Space)
+            return stepKeyEnabled && !focusedIsTextInput && modifiers == VirtualKeyModifiers.Control ? new(ShowNextAction, []) : null;
         if (focusedIsTextInput || key < VirtualKey.F1 || key > VirtualKey.F12) return null;
         var number = (int)key - (int)VirtualKey.F1 + 1;
         if (modifiers == VirtualKeyModifiers.Shift) {
@@ -40,5 +51,86 @@ public static class GraphicsHotkeyRouter
         if (row is null) return null;
         var action = modifiers == VirtualKeyModifiers.Control ? ToPreviewAction : RowToggleAction;
         return modifiers == VirtualKeyModifiers.None && row.Kind == GraphicsPlaylistRow.Guest ? new(action, [row.Id, null]) : new(action, [row.Id]);
+    }
+}
+
+/// <summary>What one step needs: the playlist (SHOW rows are stepped in playlist order), whether a row is up on Program, why the rail is blocked
+/// ("" when the core is healthy), the action runner and where the result line goes (the rail footer).</summary>
+public sealed record GraphicsShowStepContext(IReadOnlyList<GraphicsPlaylistRow> Rows, Func<string, bool> IsUp, string BlockedReason,
+    Func<string, object?[], Task<ControlInvokeResult>> Invoke, Action<string> Report);
+
+/// <summary>The step ("next") key, <c>graphics.show.next</c> (W4). Each press is one explicit operator action: it hides the tile this stepper
+/// showed last if that tile is still up, then shows the next SHOW tile in order. After the last tile it hides that tile and reports
+/// <see cref="EndOfList"/>; the press after that starts at the first tile again. A refusal stops the step at that tile (the next press
+/// retries it). Every Show / Hide is <c>graphics.row.toggle</c> with its direction, so a row that changed state meanwhile is never inverted.
+/// Nothing runs while the core is reconnecting, and a press while one is still running is ignored.</summary>
+public sealed class GraphicsShowStepper
+{
+    public const string EndOfList = "End of the Show list.";
+    public const string EmptyList = "The Show list is empty: add a graphic to step through.";
+    public const string StillStepping = "The previous step is still running.";
+
+    private string _last = "";
+    private bool _busy;
+
+    /// <summary>The SHOW row this stepper showed last ("" before the first press and after the end of the list).</summary>
+    public string LastSteppedRowId => _last;
+
+    public static IReadOnlyList<GraphicsPlaylistRow> ShowRows(IEnumerable<GraphicsPlaylistRow> rows) =>
+        [.. rows.Where(row => GraphicsRailSections.SectionOf(row) == GraphicsRailSection.Show)];
+
+    /// <summary>The tile the next press shows, or null when it ends the list (the rail marks it "Next").</summary>
+    public GraphicsPlaylistRow? NextOf(IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        var show = ShowRows(rows);
+        var next = IndexOf(show, _last) + 1;
+        return next < show.Count ? show[next] : null;
+    }
+
+    public async Task<ControlInvokeResult> StepAsync(GraphicsShowStepContext context)
+    {
+        if (context.BlockedReason.Length > 0) return Refuse(context, context.BlockedReason);
+        if (_busy) return Refuse(context, StillStepping);
+        var show = ShowRows(context.Rows);
+        if (show.Count == 0) return Refuse(context, EmptyList);
+        _busy = true;
+        try
+        {
+            var index = IndexOf(show, _last);
+            if (index >= 0 && context.IsUp(show[index].Id))
+            {
+                var hidden = await context.Invoke(GraphicsPlayoutActions.RowToggle, [show[index].Id, "", GraphicsRowToggle.DirectionHide]);
+                if (!hidden.Ok) return Refused(context, show[index], hidden);
+            }
+            var next = index + 1;
+            if (next >= show.Count) { _last = ""; context.Report(EndOfList); return ControlInvokeResult.Success; }
+            var target = show[next];
+            if (!context.IsUp(target.Id))
+            {
+                var shown = await context.Invoke(GraphicsPlayoutActions.RowToggle, [target.Id, "", GraphicsRowToggle.DirectionShow]);
+                if (!shown.Ok) return Refused(context, target, shown);
+            }
+            _last = target.Id;
+            context.Report($"Stepped to {target.Name} ({next + 1} of {show.Count}).");
+            return ControlInvokeResult.Success;
+        }
+        finally { _busy = false; }
+    }
+
+    /// <summary>A row the stepper showed that is no longer in the Show list starts the list again.</summary>
+    private static int IndexOf(IReadOnlyList<GraphicsPlaylistRow> show, string rowId)
+    {
+        if (rowId.Length == 0) return -1;
+        for (var i = 0; i < show.Count; i++) if (show[i].Id == rowId) return i;
+        return -1;
+    }
+
+    private static ControlInvokeResult Refuse(GraphicsShowStepContext context, string reason) { context.Report(reason); return ControlInvokeResult.Fail(reason); }
+
+    private static ControlInvokeResult Refused(GraphicsShowStepContext context, GraphicsPlaylistRow row, ControlInvokeResult result)
+    {
+        var reason = $"Step stopped at {row.Name}: {result.Error ?? "refused."}";
+        context.Report(reason);
+        return ControlInvokeResult.Fail(reason);
     }
 }

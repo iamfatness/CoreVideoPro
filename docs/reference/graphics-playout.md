@@ -21,7 +21,7 @@ video pixels or establish installed preview behavior. See
 
 Studio runs the show; the Graphics tab edits it. Nothing reaches Program until the operator says so.
 
-- **Rows.** Every graphic in the show is a row in the playlist (**SHOW GRAPHICS**): Guest name (one row, one entry per
+- **Rows.** Every graphic in the show is a row in the playlist (Graphics → Manage; on the rail, a SHOW tile, a BRANDING switch, a DATA card or FOR THIS SHOT): Guest name (one row, one entry per
   show-input slot bound to a person or local source), Show title, Logo, LIVE bug, Sponsor card, a Names list, a countdown,
   Web page and Caption rows, and (OHG on) the Q&A question and Headline rows. Each row has a hotkey (F1..F12 by default, in
   row order) and a "hides after" of manual, 8 s or 15 s.
@@ -33,32 +33,54 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
 - **Colours** (`StudioBrushes`): red `#E5433F` (`StudioAirBrush`) = on Program, green `#22C86E` = cued / on Preview, amber
   `#E8A41F` = pending Update. Green never marks selection (selection is a neutral outline), and the Show button is a neutral
   button, never green, red or amber (green next to a cued dot would read as cued).
-- **The Studio graphics rail** (`GraphicsRailControl`, spec 6.1) docks on the right of Studio and replaced the 320 px compact
-  panel and the strip above the multiviewer. One scroller, four sections:
-  - **ON AIR** (`GraphicsOnAirStripControl`, vertical form): "N on air - N cued" and Clear all...; one chip per core
-    instance, on air first. An on-air chip shows its label, current text, **time on air** (m:ss, shell-observed) and
-    **"hides in Ns"** when an auto-hide is armed, with Hide (and an amber Update when edited). A cued chip shows Show and
-    X = Remove cue. An "auto" badge marks graphics the native automation put up. Built only from what the core is compositing
-    (`NativeGraphicsState.Instances`: Program = `ProgramRevision > 0` and visibility not hidden or building-out, Preview =
-    `CueRevision > 0`), never from button state.
-  - **SHOW GRAPHICS**: the rows (`GraphicsPlayoutControl Mode="Rail"`) with Cue + Show/Hide (a cued row offers Show and X),
-    the countdown transport and the Guest / names-list lines; a 64x36 core-rendered thumbnail sits between the F-key badge and the name (P2, see "Row thumbnails (shell, P2)"). Row cards and ON AIR chips are keyed
-    (`GraphicsPlayoutControl.Cards.cs`, `GraphicsOnAirStripControl.ChipView`): a card or chip is rebuilt only when its structure
-    changes (rows added, removed or reordered; kind, name, hotkey, text, timing, guests). Air state, pending, refusals and
-    selection are written into the existing elements, and Show becomes Hide on the same button, so keyboard focus survives a
-    live state refresh. A pending button holding focus stays focusable but inert (dimmed, status "Still changing"); other
-    pending buttons are disabled. Probe check: `rail-focus-survives-state-refresh`.
+- **The Studio graphics rail** (`GraphicsRailControl`, spec 6.1; rebuilt in W4 as **Direction A, picture tiles**, the recorded
+  default while the owner has not picked) docks on the right of Studio. One scroller, top to bottom (probe order
+  `ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS, EDIT`; empty BRANDING, DATA and EDIT are omitted, and FOR THIS SHOT
+  shows only when the show has a Tile names or Guest row):
+  - **ON AIR** (`GraphicsRailOnAir`: the leased live key preview, see "Rail ON AIR" below, over `GraphicsOnAirStripControl`):
+    "N on air - N cued" and Hide all...; one chip per core instance, on air first. An on-air chip shows its label, current
+    text, **time on air** (m:ss, shell-observed) and **"hides in Ns"** when an auto-hide is armed, with Hide (and an amber Update
+    when edited). A cued chip shows Show and X = Remove cue. Built only from what the core is compositing
+    (`NativeGraphicsState.Instances`), never from button state.
+  - **FOR THIS SHOT** (`GraphicsRailShot`): follows Program. The people on the Program shot with their state ("name on the
+    tile", "too small", "steps aside for Headline"…) and one-click Show name / Hide (Fix name… when they have none); the scene's
+    **Name people on screen** switch (the document's Tile names tie; a second flick while the save runs is ignored) with its note
+    and **Show names / Hide names** for the Tile names row, under which the press's failure or the core's refusal is written. A
+    person row is one keyboard stop: Enter or Space presses its button, and UI Automation Invoke does the same.
+  - **SHOW**: one `GraphicsRailTile` per SHOW row (`GraphicsRailSections.SectionOf`: not Tile names, branding or data), in
+    `GraphicsRailLayout.TileColumns` columns (two at 300 and 380 px, three from about 560). A tile is the core-rendered thumbnail
+    (an honest WEB / CC / TILES or empty placeholder; "Sample" when the picture uses a sample name), the F-key tag, a red / green
+    border for on air / cued (amber while armed or held), the time on air on the picture, the name and state, the slot or tie note
+    ("will replace Guest name · Ada", "hidden until the next cut into its scenes") and the purple scene badge. Click = Show / Hide,
+    Ctrl+click or Ctrl+F = Cue, Enter / Space = Show / Hide, F2 or the ✎ = edit the first text field in place (saved through
+    EDIT's save path: Preview follows, Program waits for Update), the amber Update on an edited on-air tile, X = Remove cue on a
+    cued tile (every cued instance; a later id never wipes an earlier failure). Every gesture goes through
+    `GraphicsPlayoutActions.InvokeFromOperatorAsync` after EDIT's typed text is committed; a press while the row is pending (an
+    operation already in flight from a hotkey, Companion or the menu) sends nothing. Right-click and the Menu key open the row menu
+    (`ContextMenuRenderer`; Shift+F10 is never a menu). Tiles are keyed by row id and written in place, so focus survives a live
+    refresh (probe check `rail-focus-survives-state-refresh`). ＋ Add installs the starter rows on an empty show (whose SHOW
+    shows the "Your graphics will live here" card), otherwise opens Design.
+  - **BRANDING** (`GraphicsRailBranding`) and **DATA** (`GraphicsRailData`): see "Rail BRANDING switches and DATA cards" below.
+    DATA's Publish / Load first commit EDIT's typed text (`GraphicsRailData.FlushRowText`).
   - **SHOT LAYOUTS**: Cue and Cue and Take above the layout cards; a card click selects without cueing.
-  - **EDIT**: quick fields for the selected row (its text variables, Hides after, Hotkey, live data actions for data rows,
-    "edits not on air" outlines) and **More in Manage**.
+  - **EDIT** (`GraphicsPlayoutControl Mode="Rail"`, which draws no row list any more): collapsed until a row is selected (the row
+    menu's Edit text…, an ON AIR chip's edit); quick fields for the selected row (its text variables, Hides after, Hotkey, live data
+    actions for data rows, "edits not on air" outlines), **More in Manage** and **Done**, which closes it again. The Tile names
+    people list with Fix name… for every routed person, slot choice and Scenes column are Manage's.
+  - **Step key** (`graphics.show.next`, `GraphicsShowStepper`): the rail title's options menu holds **Step through Show with
+    Ctrl+Space** (`GraphicsRailStepKeyEnabled`, off by default, persisted). Each press is one operator action: it hides the tile
+    the last step showed if that tile is still up, then shows the next SHOW tile in playlist order; after the last tile it hides
+    that tile and the footer reads "End of the Show list."; the next press starts at the first tile again. A refusal stops the
+    step at that tile (the next press retries it). Every Show / Hide carries its direction, so a row that changed state meanwhile
+    is never inverted. Refused while the core reconnects. The control action works whether or not the key is on.
 
   Default 380 px, resizable by its left edge (300..560, `GraphicsRailLayout.ClampWidth`, saved on release), collapsible (its
   chevron or the multiviewer header's Graphics toggle) to a **44 px tally column**: an AIR label and a red dot per on-air
   graphic, a green ring per cued one. Width and collapsed state persist; a fresh profile opens expanded at 380 px. While the
   core is reconnecting (`StudioViewModel.GraphicsRailBlockedReason`, from bridge health; cleared by the next core handshake
-  profile) every rail control is disabled, the rows stay listed and the footer names the reason; otherwise the footer shows
-  the latest refusal or status. A 1 Hz tick rewrites only the time strings (`GraphicsAirClock`, `GraphicsRailText`), never the
-  chip list. At 1360 px and below the multiviewer header buttons drop their labels to keep the Graphics toggle visible.
+  profile) every rail control is disabled, the tiles stay listed and the footer names the reason; otherwise the footer shows
+  the latest refusal or status. A 1 Hz tick (only while something is on Program and the rail is expanded) rewrites only the time
+  strings (`GraphicsAirClock`, `GraphicsRailText`) on the chips, tiles and DATA cards, never the chip or tile list. At 1360 px and below the multiviewer header buttons drop their labels to keep the Graphics toggle visible.
 - **Design | Manage.** The Graphics tab header toggle (was Operate | Design). **Design** is the graphics workspace (builder,
   Designer, Palette, Cues & automation), unchanged. **Manage** (`GraphicsPlayoutControl Mode="Manage"`, the default; a saved
   `"playout"` restores as `"manage"`) edits the playlist: rows with move up, move down and remove, beside the full inspector,
@@ -1787,6 +1809,7 @@ guest entry is `Bindings` of those variables to a source (today `name` and
 | `graphics.playOutAll`, `graphics.preview.clear` | none (never confirm; confirmation is UI-only) |
 | `graphics.row.toggle` | `rowId`, `sourceId` (optional): Hide when any instance of the row is on Program, else Show; a names list hides the visible name and the next toggle shows the next name; a named-guest toggle touches only its own instance |
 | `graphics.row.update` | `rowId`: Update on air; up-to-date succeeds, refused when not on Program or the design changed |
+| `graphics.show.next` | (none): one step through the rail's SHOW tiles (hide the last stepped one if still up, show the next; "End of the Show list." after the last); refused while the core reconnects. Mac: blocked (GFX) |
 | `graphics.palette.updateOnAir` | none: carry the show palette to every graphic on Program |
 | `graphics.layout.cancel` | none: cancel the shot layout that is cueing or preparing; Program unchanged |
 | `graphics.data.publish` | `rowId`: publish the row's staged local data revision |
@@ -1849,6 +1872,7 @@ has focus.
 | Shift+F1..F11 | Cue the shot layout with that hotkey (`graphics.layout.cue`), always. |
 | Ctrl+Shift+F12 | Clear all (`graphics.playOutAll`), asking first when something is on Program. |
 | Menu key | Opens the focused row's or chip's context menu. |
+| Ctrl+Space | Only with "Step through Show with Ctrl+Space" on (rail options, off by default): show the next SHOW tile and hide the one the last step showed (`graphics.show.next`). Off, Ctrl+Space is not handled. |
 
 Shift+F12 is unbound. **Every Shift+F1..F12 press is marked handled** (even when typing or unbound), so the OS never turns
 **Shift+F10 into a context menu**: Shift+F10 is shot layout 10 and is never a menu key. It has no accelerator; the main window's

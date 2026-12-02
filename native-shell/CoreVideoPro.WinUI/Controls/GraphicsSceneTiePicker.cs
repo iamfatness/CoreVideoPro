@@ -97,6 +97,8 @@ internal sealed class GraphicsSceneTiePicker : StackPanel
         var chosen = scenes.Where(s => checkedIds.Contains(s.SceneId)).Select(s => new GraphicsSceneTie(s.SceneId, s.Name)).ToList();
         foreach (var tie in row.SceneTies?.Scenes ?? [])
             if (checkedIds.Contains(tie.SceneId) && scenes.All(s => s.SceneId != tie.SceneId)) chosen.Add(tie);
+        // W2 solo names: the Tile names row "All except" nothing is names in every scene (the one-time upgrade writes it); it saves as is.
+        if (chosen.Count == 0 && mode == GraphicsSceneTies.Except && row.Kind == GraphicsPlaylistRow.TileNames) return (new GraphicsSceneTies { Mode = mode, Scenes = [] }, null);
         if (chosen.Count == 0) return (null, mode == GraphicsSceneTies.Only ? "Only in needs at least one scene." : "All except needs at least one scene.");
         if (chosen.Count > GraphicsSceneTies.MaxScenes) return (null, $"Choose at most {GraphicsSceneTies.MaxScenes} scenes.");
         return (new GraphicsSceneTies { Mode = mode, Scenes = chosen }, null);

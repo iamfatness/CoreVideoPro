@@ -19,7 +19,7 @@ public static class GraphicsPlayoutActions
         PlaylistDefault = "graphics.playlist.default", HotkeySet = "graphics.playlist.hotkey.set", SlotSet = "graphics.playlist.slot.set", TiesSet = "graphics.playlist.ties.set", SlotSettingsSet = "graphics.slots.settings.set",
         LayoutCue = "graphics.layout.cue", LayoutTake = "graphics.layout.take", LayoutSet = "graphics.layout.set", LayoutRemove = "graphics.layout.remove",
         RowToggle = "graphics.row.toggle", RowUpdate = "graphics.row.update", PaletteUpdateOnAir = "graphics.palette.updateOnAir",
-        LayoutCancel = "graphics.layout.cancel", DataPublish = "graphics.data.publish";
+        LayoutCancel = "graphics.layout.cancel", DataPublish = "graphics.data.publish", ShowNext = GraphicsHotkeyRouter.ShowNextAction;
     /// <summary>Design tile names… (W3): an operator-UI action like <c>ui.edit.open</c> (coordinator ruling, fix round 1). The row menu, Companion,
     /// OSC and HTTP all reach it through the control surface (or this direct path for hosts without one): the Tile names row's full or compact
     /// plate opens in the Designer. Never changes Program; the row is unchanged until Save to Tile names.</summary>
@@ -127,6 +127,7 @@ public static class GraphicsPlayoutActions
                 var layouts = playout.Layouts.Count == 0 ? GraphicsWorkspaceLibrary.DefaultShotLayouts() : null;
                 return await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
             }
+            case ShowNext: return await studio.StepGraphicsShowAsync((id, a) => InvokeAsync(studio, id, a));
             case LayoutCue: return Map(await studio.CueLayoutAsync(Str(args, 0)));
             case LayoutTake: return Map(await studio.CueAndTakeLayoutAsync(Str(args, 0)));
             case LayoutSet: {

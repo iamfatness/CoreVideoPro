@@ -47,6 +47,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private bool IsManage => Mode == GraphicsPlayoutMode.Manage;
     private GraphicsRefusalWatcher? _refusals;
     private Action? _releaseForm;
+    private Border? _railInspectorHost;
 
     /// <summary>A refusal or status line (the rail shows it in its footer; Full shows it under the list).</summary>
     internal event Action<string>? StatusReported;
@@ -112,17 +113,19 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _releaseForm?.Invoke(); _releaseForm = null;
         if (IsRail)
         {
-            // The rail's sections sit on one rhythm (GraphicsRailLook): header 8 px above its cards, 20 px between sections.
+            // W4 (Direction A): the rail draws no row list. The Studio rail (GraphicsRailControl) owns ON AIR, FOR THIS SHOT, the SHOW tiles,
+            // BRANDING and DATA; this control is its SHOT LAYOUTS and EDIT. EDIT is collapsed until a row is selected (row menu Edit text…,
+            // an ON AIR chip's edit) and its Done closes it again.
             var stack = new StackPanel { Spacing = GraphicsRailLook.SectionGap };
-            var showGraphics = new StackPanel { Spacing = GraphicsRailLook.HeaderGap };
-            showGraphics.Children.Add(_header); showGraphics.Children.Add(_list);
-            _list.Spacing = GraphicsRailLook.CardGap; _layouts.Spacing = GraphicsRailLook.HeaderGap;
-            GraphicsRailLook.Restyle(_add);
-            stack.Children.Add(showGraphics); stack.Children.Add(_layouts);
-            stack.Children.Add(new Border { BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, GraphicsRailLook.SectionGap - 4, 0, 0), Child = _inspector });
+            _layouts.Spacing = GraphicsRailLook.HeaderGap;
+            var layoutsHost = GraphicsRailLook.Section(_layouts);
+            stack.Children.Add(layoutsHost);
+            var inspectorHost = GraphicsRailLook.Section(_inspector);
+            inspectorHost.Visibility = Visibility.Collapsed;
+            stack.Children.Add(inspectorHost);
+            _railInspectorHost = inspectorHost;
             _socialReview.Visibility = Visibility.Collapsed; _addWeb.Visibility = Visibility.Collapsed; _addCaption.Visibility = Visibility.Collapsed; _addTileNames.Visibility = Visibility.Collapsed;
-            var inspectorHost = (Border)stack.Children[2];
-            _releaseForm = () => { showGraphics.Children.Clear(); stack.Children.Clear(); inspectorHost.Child = null; };
+            _releaseForm = () => { stack.Children.Clear(); layoutsHost.Child = null; inspectorHost.Child = null; _railInspectorHost = null; };
             Content = stack;
         }
         else
@@ -329,8 +332,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var playout = studio.GraphicsPlayout;
         _tieNames = studio.GraphicsTieSceneNames;
         SyncTieConflicts(studio, rows);
-        RefreshList(studio, rows, entries, subject, libraryBusy);
-        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); ApplyDirtyMarks(playout); SyncSlotSettings(studio);
+        if (!IsRail) RefreshList(studio, rows, entries, subject, libraryBusy);
+        RefreshLayouts(studio, rows, libraryBusy); RefreshInspector(rows, entries); SyncRailEdit(rows); ApplyDirtyMarks(playout); SyncSlotSettings(studio);
     }
 
     /// <summary>The EDIT tooltip (P1 Task 6): Preview follows an edit at once; Program waits for Update.</summary>
@@ -1045,6 +1048,14 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             ToolTipService.SetToolTip(_editsNote, "Program still shows the old text. Press Update on the ON AIR chip to put the edits on air.");
             Grid.SetColumn(_editsNote, 1); editHeader.Children.Add(_editsNote);
             _inspector.Children.Add(editHeader);
+            if (IsRail && row is not null) {
+                // The rail's EDIT closes again with Done (the tile's ✎ edits text in place; this is the full quick-field form).
+                var done = GraphicsRailLook.Button("Done"); done.Tag = "rail-edit-done";
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(done, "Close EDIT");
+                done.Click += async (_, _) => { await _rowText.BeforeAirAsync(); Select(""); };
+                editHeader.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                Grid.SetColumn(done, 2); editHeader.Children.Add(done);
+            }
             if (row is null) { _inspector.Children.Add(new TextBlock { Text = "Select a row or a guest to edit its text, timing and hotkey.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap }); return; }
             var id = row.Id;
             _inspector.Children.Add(new TextBlock { Text = entry is null ? row.Name : entry.Label, FontSize = IsRail ? 14 : 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });

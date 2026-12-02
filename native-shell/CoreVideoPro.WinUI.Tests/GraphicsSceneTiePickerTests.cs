@@ -38,6 +38,20 @@ public sealed class GraphicsSceneTiePickerTests
     }
 
     [Fact]
+    public void TileNamesAllExceptAcceptsAnEmptyList()
+    {
+        // W2 solo names: "Name people on screen" on in every scene is the Tile names row "All except" nothing. The editor must save it as is.
+        var tileNames = new GraphicsPlaylistRow { Id = "tn", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names" };
+        var (ties, error) = GraphicsSceneTiePicker.Resolve(tileNames, GraphicsSceneTies.Except, [], Scenes);
+        Assert.Null(error);
+        Assert.Equal(GraphicsSceneTies.Except, ties!.Mode);
+        Assert.Empty(ties.Scenes);
+        // Every other row still needs a scene, and Only in still needs one on Tile names too.
+        Assert.Equal("All except needs at least one scene.", GraphicsSceneTiePicker.Resolve(Title(), GraphicsSceneTies.Except, [], Scenes).Error);
+        Assert.Equal("Only in needs at least one scene.", GraphicsSceneTiePicker.Resolve(tileNames, GraphicsSceneTies.Only, [], Scenes).Error);
+    }
+
+    [Fact]
     public void ARemovedSceneStaysTiedUntilItIsUnticked()
     {
         var row = Title() with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("gone", "Old scene"), new("interview", "Interview")] } };

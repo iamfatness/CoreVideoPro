@@ -1529,6 +1529,13 @@
       ]
     },
     {
+      "Id": "graphics.show.next",
+      "Title": "Show next graphic",
+      "Description": "Step through the Studio rail\u0027s Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \u0022End of the Show list.\u0022; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.",
+      "OscAddress": "/cvp/graphics/show/next",
+      "Params": []
+    },
+    {
       "Id": "graphics.tileNames.fixName",
       "Title": "Fix tile name",
       "Description": "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.",

@@ -204,7 +204,11 @@ internal static class StudioWorkspaceLayoutProbe
         await Task.Delay(150); page.UpdateLayout();
         var rail = Descendants(page).OfType<Controls.GraphicsRailControl>().FirstOrDefault();
         if (rail is null) { failures.Add("rail: StudioWorkspace has no GraphicsRailControl; every rail-* check failed"); return; }
-        string[] expectedHeaders = [GraphicsOperateWords.OnAirHeader, GraphicsOperateWords.ShowGraphicsHeader, GraphicsOperateWords.ShotLayoutsHeader, GraphicsOperateWords.EditHeader];
+        // W4 Direction A: FOR THIS SHOT (a Guest row), SHOW tiles, BRANDING (Logo) and DATA (countdown, Q&A); EDIT only while a row is selected.
+        string[] expectedHeaders = [GraphicsOperateWords.OnAirHeader, GraphicsOperateWords.ForThisShotHeader, GraphicsOperateWords.ShowHeader, GraphicsOperateWords.BrandingHeader,
+            GraphicsOperateWords.DataHeader, GraphicsOperateWords.ShotLayoutsHeader];
+        // A row is listed on its tile (its name), its BRANDING switch ("Logo · F3") or its DATA card ("Countdown  ·  F4").
+        static bool Listed(IEnumerable<string> words, string name) => words.Any(t => t == name || t.StartsWith(name + " ", StringComparison.Ordinal));
         var otherScene = studio.Scenes.FirstOrDefault(s => s.Id != studio.PreviewSceneId && s.Id != studio.ActiveSceneId)?.Id ?? "";
         var rows = new[]
         {
@@ -241,7 +245,7 @@ internal static class StudioWorkspaceLayoutProbe
         // rail-section-order
         var headers = rail.SectionHeadersForProbe;
         if (!headers.SequenceEqual(expectedHeaders)) failures.Add($"rail-section-order: headers are [{string.Join(", ", headers)}], expected [{string.Join(", ", expectedHeaders)}]");
-        checks.Add("rail-section-order: the rail's section headers read ON AIR, SHOW GRAPHICS, SHOT LAYOUTS, EDIT top to bottom");
+        checks.Add("rail-section-order: the rail's section headers read ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS top to bottom (EDIT closed until a row is selected)");
         var texts = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
         foreach (var banned in new[] { "CUED", "Clear cued", "Play In", "Play Out", "To Preview", "Check Take" })
             if (texts.Contains(banned)) failures.Add($"rail: retired wording '{banned}' is visible in the rail");
@@ -253,7 +257,9 @@ internal static class StudioWorkspaceLayoutProbe
         if (!texts.Any(t => System.Text.RegularExpressions.Regex.IsMatch(t, @"^\d+:\d\d$"))) failures.Add("rail: the on-air chip shows no m:ss time on air");
         if (!texts.Contains("Rail lands in Studio today")) failures.Add("rail: the on-air chip and row do not show the row's current text");
         foreach (var name in new[] { "Headline", "Guest", "Logo", "Countdown", "Panel names" })
-            if (!texts.Contains(name)) failures.Add($"rail: row '{name}' is not listed");
+            if (!Listed(texts, name)) failures.Add($"rail: row '{name}' is not listed");
+        foreach (var tileRow in new[] { "rail-title", "rail-guest", "rail-names" })
+            if (rail.TileForProbe(tileRow) is not { } shownTile || !Visible(shownTile)) failures.Add($"rail: the SHOW row '{tileRow}' has no picture tile");
         foreach (var transport in new[] { "Start", "Pause", "Resume", "Reset" })
             if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == transport)) failures.Add($"rail: the countdown row lost its {transport} transport");
         checks.Add("rail: on-air chip (Hide, m:ss, current text) and cued chip (Show, ✕) render from the native strip; every row, the countdown transport and no retired wording are listed");
@@ -356,9 +362,9 @@ internal static class StudioWorkspaceLayoutProbe
         // P6 Task 7: the flyout is built by ContextMenuRenderer, so the check also proves disabled items carry their reason as help text.
         {
             const string check = "row-menu-opens-on-menu-key";
-            var menuCard = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(Visible)
-                .FirstOrDefault(b => b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).Length > 0 && !Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith("On air: ", StringComparison.Ordinal));
-            if (menuCard is null) failures.Add($"{check}: no rail row menuCard carries a context flyout");
+            // W4: the row menu rides on the SHOW picture tile (the host attaches it; 4.6 carry-over).
+            var menuCard = rail.TilesForProbe.FirstOrDefault(t => Visible(t) && t.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout);
+            if (menuCard is null) failures.Add($"{check}: no SHOW tile carries the row's context flyout");
             else
             {
                 var flyout = (Microsoft.UI.Xaml.Controls.MenuFlyout)menuCard.ContextFlyout;
@@ -610,50 +616,48 @@ internal static class StudioWorkspaceLayoutProbe
         checks.Add("rail-fits-at-1280x720-and-3840x2160: (also 1360x768 and 1904x1000) the expanded rail and every visible rail action stay inside the rail and the Studio page, with no horizontal scrolling; the multiviewer header (with the Graphics rail toggle) stays inside its bar");
         page.Width = 1600; page.Height = 900;
 
-        // rail-focus-survives-state-refresh (P1 final review I3): keyboard focus on a row's button survives a pending flip, a
-        // refusal, another row's tally change and the row's own Show/Hide change, and none of them rebuilds a row card or chip.
+        // rail-focus-survives-state-refresh (P1 final review I3; W4 the picture tile): keyboard focus on a SHOW tile survives a pending flip, a
+        // refusal, another row's tally change and the row's own Show/Hide change, and none of them rebuilds the tile's elements or a chip.
         {
             const string check = "rail-focus-survives-state-refresh";
             studio.GraphicsPlayout.Observe(State(1));
             await Task.Delay(150); page.UpdateLayout();
-            var playoutControl = Descendants(rail).OfType<Controls.GraphicsPlayoutControl>().FirstOrDefault();
             var onAirStrip = Descendants(rail).OfType<Controls.GraphicsOnAirStripControl>().FirstOrDefault();
-            var primary = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible)
-                .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "primary:" + titleInstance);
-            if (playoutControl is null || onAirStrip is null || primary is null) failures.Add($"{check}: the rail has no playlist, ON AIR section or Headline Show/Hide button");
+            var tile = rail.TileForProbe("rail-title");
+            if (onAirStrip is null || tile is null) failures.Add($"{check}: the rail has no ON AIR section or Headline tile");
             else
             {
-                if (primary.Content as string != GraphicsOperateWords.Hide) failures.Add($"{check}: the on-air Headline row offers '{primary.Content}', expected Hide (precondition)");
-                primary.Focus(FocusState.Programmatic);
+                if (tile.ToggleState != Microsoft.UI.Xaml.Automation.ToggleState.On) failures.Add($"{check}: the on-air Headline tile does not read on Program (precondition)");
+                tile.Focus(FocusState.Programmatic);
                 var focusWatch = Stopwatch.StartNew();
-                while (primary.FocusState == FocusState.Unfocused && focusWatch.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(30);
-                if (primary.FocusState == FocusState.Unfocused) failures.Add($"{check}: the Headline button could not take focus (precondition)");
-                var cardBuilds = playoutControl.CardBuildsForProbe; var chipBuilds = onAirStrip.ChipBuildsForProbe;
-                bool StillFocused() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), primary) && Visible(primary);
+                while (tile.FocusState == FocusState.Unfocused && focusWatch.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(30);
+                if (tile.FocusState == FocusState.Unfocused) failures.Add($"{check}: the Headline tile could not take focus (precondition)");
+                var elements = tile.ElementsForProbe.ToArray(); var chipBuilds = onAirStrip.ChipBuildsForProbe;
+                bool StillFocused() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), tile) && Visible(tile);
+                bool SameElements() => tile.ElementsForProbe.SequenceEqual(elements, ReferenceEqualityComparer.Instance);
                 // 1. A refusal on the focused row (a Show the probe core refuses: the row has no graphic): pending flips twice.
                 await studio.GraphicsPlayout.PlayInAsync(GraphicsPlayoutService.EntryFor(studio.GraphicsPlayout.Row("rail-title")!));
                 await Task.Delay(150); page.UpdateLayout();
                 if (studio.GraphicsPlayout.Refusal("rail-title") is null) failures.Add($"{check}: the probe Show was not refused (precondition)");
-                if (!StillFocused()) failures.Add($"{check}: a refusal on the focused row moved focus off its button");
-                if (onAirStrip.ChipBuildsForProbe != chipBuilds || playoutControl.CardBuildsForProbe != cardBuilds)
-                    failures.Add($"{check}: a refusal and pending flip rebuilt {playoutControl.CardBuildsForProbe - cardBuilds} card(s) and {onAirStrip.ChipBuildsForProbe - chipBuilds} chip(s)");
+                if (!StillFocused()) failures.Add($"{check}: a refusal on the focused row moved focus off its tile");
+                if (!SameElements() || onAirStrip.ChipBuildsForProbe != chipBuilds) failures.Add($"{check}: a refusal and pending flip rebuilt the tile's elements or {onAirStrip.ChipBuildsForProbe - chipBuilds} chip(s)");
                 // 2. Another row's tally changes (the cued Logo goes to Program).
                 studio.GraphicsPlayout.Observe(State(1) with { Instances = [State(1).Instances[0], State(1).Instances[1] with { ProgramRevision = 1, CueRevision = 0, Visibility = "visible" }] });
                 await Task.Delay(150); page.UpdateLayout();
-                if (!StillFocused()) failures.Add($"{check}: another row's tally change moved focus off the Headline button");
-                // 3. The focused row itself leaves Program: the same button now reads Show and keeps focus.
+                if (!StillFocused()) failures.Add($"{check}: another row's tally change moved focus off the Headline tile");
+                // 3. The focused row itself leaves Program: the same tile now reads off air and keeps focus.
                 studio.GraphicsPlayout.Observe(State(1) with { Instances = [State(1).Instances[0] with { ProgramRevision = 0, Visibility = "hidden" }, State(1).Instances[1]] });
                 await Task.Delay(150); page.UpdateLayout();
-                if (primary.Content as string != GraphicsOperateWords.Show) failures.Add($"{check}: the Headline button reads '{primary.Content}' off air, expected Show");
-                if (!StillFocused()) failures.Add($"{check}: the row's own Hide-to-Show change moved focus off its button");
-                if (playoutControl.CardBuildsForProbe != cardBuilds) failures.Add($"{check}: state refreshes rebuilt {playoutControl.CardBuildsForProbe - cardBuilds} row card(s)");
-                // Only a chip whose own air state changed is rebuilt: the Logo went cued -> on air (step 2) and back (step 3); the
-                // refusal and pending flips on the Headline rebuilt nothing, and the Headline chip simply left.
+                if (tile.ToggleState != Microsoft.UI.Xaml.Automation.ToggleState.Off) failures.Add($"{check}: the Headline tile still reads on Program after it left");
+                if (!StillFocused()) failures.Add($"{check}: the row's own Hide-to-Show change moved focus off its tile");
+                if (!SameElements()) failures.Add($"{check}: state refreshes rebuilt the tile's elements");
+                if (!ReferenceEquals(tile, rail.TileForProbe("rail-title"))) failures.Add($"{check}: state refreshes replaced the tile");
+                // Only a chip whose own air state changed is rebuilt: the Logo went cued -> on air (step 2) and back (step 3).
                 if (onAirStrip.ChipBuildsForProbe - chipBuilds > 2) failures.Add($"{check}: state refreshes rebuilt {onAirStrip.ChipBuildsForProbe - chipBuilds} chips (only the Logo's two air-state changes should)");
             }
             studio.GraphicsPlayout.Observe(State(1));
             await Task.Delay(150); page.UpdateLayout();
-            checks.Add($"{check}: focus on a row's Show/Hide survives a refusal, another row's tally change and the row's own Hide-to-Show change; no row card is rebuilt and only chips whose air state changed are");
+            checks.Add($"{check}: focus on a SHOW tile survives a refusal, another row's tally change and the row's own Hide-to-Show change; the tile and its elements are never rebuilt and only chips whose air state changed are");
         }
 
         // rail-removed-row-keeps-on-air-chip-with-hide (Review Focus 3)
@@ -706,13 +710,13 @@ internal static class StudioWorkspaceLayoutProbe
         studio.ObserveGraphicsRailHealth(new MediaCoreHealth { Recovering = true, RestartCount = 1 });
         await Task.Delay(150); page.UpdateLayout();
         var reason = GraphicsRailText.BlockedReason(true, false, 1);
-        var enabled = Descendants(rail).OfType<ButtonBase>().Where(Visible).Where(b => !ReferenceEquals(b, rail.CollapseButtonForProbe)).Where(EffectivelyEnabled)
+        var enabled = Descendants(rail).OfType<ButtonBase>().Where(Visible).Where(b => !ReferenceEquals(b, rail.CollapseButtonForProbe) && !ReferenceEquals(b, rail.MenuButtonForProbe)).Where(EffectivelyEnabled)
             .Select(b => b.Content?.ToString() ?? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b)).ToArray();
         if (enabled.Length > 0) failures.Add($"rail-greys-out-while-core-reconnecting: still clickable while the core reconnects: {string.Join(", ", enabled)}");
         if (rail.FooterTextForProbe != reason) failures.Add($"rail-greys-out-while-core-reconnecting: footer reads '{rail.FooterTextForProbe}', expected '{reason}'");
         var greyTexts = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray();
         foreach (var name in new[] { "Headline", "Guest", "Logo", "Countdown", "Panel names" })
-            if (!greyTexts.Contains(name)) failures.Add($"rail-greys-out-while-core-reconnecting: row '{name}' disappeared");
+            if (!Listed(greyTexts, name)) failures.Add($"rail-greys-out-while-core-reconnecting: row '{name}' disappeared");
         await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-core-reconnecting.png"));
         studio.ObserveGraphicsRailHealth(new MediaCoreHealth());
         await Task.Delay(150); page.UpdateLayout();
@@ -755,42 +759,41 @@ internal static class StudioWorkspaceLayoutProbe
                         Slot = GraphicsSlots.FullScreen, OccupiedSlot = GraphicsSlots.FullScreen } } : [],
                 ],
             };
-            var slotPlayout = Descendants(rail).OfType<Controls.GraphicsPlayoutControl>().Single();
+            // W4: the rail draws no row cards. A SHOW row is its picture tile (slot / tie note and scene badge included); the Tile names row's
+            // people list with Fix name… lives in Graphics → Manage, hosted here beside the Studio page so its row card can be judged.
+            var manage = new Controls.GraphicsPlayoutControl { Mode = Controls.GraphicsPlayoutMode.Manage, Width = 1100, Height = 900, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+            var manageRoot = page.Content as Microsoft.UI.Xaml.Controls.Panel;
+            // A zero-size Canvas behind the Studio page: it never sizes the page's rows or shows in a Studio picture.
+            var manageHost = new Microsoft.UI.Xaml.Controls.Canvas { Width = 0, Height = 0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+            manageHost.Children.Add(manage);
+            manageRoot?.Children.Insert(0, manageHost);
+            await Task.Delay(100);
+            manage.Studio = studio;
+            var slotPlayout = manage;
             studio.GraphicsPlayout.Observe(Slots(1, held: false));
             rail.SelectRowForProbe("slots-headline");
             await Task.Delay(200); page.UpdateLayout();
-            FrameworkElement? Card(string rowId) => Descendants(rail).OfType<FrameworkElement>().FirstOrDefault(e => e is Microsoft.UI.Xaml.Controls.Border && e.Tag is string t && t == rowId);
+            FrameworkElement? Card(string rowId) => rail.TileForProbe(rowId) ?? manage.RowCardForProbe(rowId);
             Microsoft.UI.Xaml.Controls.TextBlock[] Texts(DependencyObject root, string tag) => Descendants(root).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(t => t.Tag as string == tag).ToArray();
-            string[] BadgesOf(string rowId) => Card(rowId) is { } card ? Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Border>().Where(b => b.Tag as string == "slot-badge" && Visible(b))
-                .SelectMany(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).Select(t => t.Text).ToArray() : [];
 
-            // rail-slot-badge-present
-            {
-                const string check = "rail-slot-badge-present";
-                var guestBadges = BadgesOf("slots-guest"); var headlineBadges = BadgesOf("slots-headline"); var sponsorBadges = BadgesOf("slots-sponsor"); var plainBadges = BadgesOf("slots-plain");
-                if (!guestBadges.SequenceEqual(["LT"])) failures.Add($"{check}: the Guest row shows [{string.Join(", ", guestBadges)}], expected LT");
-                if (!headlineBadges.SequenceEqual(["LT"])) failures.Add($"{check}: the row with the Lower third slot shows [{string.Join(", ", headlineBadges)}], expected LT");
-                if (!sponsorBadges.SequenceEqual(["FS"])) failures.Add($"{check}: the Sponsor card row shows [{string.Join(", ", sponsorBadges)}], expected FS");
-                if (plainBadges.Length != 0) failures.Add($"{check}: a Free row shows a badge [{string.Join(", ", plainBadges)}]");
-                var tileBadges = BadgesOf("slots-tile-names");
-                if (!tileBadges.SequenceEqual(["TN"])) failures.Add($"{check}: the Tile names row shows [{string.Join(", ", tileBadges)}], expected TN");
-                checks.Add($"{check}: the rail shows LT on the Guest row, FS on the Sponsor card, TN on the Tile names row and no badge on a Free row");
-            }
+            // rail-slot-badge-present was retired with the row cards (W4): a tile carries the slot's consequence ("will replace …", below), and
+            // the slot itself is Manage's slot column.
             // rail-tile-names-show-refused: with nobody named, Show on the Tile names row says why, inline on the row, and creates nothing.
             {
                 const string check = "rail-tile-names-show-refused";
-                var tileInstance = GraphicsPlayoutService.InstanceIdFor("slots-tile-names", "");
-                var show = Card("slots-tile-names") is { } tileCard ? Descendants(tileCard).OfType<ButtonBase>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "primary:" + tileInstance) : null;
-                if (show is null) failures.Add($"{check}: the Tile names row has no Show button");
+                // W4: the Tile names row's Show / Hide is FOR THIS SHOT's "Show names"; the core's refusal is written under it.
+                var show = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-shot-names-row" && Visible(b));
+                if (show is null) failures.Add($"{check}: FOR THIS SHOT has no Show names button for the Tile names row");
                 else
                 {
                     var before = studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.OnPreview.Count;
-                    new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Microsoft.UI.Xaml.Controls.Button)show).Invoke();
+                    if (show.Content as string != "Show names") failures.Add($"{check}: the names button reads '{show.Content}', expected Show names");
+                    await studio.GraphicsPlayout.ShowTileNamesAsync("slots-tile-names");   // the row's Show (a probe host has no control surface for the button's path)
                     await Task.Delay(300);
                     // The Show now runs through the playout gate, which re-reads the real (empty) snapshot; the probe's injected state is put back.
                     // A different revision first, so the strip signature changes and the rail redraws from the restored state.
                     studio.GraphicsPlayout.Observe(Slots(2, held: false)); await Task.Delay(100); studio.GraphicsPlayout.Observe(Slots(1, held: false)); await Task.Delay(100); page.UpdateLayout();
-                    var refusals = Card("slots-tile-names") is { } tc ? Texts(tc, "refusal").Where(Visible).Select(t => t.Text).ToArray() : [];
+                    var refusals = Texts(rail, "rail-shot-names-row-reason").Where(Visible).Select(t => t.Text).ToArray();
                     if (!refusals.Any(t => t.Contains(GraphicsPlayoutService.NobodyNamedReason))) failures.Add($"{check}: no inline refusal reads the nobody-named reason (saw [{string.Join(" | ", refusals)}])");
                     if (studio.GraphicsStrip.OnProgram.Count + studio.GraphicsStrip.OnPreview.Count != before) failures.Add($"{check}: Show on the Tile names row changed the strip");
                 }
@@ -829,10 +832,10 @@ internal static class StudioWorkspaceLayoutProbe
                 {
                     // The chip's people list and the row's: open, scrolled into view, then the rail and the row card as two pictures.
                     foreach (var e in Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().Where(x => x.Tag as string == "tile-names-chip-people")) e.IsExpanded = true;
-                    tileCard()?.StartBringIntoView();
+                    Descendants(rail).OfType<Controls.GraphicsRailShot>().FirstOrDefault()?.StartBringIntoView();   // FOR THIS SHOT (the row card is Manage's)
                     await Task.Delay(500); page.UpdateLayout();
                     await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, name + ".png"));
-                    if (tileCard() is { } cardToShoot) await ReviewImageWriter.SaveAsync(cardToShoot, Path.Combine(evidence, name + "-row.png"));
+                    // The row card itself is Manage's (hosted behind the Studio page here, not capturable); the Graphics probe owns its pictures.
                 }
                 async Task ShootChip(string name)
                 {
@@ -902,33 +905,28 @@ internal static class StudioWorkspaceLayoutProbe
                     if (!chipNames.Contains("Ada Otieno") || !chipNames.Contains("zoom:ben") && !chipNames.Any(n => n.Contains("Ben"))) failures.Add($"{check}: the chip's people list reads [{string.Join(" | ", chipNames)}], expected Ada and Ben");
                     checks.Add($"{check}: the drawn plates of the Tile names row are ONE ON AIR chip reading 'Tile names · 2 people' (not one chip per person)");
                 }
-                // rail-tile-names-minimum-width: the same list at the rail's minimum width (300) still reads and keeps its buttons.
+                // rail-tile-names-minimum-width (W4): at the rail's minimum width (300) FOR THIS SHOT (the switch, its note and Show / Hide names)
+                // stays inside the rail; the people list with Fix name… is Manage's and keeps its own width.
                 {
                     const string check = "rail-tile-names-minimum-width";
                     studio.GraphicsRailWidth = 300;
                     await Task.Delay(300); page.UpdateLayout();
                     if (Math.Abs(rail.ActualWidth - 300) > 1) failures.Add($"{check}: the rail is {rail.ActualWidth:F0} px, expected 300");
-                    foreach (var who in new[] { "ada", "ben", "chi", "dana" })
+                    var shot = Descendants(rail).OfType<Controls.GraphicsRailShot>().FirstOrDefault();
+                    if (shot is null || !Visible(shot)) failures.Add($"{check}: FOR THIS SHOT is not shown for a show with a Tile names row");
+                    else
                     {
-                        if (Fix(who) is not { } fix || !Visible(fix)) { failures.Add($"{check}: {who}'s Fix name… is not visible at 300 px"); continue; }
-                        var panel = Person(who)!;
-                        var panelRight = panel.TransformToVisual(rail).TransformPoint(new(0, 0)).X + panel.ActualWidth;
-                        // Every button of the person sits wholly inside its own row and the rail (a clipped "Hide tile nam" is a failure).
-                        foreach (var button in Descendants(panel).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible))
+                        foreach (var element in Descendants(shot).OfType<FrameworkElement>().Where(e => e is Microsoft.UI.Xaml.Controls.Button or Microsoft.UI.Xaml.Controls.ToggleSwitch or Microsoft.UI.Xaml.Controls.TextBlock).Where(Visible).Where(e => e.ActualWidth > 0))
                         {
-                            var at = button.TransformToVisual(rail).TransformPoint(new(0, 0));
-                            if (at.X < -1 || at.X + button.ActualWidth > rail.ActualWidth + 1 || at.X + button.ActualWidth > panelRight + 1)
-                                failures.Add($"{check}: {who}'s '{button.Content}' leaves its row or the rail at 300 px (x {at.X:F0}..{at.X + button.ActualWidth:F0}, row ends {panelRight:F0}, rail {rail.ActualWidth:F0})");
+                            var at = element.TransformToVisual(rail).TransformPoint(new(0, 0));
+                            if (at.X < -1 || at.X + element.ActualWidth > rail.ActualWidth + 1)
+                                failures.Add($"{check}: FOR THIS SHOT's {element.GetType().Name} '{(element as Microsoft.UI.Xaml.Controls.TextBlock)?.Text ?? (element as Microsoft.UI.Xaml.Controls.ContentControl)?.Content}' leaves the rail at 300 px (x {at.X:F0}..{at.X + element.ActualWidth:F0} of {rail.ActualWidth:F0})");
                         }
                     }
-                    if (Person("ben") is { } ben && Descendants(ben).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.TransformToVisual(rail).TransformPoint(new(0, 0)).X + Math.Min(t.ActualWidth, rail.ActualWidth) > rail.ActualWidth + 1))
-                        failures.Add($"{check}: Ben's words run past the rail at 300 px");
-                    if (tileCard() is { } wide && Descendants(wide).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => t.Text.StartsWith("People ·", StringComparison.Ordinal)) is { IsTextTrimmed: true } cut)
-                        failures.Add($"{check}: the expander header '{cut.Text}' is cut off at 300 px");
                     await Shoot("rail-tile-names-300");
                     studio.GraphicsRailWidth = 380;
                     await Task.Delay(250); page.UpdateLayout();
-                    checks.Add($"{check}: at the minimum rail width (300) every person keeps a visible Fix name… button inside the rail and no line runs past it");
+                    checks.Add($"{check}: at the minimum rail width (300) FOR THIS SHOT's names switch, note and Show / Hide names stay inside the rail");
                 }
                 // rail-tile-names-keeps-rows-and-focus: a snapshot tick rewrites words in place; focus on a button survives.
                 {
@@ -989,13 +987,12 @@ internal static class StudioWorkspaceLayoutProbe
                     var armedChip = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().FirstOrDefault(t => t.Text == GraphicsOperateWords.TileNamesArmed && Visible(t));
                     var outline = armedChip is null ? null : AncestorsOf(armedChip).OfType<Microsoft.UI.Xaml.Controls.Border>().FirstOrDefault(b => b.CornerRadius.TopLeft >= 8);
                     if (outline?.BorderBrush is not SolidColorBrush armedBrush || Controls.StudioBrushes.Air is not SolidColorBrush air || armedBrush.Color != air.Color) failures.Add($"{check}: the armed chip is not outlined in the red of StudioBrushes.Air");
-                    var dots = tileCard() is { } tc ? Descendants(tc).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Where(e => e.Stroke is not null).ToArray() : [];
-                    if (dots.Length == 0) failures.Add($"{check}: the Tile names row shows no hollow armed dot");
-                    var primary = tileCard() is { } pc ? Descendants(pc).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "primary:" + GraphicsPlayoutService.InstanceIdFor(rowId, "")) : null;
-                    if (primary?.Content as string != GraphicsOperateWords.Hide) failures.Add($"{check}: the row's button reads '{primary?.Content}' while armed, expected Hide (a press hides it)");
+                    // W4: the row's own button is FOR THIS SHOT's names button; armed counts as up, so a press hides it.
+                    var namesButton = Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-shot-names-row" && Visible(b));
+                    if (namesButton?.Content as string != "Hide names") failures.Add($"{check}: FOR THIS SHOT's names button reads '{namesButton?.Content}' while armed, expected Hide names (a press hides it)");
                     await Shoot("rail-tile-names-armed-380");
                     await ShootChip("rail-tile-names-armed-chip-380");
-                    checks.Add($"{check}: with the group up and nothing drawn the chip reads 'Tile names · armed (no multi-up scene)' outlined in red, the row shows a hollow dot and Hide, and the ON AIR count says '1 armed', never on air");
+                    checks.Add($"{check}: with the group up and nothing drawn the chip reads 'Tile names · armed (nobody on screen)' outlined in red, FOR THIS SHOT offers Hide names, and the ON AIR count says '1 armed', never on air");
                 }
                 // source-menu-tile-names: the Source menu's items, rendered through the real renderer (a flyout is not capturable, so its items are hosted in a presenter).
                 {
@@ -1185,15 +1182,16 @@ internal static class StudioWorkspaceLayoutProbe
                     const string check = "rail-scene-badge-purple-only-in-interview";
                     var badgeTexts = SceneBadgeTexts("slots-headline");
                     if (!badgeTexts.SequenceEqual(["Interview"])) failures.Add($"{check}: the Headline row's scene badge reads [{string.Join(", ", badgeTexts)}], expected Interview");
-                    var more = SceneBadgeTexts("slots-sponsor");
-                    if (!more.SequenceEqual(["Interview +2"])) failures.Add($"{check}: the Sponsor card's scene badge reads [{string.Join(", ", more)}], expected 'Interview +2'");
+                    // A BRANDING row has no tile: its tie reads on Manage's Scenes button.
+                    var more = Descendants(manage).OfType<Microsoft.UI.Xaml.Controls.Button>().Select(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b))
+                        .FirstOrDefault(n => n.StartsWith(GraphicsOperateWords.Scenes + " Sponsor card: ", StringComparison.Ordinal)) ?? "";
+                    if (!more.EndsWith(": Interview +2", StringComparison.Ordinal)) failures.Add($"{check}: the Sponsor card's Scenes column reads '{more}', expected 'Interview +2'");
                     if (SceneBadgeTexts("slots-guest").Length != 0) failures.Add($"{check}: an untied row shows a scene badge");
                     var badgeText = SceneBadges("slots-headline").SelectMany(b => Descendants(b).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()).FirstOrDefault();
                     if (badgeText is null || badgeText.Foreground is not SolidColorBrush fg || Controls.StudioBrushes.SceneTie is not SolidColorBrush purple || fg.Color != purple.Color)
                         failures.Add($"{check}: the badge text is not drawn in StudioBrushes.SceneTie");
-                    if (BadgesOf("slots-headline") is not ["LT"]) failures.Add($"{check}: the slot badge is no longer first on the Headline row ([{string.Join(", ", BadgesOf("slots-headline"))}])");
                     await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-badges-interview.png"));
-                    checks.Add($"{check}: a row tied only in Interview wears a purple (StudioBrushes.SceneTie) badge reading 'Interview' after its slot badge, a three-scene tie reads 'Interview +2', and an untied row has none");
+                    checks.Add($"{check}: a SHOW tile tied only in Interview wears a purple (StudioBrushes.SceneTie) badge reading 'Interview', a three-scene tie reads 'Interview +2' (Manage's Scenes column for a BRANDING row), and an untied tile has none");
                 }
                 // rail-scene-badge-not-in-slides + scene-rename-refreshes-tie-names
                 {
@@ -1330,6 +1328,8 @@ internal static class StudioWorkspaceLayoutProbe
             }
             studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
             await Task.Delay(150); page.UpdateLayout();
+            manage.Studio = null;
+            manageRoot?.Children.Remove(manageHost); manageHost.Children.Clear();
         }
 
         // rail-row-shows-core-thumbnail (P2 Task 10): a row's Image shows the picture the core rendered for its template and fields.
@@ -1364,15 +1364,15 @@ internal static class StudioWorkspaceLayoutProbe
                 fixture.Thumbnails.Observe(thState);
                 await fixture.Thumbnails.WhenIdleAsync();
                 await Task.Delay(200); page.UpdateLayout();
-                var thControl = Descendants(rail).OfType<Controls.GraphicsPlayoutControl>().First(c => c.Mode == Controls.GraphicsPlayoutMode.Rail);
-                Microsoft.UI.Xaml.Controls.Image? ImageOf(string rowId) => thControl.RowCardForProbe(rowId) is { } card
-                    ? Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Image>().FirstOrDefault(i => i.Tag as string == "row-thumbnail") : null;
-                FrameworkElement? HostOf(string rowId) => thControl.RowCardForProbe(rowId) is { } card
-                    ? Descendants(card).OfType<FrameworkElement>().FirstOrDefault(e => e.Tag as string == "row-thumbnail-host") : null;
-                string[] all = ["guest", "headline", "overbudget", "sponsor", "web", "caption"];
+                // W4: the SHOW rows are picture tiles (16:9 pictures at the rail's tile width); the Sponsor card is a BRANDING switch, no picture.
+                Microsoft.UI.Xaml.Controls.Image? ImageOf(string rowId) => rail.TileForProbe(rowId) is { } card
+                    ? Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Image>().FirstOrDefault(i => i.Tag as string == "rail-tile-image") : null;
+                FrameworkElement? HostOf(string rowId) => rail.TileForProbe(rowId) is { } card
+                    ? Descendants(card).OfType<FrameworkElement>().FirstOrDefault(e => e.Tag as string == "rail-tile-picture") : null;
+                string[] all = ["guest", "headline", "overbudget", "web", "caption"];
                 var imagesBefore = all.Select(ImageOf).ToArray();
                 var hostSizeBefore = all.Select(id => HostOf(id) is { } h ? (h.ActualWidth, h.ActualHeight) : (0d, 0d)).ToArray();
-                var buildsBefore = thControl.CardBuildsForProbe;
+                var tilesBefore = all.Select(id => rail.TileForProbe(id)).ToArray();
                 if (imagesBefore.Any(i => i is null)) failures.Add($"{check}: a row has no thumbnail Image (rows with an Image: {imagesBefore.Count(i => i is not null)} of {all.Length})");
                 if (imagesBefore.Any(i => i?.Source is not null)) failures.Add($"{check}: a row shows a picture before the core published one");
                 // The core publishes the pictures: only those rows' Images are written.
@@ -1381,9 +1381,9 @@ internal static class StudioWorkspaceLayoutProbe
                 var guestImage = ImageOf("guest"); var guestHost = HostOf("guest");
                 if (guestImage?.Source is null) failures.Add($"{check}: the Guest row's Image.Source is null after the core published its thumbnail");
                 if (ImageOf("headline")?.Source is null) failures.Add($"{check}: the Headline row (declarative template) shows no thumbnail");
-                if (guestHost is null || Math.Abs(guestHost.ActualWidth - 64) > .5 || Math.Abs(guestHost.ActualHeight - 36) > .5) failures.Add($"{check}: the Guest thumbnail box is {guestHost?.ActualWidth:F1}x{guestHost?.ActualHeight:F1}, expected 64x36");
-                if (guestImage is null || Math.Abs(guestImage.ActualWidth - 64) > .5 || Math.Abs(guestImage.ActualHeight - 36) > .5) failures.Add($"{check}: the Guest Image is {guestImage?.ActualWidth:F1}x{guestImage?.ActualHeight:F1}, expected 64x36");
-                foreach (var none in new[] { "overbudget", "sponsor", "web", "caption" })
+                if (guestHost is null || guestHost.ActualWidth < 100 || Math.Abs(guestHost.ActualHeight - Math.Max(56, Math.Round(guestHost.ActualWidth * 9 / 16))) > 1.5) failures.Add($"{check}: the Guest picture is {guestHost?.ActualWidth:F1}x{guestHost?.ActualHeight:F1}, expected a 16:9 tile picture");
+                if (guestImage is null || guestImage.ActualWidth <= 0 || guestImage.ActualHeight <= 0) failures.Add($"{check}: the Guest Image is {guestImage?.ActualWidth:F1}x{guestImage?.ActualHeight:F1}, expected a drawn picture");
+                foreach (var none in new[] { "overbudget", "web", "caption" })
                     if (ImageOf(none)?.Source is not null) failures.Add($"{check}: row '{none}' shows a picture the core never rendered for it");
                 for (var i = 0; i < all.Length; i++)
                 {
@@ -1391,10 +1391,10 @@ internal static class StudioWorkspaceLayoutProbe
                     if (host is null || Math.Abs(host.ActualWidth - hostSizeBefore[i].Item1) > .5 || Math.Abs(host.ActualHeight - hostSizeBefore[i].Item2) > .5) failures.Add($"{check}: row '{all[i]}' thumbnail box changed size when its picture arrived (layout jumped)");
                 }
                 // In place: no card rebuilt, the same Image elements, only the rows with a picture were written.
-                if (thControl.CardBuildsForProbe != buildsBefore) failures.Add($"{check}: publishing thumbnails rebuilt {thControl.CardBuildsForProbe - buildsBefore} row card(s)");
+                for (var i = 0; i < all.Length; i++) if (!ReferenceEquals(tilesBefore[i], rail.TileForProbe(all[i]))) failures.Add($"{check}: publishing thumbnails replaced the '{all[i]}' tile");
                 for (var i = 0; i < all.Length; i++) if (!ReferenceEquals(imagesBefore[i], ImageOf(all[i]))) failures.Add($"{check}: row '{all[i]}' got a new Image element instead of an in-place Source");
                 // Kind labels on rows with no template render; no request for them.
-                var glyphs = new[] { "web", "caption" }.Select(id => thControl.RowCardForProbe(id) is { } c ? Descendants(c).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray() : []).ToArray();
+                var glyphs = new[] { "web", "caption" }.Select(id => rail.TileForProbe(id) is { } c ? Descendants(c).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Select(t => t.Text).ToArray() : []).ToArray();
                 if (!glyphs[0].Contains("WEB")) failures.Add($"{check}: the Web page row lost its WEB kind label"); if (!glyphs[1].Contains("CC")) failures.Add($"{check}: the Caption row lost its CC kind label");
                 foreach (var none in new[] { "sponsor", "web", "caption" })
                     if (fixture.RequestsFor(none) != 0) failures.Add($"{check}: the shell asked the core for a '{none}' thumbnail; it has no template render");
@@ -1404,19 +1404,165 @@ internal static class StudioWorkspaceLayoutProbe
                 if (fixture.RequestsFor("guest") != 1 || fixture.RequestsFor("headline") != 1) failures.Add($"{check}: unchanged rows were asked again (guest {fixture.RequestsFor("guest")}, headline {fixture.RequestsFor("headline")})");
                 await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-thumbnails.png"));
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "studio-rail-thumbnails-1600x900.png"));
-                checks.Add($"{check}: with the core's pictures published, the Guest and declarative rows show a 64x36 Image written in place (no card or Image rebuilt, no layout jump); rows with no template render, and a refused row, keep their placeholder and are asked at most once");
+                checks.Add($"{check}: with the core's pictures published, the Guest and declarative tiles show the picture written in place (no tile or Image rebuilt, no layout jump); rows with no template render, and a refused row, keep their placeholder and are asked at most once");
             }
             studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
             await Task.Delay(100); page.UpdateLayout();
         }
 
+        await CaptureRailDirectionAAsync(page, studio, rail, checks, failures, evidence);
+
         // Empty playlist: every section header stays; the empty state offers Add.
         if (!await studio.GraphicsLibrary.SavePlaylistAsync([], [])) failures.Add("rail: could not clear the probe playlist");
         studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
         await Task.Delay(150); page.UpdateLayout();
-        if (!rail.SectionHeadersForProbe.SequenceEqual(expectedHeaders)) failures.Add($"rail: the empty rail headers are [{string.Join(", ", rail.SectionHeadersForProbe)}]");
+        string[] emptyHeaders = [GraphicsOperateWords.OnAirHeader, GraphicsOperateWords.ShowHeader, GraphicsOperateWords.ShotLayoutsHeader];
+        if (!rail.SectionHeadersForProbe.SequenceEqual(emptyHeaders)) failures.Add($"rail: the empty rail headers are [{string.Join(", ", rail.SectionHeadersForProbe)}], expected [{string.Join(", ", emptyHeaders)}]");
+        if (!Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Where(Visible).Any(t => t.Text == "Your graphics will live here")) failures.Add("rail: the empty SHOW section does not offer the add-graphics card");
         await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-empty.png"));
-        checks.Add("rail: an empty playlist keeps all four section headers and shows the add-graphics empty state");
+        checks.Add("rail: an empty playlist shows ON AIR, SHOW (with the add-graphics card) and SHOT LAYOUTS; empty FOR THIS SHOT, BRANDING and DATA are omitted");
+    }
+
+    /// <summary>W4 Task 4.9: the assembled Direction A rail, populated (on air, cued, an amber Update, FOR THIS SHOT with one and with three people,
+    /// BRANDING, DATA) with pictures from the thumbnail fixture (the probe has no core; the fixture's mock-ups stand in for core renders), captured at
+    /// 1904x1000 and 1360x768, at 380 and the 300 px minimum (a tall page so the whole rail is in the picture) and collapsed. Checks the section
+    /// order, the tile columns and that every tile, its F-key tag and its edit button sit inside the rail at 300 px.</summary>
+    private static async Task CaptureRailDirectionAAsync(StudioWorkspace page, StudioViewModel studio, Controls.GraphicsRailControl rail, List<string> checks, List<string> failures, string evidence)
+    {
+        const string check = "rail-a-populated";
+        var fixture = new GraphicsThumbnailProbeFixture(studio) { RefuseWhenFieldsContain = "" };
+        static Dictionary<string, JsonElement> Text(string key, string value) => new(StringComparer.Ordinal) { [key] = JsonSerializer.SerializeToElement(value) };
+        var rows = new[]
+        {
+            new GraphicsPlaylistRow { Id = "a-headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Hotkey = "F1", TemplateId = "probe-title", TemplateVersion = 1, Fields = Text("title", "Rail lands in Studio today") },
+            new GraphicsPlaylistRow { Id = "a-guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", Hotkey = "F2", FollowSources = true, TemplateId = "compact-solid", TemplateVersion = 1 },
+            new GraphicsPlaylistRow { Id = "a-title", Kind = GraphicsPlaylistRow.Title, Name = "Show title", Hotkey = "F5", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "The Studio Hour") },
+            new GraphicsPlaylistRow { Id = "a-next", Kind = GraphicsPlaylistRow.Title, Name = "Coming up next: the panel on open-source broadcast tools", Hotkey = "F7", TemplateId = "centered-title", TemplateVersion = 1, Fields = Text("heading", "Coming up next") },
+            new GraphicsPlaylistRow { Id = "a-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", Hotkey = "F6" },
+            new GraphicsPlaylistRow { Id = "a-logo", Kind = GraphicsPlaylistRow.Logo, Name = "Logo", Hotkey = "F3" },
+            new GraphicsPlaylistRow { Id = "a-bug", Kind = GraphicsPlaylistRow.LiveBug, Name = "Live bug", Hotkey = "F4" },
+            new GraphicsPlaylistRow { Id = "a-sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card", Hotkey = "F8" },
+            new GraphicsPlaylistRow { Id = "a-clock", Kind = GraphicsPlaylistRow.Title, Name = "Countdown", Hotkey = "F9", Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 300 } },
+            new GraphicsPlaylistRow { Id = "a-qa", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Hotkey = "F10", Feed = GraphicsPlaylistRow.QuestionFeed },
+        };
+        string Id(string row, string source = "") => GraphicsPlayoutService.InstanceIdFor(row, source);
+        NativeGraphicsInstance Plate(string person, string label, string tileState, string variant) => new()
+        {
+            InstanceId = Id("a-names", "zoom:" + person), Label = label, TemplateId = "probe", SourceId = "zoom:" + person, Slot = GraphicsSlots.TileNames, SlotGroup = "a-names",
+            Revision = 1, ProgramRevision = 1, Visibility = "visible", Tile = new NativeGraphicsTile("probe-compact", 1, tileState, variant, tileState == "shown"),
+        };
+        NativeGraphicsState State(params NativeGraphicsInstance[] plates) => new()
+        {
+            CoreEpoch = "rail-a", SchemaVersion = 1,
+            Templates = [
+                new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility", ManifestHash = "compact-solid" },
+                new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Name = "Centered title", Family = "title", Runtime = "declarative", ManifestHash = "centered-title",
+                    Fields = [new NativeGraphicsTemplateField { Id = "heading", Type = "string" }] },
+                new NativeGraphicsTemplate { TemplateId = "probe-title", TemplateVersion = 1, Name = "Probe title", Family = "title", Runtime = "declarative", ManifestHash = "probe-title",
+                    Fields = [new NativeGraphicsTemplateField { Id = "title", Type = "string", Default = JsonSerializer.SerializeToElement("") }] }],
+            Instances =
+            [
+                // On air with an edit not on Program yet (amber Update), the logo on air, the show title and the sponsor cued.
+                new NativeGraphicsInstance { InstanceId = Id("a-headline"), Label = "Headline", TemplateId = "probe-title", TemplateVersion = 1, ProgramTemplateVersion = 1, Revision = 3, ProgramRevision = 3, Visibility = "visible",
+                    ProgramFields = new NativeGraphicsFields { Title = "Rail lands in Studio" } } is var headline ? headline with { ProgramAnimations = headline.Animations, ProgramStyle = headline.Style } : null!,
+                new NativeGraphicsInstance { InstanceId = Id("a-logo"), Label = "Logo", TemplateId = "probe", Revision = 1, ProgramRevision = 1, Visibility = "visible" },
+                new NativeGraphicsInstance { InstanceId = Id("a-title"), Label = "Show title", TemplateId = "centered-title", TemplateVersion = 1, Revision = 1, CueRevision = 1, Visibility = "hidden" },
+                new NativeGraphicsInstance { InstanceId = Id("a-sponsor"), Label = "Sponsor card", TemplateId = "probe", Revision = 1, CueRevision = 1, Visibility = "hidden" },
+                .. plates,
+            ],
+        };
+        GraphicsTileNameCandidate[] people =
+        [
+            new("zoom:ada", 1, true, false, "Ada Otieno", "Head of Product", null),
+            new("zoom:ben", 2, true, false, "Ben Achterberg", "Producer", null),
+            new("zoom:chi", 3, true, false, "Chi Nwosu", "Engineer", null),
+        ];
+        NativeGraphicsInstance[] three = [Plate("ada", "Tile names · Ada Otieno", "shown", "compact"), Plate("ben", "Tile names · Ben Achterberg", "shown", "compact"), Plate("chi", "Tile names · Chi Nwosu", "too-small", "")];
+        NativeGraphicsInstance[] one = [Plate("ada", "Tile names · Ada Otieno", "shown", "full")];
+        var originalWidth = studio.GraphicsRailWidth;
+        async Task Settle(int ms = 250) { await Task.Delay(ms); page.UpdateLayout(); }
+        async Task Show(NativeGraphicsInstance[] plates, IReadOnlyList<GraphicsTileNameCandidate> who)
+        {
+            var state = fixture.Publish(State(plates));
+            studio.GraphicsPlayout.Observe(state);
+            studio.GraphicsWorkspace.Observe(state);   // production feeds both from the one snapshot (the tiles read the workspace's state)
+            fixture.Thumbnails.Observe(state);
+            await Settle(250);
+            // After the strip tick: the view model's own roster sync has nothing to say in this probe (as in the Tile names checks).
+            studio.GraphicsPlayout.ObserveTileNames(who);
+            await Settle(300);
+            var shot = Descendants(rail).OfType<Controls.GraphicsRailShot>().FirstOrDefault();
+            if (shot is null || shot.PeopleForProbe.Count != who.Count(p => plates.Any(i => i.SourceId == p.SourceId)))
+                failures.Add($"{check}: FOR THIS SHOT lists [{string.Join(", ", shot?.PeopleForProbe ?? [])}] for {who.Count} people on the Program shot");
+        }
+        try
+        {
+            fixture.Pending(State(three));
+            if (!await studio.GraphicsLibrary.SavePlaylistAsync(rows, [new ShotLayout { Id = "a-open", Name = "Open", RowIds = ["a-title"], Hotkey = ShotLayout.HotkeyPrefix + "1" }]))
+            { failures.Add($"{check}: could not seed the playlist: {studio.GraphicsLibrary.Status}"); return; }
+            studio.GraphicsRailWidth = 380; studio.ShowGraphicsPanel = true;
+            studio.GraphicsPlayout.Observe(State(three)); fixture.Thumbnails.Observe(State(three));
+            fixture.Thumbnails.Request(studio.GraphicsLibrary.Document.Playlist);
+            await fixture.Thumbnails.WhenIdleAsync();
+            await Show(three, people);
+            await fixture.Thumbnails.WhenIdleAsync();
+            await Show(three, people);
+
+            string[] expected = [GraphicsOperateWords.OnAirHeader, GraphicsOperateWords.ForThisShotHeader, GraphicsOperateWords.ShowHeader, GraphicsOperateWords.BrandingHeader,
+                GraphicsOperateWords.DataHeader, GraphicsOperateWords.ShotLayoutsHeader];
+            if (!rail.SectionHeadersForProbe.SequenceEqual(expected)) failures.Add($"{check}: headers are [{string.Join(", ", rail.SectionHeadersForProbe)}], expected [{string.Join(", ", expected)}]");
+            var tileIds = rail.TilesForProbe.Select(t => t.RowId).ToArray();
+            if (!tileIds.SequenceEqual(["a-headline", "a-guest", "a-title", "a-next"]))
+                failures.Add($"{check}: SHOW tiles are [{string.Join(", ", tileIds)}], expected Headline, Guest name, Show title, Coming up next (Tile names, branding and data rows have no tile)");
+            if (rail.TileForProbe("a-headline") is { } air && Descendants(air).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Tag as string == "rail-tile-update") is not { Visibility: Visibility.Visible })
+                failures.Add($"{check}: the Headline tile with an edit not on Program shows no amber Update");
+
+            // The whole rail (tall page), FOR THIS SHOT with three people, at the default width and at the 300 px minimum.
+            foreach (var width in new[] { 380, 300 })
+            {
+                studio.GraphicsRailWidth = width;
+                page.Width = 3840; page.Height = 2160;
+                await Settle(400);
+                if (rail.TileColumnsForProbe != 2) failures.Add($"{check}: {rail.TileColumnsForProbe} tile columns at {width} px, expected 2");
+                foreach (var tile in rail.TilesForProbe.Where(Visible))
+                {
+                    foreach (var part in Descendants(tile).OfType<FrameworkElement>().Where(e => e.Tag is "row-hotkey" or "rail-tile-edit").Append(tile).Where(Visible).Where(e => e.ActualWidth > 0))
+                    {
+                        var at = part.TransformToVisual(rail).TransformPoint(new(0, 0));
+                        if (at.X < -1 || at.X + part.ActualWidth > rail.ActualWidth + 1) failures.Add($"{check}: tile '{tile.RowId}' part '{part.Tag}' leaves the rail at {width} px (x {at.X:F0}..{at.X + part.ActualWidth:F0} of {rail.ActualWidth:F0})");
+                    }
+                }
+                await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, $"rail-a-{width}.png"));
+            }
+            // FOR THIS SHOT with one person (a solo shot: the full plate).
+            studio.GraphicsRailWidth = 380;
+            await Show(one, [people[0]]);
+            await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-a-380-one-person.png"));
+            await Show(three, people);
+            // The Studio page at the review sizes.
+            foreach (var (w, h) in new[] { (1904, 1000), (1360, 768) })
+            {
+                page.Width = w; page.Height = h;
+                await Settle(400);
+                CheckRailFits(page, rail, failures, $"rail-a {w}x{h}");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, $"rail-a-{w}x{h}.png"));
+            }
+            studio.ShowGraphicsPanel = false;
+            await Settle(300);
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "rail-a-collapsed-1360x768.png"));
+            studio.ShowGraphicsPanel = true;
+            await Settle(200);
+            checks.Add($"{check}: a populated Direction A rail reads ON AIR, FOR THIS SHOT, SHOW, BRANDING, DATA, SHOT LAYOUTS; SHOW holds the four SHOW rows as tiles in two columns at 380 and 300 px with every tile, F-key tag and edit button inside the rail; the on-air tile with an edit not on Program offers the amber Update; captures rail-a-380/300, one person, 1904x1000, 1360x768, collapsed");
+        }
+        finally
+        {
+            studio.GraphicsRailWidth = originalWidth;
+            page.Width = 1600; page.Height = 900;
+            studio.GraphicsPlayout.ObserveTileNames([]);
+            studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
+            studio.GraphicsWorkspace.Observe(new NativeGraphicsState { CoreEpoch = "rail-probe" });
+            await Settle(150);
+        }
     }
 
     /// <summary>P6 Back: the nav bar with the Back button visible (longest label) keeps its height, contains the button,

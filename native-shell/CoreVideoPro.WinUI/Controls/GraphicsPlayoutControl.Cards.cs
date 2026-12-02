@@ -177,7 +177,7 @@ public sealed partial class GraphicsPlayoutControl
                 dot.Fill = DotBrush(state);
                 // Armed is a hollow red dot: up, but not on air.
                 dot.Stroke = state == AirState.Armed ? StudioBrushes.Air : null; dot.StrokeThickness = state == AirState.Armed ? 1.5 : 0;
-                ToolTipService.SetToolTip(dot, state == AirState.Armed ? "Armed: the tile names are up but nothing is drawn yet (no multi-up scene). Not on air." : null);
+                ToolTipService.SetToolTip(dot, state == AirState.Armed ? "Armed: the tile names are up but nothing is drawn yet (nobody on screen to name: no multi-up tile and no solo shot). Not on air." : null);
             }
             ApplyButtons(instance, state, playout.IsPending(instance.InstanceId));
             instance.Shown = state;

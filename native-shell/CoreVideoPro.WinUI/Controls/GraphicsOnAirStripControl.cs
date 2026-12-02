@@ -422,7 +422,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             // Armed: a press hides it (a toggle treats armed as up), so the chip's one button is Hide.
             var hide = GraphicsRailLook.Button(GraphicsOperateWords.Hide); view.Gated.Add(hide);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " tile names");
-            ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet; they are waiting for a multi-up scene.");
+            ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet: nobody is on screen to name (no multi-up tile and no solo shot).");
             hide.Click += async (_, _) => { if (!Inert(hide)) await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
             buttons.Children.Add(hide);
         }
@@ -452,7 +452,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         chip.Child = grid;
         if (onAir) ContextMenuRenderer.Attach(chip, () => ChipMenuItems(view.Item), menuItem => RunChipMenuAsync(view.Item, menuItem, chip));
         ToolTipService.SetToolTip(lines, group
-            ? (isArmed ? "Tile names are up but nothing is drawn: there is no multi-up scene on Program. Not on air." : "One name plate per person in this multi-up scene. Hide takes them all down.")
+            ? (isArmed ? "Tile names are up but nothing is drawn: nobody is on screen to name on Program (no multi-up tile and no solo shot). Not on air." : "One name plate per person on screen: a compact plate per tile, or the full plate in a solo shot. Hide takes them all down.")
             : $"{item.Label} · {item.InstanceId} · r{item.Revision} · {item.Visibility}" + (item.AutoOutArmed ? " · hides automatically" : ""));
         return view;
     }

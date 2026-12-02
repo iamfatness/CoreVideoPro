@@ -141,13 +141,24 @@ internal sealed class GraphicsRailShotBehavior
 
     /// <summary>The names switch: edits the scene's Tile names tie and nothing else. Returns when the save finished; the caller rewrites the
     /// switch from the document afterwards (the snap-back when this was refused).</summary>
+    /// <summary>A second press while the first save runs is ignored (the switch is disabled meanwhile and snaps to the document afterwards).</summary>
     public async Task SetNamesAsync(string sceneId, bool on)
     {
+        if (SwitchBusy) return;
         SwitchNotice = "";
         if (SetSceneNames is not { } set) { SwitchNotice = "The rail is not attached."; return; }
+        SwitchBusy = true;
         try { await set(sceneId, on); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { SwitchNotice = ex.Message.Length > 0 ? ex.Message : "Refused."; }
+        finally { SwitchBusy = false; }
     }
+
+    /// <summary>The names switch's save is running.</summary>
+    public bool SwitchBusy { get; private set; }
+
+    /// <summary>Enter or Space on a focused person row presses its button (a held key does not repeat).</summary>
+    public static bool PressesRow(Windows.System.VirtualKey key, bool wasKeyDown) =>
+        !wasKeyDown && key is Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space;
 
     private void SetNotice(string key, string text) { if (text.Length == 0) _notices.Remove(key); else _notices[key] = text; }
 }
@@ -175,7 +186,7 @@ internal sealed class GraphicsRailShot : UserControl
     private readonly TextBlock _note = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-note" };
     private readonly TextBlock _switchReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-switch-reason" };
     private readonly Button _namesRow = GraphicsRailLook.Button("Show names");
-    private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-names-row-reason" };
     private StudioViewModel? _attached;
     private GraphicsWorkspaceLibrary? _library;
     private GraphicsRefusalWatcher? _refusals;
@@ -188,6 +199,7 @@ internal sealed class GraphicsRailShot : UserControl
     {
         public required string SourceId { get; init; }
         public required Border Frame { get; init; }
+        public required GraphicsRailShotPersonHost Host { get; init; }
         public required Image Picture { get; init; }
         public required TextBlock Initial { get; init; }
         public required TextBlock Name { get; init; }
@@ -210,8 +222,9 @@ internal sealed class GraphicsRailShot : UserControl
         {
             if (_syncing || _attached is null || _sceneId.Length == 0) return;
             var on = _switch.IsOn;
-            await _behavior.SetNamesAsync(_sceneId, on);
-            Refresh(); // the document's state, not the click: a refused edit snaps back here
+            var task = _behavior.SetNamesAsync(_sceneId, on);
+            Refresh(); // greys the switch while the save runs (a second flick is ignored)
+            try { await task; } finally { Refresh(); } // the document's state, not the click: a refused edit snaps back here
         };
         _namesRow.Tag = "rail-shot-names-row";
         _namesRow.Click += async (_, _) =>
@@ -224,21 +237,27 @@ internal sealed class GraphicsRailShot : UserControl
         var line = new Grid { ColumnSpacing = 8 };
         line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         line.Children.Add(_switchLabel); Grid.SetColumn(_switch, 1); line.Children.Add(_switch);
+        // One compact card (W4 assembly): the switch line, then the note beside Show / Hide names, then any refusal; the SHOW tiles stay in view.
+        _namesRow.MinHeight = 24; _namesRow.Padding = new Thickness(8, 1, 8, 2); _namesRow.FontSize = GraphicsRailLook.SecondarySize; _namesRow.VerticalAlignment = VerticalAlignment.Center;
+        var noteLine = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 2, 0, 0) };
+        noteLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); noteLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _note.VerticalAlignment = VerticalAlignment.Center;
+        noteLine.Children.Add(_note); Grid.SetColumn(_namesRow, 1); noteLine.Children.Add(_namesRow);
         var switchBox = new Border
         {
             CornerRadius = new CornerRadius(GraphicsRailLook.ControlRadius), BorderThickness = new Thickness(1), BorderBrush = StudioBrushes.Border, Background = StudioBrushes.Surface,
-            Padding = new Thickness(GraphicsRailLook.CardPadX, 4, GraphicsRailLook.CardPadX, 6), Tag = "rail-shot-switch-box",
-            Child = new StackPanel { Children = { line, _note, _switchReason } },
+            Padding = new Thickness(GraphicsRailLook.CardPadX, 2, GraphicsRailLook.CardPadX, 6), Tag = "rail-shot-switch-box",
+            Child = new StackPanel { Children = { line, noteLine, _switchReason, _namesRowReason } },
         };
-        var root = new StackPanel { Spacing = GraphicsRailLook.HeaderGap };
-        root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(switchBox); root.Children.Add(_namesRow); root.Children.Add(_namesRowReason);
+        var root = new StackPanel { Spacing = GraphicsRailLook.CardGap };
+        root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(switchBox);
         Content = root;
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
     }
 
     internal bool IsAttachedForProbe => _attached is not null;
     internal string SummaryForProbe => _summary.Text;
-    internal IReadOnlyList<string> PeopleForProbe => [.. _list.Children.OfType<Border>().Select(b => (string)b.Tag)];
+    internal IReadOnlyList<string> PeopleForProbe => [.. _list.Children.OfType<GraphicsRailShotPersonHost>().Select(b => (string)b.Tag)];
 
     // ---- lifecycle ----------------------------------------------------------------------------
     private void OnStudioChanged(object? studio) { if (studio is null) Detach(); else Attach(); }
@@ -304,24 +323,24 @@ internal sealed class GraphicsRailShot : UserControl
 
         // Rows: keyed by source id, inserted / removed / moved in place; a person who stayed is the same element.
         var sync = _rows.Sync(shot.Keys);
-        foreach (var gone in sync.Removed) { var el = _list.Children.OfType<Border>().FirstOrDefault(b => (string)b.Tag == gone); if (el is not null) _list.Children.Remove(el); }
+        foreach (var gone in sync.Removed) { var el = _list.Children.OfType<GraphicsRailShotPersonHost>().FirstOrDefault(b => (string)b.Tag == gone); if (el is not null) _list.Children.Remove(el); }
         var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as UIElement;
         for (var index = 0; index < sync.Rows.Count; index++)
         {
             var row = sync.Rows[index];
-            var at = _list.Children.IndexOf(row.Frame);
-            if (at < 0) _list.Children.Insert(Math.Min(index, _list.Children.Count), row.Frame);
+            var at = _list.Children.IndexOf(row.Host);
+            if (at < 0) _list.Children.Insert(Math.Min(index, _list.Children.Count), row.Host);
             else if (at != index) _list.Children.Move((uint)at, (uint)Math.Min(index, _list.Children.Count - 1));
             WriteRow(row, _people.First(p => p.SourceId == row.SourceId));
         }
-        if (focused is not null && focused.FocusState == FocusState.Unfocused && _rows.All.Any(r => ReferenceEquals(r.Button, focused))) focused.Focus(FocusState.Programmatic);
+        if (focused is not null && focused.FocusState == FocusState.Unfocused && _rows.All.Any(r => ReferenceEquals(r.Button, focused) || ReferenceEquals(r.Host, focused))) focused.Focus(FocusState.Programmatic);
         _list.Visibility = sync.Rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         // The switch reads the document; a refusal's reason sits under it.
         _syncing = true;
         try { if (_switch.IsOn != namesOn) _switch.IsOn = namesOn; }
         finally { _syncing = false; }
-        _switch.IsEnabled = _sceneId.Length > 0;
+        _switch.IsEnabled = _sceneId.Length > 0 && !_behavior.SwitchBusy;
         Set(_note, GraphicsRailShotBehavior.NamesNote(sceneName));
         SetReason(_switchReason, _behavior.SwitchNotice);
 
@@ -331,7 +350,8 @@ internal sealed class GraphicsRailShot : UserControl
         if (_namesRow.Content as string != label) _namesRow.Content = label;
         _namesRow.IsEnabled = !_behavior.NamesRowBusy;
         AutomationProperties.SetName(_namesRow, label + " (Tile names)");
-        SetReason(_namesRowReason, _behavior.NamesRowNotice);
+        // The press's own failure, else the core's refusal of the row verbatim (a Show from a hotkey or Companion refused for the same reason).
+        SetReason(_namesRowReason, _behavior.NamesRowNotice is { Length: > 0 } notice ? notice : tileRow is null ? "" : playout.Refusal(tileRow.Id) ?? "");
     }
 
     private PersonRow BuildRow(string sourceId)
@@ -357,14 +377,18 @@ internal sealed class GraphicsRailShot : UserControl
             Tag = sourceId, Child = grid, CornerRadius = new CornerRadius(GraphicsRailLook.ControlRadius), BorderThickness = new Thickness(1), BorderBrush = StudioBrushes.Border,
             Background = StudioBrushes.Surface, Padding = new Thickness(GraphicsRailLook.CardPadX, 6, GraphicsRailLook.CardPadX, 6),
         };
-        AutomationProperties.SetAutomationId(frame, "rail-shot-" + sourceId);
-        var row = new PersonRow { SourceId = sourceId, Frame = frame, Picture = picture, Initial = initial, Name = name, Title = title, State = state, Button = button };
-        button.Click += async (_, _) =>
+        var host = new GraphicsRailShotPersonHost { Content = frame, Tag = sourceId };
+        AutomationProperties.SetAutomationId(host, "rail-shot-" + sourceId);
+        var row = new PersonRow { SourceId = sourceId, Frame = frame, Host = host, Picture = picture, Initial = initial, Name = name, Title = title, State = state, Button = button };
+        async Task Press()
         {
+            if (!row.Button.IsEnabled || row.Button.Visibility != Visibility.Visible) return;
             var task = _behavior.PressAsync(row.Person);
             Refresh(); // greys the button while the action is in flight
             try { await task; } finally { Refresh(); }
-        };
+        }
+        button.Click += async (_, _) => await Press();
+        host.Press = Press;
         return row;
     }
 
@@ -390,7 +414,7 @@ internal sealed class GraphicsRailShot : UserControl
             if (row.Button.Content as string != label) row.Button.Content = label;
             row.Button.IsEnabled = !_behavior.IsBusy(person.SourceId);
             AutomationProperties.SetName(row.Button, GraphicsRailShotBehavior.AutomationName(person, button));
-            AutomationProperties.SetName(row.Frame, display + ", " + state);
+            AutomationProperties.SetName(row.Host, display + ", " + state);
         }
         WritePicture(row);
     }
@@ -432,4 +456,34 @@ internal sealed class GraphicsRailShot : UserControl
         var wanted = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (block.Visibility != wanted) block.Visibility = wanted;
     }
+}
+
+/// <summary>A FOR THIS SHOT person row as one keyboard stop (carry-over from 4.7): Enter or Space presses the row's button (Show name / Hide /
+/// Fix name…), a held key does not repeat, and UI Automation's Invoke does the same, so screen readers and automation can drive it (the
+/// owner rules out synthetic input). Its name is the person's name and state (set by the section).</summary>
+internal sealed class GraphicsRailShotPersonHost : UserControl
+{
+    public Func<Task>? Press { get; set; }
+    public GraphicsRailShotPersonHost() { IsTabStop = true; UseSystemFocusVisuals = true; KeyDown += OnKeyDown; }
+
+    private void OnKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.OriginalSource is not GraphicsRailShotPersonHost) return; // Enter / Space on the inner button belong to that button
+        if (!GraphicsRailShotBehavior.PressesRow(e.Key, e.KeyStatus.WasKeyDown)) { if (e.Key is Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) e.Handled = true; return; }
+        e.Handled = true;
+        _ = Press?.Invoke();
+    }
+
+    internal Task InvokeForAutomation() => Press?.Invoke() ?? Task.CompletedTask;
+    protected override Microsoft.UI.Xaml.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new GraphicsRailShotPersonPeer(this);
+}
+
+internal sealed class GraphicsRailShotPersonPeer(GraphicsRailShotPersonHost host) : Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer(host),
+    Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider
+{
+    protected override Microsoft.UI.Xaml.Automation.Peers.AutomationControlType GetAutomationControlTypeCore() => Microsoft.UI.Xaml.Automation.Peers.AutomationControlType.Button;
+    protected override string GetClassNameCore() => nameof(GraphicsRailShotPersonHost);
+    protected override object GetPatternCore(Microsoft.UI.Xaml.Automation.Peers.PatternInterface pattern) =>
+        pattern == Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke ? this : base.GetPatternCore(pattern);
+    public void Invoke() => _ = host.InvokeForAutomation();
 }

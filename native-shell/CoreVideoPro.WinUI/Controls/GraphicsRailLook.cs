@@ -38,6 +38,33 @@ internal static class GraphicsRailLook
         _ => StudioBrushes.Border,
     };
 
+    /// <summary>One rail section below ON AIR (W4): a hairline on top, then the section's header and body.</summary>
+    public static Border Section(UIElement body) => new()
+    {
+        BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, SectionGap - 6, 0, 0), Child = body,
+    };
+
+    /// <summary>A section header line (W4, mockup Direction A): the mono header the probe reads (Tag "section-header"), a muted note beside it
+    /// ("follows Program", "stays up") and optional actions on the right.</summary>
+    public static Grid SectionHeader(string title, string note, params UIElement[] actions)
+    {
+        var line = new Grid { ColumnSpacing = 8, MinHeight = 22 };
+        line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        line.Children.Add(GraphicsOnAirStripControl.SectionHeader(title, StudioBrushes.Muted));
+        if (note.Length > 0)
+        {
+            var text = new TextBlock { Text = note, FontSize = SecondarySize, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Tag = "section-note" };
+            Grid.SetColumn(text, 1); line.Children.Add(text);
+        }
+        for (var i = 0; i < actions.Length; i++)
+        {
+            line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            Grid.SetColumn((FrameworkElement)actions[i], 2 + i); line.Children.Add(actions[i]);
+        }
+        return line;
+    }
+
     /// <summary>The rail's one button: a filled Studio control plate with a hairline, 26 px tall.</summary>
     public static Button Button(string label) => Restyle(new Button { Content = label });
 

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
@@ -57,6 +58,25 @@ public sealed partial class StudioViewModel
         set { if (SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(value))) SaveProductionOutputPreferences(); }
     }
 
+    private bool _graphicsRailStepKeyEnabled;
+
+    /// <summary>W4 step key: Ctrl+Space steps through the rail's SHOW tiles (<c>graphics.show.next</c>). Off by default; the rail title menu turns
+    /// it on. An operator UI preference persisted with the production preferences. The control action works whether or not the key is on.</summary>
+    public bool GraphicsRailStepKeyEnabled
+    {
+        get => _graphicsRailStepKeyEnabled;
+        set { if (SetProperty(ref _graphicsRailStepKeyEnabled, value)) SaveProductionOutputPreferences(); }
+    }
+
+    /// <summary>The one step state for the hotkey, the rail and the control API (the next press continues where the last one stopped).</summary>
+    internal GraphicsShowStepper GraphicsShowStepper { get; } = new();
+
+    /// <summary>One step through the Show list (<c>graphics.show.next</c>). <paramref name="invoke"/> runs each row toggle on the caller's path.
+    /// Refused while the core reconnects; the result line goes to the rail footer.</summary>
+    internal Task<ControlInvokeResult> StepGraphicsShowAsync(Func<string, object?[], Task<ControlInvokeResult>> invoke) =>
+        GraphicsShowStepper.StepAsync(new GraphicsShowStepContext(GraphicsPlayout.Playlist, rowId => GraphicsPlayout.ToggleUp(rowId).Count > 0,
+            GraphicsRailBlockedReason, invoke, GraphicsPlayout.ReportStatus));
+
     private string _graphicsRailBlockedReason = "";
 
     /// <summary>Why every Studio graphics rail control is disabled ("" when the core is healthy). Spec 6.1:
@@ -71,8 +91,9 @@ public sealed partial class StudioViewModel
     internal void ObserveGraphicsRailCoreReady() => SetProperty(ref _graphicsRailBlockedReason, "", nameof(GraphicsRailBlockedReason));
 
     /// <summary>Restore the rail from saved preferences without writing them back.</summary>
-    internal void RestoreGraphicsRail(bool? show, double? width)
+    internal void RestoreGraphicsRail(bool? show, double? width, bool stepKey = false)
     {
+        SetProperty(ref _graphicsRailStepKeyEnabled, stepKey, nameof(GraphicsRailStepKeyEnabled));
         SetProperty(ref _showGraphicsPanel, show ?? true, nameof(ShowGraphicsPanel));
         SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(width), nameof(GraphicsRailWidth));
     }

@@ -87,7 +87,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.show.export", "graphics.show.import", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
-        "graphics.row.toggle", "graphics.row.update", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
+        "graphics.row.toggle", "graphics.row.update", "graphics.show.next", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
         "graphics.tileNames.fixName", "graphics.tileNames.person.set",
         "audio.zoomMode.set", "audio.monitor.set", "audio.monitor.volume", "audio.route.set", "audio.masterLimiter.set",
         "audio.mastering.set", "audio.mastering.target", "audio.vst.scan",
@@ -734,6 +734,9 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 if (shown.Accepted && row.HasVariants) _lastShownVariant[rowId] = entry!.SourceId;
                 return GraphicsResult(shown);
             }
+            case GraphicsPlayoutActions.ShowNext:
+                // W4 step key: each step runs this surface's own row toggle (never confirms, like every API call).
+                return await _vm.StepGraphicsShowAsync((id, a) => InvokeAsync(id, a, CancellationToken.None)).ConfigureAwait(true);
             case "graphics.row.update":
                 if (_vm.GraphicsPlayout.Row(Str(args, 0)) is null) return RowNotFound(Str(args, 0));
                 return GraphicsResult(await _vm.GraphicsPlayout.UpdateRowOnAirAsync(Str(args, 0)).ConfigureAwait(true));
