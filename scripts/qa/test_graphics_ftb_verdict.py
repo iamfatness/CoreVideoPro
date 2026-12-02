@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 
 import numpy as np
 
@@ -86,8 +87,12 @@ def write_capture(directory, stem, frames, fourcc='BGRA', start_seconds=100.0, d
     return str(directory / f'{stem}{suffix}')
 
 
+OUTPUT_NAMES = ('NDI Program', 'NDI key', 'Program recording', 'Stream')
+FPS_ALL = [{'name': name, 'fps': '60/1'} for name in OUTPUT_NAMES]
+
+
 def intervals(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, (20, 40, 60, 14)),), transitions=(), offsets=None,
-              edges=None):
+              edges=None, outputs=None):
     """Parsed intervals. edges defaults to one edge per window boundary
     (ftbOn/ftbOff, show/hide), standing in for the drill's action times."""
     if edges is None:
@@ -97,7 +102,8 @@ def intervals(ftb_steady=((101.0, 102.0),), graphic_on=((100.5, 101.0, (20, 40, 
            'graphicOn': [{'start': s, 'end': e, 'bounds': {'x': b[0], 'y': b[1], 'width': b[2], 'height': b[3]}}
                          for s, e, b in graphic_on],
            'edges': [{'at': at, 'kind': kind} for at, kind in edges],
-           'transitions': [{'start': s, 'end': e} for s, e in transitions]}
+           'transitions': [{'start': s, 'end': e} for s, e in transitions],
+           'outputs': FPS_ALL if outputs is None else outputs}
     if offsets:
         doc['offsets'] = offsets
     return ftb.parse_intervals(doc)
@@ -349,8 +355,10 @@ class CommandLine(unittest.TestCase):
         self.dir = pathlib.Path(self.tmp.name)
         doc = {'schema': ftb.INTERVALS_SCHEMA, 'ftbSteady': [{'start': 101.0, 'end': 102.0}],
                'graphicOn': [{'start': 100.5, 'end': 101.0,
-                              'bounds': {'x': 20, 'y': 40, 'width': 60, 'height': 14}}]}
+                              'bounds': {'x': 20, 'y': 40, 'width': 60, 'height': 14}}],
+               'outputs': FPS_ALL}
         (self.dir / 'intervals.json').write_text(json.dumps(doc))
+        self.doc = doc
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -699,7 +707,7 @@ class Coverage(unittest.TestCase):
         pathlib.Path(path).write_text(''.join(json.dumps(dict(r, frameRateN=60, frameRateD=1)) + '\n' for r in rows))
         row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
-        self.assertIn('gap', row['reason'])
+        self.assertIn('timestamps run at 30.000 fps', row['reason'])
 
     def test_key_hole_in_graphic_window_is_not_judged(self):
         frames, times = without(key_frames(), {40})
@@ -714,6 +722,121 @@ class Coverage(unittest.TestCase):
                             intervals(**STANDARD))
         self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
         self.assertIn('ends at', row['reason'])
+
+
+class ExpectedRate(unittest.TestCase):
+    """N1: coverage runs on the EXPECTED period; the measured rate must match it within 1 %."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def thirty_fps(self, declare=None):
+        frames = program_frames()[::2]
+        times = [100.0 + i / FPS for i in range(0, 180, 2)]
+        path = pathlib.Path(write_capture(self.dir, f'thirty{declare}', frames, times=times, suffix='.ndjson'))
+        if declare:
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            path.write_text(''.join(json.dumps(dict(r, frameRateN=declare[0], frameRateD=declare[1])) + '\n'
+                                    for r in rows))
+        return str(path)
+
+    def test_thirty_fps_capture_judged_against_sixty_is_not_judged(self):
+        # Uniform 30 fps, judged by its own period, would have been 30 present frames per 30 expected: a PASS.
+        row = ftb.judge_program('NDI Program', self.thirty_fps(), intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+        self.assertIn('timestamps run at 30.000 fps; expected 60', row['reason'])
+        row = ftb.judge_program('NDI Program', self.thirty_fps((30, 1)), intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+        self.assertIn('receiver metadata (frameRateN/D) declares 30.000 fps', row['reason'])
+
+    def test_thirty_fps_capture_passes_only_against_an_expected_thirty(self):
+        outputs = [{'name': 'NDI Program', 'fps': '30/1'}]
+        row = ftb.judge_program('NDI Program', self.thirty_fps((30, 1)), intervals(**STANDARD, outputs=outputs))
+        self.assertEqual(row['status'], ftb.PASS, row)
+        self.assertEqual(row['coverage'][0]['expected'], 30)
+
+    def test_declared_thirty_with_sixty_fps_timestamps_is_not_judged(self):
+        with self.assertRaisesRegex(ftb.NotJudged, r'the container \(r_frame_rate\) declares 30.000 fps'):
+            ftb.check_rate(Fraction(60), Fraction(30), 'the container (r_frame_rate)', [i / 60 for i in range(120)])
+        self.assertAlmostEqual(ftb.check_rate(Fraction(60), Fraction(60), 'c', [i / 60 for i in range(120)]), 1 / 60)
+
+    def test_rows_disagreeing_on_the_rate_are_not_judged(self):
+        path = pathlib.Path(write_capture(self.dir, 'mixed', program_frames(), suffix='.ndjson'))
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        path.write_text(''.join(json.dumps(dict(r, frameRateN=60 if r['index'] < 90 else 30, frameRateD=1)) + '\n'
+                                for r in rows))
+        row = ftb.judge_program('NDI Program', str(path), intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+        self.assertIn('disagree on the frame rate: 30/1, 60/1', row['reason'])
+
+    def test_rate_within_one_percent_only(self):
+        times = [i / 60 for i in range(120)]
+        ftb.check_rate(Fraction(60000, 1001), None, 'c', times)          # 59.94 vs 60: 0.1 %
+        with self.assertRaisesRegex(ftb.NotJudged, 'more than 1 % apart'):
+            ftb.check_rate(Fraction(59), None, 'c', times)                # 1.7 %
+
+    def test_no_expected_rate_is_not_judged(self):
+        path = write_capture(self.dir, 'p', program_frames(), suffix='.ndjson')
+        row = ftb.judge_program('NDI Program', path, intervals(**STANDARD, outputs=[]))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED)
+        self.assertIn('no expected frame rate', row['reason'])
+        key = write_capture(self.dir, 'k', key_frames(), suffix='.ndjson')
+        self.assertIn('no expected frame rate', ftb.judge_key(key, intervals(**STANDARD, outputs=[]))['reason'])
+
+    def test_bad_outputs_entries_are_rejected(self):
+        for outputs in ([{'name': 'NDI key', 'fps': 60}], [{'name': 'NDI key', 'fps': '0/1'}],
+                        [{'name': 'NDI key', 'fps': 'sixty'}], [{'fps': '60/1'}],
+                        [{'name': 'NDI key', 'fps': '60/1'}, {'name': 'NDI key', 'fps': '30/1'}]):
+            with self.assertRaises(ValueError):
+                intervals(**STANDARD, outputs=outputs)
+
+    def test_any_backwards_step_is_not_judged(self):
+        times = [100.0 + i / FPS for i in range(180)]
+        times[80], times[81] = times[81], times[80]      # swapped: one step back by a whole period
+        path = write_capture(self.dir, 'back', program_frames(), times=times, suffix='.ndjson')
+        row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)  # the 2-period step before it is caught first
+        tiny = [100.0 + i / FPS for i in range(180)]
+        tiny[81] = tiny[80] - 0.0001                     # far under half a period: no longer a "repeat"
+        path = write_capture(self.dir, 'tiny', program_frames(), times=tiny, suffix='.ndjson')
+        row = ftb.judge_program('NDI Program', path, intervals(**STANDARD))
+        self.assertEqual(row['status'], ftb.NOT_JUDGED, row)
+        self.assertIn('goes backwards', row['reason'])
+
+    def test_cli_fps_for_a_single_output_run_only(self):
+        doc = {'schema': ftb.INTERVALS_SCHEMA, 'ftbSteady': [{'start': 101.0, 'end': 102.0}],
+               'graphicOn': [{'start': 100.5, 'end': 101.0, 'bounds': {'x': 20, 'y': 40, 'width': 60, 'height': 14}}]}
+        (self.dir / 'intervals.json').write_text(json.dumps(doc))
+        program = write_capture(self.dir, 'program', program_frames(), suffix='.ndjson')
+        key = write_capture(self.dir, 'key', key_frames(), suffix='.ndjson')
+
+        def run(*extra):
+            done = subprocess.run([sys.executable, str(HERE / 'graphics-ftb-verdict.py'), '--intervals',
+                                   str(self.dir / 'intervals.json'), '--out', str(self.dir / 'out'), *extra],
+                                  capture_output=True, text=True)
+            return done.returncode, json.loads((self.dir / 'out' / 'ftb-verdict.json').read_text())
+
+        code, verdict = run('--ndi-key', key, '--fps', '60/1')
+        self.assertEqual(code, 2)  # no Program output given: NOT JUDGED overall, but the key itself passes
+        self.assertEqual(verdict['outputs'][-1]['status'], 'PASS', verdict['outputs'][-1])
+        code, verdict = run('--ndi-key', key)
+        self.assertIn('no expected frame rate', verdict['outputs'][-1]['reason'])
+        code, verdict = run('--ndi-key', key, '--program', f'NDI Program={program}', '--fps', '60/1')
+        self.assertEqual(code, 2)
+        self.assertTrue(all('single output' in r['reason'] for r in verdict['outputs']), verdict['outputs'])
+
+    def test_transition_share_uses_the_judged_span(self):
+        edges = [(11.0 + i, 'show') for i in range(19)] + [(900.0, 'hide')]   # a stray far-away edge
+        doc = {'schema': ftb.INTERVALS_SCHEMA, 'ftbSteady': [{'start': 40.3, 'end': 70.0}],
+               'graphicOn': [{'start': 11.0, 'end': 100.0, 'bounds': {'x': 0, 'y': 0, 'width': 8, 'height': 8}}],
+               'edges': [{'at': at, 'kind': kind} for at, kind in edges],
+               'transitions': [{'start': 11.0 + i, 'end': 11.5 + i} for i in range(19)]}   # 9.5 s of an 89 s span
+        with self.assertRaisesRegex(ValueError, 'over 10% of the 89.000 s judged span'):
+            ftb.parse_intervals(doc)
 
 
 class DottedNames(unittest.TestCase):
@@ -762,7 +885,7 @@ class TransitionCaps(unittest.TestCase):
 
     def test_drill_shaped_transitions_are_accepted(self):
         parsed = ftb.parse_intervals(self.doc(((10.0, 10.5), (40.0, 40.3), (70.0, 70.5), (100.0, 100.5)), self.EDGES))
-        self.assertEqual((parsed['transitionSeconds'], parsed['timelineSeconds']), (1.8, 90.5))
+        self.assertEqual((parsed['transitionSeconds'], parsed['judgedSpanSeconds']), (1.8, 89.0))
 
     def test_long_transition_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'lasts 0.600 s'):
@@ -796,7 +919,7 @@ class TransitionCaps(unittest.TestCase):
                                   'bounds': {'x': 20, 'y': 40, 'width': 60, 'height': 14}}],
                    'edges': [{'at': 100.0, 'kind': 'show'}],
                    # The whole-timeline transition the review warned of: would hide every key check.
-                   'transitions': [{'start': 100.0, 'end': 103.0}]}
+                   'transitions': [{'start': 100.0, 'end': 103.0}], 'outputs': FPS_ALL}
             (folder / 'intervals.json').write_text(json.dumps(doc))
             program = write_capture(folder, 'program', program_frames(), suffix='.ndjson')
             key = write_capture(folder, 'key', key_frames(alpha_outside_at={150}), suffix='.ndjson')
