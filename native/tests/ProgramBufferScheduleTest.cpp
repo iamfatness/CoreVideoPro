@@ -387,3 +387,217 @@ TEST(ProgramBufferSchedule, ADuplicateRefusedSlotTakesItsMostRecentReason) {
   EXPECT_EQ(s.counters().misses[r(ProgramMissReason::NoCapacity)], 1u);
   EXPECT_EQ(s.counters().misses[r(ProgramMissReason::GenerationChange)], 0u);
 }
+
+// ---- Task 2: leases, failure, watchdog and stop ----
+TEST(ProgramBufferSchedule, TicketIsFreeOnlyAfterGpuCompletionAndEveryLease) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = readyAt(s, 0, 1);
+  const auto d = s.decide(50'001'000, 1);
+  ASSERT_EQ(d.kind, ProgramDecision::Kind::Deliver);
+  s.retain(t, ProgramLeaseKind::Display);
+  s.release(t, ProgramLeaseKind::Delivered);
+  EXPECT_FALSE(s.isFree(t.index));
+  s.release(t, ProgramLeaseKind::Display);
+  EXPECT_TRUE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, LateCommandBufferKeepsItsSlotUntilItCompletes) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 0);
+  (void)s.decide(50'001'000, 0);
+  EXPECT_FALSE(s.isFree(t.index));
+  s.gpuCompleted(t, 70'000'000, true);
+  EXPECT_TRUE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, GpuErrorFailsCountsOneMissAndQuarantinesTheSlot) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 0);
+  s.gpuCompleted(t, 2, /*ok*/ false);
+  EXPECT_TRUE(s.failed()); EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::Failed)], 1u);
+  EXPECT_EQ(s.counters().underruns, 1u);
+  EXPECT_EQ(s.decide(500'000'000, 1).kind, ProgramDecision::Kind::Idle);
+  EXPECT_EQ(s.counters().underruns, 1u);  // nothing counted after failure
+  EXPECT_EQ(s.admit(1, 1000).refusal, ProgramAdmitRefusal::Stopped);
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, WatchdogFailsAtExactlyTwoSecondsWithoutCompletion) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 1'000'000);
+  EXPECT_FALSE(s.checkWatchdog(2'000'999'999));
+  EXPECT_TRUE(s.checkWatchdog(2'001'000'000));
+  EXPECT_EQ(s.failure(), ProgramFailure::GpuTimeout);
+  s.gpuCompleted(t, 3'000'000'000, true);  // completion after quarantine
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, WatchdogCoversACommandBufferWhoseSlotWasAlreadyDecided) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 1'000'000);
+  ASSERT_EQ(s.decide(50'001'000, 0).kind, ProgramDecision::Kind::Miss);  // Terminal, GPU still running
+  EXPECT_TRUE(s.checkWatchdog(2'001'000'000));
+  EXPECT_EQ(s.failure(), ProgramFailure::GpuTimeout);
+  EXPECT_EQ(s.counters().underruns, 1u);  // slot already decided: no second (Failed) underrun
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, StopRejectsAdmissionKeepsCountersAndCountsNothingMore) {
+  ProgramBufferSchedule s(3, 8);
+  readyAt(s, 0, 1); (void)s.decide(50'001'000, 1);
+  s.stop(); s.stop();
+  EXPECT_EQ(s.admit(1, 1000).refusal, ProgramAdmitRefusal::Stopped);
+  EXPECT_EQ(s.decide(900'000'000, 1).kind, ProgramDecision::Kind::Idle);
+  EXPECT_EQ(s.counters().delivered, 1u); EXPECT_EQ(s.counters().underruns, 0u);
+}
+TEST(ProgramBufferSchedule, RetainOfAFreedOrReusedTicketIsRefused) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = readyAt(s, 0, 1);
+  const auto d = s.decide(50'001'000, 1);
+  ASSERT_EQ(d.kind, ProgramDecision::Kind::Deliver);
+  s.release(d.ticket, ProgramLeaseKind::Delivered);   // now Free
+  EXPECT_FALSE(s.retain(t, ProgramLeaseKind::Display));
+  EXPECT_TRUE(s.isFree(t.index));
+  const auto again = s.admit(1, 1000, ~(uint64_t{1} << t.index));  // force reuse of the same index
+  ASSERT_EQ(again.ticket.index, t.index);
+  EXPECT_FALSE(s.retain(t, ProgramLeaseKind::Display));             // stale revision
+  EXPECT_TRUE(s.retain(again.ticket, ProgramLeaseKind::Display));
+}
+
+// Carried from the Task 1 review.
+TEST(ProgramBufferSchedule, WatchdogTimesALateSubmitFromItsOwnSubmission) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;                         // still Admitted at its deadline
+  ASSERT_EQ(s.decide(50'001'000, 0).kind, K::Miss);
+  s.submitted(t, 1, 60'000'000);                                  // late submit (R-buf2)
+  EXPECT_FALSE(s.checkWatchdog(60'000'000 + kProgramGpuWatchdogNs - 1));
+  EXPECT_TRUE(s.checkWatchdog(60'000'000 + kProgramGpuWatchdogNs));
+  EXPECT_EQ(s.counters().underruns, 1u);
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, SubmittedAndAbandonKeepWorkingAfterStop) {
+  ProgramBufferSchedule s(3, 8);
+  const auto submittedLater = s.admit(0, 1000).ticket;
+  const auto abandonedLater = s.admit(1, 1000).ticket;
+  const auto readyBeforeStop = readyAt(s, 2, 3);
+  s.stop();
+  EXPECT_TRUE(s.isFree(readyBeforeStop.index));   // undecided, complete, unleased: drained at stop
+  EXPECT_FALSE(s.isFree(submittedLater.index));   // the renderer may still be writing it
+  EXPECT_FALSE(s.isFree(abandonedLater.index));
+  s.submitted(submittedLater, 1, 5);
+  EXPECT_FALSE(s.isFree(submittedLater.index));   // GPU still running
+  s.gpuCompleted(submittedLater, 6, true);
+  EXPECT_TRUE(s.isFree(submittedLater.index));
+  s.abandon(abandonedLater);
+  EXPECT_TRUE(s.isFree(abandonedLater.index));
+  const auto c = s.counters();
+  EXPECT_EQ(c.underruns, 0u); EXPECT_EQ(c.lateGpuCompletions, 0u); EXPECT_EQ(c.overflows, 0u);
+  EXPECT_EQ(c.occupancy, 0);
+}
+TEST(ProgramBufferSchedule, AWatchdogTimeoutAfterStopQuarantinesButCountsNothing) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 0);
+  s.stop();
+  EXPECT_TRUE(s.checkWatchdog(kProgramGpuWatchdogNs));
+  EXPECT_EQ(s.counters().underruns, 0u);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::Failed)], 0u);
+  s.gpuCompleted(t, kProgramGpuWatchdogNs + 1, true);
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, DeliveringEndsOnlyWhenTheDeliveredLeaseIsReleased) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = readyAt(s, 0, 1);
+  ASSERT_EQ(s.decide(50'001'000, 1).kind, K::Deliver);
+  ASSERT_TRUE(s.retain(t, ProgramLeaseKind::Encoder));
+  s.release(t, ProgramLeaseKind::Encoder);
+  s.release(t, ProgramLeaseKind::Monitor);  // not held: ignored
+  EXPECT_FALSE(s.isFree(t.index));
+  s.release(t, ProgramLeaseKind::Delivered);
+  EXPECT_TRUE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, ASecondFailureKeepsTheFirstAndCountsOnce) {
+  ProgramBufferSchedule s(3, 8);
+  const auto a0 = s.admit(0, 1000).ticket; s.submitted(a0, 1, 0);
+  const auto a1 = s.admit(1, 1000).ticket; s.submitted(a1, 2, 0);
+  s.gpuCompleted(a0, 1, false);
+  s.gpuCompleted(a1, 2, false);
+  EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::Failed)], 1u);
+  EXPECT_EQ(s.counters().underruns, 1u);
+  EXPECT_FALSE(s.isFree(a0.index)); EXPECT_FALSE(s.isFree(a1.index));
+  EXPECT_FALSE(s.checkWatchdog(10 * kProgramGpuWatchdogNs));  // already failed
+}
+
+// Windows scenarios driven through the portable schedule. Each row names the
+// Windows test or code line it mirrors and asserts fixture counter constants.
+namespace {
+struct WindowsScenario {
+  const char* name;
+  const char* mirrors;
+  const char* coveredElsewhere;  // non-null: not a schedule property; tested where named
+  int depth;
+  void (*drive)(ProgramBufferSchedule&);
+  uint64_t delivered, underruns, overflows;
+};
+const WindowsScenario kWindowsScenarios[] = {
+  {"LateReadyHeadDoesNotStealTheFollowingDeadline", "D3DProgramBufferTest.cpp:996", nullptr, 2,
+   [](ProgramBufferSchedule& s) {
+     const auto t0 = s.admit(0, 1000).ticket; s.submitted(t0, 1, 0); s.gpuCompleted(t0, 1, true);
+     const auto t1 = readyAt(s, 1, 2);
+     const auto t2 = readyAt(s, 2, 3);
+     const auto d0 = s.decide(s.slotDeadlineNs(0), 3);       // slot 0 prepared late
+     EXPECT_EQ(d0.kind, K::Miss); EXPECT_EQ(d0.reason, ProgramMissReason::PreparationLate);
+     s.ready(t0, s.slotDeadlineNs(0) + 2'000'000);            // ready after deadline(0): ignored
+     const auto d1 = s.decide(s.slotDeadlineNs(1), 3);
+     EXPECT_EQ(d1.kind, K::Deliver); EXPECT_EQ(d1.slot, 1); EXPECT_EQ(d1.deliverySequence, 1u);
+     EXPECT_EQ(d1.ticket.index, t1.index);
+     s.release(d1.ticket, ProgramLeaseKind::Delivered);
+     const auto d2 = s.decide(s.slotDeadlineNs(2), 3);
+     EXPECT_EQ(d2.kind, K::Deliver); EXPECT_EQ(d2.slot, 2); EXPECT_EQ(d2.deliverySequence, 2u);
+     EXPECT_EQ(d2.ticket.index, t2.index);
+   },
+   2, 1, 1},
+  {"FailedProducerKeepsEmptyOutputReadsPaced", "D3DProgramBufferTest.cpp:1046", "Metal, Task 3", 3,
+   nullptr, 0, 0, 0},
+  {"ExplicitStopPreservesRealMissesAndCeasesFurtherAdmission", "D3DProgramBufferTest.cpp:86", nullptr, 3,
+   [](ProgramBufferSchedule& s) {
+     readyAt(s, 0, 1);
+     EXPECT_EQ(s.decide(s.slotDeadlineNs(0), 1).kind, K::Deliver);
+     EXPECT_EQ(s.decide(s.slotDeadlineNs(1), 1).kind, K::Miss);  // real starvation before stop
+     s.stop();
+     EXPECT_EQ(s.admit(2, 1000).refusal, ProgramAdmitRefusal::Stopped);
+     EXPECT_EQ(s.decide(s.slotDeadlineNs(100), 1).kind, K::Idle);
+     s.stop();
+   },
+   1, 1, 0},
+  {"ExpiredBeforePrepareRetirement", "D3DProgramBuffer.h:538-561", nullptr, 3,
+   [](ProgramBufferSchedule& s) {
+     const auto t0 = s.admit(0, 1000).ticket; s.submitted(t0, 1, 0);
+     EXPECT_EQ(s.decide(s.slotDeadlineNs(0), 0).kind, K::Miss);  // expired while Submitted
+     s.gpuCompleted(t0, s.slotDeadlineNs(0) + 1, true);           // retired: no second underrun
+     EXPECT_TRUE(s.isFree(t0.index));
+     readyAt(s, 1, 2);
+     EXPECT_EQ(s.decide(s.slotDeadlineNs(1), 2).kind, K::Deliver);
+   },
+   1, 1, 1},
+  {"FifoDropCountsAnOverflow", "D3DProgramBuffer.h:731", nullptr, 3,
+   [](ProgramBufferSchedule& s) {
+     readyAt(s, 0, 1);
+     EXPECT_EQ(s.decide(s.slotDeadlineNs(0), 1).kind, K::Deliver);
+     s.countFifoDrop();
+     EXPECT_EQ(s.counters().fifoDrops, 1u);
+   },
+   1, 0, 1},
+};
+}  // namespace
+
+TEST(ProgramBufferSchedule, WindowsScenarioTable) {
+  for (const auto& row : kWindowsScenarios) {
+    if (row.coveredElsewhere) {
+      EXPECT_TRUE(row.drive == nullptr) << row.name;
+      continue;
+    }
+    ProgramBufferSchedule s(row.depth, programSlotCapacity(row.depth));
+    row.drive(s);
+    const auto c = s.counters();
+    EXPECT_EQ(c.delivered, row.delivered) << row.name << " (" << row.mirrors << ")";
+    EXPECT_EQ(c.underruns, row.underruns) << row.name << " (" << row.mirrors << ")";
+    EXPECT_EQ(c.overflows, row.overflows) << row.name << " (" << row.mirrors << ")";
+  }
+}

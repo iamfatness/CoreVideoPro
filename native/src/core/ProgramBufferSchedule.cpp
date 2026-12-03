@@ -57,7 +57,7 @@ ProgramAdmission ProgramBufferSchedule::admit(std::int64_t productionSlot, std::
     return out;
   };
   if (productionSlot < 0 || anchorNs <= 0) return refuse(ProgramAdmitRefusal::NoTiming, false);
-  if (stopped_) return refuse(ProgramAdmitRefusal::Stopped, false);
+  if (!counting()) return refuse(ProgramAdmitRefusal::Stopped, false);
   if (!timeline_) timeline_.emplace(depth_, anchorNs, productionSlot);
   if (anchorNs != timeline_->anchorNs()) return refuse(ProgramAdmitRefusal::AnchorMismatch, true);
   if (timeline_->isExpired(productionSlot)) return refuse(ProgramAdmitRefusal::Expired, true);
@@ -91,7 +91,7 @@ ProgramAdmission ProgramBufferSchedule::admit(std::int64_t productionSlot, std::
 }
 
 void ProgramBufferSchedule::submitted(const ProgramTicket& t, std::uint64_t gpuSignalValue,
-                                      std::int64_t /*submittedNs*/) {
+                                      std::int64_t submittedNs) {
   auto* ticket = lookup(t);
   if (!ticket || ticket->wasSubmitted || ticket->abandoned) return;
   if (ticket->state == State::Admitted) {
@@ -102,21 +102,25 @@ void ProgramBufferSchedule::submitted(const ProgramTicket& t, std::uint64_t gpuS
   // A Terminal ticket here was decided while Admitted: it stays Terminal and is
   // released once this late GPU work completes.
   ticket->signal = gpuSignalValue;
+  ticket->submittedNs = submittedNs;  // kept on the late-submit path too (watchdog)
   ticket->wasSubmitted = true;
   ++counters_.submitted;
 }
 
-void ProgramBufferSchedule::gpuCompleted(const ProgramTicket& t, std::int64_t /*completedNs*/,
-                                         bool /*ok: failure handling arrives with Task 2*/) {
+void ProgramBufferSchedule::gpuCompleted(const ProgramTicket& t, std::int64_t completedNs, bool ok) {
   auto* ticket = lookup(t);
   if (!ticket || !ticket->wasSubmitted || ticket->gpuDone) return;
   ticket->gpuDone = true;
+  if (!ok) {
+    failTicket(ticket, ProgramFailure::GpuError, completedNs);
+    return;
+  }
   if (ticket->state == State::Submitted) {
     ticket->state = State::GpuComplete;
     return;
   }
   if (ticket->state == State::Terminal) {
-    if (ticket->slotDecided) ++counters_.lateGpuCompletions;
+    if (ticket->slotDecided && counting()) ++counters_.lateGpuCompletions;
     tryFree(*ticket);
   }
 }
@@ -146,7 +150,7 @@ void ProgramBufferSchedule::abandon(const ProgramTicket& t) {
 }
 
 void ProgramBufferSchedule::tryFree(Ticket& ticket) {
-  if (ticket.state != State::Terminal) return;
+  if (ticket.state != State::Terminal || ticket.quarantined) return;
   // Never submitted and never abandoned: the renderer may still be writing it.
   if (!ticket.wasSubmitted && !ticket.abandoned) return;
   if (ticket.wasSubmitted && !ticket.gpuDone) return;
@@ -156,24 +160,89 @@ void ProgramBufferSchedule::tryFree(Ticket& ticket) {
   --counters_.occupancy;
 }
 
+bool ProgramBufferSchedule::retain(const ProgramTicket& t, ProgramLeaseKind kind) {
+  if (kind >= ProgramLeaseKind::Count) return false;
+  auto* ticket = lookup(t);  // null for a Free or reused (stale-revision) ticket
+  if (!ticket) return false;
+  ++ticket->leases[idx(kind)];
+  return true;
+}
+
 void ProgramBufferSchedule::release(const ProgramTicket& t, ProgramLeaseKind kind) {
+  if (kind >= ProgramLeaseKind::Count) return;
   auto* ticket = lookup(t);
-  if (!ticket || kind != ProgramLeaseKind::Delivered) return;  // other kinds arrive with Task 2
+  if (!ticket) return;
   auto& lease = ticket->leases[idx(kind)];
   if (lease <= 0) return;
   --lease;
-  if (ticket->state == State::Delivering) ticket->state = State::Terminal;
+  if (ticket->state == State::Delivering && ticket->leases[idx(ProgramLeaseKind::Delivered)] == 0)
+    ticket->state = State::Terminal;
   tryFree(*ticket);
 }
 
+bool ProgramBufferSchedule::checkWatchdog(std::int64_t nowNs) {
+  bool failedNow = false;
+  for (auto& ticket : tickets_) {
+    if (ticket.state == State::Free || ticket.quarantined) continue;
+    if (!ticket.wasSubmitted || ticket.gpuDone) continue;  // any state, Terminal included
+    if (nowNs - ticket.submittedNs < kProgramGpuWatchdogNs) continue;
+    const bool wasFailed = failed();
+    failTicket(&ticket, ProgramFailure::GpuTimeout, nowNs);
+    if (!wasFailed && failed()) failedNow = true;
+  }
+  return failedNow;
+}
+
+void ProgramBufferSchedule::fail(ProgramFailure reason, std::int64_t nowNs) {
+  failTicket(nullptr, reason, nowNs);
+}
+
+void ProgramBufferSchedule::failTicket(Ticket* ticket, ProgramFailure reason, std::int64_t nowNs) {
+  if (reason == ProgramFailure::None) return;
+  if (ticket) ticket->quarantined = true;  // never Free again
+  if (failed()) return;                    // the first failure wins
+  if (ticket && !ticket->slotDecided && !stopped_ && timeline_) {
+    ticket->slotDecided = true;
+    ++counters_.misses[idx(ProgramMissReason::Failed)];
+    ++counters_.underruns;
+    const ProgramMissRecord record{ticket->slot, timeline_->deadlineNs(ticket->slot), nowNs,
+                                   ProgramMissReason::Failed};
+    noteMissRecords(record, record);
+  }
+  failure_ = reason;
+  retireUndecided();
+}
+
+void ProgramBufferSchedule::stop() {
+  if (stopped_) return;
+  stopped_ = true;
+  retireUndecided();
+}
+
+void ProgramBufferSchedule::retireUndecided() {
+  // No slot will be decided again: let in-flight tickets drain. A ticket stays
+  // held until it is submitted-and-completed or abandoned, and its leases released.
+  for (auto& ticket : tickets_) {
+    switch (ticket.state) {
+      case State::Admitted: case State::Submitted: case State::GpuComplete: case State::Ready:
+        ticket.state = State::Terminal;
+        tryFree(ticket);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
 void ProgramBufferSchedule::countFifoDrop() {
+  if (!counting()) return;
   ++counters_.fifoDrops;
   ++counters_.overflows;
 }
 
 void ProgramBufferSchedule::refuse(std::int64_t productionSlot, ProgramAdmitRefusal reason) {
   assert(reason == ProgramAdmitRefusal::GenerationChange);
-  if (reason != ProgramAdmitRefusal::GenerationChange) return;
+  if (reason != ProgramAdmitRefusal::GenerationChange || !counting()) return;
   refuseAdmission(reason, true);
   rememberRefusedSlot(productionSlot, ProgramMissReason::GenerationChange);
 }
@@ -191,7 +260,7 @@ void ProgramBufferSchedule::relabelHostSleep(std::int64_t fromNs, std::int64_t t
 }
 
 void ProgramBufferSchedule::countUnskippedHostSleep(std::int64_t slots) {
-  if (!timeline_ || stopped_ || slots <= 0) return;
+  if (!timeline_ || !counting() || slots <= 0) return;
   counters_.misses[idx(ProgramMissReason::HostSleep)] += static_cast<std::uint64_t>(slots);
   // No slot was skipped on the timeline, so the record names no slot.
   noteMissRecords(ProgramMissRecord{-1, 0, 0, ProgramMissReason::HostSleep},
@@ -222,7 +291,7 @@ ProgramMissReason ProgramBufferSchedule::ticketMissReason(const Ticket& ticket,
 
 ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t gpuSignalledValue) {
   ProgramDecision out;
-  if (!timeline_ || stopped_) return out;
+  if (!timeline_ || !counting()) return out;
   const auto nextDeadline = timeline_->nextDeadlineNs();
   if (nowNs < nextDeadline) {
     out.kind = ProgramDecision::Kind::Wait;

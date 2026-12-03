@@ -39,6 +39,40 @@ namespace corevideo::core {
 // firstMiss / latestMiss name the lowest / highest missed slot of the decide
 // that first / most recently missed, with that slot's own reason. A delivered
 // slot is never named. countUnskippedHostSleep records slot -1 (no slot).
+//
+// Ring limits: the refused-slot ring has `capacity` entries. When more slots are
+// refused than the ring holds before their deadlines pass, the oldest entries
+// are overwritten and those slots are counted NeverProduced, not under their
+// refusal reason. refuse() does not check expiry, so it may record a slot whose
+// deadline has already been decided; that entry is never counted as a miss (the
+// slot was counted when it was decided) and only occupies a ring entry until it
+// is overwritten. The refusal and its overflow are still counted.
+//
+// A submitted ticket abandoned before its slot is decided is not a late
+// completion: its slot counts NeverProduced, and its GPU completion, whenever it
+// arrives, does not count lateGpuCompletions.
+//
+// Leases: retain() succeeds only while the ticket is not Free and its revision
+// is unchanged, so a late caller can never pin a slot that has been reused. A
+// ticket becomes Free only after its GPU work completed (if submitted), it was
+// submitted or abandoned, and every lease of every kind was released.
+//
+// Failure (fail(), a GPU error, or the watchdog): the failing ticket is
+// quarantined and never becomes Free again. If its slot was not yet decided it
+// counts one misses[Failed] and one underrun. After failure, decide() returns
+// Idle and admit() refuses Stopped. The first failure wins.
+//
+// Watchdog: any ticket whose GPU work was submitted and has not completed
+// within 2 s of its submission fails the schedule with GpuTimeout. That includes
+// a Terminal ticket whose slot was already decided as a miss, and a ticket
+// submitted late (after its slot was decided); submittedNs is kept on both paths.
+//
+// Stop and failure: stop() is idempotent. After stop or failure no misses,
+// underruns, overflows, refusals other than Stopped, FIFO drops or late
+// completions are counted (spec 6.11). Counters already recorded are kept.
+// submitted(), gpuCompleted(), abandon() and release() keep working so in-flight
+// tickets drain: every undecided live ticket is retired at stop/failure and is
+// freed once it is submitted-and-completed or abandoned, and its leases released.
 
 // The only place a requested depth is narrowed. Depth 1 is out of scope.
 int normalizeProgramBufferDepth(int requested);
@@ -62,6 +96,10 @@ enum class ProgramMissReason : std::uint8_t {
 };
 
 enum class ProgramLeaseKind : std::uint8_t { Delivered, Display, Encoder, Monitor, Count };
+
+enum class ProgramFailure : std::uint8_t { None, GpuError, GpuTimeout, Internal };
+
+constexpr std::int64_t kProgramGpuWatchdogNs = 2'000'000'000;
 
 struct ProgramTicket {
   int index = -1;
@@ -114,7 +152,17 @@ class ProgramBufferSchedule {
   void ready(const ProgramTicket&, std::int64_t readyNs);
   void abandon(const ProgramTicket&);
   ProgramDecision decide(std::int64_t nowNs, std::uint64_t gpuSignalledValue);
+  // Pins a live ticket. False for a Free or stale (reused) ticket.
+  bool retain(const ProgramTicket&, ProgramLeaseKind);
+  // Releasing a stale ticket, or a kind not held, is ignored.
   void release(const ProgramTicket&, ProgramLeaseKind);
+  // True if this call failed the schedule with GpuTimeout.
+  bool checkWatchdog(std::int64_t nowNs);
+  void fail(ProgramFailure, std::int64_t nowNs);
+  ProgramFailure failure() const { return failure_; }
+  bool failed() const { return failure_ != ProgramFailure::None; }
+  void stop();
+  bool stopped() const { return stopped_; }
   void countFifoDrop();
   // Only GenerationChange is valid here.
   void refuse(std::int64_t productionSlot, ProgramAdmitRefusal reason);
@@ -143,6 +191,8 @@ class ProgramBufferSchedule {
     bool gpuDone = false;
     bool slotDecided = false;
     bool abandoned = false;
+    bool quarantined = false;
+    std::int64_t submittedNs = 0;
     std::array<int, static_cast<std::size_t>(ProgramLeaseKind::Count)> leases{};
   };
   struct RefusedSlot {
@@ -156,6 +206,9 @@ class ProgramBufferSchedule {
   void tryFree(Ticket&);
   void forgetRefusedSlot(std::int64_t slot);
   void noteMissRecords(const ProgramMissRecord& lowest, const ProgramMissRecord& highest);
+  void failTicket(Ticket*, ProgramFailure, std::int64_t nowNs);
+  void retireUndecided();
+  bool counting() const { return !stopped_ && failure_ == ProgramFailure::None; }
   ProgramMissReason ticketMissReason(const Ticket&, std::uint64_t gpuSignalledValue) const;
 
   const int depth_;
@@ -164,7 +217,8 @@ class ProgramBufferSchedule {
   std::vector<Ticket> tickets_;
   std::vector<RefusedSlot> refused_;
   int refusedHead_ = 0;
-  bool stopped_ = false;  // set by stop() (Task 2)
+  bool stopped_ = false;
+  ProgramFailure failure_ = ProgramFailure::None;
   std::int64_t lastAdmittedSlot_ = -1;
   bool hostSleepPending_ = false;
   std::int64_t hostSleepFromNs_ = 0, hostSleepToNs_ = 0;
