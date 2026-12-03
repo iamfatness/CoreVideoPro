@@ -81,22 +81,12 @@ strip_debug() {
 }
 
 # path_remap_pairs <repo-root> <home>: the `prefix=replacement` pairs the RELEASE build passes so no
-# absolute build path is embedded (swiftc -file-prefix-map/-debug-prefix-map, clang -ffile-prefix-map).
+# absolute build path is embedded (swiftc -file-prefix-map/-debug-prefix-map in
+# scripts/build-macos-shell-release-config.sh, the one place the shipped Swift flags are defined; clang
+# -ffile-prefix-map in release-macos.sh).
 # Home first, then the (more specific) repo root. Developer and CI builds do not use these: absolute
 # paths help there, and the in-binary test harness finds repository files through #filePath.
 path_remap_pairs() {
     printf '%s=~\n' "$2"
     printf '%s=.\n' "$1"
-}
-
-# swift_release_flags <repo-root> <home>: swiftc flags (one per line) of the RELEASE build so the shipped
-# binary embeds no build path. Prefix maps cover debug info; `#filePath` cannot be remapped, so the
-# code has none under -DCOREVIDEO_RELEASE (CheckoutSource.swift); ConciseMagicFile makes `#file`
-# the module-relative form it is in Swift 6 (the package builds in the Swift 5 language mode).
-swift_release_flags() {
-    local pair
-    while IFS= read -r pair; do
-        printf '%s\n' -file-prefix-map "$pair" -debug-prefix-map "$pair"
-    done < <(path_remap_pairs "$1" "$2")
-    printf '%s\n' -enable-upcoming-feature ConciseMagicFile -DCOREVIDEO_RELEASE
 }

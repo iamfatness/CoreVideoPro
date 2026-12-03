@@ -122,11 +122,10 @@ done
 # certificate's expiry and that certificate's membership in the profile.
 . scripts/macos-sign-lib.sh
 . scripts/macos-dsym-lib.sh
-# The release build embeds no absolute build path: file/debug prefix maps for Swift, -ffile-prefix-map
-# for C/C++/ObjC. Release only: developer and CI builds keep absolute paths.
+# The release build embeds no absolute build path: -ffile-prefix-map for C/C++/ObjC here; the shell's
+# Swift flags live in ONE place, scripts/build-macos-shell-release-config.sh, which builds it below.
 case "$ROOT$HOME" in *" "*) die "a space in the repository or home path breaks the prefix-map flags" ;; esac
-SWIFT_REMAP=(); CC_REMAP=""
-while IFS= read -r flag; do SWIFT_REMAP+=(-Xswiftc "$flag"); done < <(swift_release_flags "$ROOT" "$HOME")
+CC_REMAP=""
 while IFS= read -r pair; do CC_REMAP="$CC_REMAP -ffile-prefix-map=$pair"; done < <(path_remap_pairs "$ROOT" "$HOME")
 APP_PROFILE="${COREVIDEO_APP_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_macOS_Developer_ID.provisionprofile}"
 CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_Camera_Extension_Developer_ID.provisionprofile}"
@@ -245,10 +244,15 @@ cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 scripts/make-macos-engine-bundle.sh --build-dir "$ENGINE_BUILD" \
     --zoom-sdk "$ZOOM_SDK" --sign -
 
-log "shell (clean swift build -c release)"
+log "shell (clean swift build -c release, shipped flags)"
 rm -rf "$SHELL_SCRATCH"
-swift build -c release --package-path mac-shell --scratch-path "$SHELL_SCRATCH" "${SWIFT_REMAP[@]}"
+scripts/build-macos-shell-release-config.sh --scratch-path "$SHELL_SCRATCH" || die "shell build failed"
 SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
+# The shipped shell, BEFORE anything is stripped, bundled or signed: the repository-free self-check
+# passes, every repository harness refuses with exit 2, and a stripped copy embeds no build path.
+log "self-check the shell this release built"
+scripts/build-macos-shell-release-config.sh --verify-only "$SHELL_BIN" --extra-root "$SHELL_SCRATCH" \
+    || die "the release shell failed its self-check or harness refusal (see above); release stopped"
 
 # dSYMs come from the unstripped build products, before anything is bundled or signed.
 # Copies are staged so the build outputs the bundle script reads are never touched.

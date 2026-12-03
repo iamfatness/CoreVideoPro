@@ -10,6 +10,9 @@
 #   */corevideo-zoom-engine.app/Contents/Frameworks/*   Zoom SDK (vendor binaries, already signed)
 #   */Contents/Resources/ffmpeg                         the pinned-source ffmpeg (own audit and sha256)
 set -uo pipefail
+# Absolute tool path, like a release tool should be called: a `strings` earlier on PATH cannot answer.
+STRINGS=/usr/bin/strings
+CALLER_DIR="$(pwd)"
 cd "$(dirname "$0")/.."
 . scripts/macos-dsym-lib.sh
 ROOTS=(); HOME_DIR="$HOME"; USER_NAME="$(id -un)"; TARGETS=()
@@ -18,7 +21,9 @@ while [ $# -gt 0 ]; do
         --root) ROOTS+=("$2"); shift 2 ;;
         --home) HOME_DIR="$2"; shift 2 ;;
         --user) USER_NAME="$2"; shift 2 ;;
-        *) TARGETS+=("$1"); shift ;;
+        # Relative targets are the caller's, not the repository's (the script cd's to the repo root).
+        /*) TARGETS+=("$1"); shift ;;
+        *) TARGETS+=("$CALLER_DIR/$1"); shift ;;
     esac
 done
 [ ${#ROOTS[@]} -gt 0 ] || ROOTS=("$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
@@ -47,9 +52,17 @@ done
 [ ${#FILES[@]} -gt 0 ] || { echo "error: no Mach-O files to check" >&2; exit 1; }
 
 bad=0
+ERRF="$(mktemp "${TMPDIR:-/tmp}/cvp-gate-err.XXXXXX")"; trap 'rm -f "$ERRF"' EXIT
 for f in "${FILES[@]}"; do
-    hits="$(strings -a "$f" | grep -F -e "$HOME_DIR" $(for r in "${ROOTS[@]}"; do printf -- '-e %s ' "$r"; done) 2>/dev/null || true)"
-    hits="$hits"$'\n'"$(strings -a "$f" | grep -E "/$USER_NAME(/|\$)" || true)"
+    # A tool error FAILS the file: a binary `strings` cannot read is a binary nobody checked.
+    # (stderr apart: a tool message names the file, and the file's own path is not an embedded string)
+    if ! out="$("$STRINGS" -a "$f" 2>"$ERRF")"; then
+        bad=1
+        echo "error: $f could not read: $STRINGS -a failed ($(head -1 "$ERRF" | cut -c1-160))" >&2
+        continue
+    fi
+    hits="$(printf '%s\n' "$out" | grep -F -e "$HOME_DIR" $(for r in "${ROOTS[@]}"; do printf -- '-e %s ' "$r"; done) || true)"
+    hits="$hits"$'\n'"$(printf '%s\n' "$out" | grep -E "/$USER_NAME(/|\$)" || true)"
     hits="$(printf '%s\n' "$hits" | sed '/^$/d' | sort -u)"
     if [ -n "$hits" ]; then
         bad=1
