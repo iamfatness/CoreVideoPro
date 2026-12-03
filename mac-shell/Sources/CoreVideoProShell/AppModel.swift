@@ -4795,7 +4795,7 @@ final class AppModel: ObservableObject {
         previewSceneId = sceneId
         // Always sync, even when the id did not change (a re-cue into the same
         // solo scene changes only its route — Windows SyncPreviewSceneChangeAsync).
-        ShellLog.write("multiview cue → input \(slotId) (\(slot.name))")
+        ShellLog.write("multiview cue → input \(slotId)")
         syncScenes()
     }
 

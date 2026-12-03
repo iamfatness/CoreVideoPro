@@ -24,6 +24,9 @@ extension ShellTests {
             ("menu-source/review2-new-ids-never-repeat", testNewIdsNeverRepeat),
             ("menu-source/review2-one-layer-label", testOneLayerLabel),
             ("menu-source/merge-remove-sentence-per-target-kind", testRemoveSentencePerTargetKind),
+            ("menu-source/card-canvas-and-remove-name-alike", testCardCanvasRemoveNameAlike),
+            ("menu-source/log-source-descriptor-is-ids-only", testLogSourceDescriptor),
+            ("menu-source/log-never-carries-a-guest-name", testLogsCarryNoGuestName),
             ("menu-source/merge-remove-and-duplicate-with-role-layers", testRemoveAndDuplicateWithRoleLayers),
         ]
     }
@@ -394,6 +397,58 @@ extension ShellTests {
             expectEqual(c.layers.map(\.target), model.scenes[0].layers.map(\.target), "targets copied")
             expectEqual(c.layers.map(\.preservedTarget), model.scenes[0].layers.map(\.preservedTarget), "preserved triples copied")
             expectEqual(c.layers.map(\.workspaceAuthored), model.scenes[0].layers.map(\.workspaceAuthored), "authored flags copied")
+        }
+    }
+
+    @MainActor private static func testLogSourceDescriptor() {
+        expectEqual(AppModel.layerLogSource(.slot(3)), "slot:3", "slot")
+        expectEqual(AppModel.layerLogSource(.role("host")), "role:host", "role")
+        expectEqual(AppModel.layerLogSource(.activeSpeaker, mediaAssetId: "bug"), "media:bug", "media")
+        expectEqual(AppModel.layerLogSource(.activeSpeaker), "active-speaker", "active speaker")
+        expectEqual(AppModel.layerLogSource(.screenShare), "screen-share", "screen share")
+        expectEqual(AppModel.layerLogSource(.unsupported("hologram")), "unsupported:hologram", "unsupported")
+    }
+
+    @MainActor private static func testLogsCarryNoGuestName() {
+        let guest = "Zanzibar Quill"
+        let model = sceneEditModel()
+        model.roster = [RosterParticipant.forTests(id: "7", name: guest)]
+        model.assignSlot(2, kind: "zoom", sourceId: "7", name: guest)
+        model.setParticipantRole("7", role: "host")
+        ShellLog.harnessLines.removeAll()
+        _ = model.addOverlayLayer(placement: "bottom-right", source: .role("host"))
+        _ = model.addOverlayLayer(placement: "bottom-left", source: .slot(2))
+        _ = model.addOverlayLayer(placement: "top-left", source: .activeSpeaker)
+        expect(ShellLog.harnessLines.contains { $0.contains("source=role:host") }, "role overlay logs its descriptor")
+        expect(ShellLog.harnessLines.contains { $0.contains("source=slot:2") }, "slot overlay logs its descriptor")
+        model.setSlotName(slotId: 2, guest + " Jr")
+        model.dispatchMenu(.sourcePreview(slot: 2, sourceKey: "zoom:7"), window: "main")
+        let last = model.scenes[0].layers.count - 1
+        model.performMenu(SourceMenu.items(SourceMenu.context(model, slot: model.slots[1], sceneId: "s1", layerIndex: last)).last ?? .separator)
+        model.confirmPending()
+        model.setParticipantRole("7", role: nil)
+        expect(!ShellLog.harnessLines.isEmpty, "the scripted sequence logged")
+        for line in ShellLog.harnessLines { expect(!line.contains("Zanzibar"), "a log line names the guest: \(line)") }
+    }
+
+    @MainActor private static func testCardCanvasRemoveNameAlike() {
+        let model = sceneEditModel()
+        model.roster = [RosterParticipant.forTests(id: "7", name: "Dana")]
+        model.assignSlot(2, kind: "zoom", sourceId: "7", name: "Dana")
+        model.setParticipantRole("7", role: "host")
+        model.mediaAssets = [MediaAsset(id: "bug", name: "Bug", kind: "media-video", relativePath: "b.mov", filePath: "/tmp/b.mov", naturalWidth: 1, naturalHeight: 1)]
+        model.scenes[0].layers = [
+            SceneLayer(id: "m", slotId: nil, x: 0, y: 0, width: 1, height: 1, mediaAssetId: "bug"),
+            SceneLayer(id: "r", target: .role("host"), x: 0, y: 0, width: 1, height: 1),
+            SceneLayer(id: "s", slotId: 2, x: 0, y: 0, width: 1, height: 1),
+        ]
+        let card = functionBody(named: "var fullCard: some View {", in: "SceneCanvas.swift") ?? ""
+        expect(card.contains("Text(model.layerSourceName(layer))") && !card.contains("resolution.label"), "the card Text uses layerSourceName")
+        expect(!(sourceFile("SceneCanvas.swift") ?? "").contains("targetLabel"), "the wrapper is gone")
+        for (id, expected) in [("m", "Bug"), ("r", "Host \u{00B7} Dana"), ("s", "Input 2 \u{00B7} Dana")] {
+            let layer = model.scenes[0].layers.first { $0.id == id }!
+            expectEqual(model.layerSourceName(layer), expected, "\(id): the name")
+            expectEqual(model.layerRemoval(sceneId: "s1", layerId: id)?.sentence, "Remove \(expected) from Intro?", "\(id): Remove sentence")
         }
     }
 }

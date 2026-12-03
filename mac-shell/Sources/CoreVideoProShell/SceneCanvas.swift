@@ -246,13 +246,6 @@ struct LayerDock: View {
     }
 }
 
-extension LayerCard {
-    /// The layer's target label, shared by the card and the canvas box so they never disagree.
-    @MainActor static func targetLabel(_ layer: SceneLayer, index: Int, model: AppModel) -> String {
-        model.layerSourceName(layer)
-    }
-}
-
 struct LayerCard: View {
     @EnvironmentObject var model: AppModel
     let sceneId: String
@@ -324,7 +317,7 @@ struct LayerCard: View {
                         }
                     }
                 } label: {
-                    Text(resolution.label).font(.grotesk(11)).lineLimit(1)
+                    Text(model.layerSourceName(layer)).font(.grotesk(11)).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton)
                 if let warning = resolution.warning {

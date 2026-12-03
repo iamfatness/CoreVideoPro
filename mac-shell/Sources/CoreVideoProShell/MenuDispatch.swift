@@ -304,13 +304,27 @@ extension AppModel {
     // ── source actions (C18a Lane 2) ─────────────────────────────────────────
 
     /// The ONE function that names a layer: the canvas box, the layer card and the menu sentences all call it
-    /// (via LayerCard.targetLabel). A media layer reads its asset; every other target takes PR #1302's label
+    /// (the card's Text, SceneCanvas label(for:) and layerRemoval). A media layer reads its asset; every other target takes PR #1302's label
     /// (LayerTarget.resolve): "Input <n> · <name>", "Input <n> · not assigned", a role with its holder or
     /// "not assigned", "Screen share", "Unsupported target", "Active speaker" (only a layer that follows the speaker).
     func layerSourceName(_ layer: SceneLayer) -> String {
         if let asset = layer.mediaAssetId { return mediaAssets.first { $0.id == asset }?.name ?? asset }
         return LayerTarget.resolve(layer.target, slotNumber: 0, slots: slots,
                                    roster: roster, roles: productionRoles.byParticipant).label
+    }
+
+    /// The LOG form of a layer's source: ids only, never a display name (support bundles carry the log).
+    /// `slot:3`, `role:host`, `media:<assetId>`, `active-speaker`, `screen-share`, `unsupported:<kind>`.
+    /// Pure. Never use `layerSourceName` in a log line: it names guests.
+    nonisolated static func layerLogSource(_ target: LayerTarget, mediaAssetId: String? = nil) -> String {
+        if let mediaAssetId { return "media:\(mediaAssetId)" }
+        switch target {
+        case .activeSpeaker: return "active-speaker"
+        case .slot(let n): return "slot:\(n)"
+        case .screenShare: return "screen-share"
+        case .role(let id): return "role:\(id)"
+        case .unsupported(let kind): return "unsupported:\(kind)"
+        }
     }
 
     /// Where a layer is now and what its Remove sentence says, or nil when the scene or the layer is gone. Pure read.
