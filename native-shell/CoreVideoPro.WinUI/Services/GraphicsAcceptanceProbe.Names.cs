@@ -61,21 +61,22 @@ internal sealed partial class GraphicsAcceptanceProbe
         await Case("names:twelve-up-compact", () => WallAsync(12, "compact"));
         await Case("names:speaker-handover", SpeakerHandoverAsync);
         await Case("names:cut-takes-names", CutTakesNamesAsync);
-        // Owner defect 2026-12-02: Name people on screen changed for the scene on Program takes effect with no cut.
-        await Case("names:live-tie-on-program", () => LiveTieOnProgramAsync());
         await Case("names:hide-holds-through-cuts", HideHoldsThroughCutsAsync);
         // Fix round 1: the hold under varied timing, scene order and plate re-creation. COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS=N (the
         // script's -HoldStressIterations) runs N iterations; the normal run runs 15: every timing with every in-flight change (including a
         // design re-pin and every title while hidden), Intro then a new wall (30 or more also run the reverse order).
         var iterations = int.TryParse(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS"), out var stress) && stress > 0 ? stress : 15;
         await Case("names:hide-holds-stress", () => HideHoldsStressAsync(iterations));
+        // Owner defect 2026-12-02: Name people on screen changed for the scene on Program takes effect with no cut. Last, so the scene it
+        // leaves on Program (Interview, where the stress case also ends) changes no earlier case's starting point.
+        await Case("names:live-tie-on-program", () => LiveTieOnProgramAsync());
         Unverified("names:plate-pixels", "where a plate sits (a solo plate in the frame's lower third, a tile plate inside its tile) and the 200 ms cross-fade are " +
             "not in the graphics snapshot; the probe judges the core's tile state, variant, drawn flag, template and entrance count, and the pixels stay the owner's");
     }
 
     private static readonly string[] NameCaseIds = ["names:solo-full", "names:two-up-full", "names:rename-waits-for-update", "names:no-double-names",
         "names:lower-third-suspends", "names:designed-plates", "names:designed-on-air-show-again", "names:nine-up-full", "names:twelve-up-compact",
-        "names:speaker-handover", "names:cut-takes-names", "names:live-tie-on-program", "names:hide-holds-through-cuts", "names:hide-holds-stress"];
+        "names:speaker-handover", "names:cut-takes-names", "names:hide-holds-through-cuts", "names:hide-holds-stress", "names:live-tie-on-program"];
 
     // ---- Program truth for plates ----------------------------------------------------------------------------------------------------
 

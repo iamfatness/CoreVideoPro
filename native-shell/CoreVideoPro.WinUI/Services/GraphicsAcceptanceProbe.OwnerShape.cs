@@ -96,7 +96,7 @@ internal sealed partial class GraphicsAcceptanceProbe
     {
         if (sceneId is null) {
             if (await EnsureNamesUpAsync("live tie") is { } notUp) return notUp;
-            if (await TakeAsync("interview") is { } cut) return cut;
+            if (_studio.ActiveSceneId != "interview" && await TakeAsync("interview") is { } cut) return cut;
             sceneId = "interview";
         }
         var before = await WaitForState(s => DrawnPlates(s).Count >= 1 && SettledPlates(s), StepTimeout);
