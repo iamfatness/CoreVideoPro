@@ -1228,8 +1228,9 @@ TEST(MetalProgramBufferAdapter, ARenderTickIsNotDelayedByACarryOverCopy) {
 
 
 // Task 7: the Metal diagnostics carry the schedule's per-reason miss counts,
-// the first / latest miss, the slot memory, and say honestly what is not
-// measured (no realtime policy is applied; wake lateness is Task 5's).
+// the first / latest miss and the slot memory. Task 5: they also carry the
+// delivery waiter's real time-constraint policy result and the measured wake
+// lateness (unmeasured, so unpublished, only until the first deadline wake).
 TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
   GateEnvGuard env;
   ManualClockScope clockScope;
@@ -1243,8 +1244,10 @@ TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
   ASSERT_EQ(d.status, "priming");
   EXPECT_TRUE(d.telemetryMeasured);
   EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 7ull) << "depth 2: 7 slots of 1920x1080 BGRA";
-  EXPECT_FALSE(d.realtimePolicyApplied) << "the delivery thread runs at QoS user-interactive, not a realtime policy";
-  EXPECT_FALSE(d.wakeLatenessMeasured) << "nothing measures wake lateness before Task 5";
+  EXPECT_FALSE(d.realtimePolicyApplied) << "this waiter has applied no time-constraint policy";
+  EXPECT_FALSE(d.wakeLatenessMeasured) << "no deadline wake yet: nothing measured, nothing published";
+  clock.setRealtimePolicyApplied(true);
+  EXPECT_TRUE(c->programBufferDiagnostics().realtimePolicyApplied) << "the delivery waiter's own result is published";
   EXPECT_TRUE(d.firstMissReason.empty());
   EXPECT_TRUE(d.latestMissReason.empty());
   const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
@@ -1271,6 +1274,15 @@ TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
     sum += byReason[i];
   }
   EXPECT_EQ(sum, d.underruns) << "every underrun has exactly one reason";
+  // Measured now: slot 0's wait reached its deadline exactly (lateness 0).
+  const auto buffer = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_NE(buffer, nullptr);
+  const auto stats = buffer->wakeLateness();
+  EXPECT_TRUE(d.wakeLatenessMeasured);
+  EXPECT_GE(stats.count(), 1u);
+  EXPECT_GE(stats.maxNs(), 0);
+  EXPECT_NEAR(d.wakeLatenessMaxMs, static_cast<double>(stats.maxNs()) / 1e6, 1e-9);
+  EXPECT_GE(d.wakeLatenessP99Ms, 0.0);
 }
 
 // Task 7 across a resize: the counts stay cumulative (a new generation adds,
@@ -1340,6 +1352,16 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   EXPECT_EQ(d.latestMissSlot, 11);
   EXPECT_EQ(d.latestMissReason, "neverProduced");
   EXPECT_EQ(d.slotBytes, 1280ull * 720ull * 4ull * 8ull) << "the current generation's slots only";
+  // Task 5: wake lateness is cumulative across generations too. The retired
+  // generation's samples stay in, and the published max is the max over all.
+  const auto current = MetalProgramBufferTestAccess::of(*c)->wakeLateness();  // read BEFORE the total: it only grows
+  const auto retired = MetalProgramBufferTestAccess::retiredWakeLatenessOf(*c);
+  const auto all = MetalProgramBufferTestAccess::wakeLatenessOf(*c);
+  EXPECT_GT(retired.count(), 0u) << "generation 1 woke for its deadlines";
+  EXPECT_GE(all.count(), retired.count() + current.count()) << "a generation's samples were dropped";
+  EXPECT_EQ(all.maxNs(), std::max(retired.maxNs(), current.maxNs()));
+  EXPECT_TRUE(d.wakeLatenessMeasured);
+  EXPECT_NEAR(d.wakeLatenessMaxMs, static_cast<double>(all.maxNs()) / 1e6, 1e-9);
 }
 
 

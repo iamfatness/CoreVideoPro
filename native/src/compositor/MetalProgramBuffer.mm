@@ -7,6 +7,7 @@
 #include "compositor/MetalProgramBuffer.h"
 #include "compositor/MetalProgramBufferTestAccess.h"
 #include "core/BoundedAsyncLog.h"
+#include "core/MachDeliveryWaiter.h"
 
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
@@ -124,6 +125,12 @@ struct MetalProgramBuffer::Shared {
   std::atomic<bool> holdPublish{false};       // test seam: delivery thread pauses after a Deliver decision
   std::atomic<bool> publishHeld{false};       // test seam: it is paused there
   ProgramTicket displayTicket;                // test seam: the Display-leased ticket
+  core::WakeLatenessStats wake;               // delivery-thread wake lateness (Task 5)
+  // Host sleeps detected but not yet logged (Task 5), summed until the next flush.
+  std::uint64_t hostSleepPendingEvents = 0;
+  std::int64_t hostSleepPendingNs = 0;
+  std::int64_t hostSleepPendingSlots = 0;
+  std::atomic<bool> hostSleepLogPending{false};  // cheap check before taking the lock
 
   // ---- command buffers committed with a handler that has not run yet ----
   std::mutex flightMutex;
@@ -142,8 +149,38 @@ struct MetalProgramBuffer::Shared {
   void emit(const std::string& line) {
     ::corevideo::core::nativeLogf("%s\n", line.c_str());
     std::lock_guard<std::mutex> guard(logMutex);
-    logLines.push_back(line);
+    if (logLines.size() < 64) logLines.push_back(line);  // test observation, bounded (one line per host sleep)
     lastLogThread = std::this_thread::get_id();
+  }
+
+  // Any thread except the delivery thread: one line per detected host sleep.
+  void flushHostSleepLog() {
+    if (!hostSleepLogPending.load(std::memory_order_acquire)) return;
+    std::uint64_t events = 0;
+    std::int64_t sleptNs = 0, slots = 0;
+    {
+      UnfairLockGuard guard(lock);
+      events = hostSleepPendingEvents;
+      sleptNs = hostSleepPendingNs;
+      slots = hostSleepPendingSlots;
+      hostSleepPendingEvents = 0;
+      hostSleepPendingNs = 0;
+      hostSleepPendingSlots = 0;
+      hostSleepLogPending.store(false, std::memory_order_release);
+    }
+    if (events == 0) return;  // another thread logged it first
+    char line[160];
+    std::snprintf(line, sizeof(line), "[program-buffer] host-sleep slept_ns=%lld slots=%lld outcome=%s",
+                  static_cast<long long>(sleptNs), static_cast<long long>(slots),
+                  core::kSteadyClockAdvancesDuringSleep ? "A" : "B");
+    if (events > 1) {
+      // Several sleeps between two polls: still one line, with the sum and the count.
+      char suffix[48];
+      std::snprintf(suffix, sizeof(suffix), " sleeps=%llu", static_cast<unsigned long long>(events));
+      emit(std::string(line) + suffix);
+      return;
+    }
+    emit(line);
   }
 
   // Any thread except the delivery thread (which never logs or formats): the
@@ -333,6 +370,7 @@ std::optional<MetalProgramBuffer::Slot> MetalProgramBuffer::beginFrame(std::int6
   auto& s = *shared_;
   s.drainGraveyard();
   s.flushFailureLog();
+  s.flushHostSleepLog();
   std::uint64_t unavailable = 0;
   for (std::size_t i = 0; i < s.slots.size(); ++i)
     if (IOSurfaceIsInUse(s.slots[i].surface)) unavailable |= std::uint64_t{1} << i;
@@ -516,6 +554,21 @@ std::size_t MetalProgramBuffer::drainDeliveredRefs(std::vector<DeliveredRef>& ou
 
 void MetalProgramBuffer::flushFailureLog() { shared_->flushFailureLog(); }
 
+void MetalProgramBuffer::flushHostSleepLog() { shared_->flushHostSleepLog(); }
+
+bool MetalProgramBuffer::realtimePolicyApplied() const { return shared_->clock->realtimePolicyApplied(); }
+
+void MetalProgramBuffer::applyWakeLateness(modules::ProgramBufferDiagnostics& d, const core::WakeLatenessStats& stats) {
+  d.wakeLatenessMeasured = stats.count() > 0;
+  d.wakeLatenessP99Ms = d.wakeLatenessMeasured ? static_cast<double>(stats.percentileUpperBoundNs(0.99)) / 1e6 : 0.0;
+  d.wakeLatenessMaxMs = d.wakeLatenessMeasured ? static_cast<double>(stats.maxNs()) / 1e6 : 0.0;
+}
+
+core::WakeLatenessStats MetalProgramBuffer::wakeLateness() const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->wake;  // trivially copyable, no allocation
+}
+
 std::optional<std::int64_t> MetalProgramBuffer::nextUndecidedSlot() const {
   UnfairLockGuard guard(shared_->lock);
   return shared_->schedule.nextUndecidedSlot();
@@ -551,11 +604,23 @@ void MetalProgramBuffer::failFromPredecessor(core::ProgramFailure reason) {
 }
 
 void MetalProgramBuffer::deliveryLoop() {
-  // Deadline-critical thread. The waiter bounds timer leeway (see
-  // SteadyDeliveryWaiter); Task 5's waiter adds the realtime policy.
+  // Deadline-critical thread. QoS user-interactive; on Apple the Mach waiter
+  // also applies THREAD_TIME_CONSTRAINT_POLICY on its first wait (Task 5).
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   auto& s = *shared_;
+  core::SleepDiscontinuityDetector sleepDetector;
+  // The last Wait: its deadline and the clock when it began (wake lateness).
+  bool waited = false;
+  std::int64_t waitDeadline = 0, waitStartedAt = 0;
   for (;;) {
+    // Host clocks BEFORE now(): see "Host sleep" in the header.
+    core::HostClockSample host;
+    bool slept = false;
+    std::int64_t sleptNs = 0;
+    if (waiter_->hostClocks(host) && sleepDetector.observe(host.absoluteTicks, host.continuousTicks, host.timebase)) {
+      slept = true;
+      sleptNs = sleepDetector.lastJumpNs();
+    }
     const std::int64_t now = waiter_->nowNs();
     const std::uint64_t signalled = s.event.signaledValue;
     ProgramDecision decision;
@@ -565,6 +630,25 @@ void MetalProgramBuffer::deliveryLoop() {
     {
       UnfairLockGuard guard(s.lock);
       if (s.stopRequested) break;
+      // A wake that reached its deadline, or should have (the deadline was
+      // within one waiter cap). A wake across a host sleep is the sleep, not
+      // lateness.
+      if (waited && !slept && (now >= waitDeadline || waitDeadline - waitStartedAt <= core::kMaxProgramDeliveryWaitNs))
+        s.wake.record(now - waitDeadline);
+      waited = false;
+      if (slept) {
+        // Exactly one call, fixed at compile time by the Step 0 measurement.
+        const std::int64_t slots = core::hostSleepSlotsAt60Hz(sleptNs);
+        if constexpr (core::kSteadyClockAdvancesDuringSleep) {
+          s.schedule.relabelHostSleep(now - sleptNs, now);  // Outcome A: takeDue skips them; this names them
+        } else {
+          s.schedule.countUnskippedHostSleep(slots);  // Outcome B: nothing skipped in the steady domain
+        }
+        ++s.hostSleepPendingEvents;
+        s.hostSleepPendingNs += sleptNs;
+        s.hostSleepPendingSlots += slots;
+        s.hostSleepLogPending.store(true, std::memory_order_release);
+      }
       sequenceBase = s.sequenceBase;
       s.schedule.checkWatchdog(now);
       decision = s.schedule.decide(now, signalled);
@@ -582,6 +666,9 @@ void MetalProgramBuffer::deliveryLoop() {
         waiter_->waitIdle();
         break;
       case ProgramDecision::Kind::Wait:
+        waited = true;
+        waitDeadline = decision.untilNs;
+        waitStartedAt = now;
         waiter_->waitUntil(decision.untilNs);
         break;
       case ProgramDecision::Kind::Miss:
@@ -654,6 +741,7 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
   auto& s = *shared_;
   s.drainGraveyard();
   s.flushFailureLog();
+  s.flushHostSleepLog();
   Shared::Delivered entry;
   {
     std::unique_lock<std::mutex> lock(s.takeMutex);
@@ -671,6 +759,7 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
 
 modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
   shared_->flushFailureLog();
+  shared_->flushHostSleepLog();
   return diagnosticsQuiet();
 }
 
@@ -679,9 +768,11 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   core::ProgramScheduleCounters c;
   std::uint64_t delivered = 0;
   bool failed = false, stopRequested = false, stopFinished = false, anyDecided = false;
+  core::WakeLatenessStats wake;
   {
     UnfairLockGuard guard(s.lock);
     c = s.schedule.counters();
+    wake = s.wake;
     delivered = s.deliveredPublished;
     failed = s.schedule.failed();
     stopRequested = s.stopRequested;
@@ -726,12 +817,12 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
     d.latestMissSlot = c.latestMiss.slot;
     d.latestMissReason = core::programMissReasonName(c.latestMiss.reason);
   }
-  // The delivery thread asks for QOS_CLASS_USER_INTERACTIVE only; no realtime
-  // (time-constraint) policy is applied before Task 5, so this stays false.
-  d.realtimePolicyApplied = false;
+  // The delivery waiter's real result (Task 5: the Mach waiter applies
+  // THREAD_TIME_CONSTRAINT_POLICY on its first wait; false until then or if refused).
+  d.realtimePolicyApplied = s.clock->realtimePolicyApplied();
   d.slotBytes = static_cast<std::uint64_t>(s.width) * static_cast<std::uint64_t>(s.height) * 4u *
                 static_cast<std::uint64_t>(s.slots.size());
-  // Wake lateness is not measured yet (Task 5): wakeLatenessMeasured stays false.
+  applyWakeLateness(d, wake);
   return d;
 }
 
@@ -807,7 +898,7 @@ std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter() {
   if (factory) {
     if (auto waiter = factory()) return waiter;
   }
-  return core::makeSteadyDeliveryWaiter();
+  return core::makeMachDeliveryWaiter();
 }
 
 // ---- test seam ----

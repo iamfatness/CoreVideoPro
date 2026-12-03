@@ -743,4 +743,116 @@ TEST(MetalProgramBuffer, AReplacementContinuesTheSequenceAndCountsInheritedSlots
   rig.buffer->stop();
 }
 
+// Task 5: the delivery thread records `now - deadline` after every wait that
+// either reached its deadline or should have (the deadline was within one
+// waiter cap when the wait began). A wait that returned at the 20 ms cap
+// with its deadline still further away is not a deadline wake and is not
+// recorded. The gated clock makes each wake a deliberate step.
+TEST(MetalProgramBuffer, WakeLatenessIsRecordedOnEveryDeadlineWake) {
+  MANUAL_RIG_OR_SKIP(rig, 3, /*gated*/ true);
+  OpenClockOnExit open{rig.clock};
+  auto d = rig.buffer->diagnostics();
+  EXPECT_FALSE(d.wakeLatenessMeasured) << "no deadline wake yet: nothing to publish";
+  EXPECT_FALSE(d.realtimePolicyApplied) << "this waiter applied no time-constraint policy";
+  rig.clock->setRealtimePolicyApplied(true);
+  EXPECT_TRUE(rig.buffer->diagnostics().realtimePolicyApplied) << "the waiter's own result is published";
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
+  ASSERT_TRUE(commitSolid(rig, 1, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 2));
+  const std::int64_t d0 = expectedDeadline(anchor, 0, 3);
+  const std::int64_t d1 = expectedDeadline(anchor, 1, 3);
+  // Leave the idle wait; the thread now waits on slot 0's deadline, 70 ms away.
+  ASSERT_TRUE(eventually([&] { return rig.clock->waiting(); }));
+  const auto started = rig.clock->waitsStarted();
+  rig.clock->releaseOne();
+  ASSERT_TRUE(eventually([&] { return rig.clock->waitsStarted() > started && rig.clock->waiting(); }));
+  // A cap-bounded return (deadline still 70 ms away) is not a deadline wake.
+  rig.clock->releaseOne();
+  ASSERT_TRUE(eventually([&] { return rig.clock->waitsStarted() > started + 1 && rig.clock->waiting(); }));
+  EXPECT_EQ(rig.buffer->wakeLateness().count(), 0u) << "a capped wait was recorded";
+  // Woken 3 ms after slot 0's deadline.
+  rig.clock->advanceTo(d0 + 3'000'000);
+  rig.clock->releaseOne();
+  ASSERT_TRUE(eventually([&] { return rig.buffer->diagnostics().delivered == 1 && rig.clock->waiting(); }));
+  auto stats = rig.buffer->wakeLateness();
+  EXPECT_EQ(stats.count(), 1u);
+  EXPECT_EQ(stats.maxNs(), 3'000'000);
+  EXPECT_EQ(stats.earlyWakes(), 0u);
+  d = rig.buffer->diagnostics();
+  EXPECT_TRUE(d.wakeLatenessMeasured);
+  EXPECT_NEAR(d.wakeLatenessMaxMs, 3.0, 1e-9);
+  EXPECT_NEAR(d.wakeLatenessP99Ms, 4.194304, 1e-9) << "3 ms lies in the (2^21, 2^22] ns bucket";
+  // Returned 13.7 ms before slot 1's deadline (within one cap): an early wake, recorded.
+  const auto beforeEarly = rig.clock->waitsStarted();
+  rig.clock->releaseOne();
+  ASSERT_TRUE(eventually([&] { return rig.clock->waitsStarted() > beforeEarly && rig.clock->waiting(); }));
+  stats = rig.buffer->wakeLateness();
+  EXPECT_EQ(stats.count(), 2u);
+  EXPECT_EQ(stats.earlyWakes(), 1u);
+  // On time for slot 1.
+  rig.clock->advanceTo(d1);
+  rig.clock->releaseOne();
+  ASSERT_TRUE(eventually([&] { return rig.buffer->diagnostics().delivered == 2; }));
+  stats = rig.buffer->wakeLateness();
+  EXPECT_EQ(stats.count(), 3u);
+  EXPECT_EQ(stats.maxNs(), 3'000'000);
+  rig.clock->open();
+  rig.buffer->stop();
+}
+
+// Task 5, host sleep (owner decision 2026-12-02, review B1; Outcome A measured
+// 2026-12-03: steady_clock advances across a Mac sleep). The Mac sleeps for
+// 1 s after slot 0 is delivered: the slots whose deadlines fell inside the
+// sleep (1..60, two of them rendered and ready) are underruns named HostSleep,
+// nothing else; the anchor is unchanged and there is no restart, so slot 61
+// is delivered on the original timeline. One log line names the sleep, from
+// a diagnostics poll (never the delivery thread). The wake across the sleep
+// is host sleep, not scheduler lateness, so it is not recorded as lateness.
+TEST(MetalProgramBuffer, HostSleepSlotsAreUnderrunsNamedHostSleepAndLoggedOnce) {
+  MANUAL_RIG_OR_SKIP(rig);
+  rig.clock->enableHostClocks();
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  for (int s = 0; s < 3; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  ASSERT_TRUE(gpuDone(rig, 3));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 0, 3), 1));
+  ASSERT_EQ(rig.buffer->diagnostics().underruns, 0u);
+  rig.clock->hostSleep(1'000'000'000);
+  ASSERT_TRUE(eventually([&] { return rig.buffer->scheduleCounters().underruns >= 60; }));
+  const auto threadId = MetalProgramBufferTestAccess::deliveryThreadId(*rig.buffer);
+  auto d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.underruns, 60u);
+  EXPECT_EQ(d.missHostSleep, 60u) << "every slot whose deadline fell inside the sleep";
+  EXPECT_EQ(d.missNeverProduced, 0u);
+  EXPECT_EQ(d.missGpuLate, 0u);
+  EXPECT_EQ(d.firstMissSlot, 1);
+  EXPECT_EQ(d.firstMissReason, "hostSleep");
+  EXPECT_EQ(d.generation, 1u);
+  EXPECT_EQ(d.status, "running");
+  (void)rig.buffer->diagnostics();  // a second poll logs nothing more
+  int sleepLines = 0;
+  for (const auto& line : MetalProgramBufferTestAccess::logLines(*rig.buffer)) {
+    if (line.rfind("[program-buffer] host-sleep", 0) != 0) continue;
+    ++sleepLines;
+    EXPECT_EQ(line, "[program-buffer] host-sleep slept_ns=1000000000 slots=60 outcome=A");
+  }
+  EXPECT_EQ(sleepLines, 1);
+  EXPECT_NE(MetalProgramBufferTestAccess::lastLogThread(*rig.buffer), threadId) << "the delivery thread logged";
+  EXPECT_LT(rig.buffer->wakeLateness().maxNs(), 100'000'000) << "the sleep itself was recorded as wake lateness";
+  // Delivery resumes on the unchanged anchor.
+  ASSERT_TRUE(commitSolid(rig, 61, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 4));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 61, 3), 2));
+  ProgramFrame f;
+  ASSERT_TRUE(rig.buffer->take(f, 0));
+  EXPECT_EQ(f.productionSlot, 0);
+  ASSERT_TRUE(rig.buffer->take(f, 0));
+  EXPECT_EQ(f.productionSlot, 61);
+  EXPECT_EQ(f.timelineTimestamp100ns, expectedDeadline(anchor, 61, 3) / 100);
+  d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.underruns, 60u) << "flat after the wake";
+  EXPECT_EQ(d.generation, 1u);
+  rig.buffer->stop();
+}
+
 #endif

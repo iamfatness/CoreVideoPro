@@ -39,10 +39,31 @@
 //
 // Telemetry (Task 7): diagnostics() also carries the schedule's per-reason miss
 // counts, the first / latest miss (slot + camelCase reason), and slotBytes
-// (width x height x 4 x slot count). realtimePolicyApplied is false: the
-// delivery thread asks only for QoS user-interactive. Wake lateness is not
-// measured (wakeLatenessMeasured false) until Task 5's waiter measures it. The
-// adapter adds these across generations (MetalCompositor::addCounters).
+// (width x height x 4 x slot count). The adapter adds these across generations
+// (MetalCompositor::addCounters).
+//
+// Delivery clock (Task 5): on Apple the waiter is the Mach waiter
+// (core/MachDeliveryWaiter.h): time-constraint policy on the delivery thread,
+// mach_wait_until on host ticks. realtimePolicyApplied is the waiter's real
+// result. After every wait that reached its deadline, or should have (the
+// deadline was within one 20 ms waiter cap when it began), the delivery thread
+// records now - deadline into a WakeLatenessStats (wakeLateness()); a capped
+// wait with its deadline still ahead is not a deadline wake. diagnostics()
+// publishes p99 / max once there is at least one sample (wakeLatenessMeasured).
+//
+// Host sleep (Task 5; owner decision 2026-12-02, review B1): slept slots are
+// underruns with reason HostSleep; the anchor is unchanged and nothing
+// restarts. On every loop, BEFORE decide, the delivery thread feeds the
+// waiter's host clocks (absolute, continuous) to a SleepDiscontinuityDetector.
+// When it fires it calls exactly one of schedule.relabelHostSleep(now - slept,
+// now) (Outcome A) or countUnskippedHostSleep(...) (Outcome B), fixed by
+// core::kSteadyClockAdvancesDuringSleep; that wake is not recorded as wake
+// lateness. The line `[program-buffer] host-sleep slept_ns=N slots=S
+// outcome=A|B` is emitted once per detected sleep by the next non-delivery
+// thread that calls diagnostics(), beginFrame() or take() (slots: slept time at
+// 60 Hz; misses.hostSleep is the exact count). Host clocks are sampled BEFORE
+// now(), so a sleep seen in now() but not yet in the host clocks is caught on
+// the next loop with a window that still covers it.
 //
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
@@ -67,8 +88,8 @@
 namespace corevideo::compositor {
 
 // The waiter the Metal compositor hands to MetalProgramBuffer::create: the
-// steady waiter, unless a test installed a factory through
-// MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
+// Mach waiter (core::makeMachDeliveryWaiter), unless a test installed a factory
+// through MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
 std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter();
 
 struct MetalProgramBufferConfig {
@@ -171,6 +192,16 @@ class MetalProgramBuffer {
   // FIFO pop; waits up to timeoutMs in every state, stopped and failed included.
   bool take(modules::ProgramFrame& out, int timeoutMs);
   modules::ProgramBufferDiagnostics diagnostics() const;
+  // Task 5. The delivery waiter's time-constraint policy result.
+  bool realtimePolicyApplied() const;
+  // Task 5. A copy of the delivery thread's wake-lateness record (any thread).
+  core::WakeLatenessStats wakeLateness() const;
+  // Emits a pending host-sleep line now (any thread but the delivery thread).
+  void flushHostSleepLog();
+  // Publishes `stats` into `d`: wakeLatenessMeasured once there is a sample,
+  // p99 (bucket upper bound) and exact max in ms. The adapter calls it with the
+  // stats of every generation merged.
+  static void applyWakeLateness(modules::ProgramBufferDiagnostics& d, const core::WakeLatenessStats& stats);
 
   // Non-blocking; safe on the render thread under coreMutex.
   void beginStop();

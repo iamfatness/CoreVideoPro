@@ -80,6 +80,10 @@ class MetalProgramBufferTestAccess {
   // being the older (true) or newer (false) generation of the two.
   static void addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,
                                        const modules::ProgramBufferDiagnostics& from, bool fromIsOlder);
+  // Task 5, implemented in MetalCompositorAdapter.mm: wake lateness of every
+  // generation merged (what the diagnostics publish), and of the retired ones only.
+  static core::WakeLatenessStats wakeLatenessOf(modules::ICompositor&);
+  static core::WakeLatenessStats retiredWakeLatenessOf(modules::ICompositor&);
 };
 
 }  // namespace corevideo::compositor
