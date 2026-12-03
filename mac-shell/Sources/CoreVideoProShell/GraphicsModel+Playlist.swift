@@ -94,6 +94,8 @@ extension GraphicsModel {
     }
 
     func scheduleSave() {
+        documentEdits += 1
+        documentDirty = true
         saveTask?.cancel()
         let delay = saveDelayNs
         saveTask = Task { @MainActor [weak self] in
@@ -103,17 +105,38 @@ extension GraphicsModel {
         }
     }
 
+    /// Before a restore: write any graphics edit not yet on disk, now, so it lands in
+    /// "Before restore". False = it could not be written (the restore must not go on).
+    func flushDocumentForRestore() -> Bool {
+        guard documentDirty else { return true }
+        saveTask?.cancel()
+        saveTask = nil
+        let store = documentStore, snapshot = document, write = writeDocument, edits = documentEdits
+        // Synchronous, behind any write already queued (the restore runs on the main thread).
+        let error: String? = documentQueue.sync {
+            do { try write(store, snapshot); return nil } catch { return GraphicsDocumentStore.message(error) }
+        }
+        if let error {
+            documentStatus = "Graphics playlist not saved: " + error
+            scheduleSave()                      // keeps trying, like the debounced save it replaced
+            return false
+        }
+        if edits == documentEdits { documentDirty = false }
+        return true
+    }
+
     /// Writes the current document; reports a failure on the status line.
     @discardableResult
     func saveNow() async -> Bool {
-        let store = documentStore, snapshot = document, write = writeDocument
+        let store = documentStore, snapshot = document, write = writeDocument, edits = documentEdits
         let error: String? = await withCheckedContinuation { done in
             documentQueue.async {
                 do { try write(store, snapshot); done.resume(returning: nil) }
                 catch { done.resume(returning: GraphicsDocumentStore.message(error)) }
             }
         }
-        if let error { documentStatus = "Graphics playlist not saved: " + error; return false }
+        if let error { documentStatus = "Graphics playlist not saved: " + error; documentDirty = true; return false }
+        if edits == documentEdits { documentDirty = false }
         return true
     }
 

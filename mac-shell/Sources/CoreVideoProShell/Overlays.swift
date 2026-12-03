@@ -421,3 +421,19 @@ struct OverlaysPane: View {
         }
     }
 }
+
+extension OverlaysState {
+    /// Field by field: a missing key keeps its default. Timing, brand name and colours are
+    /// lenient; the two values that decide what is shown are strict (review round 6).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = OverlaysState()
+        buildInMs = c.lenient(.buildInMs, d.buildInMs); buildOutMs = c.lenient(.buildOutMs, d.buildOutMs)
+        motionTiming = c.lenient(.motionTiming, d.motionTiming); brandName = c.lenient(.brandName, d.brandName)
+        brandColor = c.lenient(.brandColor, d.brandColor); accentColor = c.lenient(.accentColor, d.accentColor)
+        backgroundColor = c.lenient(.backgroundColor, d.backgroundColor)
+        // What is on air: strict (a present key of the wrong type is damage; ShellPrefs.isUsable).
+        defaultOverlayBehavior = try c.strict(.defaultOverlayBehavior, d.defaultOverlayBehavior)
+        captionsEnabled = try c.strict(.captionsEnabled, d.captionsEnabled)
+    }
+}

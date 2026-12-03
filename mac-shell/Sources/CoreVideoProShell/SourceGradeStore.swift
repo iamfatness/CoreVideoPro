@@ -100,6 +100,8 @@ final class SourceGradeStore: ObservableObject {
         let resume: (GradeApplyOutcome) -> Void
     }
 
+    /// How the grades file loaded at launch (the startup notice reads it).
+    private(set) var loadStatus: SafeFileLoadStatus = .missing
     private var known: [String: Known] = [:]
     private var sessions: [String: Session] = [:]
     private var reasserts: [String: Pending] = [:]
@@ -111,8 +113,9 @@ final class SourceGradeStore: ObservableObject {
         self.send = send
         self.filePath = filePath
         self.saveDelay = saveDelay
-        let loaded = SourceGradeFile.load(from: filePath)
+        let loaded = SourceGradeFile.loadWithStatus(from: filePath)
         file = loaded.file
+        loadStatus = loaded.status
         lastNotice = loaded.notices.last ?? ""
     }
 
@@ -414,22 +417,44 @@ final class SourceGradeStore: ObservableObject {
         revisionTick &+= 1
     }
 
-    /// Write the saved file now (quit).
-    func flush() {
+    /// True while the last attempt to write the saved file failed.
+    @Published private(set) var saveFailed = false
+
+    /// Write the saved file now (quit). False = not written.
+    @discardableResult
+    func flush() -> Bool {
         saveWork?.cancel()
         saveWork = nil
-        try? file.save(to: filePath)
+        let ok = writeNow()
+        // A failed write is still retried (the notice says "It keeps trying"): without this
+        // a flush that failed at a cancelled quit or a refused restore ended the retries.
+        if !ok && !SafeJSONFile.writesSuspended { scheduleSave(after: saveRetryDelay) }
+        return ok
     }
 
-    private func scheduleSave() {
+    /// Told after every write attempt (the model shows or clears the notice).
+    var onSaveResult: ((Bool) -> Void)?
+    /// How long a failed write waits before the next try.
+    var saveRetryDelay: TimeInterval = 5
+
+    @discardableResult
+    private func writeNow() -> Bool {
+        let ok = (try? file.save(to: filePath)) != nil
+        saveFailed = !ok && !SafeJSONFile.writesSuspended
+        onSaveResult?(ok)
+        return ok
+    }
+
+    private func scheduleSave(after delay: TimeInterval? = nil) {
         saveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.saveWork = nil
-            try? self.file.save(to: self.filePath)
+            // A failed write (disk full) is retried, never treated as saved.
+            if !self.writeNow() && !SafeJSONFile.writesSuspended { self.scheduleSave(after: self.saveRetryDelay) }
         }
         saveWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (delay ?? saveDelay), execute: work)
     }
 
     // ── reads (editor seed; Sources inspector) ───────────────────────────────
