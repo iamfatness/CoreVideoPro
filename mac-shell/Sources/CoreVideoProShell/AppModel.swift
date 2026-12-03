@@ -587,7 +587,7 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab) }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab); clearMenuRefusal() }
             if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
@@ -4193,6 +4193,14 @@ final class AppModel: ObservableObject {
     var bringMixerForwardForTesting: (() -> Void)?
     /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
     var menuDispatchForTesting: ((MenuAction) -> Void)?
+    /// C18a menu bar: seams and the opener the Window menu uses (set by the console window's root).
+    var takeForTesting: (() -> Void)?
+    var openWindowById: ((String) -> Void)?
+    var menuKeyStateForTesting: MenuKeyState?
+    /// The refusal sentence this model last put on the status line for a menu choice, so it can be cleared (never left stale).
+    var menuRefusalText: String?
+    /// Seam for the event a menu item fired from; nil means the live `NSApp.currentEvent`.
+    var currentMenuEventForTesting: (() -> MenuEventInfo?)?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
     /// Set by the source Rename item (slot id); the in-window rename bubble opens from it and clears it.
@@ -4520,7 +4528,7 @@ final class AppModel: ObservableObject {
     /// Windows `SetTakeTransition`: normalize, then announce.
     func setTakeTransition(_ mode: String?) {
         takeTransitionMode = Self.normalizeTakeTransitionMode(mode)
-        takeStatus = "Take transition set to \(takeTransitionLabel)"
+        takeStatus = TakeStatusText.transitionPrefix + takeTransitionLabel
     }
 
     var takeTransitionLabel: String {
@@ -4650,7 +4658,7 @@ final class AppModel: ObservableObject {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": batch,
             ])
-            takeStatus = "Program updated"
+            takeStatus = TakeStatusText.programUpdated
             syncSpine()   // the buses swapped: the source set follows
             return .success
         } catch {
@@ -4680,7 +4688,7 @@ final class AppModel: ObservableObject {
     /// `programBlackoutOpacity`). No preference engages it; a new session starts clear.
     @Published private(set) var programBlackout = false
     @Published private(set) var programBlackoutLabel = "Fade to Black"
-    private var blackoutInFlight = false
+    private(set) var blackoutInFlight = false
 
     enum BlackoutResult: Equatable {
         case success
@@ -4726,9 +4734,9 @@ final class AppModel: ObservableObject {
     }
 
     private func performProgramBlackout(_ enabled: Bool?) async -> BlackoutResult {
-        if blackoutInFlight { return .failed("FTB command is already in progress.") }
+        if blackoutInFlight { return .failed(Self.ftbInFlight) }
         guard bridge != nil || quitRequestForTesting != nil else {
-            return .failed("FTB unavailable: media core is offline.")
+            return .failed(Self.ftbOffline)
         }
         blackoutInFlight = true
         defer { blackoutInFlight = false }
@@ -4750,7 +4758,7 @@ final class AppModel: ObservableObject {
             guard Self.strictBool(snapshot["programBlackout"]) == target else {
                 return .failed("Media core did not acknowledge FTB.")
             }
-            takeStatus = target ? "Fading Program to black — audio continues" : "Restoring Program picture"
+            takeStatus = target ? TakeStatusText.ftbFading : TakeStatusText.ftbRestoring
             return .success
         } catch {
             return .failed("FTB unavailable: \(error.localizedDescription)")

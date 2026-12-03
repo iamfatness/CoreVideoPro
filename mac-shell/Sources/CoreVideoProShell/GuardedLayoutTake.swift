@@ -136,7 +136,7 @@ extension AppModel {
         await graphics.finishGuardedTake(operationId: pending.request.operationId, committed: refusal == nil)
         runOwedSceneSync()
         guard let refusal else {
-            takeStatus = "Program updated"
+            takeStatus = TakeStatusText.programUpdated
             return .success
         }
         takeStatus = refusal

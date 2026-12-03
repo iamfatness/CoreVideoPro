@@ -101,6 +101,7 @@ struct ShellApp: App {
                 .environmentObject(model)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .modifier(MainWindowOpenerRegistration())
+                .modifier(MenuWindowOpenerRegistration(model: model))
                 .onAppear {
                     ShellAppDelegate.quitHost = model
                     model.start()
@@ -113,6 +114,7 @@ struct ShellApp: App {
         .commands {
             // No File > New Window (⌘N): there is exactly one console.
             CommandGroup(replacing: .newItem) {}
+            ConsoleCommands(model: model)
         }
 
         // POP-OUTS — `Window`, not `WindowGroup`. WindowGroup mints a NEW window
