@@ -538,14 +538,38 @@ camera on: three or more people for narrow tiles.
 Media clips cannot fill the wall. `TilesLocalSourcePolicy.LocalVideoSources` skips `Media` slots: the core opens a
 clip only for a scene route, so a clip tile would never get a frame. Media is also not a person kind for Tile names
 (`StudioViewModel.GraphicsPlayout.cs`: Zoom, UVC, Blackmagic, AJA, NDI, SRT, RTMP). NDI, SRT and RTMP inputs are both
-wall members and named people. Filling the wall from those (for example an SRT ingest fed by a local test pattern)
-has not been built and needs a ruling.
+wall members and named people.
+
+**`-FillWallWithTestPatterns N`** (coordinator ruling 2026-12-03; default 0, at most 8) fills the wall from those
+inputs, so the wall reaches its 8 tiles at the owner's real 9:16 geometry with only one or two people in the meeting.
+It adds "Tile Test 1".."N" to the copied profile only:
+- in-show RTMP ingest slots in the copied roster's free slots;
+- their Sources names in the copied preferences;
+- `rtmp-ingest-sources.json` in the isolated app folder, with `rtmp://127.0.0.1:19351/drill/tile1` and so on.
+
+Each pattern listens on loopback with no passphrase: the core's listener is `ffmpeg -listen 1 -i <url>`, which binds
+the URL's host. The run starts one ffmpeg per pattern (moving `testsrc2`, H.264 in FLV) and restarts a publisher that
+found no listener yet. It waits up to 90 s for each pattern's `signalPresent`; that is the "test patterns online" step.
+It stops exactly the PIDs it started, in `finally`, before the app closes.
+
+The transport is RTMP, not SRT. SRT ingest sources are not persisted: the shell starts with one, `srt-source-01` on
+`0.0.0.0:10000`, and the control API cannot add or configure them. So N loopback SRT inputs would need input
+injection.
+
+Zoom and local slots are never taken. The owner's roster has 7 free slots (9-15), so `-FillWallWithTestPatterns 8`
+plans 7 and says so; one camera-on person then makes 8 tiles. The wall seats Zoom people before local inputs.
+
+Every plate is marked `[Zoom person]` or `[test pattern]`, and `summary.md` lists the test-pattern tiles as not
+people. A names step is judged on every drawn tile; its detail counts the Zoom-person tiles separately. The
+participants step still counts Zoom people only.
 
 The snapshot's `participants[]` carry `userId` (or `sdkUserId`), `displayName`, `videoOn` and `isMe`. The core reads
 `isMe` from the engine's `is_me`.
 
-**Not yet proven.** The mode has not run live. Phase 1 (2026-12-03) ran the tests and a dry run on the owner's real
-show: 12 files copied, the owner's files unchanged, the patched preferences loaded by the app's serializer.
+**Not yet proven.** The mode has not run live. Phase 1 (2026-12-03) ran the tests and dry runs on the owner's real
+show, with and without `-FillWallWithTestPatterns 8`. In both, 12 files were copied, the owner's files were unchanged,
+and the app's serializer loaded the patched preferences. The test patterns' listener bind, the publishers and their
+signal are unverified until the live run.
 
 ## Tests
 

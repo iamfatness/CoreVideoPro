@@ -32,6 +32,16 @@
 
   -DryRun stops after the copy, the patch, the hashes and the isolation guard: nothing is launched and no meeting is joined.
 
+  -FillWallWithTestPatterns N (coordinator ruling 2026-12-03, default 0, at most 8) fills the wall to its 8 tiles at the owner's
+  real 9:16 geometry when only one or two people are in the meeting. "Tile Test 1".."N" are in-show RTMP ingest inputs added
+  to free slots of the COPIED roster only, named in the copied Sources names. Each listens on 127.0.0.1:19351.. with no
+  passphrase (the URL, rtmp://127.0.0.1:<port>/drill/tileN, is written to the isolated profile's rtmp-ingest-sources.json).
+  Each is fed a moving testsrc2 by an ffmpeg this script starts; it stops exactly those PIDs on every exit path. RTMP,
+  not SRT: SRT ingest sources are not persisted and the control API cannot add them, so N loopback SRT inputs would need input
+  injection (outputs-drill-tilenames-lib.ps1). Zoom people are seated on the wall before local inputs. Plates are marked
+  [Zoom person] or [test pattern], and summary.md lists the test-pattern tiles as not people. The names steps are judged
+  on every drawn tile, with the Zoom-person tiles counted separately.
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -TileNamesOwnerCopy -DryRun
 .EXAMPLE
@@ -47,6 +57,9 @@ param(
   # How long to wait in the meeting for camera-on participants (other than the drill) before the steps start anyway.
   [int]$ParticipantWaitSeconds = 180,
   [int]$MinimumEligible = 1,
+  # Up to 8 moving test patterns as extra wall tiles ("Tile Test 1".."N"): RTMP ingest listeners on 127.0.0.1 in the COPIED
+  # roster only, published by ffmpeg processes this script starts and stops (outputs-drill-tilenames-lib.ps1 says why RTMP, not SRT).
+  [ValidateRange(0, 8)][int]$FillWallWithTestPatterns = 0,
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -82,6 +95,18 @@ function Wait-TnUntil([double]$Seconds, [scriptblock]$Condition) {
 function Add-TnStep([string]$Name, [string]$Result, [string]$Detail, [string]$Screenshot = $null) {
   $script:steps += [pscustomobject][ordered]@{ name = $Name; result = $Result; detail = $Detail; screenshot = $Screenshot; utc = [DateTime]::UtcNow.ToString('o') }
   Write-TnLog "STEP $Name : $Result : $Detail"
+}
+function Stop-TnPatternProcesses {
+  # Stops the ffmpeg publishers this script started, by the PID it recorded for each, and nothing else; idempotent. A Ctrl-C
+  # reaches the finally block that calls it.
+  foreach ($entry in @($script:patternProcesses)) {
+    try { if (-not $entry.Process.HasExited) { Stop-Process -Id $entry.Process.Id -Force -ErrorAction Stop; $null = $entry.Process.WaitForExit(5000) } }
+    catch { Write-TnLog "WARNING: test pattern $($entry.Number) (pid $($entry.Process.Id)) could not be stopped: $($_.Exception.Message)" }
+  }
+  $left = @($script:patternProcesses | Where-Object { -not $_.Process.HasExited })
+  if (@($script:patternProcesses).Count) { Write-TnLog "Test-pattern publishers stopped: $(@($script:patternProcesses).Count) started, $($left.Count) still running" }
+  if ($left.Count) { $script:context.notes += "Test-pattern publisher(s) still running after stop: pid $(($left | ForEach-Object { $_.Process.Id }) -join ', ')" }
+  $script:patternProcesses = @($left)
 }
 function Save-TnResult {
   $ownerUnchanged = $script:ownerChecked -and -not $script:ownerChanges.Count
@@ -124,10 +149,22 @@ if (-not $DryRun) {
   }
   if (-not $ndiRuntime) { throw 'The screenshots need the NDI runtime (NDI_RUNTIME_DIR_V6 or _V5 with Processing.NDI.Lib.x64.dll); install NDI Tools.' }
 }
+$patternFfmpeg = $null
+if ($FillWallWithTestPatterns -gt 0) {
+  $busy = @(1..$FillWallWithTestPatterns | ForEach-Object { $script:TnPatternPortBase + $_ - 1 } | Where-Object { -not (Test-TnLoopbackPortFree -Port $_) })
+  if ($busy.Count) { throw "Test-pattern loopback port(s) in use: $($busy -join ', '). Free them (something else listens there) and run again." }
+  foreach ($candidate in @((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source, $(if ($InstallRoot) { Join-Path $InstallRoot 'ffmpeg.exe' }))) {
+    if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
+    $ErrorActionPreference = 'Continue'; $encoders = & $candidate -hide_banner -encoders 2>$null | Out-String; $filters = & $candidate -hide_banner -filters 2>$null | Out-String; $ErrorActionPreference = 'Stop'
+    if ($encoders -match '\blibx264\b' -and $filters -match '\btestsrc2\b') { $patternFfmpeg = $candidate; break }
+  }
+  if (-not $patternFfmpeg) { if ($DryRun) { $notes += 'No ffmpeg with libx264 and testsrc2 was found for the test patterns (a live run refuses).' } else { throw 'The test patterns need an ffmpeg with libx264 and the testsrc2 source (on PATH or in the staged folder).' } }
+}
 if ((Test-Path -LiteralPath $Out) -and @(Get-ChildItem -LiteralPath $Out -Force).Count) { throw "Evidence folder is not empty: $Out" }
 $null = New-Item -ItemType Directory -Path $Out -Force
 $Out = (Resolve-Path -LiteralPath $Out).Path
 
+$script:patternProcesses = @(); $script:patternStarts = @(); $patterns = @()
 $script:steps = @(); $script:ownerChanges = @(); $script:ownerChecked = $false; $script:crashCheck = $null; $script:failure = $null; $script:overall = $null
 $ownerPaths = Get-TnOwnerPaths -OwnerLocalAppData $env:LOCALAPPDATA -GraphicsBackupName $OwnerGraphicsBackup
 $script:context = [ordered]@{ mode = $(if ($DryRun) { 'dry run (copy, patch, hashes, isolation guard; no launch, no meeting)' } else { 'live' })
@@ -158,7 +195,20 @@ try {
   Write-TnLog "Hashing $(@($plan).Count) owner files and $(@($script:TnOwnerSentinels).Count) sentinels (read-only)"
   $ownerBefore = Get-TnOwnerStamps -Plan $plan -OwnerApp $ownerPaths.App
   $script:context.ownerFilesChecked = $ownerBefore.Count
-  $copy = Copy-TnOwnerShow -Plan $plan -Stamps $ownerBefore -RecordingFolder (Join-Path $Out 'recordings') -Out $Out
+  $patterns = @()
+  if ($FillWallWithTestPatterns -gt 0) {
+    $rosterRow = $plan | Where-Object { $_.Role -eq 'show input roster' }
+    $patternPlan = Get-TnPatternPlan -Roster ((Read-TnSharedText -Path $rosterRow.Source).TrimStart([char]0xFEFF) | ConvertFrom-Json) -Count $FillWallWithTestPatterns
+    $patterns = @($patternPlan.Patterns)
+    if ($patternPlan.Note) { $script:context.notes += $patternPlan.Note }
+  }
+  $copy = Copy-TnOwnerShow -Plan $plan -Stamps $ownerBefore -RecordingFolder (Join-Path $Out 'recordings') -Out $Out -Patterns $patterns
+  if ($patterns.Count) {
+    $rtmpStore = Join-Path $isolatedProfile.AppDataRoot 'rtmp-ingest-sources.json'
+    [IO.File]::WriteAllText($rtmpStore, (New-TnRtmpIngestStoreJson -Patterns $patterns), [Text.UTF8Encoding]::new($false))
+    foreach ($p in $patterns) { $p | Add-Member -NotePropertyName Online -NotePropertyValue 'not started' -Force }
+    $script:context.patterns = $patterns
+  }
   $copiedDocument = [IO.File]::ReadAllText($isolatedProfile.GraphicsDocument) | ConvertFrom-Json
   $tileRow = Get-TnTileNamesRow -Document $copiedDocument
   if (-not $tileRow) { throw "The owner's pre-upgrade show has no Tile names row; nothing to press." }
@@ -174,6 +224,10 @@ try {
   Add-TnStep 'owner show copied' 'PASS' ("$(@($copy.Records).Count) files copied read-only into the isolated profile (copies hash-identical; preferences patched: outputs off, NDI as '$($script:TnNdiProgramName)'" +
     $(if ($scrubbed.Count) { ', ' + ($scrubbed -join ' and ') + ' blanked' } else { '' }) + "); Tile names row '$rowId'; Tiles scene '$($scene.Name)': $($wall.MembershipMode), max $($wall.MaxTiles) tiles, $($wall.TileAspect)")
   Add-TnStep 'isolation guard' 'PASS' 'every profile path is inside the evidence folder and outside the owner''s CoreVideoPro folder; the Zoom sign-in is the drill''s own'
+  if ($patterns.Count) {
+    Add-TnStep 'test-pattern tiles planned' 'PASS' ("$($patterns.Count) of $FillWallWithTestPatterns in the copied roster only (RTMP ingest on 127.0.0.1, no passphrase): " +
+      (($patterns | ForEach-Object { "slot $($_.Slot) $($_.Name) port $($_.Port)" }) -join '; ') + '. Only free slots are used (Zoom and local slots are never taken), and the wall seats Zoom people before local inputs.')
+  }
 
   if (-not $DryRun) {
     # ------------------------------------------------------------ launch the staged build on the copy
@@ -195,6 +249,41 @@ try {
     if (-not (Wait-TnUntil 90 { $e = Get-TnEnvelope; $e.available -and $e.ageMs -lt 1000 })) { throw 'Control API did not become ready within 90 s' }
     $notApplied = @(Test-DrillPreferencesApplied -Path $isolatedProfile.PreferencesPath -Expected $copy.Patch.Expected)
     if ($notApplied.Count) { throw ('The app is not running on the patched copy of the owner''s preferences: ' + ($notApplied -join '; ')) }
+
+    # ------------------------------------------------------------ test patterns: publish to the app's loopback RTMP listeners
+    if ($patterns.Count) {
+      $patternDir = Join-Path $Out 'test-patterns'; $null = New-Item -ItemType Directory -Path $patternDir -Force
+      $startPattern = {
+        param($p)
+        $arguments = @(Get-TnPatternFfmpegArguments -Pattern $p | ForEach-Object { if ($_ -match '[\s=:;,]') { '"' + $_ + '"' } else { $_ } })
+        $proc = Start-Process -FilePath $patternFfmpeg -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $patternDir ("tile-$($p.Number)-$($script:patternStarts.Count).stderr.log"))
+        $null = $proc.Handle
+        $script:patternProcesses += [pscustomobject]@{ Number = $p.Number; Process = $proc; StartedUtc = [DateTime]::UtcNow.ToString('o') }
+        $script:patternStarts += [pscustomobject]@{ number = $p.Number; pid = $proc.Id; utc = [DateTime]::UtcNow.ToString('o') }
+        return $proc
+      }
+      # The listeners come up with the core's capture sessions; a publisher that finds no listener exits and is started again.
+      $live = @{}; $restarts = @{}
+      foreach ($p in $patterns) { $live[$p.Number] = & $startPattern $p; $restarts[$p.Number] = 0 }
+      $deadline = [DateTime]::UtcNow.AddSeconds(90)
+      do {
+        $devices = @((Get-TnEnvelope).snapshot.captureDevices)
+        $pending = @()
+        foreach ($p in $patterns) {
+          $d = @($devices | Where-Object { [string]$_.id -eq $p.DeviceId }) | Select-Object -First 1
+          $p.Online = if ($d -and $d.signalPresent -eq $true) { 'yes' } elseif ($d) { "no signal ($($d.connectionState))" } else { 'not in the core' }
+          if ($p.Online -ne 'yes') { $pending += $p }
+          if ($live[$p.Number].HasExited -and $restarts[$p.Number] -lt 20) { $restarts[$p.Number]++; $live[$p.Number] = & $startPattern $p }
+        }
+        if (-not $pending.Count) { break }
+        Start-Sleep -Seconds 2
+      } while ([DateTime]::UtcNow -lt $deadline)
+      Write-DrillJsonFile -Path (Join-Path $patternDir 'publishers.json') -Value ([ordered]@{ ffmpeg = $patternFfmpeg; starts = @($script:patternStarts)
+          patterns = @($patterns | ForEach-Object { [ordered]@{ name = $_.Name; slot = $_.Slot; sourceId = $_.SourceId; url = $_.Url; online = $_.Online } }) })
+      $offline = @($patterns | Where-Object { $_.Online -ne 'yes' })
+      if ($offline.Count) { Add-TnStep 'test patterns online' 'FAIL' ("$($offline.Count) of $($patterns.Count) test pattern(s) have no signal after 90 s: " + (($offline | ForEach-Object { "$($_.Name) $($_.Online)" }) -join '; ')) }
+      else { Add-TnStep 'test patterns online' 'PASS' "$($patterns.Count) moving test pattern(s) received by the core with signal" }
+    }
 
     # ------------------------------------------------------------ the upgrade, live
     $launchLog = Join-Path $isolatedProfile.AppDataRoot 'launch.log'
@@ -257,10 +346,15 @@ try {
       $ErrorActionPreference = 'Stop'
       $shot = $null; try { $shot = $json | ConvertFrom-Json } catch { $shot = [pscustomobject]@{ error = "ndi-snapshot.py printed no JSON: $json"; maxLuma = $null } }
       $e = Get-TnEnvelope; $state = Get-TnState
-      $plates = @(Get-TnPlates $e.snapshot $rowId); $peopleNow = @(Get-TnPeople $e.snapshot)
+      $plates = @(Add-TnPlateKinds -Plates @(Get-TnPlates $e.snapshot $rowId) -PatternSourceIds @($patterns | ForEach-Object { $_.SourceId }))
+      $peopleNow = @(Get-TnPeople $e.snapshot)
+      # Tiles that can be named: camera-on Zoom people (not the drill) plus the test patterns that have signal.
+      $zoomEligible = @(Get-TnEligiblePeople $peopleNow).Count
+      $patternsOnline = @($patterns | Where-Object { $_.Online -eq 'yes' }).Count
       $line = [ordered]@{ step = $stem; utc = [DateTime]::UtcNow.ToString('o'); programSceneId = [string]$state.nativeActiveSceneId
         programBlackout = $e.snapshot.programBlackout; programBlackoutOpacity = $e.snapshot.programBlackoutOpacity
-        eligible = @(Get-TnEligiblePeople $peopleNow).Count; people = $peopleNow; plates = $plates; screenshot = $shot }
+        eligible = $zoomEligible + $patternsOnline; eligibleZoomPeople = $zoomEligible; eligibleTestPatterns = $patternsOnline
+        people = $peopleNow; plates = $plates; screenshot = $shot }
       Add-Content -LiteralPath (Join-Path $Out 'tile-plates.ndjson') -Value ($line | ConvertTo-Json -Depth 8 -Compress) -Encoding UTF8
       $e.snapshot.graphics | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath (Join-Path $Out "steps\$stem.graphics.json") -Encoding UTF8
       [pscustomobject]@{ Snapshot = $e.snapshot; State = $state; Plates = $plates; Eligible = $line.eligible; Shot = $shot
@@ -347,6 +441,9 @@ try {
   Write-TnLog "RUN STOPPED: $($script:failure)"
   if (-not @($script:steps | Where-Object { $_.result -eq 'FAIL' }).Count) { Add-TnStep 'run' 'FAIL' $script:failure }
 } finally {
+  # The test-pattern publishers: only the PIDs this script started, on every exit path (before the app closes, so the listeners
+  # see an orderly disconnect).
+  Stop-TnPatternProcesses
   if ($app -and -not $app.HasExited) {
     $stopProblems = @()
     foreach ($a in @(@('transport.ftb.set', $false), @('transport.ndi.set', $false), @('transport.engine.set', $false))) {

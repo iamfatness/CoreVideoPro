@@ -105,14 +105,16 @@ param(
   [string]$ZoomCredentialFolder = 'D:\CoreVideo-QA\drill-credentials',
   # The owner's Tile names steps on a copy of the owner's show (outputs-drill-tilenames.ps1); -DryRun only with it.
   [switch]$TileNamesOwnerCopy,
-  [switch]$DryRun
+  [switch]$DryRun,
+  [int]$FillWallWithTestPatterns = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
 if ($DryRun -and -not $TileNamesOwnerCopy) { throw '-DryRun is only used with -TileNamesOwnerCopy.' }
+if ($FillWallWithTestPatterns -and -not $TileNamesOwnerCopy) { throw '-FillWallWithTestPatterns is only used with -TileNamesOwnerCopy.' }
 if ($TileNamesOwnerCopy) {
   # Its own flow end to end: none of the outputs drill's recording, ISO, stream or camera steps run.
-  $tileNamesArgs = @{ ZoomCredentialFolder = $ZoomCredentialFolder; DryRun = $DryRun }
+  $tileNamesArgs = @{ ZoomCredentialFolder = $ZoomCredentialFolder; DryRun = $DryRun; FillWallWithTestPatterns = $FillWallWithTestPatterns }
   if ($PSBoundParameters.ContainsKey('Out')) { $tileNamesArgs.Out = $Out }
   if ($InstallRoot) { $tileNamesArgs.InstallRoot = $InstallRoot }
   if ($MeetingUrl) { $tileNamesArgs.MeetingUrl = $MeetingUrl }

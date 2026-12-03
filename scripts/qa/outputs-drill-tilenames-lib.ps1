@@ -149,6 +149,14 @@ function Get-TnFileStamp {
   return [string](Get-Item -LiteralPath $Path).Length + '|' + (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+function Get-TnBytesStamp {
+  # Get-TnFileStamp of bytes already read, so a file read for patching is proven to be what was hashed.
+  param([Parameter(Mandatory)][byte[]]$Bytes)
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $hash = ($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString('X2') }) -join '' } finally { $sha.Dispose() }
+  return [string]$Bytes.Length + '|' + $hash
+}
+
 function Get-TnOwnerStamps {
   # Ordered path -> stamp for every copy source plus the sentinels under the owner's app folder.
   param([Parameter(Mandatory)][object[]]$Plan, [Parameter(Mandatory)][string]$OwnerApp, [string[]]$Sentinels = $script:TnOwnerSentinels)
@@ -185,7 +193,9 @@ function ConvertTo-TnIsolatedPreferences {
   # stream key and SRT passphrase blanked), the registered virtual camera stays off (its DLL belongs to the installed app), NDI
   # starts off under a drill name (the run turns it on), ISO recording off and recording pointed into the evidence folder. Every
   # scene, name and Tiles setting is kept byte-for-byte in meaning. Returns { Json, Expected, Scrubbed }; throws on a kind change.
-  param([Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][string]$RecordingFolder)
+  # With -Patterns (-FillWallWithTestPatterns) each pattern's Sources name ("Tile Test N") is added to SourceDisplayNames under its
+  # capture id; every name the owner had is kept unchanged.
+  param([Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][string]$RecordingFolder, [object[]]$Patterns = @())
   $prefs = $Text | ConvertFrom-Json
   $original = $Text | ConvertFrom-Json
   $values = [ordered]@{}
@@ -196,6 +206,13 @@ function ConvertTo-TnIsolatedPreferences {
     if ($original.PSObject.Properties[$secret] -and -not [string]::IsNullOrEmpty([string]$original.$secret)) { $scrubbed += $secret }
   }
   foreach ($name in @($values.Keys)) { Set-DrillJsonProperty $prefs $name $values[$name] }
+  if (@($Patterns).Count) {
+    if (-not $prefs.PSObject.Properties['SourceDisplayNames'] -or $null -eq $prefs.SourceDisplayNames) { Set-DrillJsonProperty $prefs 'SourceDisplayNames' ([pscustomobject]@{}) }
+    foreach ($pattern in $Patterns) {
+      if ($original.SourceDisplayNames -and $original.SourceDisplayNames.PSObject.Properties[$pattern.SourceId]) { throw "The owner already names $($pattern.SourceId); a test pattern would rename it." }
+      Set-DrillJsonProperty $prefs.SourceDisplayNames $pattern.SourceId ([string]$pattern.Name)
+    }
+  }
   $json = $prefs | ConvertTo-Json -Depth 100
   $reparsed = $json | ConvertFrom-Json
   $changes = @(Get-DrillJsonKindChanges $original $reparsed)
@@ -204,11 +221,17 @@ function ConvertTo-TnIsolatedPreferences {
     if ((Get-DrillJsonKind $reparsed.$name) -ne (Get-DrillJsonKind $values[$name])) { throw "Internal error: $name would be written as $(Get-DrillJsonKind $reparsed.$name)" }
   }
   # The scene under test and the names must survive the round trip unchanged.
-  foreach ($kept in 'CustomScenes', 'SceneNames', 'SceneBackgroundAssetIds', 'SourceDisplayNames', 'SourceSecondaryLines') {
+  foreach ($kept in 'CustomScenes', 'SceneNames', 'SceneBackgroundAssetIds', 'SourceSecondaryLines') {
     if ($original.PSObject.Properties[$kept] -and (($original.$kept | ConvertTo-Json -Depth 100 -Compress) -cne ($reparsed.$kept | ConvertTo-Json -Depth 100 -Compress))) {
       throw "Internal error: the preferences copy changed $kept."
     }
   }
+  # Names: every owner entry unchanged; the only additions are the patterns' names.
+  $ownerNames = if ($original.SourceDisplayNames) { @($original.SourceDisplayNames.PSObject.Properties) } else { @() }
+  foreach ($n in $ownerNames) { if ([string]$reparsed.SourceDisplayNames.($n.Name) -cne [string]$n.Value) { throw "Internal error: the preferences copy changed the name of $($n.Name)." } }
+  $ownerNameKeys = @($ownerNames | ForEach-Object { $_.Name })
+  $added = @(if ($reparsed.SourceDisplayNames) { $reparsed.SourceDisplayNames.PSObject.Properties | Where-Object { $ownerNameKeys -cnotcontains $_.Name } | ForEach-Object { $_.Name } })
+  if ((@($added | Sort-Object) -join '|') -cne (@($Patterns | ForEach-Object { $_.SourceId } | Sort-Object) -join '|')) { throw "Internal error: unexpected names added: $($added -join ', ')" }
   # Expected after launch: the output fields only (secret fields are checked blank, never echoed).
   $expected = [ordered]@{}
   foreach ($name in @($values.Keys)) { $expected[$name] = $values[$name] }
@@ -220,7 +243,8 @@ function Copy-TnOwnerShow {
   # never locked against its writer). The patched preferences are written from ConvertTo-TnIsolatedPreferences; every other file
   # is copied byte for byte and its copy's stamp must equal the source stamp taken before. Returns one record per file.
   param([Parameter(Mandatory)][object[]]$Plan, [Parameter(Mandatory)]$Stamps, [Parameter(Mandatory)][string]$RecordingFolder,
-        [Parameter(Mandatory)][string]$Out)
+        [Parameter(Mandatory)][string]$Out, [object[]]$Patterns = @())
+  # With -Patterns the roster copy is also patched (ConvertTo-TnRosterWithPatterns); its source stays read-only and hashed.
   $root = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\'
   $records = @(); $patch = $null
   foreach ($row in $Plan) {
@@ -230,10 +254,20 @@ function Copy-TnOwnerShow {
     if ($row.Patched) {
       $stream = [IO.File]::Open($row.Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
       try { $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8); $text = $reader.ReadToEnd() } finally { $stream.Dispose() }
-      $patch = ConvertTo-TnIsolatedPreferences -Text $text -RecordingFolder $RecordingFolder
+      $patch = ConvertTo-TnIsolatedPreferences -Text $text -RecordingFolder $RecordingFolder -Patterns $Patterns
       [IO.File]::WriteAllText($destination, $patch.Json, [Text.UTF8Encoding]::new($false))
       $records += [pscustomobject][ordered]@{ role = $row.Role; source = $row.Source; destination = $destination; sourceStamp = $Stamps[$row.Source]
         copyStamp = Get-TnFileStamp -Path $destination; patched = $true; patchedFields = $patch.Fields; scrubbedSecrets = $patch.Scrubbed }
+      continue
+    }
+    if (@($Patterns).Count -and $row.Role -eq 'show input roster') {
+      if (Test-Path -LiteralPath $destination) { throw "Refusing to overwrite $destination (the profile must be fresh)." }
+      $bytes = [IO.File]::ReadAllBytes($row.Source)
+      if ((Get-TnBytesStamp $bytes) -ne $Stamps[$row.Source]) { throw "The roster changed after it was hashed ($($row.Source))." }
+      $text = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+      [IO.File]::WriteAllText($destination, (ConvertTo-TnRosterWithPatterns -Text $text -Patterns $Patterns), [Text.UTF8Encoding]::new($false))
+      $records += [pscustomobject][ordered]@{ role = $row.Role; source = $row.Source; destination = $destination; sourceStamp = $Stamps[$row.Source]
+        copyStamp = Get-TnFileStamp -Path $destination; patched = $true; patchedFields = @($Patterns | ForEach-Object { "slot $($_.Slot) = $($_.Name) ($($_.DeviceId))" }); scrubbedSecrets = @() }
       continue
     }
     if (Test-Path -LiteralPath $destination) { throw "Refusing to overwrite $destination (the profile must be fresh)." }
@@ -338,6 +372,81 @@ function Get-TnPlates {
       } })
 }
 
+# ---------------------------------------------------------------- -FillWallWithTestPatterns (coordinator ruling 2026-12-03)
+# Moving test patterns as extra wall tiles, so the owner's real 9:16 wall has 8 tiles with only one or two people in the meeting.
+# Transport: RTMP ingest, not SRT. SRT ingest sources are not persisted (the shell starts with one, srt-source-01 on 0.0.0.0:10000)
+# and the control API cannot add or configure them, so N loopback-only SRT inputs cannot be made without input injection. RTMP
+# ingest sources ARE persisted (rtmp-ingest-sources.json in the app folder, COREVIDEO_APP_DATA_DIR in the isolated profile), and the
+# core's listener is `ffmpeg -listen 1 -i <url>`, which binds the URL's host: 127.0.0.1 is loopback only. RTMP ingest is both a
+# Tiles wall member (TilesLocalSourcePolicy) and a named person kind (StudioViewModel.GraphicsPlayout.cs), like SRT.
+$script:TnPatternPortBase = 19351
+$script:TnPatternMax = 8
+
+function Get-TnPatternPlan {
+  # Up to $Count test patterns in the copied roster's Unassigned slots (never a Zoom or local slot: real Zoom participants keep
+  # slots 1-8 free for auto-assign at join, and the wall seats Zoom people before local inputs, TilesLayerPayloadBuilder). Returns
+  # { Patterns = [{ Number, Slot, DeviceId, SourceId, Name, Port, Url }], Requested, Note }.
+  param([Parameter(Mandatory)]$Roster, [int]$Count = 0, [int]$PortBase = $script:TnPatternPortBase)
+  if ($Count -lt 0 -or $Count -gt $script:TnPatternMax) { throw "FillWallWithTestPatterns must be 0 to $($script:TnPatternMax); got $Count." }
+  $free = @($Roster.Slots | Where-Object { [string]$_.Kind -eq 'Unassigned' } | Sort-Object { [int]$_.SlotNumber } | ForEach-Object { [int]$_.SlotNumber })
+  $n = [Math]::Min($Count, $free.Count)
+  $patterns = @()
+  for ($i = 1; $i -le $n; $i++) {
+    $device = 'rtmp-ingest-{0:D2}' -f $i
+    $port = $PortBase + $i - 1
+    $patterns += [pscustomobject][ordered]@{ Number = $i; Slot = $free[$i - 1]; DeviceId = $device; SourceId = 'capture:' + $device; Name = "Tile Test $i"
+      Port = $port; Url = "rtmp://127.0.0.1:$port/drill/tile$i" }
+  }
+  $note = if ($n -lt $Count) { "Only $n of $Count test patterns fit: the copied roster has $($free.Count) free slot(s) (Zoom and local slots are never taken)." } else { $null }
+  return [pscustomobject]@{ Patterns = $patterns; Requested = $Count; Note = $note }
+}
+
+function ConvertTo-TnRosterWithPatterns {
+  # The roster text with each pattern's slot set to an in-show RTMP ingest input (Kind RtmpIngest, CaptureDeviceId rtmp-ingest-NN).
+  # Every other slot is unchanged; a slot that is not Unassigned is refused.
+  param([Parameter(Mandatory)][string]$Text, [object[]]$Patterns = @())
+  $roster = $Text | ConvertFrom-Json
+  foreach ($p in $Patterns) {
+    $slot = @($roster.Slots | Where-Object { [int]$_.SlotNumber -eq [int]$p.Slot }) | Select-Object -First 1
+    if (-not $slot -or [string]$slot.Kind -ne 'Unassigned') { throw "Roster slot $($p.Slot) is not free for $($p.Name)." }
+    $slot.Kind = 'RtmpIngest'; $slot.CaptureDeviceId = $p.DeviceId; $slot.ParticipantId = $null; $slot.AudioDeviceId = $null; $slot.InShow = $true
+  }
+  return ($roster | ConvertTo-Json -Depth 20)
+}
+
+function New-TnRtmpIngestStoreJson {
+  # rtmp-ingest-sources.json for the isolated profile: [{ Number, Url }]. The URL is written as plain text, which
+  # FileRtmpIngestSourceStore accepts (DpapiSecretProtector passes a value without "dpapi:" through); it is a drill-only loopback
+  # path, not a credential.
+  param([object[]]$Patterns = @())
+  return (ConvertTo-Json -InputObject @($Patterns | ForEach-Object { [ordered]@{ Number = [int]$_.Number; Url = [string]$_.Url } }) -Depth 4)
+}
+
+function Get-TnPatternFfmpegArguments {
+  # One moving test pattern published to its loopback listener: testsrc2 (animated) tinted per tile, H.264 in FLV, no audio.
+  param([Parameter(Mandatory)]$Pattern)
+  $hue = ([int]$Pattern.Number * 45) % 360
+  return @('-hide_banner', '-loglevel', 'warning', '-nostdin', '-re', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
+    '-vf', "hue=h=$hue", '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30',
+    '-f', 'flv', [string]$Pattern.Url)
+}
+
+function Test-TnLoopbackPortFree {
+  param([Parameter(Mandatory)][int]$Port)
+  $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+  try { $listener.Start(); return $true } catch { return $false } finally { try { $listener.Stop() } catch { } }
+}
+
+function Add-TnPlateKinds {
+  # Marks each plate 'test pattern' (its source is one of the drill's patterns) or 'Zoom person' (zoom:...); anything else 'other'.
+  param([object[]]$Plates = @(), [string[]]$PatternSourceIds = @())
+  foreach ($p in $Plates) {
+    $kind = if ($PatternSourceIds -contains $p.sourceId) { 'test pattern' } elseif (([string]$p.sourceId).StartsWith('zoom:')) { 'Zoom person' } else { 'other' }
+    if ($p.PSObject.Properties['kind']) { $p.kind = $kind } else { $p | Add-Member -NotePropertyName kind -NotePropertyValue $kind }
+  }
+  return $Plates
+}
+
 function Format-TnPlatesState {
   # One line for summary.md: how many plates were drawn and each plate's state, e.g. "2 of 3 plates drawn (zoom:1 shown/compact,
   # zoom:2 shown/compact-scaled x0.62, zoom:3 too-small)", or "no Tile names plate in the core".
@@ -348,20 +457,22 @@ function Format-TnPlatesState {
   $each = ($all | ForEach-Object {
       $v = if ($_.variant) { '/' + $_.variant } else { '' }
       $s = if ($null -ne $_.scale) { " x$($_.scale)" } else { '' }
-      "$($_.sourceId) $($_.state)$v$s$(if ($_.drawn) { ' drawn' } else { ' not drawn' })" }) -join ', '
+      $k = if ($_.PSObject.Properties['kind'] -and $_.kind) { " [$($_.kind)]" } else { '' }
+      "$($_.sourceId)$k $($_.state)$v$s$(if ($_.drawn) { ' drawn' } else { ' not drawn' })" }) -join ', '
   return "$drawn of $($all.Count) plates drawn ($each)"
 }
 
 function Get-TnPlatesVerdict {
   # One step's judgment of the plates, never looser than the owner's expectation:
   #  Expect 'shown': at least one plate drawn on Program, and no plate on Program is "too-small" (a name missing from a tile:
-  #    the narrow-tile defect) or "shown" but not drawn. With nobody eligible (no camera-on participant other than the drill's own)
-  #    the step is NOT JUDGED: there is nobody to name, which is neither a pass nor a product failure.
+  #    the narrow-tile defect) or "shown" but not drawn, judged on every tile (Zoom people and the drill's test patterns alike).
+  #    EligibleCount = camera-on Zoom people other than the drill + test patterns online. With none the step is NOT JUDGED: there
+  #    is nobody to name, which is neither a pass nor a product failure.
   #  Expect 'hidden': no plate drawn.
   # Returns { Result = PASS | FAIL | NOT JUDGED; Detail }.
   param([object[]]$Plates = @(), [Parameter(Mandatory)][ValidateSet('shown', 'hidden')][string]$Expect, [int]$EligibleCount = 0)
   $drawn = @($Plates | Where-Object { $_.drawn })
-  $describe = { param($p) "$($p.sourceId): state=$($p.state) variant=$($p.variant)$(if ($null -ne $p.scale) { " scale=$($p.scale)" }) drawn=$($p.drawn)" }
+  $describe = { param($p) "$($p.sourceId)$(if ($p.PSObject.Properties['kind'] -and $p.kind) { " [$($p.kind)]" }): state=$($p.state) variant=$($p.variant)$(if ($null -ne $p.scale) { " scale=$($p.scale)" }) drawn=$($p.drawn)" }
   if ($Expect -eq 'hidden') {
     if ($drawn.Count) { return [pscustomobject]@{ Result = 'FAIL'; Detail = "$($drawn.Count) plate(s) still drawn: " + (($drawn | ForEach-Object { & $describe $_ }) -join '; ') } }
     return [pscustomobject]@{ Result = 'PASS'; Detail = "no plate drawn ($(@($Plates).Count) plate instance(s) in the core)" }
@@ -377,7 +488,11 @@ function Get-TnPlatesVerdict {
   }
   if (-not $drawn.Count) { $problems = @("no plate drawn on Program ($(@($Plates).Count) plate instance(s), $EligibleCount eligible people)") + $problems }
   if ($problems.Count) { return [pscustomobject]@{ Result = 'FAIL'; Detail = $problems -join '; ' } }
-  return [pscustomobject]@{ Result = 'PASS'; Detail = "$($drawn.Count) plate(s) drawn for $EligibleCount eligible people: " + (($drawn | ForEach-Object { & $describe $_ }) -join '; ') }
+  # Judged on every drawn tile; the Zoom-person tiles are listed separately from the test patterns so neither is mistaken for the other.
+  $zoomDrawn = @($drawn | Where-Object { $_.PSObject.Properties['kind'] -and $_.kind -eq 'Zoom person' })
+  $patternDrawn = @($drawn | Where-Object { $_.PSObject.Properties['kind'] -and $_.kind -eq 'test pattern' })
+  $split = if (@($drawn | Where-Object { $_.PSObject.Properties['kind'] }).Count) { " (Zoom people: $($zoomDrawn.Count) drawn$(if ($zoomDrawn.Count) { ' - ' + (($zoomDrawn | ForEach-Object { $_.sourceId }) -join ', ') }); test patterns: $($patternDrawn.Count) drawn)" } else { '' }
+  return [pscustomobject]@{ Result = 'PASS'; Detail = "$($drawn.Count) plate(s) drawn for $EligibleCount eligible tile(s)$split" + ': ' + (($drawn | ForEach-Object { & $describe $_ }) -join '; ') }
 }
 
 function Get-TnFtbVerdict {
@@ -427,6 +542,13 @@ function New-TnSummaryMarkdown {
   if ($null -ne $Context.people) {
     $md += "## Who was in the meeting$nl$nl"
     $md += "$(@($Context.people).Count) participant(s), $(@(Get-TnEligiblePeople $Context.people).Count) eligible for a tile name (video on, not the drill itself).$nl$nl"
+  }
+  if ($Context.Contains('patterns') -and @($Context.patterns).Count) {
+    $md += "## Test-pattern tiles (not people)$nl$nl"
+    $md += "These tiles are the drill's own moving test patterns (RTMP ingest on loopback, published by ffmpeg), added to the COPIED roster only. They are never Zoom participants. In each step, plates are marked [Zoom person] or [test pattern].$nl$nl"
+    $md += "| Name | Show Input slot | Source | Online |$nl|---|---|---|---|$nl"
+    foreach ($p in @($Context.patterns)) { $md += "| $($p.Name) | $($p.Slot) | $($p.SourceId) (127.0.0.1:$($p.Port)) | $(if ($p.PSObject.Properties['Online']) { $p.Online } else { 'not started' }) |$nl" }
+    $md += $nl
   }
   $md += "## Steps$nl$nl| # | Step | Result | Detail | Screenshot |$nl|---|---|---|---|---|$nl"
   $i = 0
