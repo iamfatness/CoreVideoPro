@@ -6547,14 +6547,17 @@ final class AppModel: ObservableObject {
         // The 5 s autosave would lose anything changed just before quit (a
         // mastering slider, an A/B pick): write the operator's prefs now.
         persistPrefsNow()
-        // A save that failed (disk full) is lost on quit: ask first. A restore's
-        // suspended writes are deliberate and never asked about.
-        let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
-        if (prefsUnsaved || !gradesSaved) && !SafeJSONFile.writesSuspended && !confirmQuitWithUnsavedChanges() {
-            return .terminateCancel
-        }
         switch quitGate.request(quitOutputs) {
         case .quitNow:
+            // A save that failed (disk full) is lost on quit: ask, but only here, where the
+            // app would really quit now — after the quit gate (live outputs are protected by
+            // their own prompt first) and never while a quit is finishing (that path answers
+            // .ignore above). A restore's suspended writes are deliberate and never asked about.
+            let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+            if (prefsUnsaved || !gradesSaved) && !SafeJSONFile.writesSuspended && !quitFinishing
+                && !confirmQuitWithUnsavedChanges() {
+                return .terminateCancel
+            }
             // Two things may hold an idle quit, and they run side by side; the reply comes once,
             // when both are done:
             // - in a meeting (or with a connected social review), the Comms release-all

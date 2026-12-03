@@ -11,6 +11,7 @@ extension ShellTests {
             ("file-safety/review2/nested-missing-key-is-not-damage", testNestedMissingKeyIsNotDamage),
             ("file-safety/review2/newer-file-unknown-keys-survive-a-save", testNewerFileUnknownKeysSurviveASave),
             ("file-safety/review2/lists-are-validated-element-wise", testListsAreValidatedElementWise),
+            ("file-safety/review2/unsaved-question-comes-after-the-quit-gate", testUnsavedQuestionComesAfterTheQuitGate),
         ]
     }
 
@@ -83,5 +84,29 @@ extension ShellTests {
             graphicsWrite(text, path)
             expectEqual(ShellPrefs.loadWithResult(path: path).status, .damaged, "\(what) is damage, not a silent drop")
         }
+    }
+
+    // I-2: the modal "not saved" alert ran before the quit gate: while recording/streaming
+    // it blocked the main thread ahead of the existing quit protection, and a repeat quit
+    // during a finishing quit showed it again. Ask only where the app would quit now.
+    @MainActor static func testUnsavedQuestionComesAfterTheQuitGate() {
+        let model = AppModel()
+        model.applyRestoredPrefs(ShellPrefs())
+        model.prefsSaver = { _ in false }
+        var asked = 0
+        model.quitUnsavedConfirmForTesting = { asked += 1; return false }
+        var presented = 0
+        model.quitPresentForTesting = { _ in presented += 1 }
+        model.quitReplyForTesting = { _ in }
+        model.joinMeetingId = "unsaved"
+        model.streamingDesired = true
+        expect(model.handleQuitRequest() == .terminateLater, "live outputs: the quit gate asks first")
+        expectEqual(asked, 0, "no unsaved-settings alert ahead of the quit protection")
+        expect(model.handleQuitRequest() == .terminateCancel, "a repeat quit while asking is cancelled")
+        expectEqual(asked, 0, "and does not raise the alert either")
+        model.cancelQuit()
+        model.streamingDesired = false
+        expect(model.handleQuitRequest() == .terminateCancel, "idle: the unsaved question is asked, Cancel keeps the app")
+        expectEqual(asked, 1, "asked once, on the path that would really quit")
     }
 }
