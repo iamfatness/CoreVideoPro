@@ -1,6 +1,5 @@
 // Lane B (C15 Task 6): the one line under a destination's status that says how
-// the core encodes it: codec, encode path, bitrate target, pictures the pacer
-// turned away. It reads only the sender row the core published; never a shell
+// the core encodes it: codec, encode path and the bitrate target. It reads only the sender row the core published; never a shell
 // setting, which may have changed since the stream started.
 //
 // It is not a health signal. Its tone is never good, a sticky lastError is not
@@ -17,23 +16,35 @@ struct StreamDestinationLine: Equatable {
 }
 
 enum StreamDestinationLinePolicy {
-    static let lostHelp = "Dropped counts pictures the stream pacer turned away since this stream started. "
-        + "Zero does not prove every picture reached the viewer."
+    static let targetHelp = "The bitrate is the target the encoder was given. "
+        + "It is not a measurement of what is being sent."
 
-    /// nil before a start (encodePath null or absent): nothing is shown rather
-    /// than something that reads as fine.
+    /// Lifecycle states in which the line may be shown: a start has been
+    /// requested and nothing has ended or failed. Any other state, and an absent
+    /// lifecycle (unknown), shows nothing, so a finished or failing run's sticky
+    /// path never reads as a neutral, healthy line beside the failure sentence.
+    private static let shownStates: Set<String> = ["requested", "preparing", "producing"]
+
+    /// nil before a start (encodePath null or absent) and whenever the run is not
+    /// in a shown state. There is deliberately no pacer figure here: the core's
+    /// count is 0 by design on the GPU-direct path and includes intended
+    /// decimation below the Program rate, so it says nothing about delivery.
     static func line(_ sender: JSONObject?) -> StreamDestinationLine? {
-        guard let path = sender?["encodePath"] as? JSONObject, let sender else { return nil }
+        guard let sender, let path = sender["encodePath"] as? JSONObject else { return nil }
+        guard let state = (sender["lifecycle"] as? JSONObject)?["state"] as? String,
+              shownStates.contains(state) else { return nil }
+        if let supervisor = sender["supervisor"] as? JSONObject {
+            if (supervisor["gaveUp"] as? Bool) == true { return nil }
+            if ((supervisor["consecutiveFailures"] as? NSNumber)?.intValue ?? 0) > 0 { return nil }
+        }
         let codec = codecLabel(path["codec"] as? String)
         let pathName = (path["path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let words = pathName.map { pathWords(path: $0, reason: path["reason"] as? String ?? "") } ?? "path unknown"
-        let bitrate = (sender["bitrateMbps"] as? NSNumber).map { String(format: "%.1f Mbps", $0.doubleValue) }
-            ?? "bitrate unknown"
-        let dropped = (sender["framesPacerRejected"] as? NSNumber)?.intValue
-        let droppedText = dropped.map { "dropped \($0)" } ?? "dropped unknown"
-        let warn = pathName != "gpu-direct" || dropped == nil || (dropped ?? 0) > 0
-        return StreamDestinationLine(text: [codec, words, bitrate, droppedText].joined(separator: " · "),
-                                     tone: warn ? .warn : .neutral, help: lostHelp)
+        let target = (sender["bitrateMbps"] as? NSNumber).map { String(format: "target %.1f Mbps", $0.doubleValue) }
+            ?? "target unknown"
+        let warn = pathName != "gpu-direct"
+        return StreamDestinationLine(text: [codec, words, target].joined(separator: " · "),
+                                     tone: warn ? .warn : .neutral, help: targetHelp)
     }
 
     static func pathWords(path: String, reason: String) -> String {
@@ -48,6 +59,7 @@ enum StreamDestinationLinePolicy {
             case "encoder-create-failed": why = "the encoder did not start"
             case "forced-off-by-env": why = "turned off for testing"
             case "platform-unsupported": why = "not supported here"
+            case "encoder-start-failed": why = "the hardware encoder could not be started"
             default: why = reason.isEmpty ? "reason not reported" : reason
             }
             return "software fallback (\(why))"

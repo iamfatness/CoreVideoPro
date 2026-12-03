@@ -79,10 +79,8 @@ struct DestinationRowsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             // How the core encodes this destination. Describes the encoder, not
-            // health; hidden while the destination is off so a finished run's
-            // sticky path is not shown as current.
-            if status.label != "Off",
-               let line = StreamDestinationLinePolicy.line(DestinationStatusProjection.sender(id, in: model.lastSnapshot["outputSenderSession"] as? JSONObject)) {
+            // health; whether it shows is decided by the policy from the lifecycle.
+            if let line = StreamDestinationLinePolicy.line(DestinationStatusProjection.sender(id, in: model.lastSnapshot["outputSenderSession"] as? JSONObject)) {
                 Text(line.text)
                     .font(.plexMono(10)).foregroundStyle(line.tone == .warn ? Studio.amber : Studio.secondary)
                     .fixedSize(horizontal: false, vertical: true)

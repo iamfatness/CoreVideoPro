@@ -1,26 +1,13 @@
-// C15 Lane B (Task 6): the per-destination encode line. Pure projection of what
-// the core publishes in outputSenderSession.senders[]; no shell setting is read.
+// C15 Lane B (Task 6): the per-destination encode line and its Diagnostics rows.
+// Pure projections of what the core publishes in outputSenderSession.senders[];
+// no shell setting is read.
 //
-// Fixtures. The Mac core could not be run for this lane (the worktree has no
-// native build, and the main checkout's build-metal binary is from September),
-// so these rows are written to the emitter's exact shape instead of captured:
-//   - key set and types: native/src/core/CoreStateCapture.cpp:2985-3038
-//     (senderId, destination, status, framesSent, framesPacerRejected,
-//      bitrateMbps, destinationHealth, lastResultCode, ... encodePath);
-//     encodePath is {path, reason, codec} or null (:3031-3038).
-//   - encodePath values: native/tests/BitstreamQueuePosixTest.cpp:340-353
-//     ("gpu-direct"/"gpu-direct"/"h264" and "cpu-fallback"/"no-encoder-texture").
-//   - forced-off-by-env is what `scripts/validate-gpu-encode.mjs --force-raw`
-//     produces (it sets COREVIDEO_GPU_ENCODE=0; scripts/validate-gpu-encode.mjs:24).
-//   - the refused start: RtmpOutputSenderAdapter.cpp:1662-1669 (status "warning",
-//     warning and lastError = the admission sentence, lastResultCode =
-//     "enhanced-rtmp-required"); the sentence is StreamStartAdmission.h:72;
-//     that code is terminal (OutputDestinationSupervisorPolicy.h:127) so the
-//     supervisor gives up with the reason built at
-//     OutputDestinationSupervisorPolicy.h:426-427, and the published status is
-//     "failed" (OutputLifecyclePolicy.h:215-216).
-// Still to capture from a live core when one is built: a real row for each
-// of these (the plan's Step 1). Until then these are emitter-shaped, not captured.
+// Fixtures: ShellTestsC15StatusFixtures.swift holds rows CAPTURED from a current
+// Release core (its header says how, and what could not be captured). Rows named
+// "derived" below are those captured rows with named fields overridden, to reach
+// states the capture did not catch; the override list is in the call.
+// Emitter shape reference: native/src/core/CoreStateCapture.cpp (senders[] built
+// in outputSenderSessionState; encodePath {path, reason, codec} or null).
 
 import Foundation
 
@@ -31,81 +18,83 @@ extension ShellTests {
         [
             ("c15-status/hardware-line", testC15HardwareLine),
             ("c15-status/fallback-line", testC15FallbackLine),
-            ("c15-status/lost-warns", testC15LostWarns),
+            ("c15-status/no-pacer-figure", testC15NoPacerFigure),
             ("c15-status/nothing-before-a-start", testC15NoLine),
             ("c15-status/path-words", testC15PathWords),
             ("c15-status/refusal-is-the-cores-sentence", testC15Refusal),
             ("c15-status/unknown-is-not-fine", testC15UnknownIsNotFine),
             ("c15-status/not-health", testC15LineIsNeverGood),
+            ("c15-status/hidden-after-the-run", testC15HiddenByLifecycle),
+            ("c15-status/captured-failed-sender", testC15CapturedFailedSender),
+            ("c15-status/diagnostics-rows", testC15DiagnosticsRows),
         ]
     }
 
-    // (a) an H.264 stream on the GPU-direct path.
-    private static func c15FixtureHardware(lost: Int = 0) -> JSONObject {
-        [
-            "senderId": "rtmp", "destination": "rtmp", "status": "live",
-            "framesSent": 1800, "framesPacerRejected": lost, "retryCount": 0,
-            "bitrateMbps": 6.0, "destinationHealth": "ok",
-            "lastResultCode": "encoder-input-accepted",
-            "encodePath": ["path": "gpu-direct", "reason": "gpu-direct", "codec": "h264"] as JSONObject,
-        ]
-    }
-
-    // (b) the same stream with the hardware encoder switched off for testing.
-    private static func c15FixtureFallback() -> JSONObject {
-        var row = c15FixtureHardware()
-        row["encodePath"] = ["path": "cpu-fallback", "reason": "forced-off-by-env", "codec": "h264"] as JSONObject
+    private static func c15Row(_ json: String, _ overrides: JSONObject = [:], remove: [String] = []) -> JSONObject {
+        var row = (try! JSONSerialization.jsonObject(with: Data(json.utf8))) as! JSONObject
+        for (k, v) in overrides { row[k] = v }
+        for k in remove { row.removeValue(forKey: k) }
         return row
     }
 
-    // (c) an H.265 RTMP start refused because Enhanced RTMP is off.
-    private static let c15Sentence =
-        "H.265 over RTMP needs Enhanced RTMP; enable it in Stream settings or choose H.264."
-    private static func c15FixtureRefused() -> JSONObject {
-        [
-            "senderId": "rtmp", "destination": "rtmp", "status": "failed",
-            "framesSent": 0, "framesPacerRejected": 0, "retryCount": 0,
-            "bitrateMbps": 6.0, "destinationHealth": "warning",
-            "lastResultCode": "enhanced-rtmp-required",
-            "warning": c15Sentence, "lastError": c15Sentence,
-            "encodePath": NSNull(),
-            "lifecycle": ["state": "failed", "error": c15Sentence] as JSONObject,
-            "supervisor": [
-                "healthy": false, "gaveUp": true, "consecutiveFailures": 0, "nextAttemptInMs": 0,
-                "lastProgressAgeMs": -1, "failureClass": "terminal",
-                "reason": "Destination configuration was rejected and will be rejected again: "
-                    + c15Sentence + ". Fix it and re-arm the destination.",
-            ] as JSONObject,
-        ]
+    private static func c15Lifecycle(_ state: String) -> JSONObject {
+        ["sessionId": "rtmp:program", "desiredActive": true, "state": state, "health": "healthy", "finalized": false]
     }
 
+    // derived from capturedSenderFailedEarly: a sender that is producing on the hardware path.
+    // Overrides: status live, destinationHealth ok, lastResultCode, lifecycle producing, supervisor healthy,
+    // lastError and warning removed.
+    private static func c15Producing(_ overrides: JSONObject = [:]) -> JSONObject {
+        var o: JSONObject = [
+            "status": "live", "destinationHealth": "ok", "lastResultCode": "encoder-input-accepted",
+            "lifecycle": c15Lifecycle("producing"),
+            "supervisor": ["healthy": true, "gaveUp": false, "consecutiveFailures": 0, "failureClass": "none",
+                           "reason": "", "lastProgressAgeMs": 40, "acceptedUnits": 900] as JSONObject,
+        ]
+        for (k, v) in overrides { o[k] = v }
+        return c15Row(C15CapturedRows.capturedSenderFailedEarly, o, remove: ["lastError", "warning"])
+    }
+
+    private static let c15Sentence =
+        "H.265 over RTMP needs Enhanced RTMP; enable it in Stream settings or choose H.264."
+
     private static func testC15HardwareLine() {
-        let line = StreamDestinationLinePolicy.line(c15FixtureHardware())
-        expectEqual(line?.text, "H.264 · hardware · 6.0 Mbps · dropped 0", "hardware line")
-        expectEqual(line?.tone, .neutral, "hardware, nothing lost is neutral, never good")
-        expectEqual(line?.help, StreamDestinationLinePolicy.lostHelp, "help is the lost sentence")
-        expectEqual(StreamDestinationLinePolicy.lostHelp,
-                    "Dropped counts pictures the stream pacer turned away since this stream started. "
-                    + "Zero does not prove every picture reached the viewer.", "help text verbatim")
+        let line = StreamDestinationLinePolicy.line(c15Producing())
+        expectEqual(line?.text, "H.264 · hardware · target 6.0 Mbps", "hardware line: a target, not a measurement")
+        expectEqual(line?.tone, .neutral, "neutral, never good")
+        expectEqual(line?.help, StreamDestinationLinePolicy.targetHelp, "help names the bitrate as a target")
+        expectEqual(StreamDestinationLinePolicy.targetHelp,
+                    "The bitrate is the target the encoder was given. It is not a measurement of what is being sent.",
+                    "help text verbatim")
     }
 
     private static func testC15FallbackLine() {
-        let line = StreamDestinationLinePolicy.line(c15FixtureFallback())
-        expect(line?.text.contains("software fallback (turned off for testing)") == true, "fallback words")
-        expectEqual(line?.text, "H.264 · software fallback (turned off for testing) · 6.0 Mbps · dropped 0", "whole line")
+        var path = (c15Producing()["encodePath"] as! JSONObject)
+        path["path"] = "cpu-fallback"; path["reason"] = "forced-off-by-env"   // derived: path overridden
+        let line = StreamDestinationLinePolicy.line(c15Producing(["encodePath": path]))
+        expectEqual(line?.text, "H.264 · software fallback (turned off for testing) · target 6.0 Mbps", "whole line")
         expectEqual(line?.tone, .warn, "a software fallback warns")
     }
 
-    private static func testC15LostWarns() {
-        let line = StreamDestinationLinePolicy.line(c15FixtureHardware(lost: 14))
-        expect(line?.text.hasSuffix("dropped 14") == true, "ends with the count")
-        expectEqual(line?.tone, .warn, "pictures turned away warns")
+    private static func testC15NoPacerFigure() {
+        // The pacer count is 0 by design on GPU-direct and counts intended decimation below the Program
+        // rate (Interfaces.h framesPacerRejected). It is not on the line, whatever its value.
+        for n in [0, 14] {
+            let text = StreamDestinationLinePolicy.line(c15Producing(["framesPacerRejected": n]))?.text ?? ""
+            expect(!text.contains("lost") && !text.contains("dropped") && !text.contains("refused"),
+                   "no pacer figure on the line: \(text)")
+            expect(!text.contains("14"), "the count does not appear: \(text)")
+        }
+        expectEqual(StreamDestinationLinePolicy.line(c15Producing(["framesPacerRejected": 14]))?.tone, .neutral,
+                    "a pacer count never changes the tone")
     }
 
     private static func testC15NoLine() {
         expect(StreamDestinationLinePolicy.line(nil) == nil, "no sender, no line")
-        expect(StreamDestinationLinePolicy.line(c15FixtureRefused()) == nil, "encodePath NSNull, no line")
-        var absent = c15FixtureHardware(); absent.removeValue(forKey: "encodePath")
+        expect(StreamDestinationLinePolicy.line(c15Row(C15CapturedRows.capturedRefusedEarly)) == nil,
+               "captured refused row: encodePath is null, no line")
+        expect(StreamDestinationLinePolicy.line(c15Producing(["encodePath": NSNull()])) == nil, "encodePath NSNull")
+        var absent = c15Producing(); absent.removeValue(forKey: "encodePath")
         expect(StreamDestinationLinePolicy.line(absent) == nil, "encodePath absent, no line")
     }
 
@@ -116,56 +105,102 @@ extension ShellTests {
             ("no-free-encoder-session", "no free encoder"), ("no-hardware-encoder", "no hardware encoder"),
             ("no-encoder-texture", "no encoder picture"), ("encoder-create-failed", "the encoder did not start"),
             ("forced-off-by-env", "turned off for testing"), ("platform-unsupported", "not supported here"),
+            ("encoder-start-failed", "the hardware encoder could not be started"),
         ]
         for (code, words) in table {
             expectEqual(P.pathWords(path: "cpu-fallback", reason: code), "software fallback (\(words))", code)
         }
         expectEqual(P.pathWords(path: "cpu-fallback", reason: "mystery-code"),
                     "software fallback (mystery-code)", "an unknown code is shown as it is")
+        expectEqual(P.pathWords(path: "cpu-fallback", reason: ""), "software fallback (reason not reported)", "empty reason")
     }
 
     private static func testC15Refusal() {
-        let status = DestinationStatusProjection.project(c15FixtureRefused(), desired: true)
-        expect(status.detail.contains(c15Sentence), "the detail carries the core's sentence: \(status.detail)")
-        expectEqual(status.tone, .bad, "a refused start is bad")
-        expect(!status.isLive, "a refused start is never live")
-        // Same sentence when the supervisor has not published yet.
-        var noSupervisor = c15FixtureRefused(); noSupervisor.removeValue(forKey: "supervisor")
-        let bare = DestinationStatusProjection.project(noSupervisor, desired: true)
-        expect(bare.detail.contains(c15Sentence), "lifecycle error also carries it: \(bare.detail)")
+        for json in [C15CapturedRows.capturedRefusedEarly, C15CapturedRows.capturedRefusedGaveUp] {
+            let status = DestinationStatusProjection.project(c15Row(json), desired: true)
+            expect(status.detail.contains(c15Sentence), "the detail carries the core's sentence: \(status.detail)")
+            expectEqual(status.label, "Stopped retrying", "gave up")
+            expectEqual(status.tone, .bad, "a refused start is bad")
+            expect(!status.isLive, "never live")
+            expect(StreamDestinationLinePolicy.line(c15Row(json)) == nil, "and no encode line")
+        }
     }
 
     private static func testC15UnknownIsNotFine() {
         typealias P = StreamDestinationLinePolicy
-        var noLost = c15FixtureHardware(); noLost.removeValue(forKey: "framesPacerRejected")
-        let a = P.line(noLost)
-        expectEqual(a?.text, "H.264 · hardware · 6.0 Mbps · dropped unknown", "absent count is unknown, not 0")
-        expectEqual(a?.tone, .warn, "unknown loss is not fine")
-        var noBitrate = c15FixtureHardware(); noBitrate.removeValue(forKey: "bitrateMbps")
-        expectEqual(P.line(noBitrate)?.text, "H.264 · hardware · bitrate unknown · dropped 0", "absent bitrate")
-        var noCodec = c15FixtureHardware()
-        noCodec["encodePath"] = ["path": "gpu-direct", "reason": "gpu-direct"] as JSONObject
-        expectEqual(P.line(noCodec)?.text, "codec unknown · hardware · 6.0 Mbps · dropped 0", "absent codec")
-        var noPath = c15FixtureHardware()
-        noPath["encodePath"] = ["codec": "hevc"] as JSONObject
-        expect(P.line(noPath)?.text.contains("path unknown") == true, "absent path is unknown")
-        expectEqual(P.line(noPath)?.tone, .warn, "unknown path warns")
+        let ok: JSONObject = ["path": "gpu-direct", "reason": "gpu-direct", "codec": "h264"]
+        var noBitrate = c15Producing(); noBitrate.removeValue(forKey: "bitrateMbps")
+        expectEqual(P.line(noBitrate)?.text, "H.264 · hardware · target unknown", "absent bitrate")
+        var noCodec = ok; noCodec.removeValue(forKey: "codec")
+        expectEqual(P.line(c15Producing(["encodePath": noCodec]))?.text, "codec unknown · hardware · target 6.0 Mbps", "absent codec")
+        let noPath: JSONObject = ["codec": "hevc"]
+        let line = P.line(c15Producing(["encodePath": noPath]))
+        expect(line?.text.contains("path unknown") == true, "absent path is unknown")
+        expectEqual(line?.tone, .warn, "unknown path warns")
+        var h265 = ok; h265["codec"] = "hevc"
+        expect(P.line(c15Producing(["encodePath": h265]))?.text.hasPrefix("H.265 · ") == true, "hevc is H.265")
+        var av1 = ok; av1["codec"] = "av1"
+        expect(P.line(c15Producing(["encodePath": av1]))?.text.hasPrefix("AV1 · ") == true, "av1")
     }
 
     private static func testC15LineIsNeverGood() {
-        // The line describes the encoder. It must not read as a health claim,
-        // whatever the sender says about itself.
-        var healthy = c15FixtureHardware()
-        healthy["status"] = "live"; healthy["destinationHealth"] = "ok"
-        healthy["supervisor"] = ["healthy": true, "gaveUp": false] as JSONObject
-        expect(StreamDestinationLinePolicy.line(healthy)?.tone != .good, "never .good")
-        // A sticky lastError on a producing sender changes nothing.
-        healthy["lastError"] = "waiting for composed BGRA program pixels"
-        expectEqual(StreamDestinationLinePolicy.line(healthy)?.tone, .neutral, "lastError is history, not state")
-        // hevc and av1 labels.
-        var h265 = c15FixtureHardware(); h265["encodePath"] = ["path": "gpu-direct", "reason": "gpu-direct", "codec": "hevc"] as JSONObject
-        expect(StreamDestinationLinePolicy.line(h265)?.text.hasPrefix("H.265 · ") == true, "hevc is H.265")
-        var av1 = c15FixtureHardware(); av1["encodePath"] = ["path": "gpu-direct", "reason": "gpu-direct", "codec": "av1"] as JSONObject
-        expect(StreamDestinationLinePolicy.line(av1)?.text.hasPrefix("AV1 · ") == true, "av1 label")
+        var row = c15Producing()
+        row["lastError"] = "waiting for composed BGRA program pixels"   // sticky history on a healthy sender
+        expectEqual(StreamDestinationLinePolicy.line(row)?.tone, .neutral, "lastError is history, not state")
+        expect(StreamDestinationLinePolicy.line(row)?.tone != .good, "never .good")
+    }
+
+    // Keyed on the lifecycle state, not on a label, and on the supervisor's give-up and failures.
+    private static func testC15HiddenByLifecycle() {
+        typealias P = StreamDestinationLinePolicy
+        for state in ["requested", "preparing", "producing"] {
+            expect(P.line(c15Producing(["lifecycle": c15Lifecycle(state)])) != nil, "shown while \(state)")
+        }
+        for state in ["idle", "completed", "failed", "interrupted", "stopping", "finalizing", "mystery"] {
+            expect(P.line(c15Producing(["lifecycle": c15Lifecycle(state)])) == nil, "hidden while \(state)")
+        }
+        var noLifecycle = c15Producing(); noLifecycle.removeValue(forKey: "lifecycle")
+        expect(P.line(noLifecycle) == nil, "no lifecycle is unknown, hidden")
+        let gaveUp: JSONObject = ["healthy": false, "gaveUp": true, "consecutiveFailures": 0, "failureClass": "terminal"]
+        expect(P.line(c15Producing(["supervisor": gaveUp])) == nil, "hidden after the supervisor gave up")
+        let retrying: JSONObject = ["healthy": false, "gaveUp": false, "consecutiveFailures": 2, "failureClass": "transient"]
+        expect(P.line(c15Producing(["lifecycle": c15Lifecycle("preparing"), "supervisor": retrying])) == nil,
+               "hidden while the supervisor is failing and retrying")
+    }
+
+    private static func testC15CapturedFailedSender() {
+        for json in [C15CapturedRows.capturedSenderFailedEarly, C15CapturedRows.capturedSenderFailedLate] {
+            let row = c15Row(json)
+            expect(StreamDestinationLinePolicy.line(row) == nil,
+                   "a captured sender whose lifecycle is failed shows no encode line")
+            let status = DestinationStatusProjection.project(row, desired: true)
+            expect(!status.isLive, "and the status is not live: \(status.label)")
+            expect(status.tone == .bad, "failed reads bad: \(status.label)")
+        }
+    }
+
+    private static func testC15DiagnosticsRows() {
+        func item(_ items: [DiagItem], _ label: String) -> DiagItem? { items.first { $0.label == label } }
+        let captured = StreamingDiagnostics.senderItems(c15Row(C15CapturedRows.capturedSenderFailedEarly))
+        expectEqual(item(captured, "  encode path")?.value, "gpu-direct / gpu-direct", "encode path row")
+        let pacer = item(captured, "  pacer refused")
+        expect(pacer?.value?.hasPrefix("0. ") == true, "raw counter first: \(pacer?.value ?? "nil")")
+        expect(pacer?.value?.hasSuffix(StreamingDiagnostics.pacerSentence) == true, "then the sentence")
+        expect(pacer?.value?.contains("it is not network loss") == true, "says it is not network loss")
+        expect(pacer?.value?.contains("on purpose when the stream rate is below the Program rate") == true,
+               "says it includes intended decimation")
+        expectEqual(pacer?.tone, .neutral, "neutral tone")
+        let fourteen = StreamingDiagnostics.senderItems(c15Producing(["framesPacerRejected": 14]))
+        expect(item(fourteen, "  pacer refused")?.value?.hasPrefix("14. ") == true, "raw count shown")
+        expectEqual(item(fourteen, "  pacer refused")?.tone, .neutral, "still neutral above zero")
+        var absent = c15Producing(); absent.removeValue(forKey: "framesPacerRejected")
+        expect(item(StreamingDiagnostics.senderItems(absent), "  pacer refused")?.value?.hasPrefix("not reported. ") == true,
+               "absent is not reported, not 0")
+        let refused = StreamingDiagnostics.senderItems(c15Row(C15CapturedRows.capturedRefusedEarly))
+        expect(item(refused, "  encode path")?.value == nil, "no encode path before a decided start")
+        expect(item(refused, "  last error")?.value?.contains(c15Sentence) == true, "last error shown")
+        let snap = Snap(["realtimeEvidence": ["videoOutput": ["coalescedFrames": 7]] as JSONObject])
+        expectEqual(StreamingDiagnostics.coalescedItem(snap).value, "7", "coalesced frames from realtimeEvidence.videoOutput")
+        expectEqual(StreamingDiagnostics.coalescedItem(Snap([:])).value, nil, "absent is blank, not 0")
     }
 }
