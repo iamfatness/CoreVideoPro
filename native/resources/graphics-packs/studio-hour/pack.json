@@ -46,7 +46,9 @@
   }
  ],
  "templates": [
+  "templates/lower-third.json",
   "templates/lower-third-2-line.json",
+  "templates/name-tag.json",
   "templates/headline.json",
   "templates/title.json",
   "templates/bug.json",

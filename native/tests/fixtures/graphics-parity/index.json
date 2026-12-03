@@ -960,11 +960,36 @@
    "atlas": true
   },
   {
+   "name": "pack-studio-hour-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
    "name": "pack-studio-hour-lower-third-2-line",
    "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/lower-third-2-line.json",
    "fields": {},
    "brand": {
     "brand.accent": "#2F8CFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onAccent": "#FFFFFFFF",
     "brand.onPrimaryMuted": "#BFD9FFFF",
     "brand.onSecondary": "#0C1626FF",
     "brand.primary": "#0C1626FF",

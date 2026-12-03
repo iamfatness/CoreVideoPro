@@ -262,6 +262,40 @@ public sealed class GraphicsTemplateCatalogCacheTests
         gate.SetResult();
     }
 
+    /// <summary>Task 8.2: the core's summary rows no longer say <c>builtIn: true</c> (about 15 B a pack row on every reply). A row whose id a
+    /// ready pack lists is built in and carries that pack; only another version of a pack template's id (an operator import) says
+    /// <c>builtIn: false</c>, and it is neither built in nor in the pack.</summary>
+    [Fact]
+    public void ARowAReadyPackListsIsBuiltInWithoutTheSummarySayingSoAndAnExplicitFalseWins()
+    {
+        var core = new FakeCore();
+        var gate = new TaskCompletionSource();
+        core.Hold = (1, gate);
+        var cache = CacheFor(core);
+        var packs = new object[]
+        {
+            new { id = "news", name = "News", genre = "news", version = "1", state = "ready", templates = new[] { "news-lower-third", "news-tile-name" } },
+            new { id = "broken", name = "Broken", genre = "x", version = "1", state = "invalid", templates = Array.Empty<string>() },
+        };
+        var state = cache.Apply(SummaryWithPacks("e", 1, packs,
+            new { templateId = "news-lower-third", templateVersion = 1, revision = 1 },
+            new { templateId = "news-tile-name", templateVersion = 1, revision = 1, tileName = "full" },
+            new { templateId = "news-lower-third", templateVersion = 2, revision = 1, builtIn = false },
+            new { templateId = "my-design", templateVersion = 1, revision = 1 }))!;
+        var pack = state.SummaryOf("news-lower-third", 1)!;
+        Assert.True(pack.BuiltIn);
+        Assert.Equal("news", pack.Pack!.Id);
+        Assert.True(GraphicsBuiltInTemplates.Is(pack));
+        Assert.True(state.SummaryOf("news-tile-name", 1)!.BuiltIn);
+        var imported = state.SummaryOf("news-lower-third", 2)!;
+        Assert.False(imported.BuiltIn);
+        Assert.Null(imported.Pack);
+        var design = state.SummaryOf("my-design", 1)!;
+        Assert.False(design.BuiltIn);
+        Assert.Null(design.Pack);
+        gate.SetResult();
+    }
+
     [Fact]
     public async Task ANewEpochCancelsARetryWaitSoTheNewCoresCatalogFillsAtOnce()
     {

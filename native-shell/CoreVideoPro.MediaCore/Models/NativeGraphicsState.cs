@@ -209,8 +209,10 @@ public sealed record NativeGraphicsTemplate
     /// <summary>Set on a built-in style pack template (slice 11).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeGraphicsTemplatePack? Pack { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool BuiltIn { get; init; }
+    [JsonIgnore] public bool BuiltIn { get => BuiltInWire ?? false; init => BuiltInWire = value ? true : null; }
+    /// <summary>The wire value. A full catalog row says <c>true</c> on a pack template; a summary row (Task 8.2) never says true (its pack is
+    /// named by <c>templatePacks</c>) and says <c>false</c> only on another version of a pack template's id, so null and false differ here.</summary>
+    [JsonPropertyName("builtIn"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? BuiltInWire { get; init; }
     /// <summary>F.0 fix I1: a <see cref="NativeGraphicsState.TemplateSummary"/> row built from the core's summary (no fields, layers or
     /// definition), or a body the shell supplied from its own pin while the core's full row is still being fetched
     /// (<see cref="BodyFromPin"/>).</summary>

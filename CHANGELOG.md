@@ -82,7 +82,7 @@ been qualified again.
 ### Added
 
 - **Studio Hour, an eighth built-in look.** The look of the approved graphics rail mockup (owner ruling 2026-12-03), pickable like the
-  other seven packs: a two-line lower third (name on a paper bar with a blue edge, title in sky caps on ink), a headline, a centered
+  other seven packs: lower thirds (name on a paper bar with a blue edge, title in sky caps on ink), a name with tag, a headline, a centered
   title, a logo, a LIVE bug, a sponsor card, a countdown, a Q&A question card, a crawl with a gold tag, and Tile names plates. Its compact
   Tile names plate is 240 px wide, so on a narrow eight-person wall (273.8 px tiles) names draw at full size (34 px) instead of shrunk.
   Three palettes (Blue, Gold, Red). Fonts: Barlow Condensed and Barlow (SIL Open Font License). A show whose lower thirds use Studio
@@ -90,6 +90,9 @@ been qualified again.
 
 ### Changed
 
+- **Large text draws the same from the graphics cache as without it.** Text DirectWrite draws as outlines (about 100 px and up) is no
+  longer kept in the per-draw raster cache, where its edges could come out one step off. The template catalog summary the app receives
+  with every core reply is about 15 bytes smaller per style-pack template.
 - **Tile names never draw as bare text.** A Tile names row with no look of its own now follows the show's look (the style pack most of
   the show's guest and lower third rows use), then its own customised colours, and only last Minimal Line in the show palette. Every
   plate draws a band behind the name that is never less than 25 % opaque, whatever the palette. Tile names rows the app creates follow

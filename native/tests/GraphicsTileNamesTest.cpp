@@ -2607,9 +2607,45 @@ TEST(GraphicsTemplateCatalogFetch, OptedInSnapshotCarriesOnlyASummaryAndTheRevis
   ASSERT_NE(nullptr, compact);
   EXPECT_EQ("compact", compact->getString("tileName"));
   EXPECT_EQ(nullptr, compact->get("builtIn"));
-  size_t builtIn = 0;
-  for (const auto& row : slim.get("templates")->asArray()) builtIn += row.get("builtIn") && row.get("builtIn")->asBool();
-  EXPECT_GE(builtIn, 60u) << "pack rows say they are built in";
+  // Task 8.2: a summary row never says builtIn: true; the shell reads it from templatePacks, which lists every pack row's id.
+  std::set<std::string> listed;
+  for (const auto& pack : slim.get("templatePacks")->asArray())
+    for (const auto& id : pack.get("templates")->asArray()) listed.insert(id.asString());
+  for (const auto& row : slim.get("templates")->asArray())
+    EXPECT_FALSE(row.get("builtIn") && row.get("builtIn")->asBool()) << row.getString("templateId") << ": builtIn true in the summary";
+  size_t packRows = 0;
+  for (const auto& row : full.get("templates")->asArray()) {
+    if (!row.get("builtIn")) continue;
+    ++packRows;
+    EXPECT_TRUE(listed.count(row.getString("templateId"))) << row.getString("templateId") << ": a pack row templatePacks does not list";
+  }
+  EXPECT_GE(packRows, 60u) << "the shipped packs are loaded";
+}
+
+// Task 8.2: the one summary row templatePacks would misname as built in, another version of a pack template's id (an
+// operator import beside news-signal-bug v1), says builtIn: false; the pack's own row says nothing.
+TEST(GraphicsTemplateCatalogFetch, AnImportedVersionOfAPackTemplateIdSaysItIsNotBuiltIn) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(loadPacks(state));
+  std::ifstream file(kShippedPacks / "news-signal" / "templates" / "bug.json", std::ios::binary);
+  auto document = Json::parse(std::string(std::istreambuf_iterator<char>(file), {}))->asObject();
+  document["templateVersion"] = 2;
+  const auto manifest = Json(std::move(document)).stringify();
+  ASSERT_TRUE(graphicsTest::applyRetryingBusy(state, [&] { return requestFor("installer", "graphics-template-install", {{"manifest", manifest}}); }));
+  const auto rowAt = [&](int version) -> const Json* {
+    for (const auto& item : state.snapshot().get("templates")->asArray())
+      if (item.getString("templateId") == "news-signal-bug" && int(item.getNumber("templateVersion")) == version) return &item;
+    return nullptr;
+  };
+  ASSERT_TRUE(waitFor([&] { state.observe({}); return rowAt(2) != nullptr; }, std::chrono::seconds(5)));
+  state.setTemplateCatalogByFetch(true);
+  const auto* pack = rowAt(1);
+  const auto* imported = rowAt(2);
+  ASSERT_NE(nullptr, pack);
+  ASSERT_NE(nullptr, imported);
+  EXPECT_EQ(nullptr, pack->get("builtIn")) << "the pack's row is named by templatePacks";
+  ASSERT_NE(nullptr, imported->get("builtIn"));
+  EXPECT_FALSE(imported->get("builtIn")->asBool());
 }
 
 // templatesRevision moves when a row is added, changed or removed, and only
@@ -2669,8 +2705,11 @@ TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
   size_t rows = 0, templateBytes = 0, snapshotBytes = 0, fetchBytes = 0;
   double templatesUs = 0, wholeUs = 0, fetchCopyUs = 0, fetchStringifyUs = 0;
   std::vector<std::pair<std::string, int>> sixteen;
+  std::set<std::string> packIds;  // built-in pack rows (templatePacks lists them; the summary no longer says builtIn)
+  for (const auto& pack : state.snapshot().get("templatePacks")->asArray())
+    for (const auto& id : pack.get("templates")->asArray()) packIds.insert(id.asString());
   for (const auto& row : state.snapshot().get("templates")->asArray())
-    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && row.get("builtIn")) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion")));
+    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && packIds.count(row.getString("templateId"))) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion")));
   for (int i = 0; i < runs; ++i) {
     const auto snapshot = state.snapshot();
     const auto t1 = std::chrono::steady_clock::now();

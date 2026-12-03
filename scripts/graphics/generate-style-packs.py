@@ -908,12 +908,18 @@ def studio():
         return rise(text('title-text', 46, y + 15, w - 76, 40, fld('title'), B, 34, 600, tok('onPrimaryMuted'),
                          textTransform='uppercase', letterSpacing=0.08), 330)
 
-    # The pack ships the mockup's two-line lower third only. A one-line lower third and a name with tag (kinds the launch packs ship)
-    # were built and removed: with them the shipped catalog's summary rows passed the 8 KiB every-reply budget
-    # (GraphicsTemplateCatalogFetch.SummarySnapshotBench); see the Task 8.2 report.
+    lt1 = template(p, 'lower-third', 'Studio Hour lower third', 'lower-third', 1000, 104, [name_f], [
+        *name_plate(0), name_text(0)], STUDIO_LOWER, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
     lt2 = template(p, 'lower-third-2-line', 'Studio Hour two-line', 'lower-third', 1000, 166, [name_f, title_f], [
         title_bar(104), *name_plate(0), name_text(0), title_text(104)], STUDIO_LOWER,
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # A name with tag (a kind the launch packs ship): a blue chip above the name bar.
+    tag = template(p, 'name-tag', 'Studio Hour name with tag', 'lower-third', 1000, 210,
+                   [name_f, title_f, field('tag', 'Guest', max_length=32)], [
+        reveal(rect('tag-plate', 0, 0, 180, 44, tok('accent')), 0, 300),
+        title_bar(148), *name_plate(44), name_text(44), title_text(148),
+        rise(text('tag-text', 0, 8, 180, 34, fld('tag'), BC, 28, 700, tok('onAccent'), align='center', textTransform='uppercase',
+                  letterSpacing=0.06), 200)], STUDIO_LOWER, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
     # .g-hl: a blue tag (2.5 cqw Barlow Condensed 700 caps, 5.5 cqw in) and the headline on an ink gradient bar (3.1 cqw, 600),
     # 5.6 cqw tall, 4.5 cqw above the bottom. Full width, so no shadow: its reach would push the bounds past the frame.
     headline = template(p, 'headline', 'Studio Hour headline', 'lower-third', 1920, 108,
@@ -987,10 +993,7 @@ def studio():
         rect('card', 0, 10, 860, 342, tok('primary'), cornerRadius=27),
         text('label-text', 40, 40, 780, 42, fld('label'), B, 35, 600, tok('onPrimaryMuted'), align='center', textTransform='uppercase',
              letterSpacing=0.16),
-        # The soft shadow also keeps this 180 px text off the primitive raster cache: cached plain text at this size was not byte
-        # identical to the direct draw (PrimitiveRasterCache.EveryParityFixtureIsByteIdenticalColdAndWarm, Task 8.2 report).
-        fixed(text('time-text', 40, 84, 780, 189, fld('time'), BC, 180, 700, tok('onPrimary'), align='center', lineHeight=1.05,
-                   shadow={'color': '#00000040', 'x': 0, 'y': 3, 'blur': 8})),
+        text('time-text', 40, 84, 780, 189, fld('time'), BC, 180, 700, tok('onPrimary'), align='center', lineHeight=1.05),
         text('caption-text', 40, 266, 780, 46, fld('caption'), BC, 38, 500, tok('onPrimary'), align='center', opacity=0.75,
              collapseWhenEmpty=True)], CENTER,
         {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
@@ -1050,7 +1053,7 @@ def studio():
          {'studio-blue': palette('Studio Blue', accent='#2F8CFFFF', on_primary_muted='#BFD9FFFF', on_accent='#FFFFFFFF', **shared),
           'studio-gold': palette('Studio Gold', accent='#FFC857FF', on_primary_muted='#FFE3A3FF', on_accent='#0C1626FF', **shared),
           'studio-red': palette('Studio Red', accent='#E5433FFF', on_primary_muted='#FFC9C7FF', on_accent='#FFFFFFFF', **shared)},
-         [lt2, headline, title, bug, live, sponsor, countdown, qa, crawl, tn, tnc])
+         [lt1, lt2, tag, headline, title, bug, live, sponsor, countdown, qa, crawl, tn, tnc])
     STATUS[p] = 'Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.'
 
 

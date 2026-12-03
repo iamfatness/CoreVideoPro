@@ -248,12 +248,18 @@ void GraphicsTemplateRegistry::publishLocked() {
   } else {
     templatesRevision_ = next;
     Json::Array catalog, summary;
+    // Task 8.2: a summary row never says builtIn: true. The snapshot's templatePacks lists every ready pack's template ids, and a
+    // pack template is the only built-in row, so the shell reads "built in" from that list. Only the rare row that list would
+    // misname, another version of a pack template's id (an operator import), says builtIn: false. This keeps the summary, which
+    // rides every opted-in reply, about 15 B a pack row smaller (GraphicsTemplateCatalogFetch.SummarySnapshotBench).
+    std::set<std::string> packIds;
+    for (const auto& [packKeyEntry, _] : packKeys_) packIds.insert(packKeyEntry.first);
     for (const auto& item : built) {
       const auto& key = item.first;
       const auto& entry = rows->at(key);
       catalog.push_back(entry.row);
       Json::Object brief{{"templateId", key.first}, {"templateVersion", key.second}, {"revision", double(entry.revision)}};
-      if (const auto* builtIn = entry.row.get("builtIn"); builtIn && builtIn->asBool()) brief["builtIn"] = true;
+      if (!packKeys_.count(key) && packIds.count(key.first)) brief["builtIn"] = false;
       if (const auto tileName = entry.row.getString("tileName"); !tileName.empty()) brief["tileName"] = tileName;
       if (const auto* bytes = entry.row.get("plateAdmissionBytes")) brief["plateAdmissionBytes"] = *bytes;
       summary.emplace_back(std::move(brief));

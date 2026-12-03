@@ -77,7 +77,7 @@ published one and keeps unchanged leases). A client that sends
 `{"type":"handshake","graphicsCatalog":"fetch"}` (the WinUI shell; the reply
 echoes `graphicsCatalog: "fetch"`) gets `graphics.templatesByFetch: true` and,
 in `templates`, one summary row per template instead of the full row:
-`{templateId, templateVersion, revision, builtIn?, tileName?}`, where `revision`
+`{templateId, templateVersion, revision, tileName?, plateAdmissionBytes?}` (plus `builtIn: false` only on another version of a pack template's id; a row `templatePacks` lists is built in), where `revision`
 is the catalog revision at which that row last changed. The opt-in is per core
 process and sticky. A client that does not opt in (the Mac shell, QA tools, the
 native tests) keeps the full rows exactly as before. The full rows come from the

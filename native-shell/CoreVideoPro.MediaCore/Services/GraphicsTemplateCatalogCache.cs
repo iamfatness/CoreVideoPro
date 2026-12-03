@@ -3,7 +3,9 @@ using CoreVideoPro.MediaCore.Models;
 namespace CoreVideoPro.MediaCore.Services;
 
 /// <summary>Finish task F.0: the graphics template catalog by revision. A core this shell opted in to (handshake
-/// <c>"graphicsCatalog":"fetch"</c>) sends a summary row per template (<c>{templateId, templateVersion, revision, builtIn?, tileName?}</c>)
+/// <c>"graphicsCatalog":"fetch"</c>) sends a summary row per template (<c>{templateId, templateVersion, revision, tileName?,
+/// plateAdmissionBytes?}</c>, plus <c>builtIn: false</c> on the rare row whose id a pack lists at another version; a row a ready pack lists
+/// is built in, Task 8.2)
 /// and <c>templatesRevision</c> in every snapshot instead of the ~184 KB catalog. This cache fetches the full rows whose revision moved
 /// (<c>graphics-template-catalog-fetch</c>, at most 8 per request) and hands consumers three things on every state:
 /// <list type="bullet">
@@ -135,13 +137,21 @@ public sealed class GraphicsTemplateCatalogCache
         return map;
     }
 
-    private static NativeGraphicsTemplate SummaryRow(NativeGraphicsTemplate row, Dictionary<string, NativeGraphicsTemplatePack> packs) => row with
+    // Task 8.2: built in = a ready pack lists the id, unless the row says builtIn: false (another version of a pack template's id). An
+    // older core still says builtIn: true on its pack rows, which agrees.
+    private static NativeGraphicsTemplate SummaryRow(NativeGraphicsTemplate row, Dictionary<string, NativeGraphicsTemplatePack> packs)
     {
-        Name = row.Name.Length > 0 ? row.Name : row.TemplateId,
-        Runtime = Compatibility.Contains(row.TemplateId) && row.TemplateVersion == 1 ? "compatibility" : "declarative",
-        Pack = row.BuiltIn && packs.TryGetValue(row.TemplateId, out var pack) ? pack : null,
-        SummaryOnly = true
-    };
+        var listed = packs.TryGetValue(row.TemplateId, out var pack);
+        var builtIn = row.BuiltInWire ?? listed;
+        return row with
+        {
+            Name = row.Name.Length > 0 ? row.Name : row.TemplateId,
+            Runtime = Compatibility.Contains(row.TemplateId) && row.TemplateVersion == 1 ? "compatibility" : "declarative",
+            BuiltIn = builtIn,
+            Pack = builtIn && listed ? pack : null,
+            SummaryOnly = true
+        };
+    }
 
     // Rows never fetched (they hold back the added set), then rows whose revision moved (shown stale meanwhile).
     private (List<NativeGraphicsTemplateKey> Absent, List<NativeGraphicsTemplateKey> Stale) WantedLocked()

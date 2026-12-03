@@ -109,14 +109,7 @@
    },
    "align": "center",
    "maxLines": 1,
-   "overflow": "ellipsis",
-   "shadow": {
-    "color": "#00000040",
-    "x": 0,
-    "y": 3,
-    "blur": 8
-   },
-   "fixed": true
+   "overflow": "ellipsis"
   },
   {
    "id": "caption-text",

@@ -159,7 +159,7 @@ template's bounds by their reach, so the bounds never clip them.
 | `esports-neon` | lower-third, lower-third-2-line, name-tag, title, bug, player-card, caster-duo, tile-name, tile-name-compact | neon-cyan, toxic, magenta | Chakra Petch 400/600/700 |
 | `talk-studio` | lower-third, lower-third-2-line, name-handle, title, bug, up-next, tile-name, tile-name-compact | studio-coral, mint, mono | Poppins 400/500/600 |
 | `minimal-line` | lower-third, lower-third-2-line, name-tag, title, bug, quote, tile-name, tile-name-compact | ink, paper, gold | Inter 400/400i/700 |
-| `studio-hour` | lower-third-2-line, headline, title, bug (logo), live-bug, sponsor, countdown (family `clock`), qa-question, crawl, tile-name, tile-name-compact | studio-blue, studio-gold, studio-red | Barlow Condensed 500/600/700, Barlow 500/600 |
+| `studio-hour` | lower-third, lower-third-2-line, name-tag, headline, title, bug (logo), live-bug, sponsor, countdown (family `clock`), qa-question, crawl, tile-name, tile-name-compact | studio-blue, studio-gold, studio-red | Barlow Condensed 500/600/700, Barlow 500/600 |
 
 **Studio Hour** (genre `studio`, name "Studio Hour", so the Builder's style strip labels it "Studio Hour" and lists it after the seven
 launch genres, `GraphicsBuilder.PackGenreOrder`). Source: the mockup's `.g-*` CSS, sizes in cqw of a 1920 frame (1 cqw = 19.2 px)
@@ -171,13 +171,9 @@ the countdown reads the core clock's HH:MM:SS at 180 px (the mockup shows MM:SS 
 bullets between items (a gap); the logo's square is the accent under a fixed light-to-shade wash; the sponsor wave is the mockup's SVG
 path as line segments without round caps; full-width bars (headline, crawl) have no drop shadow, whose reach would push the bounds past
 the frame. The Q&A card takes the feed's `name` (the question) and `title` (the asker line); the headline takes `name` and a `label`
-tag. Tile names: see below. **No one-line lower third and no name with tag:** both were built, and with them the shipped catalog's
-summary rows (the WinUI shell's every-reply contribution) measured 8,311 B against the 8 KiB ceiling of
-`GraphicsTemplateCatalogFetch.SummarySnapshotBench`; without them it is 8,136 B, so the next shipped template needs that budget
-revisited (or a leaner summary row) rather than more trimming. The 180 px countdown digits carry a soft shadow, which also keeps them
-off the primitive raster cache: as plain text they were not byte-identical cold versus direct
-(`PrimitiveRasterCache.EveryParityFixtureIsByteIdenticalColdAndWarm`), a core cache defect for large plain Barlow Condensed text that
-is open.
+tag. Tile names: see below. With all eight packs (86 catalog rows) the WinUI shell's every-reply catalog summary is 7,156 B against
+the 8 KiB ceiling of `GraphicsTemplateCatalogFetch.SummarySnapshotBench`, because summary rows no longer say `builtIn: true`
+(`graphics-playout.md`, "Template catalog by revision").
 
 Motion uses slice 8: News plates reveal with a feathered edge (expo-out) and the name bar carries
 the 8 s shine sweep; Corporate text builds word by word (80 ms, quint-out); Worship scripture builds
@@ -231,5 +227,5 @@ stores only the full template; the compact one is the same pack's pair).
   each kind) admit 30.2 MiB.
 - **Parity:** sixteen fixtures `pack-<pack>-tile-name` and `pack-<pack>-tile-name-compact` (atlas,
   default palette), Windows reference rows in `contracts/graphics-raster-reference.json`. **Mac goldens
-  are pending:** regenerate `native/tests/golden/metal-graphics` for these 16 fixtures and Studio Hour's other 9 (`pack-studio-hour-*`)
+  are pending:** regenerate `native/tests/golden/metal-graphics` for these 16 fixtures and Studio Hour's other 11 (`pack-studio-hour-*`)
   on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is unverified.
