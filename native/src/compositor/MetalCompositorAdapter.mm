@@ -219,6 +219,7 @@ class MetalCompositor final : public ICompositor {
       config.height = height;
       config.generation = generation;
       made = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
+      if (made) made->shareHostSleepLogKey(hostSleepLogKey_);  // one host-sleep line per sleep, not per generation
     }
     {
       ProgramBufferLock guard(bufferMutex_);
@@ -808,6 +809,7 @@ class MetalCompositor final : public ICompositor {
       std::lock_guard<std::mutex> createGuard(createMutex_);
       if (shutdownBegun_) return;  // never create a generation nobody will use
       made = compositor::MetalProgramBuffer::create(device_, config, std::move(waiter), error);
+      if (made) made->shareHostSleepLogKey(hostSleepLogKey_);
     }
     {
       std::lock_guard<std::mutex> guard(preparedMutex_);
@@ -847,8 +849,12 @@ class MetalCompositor final : public ICompositor {
       const std::size_t lostCount = old->lostAtStop(lost.data(), lost.size());
       const auto undecided = old->nextUndecidedSlot();
       const std::int64_t firstSlot = undecided ? *undecided : (lostCount > 0 ? lost[0].slot : -1);
+      // A host sleep the old generation observed (beginStop observes one it had
+      // not yet woken for) travels with the hand-over: its slots are HostSleep.
+      std::int64_t sleepFrom = 0, sleepTo = -1;
+      if (!old->hostSleepWindow(sleepFrom, sleepTo)) sleepTo = -1;
       next->inheritFromPredecessor(firstSlot, timed ? productionAnchorNs_ : lastTimedAnchorNs_, lost.data(),
-                                   lostCount, old->deliverySequenceEnd());
+                                   lostCount, old->deliverySequenceEnd(), sleepFrom, sleepTo);
     } else {
       ::corevideo::core::nativeLogf("[program-buffer-failure] stage=prepare generation=%llu slot=%lld error=%s\n",
                                     static_cast<unsigned long long>(programBufferGeneration_),
@@ -2911,6 +2917,8 @@ class MetalCompositor final : public ICompositor {
   // bufferMutex_: the retired generations' miss reasons (Task 7 reports them).
   std::array<std::uint64_t, static_cast<std::size_t>(core::ProgramMissReason::Count)> retiredMisses_{};
   core::WakeLatenessStats retiredWake_;  // bufferMutex_: wake lateness of every retired generation
+  // Shared by every generation (set at creation, before its thread logs).
+  const std::shared_ptr<std::atomic<std::int64_t>> hostSleepLogKey_ = compositor::MetalProgramBuffer::makeHostSleepLogKey();
   std::vector<std::shared_ptr<compositor::MetalProgramBuffer>> retiredProgramBuffers_;  // startup re-prepare only
   // Resize (render thread unless noted).
   bool resizePending_ = false;

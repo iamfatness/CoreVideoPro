@@ -65,6 +65,8 @@ class MetalProgramBufferTestAccess {
   // Process-wide: successful MetalProgramBuffer::create calls.
   static std::uint64_t buffersCreated();
   static std::vector<std::string> logLines(MetalProgramBuffer&);
+  // Host sleeps this buffer's detector has fired for (delivery loop or beginStop).
+  static std::uint64_t hostSleepsObserved(MetalProgramBuffer&);
   static std::thread::id lastLogThread(MetalProgramBuffer&);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
   // null for another compositor, with the gate off, or after a failed prepare.

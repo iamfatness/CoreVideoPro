@@ -27,6 +27,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -852,6 +853,176 @@ TEST(MetalProgramBuffer, HostSleepSlotsAreUnderrunsNamedHostSleepAndLoggedOnce) 
   d = rig.buffer->diagnostics();
   EXPECT_EQ(d.underruns, 60u) << "flat after the wake";
   EXPECT_EQ(d.generation, 1u);
+  rig.buffer->stop();
+}
+
+namespace {
+int hostSleepLines(MetalProgramBuffer& buffer) {
+  int n = 0;
+  for (const auto& line : MetalProgramBufferTestAccess::logLines(buffer))
+    if (line.rfind("[program-buffer] host-sleep", 0) == 0) ++n;
+  return n;
+}
+}  // namespace
+
+// Review fix 1: the sleep lands between the delivery thread's host-clock read
+// and its now(). Without a consistent sample, that pass decides the slept
+// slots under ordinary reasons (NeverProduced, ...) and the next pass's window
+// lands on awake slots. With it, every slot inside the sleep is HostSleep.
+namespace {
+void expectSleepNamedHostSleepWhenArmed(Rig& rig, bool afterNow) {
+  rig.clock->enableHostClocks();
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  for (int s = 0; s < 3; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  ASSERT_TRUE(gpuDone(rig, 3));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 0, 3), 1));
+  if (afterNow) rig.clock->armHostSleepAfterNextNow(1'000'000'000);
+  else rig.clock->armHostSleepAfterNextHostSample(1'000'000'000);
+  ASSERT_TRUE(eventually([&] { return rig.buffer->scheduleCounters().underruns >= 60; }));
+  const auto passes = rig.clock->waitsStarted();
+  ASSERT_TRUE(eventually([&] { return rig.clock->waitsStarted() >= passes + 3; }));
+  const auto d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.underruns, 60u);
+  EXPECT_EQ(d.missHostSleep, 60u);
+  EXPECT_EQ(d.missNeverProduced, 0u);
+  rig.buffer->stop();
+}
+}  // namespace
+
+// The same race with the sleep landing after now() but before the second host
+// read: the pass must retake its sample rather than relabel a window ending at
+// the pre-sleep now (awake slots), leaving the slept ones to ordinary reasons.
+TEST(MetalProgramBuffer, AHostSleepLandingBetweenNowAndTheSecondHostSampleIsStillNamedHostSleep) {
+  MANUAL_RIG_OR_SKIP(rig);
+  expectSleepNamedHostSleepWhenArmed(rig, /*afterNow*/ true);
+}
+
+TEST(MetalProgramBuffer, AHostSleepLandingBetweenTheHostSampleAndNowIsStillNamedHostSleep) {
+  MANUAL_RIG_OR_SKIP(rig);
+  rig.clock->enableHostClocks();
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  for (int s = 0; s < 3; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  ASSERT_TRUE(gpuDone(rig, 3));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 0, 3), 1));
+  rig.clock->armHostSleepAfterNextHostSample(1'000'000'000);
+  ASSERT_TRUE(eventually([&] { return rig.buffer->scheduleCounters().underruns >= 60; }));
+  // Let a few more passes run: a late relabel would show up as extra HostSleep misses.
+  const auto passes = rig.clock->waitsStarted();
+  ASSERT_TRUE(eventually([&] { return rig.clock->waitsStarted() >= passes + 3; }));
+  const auto d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.underruns, 60u);
+  EXPECT_EQ(d.missHostSleep, 60u);
+  EXPECT_EQ(d.missNeverProduced, 0u);
+  EXPECT_EQ(hostSleepLines(*rig.buffer), 1);
+  rig.buffer->stop();
+}
+
+// Review fix 2: a generation told to stop after a host sleep it had not yet
+// observed (a resize swap on the first render tick after the wake). beginStop
+// observes the sleep before stopping, so the window travels with the hand-over
+// and the successor (created after the wake, so it never saw the sleep)
+// counts the slept slots as HostSleep, once. The stopped generation counts
+// nothing.
+TEST(MetalProgramBuffer, AGenerationStoppedAfterAHostSleepHandsItsSleptSlotsOnAsHostSleep) {
+  Rig a;
+  if (!makeManualRig(a, 3, /*gated*/ true)) return;
+  OpenClockOnExit openA{a.clock};
+  a.clock->enableHostClocks();
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  for (int s = 0; s < 3; ++s) ASSERT_TRUE(commitSolid(a, s, anchor).has_value()) << "slot " << s;
+  ASSERT_TRUE(gpuDone(a, 3));
+  ASSERT_TRUE(eventually([&] { return a.clock->waiting(); }));
+  auto started = a.clock->waitsStarted();
+  a.clock->releaseOne();  // leaves the idle wait (host clocks observed: primed)
+  ASSERT_TRUE(eventually([&] { return a.clock->waitsStarted() > started && a.clock->waiting(); }));
+  const std::int64_t d0 = expectedDeadline(anchor, 0, 3);
+  a.clock->advanceTo(d0);
+  a.clock->releaseOne();
+  ASSERT_TRUE(eventually([&] { return a.buffer->diagnostics().delivered == 1 && a.clock->waiting(); }));
+  // The Mac sleeps 1 s; A's delivery thread is still inside its (gated) wait.
+  a.clock->hostSleep(1'000'000'000);
+  a.buffer->beginStop();
+  std::int64_t from = 0, to = -1;
+  ASSERT_TRUE(a.buffer->hostSleepWindow(from, to)) << "beginStop did not observe the sleep";
+  EXPECT_EQ(from, d0);
+  EXPECT_EQ(to, d0 + 1'000'000'000);
+  std::array<corevideo::core::ProgramLostSlot, 128> lost;
+  const std::size_t lostCount = a.buffer->lostAtStop(lost.data(), lost.size());
+  const auto first = a.buffer->nextUndecidedSlot();
+  ASSERT_TRUE(first.has_value());
+  // The successor is created after the wake: it never sees the sleep itself.
+  Rig b;
+  if (!makeManualRig(b, 3)) return;
+  b.clock->advanceTo(d0 + 1'000'000'000);
+  b.buffer->inheritFromPredecessor(*first, anchor, lost.data(), lostCount, a.buffer->deliverySequenceEnd(), from, to);
+  ASSERT_TRUE(eventually([&] { return b.buffer->scheduleCounters().underruns >= 60; }));
+  const auto db = b.buffer->diagnostics();
+  EXPECT_EQ(db.missHostSleep, 60u) << "slots 1..60, whose deadlines fell inside the sleep";
+  EXPECT_EQ(db.missNeverProduced, 0u);
+  EXPECT_EQ(db.missGenerationChange, 0u) << "slots 1 and 2 were lost to the stop, but inside the sleep";
+  EXPECT_EQ(db.underruns, 60u);
+  a.clock->open();
+  a.buffer->finishStop();
+  const auto da = a.buffer->diagnostics();
+  EXPECT_EQ(da.underruns, 0u) << "the stopped generation counts nothing: the sleep is counted once";
+  EXPECT_EQ(da.missHostSleep + db.missHostSleep, 60u);
+  EXPECT_EQ(hostSleepLines(*a.buffer) + hostSleepLines(*b.buffer), 1);
+  b.buffer->stop();
+}
+
+// Review fix 2: two generations that both observe one sleep (a prepared
+// successor already running when the Mac slept) share the adapter's log key,
+// so the sleep is logged once, not once per generation. A later, different
+// sleep is logged again.
+TEST(MetalProgramBuffer, TwoGenerationsSeeingOneSleepLogItOnce) {
+  Rig a, b;
+  if (!makeManualRig(a) || !makeManualRig(b)) return;
+  const auto key = MetalProgramBuffer::makeHostSleepLogKey();
+  a.buffer->shareHostSleepLogKey(key);
+  b.buffer->shareHostSleepLogKey(key);
+  for (Rig* r : {&a, &b}) {
+    r->clock->enableHostClocks();
+    const auto s0 = r->clock->waitsStarted();
+    ASSERT_TRUE(eventually([&] { return r->clock->waitsStarted() >= s0 + 2; })) << "idle passes prime the detector";
+  }
+  const auto observed = [](Rig& r, std::uint64_t n) {
+    return eventually([&] { return MetalProgramBufferTestAccess::hostSleepsObserved(*r.buffer) >= n; });
+  };
+  a.clock->hostSleep(1'000'000'000);
+  b.clock->hostSleep(1'000'000'000);
+  ASSERT_TRUE(observed(a, 1));
+  ASSERT_TRUE(observed(b, 1));
+  (void)a.buffer->diagnostics();
+  (void)b.buffer->diagnostics();
+  EXPECT_EQ(hostSleepLines(*a.buffer) + hostSleepLines(*b.buffer), 1);
+  a.clock->hostSleep(2'000'000'000);
+  b.clock->hostSleep(2'000'000'000);
+  ASSERT_TRUE(observed(a, 2));
+  ASSERT_TRUE(observed(b, 2));
+  (void)a.buffer->diagnostics();
+  (void)b.buffer->diagnostics();
+  EXPECT_EQ(hostSleepLines(*a.buffer) + hostSleepLines(*b.buffer), 2);
+  a.buffer->stop();
+  b.buffer->stop();
+}
+
+// Review fix 3: a refused time-constraint policy is logged once, with its
+// kern_return_t, off the delivery thread; realtimePolicyApplied stays false.
+TEST(MetalProgramBuffer, ARefusedRealtimePolicyIsLoggedOnceOffTheDeliveryThread) {
+  MANUAL_RIG_OR_SKIP(rig);
+  rig.clock->setRealtimePolicyRefused(46);  // KERN_NOT_SUPPORTED
+  const auto threadId = MetalProgramBufferTestAccess::deliveryThreadId(*rig.buffer);
+  auto d = rig.buffer->diagnostics();
+  (void)rig.buffer->diagnostics();
+  EXPECT_FALSE(d.realtimePolicyApplied);
+  int lines = 0;
+  for (const auto& line : MetalProgramBufferTestAccess::logLines(*rig.buffer)) {
+    if (line.rfind("[program-buffer] realtime-policy", 0) != 0) continue;
+    ++lines;
+    EXPECT_EQ(line, "[program-buffer] realtime-policy refused kern_return=46");
+  }
+  EXPECT_EQ(lines, 1);
+  EXPECT_NE(MetalProgramBufferTestAccess::lastLogThread(*rig.buffer), threadId);
   rig.buffer->stop();
 }
 

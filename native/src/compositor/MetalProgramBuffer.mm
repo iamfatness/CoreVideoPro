@@ -21,6 +21,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -39,6 +40,9 @@ using FramePtr = std::shared_ptr<const modules::ProgramFrame>;
 
 // Capacity is at most 64 (schedule bound), so the graveyard is at most 128.
 constexpr int kMaxGraveyard = 128;
+
+// Host-sleep log key before any sleep was logged.
+constexpr std::int64_t kNoSleepLogged = std::numeric_limits<std::int64_t>::min();
 
 // finishStop()'s bound on command buffers still in flight (spec: up to 2 s).
 constexpr auto kStopGpuWait = std::chrono::seconds(2);
@@ -126,11 +130,69 @@ struct MetalProgramBuffer::Shared {
   std::atomic<bool> publishHeld{false};       // test seam: it is paused there
   ProgramTicket displayTicket;                // test seam: the Display-leased ticket
   core::WakeLatenessStats wake;               // delivery-thread wake lateness (Task 5)
+  std::uint64_t hostSleepsObserved = 0;       // detector fires (test observation)
+  // Host-sleep detection state (review fix 2): shared by the delivery loop and
+  // beginStop(), so a sleep is observed once per buffer whichever sees it first.
+  core::SleepDiscontinuityDetector sleepDetector;
+  std::int64_t hostSleepPendingGapNs = 0;     // (continuous - absolute) after the last pending sleep
   // Host sleeps detected but not yet logged (Task 5), summed until the next flush.
   std::uint64_t hostSleepPendingEvents = 0;
   std::int64_t hostSleepPendingNs = 0;
   std::int64_t hostSleepPendingSlots = 0;
   std::atomic<bool> hostSleepLogPending{false};  // cheap check before taking the lock
+  std::atomic<bool> policyLogged{false};         // review fix 3: refused policy logged once
+
+  // Outside every lock: a host-clock sample and now() that agree. A sleep that
+  // lands between the host read and now() would otherwise be decided by that
+  // pass under ordinary reasons (review fix 1), so the host clocks are read
+  // again after now() and the triple is retaken if the (continuous - absolute)
+  // gap moved by a sleep's worth in between. A sleep is a rare event; a few
+  // retries bound it. False: this waiter has no host clocks.
+  bool sampleHostClocks(core::HostClockSample& host, std::int64_t& now) {
+    for (int attempt = 0;; ++attempt) {
+      core::HostClockSample before;
+      if (!clock->hostClocks(before)) {
+        now = clock->nowNs();
+        return false;
+      }
+      now = clock->nowNs();
+      if (!clock->hostClocks(host)) return false;
+      const std::int64_t moved =
+          core::SleepDiscontinuityDetector::gapOf(host.absoluteTicks, host.continuousTicks, host.timebase) -
+          core::SleepDiscontinuityDetector::gapOf(before.absoluteTicks, before.continuousTicks, before.timebase);
+      if (moved < core::SleepDiscontinuityDetector::kMinJumpNs || attempt >= 3) return true;
+    }
+  }
+
+  // Under `lock`: feeds the detector and, on a sleep, makes exactly one of the
+  // two schedule calls (fixed by kSteadyClockAdvancesDuringSleep) and queues the
+  // log line. Returns whether a sleep was observed.
+  bool observeHostSleepLocked(const core::HostClockSample& host, std::int64_t now) {
+    if (!sleepDetector.observe(host.absoluteTicks, host.continuousTicks, host.timebase)) return false;
+    const std::int64_t sleptNs = sleepDetector.lastJumpNs();
+    const std::int64_t slots = core::hostSleepSlotsAt60Hz(sleptNs);
+    if constexpr (core::kSteadyClockAdvancesDuringSleep) {
+      schedule.relabelHostSleep(now - sleptNs, now);  // Outcome A: takeDue skips them; this names them
+    } else {
+      schedule.countUnskippedHostSleep(slots);  // Outcome B: nothing skipped in the steady domain
+    }
+    ++hostSleepsObserved;
+    ++hostSleepPendingEvents;
+    hostSleepPendingNs += sleptNs;
+    hostSleepPendingSlots += slots;
+    hostSleepPendingGapNs = sleepDetector.gapNs();
+    hostSleepLogPending.store(true, std::memory_order_release);
+    return true;
+  }
+
+  // Any thread except the delivery thread: one line if the waiter's
+  // time-constraint policy was refused.
+  void flushPolicyLog() {
+    if (policyLogged.load(std::memory_order_acquire)) return;
+    int code = 0;
+    if (!clock->realtimePolicyRefused(code) || policyLogged.exchange(true)) return;
+    emit("[program-buffer] realtime-policy refused kern_return=" + std::to_string(code));
+  }
 
   // ---- command buffers committed with a handler that has not run yet ----
   std::mutex flightMutex;
@@ -143,7 +205,11 @@ struct MetalProgramBuffer::Shared {
   // ---- log lines this buffer emitted (never on the delivery thread) ----
   std::atomic<bool> failureLogged{false};
   std::mutex logMutex;
-  std::vector<std::string> logLines;  // test observation; at most two lines (failure, stop)
+  std::vector<std::string> logLines;  // test observation, bounded
+  // The post-sleep gap of the last host sleep logged by any generation sharing
+  // this key (MetalProgramBuffer::shareHostSleepLogKey). Guarded by logMutex.
+  std::shared_ptr<std::atomic<std::int64_t>> hostSleepLogKey =
+      std::make_shared<std::atomic<std::int64_t>>(kNoSleepLogged);
   std::thread::id lastLogThread;
 
   void emit(const std::string& line) {
@@ -157,18 +223,29 @@ struct MetalProgramBuffer::Shared {
   void flushHostSleepLog() {
     if (!hostSleepLogPending.load(std::memory_order_acquire)) return;
     std::uint64_t events = 0;
-    std::int64_t sleptNs = 0, slots = 0;
+    std::int64_t sleptNs = 0, slots = 0, gapNs = 0;
     {
       UnfairLockGuard guard(lock);
       events = hostSleepPendingEvents;
       sleptNs = hostSleepPendingNs;
       slots = hostSleepPendingSlots;
+      gapNs = hostSleepPendingGapNs;
       hostSleepPendingEvents = 0;
       hostSleepPendingNs = 0;
       hostSleepPendingSlots = 0;
       hostSleepLogPending.store(false, std::memory_order_release);
     }
     if (events == 0) return;  // another thread logged it first
+    {
+      // Once per sleep, not once per generation: another generation of this
+      // Program that observed the same sleep saw the same post-sleep gap.
+      std::lock_guard<std::mutex> guard(logMutex);
+      const std::int64_t last = hostSleepLogKey->load(std::memory_order_relaxed);
+      if (last != kNoSleepLogged && last - gapNs < core::SleepDiscontinuityDetector::kMinJumpNs &&
+          gapNs - last < core::SleepDiscontinuityDetector::kMinJumpNs)
+        return;
+      hostSleepLogKey->store(gapNs, std::memory_order_relaxed);
+    }
     char line[160];
     std::snprintf(line, sizeof(line), "[program-buffer] host-sleep slept_ns=%lld slots=%lld outcome=%s",
                   static_cast<long long>(sleptNs), static_cast<long long>(slots),
@@ -371,6 +448,7 @@ std::optional<MetalProgramBuffer::Slot> MetalProgramBuffer::beginFrame(std::int6
   s.drainGraveyard();
   s.flushFailureLog();
   s.flushHostSleepLog();
+  s.flushPolicyLog();
   std::uint64_t unavailable = 0;
   for (std::size_t i = 0; i < s.slots.size(); ++i)
     if (IOSurfaceIsInUse(s.slots[i].surface)) unavailable |= std::uint64_t{1} << i;
@@ -487,15 +565,33 @@ void MetalProgramBuffer::refuseSlot(std::int64_t productionSlot) {
   if (wake) waiter_->wake();
 }
 
+bool MetalProgramBuffer::hostSleepWindow(std::int64_t& fromNs, std::int64_t& toNs) const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->schedule.pendingHostSleep(fromNs, toNs);
+}
+
+std::shared_ptr<std::atomic<std::int64_t>> MetalProgramBuffer::makeHostSleepLogKey() {
+  return std::make_shared<std::atomic<std::int64_t>>(kNoSleepLogged);
+}
+
+void MetalProgramBuffer::shareHostSleepLogKey(std::shared_ptr<std::atomic<std::int64_t>> key) {
+  if (!key) return;
+  std::lock_guard<std::mutex> guard(shared_->logMutex);
+  shared_->hostSleepLogKey = std::move(key);
+}
+
 void MetalProgramBuffer::inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs,
                                                 const core::ProgramLostSlot* lost, std::size_t lostCount,
-                                                std::uint64_t deliverySequenceBase) {
+                                                std::uint64_t deliverySequenceBase, std::int64_t hostSleepFromNs,
+                                                std::int64_t hostSleepToNs) {
   auto& s = *shared_;
   bool wake = false;
   {
     UnfairLockGuard guard(s.lock);
     s.sequenceBase = deliverySequenceBase;
     s.schedule.inheritLostSlots(firstSlot, anchorNs, lost, lostCount);
+    // Before the delivery thread can decide them (same lock section).
+    if (hostSleepToNs >= hostSleepFromNs) s.schedule.relabelHostSleep(hostSleepFromNs, hostSleepToNs);
     wake = s.deliveryIdle;  // the timeline may exist now: leave the idle wait
     s.deliveryIdle = false;
   }
@@ -608,20 +704,14 @@ void MetalProgramBuffer::deliveryLoop() {
   // also applies THREAD_TIME_CONSTRAINT_POLICY on its first wait (Task 5).
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   auto& s = *shared_;
-  core::SleepDiscontinuityDetector sleepDetector;
   // The last Wait: its deadline and the clock when it began (wake lateness).
   bool waited = false;
   std::int64_t waitDeadline = 0, waitStartedAt = 0;
   for (;;) {
-    // Host clocks BEFORE now(): see "Host sleep" in the header.
+    // A consistent host-clock sample and now(), outside every lock.
     core::HostClockSample host;
-    bool slept = false;
-    std::int64_t sleptNs = 0;
-    if (waiter_->hostClocks(host) && sleepDetector.observe(host.absoluteTicks, host.continuousTicks, host.timebase)) {
-      slept = true;
-      sleptNs = sleepDetector.lastJumpNs();
-    }
-    const std::int64_t now = waiter_->nowNs();
+    std::int64_t now = 0;
+    const bool hasHostClocks = s.sampleHostClocks(host, now);
     const std::uint64_t signalled = s.event.signaledValue;
     ProgramDecision decision;
     FramePtr frame;
@@ -629,26 +719,16 @@ void MetalProgramBuffer::deliveryLoop() {
     std::uint64_t sequenceBase = 0;
     {
       UnfairLockGuard guard(s.lock);
-      if (s.stopRequested) break;
+      // Before the stop check (review fix 2): a sleep seen on the wake that a
+      // stop caused is still relabelled, so a resize hands its window on.
+      const bool slept = hasHostClocks && s.observeHostSleepLocked(host, now);
       // A wake that reached its deadline, or should have (the deadline was
       // within one waiter cap). A wake across a host sleep is the sleep, not
       // lateness.
       if (waited && !slept && (now >= waitDeadline || waitDeadline - waitStartedAt <= core::kMaxProgramDeliveryWaitNs))
         s.wake.record(now - waitDeadline);
       waited = false;
-      if (slept) {
-        // Exactly one call, fixed at compile time by the Step 0 measurement.
-        const std::int64_t slots = core::hostSleepSlotsAt60Hz(sleptNs);
-        if constexpr (core::kSteadyClockAdvancesDuringSleep) {
-          s.schedule.relabelHostSleep(now - sleptNs, now);  // Outcome A: takeDue skips them; this names them
-        } else {
-          s.schedule.countUnskippedHostSleep(slots);  // Outcome B: nothing skipped in the steady domain
-        }
-        ++s.hostSleepPendingEvents;
-        s.hostSleepPendingNs += sleptNs;
-        s.hostSleepPendingSlots += slots;
-        s.hostSleepLogPending.store(true, std::memory_order_release);
-      }
+      if (s.stopRequested) break;
       sequenceBase = s.sequenceBase;
       s.schedule.checkWatchdog(now);
       decision = s.schedule.decide(now, signalled);
@@ -742,6 +822,7 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
   s.drainGraveyard();
   s.flushFailureLog();
   s.flushHostSleepLog();
+  s.flushPolicyLog();
   Shared::Delivered entry;
   {
     std::unique_lock<std::mutex> lock(s.takeMutex);
@@ -760,6 +841,7 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
 modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
   shared_->flushFailureLog();
   shared_->flushHostSleepLog();
+  shared_->flushPolicyLog();
   return diagnosticsQuiet();
 }
 
@@ -827,8 +909,16 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
 }
 
 void MetalProgramBuffer::beginStop() {
+  // Review fix 2: a stop on the first render tick after a host sleep (a resize
+  // swap) may come before the delivery thread has woken to observe it. Observe
+  // here first, so the relabel window is pending in the schedule when it stops
+  // and the swap hands it to the successor (hostSleepWindow()).
+  core::HostClockSample host;
+  std::int64_t now = 0;
+  const bool hasHostClocks = shared_->sampleHostClocks(host, now);
   {
     UnfairLockGuard guard(shared_->lock);
+    if (hasHostClocks && !shared_->stopRequested) shared_->observeHostSleepLocked(host, now);
     shared_->schedule.stop();
     shared_->stopRequested = true;
   }
@@ -933,6 +1023,11 @@ bool MetalProgramBufferTestAccess::publishHeld(MetalProgramBuffer& buffer) {
 std::vector<std::string> MetalProgramBufferTestAccess::logLines(MetalProgramBuffer& buffer) {
   std::lock_guard<std::mutex> guard(buffer.shared_->logMutex);
   return buffer.shared_->logLines;
+}
+
+std::uint64_t MetalProgramBufferTestAccess::hostSleepsObserved(MetalProgramBuffer& buffer) {
+  UnfairLockGuard guard(buffer.shared_->lock);
+  return buffer.shared_->hostSleepsObserved;
 }
 
 std::thread::id MetalProgramBufferTestAccess::lastLogThread(MetalProgramBuffer& buffer) {

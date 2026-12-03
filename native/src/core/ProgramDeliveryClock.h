@@ -100,11 +100,7 @@ class SleepDiscontinuityDetector {
   static constexpr std::int64_t kMinJumpNs = 1'000'000;
 
   bool observe(std::uint64_t absoluteTicks, std::uint64_t continuousTicks, HostTimebase tb) {
-    const std::uint64_t gapTicks = continuousTicks > absoluteTicks ? continuousTicks - absoluteTicks : 0;
-    const std::uint64_t gapNsU = hostTicksToNs(gapTicks, tb);
-    const std::int64_t gapNs = gapNsU > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
-                                   ? std::numeric_limits<std::int64_t>::max()
-                                   : static_cast<std::int64_t>(gapNsU);
+    const std::int64_t gapNs = gapOf(absoluteTicks, continuousTicks, tb);
     const bool primed = primed_;
     const std::int64_t previous = gapNs_;
     primed_ = true;
@@ -114,6 +110,17 @@ class SleepDiscontinuityDetector {
     return true;
   }
   std::int64_t lastJumpNs() const { return lastJumpNs_; }
+  // (continuous - absolute) at the last observe(), in ns: constant while the
+  // machine is awake, so two observers of one sleep see the same value after it.
+  std::int64_t gapNs() const { return gapNs_; }
+  // The gap of a sample, as observe() computes it.
+  static std::int64_t gapOf(std::uint64_t absoluteTicks, std::uint64_t continuousTicks, HostTimebase tb) {
+    const std::uint64_t gapTicks = continuousTicks > absoluteTicks ? continuousTicks - absoluteTicks : 0;
+    const std::uint64_t ns = hostTicksToNs(gapTicks, tb);
+    return ns > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+               ? std::numeric_limits<std::int64_t>::max()
+               : static_cast<std::int64_t>(ns);
+  }
 
  private:
   bool primed_ = false;
@@ -210,6 +217,12 @@ class IProgramDeliveryWaiter {
   // True only once a real-time (time-constraint) scheduling policy was
   // applied to the thread that waits (Task 5's Mach waiter, on its first wait).
   virtual bool realtimePolicyApplied() const { return false; }
+  // True when this waiter tried the real-time policy and the kernel refused it;
+  // `kernReturn` is the kern_return_t. False when not tried, applied, or n/a.
+  virtual bool realtimePolicyRefused(int& kernReturn) const {
+    (void)kernReturn;
+    return false;
+  }
   // The host clocks for sleep detection (Task 5). False: this waiter has none,
   // and the delivery thread does no host-sleep detection. Any thread.
   virtual bool hostClocks(HostClockSample& out) {

@@ -70,6 +70,11 @@ class MachDeliveryWaiter final : public IProgramDeliveryWaiter {
   }
 
   bool realtimePolicyApplied() const override { return applied_.load(std::memory_order_acquire); }
+  bool realtimePolicyRefused(int& kernReturn) const override {
+    if (!attempted_.load(std::memory_order_acquire) || applied_.load(std::memory_order_acquire)) return false;
+    kernReturn = result_.load(std::memory_order_acquire);
+    return true;
+  }
 
   bool hostClocks(HostClockSample& out) override {
     out.absoluteTicks = mach_absolute_time();
@@ -94,12 +99,16 @@ class MachDeliveryWaiter final : public IProgramDeliveryWaiter {
     const kern_return_t result =
         thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
                           reinterpret_cast<thread_policy_t>(&policy), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    result_.store(static_cast<int>(result), std::memory_order_release);
     applied_.store(result == KERN_SUCCESS, std::memory_order_release);
+    attempted_.store(true, std::memory_order_release);
   }
 
   const HostTimebase timebase_;
   std::thread::id policyThread_;  // touched only by the waiting thread
   std::atomic<bool> applied_{false};
+  std::atomic<bool> attempted_{false};
+  std::atomic<int> result_{0};  // the kern_return_t of the attempt
   std::atomic<bool> woken_{false};
   std::mutex idleMutex_;
   std::condition_variable idleCv_;

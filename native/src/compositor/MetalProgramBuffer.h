@@ -53,17 +53,28 @@
 //
 // Host sleep (Task 5; owner decision 2026-12-02, review B1): slept slots are
 // underruns with reason HostSleep; the anchor is unchanged and nothing
-// restarts. On every loop, BEFORE decide, the delivery thread feeds the
-// waiter's host clocks (absolute, continuous) to a SleepDiscontinuityDetector.
-// When it fires it calls exactly one of schedule.relabelHostSleep(now - slept,
-// now) (Outcome A) or countUnskippedHostSleep(...) (Outcome B), fixed by
+// restarts. Each loop, BEFORE the stop check and decide, the delivery thread
+// takes a host-clock sample and now() that agree (the host clocks are read
+// before and after now(), and the triple is retaken if a sleep landed in
+// between: otherwise that pass would decide the slept slots under ordinary
+// reasons and the next pass's window would land on awake slots; with the
+// retake, a sleep is either wholly before the sample or caught next pass with
+// a window that covers it), and feeds it to the buffer's
+// SleepDiscontinuityDetector. When it fires it calls exactly one of
+// schedule.relabelHostSleep(now - slept, now) (Outcome A) or
+// countUnskippedHostSleep(...) (Outcome B), fixed by
 // core::kSteadyClockAdvancesDuringSleep; that wake is not recorded as wake
-// lateness. The line `[program-buffer] host-sleep slept_ns=N slots=S
-// outcome=A|B` is emitted once per detected sleep by the next non-delivery
-// thread that calls diagnostics(), beginFrame() or take() (slots: slept time at
-// 60 Hz; misses.hostSleep is the exact count). Host clocks are sampled BEFORE
-// now(), so a sleep seen in now() but not yet in the host clocks is caught on
-// the next loop with a window that still covers it.
+// lateness. beginStop() observes too, before stopping, so a resize swap on the
+// first tick after a wake hands the window to the successor
+// (hostSleepWindow() -> inheritFromPredecessor), which names those slots
+// HostSleep even though it never saw the sleep; the stopped generation counts
+// nothing, so the sleep is counted once. The line `[program-buffer] host-sleep
+// slept_ns=N slots=S outcome=A|B` is emitted once per sleep (generations
+// sharing a log key dedupe on the post-sleep continuous-absolute gap) by the
+// next non-delivery thread that calls diagnostics(), beginFrame() or take()
+// (slots: slept time at 60 Hz; misses.hostSleep is the exact count). A refused
+// time-constraint policy is logged once the same way:
+// `[program-buffer] realtime-policy refused kern_return=N`.
 //
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
@@ -71,6 +82,7 @@
 
 #import <Metal/Metal.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -141,8 +153,21 @@ class MetalProgramBuffer {
   // lostAtStop(), see ProgramBufferSchedule::inheritLostSlots), starting its
   // timeline at firstSlot, and continues its delivery sequence, so
   // deliverySequence never restarts across generations.
+  // Host sleep across the hand-over (review fix 2): [hostSleepFromNs,
+  // hostSleepToNs] is the predecessor's pending host-sleep window
+  // (hostSleepWindow()), relabelled here in the same leaf-lock section, so the
+  // successor names those slots HostSleep even if it never saw the sleep.
+  // to < from means none.
   void inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs, const core::ProgramLostSlot* lost,
-                              std::size_t lostCount, std::uint64_t deliverySequenceBase);
+                              std::size_t lostCount, std::uint64_t deliverySequenceBase,
+                              std::int64_t hostSleepFromNs = 0, std::int64_t hostSleepToNs = -1);
+  // The host-sleep window this buffer's schedule still has pending (not yet
+  // reached by a decide), e.g. one observed by beginStop(). False if none.
+  bool hostSleepWindow(std::int64_t& fromNs, std::int64_t& toNs) const;
+  // One host-sleep log key per Program (the adapter shares one across its
+  // generations): a sleep two generations both observe is logged once.
+  static std::shared_ptr<std::atomic<std::int64_t>> makeHostSleepLogKey();
+  void shareHostSleepLogKey(std::shared_ptr<std::atomic<std::int64_t>> key);
   // After beginStop(): the slots this buffer will never decide but had a stake in.
   std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
   // After finishStop(): the command buffers it gave up waiting for (0 if none).

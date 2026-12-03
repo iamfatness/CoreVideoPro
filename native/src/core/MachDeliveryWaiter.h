@@ -41,7 +41,8 @@ inline constexpr std::int64_t kDeliveryPolicyConstraintNs = 1'000'000;
 
 // Clock: steady_clock ns (the render anchor's domain). waitUntil(deadline):
 // on the first wait from a thread, applies the time-constraint policy
-// (realtimePolicyApplied() reports the result); returns at once if wake() was
+// (realtimePolicyApplied() reports the result, realtimePolicyRefused() the
+// kern_return_t of a refusal); returns at once if wake() was
 // latched; otherwise samples a ClockPair (steady first, then
 // mach_absolute_time) immediately before each sleep and calls
 // mach_wait_until(min(deadline, now + 20 ms)) converted with
