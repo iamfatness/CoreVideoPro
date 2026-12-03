@@ -207,7 +207,7 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>SYSX</string>
     <key>CFBundleShortVersionString</key><string>$EXT_VERSION</string>
     <key>CFBundleVersion</key><string>$EXT_VERSION</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.2</string>
     <key>CMIOExtension</key>
     <dict>
         <key>CMIOExtensionMachServiceName</key><string>42394L3353.$EXT_ID</string>
