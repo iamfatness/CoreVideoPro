@@ -9,6 +9,10 @@
 #import <Metal/Metal.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +129,99 @@ inline CompositorRenderPlan sizedPlan(const std::string& id, int width, int heig
   plan.width = width;
   plan.height = height;
   return plan;
+}
+
+// ceil(n * 1e9 / 60) in integers (moved from MetalProgramBufferAdapterTest.mm).
+inline std::int64_t periodsNs(std::int64_t n) { return (n * 1'000'000'000 + 59) / 60; }
+
+// Moved verbatim from MetalProgramBufferAdapterTest.mm (Stage 2 Task 3 reuses
+// them for a resize with the display export); `inline` added on the function.
+// Forwards to a clock the test scope owns, so the scope can move every
+// generation's clock even after that generation's buffer is destroyed.
+class ForwardingWaiter final : public corevideo::core::IProgramDeliveryWaiter {
+ public:
+  explicit ForwardingWaiter(std::shared_ptr<ManualDeliveryClock> clock) : clock_(std::move(clock)) {}
+  std::int64_t nowNs() override { return clock_->nowNs(); }
+  void waitUntil(std::int64_t deadlineNs) override { clock_->waitUntil(deadlineNs); }
+  void waitIdle() override { clock_->waitIdle(); }
+  void wake() override { clock_->wake(); }
+
+ private:
+  std::shared_ptr<ManualDeliveryClock> clock_;
+};
+
+// Every Program buffer the compositor creates (startup and each resize
+// generation) runs on its own ManualDeliveryClock, all moved together; each
+// starts at the scope's current time. Records the thread each buffer was
+// created on, and can hold creation number `holdFrom` and later until
+// released (a preparation that takes as long as the test wants).
+struct GenerationClockScope {
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::vector<std::shared_ptr<ManualDeliveryClock>> clocks;
+  std::vector<std::thread::id> creators;
+  std::int64_t now = ManualDeliveryClock::kStartNs;
+  int holdFrom = -1;
+  bool released = false;
+  int holding = 0;  // creations currently held
+  bool isHolding() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return holding > 0;
+  }
+
+  explicit GenerationClockScope(int holdCreationFrom = -1) : holdFrom(holdCreationFrom) {
+    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest([this] {
+      std::unique_lock<std::mutex> lock(mutex);
+      const int index = static_cast<int>(clocks.size());
+      if (holdFrom >= 0 && index >= holdFrom) {
+        ++holding;
+        cv.wait(lock, [this] { return released; });
+        --holding;
+      }
+      auto clock = std::make_shared<ManualDeliveryClock>();
+      clock->advanceTo(now);
+      clocks.push_back(clock);
+      creators.push_back(std::this_thread::get_id());
+      return std::unique_ptr<corevideo::core::IProgramDeliveryWaiter>(new ForwardingWaiter(clock));
+    });
+  }
+  ~GenerationClockScope() {
+    release();
+    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest(nullptr);
+  }
+  void release() {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      released = true;
+    }
+    cv.notify_all();
+  }
+  void advanceAll(std::int64_t ns) {
+    std::lock_guard<std::mutex> lock(mutex);
+    now = ns;
+    for (auto& clock : clocks) clock->advanceTo(ns);
+  }
+  std::size_t created() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return clocks.size();
+  }
+  std::thread::id creator(std::size_t i) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return i < creators.size() ? creators[i] : std::thread::id{};
+  }
+};
+
+// Advance every clock to `ns` and wait until exactly `decided` slots have been
+// decided in total, across generations (delivered + underruns: each slot is
+// one or the other, once). Moving one deadline at a time keeps the delivery
+// thread from skipping slots it simply had no time to reach.
+inline bool advanceAndDecide(ICompositor& c, GenerationClockScope& clocks, std::int64_t ns, std::uint64_t decided) {
+  clocks.advanceAll(ns);
+  const auto total = [&] {
+    const auto d = c.programBufferDiagnostics();
+    return d.delivered + d.underruns;
+  };
+  return eventually([&] { return total() >= decided; }) && total() == decided;
 }
 
 }  // namespace

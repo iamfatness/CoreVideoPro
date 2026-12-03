@@ -37,6 +37,18 @@ MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor& composit
 // returned function is called. Empty function if unavailable.
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& compositor);
 
+// Stage 2 Task 3: reads of the LIVE Program target (programTarget()) encoded by
+// each tap during a render() whose slot the Program buffer admitted. Under the
+// buffer every output must consume the delivered frame instead, so each must
+// stay 0 (the anti-goal test, NoEnabledOutputReadsTheLiveTargetWhenBuffered).
+struct BufferedLiveReads {
+  std::uint64_t preview = 0;  // readPreviewViaGpuDownscale (thumbnail + pixel signature)
+  std::uint64_t fullRes = 0;  // harvestAndKickFullResTap (programFullBgra)
+  std::uint64_t encoder = 0;  // exportEncoderTexture (GPU stream ring)
+  std::uint64_t camera = 0;   // dispatchVcamTap (virtual camera NV12)
+};
+BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor& compositor);
+
 // Process-wide count of Metal compositor pipeline builds (the one-time device +
 // shader library + pipeline-state work in ensurePipeline). The compositor bumps
 // it once per build; a test reads it to prove warmUp() did the build and the

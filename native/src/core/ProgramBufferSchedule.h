@@ -98,7 +98,15 @@ namespace corevideo::core {
 // The only place a requested depth is narrowed. Depth 1 is out of scope.
 int normalizeProgramBufferDepth(int requested);
 
-constexpr int kProgramSlotHeadroom = 3;
+// Holder inventory (spec 6.2, G8; macOS Stage 2 Task 3). Beyond the `depth`
+// slots waiting for their deadlines: 1 slot being written, 1 `Display` (the
+// display export), 1 `Monitor` (the multiview PGM cell), and 1 spare for a
+// command buffer that completes late and keeps its slot (spec 6.4). Plus
+// kEncoderSlotHeadroom for the stream encoder's leases. Without the spare,
+// depth + 1 + Display + Monitor + 2 Encoder is exactly depth + 5, so one late
+// GPU completion while a stream, the monitor and the multiview all read would
+// refuse the next render.
+constexpr int kProgramSlotHeadroom = 4;
 constexpr int kEncoderSlotHeadroom = 2;
 constexpr int programSlotCapacity(int depth) { return depth + kProgramSlotHeadroom + kEncoderSlotHeadroom; }
 constexpr int deliveredFifoCapacity(int depth) { return depth + 2; }

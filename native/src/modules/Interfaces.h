@@ -331,6 +331,11 @@ struct ProgramBufferDiagnostics {
   // Delivery-thread wake lateness. Published only when wakeLatenessMeasured.
   bool wakeLatenessMeasured = false;
   double wakeLatenessP99Ms = 0, wakeLatenessMaxMs = 0;
+  // --- macOS Stage 2 Task 3 (additive; D3D11 leaves both at 0 and nothing
+  // publishes them yet: Task 7 does, only when telemetryMeasured) ---
+  // Display exports (delivered slot -> the shell's Program monitor surface)
+  // that completed, and that failed or timed out.
+  uint64_t displayExported = 0, displayExportFailures = 0;
 };
 
 struct ProgramSourceAdmission {

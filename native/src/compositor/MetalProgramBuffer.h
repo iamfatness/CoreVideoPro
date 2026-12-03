@@ -79,6 +79,38 @@
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
 // thread holds only to move shared_ptrs and stamp integers.
+//
+// Display export (Stage 2 Task 3, S4; config.displayExport): one GLOBAL BGRA
+// IOSurface of the slot size per generation (the shell's Program monitor
+// surface), written by an EXPORT THREAD on its own command queue from delivered
+// slots. It is never the adapter's program_ (G1: program_ still takes
+// untimed, refused and failed renders, whose pixels were never delivered).
+// - Delivery thread, in the leaf-lock section that runs decide(): on Deliver,
+//   if the export is idle it retains the ticket's Display lease (BEFORE its
+//   Delivered lease is released) and marks the export busy; otherwise it counts
+//   displayBusy (Windows meaning: an export refused because it was busy). After
+//   the FIFO push, in the same take-mutex section, it puts {ticket, frame} in a
+//   one-entry mailbox (empty by construction: the export is idle) and notifies.
+//   It allocates nothing and never drops a frame's last reference.
+// - Export thread: blits the slot into the display texture, commits, and waits
+//   (up to 2 s) for completion on its own thread. Completed: the frame becomes
+//   `displayed` (under the take mutex), then the Display lease is released and
+//   the export marked idle (one leaf-lock section). Error or timeout:
+//   displayExportFailures + 1, `displayed` unchanged, lease released, still
+//   enabled. The frame it displaced is destroyed on the export thread, unlocked.
+// - LEASE INVARIANT: the export holds at most one Display lease, taken only by
+//   the delivery thread while the export is idle and released exactly once by
+//   the export thread: after a completed export, after a failed or timed-out
+//   one, or at exit (finishStop) for an entry it never blitted. Stop, failure,
+//   a resize (the old generation's finishStop) and a host sleep all reach one of
+//   those three; nothing else releases it. A consumer never holds it: the shell
+//   samples the display surface, not the slot.
+// - finishStop() joins the delivery thread first (so no entry can arrive
+//   later), then tells the export thread to stop (a held test pause is
+//   abandoned) and joins it. beginStop() never waits for it.
+// - latest() returns `displayed` (false before the first completed export),
+//   stamped like take(), with sharedTexture = the display surface. take() is
+//   unchanged (its frames carry sharedTexture.iosurfaceId 0).
 
 #import <Metal/Metal.h>
 
@@ -110,6 +142,9 @@ struct MetalProgramBufferConfig {
   int width = 1920;
   int height = 1080;
   std::uint64_t generation = 1;
+  // Stage 2 Task 3: allocate the display surface, its texture and its command
+  // queue, and start the export thread (see the header comment).
+  bool displayExport = false;
 };
 
 class MetalProgramBufferTestAccess;
@@ -220,7 +255,10 @@ class MetalProgramBuffer {
   void failFromPredecessor(core::ProgramFailure reason);
   std::uint64_t generation() const { return config_.generation; }
 
-  // Newest delivered frame, stamped like take(). False before the first delivery.
+  // Display export off: the newest delivered frame, stamped like take(); false
+  // before the first delivery. Display export on (Task 3): the newest frame
+  // whose display export COMPLETED, stamped like take(), with sharedTexture
+  // naming the display surface; false before the first completed export.
   bool latest(modules::ProgramFrame& out) const;
   // FIFO pop; waits up to timeoutMs in every state, stopped and failed included.
   bool take(modules::ProgramFrame& out, int timeoutMs);
@@ -262,6 +300,7 @@ class MetalProgramBuffer {
   std::shared_ptr<core::IProgramDeliveryWaiter> waiter_;  // also Shared::clock
   std::mutex stopMutex_;  // serialises finishStop()'s join
   std::thread delivery_;
+  std::thread export_;  // Task 3: display export; joined by finishStop() after delivery_
   std::thread::id deliveryId_;
   MetalProgramBufferConfig config_;
 };

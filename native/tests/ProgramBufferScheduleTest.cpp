@@ -41,8 +41,8 @@ TEST(ProgramBufferSchedule, DepthNormalizesOnlyToTwoOrThreeAndCapacityFollowsDep
   EXPECT_EQ(normalizeProgramBufferDepth(1), 3);  // depth 1 is out of scope (owner, 2026-12-02)
   EXPECT_EQ(normalizeProgramBufferDepth(0), 3);
   EXPECT_EQ(normalizeProgramBufferDepth(4), 3);
-  EXPECT_EQ(programSlotCapacity(2), 7);
-  EXPECT_EQ(programSlotCapacity(3), 8);
+  EXPECT_EQ(programSlotCapacity(2), 8);  // depth + 4 + 2 (Stage 2 Task 3: one spare, G8)
+  EXPECT_EQ(programSlotCapacity(3), 9);
   EXPECT_EQ(deliveredFifoCapacity(3), 5);
 }
 TEST(ProgramBufferSchedule, DeliversReadyFrameExactlyAtItsDeadline) {

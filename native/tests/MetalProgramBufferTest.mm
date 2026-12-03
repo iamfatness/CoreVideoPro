@@ -119,7 +119,8 @@ struct Rig {
 
 // The vendored gtest predates GTEST_SKIP: a machine without a usable Metal
 // device logs the reason and returns green (MetalCompositorTest.cpp pattern).
-bool makeRigWith(Rig& rig, int depth, std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter) {
+bool makeRigWith(Rig& rig, int depth, std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter,
+                 bool displayExport = false) {
   rig.device = MTLCreateSystemDefaultDevice();
   if (!rig.device) {
     std::fprintf(stderr, "[ SKIPPED ] no Metal device\n");
@@ -129,14 +130,15 @@ bool makeRigWith(Rig& rig, int depth, std::unique_ptr<corevideo::core::IProgramD
   std::string error;
   MetalProgramBufferConfig config;
   config.depth = depth;
+  config.displayExport = displayExport;
   rig.buffer = MetalProgramBuffer::create(rig.device, config, std::move(waiter), error);
   if (!rig.buffer) throw std::runtime_error("MetalProgramBuffer::create failed: " + error);
   return true;
 }
-bool makeManualRig(Rig& rig, int depth = 3, bool gated = false) {
+bool makeManualRig(Rig& rig, int depth = 3, bool gated = false, bool displayExport = false) {
   auto clock = std::make_unique<ManualDeliveryClock>(gated);
   rig.clock = clock.get();
-  return makeRigWith(rig, depth, std::move(clock));
+  return makeRigWith(rig, depth, std::move(clock), displayExport);
 }
 
 #define MANUAL_RIG_OR_SKIP(rig, ...)         \
@@ -236,7 +238,7 @@ TEST(MetalProgramBuffer, DeliversEachCommittedFrameOnceInSlotOrderAtItsDeadline)
   const auto d = rig.buffer->diagnostics();
   EXPECT_EQ(d.delivered, 6u);
   EXPECT_EQ(d.underruns, 0u);
-  EXPECT_EQ(d.capacity, 8);
+  EXPECT_EQ(d.capacity, 9);
 }
 
 TEST(MetalProgramBuffer, HeldGpuCompletionIsAMissNeverALateDelivery) {
@@ -306,9 +308,10 @@ TEST(MetalProgramBuffer, NoFreeSlotRefusesImmediatelyWithoutBlocking) {
   MANUAL_RIG_OR_SKIP(rig);  // the clock never moves: no deadline passes, no miss counts an overflow
   const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
-  for (int s = 0; s < 8; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  const int capacity = rig.buffer->slotCount();  // programSlotCapacity(3): every slot, then one more
+  for (int s = 0; s < capacity; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
   const auto t0 = std::chrono::steady_clock::now();
-  const auto refused = rig.buffer->beginFrame(8, anchor);
+  const auto refused = rig.buffer->beginFrame(capacity, anchor);
   const auto elapsed = std::chrono::steady_clock::now() - t0;
   EXPECT_FALSE(refused.has_value());
   // A refusal that blocked would wait on the held GPU (indefinitely here).
@@ -453,17 +456,33 @@ struct DestructorLog {
 };
 }  // namespace
 
+// Stage 2 Task 3: also with the display export on, where the delivery thread
+// hands every delivered frame to the export thread and the export thread
+// replaces `displayed` (its displaced frame must die there, never here).
 TEST(MetalProgramBuffer, DeliveryThreadNeverRunsAFrameDestructor) {
+  for (const bool displayExport : {false, true}) {
   auto log = std::make_shared<DestructorLog>();
   log->ids.reserve(64);
   std::thread::id deliveryId;
   {
-    MANUAL_RIG_OR_SKIP(rig);
+    MANUAL_RIG_OR_SKIP(rig, 3, /*gated*/ false, displayExport);
     deliveryId = MetalProgramBufferTestAccess::deliveryThreadId(*rig.buffer);
     const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
     // Paced like the render loop (see StalledConsumer...), nothing taken: 25 FIFO
     // drops and 30 `latest` replacements happen on the delivery thread.
+    // With the export on, it is held for slots 6..19, so `displayed` keeps an
+    // old frame whose slot is reused meanwhile: `displayed` is then that
+    // frame's LAST reference, and it must die on the export thread.
+    std::function<void()> releaseExport;
     for (int s = 0; s < 30; ++s) {
+      if (displayExport && s == 6) {
+        ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::displayExported(*rig.buffer) >= 1; }));
+        releaseExport = MetalProgramBufferTestAccess::holdDisplayExport(*rig.buffer);
+      }
+      if (releaseExport && s == 20) {
+        releaseExport();
+        releaseExport = nullptr;
+      }
       ProgramFrame frame = frameFor(s);
       frame.renderPlanEvidence = std::shared_ptr<const corevideo::modules::CompositorRenderPlan>(
           new corevideo::modules::CompositorRenderPlan(), [log](const corevideo::modules::CompositorRenderPlan* p) {
@@ -486,8 +505,10 @@ TEST(MetalProgramBuffer, DeliveryThreadNeverRunsAFrameDestructor) {
     rig.buffer->stop();
   }
   std::lock_guard<std::mutex> lock(log->mutex);
-  EXPECT_EQ(log->ids.size(), 30u);
-  for (const auto& id : log->ids) EXPECT_TRUE(id != deliveryId) << "a frame destructor ran on the delivery thread";
+  EXPECT_EQ(log->ids.size(), 30u) << "displayExport " << displayExport;
+  for (const auto& id : log->ids)
+    EXPECT_TRUE(id != deliveryId) << "a frame destructor ran on the delivery thread (displayExport " << displayExport << ")";
+  }
 }
 
 // Structural: beginStop() returns while the delivery thread is provably still
@@ -666,7 +687,7 @@ TEST(MetalProgramBuffer, WatchdogQuarantinesAfterTwoSeconds) {
   // recovery, nothing reallocated, and its slot is never handed out again.
   gate.now();
   ASSERT_TRUE(gpuDone(rig, 1));
-  EXPECT_EQ(rig.buffer->slotCount(), 8);
+  EXPECT_EQ(rig.buffer->slotCount(), 9);
   EXPECT_FALSE(rig.buffer->beginFrame(200, anchor).has_value());
   const auto d = rig.buffer->diagnostics();
   EXPECT_EQ(d.status, std::string("failed"));
