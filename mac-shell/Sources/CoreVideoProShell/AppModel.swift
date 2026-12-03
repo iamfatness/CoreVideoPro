@@ -1429,17 +1429,17 @@ final class AppModel: ObservableObject {
         controlApi.start(model: self)
         // Camera extension (roadmap M9.2): activate after an earlier opt-in,
         // else only query. Proof shots stage their own state instead.
-        if !Self.vcamProofRequested(ProcessInfo.processInfo.environment) {
+        if !Self.vcamProofRequested(ShellEnvironment.current) {
             startCameraExtensionAtLaunch()
         }
         // Self-snapshot harness: render our own window to PNG (no TCC, no
         // focus games — AX/screen-recording automation proved unreliable) and
         // exit. Pairs with COREVIDEO_SHELL_TAB for per-tab proof shots.
         if let snapshotPath =
-            ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SNAPSHOT"] {
+            ShellEnvironment.current["COREVIDEO_SHELL_SNAPSHOT"] {
             // Proof-shot only: COREVIDEO_SHELL_FTB=black shows the transport in its
             // settled-black state.
-            if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_FTB"] == "black" {
+            if ShellEnvironment.current["COREVIDEO_SHELL_FTB"] == "black" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     self?.applyProgramBlackout(["programBlackout": true, "programBlackoutOpacity": 1.0])
                     self?.blackoutProofHold = true
@@ -1447,7 +1447,7 @@ final class AppModel: ObservableObject {
             }
             // Proof-shot only: COREVIDEO_SHELL_WINDOW=WxH sizes the window for the
             // narrow/wide footer comparison.
-            if let size = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_WINDOW"] {
+            if let size = ShellEnvironment.current["COREVIDEO_SHELL_WINDOW"] {
                 let parts = size.split(separator: "x").compactMap { Double($0) }
                 if parts.count == 2 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
@@ -1458,7 +1458,7 @@ final class AppModel: ObservableObject {
             }
             // Proof-shot only: COREVIDEO_SHELL_QUITPANEL=1 raises the main-window-closed
             // quit panel and snapshots THAT panel at its real size (clipping check).
-            let quitPanelProof = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_QUITPANEL"] == "1"
+            let quitPanelProof = ShellEnvironment.current["COREVIDEO_SHELL_QUITPANEL"] == "1"
             if quitPanelProof {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                     guard let self else { return }
@@ -1470,8 +1470,8 @@ final class AppModel: ObservableObject {
             // the virtual camera flyout in that state. It is staged on a SEPARATE,
             // never-started model, so nothing is sent, persisted or activated.
             var vcamProofView: NSView?
-            if Self.vcamProofRequested(ProcessInfo.processInfo.environment),
-               let vcamProof = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_VCAM"] {
+            if Self.vcamProofRequested(ShellEnvironment.current),
+               let vcamProof = ShellEnvironment.current["COREVIDEO_SHELL_VCAM"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     let proofModel = AppModel()
                     proofModel.stageVirtualCameraProof(vcamProof)
@@ -1502,7 +1502,7 @@ final class AppModel: ObservableObject {
         // Screenshot/verification harness: open on a named tab. Harness runs
         // skip the Keychain read — every ad-hoc rebuild is a new signing
         // identity and the access prompt would nag the operator.
-        if let tabName = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB"],
+        if let tabName = ShellEnvironment.current["COREVIDEO_SHELL_TAB"],
            let tab = StudioTab(name: tabName) {
             selectedTab = tab
         } else {
@@ -1529,7 +1529,7 @@ final class AppModel: ObservableObject {
         // The core's whole environment: an allow-list in a shipped build, never the
         // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
         let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
-            inherited: ProcessInfo.processInfo.environment, helpers: paths,
+            inherited: ShellEnvironment.current, helpers: paths,
             zoomPublicAppKey: UserDefaults.standard.string(forKey: "zoomPublicAppKey"))
         let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
@@ -1890,6 +1890,10 @@ final class AppModel: ObservableObject {
             task.executableURL = URL(fileURLWithPath: "/bin/sh")
             task.arguments = RestoreRelaunch.arguments(bundlePath: Bundle.main.bundlePath,
                                                        pid: ProcessInfo.processInfo.processIdentifier)
+            // A clean environment and "/" (never the shell's inherited ones), like every helper.
+            task.environment = CoreLaunchEnvironment.minimalSystemEnvironment(
+                inherited: ShellEnvironment.current, system: .current)
+            task.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
             try? task.run()
             NSApp.terminate(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + restoreQuitWatchdog) { [weak self] in
@@ -2483,7 +2487,7 @@ final class AppModel: ObservableObject {
             previewSceneId = scenes.first { $0.id != programSceneId }?.id ?? programSceneId
         }
         syncScenes()
-        if let auto = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_AUTOJOIN"],
+        if let auto = ShellEnvironment.current["COREVIDEO_SHELL_AUTOJOIN"],
            !auto.isEmpty, joinMeetingId.isEmpty {
             joinMeetingId = auto
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -3731,7 +3735,7 @@ final class AppModel: ObservableObject {
         // A timeout is not the operator coming back from the browser: don't
         // steal focus five minutes later for it.
         if error != ZoomOAuth.signInTimedOut,
-           !ShellHarness.detect(in: ProcessInfo.processInfo.environment) {
+           !ShellHarness.detect(in: ShellEnvironment.current) {
             NSApp.activate(ignoringOtherApps: true)
         }
     }
@@ -3822,7 +3826,7 @@ final class AppModel: ObservableObject {
             let response = try await quitRequest(
                 ["type": "zoom-join", "payload": payload],
                 timeout: ZoomJoinStatus.joinRequestTimeout(
-                    environment: ProcessInfo.processInfo.environment))
+                    environment: ShellEnvironment.current))
             let snapshot = response["snapshot"] as? JSONObject
             zoomJoin.joinAnswered(snapshot)
             if let snapshot {
@@ -8065,7 +8069,7 @@ final class AppModel: ObservableObject {
 /// The Comms tab is hidden until the live co-host acceptance passes (owner
 /// decision 2; plan Task 11). Until then COREVIDEO_SHELL_COMMS=1 shows it.
 enum CommsGate {
-    static var enabled: Bool { ProcessInfo.processInfo.environment["COREVIDEO_SHELL_COMMS"] == "1" }
+    static var enabled: Bool { ShellEnvironment.current["COREVIDEO_SHELL_COMMS"] == "1" }
 }
 
 enum CoreLaunchEnvironment {
@@ -8249,7 +8253,7 @@ enum ShellPaths {
 
     /// Developer builds only: a shipped build never calls this (helperLocations).
     static func repoRoot() -> String {
-        if let override = ProcessInfo.processInfo.environment["COREVIDEO_REPO_ROOT"] {
+        if let override = ShellEnvironment.current["COREVIDEO_REPO_ROOT"] {
             return override
         }
         return NSHomeDirectory() + "/Developer/CoreVideoPro"

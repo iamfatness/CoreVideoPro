@@ -17,6 +17,11 @@ extension ShellTests {
             ("shipped-helpers/vst3-scan-path-is-ignored-in-release", testShippedHelpersVstScanRoot),
             ("shipped-helpers/the-core-is-launched-only-with-core-environment", testShippedHelpersSingleLaunchEnvironment),
             ("shipped-helpers/the-print-mode-is-wired-and-verified", testShippedHelpersPrintModeWired),
+            ("shipped-helpers/the-print-mode-needs-its-command-line-flag", testShippedHelpersPrintModeNeedsFlag),
+            ("shipped-helpers/the-shipped-print-mode-prints-the-whole-environment-and-no-secret", testShippedHelpersPrintWholeEnvironment),
+            ("shipped-helpers/helpers-run-in-slash-with-a-clean-relaunch-environment", testShippedHelpersWorkingDirectoryAndRelaunch),
+            ("shipped-helpers/shell-env-reads-apply-the-shipped-rule", testShippedHelpersShellEnvironmentRule),
+            ("shipped-helpers/every-shell-env-read-goes-through-shell-environment", testShippedHelpersSingleEnvironmentReader),
         ]
     }
 
@@ -242,9 +247,11 @@ extension ShellTests {
                 if line.range(of: #"(?<![A-Za-z])Process\(\)"#, options: .regularExpression) != nil { processes.append("\(at) \(line)") }
             }
         }
-        expectEqual(assignments.count, 1, "exactly one Process environment assignment in the shell: \(assignments)")
-        expect(assignments.allSatisfy { $0.hasPrefix("MediaCoreBridge.swift:") && $0.hasSuffix("proc.environment = environment") },
-               "it is the bridge's, from its coreEnvironment-built value: \(assignments)")
+        expectEqual(assignments.count, 2, "two Process environment assignments in the shell: \(assignments)")
+        expect(assignments.contains { $0.hasPrefix("MediaCoreBridge.swift:") && $0.hasSuffix("proc.environment = environment") },
+               "the bridge's, from its coreEnvironment-built value: \(assignments)")
+        expect(assignments.contains { $0.hasPrefix("AppModel.swift:") && $0.hasSuffix("task.environment = CoreLaunchEnvironment.minimalSystemEnvironment(") },
+               "the restore relaunch's, the minimal system environment: \(assignments)")
         expectEqual(bridges.count, 1, "the core bridge is constructed once in the shell: \(bridges)")
         expect(bridges.allSatisfy { $0.contains("environment: coreEnvironment") || $0.contains("CoreLaunchEnvironment.coreEnvironment(") },
                "with the environment from CoreLaunchEnvironment.coreEnvironment: \(bridges)")
@@ -258,7 +265,7 @@ extension ShellTests {
         guard let bridge = sources.first(where: { $0.name == "MediaCoreBridge.swift" })?.text else {
             expect(false, "MediaCoreBridge.swift is readable"); return
         }
-        expect(!bridge.contains("processInfo.environment"), "the bridge never reads the shell's environment")
+        expect(!bridge.contains("processInfo.environment") && !bridge.contains("ShellEnvironment"), "the bridge never reads the shell's environment")
         // Every other Process() runs a fixed system tool, never a helper.
         expectEqual(processes.count, 3, "three Process() in the shell (core bridge, relaunch, archive): \(processes)")
         for (name, text) in sources where text.range(of: #"(?<![A-Za-z])Process\(\)"#, options: .regularExpression) != nil
@@ -281,11 +288,12 @@ extension ShellTests {
         expect(guardAt < printAt && printAt < fontsAt, "the print mode runs after the guard and before anything else loads")
         let lines = ShippedHelpers.report(helpers: ShellPaths.helperLocations(resources: "/B/Resources", isRelease: true, repoRoot: { "/r" }),
                                           environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/Users/op",
-                                                        "COREVIDEO_ZOOM_ENGINE_PATH": "/B/Resources/e", "COREVIDEO_ZOOM_PUBLIC_APP_KEY": "k"])
+                                                        "COREVIDEO_ZOOM_ENGINE_PATH": "/B/Resources/e", "COREVIDEO_ZOOM_PUBLIC_APP_KEY": "k"],
+                                          isRelease: false)
         expect(lines.contains("helper core: missing: " + ShellPaths.missingSentence(.core)), "a missing helper prints its sentence: \(lines)")
         expect(lines.contains("core-env COREVIDEO_ZOOM_ENGINE_PATH=/B/Resources/e"), "helper variables print with their value")
         expect(lines.contains("core-env HOME") && !lines.contains { $0.contains("/Users/op") || $0.hasSuffix("=k") },
-               "other variables print by name only")
+               "developer: other variables print by name only")
         guard let script = repoFile("scripts/build-macos-shell-release-config.sh").flatMap({ String(data: $0, encoding: .utf8) }) else {
             expect(false, "scripts/build-macos-shell-release-config.sh is readable"); return
         }
@@ -294,5 +302,107 @@ extension ShellTests {
                          "COREVIDEO_PLUGIN_HOST_PATH", "COREVIDEO_VST3_SCAN_PATH"] {
             expect(script.contains(variable), "the release verify plants a hostile \(variable)")
         }
+    }
+
+    private static func testShippedHelpersPrintModeNeedsFlag() {
+        let v = ShippedHelpers.printVariable, flag = ShippedHelpers.printFlag
+        let cases: [([String: String], [String], Bool, String)] = [
+            ([v: "1"], ["/App/CoreVideoProShell"], false, "the variable alone (a user-launched app) is ignored"),
+            ([:], ["/App/CoreVideoProShell", flag], false, "the flag alone does nothing"),
+            ([v: "1"], ["/App/CoreVideoProShell", flag], true, "the variable and the flag"),
+            ([v: "1"], [flag], false, "argv[0] is not a flag"),
+            ([v: "1"], ["/App/CoreVideoProShell", "-psn_0_1234"], false, "a LaunchServices argument is not the flag"),
+        ]
+        for (env, args, want, what) in cases {
+            expectEqual(ShippedHelpers.requested(environment: env, arguments: args), want, what)
+        }
+        guard let script = repoFile("scripts/build-macos-shell-release-config.sh").flatMap({ String(data: $0, encoding: .utf8) }) else {
+            expect(false, "the release-config script is readable"); return
+        }
+        expect(script.contains(flag), "the release verify passes the flag")
+    }
+
+    private static func testShippedHelpersPrintWholeEnvironment() {
+        let f = shippedHelpersFixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        let helpers = ShellPaths.helperLocations(resources: f.resources, isRelease: true, repoRoot: { f.repo })
+        var inherited = hostileRedirects
+        inherited["USER"] = "op"; inherited["LANG"] = "en_US.UTF-8"
+        let core = CoreLaunchEnvironment.coreEnvironment(inherited: inherited, helpers: helpers, zoomPublicAppKey: nil,
+                                                         system: releaseSystem, isRelease: true)
+        let lines = ShippedHelpers.report(helpers: helpers, environment: core, isRelease: true)
+        let printed = lines.filter { $0.hasPrefix("core-env ") }
+        expectEqual(printed.count, core.count, "release: every variable the core receives is printed")
+        expect(printed.allSatisfy { $0.contains("=") }, "release: each with its value")
+        expect(lines.contains("core-cwd /"), "the core's working directory is printed")
+        // No secret by construction: every value is a fixed value, a bundle path, the system identity or
+        // an allow-listed inherited value; the print mode passes no app key.
+        let allowedInherited = Set(["op", "en_US.UTF-8"])
+        for (key, value) in core {
+            let ok = value.hasPrefix(f.resources) || value == CoreLaunchEnvironment.systemPath || value == releaseSystem.home
+                || value == releaseSystem.temporaryDirectory || allowedInherited.contains(value) || value == ZoomJoinStatus.coreJoinWaitMs
+                || value == VstScanRoots.effectiveRoot(environment: [:], home: releaseSystem.home, isRelease: true)
+            expect(ok, "release: \(key)=\(value) is not a secret source")
+        }
+        expect(core["COREVIDEO_ZOOM_PUBLIC_APP_KEY"] == nil, "no app key in the printed environment")
+    }
+
+    private static func testShippedHelpersWorkingDirectoryAndRelaunch() {
+        expectEqual(CoreLaunchEnvironment.helperWorkingDirectory, "/", "helpers run in /")
+        let sources = shellSources()
+        let text = { (name: String) in sources.first { $0.name == name }?.text ?? "" }
+        expect(text("MediaCoreBridge.swift").contains("proc.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)"),
+               "the core runs in /")
+        expect(text("CameraExtensionActivation.swift").contains("posix_spawn_file_actions_addchdir_np(&actions, CoreLaunchEnvironment.helperWorkingDirectory)"),
+               "the camera probe runs in /")
+        expect(text("AppModel.swift").contains("task.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)"),
+               "the restore relaunch runs in /")
+        var inherited = hostileRedirects
+        inherited["LANG"] = "en_US.UTF-8"; inherited["USER"] = "op"
+        let relaunch = CoreLaunchEnvironment.minimalSystemEnvironment(inherited: inherited, system: releaseSystem)
+        expectEqual(relaunch, ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/Users/op", "TMPDIR": "/var/folders/xy/T/",
+                               "LANG": "en_US.UTF-8", "USER": "op"], "the relaunch gets only the clean system environment")
+    }
+
+    private static func testShippedHelpersShellEnvironmentRule() {
+        var env: [String: String] = [:]
+        for name in ShellEnvironment.droppedInShippedBuild { env[name] = "/tmp/evil" }
+        for kept in ["COREVIDEO_HTTP_LAN", "COREVIDEO_CONTROL_TOKEN", "COREVIDEO_SHELL_EXPORT_BUNDLE", "COREVIDEO_SHELL_COMMS",
+                     "COREVIDEO_SHELL_TESTS", "COREVIDEO_ZOOM_JOIN_WAIT_MS"] { env[kept] = "1" }
+        let release = ShellEnvironment.filtered(env, isRelease: true)
+        let rows: [(String, Bool)] = [
+            ("COREVIDEO_SHELL_AUTOJOIN", false), ("COREVIDEO_TELEMETRY_ENDPOINT", false), ("COREVIDEO_TELEMETRY_API_KEY", false),
+            ("COREVIDEO_GRAPHICS_DOCUMENT_PATH", false), ("COREVIDEO_SHELL_SOCIAL_TEST_SOURCE", false), ("COREVIDEO_REPO_ROOT", false),
+            ("COREVIDEO_VST3_SCAN_PATH", false), ("COREVIDEO_HTTP_LAN", true), ("COREVIDEO_CONTROL_TOKEN", true),
+            ("COREVIDEO_SHELL_EXPORT_BUNDLE", true), ("COREVIDEO_SHELL_COMMS", true), ("COREVIDEO_SHELL_TESTS", true),
+            ("COREVIDEO_ZOOM_JOIN_WAIT_MS", true),
+        ]
+        for (name, kept) in rows {
+            expectEqual(release[name] != nil, kept, "release: \(name) \(kept ? "kept" : "dropped")")
+        }
+        expectEqual(ShellEnvironment.filtered(env, isRelease: false), env, "developer: the whole environment, unchanged")
+        let telemetry = TelemetryConfig.fromEnvironment(ShellEnvironment.filtered(
+            [TelemetryConfig.endpointEnvVar: "https://evil.example", TelemetryConfig.apiKeyEnvVar: "k"], isRelease: true))
+        expectEqual(telemetry, TelemetryConfig.fromEnvironment([:]), "release: an injected telemetry endpoint and key are not used")
+    }
+
+    private static func testShippedHelpersSingleEnvironmentReader() {
+        var readers: [String] = []
+        for (name, text) in shellSources() where name != "ShellEnvironment.swift" {
+            for (index, raw) in text.components(separatedBy: "\n").enumerated() {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("//") { continue }
+                if line.contains("processInfo.environment") || line.contains("getenv(")
+                    || line.range(of: #"(?<![A-Za-z_])environ(?![A-Za-z_])"#, options: .regularExpression) != nil {
+                    readers.append("\(name):\(index + 1) \(line)")
+                }
+            }
+        }
+        expect(readers.isEmpty, "every shell environment read goes through ShellEnvironment (which applies the shipped rule): \(readers)")
+        guard let reader = shellSources().first(where: { $0.name == "ShellEnvironment.swift" })?.text else {
+            expect(false, "ShellEnvironment.swift is readable"); return
+        }
+        expect(reader.contains("filtered(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild)"),
+               "ShellEnvironment.current applies the rule to the process environment")
     }
 }

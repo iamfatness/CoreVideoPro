@@ -169,8 +169,8 @@ extension CoreLaunchEnvironment {
             return env
         }
         let identity = system()
-        var env = ["PATH": systemPath, "HOME": identity.home, "TMPDIR": identity.temporaryDirectory]
-        for (key, value) in inherited where forwardedSystemNames.contains(key) || key.hasPrefix("LC_") || forwardedSwitches.contains(key) {
+        var env = minimalSystemEnvironment(inherited: inherited, system: identity)
+        for (key, value) in inherited where forwardedSwitches.contains(key) {
             env[key] = value
         }
         // extras reads only COREVIDEO_ZOOM_JOIN_WAIT_MS from the inherited set in a shipped build.
@@ -178,6 +178,21 @@ extension CoreLaunchEnvironment {
                          home: identity.home, isRelease: true)) { $1 }
         return env
     }
+
+    /// A clean system environment: the fixed PATH, HOME and TMPDIR from the system, and the inherited
+    /// locale/identity names only. The core's base in a shipped build, and the whole environment of the
+    /// restore relaunch (/bin/sh + open) in every build.
+    static func minimalSystemEnvironment(inherited: [String: String], system: SystemIdentity) -> [String: String] {
+        var env = ["PATH": systemPath, "HOME": system.home, "TMPDIR": system.temporaryDirectory]
+        for (key, value) in inherited where forwardedSystemNames.contains(key) || key.hasPrefix("LC_") {
+            env[key] = value
+        }
+        return env
+    }
+
+    /// The working directory of every helper the shell launches (core, camera probe, restore relaunch):
+    /// "/", never the folder the app happened to be started in.
+    static let helperWorkingDirectory = "/"
 
     /// The same environment as a NUL-terminated `envp` for posix_spawn (caller frees with `freeEnvp`).
     static func envp(_ environment: [String: String]) -> [UnsafeMutablePointer<CChar>?] {
@@ -189,17 +204,28 @@ extension CoreLaunchEnvironment {
     }
 }
 
-/// Headless "resolve the helpers and print them" mode: COREVIDEO_SHELL_PRINT_HELPERS=1. Needs no GUI, reads
-/// no preferences, launches nothing, exits 0. Available in a shipped build (the release verify runs it).
+/// Headless "resolve the helpers and print them" mode: COREVIDEO_SHELL_PRINT_HELPERS=1 AND the command-line
+/// flag --corevideo-print-helpers (the variable alone is ignored, so it cannot make a user-launched app
+/// exit silently). Needs no GUI, reads no preferences, launches nothing, exits 0. Available in a shipped
+/// build: scripts/build-macos-shell-release-config.sh --verify runs it with hostile values.
 enum ShippedHelpers {
     static let printVariable = "COREVIDEO_SHELL_PRINT_HELPERS"
-    /// Variables whose value the report prints (locations, no secrets); the rest print by name only.
+    static let printFlag = "--corevideo-print-helpers"
+    /// Developer builds print these values only (the inherited environment may hold secrets there); a
+    /// shipped build prints the core's WHOLE environment, which holds none by construction (the allow-list
+    /// plus bundle paths; the print mode passes no Zoom app key).
     static let printedValues: Set<String> = [
         "PATH", "COREVIDEO_ZOOM_ENGINE_PATH", "COREVIDEO_PLUGIN_HOST_PATH", "COREVIDEO_CHILD_GUARD_PATH",
         "COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_VST3_SCAN_PATH", "COREVIDEO_GRAPHICS_FONTS_DIR", "COREVIDEO_GRAPHICS_PACKS_DIR",
     ]
 
-    static func report(helpers: ShellPaths.Paths, environment: [String: String]) -> [String] {
+    /// Both the variable and the flag. Pure, for the tests.
+    static func requested(environment: [String: String], arguments: [String]) -> Bool {
+        environment[printVariable] != nil && arguments.dropFirst().contains(printFlag)
+    }
+
+    static func report(helpers: ShellPaths.Paths, environment: [String: String],
+                       isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String] {
         var lines = ["bundle resources: " + (helpers.bundleResources ?? "none")]
         let missing = Set(ShellPaths.missingHelpers(helpers))
         for helper in ShellPaths.Helper.allCases {
@@ -218,14 +244,16 @@ enum ShippedHelpers {
             }
         }
         for key in environment.keys.sorted() {
-            lines.append(printedValues.contains(key) ? "core-env \(key)=\(environment[key] ?? "")" : "core-env \(key)")
+            lines.append(isRelease || printedValues.contains(key) ? "core-env \(key)=\(environment[key] ?? "")" : "core-env \(key)")
         }
+        lines.append("core-cwd \(CoreLaunchEnvironment.helperWorkingDirectory)")
         return lines
     }
 
     /// The bundle's helpers (never the pkg-installed core copy: this mode reads only the bundle).
-    static func printAndExit(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        guard environment[printVariable] != nil else { return }
+    static func printAndExit(environment: [String: String] = ShellEnvironment.current,
+                             arguments: [String] = CommandLine.arguments) {
+        guard requested(environment: environment, arguments: arguments) else { return }
         let helpers = ShellPaths.helperLocations()
         let core = CoreLaunchEnvironment.coreEnvironment(inherited: environment, helpers: helpers, zoomPublicAppKey: nil)
         for line in report(helpers: helpers, environment: core) { print(line) }

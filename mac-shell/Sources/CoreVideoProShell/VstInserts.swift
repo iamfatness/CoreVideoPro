@@ -225,7 +225,7 @@ enum VstScanRoots {
     /// This process's root, as the core launch computes it.
     static var effectiveRoot: String {
         let release = RepositoryHarness.isReleaseBuild
-        return effectiveRoot(environment: ProcessInfo.processInfo.environment,
+        return effectiveRoot(environment: ShellEnvironment.current,
                              home: release ? CoreLaunchEnvironment.SystemIdentity.current.home : NSHomeDirectory(),
                              isRelease: release)
     }

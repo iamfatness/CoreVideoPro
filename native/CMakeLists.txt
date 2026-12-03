@@ -70,6 +70,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(COREVIDEO_STUB "Build portable stub media-core modules" ON)
+# The shipped (signed, released) macOS core. Set ONLY by scripts/release-macos.sh. Under it a core runs
+# helpers only from its own bundle and loads libndi only from a root-locked install
+# (src/modules/ShippedBuildPolicy.h). OFF: developer, CI and Windows builds are unchanged.
+option(COREVIDEO_SHIPPED_BUILD "Shipped macOS core: trust only bundle helpers and root-locked libraries" OFF)
+if(COREVIDEO_SHIPPED_BUILD)
+  add_compile_definitions(COREVIDEO_SHIPPED_BUILD=1)
+endif()
 option(COREVIDEO_ENABLE_DEV_ADAPTERS "Build SDK/GPU/hardware adapters that require a dev machine" OFF)
 option(COREVIDEO_WITH_ZOOM "Build the Zoom Meeting SDK capture adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Windows SDK root." OFF)
 option(COREVIDEO_WITH_D3D11 "Build the Windows D3D11 GPU compositor adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
@@ -1283,7 +1290,7 @@ if(BUILD_TESTING)
   # POSIX-only ffmpeg discovery (modules/PosixExecutableLocator.h); Windows
   # resolves ffmpeg on its own unchanged path, so the test is not built there.
   if(NOT WIN32)
-    target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp)
+    target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp tests/ShippedBuildPolicyTest.cpp)
     # P1: the real guard plus a probe child / stand-in core (never shipped).
     add_executable(corevideo-posix-child-probe tests/PosixChildProbe.cpp)
     target_include_directories(corevideo-posix-child-probe PRIVATE src)

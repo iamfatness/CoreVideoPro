@@ -38,6 +38,9 @@
 #include "modules/AsyncAudioMonitorOutput.h"
 #include "core/SyntheticZoomSlateSource.h"
 #include "modules/ProgramFramePreview.h"
+#if !defined(_WIN32)
+#include "modules/PosixExecutableLocator.h"
+#endif
 
 
 #include <algorithm>
@@ -8217,7 +8220,12 @@ void MediaCore::renderAudioOutputTick(std::mutex& coreMutex) {
 namespace {
 std::string resolvePluginHostExecutablePath() {
   if (const char* fromEnv = std::getenv("COREVIDEO_PLUGIN_HOST_PATH"); fromEnv != nullptr && fromEnv[0] != '\0') {
+#if !defined(_WIN32)
+    // A shipped core: only a host inside its own bundle (ShippedBuildPolicy.h).
+    return modules::posix_exec::acceptHelperEnvironmentPath(fromEnv);
+#else
     return fromEnv;
+#endif
   }
 #ifdef _WIN32
   char modulePath[MAX_PATH] = {};

@@ -188,7 +188,9 @@ cleanup() {
 trap cleanup EXIT
 
 # ── Clean builds ────────────────────────────────────────────────────────────
-log "core (clean Release: Metal + AVF encoder/capture + SCK + CoreAudio + RTMP + NDI output)"
+# COREVIDEO_SHIPPED_BUILD: the core runs helpers only from its own bundle and loads libndi only from a
+# root-locked install (native/src/modules/ShippedBuildPolicy.h). Set here and nowhere else.
+log "core (clean Release, shipped: Metal + AVF encoder/capture + SCK + CoreAudio + RTMP + NDI output)"
 rm -rf "$CORE_BUILD"
 cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -201,6 +203,7 @@ cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCOREVIDEO_WITH_RTMP_OUTPUT=ON \
     -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON \
     -DCOREVIDEO_WITH_NDI_OUTPUT=ON \
+    -DCOREVIDEO_SHIPPED_BUILD=ON \
     "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$CORE_BUILD" --target corevideo-native corevideo-plugin-host corevideo-child-guard
 

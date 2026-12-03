@@ -17,12 +17,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
 #include <unistd.h>
+
+#include "modules/ShippedBuildPolicy.h"
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -125,11 +128,39 @@ struct FfmpegSearch {
     return std::string(path ? path : "");
   }();
   std::vector<std::filesystem::path> fallbacks = defaultFfmpegFallbackDirectories();
+  // A shipped core (ShippedBuildPolicy.h): the configured and environment directories count only
+  // inside the trusted roots (default: from executableDirectory), then the copy beside the core;
+  // never the current directory, PATH or the package-manager fallbacks.
+  bool shipped = shipped::kShippedBuild;
+  std::optional<std::vector<std::string>> trustedRoots;
+  shipped::RealpathFn realpath = shipped::systemRealpath;
 };
 
 inline std::string resolveFfmpeg(const FfmpegSearch& search) {
   constexpr const char* name = "ffmpeg";
   std::vector<std::filesystem::path> directories;
+  if (search.shipped) {
+    const auto roots = search.trustedRoots.value_or(
+        shipped::trustedHelperRoots(search.executableDirectory.string(), search.realpath));
+    const auto accept = [&](const std::string& directory) {
+      if (!shipped::acceptHelperPath(directory.c_str(), true, roots, search.realpath).empty()) {
+        directories.emplace_back(directory);
+      }
+    };
+    accept(search.configuredDirectory);
+    for (const char* variable : {"COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_FFMPEG_DIR", "FFMPEG_BIN_DIR"}) {
+      const char* value = search.getenv ? search.getenv(variable) : nullptr;
+      if (value != nullptr) accept(value);
+    }
+    if (!search.executableDirectory.empty()) directories.push_back(search.executableDirectory);
+    for (const auto& directory : directories) {
+      const auto candidate = directory / name;
+      if (isExecutableFile(candidate) && shipped::insideTrustedRoots(candidate.string(), roots, search.realpath)) {
+        return candidate.string();
+      }
+    }
+    return {};
+  }
   if (!search.configuredDirectory.empty()) directories.emplace_back(search.configuredDirectory);
   for (const char* variable : {"COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_FFMPEG_DIR", "FFMPEG_BIN_DIR"}) {
     const char* value = search.getenv ? search.getenv(variable) : nullptr;
@@ -143,6 +174,14 @@ inline std::string resolveFfmpeg(const FfmpegSearch& search) {
   }
   return findOnPathThenFallbacks(name, search.pathEnvironment.empty() ? nullptr : search.pathEnvironment.c_str(),
                                  search.fallbacks);
+}
+
+// A helper executable path from the environment (COREVIDEO_ZOOM_ENGINE_PATH, COREVIDEO_CHILD_GUARD_PATH,
+// COREVIDEO_PLUGIN_HOST_PATH): unchanged in a developer build; in a shipped build only inside this
+// core's trusted roots (its directory, its .app, the pkg app), else "" (= not configured).
+inline std::string acceptHelperEnvironmentPath(const char* value, bool shippedBuild = shipped::kShippedBuild) {
+  if (!shippedBuild) return (value != nullptr) ? std::string(value) : std::string();
+  return shipped::acceptHelperPath(value, true, shipped::trustedHelperRoots(currentExecutableDirectory().string()));
 }
 
 }  // namespace corevideo::modules::posix_exec

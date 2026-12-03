@@ -446,7 +446,7 @@ final class GraphicsDocumentStore: @unchecked Sendable {
     init(path: String) { self.path = (path as NSString).standardizingPath }
 
     static var defaultPath: String {
-        if let override = ProcessInfo.processInfo.environment["COREVIDEO_GRAPHICS_DOCUMENT_PATH"], !override.isEmpty { return override }
+        if let override = ShellEnvironment.current["COREVIDEO_GRAPHICS_DOCUMENT_PATH"], !override.isEmpty { return override }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return support.appendingPathComponent("CoreVideoPro/graphics/default.json").path
     }

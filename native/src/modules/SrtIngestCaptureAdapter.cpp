@@ -101,7 +101,10 @@ std::string resolveFfmpegExecutable() {
   // COREVIDEO_FFMPEG_BIN_DIR, this adapter's old COREVIDEO_FFMPEG_DIR as an
   // alias, then the bundled copy beside the core, then PATH and Homebrew.
   auto found = posix_exec::resolveFfmpeg(posix_exec::FfmpegSearch{});
-  return found.empty() ? std::string("ffmpeg") : found;  // not found: rely on PATH, as before
+  // Not found: a developer build relies on PATH, as before; a shipped core runs nothing
+  // (ShippedBuildPolicy.h) and the reader reports ffmpeg-missing.
+  if (found.empty() && !shipped::kShippedBuild) return std::string("ffmpeg");
+  return found;
 #else
   constexpr const char* kExeName = "ffmpeg.exe";
   // Explicit override first, then the location the app stages beside itself.
@@ -810,6 +813,11 @@ class NetworkIngestCaptureDevice final : public ICaptureDevice {
     const std::string executable = resolveFfmpegExecutable();
     int backoffMs = 500;
     while (channel->running.load()) {
+      if (executable.empty()) {  // a shipped core with no bundled ffmpeg: never a bare execvp
+        channel->setStatus("failed", "ffmpeg-missing: CoreVideo Pro cannot find its own ffmpeg; reinstall CoreVideo Pro.");
+        sleepUnlessStopped(*channel, 2000);
+        continue;
+      }
       if (channel->rtmpListen) {
         const auto error = validateRtmpIngestUrl(channel->config.url);
         if (!error.empty()) {

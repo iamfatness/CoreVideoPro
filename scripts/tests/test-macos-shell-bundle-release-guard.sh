@@ -26,11 +26,7 @@ stand_in() {  # stand_in <name> dev|release
 import Foundation
 let env = ProcessInfo.processInfo.environment
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
-if env["COREVIDEO_SHELL_PRINT_HELPERS"] != nil {
-    print("bundle resources: \(Bundle.main.resourcePath ?? "none")"); print("helper core: missing: none.")
-    print("helper plugin-host: \(Bundle.main.resourcePath ?? "none")/corevideo-plugin-host")
-    print("print-helpers: shipped build"); exit(0)
-}
+printHelpersStandIn("good")
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_") || \$0.hasPrefix("COREVIDEO_WRITE_") }) {
     if "$2" == "dev" { print("running harness"); print("  running case"); exit(0) }
     print("refused"); exit(2)
@@ -38,7 +34,8 @@ if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_") || \$0.hasPrefix
 SWIFT
     local extra=()
     [ "$2" = release ] && extra=("${FLAGS[@]}")
-    swiftc -O -swift-version 5 ${extra[@]+"${extra[@]}"} "$T/$1.swift" -o "$T/$1" 2>"$T/$1.err" || { cat "$T/$1.err"; echo "FAIL swiftc $1"; exit 1; }
+    mkdir -p "$T/src-$1" && mv "$T/$1.swift" "$T/src-$1/main.swift" && cp scripts/tests/print-helpers-stand-in.swift.txt "$T/src-$1/standin_print.swift"
+    swiftc -O -swift-version 5 ${extra[@]+"${extra[@]}"} "$T/src-$1/main.swift" "$T/src-$1/standin_print.swift" -o "$T/$1" 2>"$T/$1.err" || { cat "$T/$1.err"; echo "FAIL swiftc $1"; exit 1; }
 }
 stand_in devshell dev
 stand_in relshell release

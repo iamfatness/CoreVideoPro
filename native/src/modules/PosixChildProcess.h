@@ -83,7 +83,9 @@ inline constexpr const char* kChildGuardName = "corevideo-child-guard";
 // Contents/Resources, or the build directory).
 inline std::string resolveChildGuard() {
   if (const char* env = std::getenv("COREVIDEO_CHILD_GUARD_PATH"); env && *env) {
-    return posix_exec::isExecutableFile(env) ? std::string(env) : std::string();
+    // A shipped core: only a guard inside its own bundle (ShippedBuildPolicy.h); else "" (unguarded, reported).
+    const auto accepted = posix_exec::acceptHelperEnvironmentPath(env);
+    return !accepted.empty() && posix_exec::isExecutableFile(accepted) ? accepted : std::string();
   }
   const auto directory = posix_exec::currentExecutableDirectory();
   if (directory.empty()) return {};

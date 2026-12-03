@@ -476,7 +476,7 @@ final class ControlApiHost {
     private var terminate: NSObjectProtocol?
     private var lastPushKey = ""
 
-    func start(model: AppModel, environment: [String: String] = ProcessInfo.processInfo.environment) {
+    func start(model: AppModel, environment: [String: String] = ShellEnvironment.current) {
         guard server == nil, Self.shouldAutoStart(environment: environment) else { return }
         let osc = ControlOscOptions.fromEnvironment(environment)
         if let notice = osc.notice { ShellLog.write(notice) }

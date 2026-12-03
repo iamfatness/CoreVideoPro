@@ -64,7 +64,7 @@ enum RepositoryHarness {
     }
 
     /// First thing the app does: in a release build, refuse a repository harness before anything else runs.
-    static func refuseInReleaseBuild(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    static func refuseInReleaseBuild(environment: [String: String] = ShellEnvironment.current) {
         if let line = refusal(environment: environment, isRelease: isReleaseBuild) { refuseAndExit(line) }
     }
 

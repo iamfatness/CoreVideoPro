@@ -342,6 +342,8 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        // The core's working directory is "/", never the folder the app was started in.
+        posix_spawn_file_actions_addchdir_np(&actions, CoreLaunchEnvironment.helperWorkingDirectory)
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
@@ -353,7 +355,7 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
         // The probe runs the core, so it gets the core's environment (an allow-list in a shipped
         // build), never this process's inherited `environ` (ShippedHelpers.swift).
         let envp = CoreLaunchEnvironment.envp(CoreLaunchEnvironment.coreEnvironment(
-            inherited: ProcessInfo.processInfo.environment, helpers: ShellPaths.resolve(), zoomPublicAppKey: nil))
+            inherited: ShellEnvironment.current, helpers: ShellPaths.resolve(), zoomPublicAppKey: nil))
         defer { CoreLaunchEnvironment.freeEnvp(envp) }
         var pid: pid_t = 0
         let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)

@@ -63,8 +63,50 @@ swift_flags() {  # swift_flags <root> <home>
 bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@"; }
 
 # Check 3. The planted helper is a script that only touches a marker; nothing may ever run it.
+# The hostile set is passed in a CLEAN environment (env -i semantics, without /usr/bin/env or perl:
+# both are SIP-protected and dyld would strip DYLD_* before the shell saw them), so the printed core
+# environment can be compared with the exact expected KEY SET.
+HOSTILE_NAMES="COREVIDEO_ZOOM_ENGINE_PATH COREVIDEO_FFMPEG_BIN_DIR COREVIDEO_FFMPEG_DIR FFMPEG_BIN_DIR COREVIDEO_REPO_ROOT
+ COREVIDEO_CHILD_GUARD_PATH COREVIDEO_PLUGIN_HOST_PATH COREVIDEO_VST3_SCAN_PATH COREVIDEO_BROWSER_HOST_PATH
+ COREVIDEO_GRAPHICS_FONTS_DIR COREVIDEO_GRAPHICS_PACKS_DIR NDI_RUNTIME_DIR NDI_RUNTIME_DIR_V5 NDI_RUNTIME_DIR_V6
+ DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH HOME TMPDIR PATH COREVIDEO_FAKE_ENGINE_FPS
+ COREVIDEO_QA_PROGRAM_COUNTER COREVIDEO_AUDIO_DEBUG_DIR COREVIDEO_ZOOM_ENGINE_TRACE COREVIDEO_ZOOM_SDK_JWT
+ COREVIDEO_ZOOM_PUBLIC_APP_KEY COREVIDEO_SHELL_AUTOJOIN COREVIDEO_TELEMETRY_ENDPOINT COREVIDEO_GRAPHICS_DOCUMENT_PATH"
+# What the core must receive, exactly (the stand-in app has no fonts or packs, so neither folder variable).
+EXPECTED_CORE_KEYS="COREVIDEO_CHILD_GUARD_PATH COREVIDEO_FFMPEG_BIN_DIR COREVIDEO_PLUGIN_HOST_PATH COREVIDEO_VST3_SCAN_PATH
+ COREVIDEO_ZOOM_ENGINE_PATH COREVIDEO_ZOOM_JOIN_WAIT_MS HOME LANG PATH TMPDIR USER"
+
+run_hostile() {  # run_hostile <seconds> <out-file> <plant> [NAME=VALUE...] -- <command...>; the command's exit code
+    local secs="$1" outf="$2" plant="$3" pid ticks=0 var extra=(); shift 3
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do extra+=("$1"); shift; done
+    shift
+    (
+        for var in $(compgen -e); do unset "$var" 2>/dev/null; done
+        for var in $HOSTILE_NAMES; do
+            case "$var" in
+                DYLD_INSERT_LIBRARIES) export "$var=$plant/inert.dylib" ;;
+                PATH) export "PATH=$plant:/usr/bin:/bin:/usr/sbin:/sbin" ;;
+                *_PATH|COREVIDEO_REPO_ROOT|*_DIR|*_DIR_V5|*_DIR_V6|HOME|TMPDIR|DYLD_*|COREVIDEO_ZOOM_ENGINE_TRACE) export "$var=$plant/fake" ;;
+                *) export "$var=hostile-$var" ;;
+            esac
+        done
+        export COREVIDEO_FFMPEG_BIN_DIR="$plant" COREVIDEO_FFMPEG_DIR="$plant" FFMPEG_BIN_DIR="$plant" \
+            NDI_RUNTIME_DIR="$plant" NDI_RUNTIME_DIR_V5="$plant" NDI_RUNTIME_DIR_V6="$plant" COREVIDEO_REPO_ROOT="$plant" \
+            HOME="$plant" TMPDIR="$plant/" USER=cvp-verify LANG=en_US.UTF-8
+        [ ${#extra[@]} -eq 0 ] || export "${extra[@]}"
+        exec "$@"
+    ) >"$outf" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 0.2; ticks=$((ticks + 1))
+        [ "$ticks" -gt $((secs * 5)) ] && { kill -9 "$pid" 2>/dev/null; break; }
+    done
+    wait "$pid"
+}
+
 verify_helpers() {  # verify_helpers <bin> <tmp>
-    local bin="$1" t="$2" plant="$2/plant" marker="$2/planted-helper-ran" app="$2/Verify.app" f out rc where res line value
+    local bin="$1" t="$2" plant="$2/plant" marker="$2/planted-helper-ran" app="$2/Verify.app" f out rc where res line key value
+    local home tmp keys
     mkdir -p "$plant/native/build-metal" "$plant/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS" \
         "$plant/vst3" "$app/Contents/MacOS" "$app/Contents/Resources" "$t/helpers-cwd"
     for f in "$plant/fake" "$plant/ffmpeg" "$plant/native/build-metal/corevideo-native" \
@@ -73,41 +115,55 @@ verify_helpers() {  # verify_helpers <bin> <tmp>
              "$app/Contents/Resources/corevideo-plugin-host"; do
         printf '#!/bin/sh\ntouch "%s"\n' "$marker" >"$f" && chmod +x "$f"
     done
+    # A real, inert dylib for DYLD_INSERT_LIBRARIES: this unsigned binary loads it (only the signed, hardened
+    # build ignores DYLD_*); what is checked here is that the variable never reaches the core.
+    printf 'void cvp_verify_inert(void) {}\n' | /usr/bin/cc -dynamiclib -x c - -o "$plant/inert.dylib" \
+        || die "could not build the inert dylib for the DYLD_INSERT_LIBRARIES check"
     cp "$bin" "$app/Contents/MacOS/CoreVideoProShell" || die "could not copy the binary into a stand-in app"
-    local HOSTILE=(
-        "COREVIDEO_ZOOM_ENGINE_PATH=$plant/fake" "COREVIDEO_FFMPEG_BIN_DIR=$plant" "COREVIDEO_FFMPEG_DIR=$plant"
-        "FFMPEG_BIN_DIR=$plant" "COREVIDEO_REPO_ROOT=$plant" "COREVIDEO_CHILD_GUARD_PATH=$plant/fake"
-        "COREVIDEO_PLUGIN_HOST_PATH=$plant/fake" "COREVIDEO_VST3_SCAN_PATH=$plant/vst3"
-        "COREVIDEO_BROWSER_HOST_PATH=$plant/fake" "COREVIDEO_GRAPHICS_FONTS_DIR=$plant" "COREVIDEO_GRAPHICS_PACKS_DIR=$plant"
-        "NDI_RUNTIME_DIR=$plant" "DYLD_LIBRARY_PATH=$plant" "HOME=$plant" "TMPDIR=$plant/"
-        "PATH=$plant:/usr/bin:/bin:/usr/sbin:/sbin"
-    )
+    home="$(/usr/bin/perl -e 'print((getpwuid($<))[7])')"; tmp="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)"
     for where in "$bin" "$app/Contents/MacOS/CoreVideoProShell"; do
-        out="$(cd "$t/helpers-cwd" && bounded 30 /usr/bin/env "${HOSTILE[@]}" COREVIDEO_SHELL_PRINT_HELPERS=1 "$where" 2>&1)"; rc=$?
+        (cd "$t/helpers-cwd" && run_hostile 30 "$t/print.out" "$plant" COREVIDEO_SHELL_PRINT_HELPERS=1 -- "$where" --corevideo-print-helpers); rc=$?
+        out="$(cat "$t/print.out")"
         [ -e "$marker" ] && die "the release binary ($where) RAN a planted helper under hostile variables"
-        [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -10 >&2; die "the print-helpers mode failed on $where (exit $rc)"; }
-        printf '%s\n' "$out" | grep -qx "print-helpers: shipped build" || { printf '%s\n' "$out" >&2; die "$where did not report a shipped build"; }
+        if [ $rc -ne 0 ] || ! printf '%s\n' "$out" | grep -qx "print-helpers: shipped build"; then
+            printf '%s\n' "$out" | tail -10 >&2; die "the print-helpers mode failed on $where (exit $rc)"
+        fi
         res="$(printf '%s\n' "$out" | sed -n 's/^bundle resources: //p')"
         [ -n "$res" ] && [ "$res" != none ] || die "$where printed no bundle resources"
         printf '%s\n' "$out" | grep -qF "$plant" && { printf '%s\n' "$out" | grep -F "$plant" >&2; die "a hostile value reached the printed locations of $where"; }
+        # __CF_USER_TEXT_ENCODING is allow-listed and CoreFoundation sets it in every process, so it may appear.
+        keys="$(printf '%s\n' "$out" | sed -n 's/^core-env \([^=]*\)=.*/\1/p' | grep -vx __CF_USER_TEXT_ENCODING | sort | tr '\n' ' ' | sed 's/ $//')"
+        [ "$keys" = "$(echo $EXPECTED_CORE_KEYS | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" ] \
+            || die "$where: the core environment's names are not exactly the allow-list: got [$keys]"
+        printf '%s\n' "$out" | grep -q '^core-env [^=]*$' && die "$where: a core variable was printed without its value"
+        printf '%s\n' "$out" | grep -qx "core-cwd /" || die "$where: the core's working directory is not /"
         while IFS= read -r line; do
             case "$line" in
                 "helper "*": missing: "*) ;;
                 "helper "*) value="${line#*: }"; case "$value" in "$res"/*) ;; *) die "$where: $line is outside the bundle ($res)" ;; esac ;;
-                "core-env PATH="*) [ "$line" = "core-env PATH=/usr/bin:/bin:/usr/sbin:/sbin" ] || die "$where: the core PATH is not the fixed system PATH: $line" ;;
-                "core-env COREVIDEO_VST3_SCAN_PATH="*) value="${line#*=}"
-                    case "$value" in /Library/Audio/Plug-Ins/VST3|/Users/*/Library/Audio/Plug-Ins/VST3|/var/*/Library/Audio/Plug-Ins/VST3) ;;
-                        *) die "$where: the VST3 scan root is not a standard plug-in folder: $line" ;; esac ;;
-                "core-env "*=*) value="${line#*=}"; case "$value" in "$res"|"$res"/*) ;; *) die "$where: $line is outside the bundle ($res)" ;; esac ;;
+                "core-env "*=*)
+                    key="${line#core-env }"; key="${key%%=*}"; value="${line#*=}"
+                    case "$key" in
+                        PATH) [ "$value" = "/usr/bin:/bin:/usr/sbin:/sbin" ] || die "$where: PATH is not the fixed system PATH: $value" ;;
+                        HOME) [ "$value" = "$home" ] || die "$where: HOME is not the user's home from the user database: $value" ;;
+                        TMPDIR) [ "$value" = "$tmp" ] || die "$where: TMPDIR is not the system's per-user folder: $value" ;;
+                        USER) [ "$value" = cvp-verify ] || die "$where: USER was not forwarded as given: $value" ;;
+                        LANG) [ "$value" = en_US.UTF-8 ] || die "$where: LANG was not forwarded as given: $value" ;;
+                        __CF_USER_TEXT_ENCODING) case "$value" in 0x*:0x*:0x*) ;; *) die "$where: unexpected __CF_USER_TEXT_ENCODING: $value" ;; esac ;;
+                        COREVIDEO_ZOOM_JOIN_WAIT_MS) case "$value" in *[!0-9]*|"") die "$where: join wait is not a number: $value" ;; esac ;;
+                        COREVIDEO_VST3_SCAN_PATH) case "$value" in /Library/Audio/Plug-Ins/VST3|"$home/Library/Audio/Plug-Ins/VST3") ;;
+                            *) die "$where: the VST3 scan root is not a standard plug-in folder: $value" ;; esac ;;
+                        *) case "$value" in "$res"|"$res"/*) ;; *) die "$where: $line is outside the bundle ($res)" ;; esac ;;
+                    esac ;;
             esac
         done <<<"$out"
-        echo "hostile helper variables ignored by $where: $(printf '%s\n' "$out" | grep -c '^helper .*: missing: ') missing, $(printf '%s\n' "$out" | grep -c '^helper ' ) helpers, bundle $res"
+        echo "hostile helper variables ignored by $where: core environment = exactly the allow-list ($keys), $(printf '%s\n' "$out" | grep -c '^helper .*: missing: ') of 5 helpers missing, bundle $res"
     done
     printf '%s\n' "$out" | grep -qx "helper plugin-host: $app/Contents/Resources/corevideo-plugin-host" \
         || { printf '%s\n' "$out" >&2; die "the stand-in app's own plug-in host was not resolved (positive control)"; }
-    out="$(cd "$t/helpers-cwd" && bounded 120 /usr/bin/env "${HOSTILE[@]}" COREVIDEO_SHELL_SELFCHECK=1 "$app/Contents/MacOS/CoreVideoProShell" 2>&1)"; rc=$?
+    (cd "$t/helpers-cwd" && run_hostile 120 "$t/selfcheck.out" "$plant" COREVIDEO_SHELL_SELFCHECK=1 -- "$app/Contents/MacOS/CoreVideoProShell"); rc=$?
     [ -e "$marker" ] && die "the self-check RAN a planted helper under hostile variables"
-    [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -10 >&2; die "the self-check failed under hostile variables (exit $rc)"; }
+    [ $rc -eq 0 ] || { tail -10 "$t/selfcheck.out" >&2; die "the self-check failed under hostile variables (exit $rc)"; }
     echo "self-check under hostile helper variables: passed, no planted helper ran"
 }
 

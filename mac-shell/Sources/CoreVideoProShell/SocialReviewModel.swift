@@ -198,7 +198,7 @@ final class SocialReviewModel: ObservableObject {
     /// Dev-only (COREVIDEO_SHELL_SOCIAL_TEST_SOURCE=1): a local "YouTube" source
     /// whose messages the operator pastes. Proves the review path before the
     /// provider transports exist; absent unless the variable is set.
-    static var testSourceEnabled: Bool { ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SOCIAL_TEST_SOURCE"] == "1" }
+    static var testSourceEnabled: Bool { ShellEnvironment.current["COREVIDEO_SHELL_SOCIAL_TEST_SOURCE"] == "1" }
     private(set) var testSource: Int64?
     private var testCounter = 0
 

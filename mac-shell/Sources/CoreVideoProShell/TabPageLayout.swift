@@ -147,7 +147,7 @@ enum TabSnapshotHarness {
         seedAudio(model)
         // COREVIDEO_SHELL_TAB_SNAPSHOT_TELEMETRY=1: the Zoom tab's telemetry card with its preview
         // open (an engine-off payload; no service, so the status reads "key missing").
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_TELEMETRY"] == "1" {
+        if ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT_TELEMETRY"] == "1" {
             model.telemetryPreviewJSON = TelemetryPayloadBuilder.serializePreview(TelemetryPayloadBuilder.build(
                 name: TelemetryEventNames.sessionEnd, version: "1.2.3", sessionLengthSeconds: 3600, snapshot: nil,
                 crashCountSinceLastSend: 0,
@@ -156,7 +156,7 @@ enum TabSnapshotHarness {
         // COREVIDEO_SHELL_TAB_SNAPSHOT_STREAM=h265|preset|advisory: the Settings Stream card (C15). h265 =
         // H.265 with RTMP on and Enhanced RTMP off (the hint shows); preset = the LinkedIn preset on
         // a 1080p60 canvas (the size note shows). Unset: defaults. Only read when set.
-        if let stream = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_STREAM"] {
+        if let stream = ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT_STREAM"] {
             model.applySnapshotForTesting(["profile": ["capabilityStates":
                 ["gpu-direct-stream-encode": ["state": "available", "detail": "videotoolbox"]]]])
             if stream == "h265" { model.setStreamCodec("h265") }
@@ -169,13 +169,13 @@ enum TabSnapshotHarness {
         }
         // The inspector open on slot 3 (beside the table at 1920, below it at 1360).
         // COREVIDEO_SHELL_TAB_SNAPSHOT_INSPECTOR=0 renders the table with it closed.
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_INSPECTOR"] != "0" {
+        if ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT_INSPECTOR"] != "0" {
             model.sourcesWorkspace.inspect(3)
         }
         // COREVIDEO_SHELL_TAB_SNAPSHOT_TILES=1: a CoreVideo Tiles wall on Preview, so the
         // Scenes tab renders the Tiles workspace (mac Tiles Task 15). =style|members picks
         // the inspector tab.
-        if let tiles = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_TILES"], !tiles.isEmpty {
+        if let tiles = ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT_TILES"], !tiles.isEmpty {
             model.newTilesScene()
             model.tilesInspectorTab = TilesInspectorTab(rawValue: tiles.capitalized) ?? .layout
         }
@@ -240,7 +240,7 @@ enum TabSnapshotHarness {
     /// contracts/comms/zoom-comms-state.fixtures.json, or not-in-meeting /
     /// waiting; COREVIDEO_SHELL_COMMS_SEED_UI=edit|settings opens a drawer.
     static func seedComms(_ model: AppModel) {
-        let env = ProcessInfo.processInfo.environment
+        let env = ShellEnvironment.current
         guard CommsGate.enabled, let seed = env["COREVIDEO_SHELL_COMMS_SEED"] else { return }
         model.joinMeetingId = "https://zoom.us/j/1234567890"   // the rail's meeting label
         let comms = model.comms
@@ -290,7 +290,7 @@ enum TabSnapshotHarness {
         model.selectedAssetId = "snap-sting"
         model.mediaStatus = "Show open ready to cue or audition"
         // COREVIDEO_SHELL_MEDIA_SNAPSHOT=empty|cued|program: the Media tab's other states.
-        switch ProcessInfo.processInfo.environment["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] {
+        switch ShellEnvironment.current["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] {
         case "empty":
             model.mediaAssets = []; model.selectedAssetId = ""; model.mediaStatus = ""
         case "cued", "program":
@@ -300,7 +300,7 @@ enum TabSnapshotHarness {
                 model.programSceneId = model.scenes[0].id
                 model.previewSceneId = model.scenes[1].id
                 model.cueSelectedInPreview()
-                if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] == "program" {
+                if ShellEnvironment.current["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] == "program" {
                     swap(&model.programSceneId, &model.previewSceneId)
                     model.applySnapshotForTesting(["mediaSources": [[
                         "sourceId": "media:snap-sting", "mediaAssetId": "snap-sting", "state": "live",
@@ -312,7 +312,7 @@ enum TabSnapshotHarness {
             model.applySnapshotForTesting(
                 ["profile": ["capabilityStates": ["media-clip-playback": ["state": "available"]]]])
             model.defaultOutputUIDForTesting = { "snapshot-default" }
-            if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] == "audio" {
+            if ShellEnvironment.current["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] == "audio" {
                 model.deviceKindForTesting = { _ in .hardware }
                 model.selectedAssetId = "snap-bed"
             } else {
@@ -362,7 +362,7 @@ enum TabSnapshotHarness {
     /// COREVIDEO_SHELL_TAB_SNAPSHOT_WIDTHS (comma-separated points, e.g.
     /// "900,1360,1920"; 900 is the Audio pop-out minimum); default 1360 and 1920.
     static var snapshotWidths: [Double] {
-        let parsed = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_WIDTHS"]?
+        let parsed = ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT_WIDTHS"]?
             .split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             .filter { $0 >= 100 } ?? []
         return parsed.isEmpty ? [1360, 1920] : parsed
@@ -371,7 +371,7 @@ enum TabSnapshotHarness {
     /// COREVIDEO_SHELL_TAB_SNAPSHOT_HEIGHT: render at this window height
     /// instead of the page's fitting height (the Audio SHOW viewport).
     static var snapshotHeight: CGFloat? {
-        ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_HEIGHT"]
+        ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT_HEIGHT"]
             .flatMap(Double.init).flatMap { $0 >= 100 ? CGFloat($0) : nil }
     }
 
@@ -379,7 +379,7 @@ enum TabSnapshotHarness {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let model = AppModel()
         seed(model)
-        let wanted = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_LIST"]?
+        let wanted = ShellEnvironment.current["COREVIDEO_SHELL_TAB_LIST"]?
             .split(separator: ",").compactMap { StudioTab(rawValue: String($0)) }
             .filter { $0 != .comms || CommsGate.enabled }
         for tab in wanted ?? StudioTab.navigation where tab != .studio {

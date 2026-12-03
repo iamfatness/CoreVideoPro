@@ -19,7 +19,7 @@ enum ShellHarness {
             || environment["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] != nil
     }
 
-    static let isActive: Bool = detect(in: ProcessInfo.processInfo.environment)
+    static let isActive: Bool = detect(in: ShellEnvironment.current)
 
     /// Why a harness run must not proceed, or nil when prefs are isolated.
     static func prefsIsolationFailure(path: String, realPath: String) -> String? {

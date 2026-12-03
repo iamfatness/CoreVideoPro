@@ -54,7 +54,7 @@ struct TelemetryConfig: Equatable, CustomStringConvertible {
                                apiKey: (key?.isEmpty ?? true) ? nil : key)
     }
 
-    static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> TelemetryConfig {
+    static func fromEnvironment(_ env: [String: String] = ShellEnvironment.current) -> TelemetryConfig {
         resolve(endpointOverride: env[endpointEnvVar], apiKey: env[apiKeyEnvVar])
     }
 }

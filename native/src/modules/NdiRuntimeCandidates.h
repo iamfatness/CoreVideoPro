@@ -19,13 +19,30 @@
 #include <string>
 #include <vector>
 
+#include "modules/ShippedBuildPolicy.h"
+
 namespace corevideo::modules {
 
 // `getenv` is injected so a test never inherits the machine's real
 // NDI_RUNTIME_DIR*; production passes std::getenv.
-inline std::vector<std::string> ndiLibraryCandidates(const std::function<const char*(const char*)>& getenv) {
+//
+// A SHIPPED core (ShippedBuildPolicy.h; `shipped` defaults to the build flag) ignores NDI_RUNTIME_DIR*,
+// never tries the bare leaf name, and keeps an install location only when `trusted` accepts it
+// (root-owned, nobody else can write it or any folder above it). None trusted: no candidate, so the
+// sender reports runtime-missing with the sentence below.
+inline std::vector<std::string> ndiLibraryCandidates(
+    const std::function<const char*(const char*)>& getenv, bool shippedBuild = shipped::kShippedBuild,
+    const std::function<bool(const std::string&)>& trusted = [](const std::string& path) {
+      return shipped::trustedSystemLibrary(path);
+    }) {
   std::vector<std::string> candidates;
 #if defined(__APPLE__)
+  if (shippedBuild) {
+    for (const char* path : {"/usr/local/lib/libndi.dylib", "/Library/NDI SDK for Apple/lib/macOS/libndi.dylib"}) {
+      if (trusted(path)) candidates.push_back(path);
+    }
+    return candidates;
+  }
   const auto addRuntimeDir = [&](const char* variable) {
     const char* dir = getenv ? getenv(variable) : nullptr;
     if (dir == nullptr || dir[0] == '\0') {
@@ -53,6 +70,8 @@ inline std::vector<std::string> ndiLibraryCandidates(const std::function<const c
   candidates.push_back("libndi.dylib");
 #else
   (void)getenv;
+  (void)shippedBuild;
+  (void)trusted;
   candidates = {"libndi.so.5", "libndi.so.4", "libndi.so", "libndi.dylib"};
 #endif
   return candidates;

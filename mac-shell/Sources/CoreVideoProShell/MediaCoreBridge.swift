@@ -170,6 +170,7 @@ final class MediaCoreBridge {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: corePath)
         proc.environment = environment
+        proc.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         proc.standardInput = stdinPipe
         proc.standardOutput = stdoutPipe

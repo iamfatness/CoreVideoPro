@@ -129,6 +129,7 @@ corevideo::modules::posix_exec::FfmpegSearch searchWith(
   search.currentDirectory = fs::path("/nonexistent-cwd");
   search.pathEnvironment = pathEnv;
   search.fallbacks = {fallback};
+  search.shipped = false;  // the developer order; the shipped order is ShippedBuildPolicyTest
   return search;
 }
 }  // namespace

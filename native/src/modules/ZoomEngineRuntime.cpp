@@ -14,6 +14,9 @@
 #include "modules/ProgramFramePreview.h"
 #include "modules/ZoomShareFrameKey.h"
 #include "modules/ZoomSubscriptionResolutionPolicy.h"
+#if !defined(_WIN32)
+#include "modules/PosixExecutableLocator.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -962,6 +965,11 @@ bool ZoomEngineRuntime::ensureStarted(const std::function<bool()>& cancelled) {
     executablePath = config_.executablePath;
     connectTimeoutMs = config_.connectTimeoutMs;
   }
+#if !defined(_WIN32)
+  // A shipped core starts only an engine inside its own bundle (ShippedBuildPolicy.h); anything else
+  // becomes "" here, at the one real spawn, and the start fails with the launch error below.
+  executablePath = posix_exec::acceptHelperEnvironmentPath(executablePath.c_str());
+#endif
 
   // BLOCKING: CreateProcess + engine IPC connect (seconds; bounded by
   // connectTimeoutMs). Runs with NO runtime lock held so the render/audio
