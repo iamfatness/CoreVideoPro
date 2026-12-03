@@ -23,6 +23,8 @@ public sealed partial class GraphicsWorkspaceLibrary
     public GraphicsWorkspaceLibrary(GraphicsDocumentStore store, GraphicsWorkspaceSession session) => (_store, _session) = (store, session);
     /// <summary>A one-time copy of the saved document beside it (see <see cref="GraphicsDocumentStore.BackupOnceAsync"/>).</summary>
     public Task<(string? Path, bool Created)> BackupOnceAsync(string tag, DateTime localNow) => _store.BackupOnceAsync(tag, localNow);
+    /// <summary>The full path of the show document (its one-time backups sit beside it).</summary>
+    public string DocumentPath => _store.DocumentPath;
     public Task LoadAsync() => _load ??= LoadCore();
     /// <summary>True once the saved document has been read (its settings are the show's, not defaults).</summary>
     public bool Loaded => _load is { IsCompletedSuccessfully: true };

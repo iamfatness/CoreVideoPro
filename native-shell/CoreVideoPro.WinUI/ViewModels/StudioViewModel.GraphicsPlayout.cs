@@ -169,6 +169,7 @@ public sealed partial class StudioViewModel
         MaybeMigrateNameEachTile();
         MaybeRepairTileNames();
         MaybeMigrateSoloNames();
+        MaybeRepairSoloNames();
         ReconcileLegacyNameLines();
         var tied = GalleryNameEachTile;
         if (tied != _galleryNameTied) { _galleryNameTied = tied; OnPropertyChanged(nameof(GalleryNameEachTile)); }
@@ -418,7 +419,42 @@ public sealed partial class StudioViewModel
             return;
         }
         if (!PreUpgradeBackupReady("graphics: solo names")) return;
-        _ = MigrateSoloNamesAsync(Scenes.Select(scene => (scene.Id, scene.Name, scene.DynamicGallery is not null)).ToArray());
+        _soloNamesMigrationTask = MigrateSoloNamesAsync(Scenes.Select(scene => (scene.Id, scene.Name, scene.DynamicGallery is not null)).ToArray());
+    }
+    private Task? _soloNamesMigrationTask;
+
+    // ---- Owner defect 2026-12-02: repair a show the round-1 upgrade turned names off in from an untied row, once ------------------------
+    private bool _soloNamesRepairAttempted;
+
+    /// <summary>Runs <see cref="SoloNames.RepairAsync"/> once per show that ran the round-1 upgrade before this fix (SoloNamesMigrated2 set,
+    /// SoloNamesUntiedRepaired not), strictly after the solo names upgrade has finished (never two playlist saves at once). Backed up first,
+    /// decision logged, scenes turned back on named in Manage. It never shows anything. A hosted, read-only console does not run it.</summary>
+    internal void MaybeRepairSoloNames()
+    {
+        if (_soloNamesRepairAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        if (!SoloNames.RepairNeeded(GraphicsLibrary.Document) || _soloNamesMigrationTask is { IsCompleted: false }) return;
+        _soloNamesRepairAttempted = true;
+        if (_bridge.Supervisor.HostedReadOnly)
+        {
+            LaunchLog.Write("graphics: solo names: repair not run: this console is a read-only host of a running show. It runs from the first writable console.");
+            return;
+        }
+        if (!PreUpgradeBackupReady("graphics: solo names repair")) return;
+        _ = RepairSoloNamesAsync(Scenes.Select(scene => (scene.Id, scene.Name, scene.DynamicGallery is not null, scene.DynamicGallery?.NameEachTile ?? false)).ToArray());
+    }
+
+    private async Task RepairSoloNamesAsync(IReadOnlyList<(string SceneId, string SceneName, bool TilesWall, bool NameEachTile)> scenes)
+    {
+        try
+        {
+            var result = await SoloNames.RepairAsync(GraphicsLibrary, scenes, line => LaunchLog.Write("graphics: solo names: " + line), DateTime.Now);
+            if (result.Notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? result.Notice : TileNamesMigrationNotice + " " + result.Notice;
+            if (result.Saved) ReconcileLegacyNameLines();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"graphics: solo names repair failed: {ex.Message}");
+        }
     }
 
     private async Task MigrateSoloNamesAsync(IReadOnlyList<(string SceneId, string SceneName, bool TilesWall)> scenes)

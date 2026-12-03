@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 3,
+  "showId": "default",
+  "authority": "legacy",
+  "cues": [],
+  "templates": [],
+  "stylePresets": {},
+  "templateStyles": {},
+  "brand": null,
+  "sourceOverrides": null,
+  "automationRules": [],
+  "playlist": [
+    {
+      "id": "title", "kind": "title", "name": "Show title", "hotkey": "F2", "playOutAfterMs": 0,
+      "templateId": "centered-title", "templateVersion": 1,
+      "fields": { "heading": "Fixture show", "subtitle": "Sanitized", "text-size": "medium" },
+      "imagePath": null, "image": null, "followSources": false, "dataBinding": null, "sourceMappings": {}, "showClock": false,
+      "motion": null, "variants": [], "placement": { "anchor": "center", "x": 2.56683349609375, "y": 0, "scale": 1 }, "clock": null
+    },
+    {
+      "id": "news-signal-anchor", "kind": "guest", "name": "Guest name", "hotkey": "F9", "playOutAfterMs": 8000,
+      "templateId": "talk-studio-lower-third", "templateVersion": 1, "fields": { "name": "Guest" },
+      "imagePath": null, "image": null, "followSources": true, "dataBinding": null, "sourceMappings": {}, "showClock": false,
+      "motion": null, "variants": [], "placement": null, "clock": null
+    },
+    {
+      "id": "tile-names", "kind": "tileNames", "name": "Tile names", "hotkey": "", "playOutAfterMs": 0,
+      "templateId": "", "templateVersion": 0, "fields": {},
+      "imagePath": null, "image": null, "followSources": false, "dataBinding": null, "sourceMappings": {}, "showClock": false,
+      "motion": null, "variants": [], "placement": null, "clock": null
+    }
+  ],
+  "shotLayouts": [
+    { "id": "panel", "name": "Panel", "sceneId": "panel", "rowIds": ["tile-names"], "rowSettings": {}, "hotkey": "Shift+F3", "playOutOthers": false },
+    { "id": "clean", "name": "Clean", "sceneId": "", "rowIds": [], "rowSettings": {}, "hotkey": "Shift+F11", "playOutOthers": true }
+  ],
+  "designs": [],
+  "dataSources": [],
+  "feeds": [],
+  "sourceColumns": [],
+  "tileNamesMigrated": true,
+  "nameEachTileMigrated": true,
+  "tileNamesRepaired": true,
+  "tileNamesPlacementNormalized": true
+}

@@ -94,6 +94,11 @@ public sealed record GraphicsShowDocument
     /// Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SoloNamesMigrated2 { get; init; }
+    /// <summary>Owner defect 2026-12-02: the one-time repair of a show the round-1 upgrade made "All except" every Tiles wall FROM AN UNTIED
+    /// ROW (it should have been names on in every scene) has run, or was not needed (a show the fixed upgrade ran on sets it with
+    /// <see cref="SoloNamesMigrated2"/>). Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SoloNamesUntiedRepaired { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }

@@ -82,11 +82,12 @@ public sealed class SoloNamesTests : IDisposable
     }
 
     [Fact]
-    public void AnUntiedRowKeepsEveryTilesWallOffAndAnAllExceptRowIsLeftAlone()
+    public void AnUntiedRowBecomesNamesOnInEverySceneAndAnAllExceptRowIsLeftAlone()
     {
+        // Owner defect 2026-12-02: an untied row used to become "All except every Tiles wall", silently turning names off in them.
         var untied = new[] { Row("tn", GraphicsPlaylistRow.TileNames) };
         var (after, _) = SoloNames.MigrateToEveryScene(untied, Scenes(("wall", true), ("host", false)), Style);
-        Assert.Equal(["wall"], after.Single().SceneTies!.Scenes.Select(s => s.SceneId));
+        Assert.Empty(after.Single().SceneTies!.Scenes);
         Assert.Equal(GraphicsSceneTies.Except, after.Single().SceneTies!.Mode);
         var except = new[] { Row("tn", GraphicsPlaylistRow.TileNames, Ties("except", "slides")) };
         var (same, log) = SoloNames.MigrateToEveryScene(except, Scenes(("wall", true)), Style);
