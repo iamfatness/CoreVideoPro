@@ -32,7 +32,7 @@ extension ShellTests {
             ("control/rc7-scene-route-parse", testRC7SceneRouteParse),
             ("control/rc7-scene-routes", testRC7SceneRoutes),
             ("control/rc7-restore-starters", testRC7RestoreStarters),
-        ]
+        ] + controlRC7NdiCases
     }
 
     /// A JSON scalar as the control binder sees it (CFBoolean is a Bool, never 0/1).
