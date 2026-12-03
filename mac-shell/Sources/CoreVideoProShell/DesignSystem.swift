@@ -34,14 +34,21 @@ enum Studio {
 }
 
 enum DesignFonts {
+    /// Where fonts are registered from. A shipped build: its own bundle only (Resources/Fonts), never an
+    /// environment variable or a developer path. Developer builds also read the checkout, so bare-exe
+    /// launches match the .app.
+    static func directories(resourcePath: String?, repoRoot: String, isRelease: Bool) -> [String] {
+        let bundle = resourcePath.map { [$0 + "/Fonts"] } ?? []
+        return isRelease ? bundle : bundle + [repoRoot + "/mac-shell/Resources/Fonts"]
+    }
+
     // Registers the bundled TTFs for this process. The .app carries them in
-    // Resources/Fonts (ATSApplicationFontsPath); dev runs from the repo tree
-    // register straight from the checkout so bare-exe launches match too.
+    // Resources/Fonts (ATSApplicationFontsPath).
     static func register() {
-        let candidates = [
-            (Bundle.main.resourcePath ?? "") + "/Fonts",
-            ShellPaths.repoRoot() + "/mac-shell/Resources/Fonts",
-        ]
+        let release = RepositoryHarness.isReleaseBuild
+        // ShellPaths.repoRoot() reads COREVIDEO_REPO_ROOT: never consulted in a shipped build.
+        let candidates = directories(resourcePath: Bundle.main.resourcePath,
+                                     repoRoot: release ? "" : ShellPaths.repoRoot(), isRelease: release)
         for dir in candidates {
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir)
             else { continue }

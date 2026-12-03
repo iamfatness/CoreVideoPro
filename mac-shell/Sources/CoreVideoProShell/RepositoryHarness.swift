@@ -9,10 +9,12 @@
 // line and exits 2 before anything is read or written; CheckoutSource.file() refuses the same way, so a
 // harness added later without an entry here still cannot get a path. Developer and CI builds: unchanged.
 //
+// The two proof-shot harnesses (COREVIDEO_SHELL_SNAPSHOT, COREVIDEO_SHELL_FOOTER_SNAPSHOT) are refused too:
+// they write PNGs to an environment-given place with the operator's real prefs and have no operator use.
+//
 // What stays available in a shipped build, because it needs no repository file:
 //   COREVIDEO_SHELL_SELFCHECK        redaction + prefs self-check (temp dir only); the release script runs it
 //   COREVIDEO_SHELL_EXPORT_BUNDLE    headless support bundle (an operator feature)
-//   COREVIDEO_SHELL_FOOTER_SNAPSHOT  footer PNGs into the given dir (seeded model, no repository read)
 //
 // scripts/build-macos-shell-release-config.sh --verify runs every entry point below against the built
 // release binary and requires exit 2; a test keeps the two lists equal.
@@ -28,6 +30,10 @@ enum RepositoryHarness {
         ("COREVIDEO_WRITE_COMPANION_FIXTURE", "the Companion fixture writer (writes into the checkout)"),
         ("COREVIDEO_WRITE_GRAPHICS_SHELL_VECTORS", "the graphics vector writer (writes into the checkout)"),
         ("COREVIDEO_SHELL_LIVE_CORE", "the live-core harness cases (read native/resources from the checkout)"),
+        // Not repository readers, but developer proof-shot harnesses that write PNGs to an environment-given
+        // place (overwriting) with the operator's real prefs; no release script or operator doc uses them.
+        ("COREVIDEO_SHELL_SNAPSHOT", "the window proof-shot harness (writes a PNG to an environment-given path)"),
+        ("COREVIDEO_SHELL_FOOTER_SNAPSHOT", "the footer proof-shot harness (writes PNGs into an environment-given folder)"),
     ]
 
     static var isReleaseBuild: Bool {

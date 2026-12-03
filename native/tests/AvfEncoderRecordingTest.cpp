@@ -610,6 +610,11 @@ TEST(AvfEncoderRecording, BgraIsoSizeChangeAfterOpenIsRefusedNotCropped) {
   EXPECT_EQ(session.isoStreams[0].videoFrameCount, 1);
   EXPECT_NE(session.isoStreams[0].warning.find("changed size 512x288"), std::string::npos)
       << session.isoStreams[0].warning;
+  // The warning reaches the triage summary and support bundle: it names the source id, never the
+  // guest (a bare display name cannot be scrubbed downstream). Same for the session-wide warning.
+  EXPECT_NE(session.isoStreams[0].warning.find("capture:cam1"), std::string::npos) << session.isoStreams[0].warning;
+  EXPECT_EQ(session.isoStreams[0].warning.find("Bob"), std::string::npos) << session.isoStreams[0].warning;
+  EXPECT_EQ(session.recordingWarning.find("Bob"), std::string::npos) << session.recordingWarning;
   fs::remove_all(dir);
 }
 

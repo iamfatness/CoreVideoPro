@@ -14,7 +14,8 @@ _dsym_uuid() {  # _dsym_uuid <mach-o or dSYM bundle> -> UUID of the arm64 slice
 
 _dsym_is_macho() {
     local magic
-    magic="$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')"
+    # Absolute tools: the release gates rely on this answer, and a PATH entry must not change it.
+    magic="$(/usr/bin/head -c 4 "$1" | /usr/bin/od -An -tx1 | /usr/bin/tr -d ' \n')"
     case "$magic" in feedfacf|cffaedfe|cafebabe|bebafeca) return 0 ;; *) return 1 ;; esac
 }
 
@@ -77,7 +78,7 @@ dsym_expect_uuid() {
 # binary that is already signed.
 strip_debug() {
     [ -f "$1" ] || { echo "error: cannot strip $1: no such file" >&2; return 1; }
-    strip -S "$1" || { echo "error: strip -S failed for $1" >&2; return 1; }
+    /usr/bin/strip -S "$1" || { echo "error: strip -S failed for $1" >&2; return 1; }
 }
 
 # path_remap_pairs <repo-root> <home>: the `prefix=replacement` pairs the RELEASE build passes so no

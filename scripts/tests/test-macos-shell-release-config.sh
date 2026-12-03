@@ -31,7 +31,7 @@ let mode = "$2"
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil {
     print(mode == "selfbad" ? "self-check: FAIL — seeded" : "self-check: PASS — stand-in"); exit(mode == "selfbad" ? 1 : 0)
 }
-if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_TESTS") || \$0.hasPrefix("COREVIDEO_SHELL_TAB_SNAPSHOT") || \$0.hasPrefix("COREVIDEO_WRITE_") || \$0 == "COREVIDEO_SHELL_GRAPHICS_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_LIVE_CORE" }) {
+if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_TESTS") || \$0.hasPrefix("COREVIDEO_SHELL_TAB_SNAPSHOT") || \$0.hasPrefix("COREVIDEO_WRITE_") || \$0 == "COREVIDEO_SHELL_GRAPHICS_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_LIVE_CORE" || \$0 == "COREVIDEO_SHELL_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_FOOTER_SNAPSHOT" }) {
     if mode == "runs" {
         let up = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).deletingLastPathComponent().deletingLastPathComponent()
         try? "fixture".write(to: up.appendingPathComponent("written.json"), atomically: true, encoding: .utf8)
@@ -47,7 +47,7 @@ for m in good runs chatty selfbad; do stand_in "$m" "$m"; done
 
 "$S" --verify-only "$T/good" >"$T/good.out" 2>&1; rc=$?
 check "a binary that self-checks and refuses every harness passes" '[ $rc -eq 0 ] && grep -q "release configuration verified" "$T/good.out"'
-check "every entry point was run" '[ "$(grep -c "^refused " "$T/good.out")" -ge 7 ]'
+check "every entry point was run" '[ "$(grep -c "^refused " "$T/good.out")" -ge 9 ]'
 "$S" --verify-only "$T/runs" >"$T/runs.out" 2>&1; rc=$?
 check "a binary whose harness runs (and writes above its cwd) FAILS" '[ $rc -ne 0 ] && grep -q "exit 0 (want 2)" "$T/runs.out" && grep -q "wrote" "$T/runs.out"'
 "$S" --verify-only "$T/chatty" >"$T/chatty.out" 2>&1; rc=$?

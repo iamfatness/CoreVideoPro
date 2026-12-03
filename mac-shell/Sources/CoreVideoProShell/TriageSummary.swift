@@ -66,6 +66,13 @@ enum TriageSummary {
     private static let relativeStart = #"(?<![^\s(\[=,])[^\s/:;"“”'‘’<>]+/(?=\S)"#
     private static let relativeStrict = #"(?<![^\s(\[=,])(?:(?:Movies|Desktop|Documents|Downloads|Music|Pictures|Library|Volumes|Users|Public)/|[^\s/:;"“”'‘’<>]+/[^\s/;]+/)"#
 
+    /// Where a whitespace-separated token starts (a path may be glued to a word: `error:/Users/…`).
+    private static let tokenStart = #"(?<![^\s(\[=,"\u201C'\u2018])"#
+    /// A token that IS a path wherever the path starts in it: it contains a home folder (`/Users/`, `~/`),
+    /// a Windows drive or UNC path, or a non-streaming URL scheme followed by a path (smb://, afp://, file:…).
+    /// Streaming destinations (rtmp, srt, http…) are left to Redactor: they name a server, not a person.
+    private static let strongStart = tokenStart + #"(?:(?!(?i:rtmps?|srt|rtsp|udp|tcp|https?|wss?)://)[A-Za-z][A-Za-z0-9+.\-]*:/{1,3}(?=\S)|[^\s"\u201C\u201D'\u2018\u2019<>;]*?(?:/Users/|~/|(?<![A-Za-z0-9])[A-Za-z]:[\\/](?!/)|\\\\(?=[^\s\\])))"#
+
     private static func regex(_ pattern: String) -> NSRegularExpression? { try? NSRegularExpression(pattern: pattern) }
 
     private static func replace(_ text: String, _ pattern: String, with template: String) -> String {
@@ -110,13 +117,16 @@ enum TriageSummary {
             }
             text = out + text[last...]
         }
-        // 2. Paths: to the last file extension in the clause, else to the end of the clause.
+        // 2. Whole tokens that are paths wherever the path starts (home folder, drive, UNC, path URL).
+        text = replace(text, strongStart + clauseBody + "*" + fileExtension, with: "<path>")
+        text = replace(text, strongStart + clauseBody + "*?" + clauseEnd, with: "<path>")
+        // 3. Paths: to the last file extension in the clause, else to the end of the clause.
         text = replace(text, "(?:" + anchoredStart + "|" + relativeStart + ")" + clauseBody + "*" + fileExtension, with: "<path>")
         text = replace(text, "(?:" + anchoredStart + "|" + relativeStrict + ")" + clauseBody + "*?" + clauseEnd, with: "<path>")
-        // 3. ISO file names (ISO-NN-<guest name>), with or without an extension.
+        // 4. ISO file names (ISO-NN-<guest name>), with or without an extension.
         text = replace(text, #"\bISO-\d+-"# + clauseBody + "*" + fileExtension, with: "<file>")
         text = replace(text, #"\bISO-\d+-"# + clauseBody + "*?" + clauseEnd, with: "<file>")
-        // 4. Any other token ending in a file extension.
+        // 5. Any other token ending in a file extension.
         text = replace(text, #"(?<![\p{L}\p{N}_<])[^\s"“”'‘’<>/:;,()]+"# + fileExtension, with: "<file>")
         return text
     }

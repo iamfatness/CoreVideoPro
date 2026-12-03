@@ -10,12 +10,14 @@
 #   */corevideo-zoom-engine.app/Contents/Frameworks/*   Zoom SDK (vendor binaries, already signed)
 #   */Contents/Resources/ffmpeg                         the pinned-source ffmpeg (own audit and sha256)
 set -uo pipefail
-# Absolute tool path, like a release tool should be called: a `strings` earlier on PATH cannot answer.
-STRINGS=/usr/bin/strings
+# Absolute tool paths, like a release gate should call them: a tool earlier on PATH cannot answer
+# (macos-dsym-lib.sh pins head/od/tr/strip the same way).
+STRINGS=/usr/bin/strings GREP=/usr/bin/grep SED=/usr/bin/sed SORT=/usr/bin/sort WC=/usr/bin/wc CUT=/usr/bin/cut
+HEAD=/usr/bin/head FIND=/usr/bin/find TR=/usr/bin/tr MKTEMP=/usr/bin/mktemp
 CALLER_DIR="$(pwd)"
-cd "$(dirname "$0")/.."
+cd "$(/usr/bin/dirname "$0")/.."
 . scripts/macos-dsym-lib.sh
-ROOTS=(); HOME_DIR="$HOME"; USER_NAME="$(id -un)"; TARGETS=()
+ROOTS=(); HOME_DIR="$HOME"; USER_NAME="$(/usr/bin/id -un)"; TARGETS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --root) ROOTS+=("$2"); shift 2 ;;
@@ -44,7 +46,7 @@ for t in "${TARGETS[@]}"; do
                 */Contents/Resources/ffmpeg) echo "skipped $f: pinned-source ffmpeg, audited separately"; continue ;;
             esac
             FILES+=("$f")
-        done < <(find "$t" -type f)
+        done < <("$FIND" "$t" -type f)
     else
         FILES+=("$t")
     fi
@@ -52,22 +54,22 @@ done
 [ ${#FILES[@]} -gt 0 ] || { echo "error: no Mach-O files to check" >&2; exit 1; }
 
 bad=0
-ERRF="$(mktemp "${TMPDIR:-/tmp}/cvp-gate-err.XXXXXX")"; trap 'rm -f "$ERRF"' EXIT
+ERRF="$("$MKTEMP" "${TMPDIR:-/tmp}/cvp-gate-err.XXXXXX")"; trap 'rm -f "$ERRF"' EXIT
 for f in "${FILES[@]}"; do
     # A tool error FAILS the file: a binary `strings` cannot read is a binary nobody checked.
     # (stderr apart: a tool message names the file, and the file's own path is not an embedded string)
     if ! out="$("$STRINGS" -a "$f" 2>"$ERRF")"; then
         bad=1
-        echo "error: $f could not read: $STRINGS -a failed ($(head -1 "$ERRF" | cut -c1-160))" >&2
+        echo "error: $f could not read: $STRINGS -a failed ($("$HEAD" -1 "$ERRF" | "$CUT" -c1-160))" >&2
         continue
     fi
-    hits="$(printf '%s\n' "$out" | grep -F -e "$HOME_DIR" $(for r in "${ROOTS[@]}"; do printf -- '-e %s ' "$r"; done) || true)"
-    hits="$hits"$'\n'"$(printf '%s\n' "$out" | grep -E "/$USER_NAME(/|\$)" || true)"
-    hits="$(printf '%s\n' "$hits" | sed '/^$/d' | sort -u)"
+    hits="$(printf '%s\n' "$out" | "$GREP" -F -e "$HOME_DIR" $(for r in "${ROOTS[@]}"; do printf -- '-e %s ' "$r"; done) || true)"
+    hits="$hits"$'\n'"$(printf '%s\n' "$out" | "$GREP" -E "/$USER_NAME(/|\$)" || true)"
+    hits="$(printf '%s\n' "$hits" | "$SED" '/^$/d' | "$SORT" -u)"
     if [ -n "$hits" ]; then
         bad=1
-        echo "error: $f embeds a build-machine path ($(printf '%s\n' "$hits" | wc -l | tr -d ' ') strings); first:" >&2
-        printf '%s\n' "$hits" | head -3 | cut -c1-160 | sed 's/^/    /' >&2
+        echo "error: $f embeds a build-machine path ($(printf '%s\n' "$hits" | "$WC" -l | "$TR" -d ' ') strings); first:" >&2
+        printf '%s\n' "$hits" | "$HEAD" -3 | "$CUT" -c1-160 | "$SED" 's/^/    /' >&2
     else
         echo "ok   $f"
     fi

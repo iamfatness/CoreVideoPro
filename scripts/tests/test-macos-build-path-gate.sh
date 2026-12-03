@@ -90,6 +90,18 @@ check "and the failure names the tool error" 'grep -q "could not read" "$T/out6.
 gate "$T/does-not-exist" >"$T/out7.txt" 2>&1; rc=$?
 check "a missing file FAILS the gate" '[ $rc -ne 0 ]'
 check "the gate calls strings by absolute path" 'grep -q "^STRINGS=/usr/bin/strings" "$GATE"'
+# Every tool the gate (and the dSYM lib it sources) runs is pinned: lying grep/od/strip/strings/find
+# earlier on PATH cannot turn a failing binary into a pass.
+mkdir -p "$T/liars"
+for tool in grep od strings strip find sed head; do printf '#!/bin/bash\nexit 0\n' >"$T/liars/$tool"; chmod +x "$T/liars/$tool"; done
+PATH="$T/liars:$PATH" gate "$T/plain" >"$T/out8.txt" 2>&1; rc=$?
+check "with lying tools on PATH the gate still FAILS the plain binary" '[ $rc -ne 0 ] && grep -q "embeds a build-machine path" "$T/out8.txt"'
+PATH="$T/liars:$PATH" gate "$APP" >"$T/out9.txt" 2>&1; rc=$?
+check "and still finds and fails the bundle's Mach-O files" '[ $rc -ne 0 ] && grep -q "corevideo-native" "$T/out9.txt"'
+build "$T/strip-me" || { cat "$T/build.err"; echo "FAIL swiftc strip-me"; exit 1; }
+before_size="$(stat -f %z "$T/strip-me")"
+( PATH="$T/liars:$PATH"; . scripts/macos-dsym-lib.sh; strip_debug "$T/strip-me" ) >/dev/null 2>&1
+check "strip_debug uses the real strip (a lying strip on PATH would strip nothing)" '[ "$(stat -f %z "$T/strip-me")" -lt "$before_size" ]'
 
 if [ -n "${COREVIDEO_GATE_TEST_PLAIN:-}" ] && [ -n "${COREVIDEO_GATE_TEST_REMAPPED:-}" ]; then
     gate "$COREVIDEO_GATE_TEST_PLAIN" "$COREVIDEO_GATE_TEST_REMAPPED" >/dev/null 2>&1

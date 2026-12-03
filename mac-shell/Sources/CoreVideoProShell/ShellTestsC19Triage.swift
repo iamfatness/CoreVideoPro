@@ -16,6 +16,8 @@ extension ShellTests {
             ("c19-triage/redacts-free-text", testTriageRedactsFreeText),
             ("c19-triage/scrub-paths-table", testTriageScrubPathsTable),
             ("c19-triage/no-names-or-paths-in-any-vector", testTriageNoNamesOrPathsInAnyVector),
+            ("c19-triage/iso-warning-from-the-mac-emitter", testTriageIsoWarningFromTheMacEmitter),
+            ("c19-triage/mac-encoder-warnings-never-carry-a-name", testTriageMacEncoderWarningsNeverCarryAName),
             ("c19-triage/bundle-carries-summary", testTriageBundleCarriesSummary),
         ]
     }
@@ -192,6 +194,17 @@ extension ShellTests {
         ("cannot create /Users/zanzibarquill/Movies/New Show: File exists", "cannot create <path>: File exists"),
         ("ISO-07-Mary Ann: track lost", "<file>: track lost"),
         ("see ./logs/writer.log for details", "see <path> for details"),
+        // A path glued to a word by a colon, anywhere in a token; non-POSIX and network paths.
+        ("error:/Users/jdoe/Movies/Alice Smith", "<path>"),
+        ("error:/Users/jdoe/Movies/Alice Smith.mp4: disk full", "<path>: disk full"),
+        ("file:/Users/jdoe/Movies/Alice Smith.mov failed", "<path> failed"),
+        ("copy volume/Users/jdoe/Movies/Alice Smith: gone", "copy <path>: gone"),
+        ("open x~/Movies/Alice Smith.mp4 failed", "open <path> failed"),
+        ("C:\\Users\\jdoe\\Videos\\Alice Smith.mp4: Access is denied", "<path>: Access is denied"),
+        ("write C:/Users/jdoe/Videos/Alice Smith: Access is denied", "write <path>: Access is denied"),
+        ("\\\\nas\\shows\\Alice Smith\\ISO-01-Alice Smith.mov: The network path was not found", "<path>: The network path was not found"),
+        ("smb://nas.local/Shows/Alice Smith/ISO-01-Alice Smith.mp4: Host is down", "<path>: Host is down"),
+        ("afp://nas.local/Shows/Alice Smith", "<path>"),
         // Left alone: no path, no file name.
         ("Destination configuration was rejected and will be rejected again: H.265 over RTMP needs Enhanced RTMP; enable it in Stream settings or choose H.264.. Fix it and re-arm the destination.",
          "Destination configuration was rejected and will be rejected again: H.265 over RTMP needs Enhanced RTMP; enable it in Stream settings or choose H.264.. Fix it and re-arm the destination."),
@@ -235,7 +248,7 @@ extension ShellTests {
             triageForbidden(in: text, ["Guest", "producer", "/Users/", "Movies", ".mp4", ".mov", NSUserName()],
                             "shared vector \(vector["name"] as? String ?? "?")")
         }
-        let forbidden = ["Alice", "Attendee", "Bob", "Smith", "Jos\u{00E9}", "\u{00D1}\u{00FA}\u{00F1}ez", "Ana\u{A789}", "Lee", "Kim", "Mary Ann",
+        let forbidden = ["jdoe", "nas.local", "\\Users", "Videos", "Alice", "Attendee", "Bob", "Smith", "Jos\u{00E9}", "\u{00D1}\u{00FA}\u{00F1}ez", "Ana\u{A789}", "Lee", "Kim", "Mary Ann",
                          "Dr: Who", "Who.", "\u{674E}\u{5C0F}\u{9F99}", "zanzibarquill", "Client", "New Show", "/Users/", "Movies", ".mp4", ".mov",
                          "writer.log", NSUserName()]
         for free in triageAdversarialText {
@@ -259,6 +272,39 @@ extension ShellTests {
                    "the free text really reached the error, warning and destination lines")
             triageForbidden(in: text, forbidden, "adversarial \(free.prefix(40))")
         }
+    }
+
+    /// The ISO warning exactly as the Mac encoder now writes it (AVFoundationEncoderAdapter.mm, size change),
+    /// in a stream node shaped like CoreStateCapture.cpp's (displayName and path published alongside).
+    private static func testTriageIsoWarningFromTheMacEmitter() {
+        let warning = "ISO zoom:pid-1 changed size 1920x1080 after its writer opened at 1280x720; frames at the new size are not recorded."
+        let snapshot: JSONObject = [
+            "sceneId": "scene-main",
+            "recording": ["active": true, "status": "recording",
+                          "lifecycle": ["state": "producing", "health": "degraded", "finalized": false, "sessionId": "rec"] as JSONObject,
+                          "streams": [["kind": "iso", "isoIndex": 1, "sourceId": "zoom:pid-1", "participantId": "pid-1",
+                                       "displayName": "Alice Q. Attendee", "path": "/Users/zanzibarquill/Movies/Show/ISO-01-Alice Q. Attendee.mp4",
+                                       "status": "recording", "framesWritten": 300, "hasAudio": false, "warning": warning] as JSONObject]] as JSONObject,
+        ]
+        let text = TriageSummary.lines(snapshot: Snap(snapshot), shell: triageFacts()).joined(separator: "\n")
+        expect(text.contains("ISO 01 zoom:pid-1: recording; 300 frames; video-only; WARNING: " + warning),
+               "the emitter's warning reaches triage whole: \(text)")
+        triageForbidden(in: text, ["Alice", "Attendee", "zanzibarquill", "/Users/", ".mp4"], "the Mac emitter's ISO warning")
+    }
+
+    /// A bare guest name cannot be scrubbed, so the Mac encoder must never put one into a warning, an error
+    /// or a log line: every statement there that builds one names the source id instead.
+    private static func testTriageMacEncoderWarningsNeverCarryAName() {
+        guard let source = repoFile("native/src/modules/AVFoundationEncoderAdapter.mm").flatMap({ String(data: $0, encoding: .utf8) }) else {
+            expect(false, "AVFoundationEncoderAdapter.mm is readable"); return
+        }
+        var checked = 0
+        for statement in source.components(separatedBy: ";")
+        where ["warning", "Warning", "failRecording", "nativeLogf", "recordingError"].contains(where: statement.contains) {
+            checked += 1
+            expect(!statement.contains("displayName"), "a warning/error/log statement interpolates a display name: \(statement.suffix(160))")
+        }
+        expect(checked > 20, "the encoder's warning statements were checked (\(checked))")
     }
 
     private static func testTriageBundleCarriesSummary() {

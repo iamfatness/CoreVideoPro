@@ -73,6 +73,22 @@ CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro
 EXT_ID="us.iamfatness.corevideopro.shell.camera"
 [ -x "$BIN" ] || { echo "build the shell first (swift build -c release)"; exit 2; }
 [ -x "$CAMERA_BIN" ] || { echo "error: no camera extension at $CAMERA_BIN (swift build -c release builds it)" >&2; exit 2; }
+# Release-grade signing (a real identity, or notarization) signs ONLY a shell built in the shipped
+# configuration: one code path, scripts/build-macos-shell-release-config.sh (release-macos.sh builds with
+# it). A developer build has the repository harness live and build paths embedded, so it is refused here,
+# before any profile check or signature. Its assembled bundle then always goes through the build-path
+# gate before signing. Ad-hoc bundles stay a developer convenience and say so.
+PRE_SIGN_GATE="${COREVIDEO_PRE_SIGN_GATE:-}"
+if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
+    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" || {
+        echo "error: refusing to sign $BIN: it is not a shipped-configuration build (see above). Build it with" >&2
+        echo "       scripts/build-macos-shell-release-config.sh --scratch-path DIR and pass COREVIDEO_SHELL_BIN, or use scripts/release-macos.sh" >&2
+        exit 2
+    }
+    PRE_SIGN_GATE="${PRE_SIGN_GATE:-scripts/check-macos-no-build-paths.sh}"
+else
+    echo "note: ad-hoc developer bundle of $BIN; not a release build (scripts/release-macos.sh makes releases)"
+fi
 if [ "$SIGN_ID" != "-" ]; then
     # A Developer ID build without its profiles would sign restricted
     # entitlements nothing authorizes: AMFI kills the app at launch.
@@ -213,10 +229,10 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # <<< camera-extension-hashed
-# Release gate (release-macos.sh sets it): the assembled bundle, BEFORE any signature, must embed no
-# build-machine path. A failure stops the release here.
-if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
-    "$COREVIDEO_PRE_SIGN_GATE" "$APP" || { echo "error: pre-sign gate failed: $COREVIDEO_PRE_SIGN_GATE" >&2; exit 1; }
+# Release gate (always for a real identity or notarization; release-macos.sh names it explicitly): the
+# assembled bundle, BEFORE any signature, must embed no build-machine path. A failure stops here.
+if [ -n "$PRE_SIGN_GATE" ]; then
+    "$PRE_SIGN_GATE" "$APP" || { echo "error: pre-sign gate failed: $PRE_SIGN_GATE" >&2; exit 1; }
 fi
 if [ "$SIGN_ID" = "-" ]; then
     # Extension first: signing the app seals it, and a nested signature made

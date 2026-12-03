@@ -15,6 +15,8 @@ extension ShellTests {
             ("release-guard/every-fixture-writer-is-an-entry-point", testReleaseGuardEveryWriterIsAnEntryPoint),
             ("release-guard/the-release-verify-script-covers-every-entry-point", testReleaseGuardScriptCoversEveryEntryPoint),
             ("release-guard/no-filepath-outside-checkout-source", testReleaseGuardNoFilePathOutsideCheckoutSource),
+            ("release-guard/snapshot-harnesses-are-refused-in-a-release-build", testReleaseGuardSnapshotHarnesses),
+            ("release-guard/shipped-fonts-come-only-from-the-bundle", testReleaseGuardFontDirectories),
         ]
     }
 
@@ -37,7 +39,7 @@ extension ShellTests {
     }
 
     private static func testReleaseGuardKeepsRepositoryFreeEntryPoints() {
-        for variable in ["COREVIDEO_SHELL_SELFCHECK", "COREVIDEO_SHELL_EXPORT_BUNDLE", "COREVIDEO_SHELL_FOOTER_SNAPSHOT", "COREVIDEO_HTTP_PORT"] {
+        for variable in ["COREVIDEO_SHELL_SELFCHECK", "COREVIDEO_SHELL_EXPORT_BUNDLE", "COREVIDEO_HTTP_PORT", "COREVIDEO_SHELL_TAB"] {
             expect(RepositoryHarness.refusal(environment: [variable: "1"], isRelease: true) == nil, "\(variable) still runs in a release build")
         }
         expect(RepositoryHarness.refusal(environment: [:], isRelease: true) == nil, "an ordinary launch is not refused")
@@ -113,9 +115,42 @@ extension ShellTests {
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             checked += 1
             let code = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
-            let magic = "#file" + "Path"   // spelled apart so this file does not match itself
+            let file = "#" + "file"            // spelled apart so this file does not match itself
+            let magic = file + "Path"
             expect(!code.contains(magic), "\(url.lastPathComponent) uses \(magic) (use CheckoutSource.file())")
+            // A bare `#file` is module-relative only under ConciseMagicFile (release flags); allowed solely as
+            // the default argument of an assertion helper (`_ file: StaticString = #file`).
+            for line in code.components(separatedBy: "\n") {
+                let bare = line.replacingOccurrences(of: "StaticString = " + file + ",", with: "")
+                    .replacingOccurrences(of: file + "ID", with: "").replacingOccurrences(of: magic, with: "")
+                expect(!bare.contains(file), "\(url.lastPathComponent) uses a bare \(file) outside an assertion helper default: \(line)")
+            }
         }
         expect(checked > 100, "the Swift sources were scanned (\(checked))")
+    }
+
+    /// The proof-shot harnesses write PNGs to an environment-given place with the operator's real prefs.
+    /// No release script or operator document uses them, so a shipped build refuses them.
+    private static func testReleaseGuardSnapshotHarnesses() {
+        for variable in ["COREVIDEO_SHELL_SNAPSHOT", "COREVIDEO_SHELL_FOOTER_SNAPSHOT"] {
+            expect(RepositoryHarness.refusal(environment: [variable: "/tmp/x.png"], isRelease: true) != nil, "\(variable) is refused in a release build")
+            expect(RepositoryHarness.refusal(environment: [variable: "/tmp/x.png"], isRelease: false) == nil, "\(variable) runs in a developer build")
+        }
+    }
+
+    /// A shipped build registers fonts only from its own bundle: no environment variable, no ~/Developer path.
+    private static func testReleaseGuardFontDirectories() {
+        expectEqual(DesignFonts.directories(resourcePath: "/Applications/CoreVideo Pro.app/Contents/Resources",
+                                            repoRoot: "/Users/x/Developer/CoreVideoPro", isRelease: true),
+                    ["/Applications/CoreVideo Pro.app/Contents/Resources/Fonts"], "release: the bundle only")
+        expectEqual(DesignFonts.directories(resourcePath: nil, repoRoot: "/Users/x/Developer/CoreVideoPro", isRelease: true),
+                    [], "release without a bundle: nothing, never the checkout")
+        expectEqual(DesignFonts.directories(resourcePath: "/b/Resources", repoRoot: "/r", isRelease: false),
+                    ["/b/Resources/Fonts", "/r/mac-shell/Resources/Fonts"], "developer: the bundle, then the checkout (unchanged)")
+        guard let source = repoFile("mac-shell/Sources/CoreVideoProShell/DesignSystem.swift").flatMap({ String(data: $0, encoding: .utf8) }),
+              let body = source.components(separatedBy: "static func register()").dropFirst().first?.components(separatedBy: "\n    }").first else {
+            expect(false, "DesignFonts.register is readable"); return
+        }
+        expect(body.contains("directories(") && body.contains("RepositoryHarness.isReleaseBuild"), "register() goes through the pure decision")
     }
 }
