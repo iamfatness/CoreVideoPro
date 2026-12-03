@@ -52,6 +52,10 @@ namespace corevideo::core {
 // completion: its slot counts NeverProduced, and its GPU completion, whenever it
 // arrives, does not count lateGpuCompletions.
 //
+// A gpuCompleted() that arrives before submitted() (the Metal completion handler
+// can win that race) is held and applied when submitted() arrives; it is never
+// dropped, so the watchdog cannot later fail a healthy ticket.
+//
 // Leases: retain() succeeds only while the ticket is not Free and its revision
 // is unchanged, so a late caller can never pin a slot that has been reused. A
 // ticket becomes Free only after its GPU work completed (if submitted), it was
@@ -59,7 +63,9 @@ namespace corevideo::core {
 //
 // Failure (fail(), a GPU error, or the watchdog): the failing ticket is
 // quarantined and never becomes Free again. If its slot was not yet decided it
-// counts one misses[Failed] and one underrun. After failure, decide() returns
+// counts one misses[Failed] and one underrun; a slot the timeline has already
+// passed (for example an abandoned ticket's, counted NeverProduced) is never
+// counted again. After failure, decide() returns
 // Idle and admit() refuses Stopped. The first failure wins.
 //
 // Watchdog: any ticket whose GPU work was submitted and has not completed
@@ -192,6 +198,9 @@ class ProgramBufferSchedule {
     bool slotDecided = false;
     bool abandoned = false;
     bool quarantined = false;
+    bool earlyCompletion = false;  // gpuCompleted() arrived before submitted()
+    bool earlyCompletionOk = false;
+    std::int64_t earlyCompletedNs = 0;
     std::int64_t submittedNs = 0;
     std::array<int, static_cast<std::size_t>(ProgramLeaseKind::Count)> leases{};
   };
@@ -206,6 +215,7 @@ class ProgramBufferSchedule {
   void tryFree(Ticket&);
   void forgetRefusedSlot(std::int64_t slot);
   void noteMissRecords(const ProgramMissRecord& lowest, const ProgramMissRecord& highest);
+  void applyCompletion(Ticket&, std::int64_t completedNs, bool ok);
   void failTicket(Ticket*, ProgramFailure, std::int64_t nowNs);
   void retireUndecided();
   bool counting() const { return !stopped_ && failure_ == ProgramFailure::None; }

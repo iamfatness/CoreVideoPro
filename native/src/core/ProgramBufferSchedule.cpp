@@ -56,8 +56,8 @@ ProgramAdmission ProgramBufferSchedule::admit(std::int64_t productionSlot, std::
     out.refusal = reason;
     return out;
   };
+  if (!counting()) return refuse(ProgramAdmitRefusal::Stopped, false);  // only Stopped after stop/failure
   if (productionSlot < 0 || anchorNs <= 0) return refuse(ProgramAdmitRefusal::NoTiming, false);
-  if (!counting()) return refuse(ProgramAdmitRefusal::Stopped, false);
   if (!timeline_) timeline_.emplace(depth_, anchorNs, productionSlot);
   if (anchorNs != timeline_->anchorNs()) return refuse(ProgramAdmitRefusal::AnchorMismatch, true);
   if (timeline_->isExpired(productionSlot)) return refuse(ProgramAdmitRefusal::Expired, true);
@@ -105,23 +105,40 @@ void ProgramBufferSchedule::submitted(const ProgramTicket& t, std::uint64_t gpuS
   ticket->submittedNs = submittedNs;  // kept on the late-submit path too (watchdog)
   ticket->wasSubmitted = true;
   ++counters_.submitted;
+  if (ticket->earlyCompletion) {  // the completion handler ran before submitted()
+    ticket->earlyCompletion = false;
+    applyCompletion(*ticket, ticket->earlyCompletedNs, ticket->earlyCompletionOk);
+  }
 }
 
 void ProgramBufferSchedule::gpuCompleted(const ProgramTicket& t, std::int64_t completedNs, bool ok) {
   auto* ticket = lookup(t);
-  if (!ticket || !ticket->wasSubmitted || ticket->gpuDone) return;
-  ticket->gpuDone = true;
+  if (!ticket || ticket->gpuDone) return;
+  if (!ticket->wasSubmitted) {
+    // Accepted early: Metal may run the completion handler before the encoder
+    // thread records submitted(). Applied when submitted() arrives.
+    if (ticket->abandoned || ticket->earlyCompletion) return;
+    ticket->earlyCompletion = true;
+    ticket->earlyCompletionOk = ok;
+    ticket->earlyCompletedNs = completedNs;
+    return;
+  }
+  applyCompletion(*ticket, completedNs, ok);
+}
+
+void ProgramBufferSchedule::applyCompletion(Ticket& ticket, std::int64_t completedNs, bool ok) {
+  ticket.gpuDone = true;
   if (!ok) {
-    failTicket(ticket, ProgramFailure::GpuError, completedNs);
+    failTicket(&ticket, ProgramFailure::GpuError, completedNs);
     return;
   }
-  if (ticket->state == State::Submitted) {
-    ticket->state = State::GpuComplete;
+  if (ticket.state == State::Submitted) {
+    ticket.state = State::GpuComplete;
     return;
   }
-  if (ticket->state == State::Terminal) {
-    if (ticket->slotDecided && counting()) ++counters_.lateGpuCompletions;
-    tryFree(*ticket);
+  if (ticket.state == State::Terminal) {
+    if (ticket.slotDecided && counting()) ++counters_.lateGpuCompletions;
+    tryFree(ticket);
   }
 }
 
@@ -201,7 +218,9 @@ void ProgramBufferSchedule::failTicket(Ticket* ticket, ProgramFailure reason, st
   if (reason == ProgramFailure::None) return;
   if (ticket) ticket->quarantined = true;  // never Free again
   if (failed()) return;                    // the first failure wins
-  if (ticket && !ticket->slotDecided && !stopped_ && timeline_) {
+  // A slot the timeline has passed was already counted exactly once (an abandoned
+  // ticket's slot as NeverProduced), so it never adds a second, Failed underrun.
+  if (ticket && !ticket->slotDecided && !stopped_ && timeline_ && !timeline_->isExpired(ticket->slot)) {
     ticket->slotDecided = true;
     ++counters_.misses[idx(ProgramMissReason::Failed)];
     ++counters_.underruns;

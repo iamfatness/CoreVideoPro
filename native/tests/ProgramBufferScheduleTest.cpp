@@ -601,3 +601,58 @@ TEST(ProgramBufferSchedule, WindowsScenarioTable) {
     EXPECT_EQ(c.overflows, row.overflows) << row.name << " (" << row.mirrors << ")";
   }
 }
+
+// Review of d2d19084.
+TEST(ProgramBufferSchedule, AWatchdogOnAnAbandonedTicketWhoseSlotPassedCountsNoSecondUnderrun) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 1'000'000); s.abandon(t);
+  ASSERT_EQ(s.decide(s.slotDeadlineNs(0), 0).kind, K::Miss);  // NeverProduced
+  EXPECT_TRUE(s.checkWatchdog(1'000'000 + kProgramGpuWatchdogNs));
+  const auto c = s.counters();
+  EXPECT_EQ(c.underruns, 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NeverProduced)], 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::Failed)], 0u);
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, AGpuErrorOnAnAbandonedTicketWhoseSlotPassedCountsNoSecondUnderrun) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket; s.submitted(t, 1, 0); s.abandon(t);
+  ASSERT_EQ(s.decide(s.slotDeadlineNs(0), 0).kind, K::Miss);
+  s.gpuCompleted(t, s.slotDeadlineNs(0) + 1, false);
+  EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+  const auto c = s.counters();
+  EXPECT_EQ(c.underruns, 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::Failed)], 0u);
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, ACompletionBeforeSubmittedIsAcceptedNotDropped) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  s.gpuCompleted(t, 5, true);   // the completion handler won the race with submitted()
+  s.submitted(t, 1, 0);
+  EXPECT_FALSE(s.checkWatchdog(10 * kProgramGpuWatchdogNs));
+  EXPECT_FALSE(s.failed());
+  s.ready(t, 6);
+  const auto d = s.decide(s.slotDeadlineNs(0), 1);
+  ASSERT_EQ(d.kind, K::Deliver);
+  s.release(d.ticket, ProgramLeaseKind::Delivered);
+  EXPECT_TRUE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, AnEarlyFailedCompletionFailsOnceSubmitted) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  s.gpuCompleted(t, 5, false);
+  s.submitted(t, 1, 0);
+  EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::Failed)], 1u);
+  EXPECT_EQ(s.counters().underruns, 1u);
+  EXPECT_FALSE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, AfterStopOnlyStoppedRefusalsAreCounted) {
+  ProgramBufferSchedule s(3, 8);
+  (void)s.admit(0, 1000);
+  s.stop();
+  EXPECT_EQ(s.admit(-1, 0).refusal, ProgramAdmitRefusal::Stopped);
+  EXPECT_EQ(s.counters().refusals[a(ProgramAdmitRefusal::NoTiming)], 0u);
+  EXPECT_EQ(s.counters().refusals[a(ProgramAdmitRefusal::Stopped)], 1u);
+}
