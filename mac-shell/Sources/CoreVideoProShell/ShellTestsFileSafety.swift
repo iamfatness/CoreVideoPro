@@ -30,6 +30,8 @@ extension ShellTests {
             ("file-safety/restore-round-trip", testRestoreRoundTrip),
             ("file-safety/restore-suspends-writes", testRestoreSuspendsWrites),
             ("file-safety/backup-sets-prune-automatically", testBackupSetsPruneAutomatically),
+            ("file-safety/restore-refused-while-live", testRestoreRefusedWhileLive),
+            ("file-safety/restore-flow", testRestoreFlow),
         ]
     }
 
@@ -326,5 +328,35 @@ extension ShellTests {
         expect(!after.contains { $0.id == "before-import-19700101000000" }, "the oldest import went")
         expect(fsText(f.dir + "/shell-preferences.damaged-19700101000000.json") == "damaged bytes", "a damaged file is never pruned")
         expect(fsText(f.files[0]) != nil, "the live file is untouched")
+    }
+
+    @MainActor static func testRestoreRefusedWhileLive() {
+        let model = AppModel()
+        expect(model.showFileRestoreRefusal() == nil, "idle allows a restore")
+        model.recordingDesired = true
+        expectEqual(model.showFileRestoreRefusal(), AppModel.restoreRefusal, "recording")
+        model.recordingDesired = false; model.streamingDesired = true
+        expectEqual(model.showFileRestoreRefusal(), AppModel.restoreRefusal, "streaming")
+        model.streamingDesired = false; model.meetingState = "in_meeting"
+        expectEqual(model.showFileRestoreRefusal(), AppModel.restoreRefusal, "in a meeting")
+        model.meetingState = "idle"
+        expect(model.showFileRestoreRefusal() == nil, "idle again")
+    }
+
+    @MainActor static func testRestoreFlow() {
+        let f = fsUpgradeFiles()
+        _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
+        graphicsWrite("{\"after\":true}", f.files[0])
+        let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
+        defer { SafeJSONFile.writesSuspended = false }
+        let model = AppModel(); var relaunched = 0
+        model.streamingDesired = true
+        expect(!model.restoreShowFiles(set, relaunch: { relaunched += 1 }), "refused while streaming")
+        expectEqual(fsText(f.files[0]), "{\"after\":true}", "nothing was swapped")
+        expectEqual(model.showFilesStatus, AppModel.restoreRefusal, "and the operator is told why")
+        model.streamingDesired = false
+        expect(model.restoreShowFiles(set, relaunch: { relaunched += 1 }), "restore runs when idle")
+        expectEqual(fsText(f.files[0]), "{\"n\":0}", "the file is restored")
+        expectEqual(relaunched, 1, "then the app relaunches, once")
     }
 }

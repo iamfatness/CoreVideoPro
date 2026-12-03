@@ -1103,7 +1103,10 @@ final class AppModel: ObservableObject {
     func dismissStartupFileNotices() { startupFileNotices = [] }
 
     /// Selects the Settings tab, where the Show files card lives.
-    func showFilesCard() { selectedTab = .settings }
+    func showFilesCard() {
+        selectedTab = .settings
+        settingsScrollTarget = "show-files"
+    }
 
     /// Everything a relaunch restores from the prefs file, minus the file read
     /// and the Keychain (so the harness can drive the real restore path).
@@ -1561,6 +1564,51 @@ final class AppModel: ObservableObject {
                 applySnapshot(snapshot)
             }
         }
+    }
+
+    // ── show files: restore ──────────────────────────────────────────────────
+
+    static let restoreRefusal = "Stop recording and streaming and leave the meeting before restoring show files."
+    static let restoreNeedsReopen = "Show files restored. Quit and reopen CoreVideo Pro to load them."
+    @Published var showFilesStatus = ""
+    /// The Settings pane scrolls to this id when set ("show-files").
+    @Published var settingsScrollTarget: String?
+
+    /// Non-nil when a restore must not run: recording, streaming or in a meeting.
+    func showFileRestoreRefusal() -> String? {
+        if QuitGuardPolicy.shouldAsk(quitOutputs) { return Self.restoreRefusal }
+        if meetingState != "idle" && !Self.meetingHasEnded(meetingState) { return Self.restoreRefusal }
+        return nil
+    }
+
+    /// Refuses while live; otherwise flushes the pending saves, swaps the files (writes stay
+    /// suspended so nothing overwrites them) and relaunches. `relaunch` nil = the default.
+    func restoreShowFiles(_ set: BackupSet, relaunch: (() -> Void)? = nil) -> Bool {
+        if let refusal = showFileRestoreRefusal() {
+            showFilesStatus = refusal
+            return false
+        }
+        sourceGrades.flush()
+        persistPrefsNow()
+        do {
+            _ = try BackupSets.restore(set)
+        } catch {
+            showFilesStatus = "The restore did not finish: \(error.localizedDescription). The files that were replaced are in \"Before restore\"."
+            return false
+        }
+        BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked)
+        if let relaunch {
+            relaunch()
+        } else if Bundle.main.bundlePath.hasSuffix(".app") {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/sh")
+            task.arguments = ["-c", "sleep 1; open \"$0\"", Bundle.main.bundlePath]
+            try? task.run()
+            NSApp.terminate(nil)
+        } else {
+            showFilesStatus = Self.restoreNeedsReopen
+        }
+        return true
     }
 
     /// Saves now instead of waiting for the 5 s autosave, but never before the
