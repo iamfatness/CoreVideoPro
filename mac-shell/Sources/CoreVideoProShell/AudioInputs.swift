@@ -36,13 +36,16 @@ enum AudioInputs {
     /// CAPTURING does. The core requests that when it actually opens the device;
     /// this list is deliberately free of side effects so opening the Sources tab
     /// never triggers a TCC prompt.
+    /// The macOS 14 names (the deployment target is 14.2). A pure rename: the
+    /// deprecated `.builtInMicrophone` / `.externalUnknown` carry exactly these
+    /// raw values in the macOS SDK, so the device list is unchanged
+    /// (`quickwins/audio-input-device-types-are-the-renamed-ones`).
+    static let deviceTypes: [AVCaptureDevice.DeviceType] = [.microphone, .external]
+
     static func available() -> [AudioInputDevice] {
-        // `.microphone`/`.external` are macOS 14+ spellings; the deployment
-        // target is 13, so use the names that exist there. DiscoverySession
-        // rather than the deprecated devices(for:).
+        // DiscoverySession rather than the deprecated devices(for:).
         let session = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInMicrophone, .externalUnknown],
-            mediaType: .audio, position: .unspecified)
+            deviceTypes: deviceTypes, mediaType: .audio, position: .unspecified)
         return session.devices.map { AudioInputDevice(id: $0.uniqueID, name: $0.localizedName) }
     }
 

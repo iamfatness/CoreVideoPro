@@ -1,5 +1,20 @@
 ﻿cmake_minimum_required(VERSION 3.20)
 
+# The minimum macOS of every binary this project builds (media core, plugin
+# host, child guard, Zoom engine, tests): the one number in
+# scripts/macos-min-version.sh, which scripts/tests/test-macos-min-version.sh
+# pins this line to and scripts/check-macos-minos.sh reads back out of each
+# built Mach-O. Without it the target defaults to the SDK (26.5 measured on the
+# installed 1.0.0), so every native binary refused to load below the newest
+# macOS while the app claimed an older one. It must be set before project().
+# CMAKE_HOST_APPLE, not APPLE: CMake documents APPLE as set by project() (4.4
+# happens to define it earlier; nothing here relies on that). A CACHE
+# value, so a -DCMAKE_OSX_DEPLOYMENT_TARGET on the command line still wins.
+# Windows and Linux hosts never enter this block.
+if(CMAKE_HOST_APPLE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS (scripts/macos-min-version.sh)")
+endif()
+
 project(CoreVideoNativeMediaCore LANGUAGES CXX)
 
 # Keep the owner-supplied RGBA PNG byte-for-byte and embed it in the core.
@@ -1212,6 +1227,9 @@ if(BUILD_TESTING)
     # The Metal compositor wired to it behind COREVIDEO_MAC_PROGRAM_BUFFER=1 (S3, part 2).
     target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferAdapterTest.mm)
     set_source_files_properties(tests/MetalProgramBufferAdapterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Stage 2 adapter tests (QA Program counter, then the per-output work).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferOutputsTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferOutputsTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Overlay raster contract (spec 7.1): the shared OverlayRasterContractCases.h on Metal.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterContractTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterContractTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

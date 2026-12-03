@@ -17,7 +17,8 @@
 #                    lacks "Developer ID Installer" is refused.
 #
 # Installs to /Applications (system domain, admin auth), arm64 only,
-# macOS 13+ (the app's LSMinimumSystemVersion). Also installs a byte-identical
+# macOS 14.2+ (the app's LSMinimumSystemVersion, which must equal
+# scripts/macos-min-version.sh). Also installs a byte-identical
 # copy of the core at /Library/Application Support/CoreVideo Pro/corevideo-native:
 # the virtual camera extension verifies its producer by reading the producer's
 # code on disk, and its sandbox reads /Library but not /Applications (a sandbox
@@ -55,8 +56,14 @@ PLIST="$APP/Contents/Info.plist"
 APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
 [ "$APP_VER" = "$VERSION" ] \
     || die "version mismatch: --version $VERSION but the app reports CFBundleShortVersionString $APP_VER"
-MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST" 2>/dev/null || echo 13.0)"
-MIN_MAJOR="${MIN_OS%%.*}"
+# The package's OS check is the app's own minimum. A missing key is an error,
+# never a guessed older OS: Installer would let the app onto a Mac it cannot run on.
+MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST" 2>/dev/null)" \
+    || die "app has no LSMinimumSystemVersion"
+[ -n "$MIN_OS" ] || die "app has no LSMinimumSystemVersion"
+WANT_MIN_OS="$("$(dirname "$0")/macos-min-version.sh")"
+[ "$MIN_OS" = "$WANT_MIN_OS" ] \
+    || die "the app's LSMinimumSystemVersion is $MIN_OS, but scripts/macos-min-version.sh says $WANT_MIN_OS"
 codesign --verify --deep --strict "$APP" || die "app failed codesign --verify --deep --strict"
 
 W="$(mktemp -d "${TMPDIR:-/tmp}/cvp-pkg.XXXXXX")"

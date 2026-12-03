@@ -1111,6 +1111,24 @@ std::uint32_t MetalProgramBufferTestAccess::centerPixel(MetalProgramBuffer& buff
          (static_cast<std::uint32_t>(px[2]) << 16) | (static_cast<std::uint32_t>(px[3]) << 24);
 }
 
+std::vector<std::uint8_t> MetalProgramBufferTestAccess::bgraRow(MetalProgramBuffer& buffer, std::int64_t productionSlot, int y) {
+  auto& s = *buffer.shared_;
+  int index = -1;
+  {
+    UnfairLockGuard guard(s.lock);
+    for (std::size_t i = 0; i < s.slotProduction.size(); ++i)
+      if (s.slotProduction[i] == productionSlot) index = static_cast<int>(i);
+  }
+  if (index < 0 || y < 0 || y >= s.height) return {};
+  std::vector<std::uint8_t> row(static_cast<std::size_t>(s.width) * 4);
+  [s.slots[static_cast<std::size_t>(index)].texture
+      getBytes:row.data()
+   bytesPerRow:row.size()
+    fromRegion:MTLRegionMake2D(0, static_cast<NSUInteger>(y), static_cast<NSUInteger>(s.width), 1)
+   mipmapLevel:0];
+  return row;
+}
+
 IOSurfaceRef MetalProgramBufferTestAccess::surface(MetalProgramBuffer& buffer, int index) {
   auto& s = *buffer.shared_;
   if (index < 0 || index >= static_cast<int>(s.slots.size())) return nullptr;

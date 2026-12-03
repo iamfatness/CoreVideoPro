@@ -6393,6 +6393,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   markStage(s_stagePlanUs, 1);
   markTickPhase(TickPhase::Plan);
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
+  compositorProvidesProgramTick_ = modules_.compositor->providesProgramTick();
+  if (compositorProvidesProgramTick_) compositedProgramTick_ = producedFrame.programTick;
   graphicsInstances_.observe(producedFrame);
   producedFrame.releaseGraphicsPreparationLeases();
   if (avSyncTraceEnabled() && hasWhiteClapSource(videoFrames, "101")) {
