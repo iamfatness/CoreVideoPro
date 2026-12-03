@@ -64,6 +64,8 @@
 #include "compositor/MetalPixelBufferTextures.h"
 #include "compositor/MetalCompositorLibrary.h"
 #include "compositor/MetalBackdropBlur.h"  // P9 true backdrop blur ("glass")
+#include "compositor/MetalCompositorTestHooks.h"
+#include "compositor/SourceUploadRing.h"
 
 // Tiles N1 seam (MetalTilesPixels.ABrokenEffectStillCompilesACleanLibrary):
 // the library compile + clean-shader fallback, callable from a test.
@@ -94,8 +96,22 @@ bool metalCompositorLibraryFallbackForTest(const char* source, bool& effectsAvai
   }
 }
 
+namespace corevideo::compositor {
+namespace {
+std::atomic<bool> g_tiledSourceUploadsForTest{false};
+}  // namespace
+void setMetalTiledSourceUploadsForTest(bool tiled) {
+  g_tiledSourceUploadsForTest.store(tiled, std::memory_order_relaxed);
+}
+}  // namespace corevideo::compositor
+
 namespace corevideo::modules {
 namespace {
+
+// Read once per new ring slot (never per frame).
+bool tiledSourceUploadsForced() {
+  return compositor::g_tiledSourceUploadsForTest.load(std::memory_order_relaxed);
+}
 
 bool frameHasContent(const VideoFrame& frame) {
   // A zero-copy media frame (N4) is content: its picture is an IOSurface.
@@ -369,7 +385,31 @@ class MetalCompositor final : public ICompositor {
     const VideoFrame* frame = nullptr;
   };
 
+  // Task 9b (F1a): a CPU source's pixels live in a small ring of slots. A slot
+  // is ONE shared MTLBuffer with linear textures over it (one per plane), so an
+  // upload is a plain memcpy instead of replaceRegion's tiled swizzle. Each slot
+  // carries a fence of the command buffers that sampled it
+  // (compositor/SourceUploadRing.h): a slot is written only once all of them
+  // completed, so an upload can never tear a frame the GPU is still reading,
+  // whatever any pass waits for. The ring grows lazily (a ring the GPU drains
+  // between uploads stays one slot) up to kSourceRingMaxSlots; past that the
+  // upload waits for the oldest slot's readers.
+  static constexpr int kSourceRingMaxSlots = 3;
+  using SourceFence = compositor::SourceSlotFence<id<MTLCommandBuffer>, 8>;
+  struct SourceSlot {
+    id<MTLBuffer> buffer;  // nil for a tiled (replaceRegion) slot
+    id<MTLTexture> bgra;
+    id<MTLTexture> y;
+    id<MTLTexture> u;
+    id<MTLTexture> v;
+    std::array<size_t, 3> offset{};
+    std::array<size_t, 3> rowBytes{};
+    int64_t frameId = -1;
+  };
+
   struct SourceTex {
+    // What a pass binds: the CURRENT slot's textures, or (zero-copy) the
+    // decoder's IOSurface texture in `bgra`.
     id<MTLTexture> bgra;
     id<MTLTexture> y;
     id<MTLTexture> u;
@@ -382,7 +422,15 @@ class MetalCompositor final : public ICompositor {
     // Zero-copy (N4): the source's current IOSurface binding; `bgra` is its
     // texture. Never uploaded into: a CPU frame for this source recreates.
     std::shared_ptr<compositor::PixelBufferBinding> zeroCopy;
+    std::array<SourceSlot, kSourceRingMaxSlots> slots;
+    std::array<SourceFence, kSourceRingMaxSlots> fences{};
+    int slotCount = 0;
+    int current = -1;
   };
+
+  static bool commandBufferDone(id<MTLCommandBuffer> commandBuffer) {
+    return commandBuffer == nil || commandBuffer.status >= MTLCommandBufferStatusCompleted;
+  }
 
   // A render pass target backed by an IOSurface, so the composited result is
   // shareable cross-process by global ID (the macOS sibling of the keyed-mutex
@@ -1501,42 +1549,45 @@ class MetalCompositor final : public ICompositor {
     const int height = isI420 ? frame.i420Height : frame.pixelHeight;
     const bool needsCreate =
         tex.zeroCopy != nullptr ||  // never upload into a decoder's IOSurface
-        tex.isI420 != isI420 || tex.width != width || tex.height != height ||
-        (isI420 ? tex.y == nil : tex.bgra == nil);
+        tex.isI420 != isI420 || tex.width != width || tex.height != height || tex.slotCount == 0;
     if (needsCreate) {
+      // A resolution / format change drops the old ring outright: any command
+      // buffer still sampling it retains those textures until it completes.
       tex = SourceTex{};
       tex.lastUsedFrame = frameNumber_;
       tex.isI420 = isI420;
       tex.width = width;
       tex.height = height;
-      if (isI420) {
-        tex.y = makeTexture(MTLPixelFormatR8Unorm, width, height);
-        tex.u = makeTexture(MTLPixelFormatR8Unorm, width / 2, height / 2);
-        tex.v = makeTexture(MTLPixelFormatR8Unorm, width / 2, height / 2);
-      } else {
-        tex.bgra = makeTexture(MTLPixelFormatBGRA8Unorm, width, height);
-      }
-    }
-    if ((isI420 && (!tex.y || !tex.u || !tex.v)) || (!isI420 && !tex.bgra)) {
-      return nullptr;
     }
     if (tex.frameId == frame.frameId && !needsCreate) {
       ++stats_.cacheHits;
-      return &tex;
+      return recordSourceRead(tex) ? &tex : nullptr;
     }
     const bool timed = core::RenderTickPhases::recordingMonitorDetail();
     const auto uploadStart = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const int slotIndex = acquireUploadSlot(tex);
+    if (slotIndex < 0) {
+      return nullptr;  // drawLayer falls back to a transient scratch upload
+    }
+    SourceSlot& slot = tex.slots[static_cast<size_t>(slotIndex)];
     if (isI420) {
       const uint8_t* yPlane = frame.i420->data();
       const uint8_t* uPlane = yPlane + static_cast<size_t>(width) * static_cast<size_t>(height);
       const uint8_t* vPlane =
           uPlane + static_cast<size_t>(width / 2) * static_cast<size_t>(height / 2);
-      uploadRegion(tex.y, yPlane, width, height, width);
-      uploadRegion(tex.u, uPlane, width / 2, height / 2, width / 2);
-      uploadRegion(tex.v, vPlane, width / 2, height / 2, width / 2);
+      uploadPlane(slot, 0, slot.y, yPlane, width, height, width, 1);
+      uploadPlane(slot, 1, slot.u, uPlane, width / 2, height / 2, width / 2, 1);
+      uploadPlane(slot, 2, slot.v, vPlane, width / 2, height / 2, width / 2, 1);
     } else {
-      uploadRegion(tex.bgra, frame.pixels->data(), width, height, frame.pixelStride);
+      uploadPlane(slot, 0, slot.bgra, frame.pixels->data(), width, height, frame.pixelStride, 4);
     }
+    slot.frameId = frame.frameId;
+    tex.fences[static_cast<size_t>(slotIndex)].writeSeq = ++sourceUploadSeq_;
+    tex.current = slotIndex;
+    tex.bgra = slot.bgra;
+    tex.y = slot.y;
+    tex.u = slot.u;
+    tex.v = slot.v;
     tex.frameId = frame.frameId;
     ++stats_.cachedUploads;
     // Charged to the pass that paid (the cache is per adapter, so the first
@@ -1547,8 +1598,185 @@ class MetalCompositor final : public ICompositor {
       core::RenderTickPhases::addMonitorDetailCurrent(core::RenderTickPhases::MonitorDetail::UploadCount, 1,
                                                       currentPass_);
     }
-    return &tex;
+    return recordSourceRead(tex) ? &tex : nullptr;
   }
+
+  // Records the pass being encoded as a reader of the source's current slot
+  // BEFORE the slot is bound, so the slot stays fenced until that command
+  // buffer completes. Returns false only if it cannot be fenced (then the
+  // caller must not bind it).
+  bool recordSourceRead(SourceTex& tex) {
+    if (tex.current < 0) return false;
+    if (passCommandBuffer_ == nil) return true;  // not inside a pass: nothing samples it
+    auto& fence = tex.fences[static_cast<size_t>(tex.current)];
+    if (fence.addReader(passCommandBuffer_, commandBufferDone)) return true;
+    // Eight passes still pending on one slot: wait for the oldest one that is
+    // not this (uncommitted) pass, then record.
+    for (size_t i = 0; i < fence.count; ++i) {
+      if (fence.readers[i] != passCommandBuffer_) {
+        [fence.readers[i] waitUntilCompleted];
+        ++sourceRingWaits_;
+        break;
+      }
+    }
+    return fence.addReader(passCommandBuffer_, commandBufferDone);
+  }
+
+  // The ring slot a new frame is written into, per the ownership rule
+  // (compositor/SourceUploadRing.h). -1 when no slot can be made or freed.
+  int acquireUploadSlot(SourceTex& tex) {
+    const auto choice =
+        compositor::chooseUploadSlot(tex.fences, tex.slotCount, tex.current, kSourceRingMaxSlots, commandBufferDone);
+    auto& fence = tex.fences[static_cast<size_t>(choice.slot)];
+    switch (choice.action) {
+      case compositor::UploadSlotAction::Write:
+        return choice.slot;
+      case compositor::UploadSlotAction::Grow:
+        if (!makeSourceSlot(tex, tex.slots[static_cast<size_t>(choice.slot)])) return -1;
+        tex.slotCount = choice.slot + 1;
+        fence = SourceFence{};
+        ++sourceRingGrows_;
+        return choice.slot;
+      case compositor::UploadSlotAction::Wait:
+        // Every slot is still being sampled. Wait for the GPU rather than tear
+        // a frame in flight. The pass being encoded cannot be waited on (it is
+        // not committed): that slot is skipped for a scratch upload instead.
+        for (size_t i = 0; i < fence.count; ++i) {
+          if (fence.readers[i] == passCommandBuffer_) return -1;
+        }
+        for (size_t i = 0; i < fence.count; ++i) [fence.readers[i] waitUntilCompleted];
+        fence.prune(commandBufferDone);
+        ++sourceRingWaits_;
+        if (sourceRingWaits_ == 1 || sourceRingWaits_ % 600 == 0) {
+          ::corevideo::core::nativeLogf("[compositor] source upload ring full: waited for the GPU (%llu waits)\n",
+                                        static_cast<unsigned long long>(sourceRingWaits_));
+        }
+        return choice.slot;
+    }
+    return -1;
+  }
+
+  static size_t alignUp(size_t value, size_t alignment) {
+    return alignment > 1 ? (value + alignment - 1) / alignment * alignment : value;
+  }
+
+  // One slot: a single shared buffer holding every plane, each plane a linear
+  // texture at an aligned offset and row pitch. Falls back to tiled textures
+  // (replaceRegion uploads) if the device refuses a linear texture.
+  bool makeSourceSlot(const SourceTex& tex, SourceSlot& slot) {
+    slot = SourceSlot{};
+    const MTLPixelFormat format = tex.isI420 ? MTLPixelFormatR8Unorm : MTLPixelFormatBGRA8Unorm;
+    const size_t bytesPerPixel = tex.isI420 ? 1 : 4;
+    const int planes = tex.isI420 ? 3 : 1;
+    const std::array<int, 3> planeWidth{tex.width, tex.width / 2, tex.width / 2};
+    const std::array<int, 3> planeHeight{tex.height, tex.height / 2, tex.height / 2};
+    for (int p = 0; p < planes; ++p) {
+      if (planeWidth[static_cast<size_t>(p)] <= 0 || planeHeight[static_cast<size_t>(p)] <= 0) return false;
+    }
+    std::array<id<MTLTexture>, 3> textures{};
+    if (!tiledSourceUploadsForced()) {
+      const size_t alignment = std::max<size_t>(1, [device_ minimumLinearTextureAlignmentForPixelFormat:format]);
+      size_t total = 0;
+      for (int p = 0; p < planes; ++p) {
+        const auto i = static_cast<size_t>(p);
+        slot.offset[i] = alignUp(total, alignment);
+        slot.rowBytes[i] = alignUp(static_cast<size_t>(planeWidth[i]) * bytesPerPixel, alignment);
+        total = slot.offset[i] + slot.rowBytes[i] * static_cast<size_t>(planeHeight[i]);
+      }
+      slot.buffer = [device_ newBufferWithLength:total options:MTLResourceStorageModeShared];
+      bool ok = slot.buffer != nil;
+      for (int p = 0; ok && p < planes; ++p) {
+        const auto i = static_cast<size_t>(p);
+        MTLTextureDescriptor* desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                               width:static_cast<NSUInteger>(planeWidth[i])
+                                                              height:static_cast<NSUInteger>(planeHeight[i])
+                                                           mipmapped:NO];
+        desc.usage = MTLTextureUsageShaderRead;
+        desc.storageMode = MTLStorageModeShared;
+        textures[i] = [slot.buffer newTextureWithDescriptor:desc offset:slot.offset[i] bytesPerRow:slot.rowBytes[i]];
+        ok = textures[i] != nil;
+        ++stats_.textureCreates;
+      }
+      if (!ok) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true))
+          ::corevideo::core::nativeLogf("[compositor] linear source textures unavailable; using tiled uploads\n");
+        slot = SourceSlot{};
+        textures = {};
+      }
+    }
+    if (!slot.buffer) {
+      for (int p = 0; p < planes; ++p) {
+        const auto i = static_cast<size_t>(p);
+        textures[i] = makeTexture(format, planeWidth[i], planeHeight[i]);
+        if (!textures[i]) return false;
+      }
+    }
+    if (tex.isI420) {
+      slot.y = textures[0];
+      slot.u = textures[1];
+      slot.v = textures[2];
+    } else {
+      slot.bgra = textures[0];
+    }
+    return true;
+  }
+
+  // Copies one plane into its slot: a memcpy into the linear buffer (one call
+  // when the pitches match, else per row), or replaceRegion for a tiled slot.
+  static void uploadPlane(SourceSlot& slot, size_t plane, id<MTLTexture> texture, const uint8_t* bytes, int width,
+                          int height, int stride, size_t bytesPerPixel) {
+    if (!slot.buffer) {
+      uploadRegion(texture, bytes, width, height, stride);
+      return;
+    }
+    auto* dst = static_cast<uint8_t*>(slot.buffer.contents) + slot.offset[plane];
+    const size_t dstPitch = slot.rowBytes[plane];
+    const size_t rowBytes = static_cast<size_t>(width) * bytesPerPixel;
+    const auto srcPitch = static_cast<size_t>(stride);
+    if (dstPitch == srcPitch && srcPitch == rowBytes) {
+      std::memcpy(dst, bytes, rowBytes * static_cast<size_t>(height));
+      return;
+    }
+    for (int row = 0; row < height; ++row) {
+      std::memcpy(dst + static_cast<size_t>(row) * dstPitch, bytes + static_cast<size_t>(row) * srcPitch, rowBytes);
+    }
+  }
+
+ public:
+  compositor::MetalSourceRingDiagnostics sourceRingDiagnosticsForTest(const std::string& participantId) {
+    compositor::MetalSourceRingDiagnostics out;
+    out.ringWaits = sourceRingWaits_;
+    out.ringGrows = sourceRingGrows_;
+    const auto it = sourceTextures_.find(participantId);
+    if (it == sourceTextures_.end()) return out;
+    auto& tex = it->second;
+    out.found = true;
+    out.slotCount = tex.slotCount;
+    out.currentSlot = tex.current;
+    out.linear = tex.slotCount > 0 && tex.slots[0].buffer != nil;
+    for (int i = 0; i < tex.slotCount; ++i) {
+      auto& fence = tex.fences[static_cast<size_t>(i)];
+      fence.prune(commandBufferDone);
+      out.slotFrameIds.push_back(tex.slots[static_cast<size_t>(i)].frameId);
+      out.slotPendingReaders.push_back(static_cast<int>(fence.count));
+    }
+    return out;
+  }
+
+  // Commits a command buffer that blocks this compositor's queue until the
+  // returned function is called (a deliberately slow GPU, for the ring tests).
+  std::function<void()> stallQueueForTest() {
+    if (!ensurePipeline()) return {};
+    id<MTLSharedEvent> event = [device_ newSharedEvent];
+    id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
+    [commandBuffer encodeWaitForEvent:event value:1];
+    [commandBuffer commit];
+    return [event]() { event.signaledValue = 1; };
+  }
+
+ private:
 
   // ZERO-COPY (N4): the decoder's IOSurface wrapped as the source texture, no
   // upload. The binding is leased to the current pass by bind(); the cache
@@ -2119,6 +2347,11 @@ class MetalCompositor final : public ICompositor {
   IdentifiedVcamFrameSink identifiedVcamSink_;
 #endif
   std::unordered_map<std::string, SourceTex> sourceTextures_;
+  // Task 9b source upload ring (render thread): the write sequence that orders
+  // slots by age, and how often the ring had to grow or wait for the GPU.
+  uint64_t sourceUploadSeq_ = 0;
+  uint64_t sourceRingWaits_ = 0;
+  uint64_t sourceRingGrows_ = 0;
   std::unique_ptr<MetalGradePreview> gradePreview_ = MetalGradePreview::create();
   CompositorSourceTexStats stats_;
   // Task 9 instrumentation. The pass renderPassInto is drawing (tags uploads
@@ -2160,6 +2393,20 @@ std::unique_ptr<ICompositor> createMetalCompositor() {
 
 }  // namespace corevideo::modules
 
+namespace corevideo::compositor {
+
+MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor& compositor, const std::string& participantId) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->sourceRingDiagnosticsForTest(participantId) : MetalSourceRingDiagnostics{};
+}
+
+std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->stallQueueForTest() : std::function<void()>{};
+}
+
+}  // namespace corevideo::compositor
+
 #else  // gate
 
 #include <memory>
@@ -2173,5 +2420,13 @@ std::unique_ptr<ICompositor> createMetalCompositor() {
 }
 
 }  // namespace corevideo::modules
+
+#include "compositor/MetalCompositorTestHooks.h"
+
+namespace corevideo::compositor {
+void setMetalTiledSourceUploadsForTest(bool) {}
+MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor&, const std::string&) { return {}; }
+std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor&) { return {}; }
+}  // namespace corevideo::compositor
 
 #endif  // !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_METAL

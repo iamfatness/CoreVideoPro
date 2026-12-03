@@ -1200,6 +1200,8 @@ if(BUILD_TESTING)
     target_sources(corevideo-native-tests PRIVATE tests/MetalBackdropBlurTest.mm)
     set_source_files_properties(tests/MetalBackdropBlurTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Zero-copy IOSurface media frames into the Metal compositor (N4).
+    # Task 9b source upload ring: the ownership rule (pure) and the Metal ring.
+    target_sources(corevideo-native-tests PRIVATE tests/SourceUploadRingTest.cpp tests/MetalSourceRingTest.cpp)
     target_sources(corevideo-native-tests PRIVATE tests/MetalZeroCopyTest.mm tests/MetalEncoderExportTest.mm)
     set_source_files_properties(tests/MetalZeroCopyTest.mm tests/MetalEncoderExportTest.mm
       PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
