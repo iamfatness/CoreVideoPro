@@ -154,12 +154,12 @@ struct AudioStrip: Identifiable, Equatable {
     var gainReductionDb = 0.0
 }
 
-// Show-input slot (inputs 1–10): the operator's stable mapping from "what's
+// Show-input slot (inputs 1–16): the operator's stable mapping from "what's
 // plugged in" to production slots — the ShowInputSlot model from the Windows
 // shell (docs/routing-ux-spec.md tab 1). Slots are the AUTHORITY for show
 // membership; assignedIds/multiview/scenes derive from them.
 struct ShowInputSlot: Identifiable, Equatable {
-    var id: Int                 // 1...10 (var only so a drag-swap can renumber)
+    var id: Int                 // 1...16 (var only so a drag-swap can renumber)
     var kind = "unassigned"     // unassigned | zoom | capture | media (sourceId = bin asset id)
     var sourceId = ""           // participant id or capture device id
     var name = ""               // editable display name
@@ -2455,9 +2455,9 @@ final class AppModel: ObservableObject {
     /// and still need a connect once the core lists them.
     var captureReconnectPending: Set<String> = []
 
-    // ── show-input slots (inputs 1–10, the Sources patch bay) ────────────────
+    // ── show-input slots (inputs 1–16, the Sources patch bay) ────────────────
 
-    @Published var slots: [ShowInputSlot] = (1...10).map { ShowInputSlot(id: $0) } {
+    @Published var slots: [ShowInputSlot] = (1...ShowInputAssignmentLaw.slotCount).map { ShowInputSlot(id: $0) } {
         didSet { slotsDidChange(from: oldValue) }
     }
     /// TEST-ONLY: receives every slot-write line. Set only by ShellTests.
@@ -2870,7 +2870,8 @@ final class AppModel: ObservableObject {
     /// Why the chosen folder was refused or not used ("" = fine).
     @Published var recordingFolderWarning = ""
     @Published var recordPrefix = "show"
-    @Published var multiviewTileCount = 10  // ATEM-style 10-way wall
+    // Every input on the wall (Windows default MaxMultiviewBoxes = 16, owner ruling 2026-11-13).
+    @Published var multiviewTileCount = ShowInputAssignmentLaw.slotCount
 
     // PROGRAM COLOR GRADE. The core has always accepted `set-color-grade`
     // (exposure/contrast/saturation/temperature, each clamped) and the Metal

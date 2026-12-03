@@ -96,7 +96,7 @@ extension ShellTests {
             expect(false, "contracts/control.platforms.json is readable from the checkout"); return
         }
         // Each slice updates this number: RC1 13, after RC2 25, after RC3 36.
-        expectEqual(fileSupported.count, 50, "supported rows in the platform file (Phase 2: +audio.masterLimiter.set, +3 media.rundown; quick wins: +audio.zoomMode.set, +automation.autoAssignInputs.set; RC7: +srt.configure, +4 multiview.show*, +2 scene routes, +restoreStarters)")
+        expectEqual(fileSupported.count, 52, "supported rows in the platform file (Phase 2: +audio.masterLimiter.set, +3 media.rundown; quick wins: +audio.zoomMode.set, +automation.autoAssignInputs.set; RC7: +srt.configure, +4 multiview.show*, +2 scene routes, +restoreStarters, +2 transport.ndi.*)")
         expectEqual(AppModelControlSurface.supportedActionIds, fileSupported,
                     "the dispatcher's ids equal the platform file's supported rows (Windows SupportedActionIds twin)")
         expectEqual(Set(ControlCatalog.actions.map(\.id)), fileSupported,
@@ -143,7 +143,7 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 60, "110 - 50 unavailable ids checked (each slice updates this)")
+        expectEqual(checked, 58, "110 - 52 unavailable ids checked (each slice updates this)")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")
@@ -168,7 +168,7 @@ extension ShellTests {
         expectEqual(response.status, 200, "GET /manifest")
         expect(NSDictionary(dictionary: json(response.body)).isEqual(to: expected),
                "GET /manifest is the shared file with only the Mac-supported actions and feedback fields")
-        expectEqual(supportedFields.count, 23, "quick wins: twenty-three feedback fields, +autoAssignInputs (each slice updates this)")
+        expectEqual(supportedFields.count, 24, "RC7: twenty-four feedback fields, +ndi (each slice updates this)")
         for retired in ["automation.magic", "automation.toggle", "automation.autoTake.set"] {
             expect(!response.body.contains(retired), "retired \(retired) is not advertised")
         }
@@ -308,7 +308,7 @@ extension ShellTests {
                 return supported.contains(row) ? ControlOscMessage(address: ControlOscAddressMap.stateAddress(field), args: [arg(a)]) : nil
             }
             expectEqual(ControlOscFeedback.encode(feedback["state"] as? [String: Any] ?? [:]), want, "osc feedback lines (Windows order, supported rows)")
-            expectEqual(want.count, 27, "quick wins: 19 scalar lines (+autoAssignInputs) + 8 input lines")
+            expectEqual(want.count, 28, "RC7: 20 scalar lines (+ndi) + 8 input lines")
             ran += 1
         }
         // OSC `f` arrives as Float (D14); coercion follows Windows' float cases.
@@ -726,7 +726,8 @@ extension ShellTests {
         expectEqual(state["automationOn"] as? Bool, false, "scene automation is retired: false")
         for field in ControlCatalog.feedbackFields {
             // input/{slot}/* are the rows of `inputs` (Windows ControlState.Inputs).
-            let key = field.hasPrefix("input/") ? "inputs" : field
+            // `ndi` is Windows ControlState.NdiOutputOn (OscFeedback.cs:20).
+            let key = field.hasPrefix("input/") ? "inputs" : (field == "ndi" ? "ndiOutputOn" : field)
             expect(state[key] != nil, "advertised feedback field \(field) is published")
         }
     }
