@@ -81,6 +81,9 @@ struct PersistedLayer: Codable, Equatable {
     // Add overlay (Tier 0.14): a layer bound to a media-bin still. Optional so
     // the synthesized decoder keeps older files (absent = a slot layer).
     var mediaAssetId: String?
+    /// Windows WorkspaceAuthored: the operator placed or edited this layer. Absent in older
+    /// files = false (automatic), so a saved show keeps its on-air behaviour on update.
+    var workspaceAuthored: Bool?
 }
 
 /// One show-input slot assignment (Windows ShowInputSlotRecord,
@@ -172,6 +175,8 @@ extension PersistedLayer {
         fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? d.fitMode
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
         mediaAssetId = try c.decodeIfPresent(String.self, forKey: .mediaAssetId)
+        // Strict: it decides whether one person may fill two layers on air.
+        workspaceAuthored = try c.decodeIfPresent(Bool.self, forKey: .workspaceAuthored)
     }
 }
 
@@ -439,7 +444,8 @@ struct ShellPrefs: Codable, Equatable {
         tiles.nameEachTile = true
         p.scenes = [
             PersistedScene(id: "s", name: "S", layout: "duo", backgroundAssetId: "bg-1", layers: [
-                PersistedLayer(id: "l1", slotId: 2, x: 0.1, y: 0.2, width: 0.4, height: 0.5, fitMode: "fit", opacity: 0.9),
+                PersistedLayer(id: "l1", slotId: 2, x: 0.1, y: 0.2, width: 0.4, height: 0.5, fitMode: "fit", opacity: 0.9,
+                               workspaceAuthored: true),
                 PersistedLayer(id: "l2", slotId: nil, x: 0.6, y: 0.7, width: 0.25, height: 0.2, fitMode: "fill", opacity: 1,
                                mediaAssetId: "still-1"),
                 // Every layer target kind this build writes (role, screen share).
@@ -564,7 +570,7 @@ struct ShellPrefs: Codable, Equatable {
     // Strict (wrong type = damage):
     //   - version, joinMeetingId, displayName, streamUrl
     //   - scenes: id, layout, background; layers: id, slot, target (roleId, follow), media
-    //     asset, x/y/width/height, fit, opacity; the whole Tiles object (wall, overrides,
+    //     asset, x/y/width/height, fit, opacity, workspaceAuthored (missing = false); the whole Tiles object (wall, overrides,
     //     membership, look). A missing roleId / follow means the old target (slot, else
     //     active speaker), so files that carry only slotId load unchanged. An unknown
     //     roleId / follow STRING (a newer version's) is kept verbatim, renders blank with

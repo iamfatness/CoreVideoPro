@@ -185,7 +185,9 @@ extension AppModel {
             id: "\(sceneId)-overlay-\(scenes[index].layers.count)-\(UUID().uuidString.prefix(8))",
             slotId: slotId, target: roleTarget, x: rect.x, y: rect.y, width: rect.w, height: rect.h,
             fitMode: mediaAssetId == nil ? "fill" : "fit", opacity: 1, mediaAssetId: mediaAssetId)
-        scenes[index].layers.append(layer)   // last = top-most
+        var placed = layer
+        placed.workspaceAuthored = true   // the operator placed it (Windows BuildAddedSourceRoute)
+        scenes[index].layers.append(placed)   // last = top-most
         ShellLog.write("overlay: added scene=\(sceneId) source=\(label) placement=\(placement)")
         studioCommandStatus = "\(label) overlay added to \(scenes[index].name) "
             + "(\(OverlayPlacementPolicy.label(placement))) - drag or use Edit layout to fine-tune"

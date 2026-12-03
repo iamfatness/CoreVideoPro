@@ -86,6 +86,7 @@ extension AppModel {
               scenes[sceneIndex].layers.indices.contains(layerIndex) else { return }
         scenes[sceneIndex].layers[layerIndex].target = .activeSpeaker   // drops preservedTarget
         scenes[sceneIndex].layers[layerIndex].mediaAssetId = clipId
+        scenes[sceneIndex].layers[layerIndex].workspaceAuthored = true   // an operator-placed media route
     }
 
     /// Windows CheckVoltRundownPreview: nil when Take may run.

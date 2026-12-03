@@ -137,6 +137,10 @@ struct SceneLayer: Identifiable, Equatable {
     /// spelling): a downgrade or an older build then re-saves what a newer one wrote.
     /// Dropped the moment the operator picks a target (`target`'s didSet).
     var preservedTarget: LayerTargetTriple? = nil
+    /// Windows SourceRoute.WorkspaceAuthored: the operator placed this layer or edited its
+    /// target or rect (never true for a layer the editor merely materialized from the layout
+    /// preset). Persisted; an older file reads false, so a saved show does not change.
+    var workspaceAuthored = false
     /// What a save writes for the target.
     var persistedTarget: LayerTargetTriple {
         if let preservedTarget { return preservedTarget }
@@ -149,17 +153,20 @@ struct SceneLayer: Identifiable, Equatable {
         var l = SceneLayer(id: newId, target: target, x: x, y: y, width: width, height: height,
                            fitMode: fitMode, opacity: opacity, mediaAssetId: mediaAssetId)
         l.preservedTarget = preservedTarget
+        l.workspaceAuthored = workspaceAuthored
         return l
     }
 
     /// A restored layer: the target the keys resolve to, plus the keys themselves when the
     /// target alone would not write them back.
     static func restoring(id: String, triple: LayerTargetTriple, x: Double, y: Double, width: Double,
-                          height: Double, fitMode: String, opacity: Double, mediaAssetId: String?) -> SceneLayer {
+                          height: Double, fitMode: String, opacity: Double, mediaAssetId: String?,
+                          workspaceAuthored: Bool = false) -> SceneLayer {
         let target = LayerTarget(slotId: triple.slotId, follow: triple.follow, roleId: triple.roleId)
         var l = SceneLayer(id: id, target: target, x: x, y: y, width: width, height: height,
                            fitMode: fitMode, opacity: opacity, mediaAssetId: mediaAssetId)
         if l.persistedTarget != triple { l.preservedTarget = triple }
+        l.workspaceAuthored = workspaceAuthored
         return l
     }
 
@@ -1141,7 +1148,8 @@ final class AppModel: ObservableObject {
                                               width: layer.width, height: layer.height,
                                               fitMode: layer.fitMode,
                                               opacity: layer.opacity,
-                                              mediaAssetId: layer.mediaAssetId)
+                                              mediaAssetId: layer.mediaAssetId,
+                                              workspaceAuthored: layer.workspaceAuthored ? true : nil)
                            },
                            tiles: scene.tiles?.persisted)
         }
@@ -1360,7 +1368,8 @@ final class AppModel: ObservableObject {
                                         x: layer.x, y: layer.y,
                                         width: layer.width, height: layer.height,
                                         fitMode: layer.fitMode, opacity: layer.opacity,
-                                        mediaAssetId: layer.mediaAssetId)
+                                        mediaAssetId: layer.mediaAssetId,
+                                        workspaceAuthored: layer.workspaceAuthored ?? false)
                          },
                          backgroundAssetId: saved.backgroundAssetId,
                          tiles: Self.restoredTiles(saved))
@@ -2832,11 +2841,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// "7 (Dana)" for the role log.
-    private func roleLogName(_ id: String) -> String {
-        let name = roster.first { $0.id == id }?.name ?? ""
-        return name.isEmpty ? id : "\(id) (\(name))"
-    }
+    /// The role log names participants by id only: the log goes into support bundles and
+    /// guest display names are personal data.
+    private func roleLogName(_ id: String) -> String { id }
 
     /// One ShellLog line per role whose holder changed (like slot-write).
     private func logRoleChanges(from before: [String: String], reason: String) {
@@ -2886,8 +2893,10 @@ final class AppModel: ObservableObject {
 
     /// The sentence for taking a role holder off a slot: they stay on air through the role.
     func roleHolderStaysOnAirNotice(_ slot: ShowInputSlot) -> String? {
-        guard slot.kind == "zoom", let role = productionRoles.byParticipant[slot.sourceId] else { return nil }
-        let name = slot.name.isEmpty ? (roster.first { $0.id == slot.sourceId }?.name ?? slot.sourceId) : slot.name
+        guard slot.kind == "zoom", let role = productionRoles.byParticipant[slot.sourceId],
+              !scenesUsingRole(role).isEmpty else { return nil }   // nothing keeps them on air
+        let rosterName = roster.first { $0.id == slot.sourceId }?.name ?? ""
+        let name = !slot.name.isEmpty ? slot.name : (!rosterName.isEmpty ? rosterName : "This guest")
         let label = ProductionRoles.label(role)
         return "\(name) still holds the \(label) role, so layers that target \(label) keep showing them. "
             + "Clear the role under Zoom feed health to take them off."
@@ -4199,7 +4208,7 @@ final class AppModel: ObservableObject {
                     // A still that left the bin sends nothing: the core warns
                     // on every sync about an id that arrives without a path.
                     guard let asset = mediaAssets.first(where: { $0.id == assetId }) else { return nil }
-                    return [
+                    var media: JSONObject = [
                         "routeId": "\(sceneId)-layer-\(index)", "mode": "fixed", "audioRole": "mix",
                         "fitMode": layer.fitMode, "opacity": max(0, min(1, layer.opacity)),
                         "zIndex": index,
@@ -4207,8 +4216,9 @@ final class AppModel: ObservableObject {
                         "mediaAssetKind": asset.kind, "mediaAssetPath": asset.filePath,
                         "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(asset.kind),
                         "rect": ["x": layer.x, "y": layer.y, "width": layer.width, "height": layer.height],
-                        "workspaceAuthored": true,   // like every edited-canvas route (below)
                     ]
+                    if layer.workspaceAuthored { media["workspaceAuthored"] = true }   // an operator-placed media layer
+                    return media
                 }
                 // Exhaustive, no default and no pre-seeded mode: a new LayerTarget case fails to
                 // compile here instead of falling through to the active speaker.
@@ -4245,14 +4255,19 @@ final class AppModel: ObservableObject {
                     // A target kind a newer version wrote: blank, the card's warning names it.
                     route = blankRoute()
                 }
-                // Every edited-canvas layer is operator-authored: it exists only once the
-                // operator opens or edits the canvas, adds a layer or cues onto one. Windows
-                // marks routes the operator placed or edited WorkspaceAuthored
-                // (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377) and sends
-                // it (StudioViewModel.cs:9457); a role route keeps its route's flag
-                // (StudioViewModel.cs:14044-14057). So a role layer and its holder's own slot
-                // layer both show the person instead of the core blanking one.
-                route.workspaceAuthored = true
+                // Windows marks the routes the operator placed or edited WorkspaceAuthored
+                // (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377) and sends it
+                // (StudioViewModel.cs:9457); a role route keeps its route's flag
+                // (StudioViewModel.cs:14044-14057). The core then lets one person fill two
+                // layers (a role layer and the holder's own slot layer) instead of blanking one.
+                // Only for a target that binds a chosen source: a follow-speaker box duplicating
+                // a fixed box is never deliberate, so it stays automatic (the core keeps blanking
+                // that duplicate), as do the blank share and unsupported routes. A layer the
+                // editor merely materialized from the preset is not authored.
+                switch layer.target {
+                case .slot, .role: route.workspaceAuthored = layer.workspaceAuthored
+                case .activeSpeaker, .screenShare, .unsupported: route.workspaceAuthored = false
+                }
                 var json = route.json
                 json["fitMode"] = layer.fitMode
                 json["opacity"] = max(0, min(1, layer.opacity))
@@ -4329,7 +4344,15 @@ final class AppModel: ObservableObject {
         guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
               let layerIndex = scenes[sceneIndex].layers
                   .firstIndex(where: { $0.id == layerId }) else { return }
+        let before = scenes[sceneIndex].layers[layerIndex]
         apply(&scenes[sceneIndex].layers[layerIndex])
+        let after = scenes[sceneIndex].layers[layerIndex]
+        // Windows marks a route WorkspaceAuthored when the operator edits its rect
+        // (SceneCanvasLayerViewModel.cs:97/377); the Mac also counts a target pick.
+        if before.target != after.target || before.x != after.x || before.y != after.y
+            || before.width != after.width || before.height != after.height {
+            scenes[sceneIndex].layers[layerIndex].workspaceAuthored = true
+        }
         if sync { syncScenes() }
     }
 
@@ -4338,9 +4361,11 @@ final class AppModel: ObservableObject {
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
         ensureLayers(for: sceneId)
         let count = scenes[index].layers.count
-        scenes[index].layers.append(SceneLayer(
+        var added = SceneLayer(
             id: "\(sceneId)-layer-\(count)-\(Int(Date().timeIntervalSince1970))",
-            slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4))
+            slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4)
+        added.workspaceAuthored = true   // Windows BuildAddedSourceRoute (SceneRoutingService.cs:109)
+        scenes[index].layers.append(added)
         syncScenes()
     }
 
@@ -6564,9 +6589,11 @@ final class AppModel: ObservableObject {
         ensureLayers(for: sceneId)
         var free = 0
         while scenes[index].layers.contains(where: { $0.id == "\(sceneId)-layer-\(free)" }) { free += 1 }
-        scenes[index].layers.append(SceneLayer(
+        var cued = SceneLayer(
             id: "\(sceneId)-layer-\(free)", slotId: nil, x: 0, y: 0, width: 1, height: 1,
-            fitMode: "fill", opacity: 1, mediaAssetId: asset.id))
+            fitMode: "fill", opacity: 1, mediaAssetId: asset.id)
+        cued.workspaceAuthored = true   // an operator-placed media layer
+        scenes[index].layers.append(cued)
         syncScenes()
         mediaStatus = asset.isStillImage
             ? "\(asset.name) cued in Preview; Take to show it on Program"

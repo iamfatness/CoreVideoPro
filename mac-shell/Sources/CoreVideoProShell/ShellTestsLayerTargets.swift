@@ -50,6 +50,10 @@ extension ShellTests {
             ("layer-target/lower-third-names-role-holder", testTheLowerThirdNamesARoleHolderOnProgram),
             ("layer-target/scenes-using-role-ignores-case", testScenesUsingRoleIgnoresCase),
             ("layer-target/operator-text", testTheOperatorTextSaysLayerAndIsNeverEmpty),
+            // Review of 04efc1229.
+            ("layer-target/untouched-follow-speaker-is-not-authored", testAnUntouchedFollowSpeakerCellIsNotAuthored),
+            ("layer-target/opening-the-editor-changes-no-route", testOpeningTheEditorChangesNoRoutePayload),
+            ("layer-target/workspace-authored-persists", testWorkspaceAuthoredPersistsStrictly),
         ]
     }
 
@@ -526,21 +530,83 @@ extension ShellTests {
     /// (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377, StudioViewModel.cs:9457,
     /// MediaCoreCommandBuilder.cs:282) and the core then lets one person fill two layers
     /// (MediaCore.cpp:4890). Every Mac edited-canvas layer is operator-authored.
+    // Rule changed by the review of 04efc1229: only a layer the operator placed or edited is
+    // authored (Windows: the route the operator adds or moves), and only when its target binds
+    // a chosen source (slot, role, media). Follow-speaker, screen share and unsupported never.
     @MainActor static func testEditedCanvasRoutesAreWorkspaceAuthored() {
         let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: [:])
         var slot = ShowInputSlot(id: 1)
         slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
         model.slots[0] = slot
-        model.setLayers("d", [SceneLayer(id: "d-layer-0", slotId: 1), SceneLayer(id: "d-layer-1", target: .role("host"))])
+        model.setLayers("d", [SceneLayer(id: "d-layer-0"), SceneLayer(id: "d-layer-1")])
+        model.updateLayer(sceneId: "d", layerId: "d-layer-0") { $0.target = .slot(1) }      // operator picks Input 1
+        model.updateLayer(sceneId: "d", layerId: "d-layer-1") { $0.target = .role("host") } // and Host
         model.setParticipantRole("7", role: "host")
         let routes = model.buildRoutes(for: "d")
         expectEqual(routes.map { $0["participantId"] as? String }, ["7", "7"], "Dana is on both layers")
         expectEqual(routes.map { $0["workspaceAuthored"] as? Bool }, [true, true],
-                    "both are operator-authored, so the core shows the same person twice instead of blanking one")
-        model.setLayers("e", everyTarget.enumerated().map { SceneLayer(id: "e-\($0.offset)", target: $0.element) })
-        expect(model.buildRoutes(for: "e").allSatisfy { $0["workspaceAuthored"] as? Bool == true }, "every edited-canvas target kind")
+                    "both chosen by the operator, so the core shows the same person twice instead of blanking one")
+        // Explicit picks that bind no chosen source stay unflagged.
+        model.setLayers("e", [SceneLayer(id: "e-0", slotId: 1), SceneLayer(id: "e-1"), SceneLayer(id: "e-2"), SceneLayer(id: "e-3")])
+        model.updateLayer(sceneId: "e", layerId: "e-1") { $0.target = .activeSpeaker }
+        model.updateLayer(sceneId: "e", layerId: "e-2") { $0.target = .screenShare }
+        model.updateLayer(sceneId: "e", layerId: "e-3") { $0.target = .unsupported("spotlight") }
+        model.updateLayer(sceneId: "e", layerId: "e-0") { $0.x = 0.5 }   // a moved slot layer (Windows rect edit)
+        expectEqual(model.buildRoutes(for: "e").map { $0["workspaceAuthored"] as? Bool }, [true, nil, nil, nil],
+                    "a moved slot layer is authored; follow-speaker (a box duplicating a fixed box is never deliberate), share and unsupported are not")
         let preset = model.buildRoutes(for: "two-up")
         expect(!preset.isEmpty && preset.allSatisfy { $0["workspaceAuthored"] == nil }, "a layout-preset scene stays automatic")
+    }
+
+    /// (a) The current speaker in a fixed slot layer plus an untouched follow-speaker cell:
+    /// neither route is flagged, so the core still refuses the duplicate as before this branch.
+    @MainActor static func testAnUntouchedFollowSpeakerCellIsNotAuthored() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: [:])
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.ensureLayers(for: "two-up")   // opening the editor: Input 1 + a follow-speaker cell
+        let layers = model.scenes.first { $0.id == "two-up" }?.layers ?? []
+        expectEqual(layers.map(\.target), [.slot(1), .activeSpeaker], "the preset cells")
+        let routes = model.buildRoutes(for: "two-up")
+        expectEqual(routes.map { $0["mode"] as? String }, ["fixed", "active-speaker"], "fixed Dana + follow speaker")
+        expect(routes.allSatisfy { $0["workspaceAuthored"] == nil }, "neither is authored: the core blanks a duplicate speaker as before")
+    }
+
+    /// (b) Opening the editor materializes the preset cells as layers; the wire must not
+    /// change. Unfilled cells follow the active speaker on both paths (existing behaviour).
+    @MainActor static func testOpeningTheEditorChangesNoRoutePayload() {
+        for inShowCount in [2, 1] {
+            let model = AppModel.forLayerTargetTests(roster: [("7", "Dana"), ("8", "Jordan")], roles: [:])
+            for i in 0..<inShowCount {
+                var slot = ShowInputSlot(id: i + 1)
+                slot.kind = "zoom"; slot.sourceId = ["7", "8"][i]; slot.name = ["Dana", "Jordan"][i]; slot.inShow = true
+                model.slots[i] = slot
+            }
+            func wire() -> [String] {
+                model.buildRoutes(for: "two-up").map { route in
+                    var r = route; r["routeId"] = nil   // the id spelling differs by path (pre-existing)
+                    let data = (try? JSONSerialization.data(withJSONObject: r, options: [.sortedKeys])) ?? Data()
+                    return String(decoding: data, as: UTF8.self)
+                }
+            }
+            let before = wire()
+            model.ensureLayers(for: "two-up")
+            expectEqual(wire(), before, "\(inShowCount) of 2 cells filled: opening the editor changes no route")
+        }
+    }
+
+    @MainActor static func testWorkspaceAuthoredPersistsStrictly() {
+        let (model, status) = modelFromLayerFile(#"{"id":"s1-layer-0","slotId":2,"workspaceAuthored":true}"#)
+        expectEqual(status, .loaded, "loads")
+        expectEqual(model.scenes.first { $0.id == "s1" }?.layers.first?.workspaceAuthored, true, "restored")
+        expectEqual(model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first?.workspaceAuthored, true, "re-saved")
+        let (old, _) = modelFromLayerFile(#"{"id":"s1-layer-0","slotId":2}"#)
+        expectEqual(old.scenes.first { $0.id == "s1" }?.layers.first?.workspaceAuthored, false,
+                    "an older file is automatic, so a saved show does not change on update")
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite(#"{"version":1,"scenes":[{"id":"s1","layers":[{"id":"l1","workspaceAuthored":"yes"}]}]}"#, path)
+        expectEqual(ShellPrefs.loadWithResult(path: path).status, .damaged, "a wrong-typed flag is damage")
     }
 
     @MainActor static func testRoleChangesAndHolderReResolvesAreLogged() {
@@ -548,23 +614,25 @@ extension ShellTests {
         model.applyZoomForTesting(people(["7", "8"]))
         ShellLog.harnessLines.removeAll()
         model.setParticipantRole("7", role: "host")
-        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host -> 7 (Guest 7)") && $0.contains("by=operator") },
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host -> 7 by=operator") && $0.contains("by=operator") },
                "an assignment is logged: \(ShellLog.harnessLines)")
         model.setParticipantRole("8", role: "host")
-        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host 7 (Guest 7) -> 8 (Guest 8)") }, "a move is logged")
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host 7 -> 8 by=operator") }, "a move is logged")
         model.applyZoomForTesting(people(["7"]))   // the holder leaves
         expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host layers now show nobody") && $0.contains("by=holder-left") },
                "a holder leaving changes the role route and is logged: \(ShellLog.harnessLines)")
         model.applyZoomForTesting(people(["7", "8"]))   // and returns
-        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host layers now show 8 (Guest 8)") && $0.contains("by=holder-returned") },
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host layers now show 8 by=") && $0.contains("by=holder-returned") },
                "a holder returning is logged")
         model.clearRole("host")
-        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host 8 (Guest 8) -> none") && $0.contains("by=operator-clear") },
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host 8 -> none") && $0.contains("by=operator-clear") },
                "a clear is logged")
         model.setParticipantRole("7", role: "reader")
         model.applyZoomForTesting(["meetingState": "idle", "participants": [JSONObject](), "rosterRevision": 9])
         expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: all roles cleared") && $0.contains("by=roster-empty") },
                "roles cleared with the roster are logged")
+        expect(!ShellLog.harnessLines.contains { $0.hasPrefix("role:") && $0.contains("Guest") },
+               "no guest display name in a role log line (support bundles)")
     }
 
     @MainActor static func testRoleHoldersAreListedAndClearableFromSources() {
@@ -598,6 +666,18 @@ extension ShellTests {
         model.slots[0] = slot
         model.unassignSlot(1)
         expect(!model.sourcesStatus.contains("still holds"), "no role, no sentence")
+        // A role no scene uses: no sentence (nothing keeps them on air).
+        model.setParticipantRole("7", role: "reader")
+        model.slots[0] = slot
+        model.unassignSlot(1)
+        expect(!model.sourcesStatus.contains("still holds"), "a role no scene uses: no sentence")
+        // A guest with no name is never shown by raw id.
+        model.setParticipantRole("7", role: "host")
+        var nameless = slot; nameless.name = ""
+        model.roster = [RosterParticipant.forTests(id: "7", name: "")]
+        model.slots[0] = nameless
+        model.unassignSlot(1)
+        expect(model.sourcesStatus.hasPrefix("This guest still holds the Host role"), "falls back to This guest: \(model.sourcesStatus)")
     }
 
     @MainActor static func testAVoltClipRetargetsTheLayerDeliberately() {
