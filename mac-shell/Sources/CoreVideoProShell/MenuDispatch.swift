@@ -105,6 +105,8 @@ extension AppModel {
         func refuse(_ text: String) { showMenuRefusal(text, for: action, origin: origin, window: window) }
         if let promise = item.promise, !menuPromiseHolds(promise, for: action) {
             ShellLog.write("menu: refused, changed since the menu opened: \(Self.promiseLog(promise)) window=\(window)")
+            // A slot re-seated meanwhile says so in the same words as Send to Preview and ISO record.
+            if case .source(let slot, _) = promise { return refuse(SourceMenu.sourceChangedReason(slot: slot)) }
             return refuse(Self.menuPromiseChanged)
         }
         if item.confirm {

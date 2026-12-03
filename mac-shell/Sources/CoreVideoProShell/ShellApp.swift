@@ -924,21 +924,21 @@ struct MultiviewerCanvas: View {
                                     }
                                 }
                         }
+                        // Windows ShowMultiviewHost ClockChrome: ONE clock, top-right of the multiview
+                        // picture, whatever the layout (so Grid has one too). Pop-out only; the main
+                        // view's clock is in the header. On the picture, never in a bar.
+                        if Self.showsCanvasClock(isPopout: isPopout, overlays: model.multiviewOverlays) {
+                            MultiviewClockBadge(text: model.clockText)
+                                .padding(10)
+                                .frame(width: picture.width, height: picture.height, alignment: .topTrailing)
+                                .allowsHitTesting(false)
+                        }
                     }
                     .frame(width: picture.width, height: picture.height, alignment: .topLeading)
                     .coordinateSpace(name: "multiview")
                     .offset(x: picture.minX, y: picture.minY)
                 }
                 .onAppear { model.openSourceGradeWindow = { openWindow(id: PopoutWindow.sourceGrade, value: $0) } }
-                // Windows ShowMultiviewHost ClockChrome: ONE clock, top-right of the whole
-                // multiview, whatever the layout (so Grid has one too). Pop-out only; the
-                // main view's clock is in the header.
-                if Self.showsCanvasClock(isPopout: isPopout, overlays: model.multiviewOverlays) {
-                    MultiviewClockBadge(text: model.clockText)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .allowsHitTesting(false)
-                }
                 if MultiviewEmptyStatePolicy.showAssignmentGuidance(
                     tileCount: model.multiviewTiles.count,
                     multiviewSurfaceId: model.multiviewSurfaceId) {

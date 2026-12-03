@@ -299,6 +299,8 @@ enum MenuPromise: Equatable {
     case toggled(Bool)
     /// Preview held this scene (and, for a one-up, this source): Take never takes something the menu did not show.
     case preview(sceneId: String, sourceKey: String?)
+    /// The source a slot held (Rename, Grade…): a slot re-seated meanwhile is not acted on.
+    case source(slot: Int, sourceKey: String)
 }
 
 @MainActor
@@ -331,6 +333,7 @@ extension AppModel {
         case .layer(let sceneId, let layerId, let source): return "layer scene=\(sceneId) layer=\(layerId) source=\(source)"
         case .toggled(let shown): return "toggle shown=\(shown)"
         case .preview(let sceneId, let sourceKey): return "take scene=\(sceneId) source=\(sourceKey ?? "none")"
+        case .source(let slot, let sourceKey): return "source slot=\(slot) key=\(sourceKey)"
         }
     }
 
@@ -349,6 +352,7 @@ extension AppModel {
         case .preview(let sceneId, let sourceKey):
             guard previewSceneId == sceneId else { return false }
             return Self.isSoloScene(sceneId) ? soloCueByScene[sceneId]?.sourceKey == sourceKey : true
+        case .source(let slot, let sourceKey): return slotHolds(slot, sourceKey: sourceKey)
         }
     }
 }

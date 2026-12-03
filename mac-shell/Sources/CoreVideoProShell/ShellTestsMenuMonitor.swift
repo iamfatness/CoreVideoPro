@@ -36,6 +36,8 @@ extension ShellTests {
             ("menu-monitor/r1-remove-action-carries-the-layer-id", testR1RemoveCarriesLayerId),
             ("menu-monitor/r1-blank-layer-never-wins-the-hit", testR1BlankLayerNeverWins),
             ("menu-monitor/r1-stale-refusal-logs-ids", testR1StaleRefusalLogsIds),
+            ("menu-monitor/r2-pop-out-clock-on-the-picture", testR2ClockOnPicture),
+            ("menu-monitor/r2-rename-and-grade-follow-the-source", testR2RenameGradeFollowSource),
         ]
     }
 
@@ -1056,5 +1058,58 @@ extension ShellTests {
         expect(stale.first?.contains("scene=s1") == true, "with the scene id (\(stale.first ?? ""))")
         expect(!lines.joined().contains("Dana") && !lines.joined().contains("Camera A"), "never a guest name")
         expectEqual(takes, 0, "and nothing was taken")
+    }
+
+    // ── Review round 2 ───────────────────────────────────────────────────────
+
+    /// The pop-out's clock badge is chrome too: it sits on the picture, not in a bar of a wide area.
+    private static func testR2ClockOnPicture() {
+        let canvas = functionBody(named: "struct MultiviewerCanvas: View {", in: "ShellApp.swift") ?? ""
+        guard let start = canvas.range(of: "MultiviewGeometry.pictureRect("),
+              let end = canvas.range(of: ".coordinateSpace(name: \"multiview\")") else { return expect(false, "one container") }
+        let container = String(canvas[start.upperBound..<end.lowerBound])
+        expect(container.contains("MultiviewClockBadge("), "the clock is inside the picture container")
+        expectEqual(canvas.components(separatedBy: "MultiviewClockBadge(").count - 1, 1, "and only there")
+    }
+
+    /// Rename and Grade… act on a slot: they promise the source the slot held when the menu was built, and a slot
+    /// re-seated meanwhile is refused like Send to Preview and ISO record (same sentence, same line).
+    @MainActor
+    private static func testR2RenameGradeFollowSource() {
+        let model = monitorModel()
+        model.selectedTab = .studio
+        model.sourcesWorkspace.selectedSlotId = 1
+        var graded: [String] = []
+        model.openSourceGradeWindow = { graded.append($0) }
+        let bar = MenuBarModel.source(model)
+        guard let rename = bar.first(where: { $0.action == .sourceRename(slot: 1) }),
+              let grade = bar.first(where: { $0.action == .sourceGrade(slot: 1) }) else { return expect(false, "Rename and Grade…") }
+        expectEqual(rename.promise, .source(slot: 1, sourceKey: "zoom:101"), "Rename promises the source")
+        expectEqual(grade.promise, .source(slot: 1, sourceKey: "zoom:101"), "Grade… promises the source")
+        for builder in [SourceMenu.items(SourceMenu.context(model, slot: model.slots[0])),
+                        SourceMenu.tileItems(SourceMenu.context(model, slot: model.slots[0]))] {
+            expect(builder.filter { $0.promise == .source(slot: 1, sourceKey: "zoom:101") }.count == 2, "every source surface carries it")
+        }
+        // Input 1 is re-seated with another guest while the menu is open.
+        model.assignSlot(1, kind: "zoom", sourceId: "202", name: "Eli")
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: false, characters: "") }
+        model.performMenuBar(rename)
+        expectEqual(model.sourceRenameRequest, nil, "Rename does not open for the new occupant")
+        expectEqual(model.takeStatus, SourceMenu.sourceChangedReason(slot: 1), "the same refusal as Send to Preview, on the footer")
+        model.takeStatus = ""
+        model.performMenuBar(grade)
+        expect(graded.isEmpty, "Grade… does not open for the new occupant")
+        expectEqual(model.takeStatus, SourceMenu.sourceChangedReason(slot: 1), "refused the same way")
+        // From a right-click on Studio, the Studio line.
+        model.studioCommandStatus = ""
+        model.performMenu(rename, window: "main")
+        expectEqual(model.studioCommandStatus, SourceMenu.sourceChangedReason(slot: 1), "routed by the one refusal function")
+        // The source still there: both act.
+        let fresh = MenuBarModel.source(model)
+        model.performMenuBar(fresh.first { $0.action == .sourceRename(slot: 1) } ?? .separator)
+        expectEqual(model.sourceRenameRequest, 1, "a current Rename opens")
+        model.performMenuBar(fresh.first { $0.action == .sourceGrade(slot: 1) } ?? .separator)
+        expectEqual(graded.count, 1, "a current Grade… opens")
     }
 }
