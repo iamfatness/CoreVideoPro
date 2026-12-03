@@ -80,9 +80,10 @@ struct SceneSourceEntry: Equatable {
     /// The layer's stable id; nil for a one-up cue (it has no scene layer and cannot be removed).
     let layerId: String?
     let rect: MonitorRect
-    /// False for a layer that renders nothing (a still that left the bin, an unassigned slot, a screen share, a role
-    /// nobody holds, an unsupported target, opacity 0): listed under "Sources in this scene" so it can be fixed or
-    /// removed, but never the hit, so it cannot hide the visible layer beneath it.
+    /// False for a layer that renders nothing (a still that left the bin, an unassigned slot, a screen share nobody
+    /// shares and the core does not hold, a role nobody holds, an unsupported target, opacity 0): listed under
+    /// "Sources in this scene" so it can be fixed or removed, but never the hit, so it cannot hide the visible layer
+    /// beneath it.
     let drawn: Bool
     /// `AppModel.layerSourceName`, the one function that names a layer.
     let title: String
@@ -118,7 +119,7 @@ enum SceneSources {
         return layers(model, sceneId: sceneId).enumerated().map { index, layer in
             var context: SourceMenuContext
             let title = model.layerSourceName(layer)
-            let drawn = layer.opacity > 0 && rendersPicture(model, layer: layer, index: index)
+            let drawn = layer.opacity > 0 && rendersPicture(model, layer: layer, index: index, sceneId: sceneId)
             if layer.mediaAssetId != nil {
                 context = SourceMenuContext(sourceId: nil, name: title, slot: nil, assigned: false, isoAvailable: false,
                                             isoOn: false, audioChannel: nil, noSourceReason: SourceMenu.notOnShowInputReason)
@@ -143,11 +144,13 @@ enum SceneSources {
         }
     }
 
-    /// Whether `buildRoutes` binds this layer to something with pixels: blank routes (an unassigned slot, a share this
-    /// version does not request, a role with no holder, an unknown target) and a missing still render nothing. A
-    /// layer that follows the active speaker shows whoever is speaking, so it counts as drawn.
+    /// Whether `buildRoutes` binds this layer to something with pixels: blank routes (an unassigned slot, a role with
+    /// no holder, an unknown target) and a missing still render nothing. A layer that follows the active speaker shows
+    /// whoever is speaking, so it counts as drawn. A screen-share layer (C03) is drawn while someone shares (the core
+    /// binds the live share key) or while the core HOLDS the last share picture for this scene (its Program scene,
+    /// `screenShare.heldSceneId`); with nobody sharing and no hold it is blank.
     @MainActor
-    static func rendersPicture(_ model: AppModel, layer: SceneLayer, index: Int) -> Bool {
+    static func rendersPicture(_ model: AppModel, layer: SceneLayer, index: Int, sceneId: String) -> Bool {
         if let asset = layer.mediaAssetId { return model.mediaAssets.contains { $0.id == asset } }
         switch layer.target {
         case .activeSpeaker: return true
@@ -155,7 +158,8 @@ enum SceneSources {
         case .role:
             return LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots, roster: model.roster,
                                        roles: model.productionRoles.byParticipant).participantId != nil
-        case .screenShare, .unsupported: return false
+        case .screenShare: return model.currentSharer != nil || model.screenShareHoldsScene(sceneId)
+        case .unsupported: return false
         }
     }
 

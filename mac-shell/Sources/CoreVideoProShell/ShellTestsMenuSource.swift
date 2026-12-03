@@ -428,6 +428,31 @@ extension ShellTests {
         model.performMenu(SourceMenu.items(SourceMenu.context(model, slot: model.slots[1], sceneId: "s1", layerIndex: last)).last ?? .separator)
         model.confirmPending()
         model.setParticipantRole("7", role: nil)
+        // Share lane + menus Lane 5 (integration): the guest shares, a screen-share layer is added, the share scene is
+        // cued, Program is right-clicked (its Remove is refused on air) and a layer is removed from Preview's menu.
+        model.setSharingForTests("7")
+        model.applyZoomForTesting(["meetingState": "in_meeting", "rosterRevision": 2,
+                                   "participants": [["id": "7", "name": guest, "hasVideo": true, "sharingScreen": true]]])
+        model.previewSceneId = "s1"                    // the one-up cue above left Preview on a solo scene
+        expect(model.addOverlayLayer(placement: "top-right", source: .screenShare) == nil, "a screen-share layer is added")
+        model.previewSceneId = "s3"
+        expect(model.currentSharer?.id == "7", "the guest shares (\(model.roster.map(\.id)))")
+        expectEqual(model.sharePrompt?.sceneId, "s1", "the share layer made Intro the share scene (\(model.scenes[0].layers.map(\.target)))")
+        model.cueScreenShareScene(promisedSceneId: model.sharePrompt?.sceneId)
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("share: cued scene=s1") }, "the cue is logged by scene id")
+        let program = MonitorMenu.items(MonitorMenu.context(model, isProgram: true, point: (x: 0.2, y: 0.5), viewAspect: 16.0 / 9.0))
+        func flat(_ items: [MenuItemModel]) -> [MenuItemModel] { items.flatMap { [$0] + flat($0.children ?? []) } }
+        if var onAir = flat(program).first(where: { $0.title == "Remove from scene…" }) {
+            onAir.enabled = true                       // even an enabled copy is refused on air, before anything is seeded
+            model.performMenu(onAir, window: "main")
+        }
+        let preview = MonitorMenu.items(MonitorMenu.context(model, isProgram: false, point: (x: 0.35, y: 0.5), viewAspect: 16.0 / 9.0))
+        if let remove = flat(preview).first(where: { $0.title == "Remove from scene…" && $0.enabled }) {
+            model.performMenu(remove, window: "main")
+            model.confirmPending()
+        } else {
+            expect(false, "Preview's monitor menu offers Remove from scene…")
+        }
         expect(!ShellLog.harnessLines.isEmpty, "the scripted sequence logged")
         for line in ShellLog.harnessLines { expect(!line.contains("Zanzibar"), "a log line names the guest: \(line)") }
     }

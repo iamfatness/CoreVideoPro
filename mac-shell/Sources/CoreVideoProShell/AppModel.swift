@@ -4974,11 +4974,11 @@ final class AppModel: ObservableObject {
     /// shares, the scene still exists and still shows a share, and it is not already on a bus.
     /// A refusal cues nothing and is shown where the operator is (showMenuRefusal).
     @discardableResult
-    func cueScreenShareScene(promisedSceneId: String?, origin: MenuOrigin = .contextMenu) -> String? {
+    func cueScreenShareScene(promisedSceneId: String?, origin: MenuOrigin = .contextMenu, window: String = "main") -> String? {
         if let refusal = SharePrompt.refusal(promisedSceneId: promisedSceneId, sharing: currentSharer != nil,
                                              scenes: railScenes, programSceneId: programSceneId,
                                              previewSceneId: previewSceneId) {
-            showMenuRefusal(refusal, for: .sceneCue(promisedSceneId ?? ""), origin: origin, window: "main")
+            showMenuRefusal(refusal, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
             return refusal
         }
         let sceneId = promisedSceneId ?? ""
@@ -4987,13 +4987,10 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    /// Scene > Cue Screen Share Scene: the menu bar's key gate (performMenuBar), then the same
-    /// re-check as the strip button, never the bare `.sceneCue` dispatch.
+    /// Scene > Cue Screen Share Scene: the menu bar's ONE key gate (performMenuBar), then the one dispatcher,
+    /// whose `.shareCue` arm is the same re-check as the strip button (cueScreenShareScene).
     func performScreenShareCue(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
-        performMenuBar(item, invocation: invocation) { [weak self] item in
-            guard case .sceneCue(let id)? = item.action else { return }
-            self?.cueScreenShareScene(promisedSceneId: id, origin: .menuBar)
-        }
+        performMenuBar(item, invocation: invocation)
     }
 
     /// Pure: a sharer change needs a scene sync (the hint, and after it the spine's share

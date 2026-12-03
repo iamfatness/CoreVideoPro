@@ -51,6 +51,10 @@ struct EditLink: Equatable {
 enum MenuAction: Equatable {
     case edit(EditLink)
     case sceneCue(String), sceneTake(String), sceneRename(String), sceneDuplicate(String), sceneRemove(String)
+    /// C03: cue the screen-share scene the item promised to PREVIEW (Scene > Cue Screen Share Scene and the readiness
+    /// strip's button). Never a Take. The dispatcher re-checks it in full at the click (`cueScreenShareScene`): someone
+    /// still shares, the scene still shows a share, and it is not already on a bus (Program is refused, never seeded).
+    case shareCue(sceneId: String)
     /// Send to Preview and ISO record name the source the operator saw (`sourceKey`), and ISO the state the item
     /// promised (`on`): re-checked at the click, so a slot re-seated or an ISO flipped elsewhere is never acted on.
     case sourcePreview(slot: Int, sourceKey: String), sourceRename(slot: Int), sourceGrade(slot: Int)
@@ -165,7 +169,7 @@ enum MenuActionRules {
         case .edit: return r()
         case .back: return r(repeatGuard: true, key: .console)
         case .selectTab: return r(key: .console)
-        case .sceneCue: return r(onAir: true, key: .notWhileTyping)               // moves Preview
+        case .sceneCue, .shareCue: return r(onAir: true, key: .notWhileTyping)    // moves Preview
         case .sceneTake: return r(onAir: true, program: true, key: .studioConsole)
         case .sceneRename: return r()
         case .sceneDuplicate: return r(repeatGuard: true)                          // creates a scene

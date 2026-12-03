@@ -642,7 +642,7 @@ extension ShellTests {
     @MainActor
     private static func testSafetyEverySurface() {
         let model = sweepModel()
-        let rows = sweepRows(model)
+        let rows = sweepRows(model) + shareSweepRows()      // + the share lane's Scene menu item and strip button
         expect(rows.count > 150, "every surface contributed (\(rows.count) items)")
         let surfaces = Set(rows.map(\.surface))
         for name in ["Scene rail row", "Sources row", "Multiview source tile", "Multiview pop-out source tile",
@@ -684,6 +684,8 @@ extension ShellTests {
             switch action {
             case .take, .sceneTake: expect(row.item.title == "Take", "\(row.surface): only an item titled Take takes")
             case .sceneCue: expect(row.item.title == "Cue to Preview", "\(row.surface): only Cue to Preview cues a scene")
+            case .shareCue: expect(row.item.title == "Cue Screen Share Scene" || row.item.title.hasPrefix("Cue "),
+                                   "\(row.surface): the share cue says it cues")
             case .sourcePreview: expect(row.item.title.hasPrefix("Send to Preview"), "\(row.surface): only Send to Preview cues a source")
             default: break
             }
@@ -716,7 +718,7 @@ extension ShellTests {
     @MainActor
     private static func testEveryActionDispatched() {
         // Every distinct action the menus offer, driven once through the dispatcher on a live model.
-        let offered = Set(sweepRows(sweepModel()).compactMap { $0.item.action.map(sweepCaseName) })
+        let offered = Set((sweepRows(sweepModel()) + shareSweepRows()).compactMap { $0.item.action.map(sweepCaseName) })
         var driven = Set<String>()
         func drive(_ name: String, _ check: () -> Bool) {
             driven.insert(name)
@@ -735,6 +737,13 @@ extension ShellTests {
         drive("edit") { m.dispatchMenu(.edit(EditLink(kind: .source, id: "zoom:101")), window: "main"); return m.selectedTab == .sources }
         drive("back") { m.dispatchMenu(.back, window: "main"); return m.selectedTab == .studio }
         drive("sceneCue") { m.dispatchMenu(.sceneCue("s3"), window: "main"); return m.previewSceneId == "s3" }
+        drive("shareCue") {
+            let s = shareMonitorModel(sharing: "8")
+            s.scenes.append(SceneDef(id: "x", name: "Cam", layout: "single", layers: [SceneLayer(id: "x-0")]))
+            s.previewSceneId = "x"; s.programSceneId = "x"
+            s.dispatchMenu(.shareCue(sceneId: "p"), window: "main", origin: .menuBar)
+            return s.previewSceneId == "p" && s.programSceneId == "x"
+        }
         drive("sceneRename") { m.dispatchMenu(.sceneRename("s3"), window: "main"); return m.sceneRenameRequest == "s3" }
         drive("sceneDuplicate") { let n = m.scenes.count; m.dispatchMenu(.sceneDuplicate("s3"), window: "main"); return m.scenes.count == n + 1 }
         drive("sceneRemove") {

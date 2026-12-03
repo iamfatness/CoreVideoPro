@@ -183,6 +183,8 @@ extension AppModel {
                 refuse(refusal)
             }
         case .back: goBack()
+        // The share cue's whole re-check (sharer, scene, share layer, not on a bus) runs here, on every path.
+        case .shareCue(let id): cueScreenShareScene(promisedSceneId: id, origin: origin, window: window)
         case .sceneCue(let id):
             guard sceneExists(id) else { return }
             selectPreviewScene(id)
@@ -303,9 +305,7 @@ extension AppModel {
     /// fail closed when the event is unknown. A held key's repeats never fire Take, Fade to black or anything
     /// else that toggles on-air state. What a refusal shows is `MenuRefusalNotice`'s decision. An explicit
     /// `invocation` overrides the classification.
-    /// `perform` replaces the default dispatch after the gate (C03: the share cue re-checks its own promise).
-    func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil,
-                        perform: ((MenuItemModel) -> Void)? = nil) {
+    func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
         guard item.enabled, !item.isSeparator, let action = item.action else { return }
         let event = (currentMenuEventForTesting ?? MenuEventInfo.live)()
         let cls: MenuInvocationClass = invocation.map { $0 == .keyEquivalent ? .keyEquivalent : .selection }
@@ -322,7 +322,7 @@ extension AppModel {
             return
         }
         clearMenuRefusal()
-        if let perform { perform(item) } else { performMenu(item, window: "main", origin: .menuBar) }
+        performMenu(item, window: "main", origin: .menuBar)
     }
 
     /// The Scenes tab's Delete: the same Remove… item and the same in-window confirm as the rail. A refusal is

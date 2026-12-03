@@ -516,7 +516,7 @@ extension ShellTests {
         expectEqual(item()?.reason, "Add a screen share layer in Scenes", "and points at Scenes")
         model.setLayers("s", [SceneLayer(id: "s-0", target: .screenShare)])
         expectEqual(item()?.enabled, true, "a share scene: live")
-        expectEqual(item()?.action, .sceneCue("s"), "it cues that scene by id (the dispatcher re-checks it exists)")
+        expectEqual(item()?.action, .shareCue(sceneId: "s"), "it cues that scene by id (the dispatcher re-checks it in full)")
         expect(item()?.shortcut == nil, "no keyboard shortcut (C18 owns the key map)")
         model.previewSceneId = "s"
         expectEqual(item()?.enabled, false, "already on Preview")

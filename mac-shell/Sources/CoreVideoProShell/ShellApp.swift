@@ -737,6 +737,9 @@ struct ConnectionDot: View {
 
 struct ReadinessStrip: View {
     @EnvironmentObject var model: AppModel
+    /// The strip's one row height: fixed, so the share prompt appearing (a small bordered button) or its reason
+    /// changing never changes the strip's height and never moves the multiview's 16:9 picture below it.
+    static let rowHeight: CGFloat = 22
 
     var ready: Bool {
         if case .connected = model.status { return true }
@@ -760,6 +763,7 @@ struct ReadinessStrip: View {
             Text("Show readiness").font(.grotesk(11, .semibold))
                 .foregroundStyle(ready ? Studio.accent : Studio.secondary)
             Text(message).font(.grotesk(11)).foregroundStyle(Studio.textPrimary)
+                .lineLimit(1).truncationMode(.tail)
             // C03: someone is sharing. The button cues the share scene to PREVIEW, never a Take
             // (owner rule); the decision is SharePrompt.decide, re-checked by the model at the click.
             if let prompt = model.sharePrompt {
@@ -768,6 +772,7 @@ struct ReadinessStrip: View {
                     .foregroundStyle(Studio.accent)
                     .accessibilityHidden(true)
                 Text(prompt.text).font(.grotesk(11, .semibold)).foregroundStyle(Studio.textPrimary)
+                    .lineLimit(1).truncationMode(.tail)
                 Button(prompt.buttonTitle) {
                     model.cueScreenShareScene(promisedSceneId: prompt.sceneId)
                 }
@@ -776,7 +781,7 @@ struct ReadinessStrip: View {
                 .disabled(!prompt.canCue)
                 .accessibilityLabel(prompt.buttonTitle)
                 if let reason = prompt.reason {
-                    Text(reason).font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                    Text(reason).font(.grotesk(11)).foregroundStyle(Studio.secondary).lineLimit(1)
                 }
             }
             Spacer()
@@ -786,6 +791,7 @@ struct ReadinessStrip: View {
                  + " capture")
                 .font(.grotesk(11)).foregroundStyle(Studio.secondary)
         }
+        .frame(height: ReadinessStrip.rowHeight)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(Studio.line2)

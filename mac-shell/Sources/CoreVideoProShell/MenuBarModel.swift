@@ -224,16 +224,16 @@ enum MenuBarModel {
                 .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
     }
 
-    /// C03: Scene > Cue Screen Share Scene, below the scene items. Installed with `performScreenShareCue`, so the
-    /// click goes through the same re-check as the strip button (cueScreenShareScene), never the bare `.sceneCue`
-    /// dispatch. Cues to PREVIEW, never a Take. No keyboard shortcut (C18 owns the key map).
+    /// C03: Scene > Cue Screen Share Scene, below the scene items. Its action is `.shareCue`, whose dispatcher arm is
+    /// the same full re-check as the strip button (cueScreenShareScene). Cues to PREVIEW, never a Take. No keyboard
+    /// shortcut (C18 owns the key map): only a deliberate click or menu selection fires it.
     @MainActor
     static func screenShareCue(_ model: AppModel) -> [MenuItemModel] {
         let title = "Cue Screen Share Scene"
         let item: MenuItemModel
         if let prompt = model.sharePrompt {
             if let sceneId = prompt.sceneId {
-                item = prompt.canCue ? .on(title, .sceneCue(sceneId)) : .off(title, .sceneCue(sceneId), prompt.reason ?? "")
+                item = prompt.canCue ? .on(title, .shareCue(sceneId: sceneId)) : .off(title, .shareCue(sceneId: sceneId), prompt.reason ?? "")
             } else {
                 item = .off(title, nil, SharePrompt.addLayerTitle)
             }
@@ -296,10 +296,22 @@ enum MenuBarModel {
         return [MenuItemModel(title: header, enabled: false), .separator] + label(items)
     }
 
-    /// Every menu-bar menu as a value: View, Transport, Scene, Source, Audio, Window (the last is not installed).
+    /// The readiness strip's share button as a menu item value (the same title, enabled rule, reason and action the
+    /// strip draws from `model.sharePrompt`), so the every-surface table holds it to the same rules. nil while nobody
+    /// shares (the strip shows no button).
+    @MainActor
+    static func shareStripItem(_ model: AppModel) -> MenuItemModel? {
+        guard let prompt = model.sharePrompt else { return nil }
+        let action = prompt.sceneId.map { MenuAction.shareCue(sceneId: $0) }
+        return prompt.canCue ? .on(prompt.buttonTitle, action ?? .shareCue(sceneId: ""))
+            : .off(prompt.buttonTitle, action, prompt.reason ?? SharePrompt.addLayerTitle)
+    }
+
+    /// Every menu-bar menu as a value: View, Transport, Scene (with Cue Screen Share Scene, as installed), Source,
+    /// Audio, Window (the last is not installed).
     @MainActor
     static func all(_ model: AppModel) -> [[MenuItemModel]] {
-        [view(model), transport(model), scene(model), source(model), audio(model), window()]
+        [view(model), transport(model), scene(model) + screenShareCue(model), source(model), audio(model), window()]
     }
 
     /// Not installed while SwiftUI lists the single-instance pop-out `Window` scenes itself (see MenuBarCommands).
