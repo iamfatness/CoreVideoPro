@@ -2,7 +2,7 @@
 // Template registry remove()/admit() try-lock the registry mutex and refuse
 // with a busy reason while the package worker publishes (each pack it loads,
 // each thumbnail it renders). The product keeps that contract because the
-// shell retries (owner ruling 2026-12-02). Tests that call remove/install once
+// shell retries (1.3.0 coordinator ruling 2026-12-02, see docs/BACKLOG.md). Tests that call remove/install once
 // retry the same way the shell does (GraphicsTemplateInstall in
 // GraphicsPlayoutService.cs): at most 3 tries, waiting 300 ms then 700 ms, and
 // only on a busy refusal. Any other result returns at once.
