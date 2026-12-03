@@ -36,7 +36,20 @@ enum ShellHarness {
             print(failure)
             exit(3)
         }
+        let showFailure = ShowFilePaths.isolationFailure(
+            paths: ShowFilePaths.tracked + [ShowFilePaths.statePath, RestoreJournal.path], realDirectory: ShowFilePaths.realDirectory)
+        if let showFailure {
+            FileHandle.standardError.write(Data((showFailure + "\n").utf8))
+            print(showFailure)
+            exit(3)
+        }
     }
+}
+
+struct ShellPrefsLoad {
+    var prefs: ShellPrefs
+    var status: SafeFileLoadStatus
+    var primaryFailure: SafeFileLoadStatus?
 }
 
 // A saved scene: identity + layout preset + the edited canvas layers.
@@ -108,6 +121,56 @@ struct PersistedSlotPolicy: Codable, Equatable {
     var slotId = 0
     var dropoutPolicy = ""
     var sourceKey: String?   // see CapturePairing
+}
+
+// Field-by-field decoders (in extensions, so the memberwise initializers stay). The rule
+// (controller ruling, review round 4): anything that decides WHAT goes on air or WHERE is
+// not lenient. A MISSING key (or null) takes its default, so older and newer files load.
+// A key that is PRESENT with the wrong type throws for ids, source bindings (a layer's
+// slot or media asset, a slot's kind and source), geometry, fit, opacity, layout,
+// background and inShow: the scenes or slots list then fails and ShellPrefs.isUsable
+// reports the file as damaged (backup tried, original kept aside, operator told). A
+// default there would silently put a different picture on air, and the next autosave
+// would write the loss back. Only names (cosmetic) decode leniently.
+extension PersistedScene {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedScene()
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
+        name = c.lenient(.name, d.name)
+        layout = try c.decodeIfPresent(String.self, forKey: .layout) ?? d.layout
+        backgroundAssetId = try c.decodeIfPresent(String.self, forKey: .backgroundAssetId) ?? d.backgroundAssetId
+        layers = try c.decodeIfPresent([PersistedLayer].self, forKey: .layers) ?? d.layers
+        tiles = try c.decodeIfPresent(PersistedTilesSettings.self, forKey: .tiles)
+    }
+}
+
+extension PersistedLayer {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedLayer()
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
+        slotId = try c.decodeIfPresent(Int.self, forKey: .slotId)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? d.width
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? d.height
+        fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? d.fitMode
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        mediaAssetId = try c.decodeIfPresent(String.self, forKey: .mediaAssetId)
+    }
+}
+
+extension PersistedSlot {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedSlot()
+        slotId = try c.decodeIfPresent(Int.self, forKey: .slotId) ?? d.slotId
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? d.kind
+        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? d.sourceId
+        name = c.lenient(.name, d.name)
+        inShow = try c.decodeIfPresent(Bool.self, forKey: .inShow) ?? d.inShow
+    }
 }
 
 struct ShellPrefs: Codable, Equatable {
@@ -220,8 +283,9 @@ struct ShellPrefs: Codable, Equatable {
 
     // EVERY FIELD IS OPTIONAL ON READ. Swift's synthesized Decodable does NOT
     // honour a property's default value — it calls decode() and THROWS
-    // keyNotFound when the key is absent. load() swallows that with `try?`, so
-    // adding one non-optional field silently reset the operator's ENTIRE
+    // keyNotFound when the key is absent. A failed decode now counts as a damaged
+    // file (loadWithResult falls back to the .bak, then to defaults with a notice), so
+    // adding one non-optional field reset the operator's ENTIRE
     // preferences file: scenes, meeting id, stream URL, everything. Shipping
     // `colorGrade` did exactly that to any prefs file written before it.
     //
@@ -305,6 +369,7 @@ struct ShellPrefs: Codable, Equatable {
         commsPrivate = ((try? c.decodeIfPresent(Bool.self, forKey: .commsPrivate)) ?? nil)
         recordingProfile = ((try? c.decodeIfPresent(RecordingProfile.self, forKey: .recordingProfile)) ?? nil)
         streamEncoder = ((try? c.decodeIfPresent(StreamEncoderSettings.self, forKey: .streamEncoder)) ?? nil)
+        // Strict inside (StreamOptions.init): a damaged object makes this nil and isUsable rejects the file.
         streamOptions = ((try? c.decodeIfPresent(StreamOptions.self, forKey: .streamOptions)) ?? nil)
         ndiOutput = ((try? c.decodeIfPresent(NdiOutputSettings.self, forKey: .ndiOutput)) ?? nil)
     }
@@ -317,6 +382,19 @@ struct ShellPrefs: Codable, Equatable {
     // fails. Runs in the headless self-check; keep it wired to a populated
     // instance, not a default one (a default survives a dropped field).
     static func roundTripSelfCheck() -> String? {
+        let p = populatedForSelfCheck()
+        guard let data = try? JSONEncoder().encode(p) else { return "encode failed" }
+        guard let back = try? JSONDecoder().decode(ShellPrefs.self, from: data) else {
+            return "decode failed"
+        }
+        // The strict rules must never reject what this build writes.
+        guard isUsable(data) else { return "a file this build writes is reported as damaged by isUsable" }
+        return back == p ? nil
+            : "a field survives encode but NOT decode — it is missing from init(from:)"
+    }
+
+    /// Every field set to a non-default value, with every kind of nested entry the app can write.
+    static func populatedForSelfCheck() -> ShellPrefs {
         var p = ShellPrefs()
         p.version = 7
         p.joinMeetingId = "8675309"
@@ -334,18 +412,56 @@ struct ShellPrefs: Codable, Equatable {
         p.logoBugAssetId = "asset-1"
         p.streamUrl = "rtmp://example/live"
         p.recentMeetings = ["1", "2"]
-        p.scenes = [PersistedScene(id: "s", name: "S", layout: "duo", layers: [])]
+        var tiles = PersistedTilesSettings()
+        tiles.wallRect = TilesRect(x: 0.1, y: 0.05, width: 0.8, height: 0.9)
+        tiles.wallOrder = 2; tiles.wallOpacity = 0.75; tiles.wallVisible = false; tiles.wallLocked = true
+        tiles.transparentBackground = true; tiles.backgroundColor = "#101820"; tiles.backgroundSourceId = "capture:bg"
+        tiles.overrides = ["zoom:7": TilesMemberOverride(rect: TilesRect(x: 0.5, y: 0, width: 0.5, height: 1),
+                                                         cropLeftPercent: 10, cropRightPercent: 20, z: 3),
+                           "capture:cam-a": TilesMemberOverride(cropLeftPercent: 5)]
+        tiles.autoFill = false; tiles.membershipMode = "manual"
+        tiles.manualSlots = ["zoom-pid:abc", nil, "capture:cam-a"]
+        tiles.excludedSourceIds = ["zoom-name:Ann"]; tiles.omittedSourceIds = ["zoom-pid:def"]
+        tiles.boundMeetingId = "8675309"; tiles.maxTiles = 9; tiles.tileAspect = "custom"; tiles.customAspectRatio = 1.5
+        tiles.gutterPercent = 1.25; tiles.marginPercent = 2.5; tiles.borderShape = "rounded"; tiles.borderColor = "#657D87"
+        tiles.borderThickness = 3; tiles.cornerRadius = 24; tiles.glowColor = "#FFCC00"; tiles.glowSize = 12
+        tiles.glowIntensity = 60; tiles.glowSoftness = 40; tiles.animateLayout = true; tiles.animationDurationMs = 500
+        tiles.nameEachTile = true
+        p.scenes = [
+            PersistedScene(id: "s", name: "S", layout: "duo", backgroundAssetId: "bg-1", layers: [
+                PersistedLayer(id: "l1", slotId: 2, x: 0.1, y: 0.2, width: 0.4, height: 0.5, fitMode: "fit", opacity: 0.9),
+                PersistedLayer(id: "l2", slotId: nil, x: 0.6, y: 0.7, width: 0.25, height: 0.2, fitMode: "fill", opacity: 1,
+                               mediaAssetId: "still-1"),
+            ]),
+            PersistedScene(id: "wall", name: "Wall", layout: "dynamic-gallery", layers: [], tiles: tiles),
+        ]
+        var destinations = StreamDestinationsConfig()
+        destinations.rtmpEnabled = false; destinations.rtmpUrl = "rtmp://ingest.example/app"
+        destinations.srtEnabled = true; destinations.srtMode = "listener"; destinations.srtHost = "10.0.0.2"
+        destinations.srtPort = "9001"; destinations.srtLatencyMs = "200"; destinations.srtStreamId = "live/1"
+        destinations.srtKeyLength = "16"; destinations.hlsEnabled = true
+        destinations.hlsPlaylistUrl = "https://cdn.example/live/index.m3u8"
+        p.streamDestinations = destinations
         p.webinar = true
         p.colorGrade = [1, 2, 3, 4]
-        p.automation = AutomationExtrasState()
-        p.overlays = OverlaysState()
-        p.capturePairings = [CapturePairing(slotId: 1, audioDeviceId: "d", audioDeviceName: "Mic",
-                                            sourceKey: "capture:cam")]
-        p.chromaKeys = [PersistedChromaKey(slotId: 1, sourceKey: "capture:cam")]
-        p.slotDropoutPolicies = [PersistedSlotPolicy(slotId: 2, dropoutPolicy: "black",
-                                                     sourceKey: "zoom:42")]
-        p.showInputSlots = [PersistedSlot(slotId: 1, kind: "capture", sourceId: "cam",
-                                          name: "Cam", inShow: true)]
+        var automation = AutomationExtrasState(); automation.panelParticipantThreshold += 1
+        p.automation = automation
+        var overlays = OverlaysState()
+        overlays.buildInMs = 300; overlays.buildOutMs = 200; overlays.motionTiming = MotionTiming.custom.rawValue
+        overlays.brandName = "Gala"; overlays.brandColor = "#112233"; overlays.accentColor = "#445566"
+        overlays.backgroundColor = "#778899"; overlays.defaultOverlayBehavior = "manual"; overlays.captionsEnabled = true
+        p.overlays = overlays
+        p.capturePairings = [CapturePairing(slotId: 1, audioDeviceId: "d", audioDeviceName: "Mic", sourceKey: "capture:cam"),
+                             CapturePairing(slotId: 4, audioDeviceId: "e", audioDeviceName: "Lav", sourceKey: nil)]
+        p.chromaKeys = [PersistedChromaKey(slotId: 1, colorHex: "#00aa11", similarity: 0.35, smoothness: 0.15, spill: 0.25,
+                                           sourceKey: "capture:cam"),
+                        PersistedChromaKey(slotId: 3, sourceKey: nil)]
+        p.slotDropoutPolicies = [PersistedSlotPolicy(slotId: 2, dropoutPolicy: "black", sourceKey: "zoom:42"),
+                                 PersistedSlotPolicy(slotId: 5, dropoutPolicy: "hold", sourceKey: nil),
+                                 // "" = never chosen (the slot default); the core knows only hold and black.
+                                 PersistedSlotPolicy(slotId: 6, dropoutPolicy: "", sourceKey: "capture:cam-b")]
+        p.showInputSlots = [PersistedSlot(slotId: 1, kind: "capture", sourceId: "cam", name: "Cam", inShow: true),
+                            PersistedSlot(slotId: 2, kind: "zoom", sourceId: "zoom-pid:abc", name: "Ann", inShow: false)]
         p.recordingFolder = "/Volumes/Show/Recordings"
         p.monitorDeviceId = "AppleUSBAudioEngine:Interface:1"
         p.monitorDeviceName = "Headphones Interface"
@@ -389,12 +505,7 @@ struct ShellPrefs: Codable, Equatable {
         ndi.programName = "Round Trip"
         ndi.groupName = "studio"
         p.ndiOutput = ndi
-        guard let data = try? JSONEncoder().encode(p) else { return "encode failed" }
-        guard let back = try? JSONDecoder().decode(ShellPrefs.self, from: data) else {
-            return "decode failed"
-        }
-        return back == p ? nil
-            : "a field survives encode but NOT decode — it is missing from init(from:)"
+        return p
     }
 
     /// The operator's real preferences file. Never touched by a test run.
@@ -410,20 +521,198 @@ struct ShellPrefs: Codable, Equatable {
         return dir + "/shell-preferences.json"
     }()
 
-    static func load() -> ShellPrefs {
-        guard let data = FileManager.default.contents(atPath: path),
-              let prefs = try? JSONDecoder().decode(ShellPrefs.self, from: data)
-        else { return ShellPrefs() }
-        return prefs
+    /// Keys every file this app writes carries (the non-optional fields). A file with none
+    /// of them is not a settings file (`{}`, someone else's JSON).
+    static let alwaysWrittenKeys: Set<String> = {
+        guard let data = try? JSONEncoder().encode(ShellPrefs()),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return [] }
+        return Set(obj.keys)
+    }()
+
+    // WHICH SETTINGS ARE STRICT, AND WHY (controller rulings, file-safety review rounds 4-6).
+    //
+    // Rule: a value that decides WHAT goes on air, WHERE, or HOW IT LOOKS OR SOUNDS is never
+    // replaced by a default. If its key is PRESENT with the wrong type, the file is DAMAGED:
+    // the .bak is tried, the original is kept aside, the operator is told. A silent default
+    // would put a different show on air, and the next autosave would write the loss back.
+    // A MISSING key (or null) always takes its default, so older and newer files load.
+    //
+    // Strict (wrong type = damage):
+    //   - version, joinMeetingId, displayName, streamUrl
+    //   - scenes: id, layout, background; layers: id, slot, media asset, x/y/width/height,
+    //     fit, opacity; the whole Tiles object (wall, overrides, membership, look)
+    //   - showInputSlots: slot number, kind, source, inShow
+    //   - capturePairings, chromaKeys, slotDropoutPolicies (all but the device display name)
+    //   - streamDestinations (every value)
+    //   - streamOptions: codec, fps, allowEnhancedRtmp (the preset id is a label, lenient)
+    //   - lowerThirdPosition, logoBugAssetId; overlays: captionsEnabled, defaultOverlayBehavior
+    //   - colorGrade (the Program grade), canvasWidth / canvasHeight / canvasFps
+    //   - masteringCurrent / CompareA / CompareB and a user preset's id and settings
+    //   - ndiOutput: programName, groupName
+    //   - lists and maps as a whole: recentMeetings, isoSelectedSourceIds,
+    //     removedStarterSceneIds, vstChannelSelections (every element must come back)
+    // Lenient (wrong type = that one value's default):
+    //   - names: scene name, slot name, pairing device name, user preset name
+    //   - automation, sourcesWorkspace, multiviewOverlays, recordingProfile, streamEncoder,
+    //     virtualCamera; overlays timing, brand name and colours; ndiOutput.enabled
+    //   - the other top-level scalars (monitor, ISO, Zoom audio and camera ceilings, ...)
+    //
+    // CHANGING THE TYPE OF A STRICT KEY NEEDS A MIGRATION. A build that reads the old type
+    // would report every existing file as damaged. Write the new shape under a new key (or
+    // bump `version` and convert on load, after the pre-upgrade copy), and keep reading the
+    // old one. `populatedForSelfCheck` + the round-trip case
+    // (file-safety/review6/everything-the-app-writes-loads-back-equal) fail if a file this
+    // build writes is ever rejected by these rules: extend the populated instance whenever a
+    // field or a nested kind is added.
+
+    /// Usable = a JSON object that is recognisably a settings file AND whose key fields
+    /// survive decoding intact. The field-by-field decoder falls back to a default for a
+    /// field it cannot read; for these fields that fallback would silently drop the
+    /// operator's show (scenes, slots, destinations), so it makes the file damaged instead:
+    /// kept aside, the .bak tried, the operator told. An older file with missing keys or a
+    /// newer file with unknown keys is still usable.
+    static func isUsable(_ data: Data) -> Bool {
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
+              !alwaysWrittenKeys.isDisjoint(with: raw.keys),
+              let prefs = try? JSONDecoder().decode(ShellPrefs.self, from: data) else { return false }
+        func present(_ key: String) -> Any? {
+            guard let v = raw[key], !(v is NSNull) else { return nil }
+            return v
+        }
+        if let v = present("version"), !(v is NSNumber) || (v as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true { return false }
+        for key in ["joinMeetingId", "displayName", "streamUrl", "lowerThirdPosition", "logoBugAssetId"] {
+            if let v = present(key), !(v is String) { return false }
+        }
+        // Arrays: present means an array, and every element came back.
+        let arrays: [(String, Int?)] = [
+            ("scenes", prefs.scenes.count), ("recentMeetings", prefs.recentMeetings.count),
+            ("isoSelectedSourceIds", prefs.isoSelectedSourceIds.count),
+            ("showInputSlots", prefs.showInputSlots?.count), ("capturePairings", prefs.capturePairings?.count),
+            ("chromaKeys", prefs.chromaKeys?.count),
+            ("slotDropoutPolicies", prefs.slotDropoutPolicies?.count),
+            ("masteringUserPresets", prefs.masteringUserPresets?.count),
+            ("removedStarterSceneIds", prefs.removedStarterSceneIds?.count),
+            ("colorGrade", prefs.colorGrade.count),
+        ]
+        for (key, decoded) in arrays {
+            guard let v = present(key) else { continue }
+            guard let array = v as? [Any], decoded == array.count else { return false }
+        }
+        // The canvas: present means a whole number that decoded.
+        for (key, decoded) in [("canvasWidth", prefs.canvasWidth), ("canvasHeight", prefs.canvasHeight), ("canvasFps", prefs.canvasFps)] {
+            if present(key) != nil, decoded == nil { return false }
+        }
+        // Objects: present means an object that decoded.
+        let objects: [(String, Bool)] = [
+            ("streamDestinations", prefs.streamDestinations != nil), ("overlays", prefs.overlays != nil),
+            ("virtualCamera", prefs.virtualCamera != nil), ("ndiOutput", prefs.ndiOutput != nil),
+            ("automation", prefs.automation != nil),
+            ("recordingProfile", prefs.recordingProfile != nil), ("streamEncoder", prefs.streamEncoder != nil),
+            ("streamOptions", prefs.streamOptions != nil),
+            ("masteringCurrent", prefs.masteringCurrent != nil), ("masteringCompareA", prefs.masteringCompareA != nil),
+            ("masteringCompareB", prefs.masteringCompareB != nil), ("multiviewOverlays", prefs.multiviewOverlays != nil),
+        ]
+        for (key, decoded) in objects {
+            guard let v = present(key) else { continue }
+            guard v is JSONObject, decoded else { return false }
+        }
+        // A string-to-string map: every entry came back.
+        if let v = present("vstChannelSelections") {
+            guard let map = v as? JSONObject, prefs.vstChannelSelections?.count == map.count else { return false }
+        }
+        return true
     }
 
-    func save() {
-        let dir = (Self.path as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(
-            atPath: dir, withIntermediateDirectories: true)
+    static func loadWithResult(path: String = ShellPrefs.path) -> ShellPrefsLoad {
+        let load = SafeJSONFile.load(path: path, isUsable: isUsable)
+        let prefs = load.data.flatMap { try? JSONDecoder().decode(ShellPrefs.self, from: $0) } ?? ShellPrefs()
+        return ShellPrefsLoad(prefs: prefs, status: load.status, primaryFailure: load.primaryFailure)
+    }
+
+    static func load() -> ShellPrefs { loadWithResult().prefs }
+
+    /// Goes through SafeJSONFile: the last good copy is kept as `.bak`, and a file
+    /// that failed to load is moved aside, never overwritten. False when the write
+    /// was refused (a restore is in progress) or failed.
+    @discardableResult
+    func save(to path: String = ShellPrefs.path) -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(self) else { return }
-        try? data.write(to: URL(fileURLWithPath: Self.path), options: .atomic)
+        guard var data = try? encoder.encode(self) else { return false }
+        data = Self.carryingUnknownKeys(into: data, from: path)
+        return SafeJSONFile.save(data, path: path, isUsable: Self.isUsable)
+    }
+
+    /// Every stored property name (= its JSON key; nil optionals included).
+    static let knownKeys: Set<String> = Set(Mirror(reflecting: ShellPrefs()).children.compactMap(\.label))
+
+    /// A newer (or older, after a downgrade) version's top-level keys this build does not
+    /// know are carried forward from the usable file on disk, so this build's saves do not
+    /// erase them. Keys inside a known nested object are not carried (that object is
+    /// rebuilt from this build's fields). A known key this build leaves out stays out.
+    static func carryingUnknownKeys(into data: Data, from path: String) -> Data {
+        guard let disk = FileManager.default.contents(atPath: path), BackupSets.isRegularFile(path), isUsable(disk),
+              let old = (try? JSONSerialization.jsonObject(with: disk)) as? JSONObject,
+              var new = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return data }
+        let unknown = old.filter { !knownKeys.contains($0.key) && new[$0.key] == nil }
+        guard !unknown.isEmpty else { return data }
+        for (k, v) in unknown { new[k] = v }
+        return (try? JSONSerialization.data(withJSONObject: new, options: [.prettyPrinted, .sortedKeys])) ?? data
+    }
+}
+
+// Lenient leaf decoding for persisted settings: a key that is missing, or present with a
+// value this version cannot read, takes the default for that one field. Since review
+// rounds 4 and 5 this is ONLY for values that do not decide what goes on air or where:
+// names, and whole optional sections such as ndiOutput, overlays, automation, mastering
+// and the encoder profiles. Everything else uses `strict` (below).
+extension KeyedDecodingContainer {
+    func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
+        ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+    }
+    func lenient<T: Decodable>(_ key: Key) -> T? {
+        (try? decodeIfPresent(T.self, forKey: key)) ?? nil
+    }
+}
+
+// The scenes rule (controller ruling, review round 5): these decide which microphone a
+// camera gets, how a source is keyed and what a dropout shows. A present key with the wrong
+// type throws, the list fails and ShellPrefs.isUsable reports damage; a missing key (or
+// null) takes its default. Only the device's display name is lenient.
+extension KeyedDecodingContainer {
+    /// Missing or null = `fallback`; present with the wrong type throws.
+    func strict<T: Decodable>(_ key: Key, _ fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
+    }
+    func strict<T: Decodable>(_ key: Key) throws -> T? {
+        try decodeIfPresent(T.self, forKey: key)
+    }
+}
+
+extension CapturePairing {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CapturePairing()
+        slotId = try c.strict(.slotId, d.slotId); audioDeviceId = try c.strict(.audioDeviceId, d.audioDeviceId)
+        audioDeviceName = c.lenient(.audioDeviceName, d.audioDeviceName); sourceKey = try c.strict(.sourceKey)
+    }
+}
+
+extension PersistedChromaKey {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedChromaKey()
+        slotId = try c.strict(.slotId, d.slotId); colorHex = try c.strict(.colorHex, d.colorHex)
+        similarity = try c.strict(.similarity, d.similarity); smoothness = try c.strict(.smoothness, d.smoothness)
+        spill = try c.strict(.spill, d.spill); sourceKey = try c.strict(.sourceKey)
+    }
+}
+
+extension PersistedSlotPolicy {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedSlotPolicy()
+        slotId = try c.strict(.slotId, d.slotId); dropoutPolicy = try c.strict(.dropoutPolicy, d.dropoutPolicy)
+        sourceKey = try c.strict(.sourceKey)
     }
 }

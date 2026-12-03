@@ -18,15 +18,17 @@ struct StreamOptions: Codable, Equatable {
         self.allowEnhancedRtmp = allowEnhancedRtmp; self.presetId = presetId
     }
 
-    /// Per key: a missing or unreadable key keeps its default instead of throwing
-    /// away the others (the MultiviewOverlays shape). A missing key therefore
-    /// decodes to today's behaviour: H.264, 30 fps, no Enhanced RTMP.
+    /// The settings-file rule (#1307): a MISSING key (or null) takes its default, which is
+    /// today's behaviour (H.264, 30 fps, no Enhanced RTMP), so older files load. A key that
+    /// is PRESENT with the wrong type throws for the codec, rate and Enhanced RTMP flag: they
+    /// decide what goes on air and where, so ShellPrefs.isUsable reports the file as damaged
+    /// instead of silently streaming something else. Only the preset id (a label) is lenient.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        codec = (try? c.decodeIfPresent(String.self, forKey: .codec)) ?? nil ?? "h264"
-        fps = (try? c.decodeIfPresent(Int.self, forKey: .fps)) ?? nil ?? 30
-        allowEnhancedRtmp = (try? c.decodeIfPresent(Bool.self, forKey: .allowEnhancedRtmp)) ?? nil ?? false
-        presetId = (try? c.decodeIfPresent(String.self, forKey: .presetId)) ?? nil ?? "custom"
+        codec = try c.strict(.codec, "h264")
+        fps = try c.strict(.fps, 30)
+        allowEnhancedRtmp = try c.strict(.allowEnhancedRtmp, false)
+        presetId = c.lenient(.presetId, "custom")
     }
 
     /// Brings a saved value inside what the pickers can produce. The core's

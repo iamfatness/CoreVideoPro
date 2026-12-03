@@ -10,6 +10,17 @@ struct SettingsPane: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        ScrollViewReader { proxy in
+            content
+                .onChange(of: model.settingsScrollTarget) { target in
+                    guard let target else { return }
+                    proxy.scrollTo(target, anchor: .top)
+                    model.settingsScrollTarget = nil
+                }
+        }
+    }
+
+    var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             card("Zoom account") {
                 if model.zoomSignedIn {
@@ -387,16 +398,11 @@ struct SettingsPane: View {
                             .buttonStyle(GhostButtonStyle())
                         Button("Core log") { reveal("CoreVideoPro-core.log") }
                             .buttonStyle(GhostButtonStyle())
-                        Button("Preferences") {
-                            NSWorkspace.shared.selectFile(
-                                ShellPrefs.path,
-                                inFileViewerRootedAtPath:
-                                    (ShellPrefs.path as NSString).deletingLastPathComponent)
-                        }
-                        .buttonStyle(GhostButtonStyle())
                     }
                 }
             }
+            card("Show files") { ShowFilesCard() }
+                .id("show-files")
             card("Remote control") {
                 // Read-only (D4): ports, LAN opt-in and token stay environment-only.
                 ForEach(Array(model.remoteControlStatus.lines.enumerated()), id: \.offset) { _, line in

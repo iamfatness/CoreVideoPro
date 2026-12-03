@@ -22,6 +22,7 @@ extension ShellTests {
             ("c15-options/codecs-offered-follow-the-core", testC15CodecsFollowCore),   // replaces encoder/no-unlicensed-codecs
             ("c15-options/recipe-and-labels", testC15Recipe),
             ("c15-options/model-setters", testC15Setters),
+            ("c15-options/wrong-typed-options-are-damage", testC15WrongTypedIsDamage),
         ]
     }
 
@@ -264,5 +265,38 @@ extension ShellTests {
         expectEqual(model.streamOptions.codec, "h264", "AV1 is never set")
         model.setStreamCodec("h265")
         expectEqual(model.streamOptions.codec, "h265", "H.265 with the capability")
+    }
+
+    /// The settings-file rule (#1307): what goes on air or where is never replaced by a default.
+    /// A wrong-typed codec, rate or Enhanced RTMP flag is damage; a missing or null key takes
+    /// today's behaviour; only the preset id (a label) is lenient.
+    /// Mutation it must turn red: decoding these three keys leniently.
+    private static func testC15WrongTypedIsDamage() {
+        let rows: [(String, String)] = [
+            (#"{"codec":5}"#, "the stream codec"),
+            (#"{"fps":"60"}"#, "the stream frame rate"),
+            (#"{"fps":30.5}"#, "a fractional frame rate"),
+            (#"{"allowEnhancedRtmp":"yes"}"#, "Enhanced RTMP"),
+            (#"[1]"#, "stream options that are not an object"),
+        ]
+        for (value, what) in rows {
+            let path = graphicsTempDir() + "/shell-preferences.json"
+            graphicsWrite(#"{"version":1,"streamOptions":\#(value)}"#, path)
+            expectEqual(ShellPrefs.loadWithResult(path: path).status, .damaged, "\(what) with the wrong type is damage")
+        }
+        for (value, what) in [(#"{"presetId":7}"#, "a wrong-typed preset id"), (#"{"codec":null,"fps":null}"#, "null keys"),
+                              (#"{}"#, "no keys"), (#"{"codec":"h265"}"#, "a partial object")] {
+            let path = graphicsTempDir() + "/shell-preferences.json"
+            graphicsWrite(#"{"version":1,"streamOptions":\#(value)}"#, path)
+            let load = ShellPrefs.loadWithResult(path: path)
+            expect(load.status != .damaged, "\(what) is not damage")
+            let options = load.prefs.streamOptions
+            expectEqual(options?.fps, 30, "\(what): a missing key takes today's rate")
+            expectEqual(options?.allowEnhancedRtmp, false, "\(what): and no Enhanced RTMP")
+            expectEqual(options?.presetId, "custom", "\(what): and the Custom preset")
+        }
+        let old = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite(#"{"version":1}"#, old)
+        expect(ShellPrefs.loadWithResult(path: old).prefs.streamOptions == nil, "an older file has no stream options at all")
     }
 }

@@ -18,7 +18,7 @@ Verified read-only against `origin/main` 8c80791d on 2026-12-02. `M/` = `mac-she
 - The current show is backed up before any import writes; a failed backup means nothing is written.
 - No save may overwrite a file that failed to load. A damaged file is moved aside as `<stem>.damaged-<yyyyMMddHHmmss>.<ext>` (for example `shell-preferences.damaged-20261202190200.json`) and is never deleted by the app.
 - Last good copy: `<name>.bak` beside the file. Pre-upgrade copy: `<name>.pre-<version>-<yyyyMMddHHmmss>.bak` beside each of `shell-preferences.json`, `source-grades.json`, `graphics/default.json`. A copy is never replaced. Timestamps are UTC.
-- Retention: keep the last 3 pre-upgrade sets and the last 10 before-import sets; older ones are removed only by the operator from the Show files card. Nothing is deleted automatically.
+- Retention (owner decision, overrides the earlier text): backups are pruned automatically to the last 3 pre-upgrade sets, the last 10 before-import sets and the last 3 before-restore sets (`BackupSets.pruneAutomatically`, run after a pre-upgrade copy, after an import's backup and after a restore). A manual `Remove older backups` button may remain on the Show files card. The damaged file is always kept aside and never overwritten or pruned.
 - Restore is refused while recording, streaming or in a meeting.
 - Never in a show file: stream keys, the SRT passphrase, the SRT stream id (a secret on Windows, `ProductionOutputPreferencesSerializer.SecretFieldNames`), Zoom participant ids, the bound meeting id, the recording folder, capture device ids.
 - Startup sentences are word-for-word `native-shell/CoreVideoPro.WinUI/Services/ProductionPreferencesNotice.cs` (quoted in Task 4).
