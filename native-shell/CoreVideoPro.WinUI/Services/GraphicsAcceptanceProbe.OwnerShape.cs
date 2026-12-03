@@ -61,33 +61,42 @@ internal sealed partial class GraphicsAcceptanceProbe
         return Passed($"Tile names untied -> {SoloNames.DescribeTies(ties)}; wall {OwnerWall} named; flags migrated2={document.SoloNamesMigrated2} untiedRepaired={document.SoloNamesUntiedRepaired}; Manage notice: {Clip(notice)}");
     }
 
-    /// <summary>The owner's step 2: cut to the custom Tiles wall. First as the fixture has it (routed members, up to 8 on 9:16 tiles): every
-    /// plate must come with the cut (on Program, one entrance); whether it is drawn is the core's size rule, and the detail records it. Then
-    /// the same wall with three members (scene.tiles.exclusion.set on Preview for the rest, as names:nine-up-full does), whose tiles are wide
-    /// enough for a plate: plates must be drawn after the cut.</summary>
+    /// <summary>The owner's step 2: cut to the custom Tiles wall as the fixture has it (routed members, up to 8 on 9:16 tiles, two rows
+    /// of four at about 274 px). Round 2 (owner defect 2026-12-02, shrink to fit): every plate comes with the cut AND is drawn, on the
+    /// compact plate scaled to fit (<c>compact-scaled</c>, its scale published), and the core reports each plate's draw submitted to the
+    /// GPU compositor (<c>currentlyComposed</c>, <c>firstDrawSubmittedFrame</c>). The Program pixels in each tile's plate box are judged by
+    /// the native D3D test <c>GraphicsCompositionPixel.TheOwnersNarrowWallDrawsAShrunkPlateInEveryTile</c>: a running core keeps a 2 or 3
+    /// frame Program buffer, which skips the CPU readback the eyedropper's frozen frame needs, so this probe records the pixels as
+    /// unverified here, with that reason, after checking it really has no frame.</summary>
     private async Task<string?> OwnerCutToWallAsync()
     {
-        if (_studio.Scenes.All(s => s.Id != OwnerWall)) return $"the owner-shaped show has no scene {OwnerWall} (scenes: {string.Join(", ", _studio.Scenes.Select(s => s.Id))})";
+        if (_studio.Scenes.FirstOrDefault(s => s.Id == OwnerWall) is not { DynamicGallery: not null }) return $"the owner-shaped show has no Tiles wall {OwnerWall}";
         if (await TakeAsync(OwnerWall) is { } cut) return cut;
-        var entered = await WaitForState(s => Plates(s).Count >= 1 && Plates(s).All(IsUp), TimeSpan.FromSeconds(15));
-        var full = entered ?? await GraphicsNowAsync();
-        if (entered is null) return $"after the Take to the Tiles wall {OwnerWall} the plates did not come with the cut: {string.Join(" | ", (full is null ? [] : Plates(full)).Select(PlateBrief))}";
-        var fullDetail = $"{Plates(entered).Count} plates entered with the cut, {DrawnPlates(entered).Count} drawn; tile states {string.Join(",", Plates(entered).Select(p => p.Tile?.State ?? "-").Distinct())}";
-        // Three members: off Program and back, so the cut is a real entry into the wall.
-        if (await TakeAsync("intro") is { } away) return fullDetail + "; " + away;
-        var select = await Invoke("scene.select", OwnerWall);
-        if (!select.Ok) return $"{fullDetail}; scene.select {OwnerWall}: {select.Error}";
-        var keep = new HashSet<string>(StringComparer.Ordinal) { Person(1), Person(2), Person(3) };
-        foreach (var source in (await GraphicsNowAsync())?.Sources.Where(x => x.VideoOn && x.Identity is { } id && id.SourceId.StartsWith("zoom:", StringComparison.Ordinal) && !keep.Contains(id.SourceId))
-                     .Select(x => x.Identity!.SourceId).Distinct(StringComparer.Ordinal).ToArray() ?? []) {
-            var excluded = await Invoke("scene.tiles.exclusion.set", source, true);
-            if (!excluded.Ok) return $"{fullDetail}; scene.tiles.exclusion.set {source} refused: {excluded.Error}";
-        }
-        if (await TakeAsync(OwnerWall, cued: true) is { } cutAgain) return fullDetail + "; " + cutAgain;
-        var drawn = await WaitForState(s => DrawnPlates(s).Count >= 1, TimeSpan.FromSeconds(15));
-        if (drawn is null) return $"{fullDetail}; after the Take to the wall with three members no plate is drawn: {string.Join(" | ", ((await GraphicsNowAsync()) is { } now ? Plates(now) : []).Select(PlateBrief))}";
+        bool OnWall(NativeGraphicsInstance p) => p.Tile?.State != "not-in-scene";
+        var drawn = await WaitForState(s => Plates(s).Count >= 1 && Plates(s).All(IsUp) && DrawnPlates(s).Count == Plates(s).Count(OnWall) &&
+            DrawnPlates(s).All(p => p.CurrentlyComposed && p.FirstDrawSubmittedFrame > 0), TimeSpan.FromSeconds(15));
+        var now = drawn ?? await GraphicsNowAsync();
+        string All(NativeGraphicsState? s) => string.Join(" | ", (s is null ? [] : Plates(s)).Select(p => $"{PlateBrief(p)} scale={p.Tile?.Scale} composed={p.CurrentlyComposed}"));
+        if (drawn is null) return $"after the Take to the Tiles wall {OwnerWall} not every plate is drawn and composed: {All(now)}";
         await SettleAsync();
-        return Passed($"Take to {OwnerWall} as the fixture has it: {fullDetail}. With three members: {DrawnSummary(await GraphicsNowAsync())}");
+        drawn = await GraphicsNowAsync() ?? drawn;
+        var onWall = DrawnPlates(drawn);
+        if (onWall.Count < 2) return $"only {onWall.Count} plate(s) drawn on the wall; the probe expects the fixture's routed members: {All(drawn)}";
+        var notScaled = onWall.Where(p => p.Tile is not { State: "shown", Variant: "compact-scaled" } || !(p.Tile.Scale > 0 && p.Tile.Scale < 1)).ToArray();
+        if (notScaled.Length > 0) return $"{notScaled.Length} of {onWall.Count} drawn plates are not shown/compact-scaled with a scale under 1: {string.Join(" | ", notScaled.Select(p => $"{PlateBrief(p)} scale={p.Tile?.Scale}"))}";
+        var notComposed = onWall.Where(p => !p.CurrentlyComposed).ToArray();
+        if (notComposed.Length > 0) return $"{notComposed.Length} drawn plates are not composed by the GPU compositor: {string.Join(" | ", notComposed.Select(PlateBrief))}";
+        var scale = onWall[0].Tile!.Scale;
+        // The rail's words for each person on the shot: a name on the tile, never "too small".
+        var words = onWall.Select(p => GraphicsShotPeople.StateText(new GraphicsShotPerson(Who(p), "", "", "", p.Tile!.State, true, null, false, []))).Distinct().ToArray();
+        if (words.Any(w => w == GraphicsOperateWords.TileTooSmall)) return "the rail would say too small for a drawn scaled plate";
+        var (frame, why) = await _studio.ColourSampler.FreezeAsync();
+        await _studio.ColourSampler.ReleaseAsync();
+        if (frame is not null) Unverified("owner:wall-plate-pixels", $"a Program frame ({frame.Width}x{frame.Height}) was available, but this probe judges plate pixels only in the native D3D test");
+        else Unverified("owner:wall-plate-pixels", $"no headless Program frame to judge pixels on (\"{why}\": a running core keeps a 2 or 3 frame Program buffer, which skips the CPU readback); " +
+            "the plate box pixels in every tile of this wall geometry are judged on real D3D11 Program pixels by GraphicsCompositionPixel.TheOwnersNarrowWallDrawsAShrunkPlateInEveryTile");
+        return Passed($"Take to {OwnerWall} as the fixture has it: {onWall.Count} plates drawn and composed (GPU draw submitted), all compact-scaled at {scale} " +
+            $"({400 * scale:0.#} x {52 * scale:0.#} px plate, a 32 px name at {32 * scale:0.##} px); rail words: {string.Join(", ", words)}; {string.Join(" | ", onWall.Select(p => $"{Who(p)} first draw frame {p.FirstDrawSubmittedFrame}"))}");
     }
 
     /// <summary>Ruling 2 against the real core: with plates drawn on the Program scene, the names switch for that scene turned off takes every
