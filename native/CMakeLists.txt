@@ -123,6 +123,7 @@ endif()
 add_library(corevideo_native
   src/core/BoundedAsyncLog.cpp
   src/core/DeliveryTrace.cpp
+  src/core/ProgramBufferSchedule.cpp
   src/core/LockHoldGuardrail.cpp
   src/graphics/GraphicsInstances.cpp
   src/graphics/GraphicsTemplate.cpp
@@ -1117,6 +1118,7 @@ if(BUILD_TESTING)
     tests/ProgramAudioDelayTest.cpp
     tests/GuestAvSyncTest.cpp
     tests/ProgramPlayoutTimelineTest.cpp
+    tests/ProgramBufferScheduleTest.cpp
     tests/TilesDecorationTest.cpp
     tests/D3DProgramBufferTest.cpp
     tests/D3DDecoupledExportTest.cpp
