@@ -4,6 +4,7 @@
 // A menu is rebuilt from the model each time it opens, and the pending confirm is
 // shell-only, so a core respawn needs no re-arm.
 
+import AppKit
 import Foundation
 
 enum MenuConfirmCopy {
@@ -65,8 +66,36 @@ extension AppModel {
         case .sceneRemove(let id):
             // Re-checked here, not trusted from when the menu opened.
             if let refusal = deleteScene(id) { studioCommandStatus = refusal }
+        case .take:
+            // Re-checked at the click: a menu built a moment ago may be stale. Never queues behind a Take in flight.
+            guard canTake else { return }
+            if let takeForTesting { takeForTesting() } else { Task { @MainActor in _ = await self.take() } }
+        case .fadeToBlack:
+            guard fadeToBlackRefusal == nil else { return }
+            Task { @MainActor in await self.toggleProgramBlackout() }
+        case .selectTab(let tab):
+            guard tab != .comms || CommsGate.enabled else { return }
+            selectedTab = tab
+        case .multiviewLayout(let mode):
+            guard MenuBarModel.layouts.contains(where: { $0.mode == mode }) else { return }
+            configureMultiviewer(mode: mode)
+        case .toggleRecording: toggleRecording()
+        case .toggleStreaming: toggleStreaming()
+        case .openWindow(let id): openWindowById?(id)
         default: break
         }
+    }
+
+    /// A menu-bar item. A key equivalent passes the one gate (`MenuKeyGate`) first; a click always does.
+    /// `invocation` defaults to what the current event says.
+    func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
+        guard item.enabled, !item.isSeparator, let action = item.action else { return }
+        let how = invocation ?? (NSApp?.currentEvent?.type == .keyDown ? .keyEquivalent : .pointer)
+        let key = menuKeyStateForTesting ?? MenuKeyState.live()
+        guard MenuKeyGate.allows(action, invocation: how, tab: selectedTab, consoleIsKeyWindow: key.consoleIsKeyWindow,
+                                 textEntryFocus: key.textEntryFocus, quitPromptVisible: quitPromptVisible || quitFinishing,
+                                 confirmPending: pendingConfirm != nil) else { return }
+        performMenu(item, window: "main")
     }
 
     /// The Scenes tab's Delete: the same Remove… item and the same in-window confirm as the rail. A refusal is
