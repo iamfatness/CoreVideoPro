@@ -4442,13 +4442,8 @@ final class AppModel: ObservableObject {
         if isTilesScene(sceneId) { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }),
               scenes[index].layers.isEmpty,
-              let rects = Self.layoutRects[scenes[index].layout] else { return }
-        let inShow = slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
-        scenes[index].layers = rects.enumerated().map { slot, rect in
-            SceneLayer(id: "\(sceneId)-layer-\(slot)",
-                       slotId: slot < inShow.count ? inShow[slot].id : nil,
-                       x: rect.0, y: rect.1, width: rect.2, height: rect.3)
-        }
+              Self.layoutRects[scenes[index].layout] != nil else { return }
+        scenes[index].layers = Self.seedLayers(sceneId: sceneId, layout: scenes[index].layout, inShow: inShowSlots)
     }
 
     // `sync: false` for live drag deltas — the gesture's onEnded syncs once.

@@ -206,11 +206,7 @@ enum MenuBarModel {
         back.shortcut = MenuShortcut(key: "[", command: true, shift: false)
         items.append(back)
         items.append(.separator)
-        items.append(.submenu("Multiview layout", layouts.map { entry in
-            var item = MenuItemModel.on(entry.title, .multiviewLayout(entry.mode))
-            item.checked = model.multiviewLayoutMode == entry.mode
-            return item
-        }, emptyReason: ""))
+        items.append(.submenu("Multiview layout", MonitorMenu.layoutItems(mode: model.multiviewLayoutMode), emptyReason: ""))
         return items
     }
 

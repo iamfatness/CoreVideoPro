@@ -21,6 +21,10 @@ struct SourceMenuContext: Equatable {
     var noSourceReason: String?
     /// Why Grade… cannot open a window right now (nil: it can).
     var gradeBlockedReason: String?
+    /// The scene layer this menu is for (the monitor menu), by its stable id, and what it showed when the menu was
+    /// built (`AppModel.layerLogSource`). Remove from scene… promises both; `performMenu` re-checks them at the click.
+    var layerId: String? = nil
+    var layerSource: String? = nil
 }
 
 enum SourceMenu {
@@ -105,6 +109,9 @@ enum SourceMenu {
             var remove: MenuItemModel = c.sceneOnProgram ? .off("Remove from scene…", action, sceneOnProgramReason)
                                                          : .on("Remove from scene…", action)
             remove.confirm = true
+            if let layerId = c.layerId, let source = c.layerSource {
+                remove.promise = .layer(sceneId: sceneId, layerId: layerId, source: source)
+            }
             out.append(remove)
         }
         return out

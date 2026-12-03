@@ -78,6 +78,9 @@ struct MenuItemModel: Equatable {
     var confirm: Bool
     var children: [MenuItemModel]?
     var shortcut: MenuShortcut?
+    /// What the item promised when it was built (the layer it names, the state its tick showed, the Preview it
+    /// would Take). Re-checked by `performMenu` at the click: a mismatch does nothing and says so.
+    var promise: MenuPromise?
 
     init(title: String, action: MenuAction? = nil, enabled: Bool = true, reason: String? = nil,
          checked: Bool = false, isSeparator: Bool = false, confirm: Bool = false,
