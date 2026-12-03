@@ -574,8 +574,8 @@ enum SupportBundle {
             }
         }
 
-        // `extra` is added AFTER redaction: it is already redacted text, and running the
-        // value patterns over it again is not idempotent ("[redacted]" gains a bracket).
+        // `extra` is RAW: it is redacted here, once, so a caller cannot add unredacted text
+        // (and cannot redact it twice: the value patterns are not idempotent).
         func writeRedactedJson(_ data: Data, to file: String, label: String, extra: JSONObject = [:]) {
             guard !data.isEmpty,
                   let decoded = try? JSONSerialization.jsonObject(with: data) else {
@@ -583,7 +583,7 @@ enum SupportBundle {
                 return
             }
             var redacted = Redactor.redact(decoded, literals: literals, floor: floor)
-            if !extra.isEmpty, var object = redacted as? JSONObject { object.merge(extra) { _, new in new }; redacted = object }
+            if !extra.isEmpty, var object = redacted as? JSONObject { object.merge(Redactor.redact(extra, literals: literals, floor: floor) as? JSONObject ?? [:]) { _, new in new }; redacted = object }
             guard let encoded = try? JSONSerialization.data(
                 withJSONObject: redacted,
                 options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]) else {
@@ -603,7 +603,7 @@ enum SupportBundle {
         let triage = Redactor.redactLines(input.triageLines.joined(separator: "\n"), literals: literals, floor: floor)
             .components(separatedBy: "\n")
         writeRedactedJson(input.shellStateJson, to: "shell-state.json", label: "shell state",
-                          extra: input.triageLines.isEmpty ? [:] : ["triageLines": triage])
+                          extra: input.triageLines.isEmpty ? [:] : ["triageLines": input.triageLines])
         if !input.triageLines.isEmpty { writeText(triage.joined(separator: "\n"), to: "summary.txt") }
 
         if input.warnings.isEmpty {

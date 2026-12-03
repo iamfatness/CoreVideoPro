@@ -8,10 +8,12 @@ extension ShellTests {
     static var c19TriageCases: [(String, () -> Void)] {
         [
             ("c19-triage/shared-vectors", testTriageSharedVectors),
+            ("c19-triage/vectors-use-only-mac-core-keys", testTriageVectorsUseOnlyMacCoreKeys),
             ("c19-triage/windows-only-lines-are-absent", testTriageWindowsOnlyLinesAreAbsent),
             ("c19-triage/mac-lines", testTriageMacLines),
-            ("c19-triage/unknown-when-no-raw-path", testTriageUnknownWhenNoRawPath),
+            ("c19-triage/no-line-without-a-mac-input", testTriageNoLineWithoutAMacInput),
             ("c19-triage/adds-no-names-or-secrets", testTriageAddsNoNamesOrSecrets),
+            ("c19-triage/redacts-free-text", testTriageRedactsFreeText),
             ("c19-triage/bundle-carries-summary", testTriageBundleCarriesSummary),
         ]
     }
@@ -29,31 +31,57 @@ extension ShellTests {
         return Snap(object)
     }
 
+    private static func triageVectors() -> [[String: Any]]? {
+        repoJSON("contracts/triage.fixtures.json")?["vectors"] as? [[String: Any]]
+    }
+
     private static func testTriageSharedVectors() {
-        guard let fixture = repoJSON("contracts/triage.fixtures.json"),
-              let vectors = fixture["vectors"] as? [[String: Any]] else {
+        guard let vectors = triageVectors() else {
             expect(false, "contracts/triage.fixtures.json is readable from the checkout"); return
         }
-        expectEqual(vectors.count, 3, "three vectors")
+        expectEqual(vectors.map { $0["name"] as? String ?? "?" },
+                    ["idle-no-snapshot", "program-live", "audio-warning-limiter", "audio-capture-fault", "sender-failed", "recording-iso-faults"],
+                    "the vector set")
         for vector in vectors {
             let name = vector["name"] as? String ?? "?"
             let runtime = vector["runtime"] as? [String: Any] ?? [:]
-            let facts = triageFacts(label: runtime["label"] as? String ?? "", status: runtime["status"] as? String ?? "",
+            var facts = triageFacts(label: runtime["label"] as? String ?? "", status: runtime["status"] as? String ?? "",
                                     restarts: runtime["restartCount"] as? Int ?? 0)
+            facts.latestCrashExit = runtime["latestCrashExit"] as? Int
+            facts.latestCrashAt = runtime["latestCrashAt"] as? String
             let lines = TriageSummary.commonLines(snapshot: triageSnap(vector["snapshotJson"] as? String), shell: facts)
             expectEqual(lines, vector["commonLines"] as? [String] ?? [], "vector \(name)")
         }
     }
 
-    private static func testTriageWindowsOnlyLinesAreAbsent() {
-        guard let vectors = repoJSON("contracts/triage.fixtures.json")?["vectors"] as? [[String: Any]] else {
-            expect(false, "fixtures readable"); return
+    /// Every top-level key of a vector's snapshot must be a key the Mac core's emitter publishes
+    /// (native/src/core/CoreStateCapture.cpp), so a vector can never carry a Windows-shell-merged field.
+    private static func testTriageVectorsUseOnlyMacCoreKeys() {
+        guard let vectors = triageVectors(),
+              let emitter = repoFile("native/src/core/CoreStateCapture.cpp").flatMap({ String(data: $0, encoding: .utf8) }) else {
+            expect(false, "fixtures and the core emitter are readable"); return
         }
+        var checked = 0
+        for vector in vectors {
+            guard let json = vector["snapshotJson"] as? String,
+                  let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { continue }
+            for key in object.keys {
+                checked += 1
+                expect(emitter.contains("{\"\(key)\"") || emitter.contains("state.emplace(\"\(key)\""), "top-level key \(key) of \(vector["name"] as? String ?? "?") is emitted by the Mac core")
+            }
+            expect(object["sourceSnapshot"] == nil && object["warnings"] == nil, "no Windows-merged key in \(vector["name"] as? String ?? "?")")
+        }
+        expect(checked > 10, "keys were really checked (\(checked))")
+    }
+
+    private static func testTriageWindowsOnlyLinesAreAbsent() {
+        guard let vectors = triageVectors() else { expect(false, "fixtures readable"); return }
         let sample = SystemSample(cpuPercent: 41, pressure: .ok, diskFreeBytes: 212_400_000_000, diskVolumeName: "Macintosh HD", thermal: .nominal)
         for vector in vectors {
             let lines = TriageSummary.lines(snapshot: triageSnap(vector["snapshotJson"] as? String),
                                             shell: triageFacts(crashes: 1, system: sample))
-            for banned in ["Monitor isolation", "Monitor inputs", "Program monitor reader", "SHM capture preparation"] {
+            for banned in ["Monitor isolation", "Monitor inputs", "Program monitor reader", "SHM capture preparation",
+                           "Video source", "Output warnings"] {
                 expect(!lines.contains { $0.hasPrefix(banned) }, "no \(banned) line in \(vector["name"] as? String ?? "?")")
             }
         }
@@ -66,17 +94,20 @@ extension ShellTests {
         expect(TriageSummary.macLines(shell: triageFacts(system: sample)).contains("System: CPU 41% \u{00B7} Mem OK; Disk 212 GB free"),
                "system line")
         expect(!TriageSummary.macLines(shell: triageFacts()).contains { $0.hasPrefix("System:") }, "no sample, no system line")
+        let snap = triageSnap(#"{"sceneId":"s","programFrame":{"renderPlanId":"p","warnings":["a","b"]}}"#)
+        expect(TriageSummary.macLines(snapshot: snap, shell: triageFacts()).contains("Program frame warnings: 2"),
+               "the program frame's warnings are counted under their own label")
         let all = TriageSummary.lines(snapshot: triageSnap(nil), shell: triageFacts(crashes: 2, system: sample))
-        expectEqual(all, ["Runtime: Native media core (running)", "Crash reports waiting: 2",
-                          "System: CPU 41% \u{00B7} Mem OK; Disk 212 GB free"], "common lines then Mac lines")
+        expectEqual(all, ["Runtime: Native media core (running)", "Media core snapshot: unavailable (engine off).",
+                          "Crash reports waiting: 2", "System: CPU 41% \u{00B7} Mem OK; Disk 212 GB free"],
+                    "common lines then Mac lines")
     }
 
-    private static func testTriageUnknownWhenNoRawPath() {
+    private static func testTriageNoLineWithoutAMacInput() {
         let lines = TriageSummary.commonLines(snapshot: triageSnap(#"{"sceneId":"scene-main"}"#), shell: triageFacts())
-        expectEqual(lines, ["Runtime: Native media core (running)",
-                            "Program scene: scene-main; render plan: none",
-                            "Video source: unknown; subscribed unknown; live frames unknown; stale unknown",
-                            "Output warnings: unknown"], "absent fields read unknown, never a number")
+        expectEqual(lines, ["Runtime: Native media core (running)", "Program scene: scene-main; render plan: none"],
+                    "no audioMixSession, sender or recording key: no audio, sender or recording line, and nothing faked")
+        expect(!lines.joined().contains("unknown"), "nothing is printed as unknown")
     }
 
     private static func testTriageAddsNoNamesOrSecrets() {
@@ -84,13 +115,32 @@ extension ShellTests {
         {"sceneId":"scene-main","programFrame":{"renderPlanId":"plan-1","health":"good","warnings":["Alice Q. Attendee left"]},
          "participants":[{"userId":"pid-1","displayName":"Alice Q. Attendee"}],
          "zoomJoin":{"meetingId":"88812345678","passcode":"hunter2hunter2","userZak":"zak-secret-value"},
-         "warnings":["Alice Q. Attendee left"]}
+         "audioMixSession":{"status":"ready","participants":[{"participantId":"zoom:pid-1","displayName":"Alice Q. Attendee"}],"warnings":[]},
+         "recording":{"active":true,"status":"recording","streams":[
+           {"kind":"program","path":"/x/Program.mp4","status":"recording","writeQueue":{"queued":1,"depth":8}},
+           {"kind":"iso","displayName":"Alice Q. Attendee","sourceId":"zoom:pid-1","participantId":"pid-1","status":"recording","framesWritten":3,
+            "hasAudio":false,"path":"/x/ISO-01-Alice.mp4"}]}}
         """
         let lines = TriageSummary.lines(snapshot: triageSnap(json), shell: triageFacts(crashes: 1)).joined(separator: "\n")
-        for forbidden in ["Alice", "Attendee", "88812345678", "hunter2", "zak-secret"] {
+        for forbidden in ["Attendee", "88812345678", "hunter2", "zak-secret"] {
             expect(!lines.contains(forbidden), "the summary never carries \(forbidden)")
         }
-        expect(lines.contains("Output warnings: 1"), "warnings are counted, not quoted")
+        expect(!lines.contains("Alice Q."), "a display name is never printed")
+        expect(lines.contains("ISO zoom:pid-1: recording"), "ISO lines use the canonical source id")
+        expect(lines.contains("Recording queue program:"), "queue lines use the stream kind")
+        expect(lines.contains("Program frame warnings: 1"), "warnings are counted, not quoted")
+    }
+
+    private static func testTriageRedactsFreeText() {
+        let json = """
+        {"sceneId":"s","audioMixSession":{"status":"ready","warnings":[]},
+         "outputSenderSession":{"status":"failed","activeSenderCount":0,"senders":[
+           {"destination":"rtmp://a.rtmp.youtube.com/live2/\(triageStreamKey)","status":"failed","framesSent":0,
+            "lifecycle":{"state":"failed","health":"failed","finalized":false,"sessionId":"x","error":"connect failed for rtmp://a.rtmp.youtube.com/live2/\(triageStreamKey)"}}]}}
+        """
+        let text = TriageSummary.commonLines(snapshot: triageSnap(json), shell: triageFacts()).joined(separator: "\n")
+        expect(text.contains("Output destination fault:"), "the fault line is produced")
+        expect(!text.contains(triageStreamKey), "a stream key in a destination or an error never reaches the summary")
     }
 
     private static func testTriageBundleCarriesSummary() {

@@ -1549,7 +1549,10 @@ final class AppModel: ObservableObject {
     /// (`.connected` after a launch or a respawn).
     func handleBridgeStatus(_ status: BridgeStatus) {
         self.status = status
-        if case .exited = status { coreExitCount += 1 }
+        if case .exited(let code) = status {
+            coreExitCount += 1
+            lastCoreExit = (Int(code), ISO8601DateFormatter().string(from: Date()))
+        }
         if case .connected(let renderer) = status {
             ShellLog.write("core connected renderer=\(renderer)")
             self.onConnected()
@@ -3465,19 +3468,29 @@ final class AppModel: ObservableObject {
     @Published var systemSample: SystemSample?
     /// Core process exits this session (the "Media core restarts" triage line).
     private(set) var coreExitCount = 0
+    private(set) var lastCoreExit: (code: Int, at: String)?
     private var systemSampler: SystemResourceSampler?
     private let systemSamplerFolder = SystemSamplerFolderBox()
     nonisolated static func shouldStartSystemSampler(harness: Bool) -> Bool { !harness }
 
+    nonisolated static func shouldPublishSystemSample(previous: SystemSample?, new: SystemSample) -> Bool { previous != new }
+
+    private func systemSamplerInputs() -> SystemSamplerFolderBox.Inputs {
+        .init(recording: recordingStatus == "recording" || recordingStatus == "warning",
+              coreTargetFolder: (lastSnapshot["recording"] as? JSONObject)?["targetFolder"] as? String,
+              chosen: recordingFolderChoice, defaultFolder: RecordingFolderPolicy.defaultFolder())
+    }
+
     private func startSystemSampler() {
         guard systemSampler == nil, Self.shouldStartSystemSampler(harness: ShellHarness.isActive) else { return }
-        systemSamplerFolder.set(recordingFolderDisplay)
+        systemSamplerFolder.set(systemSamplerInputs())
         let folder = systemSamplerFolder
-        let sampler = SystemResourceSampler(recordingFolder: { folder.get() }, publish: { [weak self] sample in
+        let sampler = SystemResourceSampler(recordingFolder: { folder.resolve() }, publish: { [weak self] sample in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.systemSample = sample
-                self.systemSamplerFolder.set(self.recordingFolderDisplay)
+                // An unchanged sample must not invalidate every view that observes the model.
+                if Self.shouldPublishSystemSample(previous: self.systemSample, new: sample) { self.systemSample = sample }
+                self.systemSamplerFolder.set(self.systemSamplerInputs())
             }
         })
         systemSampler = sampler
@@ -7876,7 +7889,8 @@ final class AppModel: ObservableObject {
         let facts = TriageShellFacts(runtimeLabel: "Native media core", runtimeStatus: runtimeStatus,
                                      coreRestarts: coreExitCount,
                                      pendingCrashReports: 0,   // the crash-offer lane supplies this
-                                     system: systemSample)
+                                     system: systemSample,
+                                     latestCrashExit: lastCoreExit?.code, latestCrashAt: lastCoreExit?.at)
         return TriageSummary.lines(snapshot: Snap(lastSnapshot), shell: facts)
     }
 
