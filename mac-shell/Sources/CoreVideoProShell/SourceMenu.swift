@@ -21,6 +21,10 @@ struct SourceMenuContext: Equatable {
     var noSourceReason: String?
     /// Why Grade… cannot open a window right now (nil: it can).
     var gradeBlockedReason: String?
+    /// The scene layer this menu is for (the monitor menu), by its stable id, and what it showed when the menu was
+    /// built (`AppModel.layerLogSource`). Remove from scene… promises both; `performMenu` re-checks them at the click.
+    var layerId: String? = nil
+    var layerSource: String? = nil
 }
 
 enum SourceMenu {
@@ -73,8 +77,21 @@ enum SourceMenu {
         return .on(title, make(slot))
     }
 
+    /// Rename and Grade… act on a slot: they promise the source it held, so a slot re-seated while the menu was open
+    /// is refused at the click (as Send to Preview and ISO record are), never acted on for its new occupant.
+    private static func promisingSource(_ item: MenuItemModel, _ c: SourceMenuContext) -> MenuItemModel {
+        guard let slot = c.slot, let key = c.sourceId else { return item }
+        var item = item
+        item.promise = .source(slot: slot, sourceKey: key)
+        return item
+    }
+
+    private static func rename(_ c: SourceMenuContext) -> MenuItemModel {
+        promisingSource(slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) }, c)
+    }
+
     private static func grade(_ c: SourceMenuContext) -> MenuItemModel {
-        var item = slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) }
+        var item = promisingSource(slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) }, c)
         if item.enabled, let reason = c.gradeBlockedReason { item.enabled = false; item.reason = reason }
         return item
     }
@@ -96,24 +113,23 @@ enum SourceMenu {
     }
 
     static func items(_ c: SourceMenuContext) -> [MenuItemModel] {
-        var out = [edit(c), preview("Send to Preview", c),
-                   slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
-                   grade(c), audio(c), iso(c)]
+        var out = [edit(c), preview("Send to Preview", c), rename(c), grade(c), audio(c), iso(c)]
         if let sceneId = c.sceneId, let index = c.layerIndex {
             out.append(.separator)
-            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index)
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index, layerId: c.layerId)
             var remove: MenuItemModel = c.sceneOnProgram ? .off("Remove from scene…", action, sceneOnProgramReason)
                                                          : .on("Remove from scene…", action)
             remove.confirm = true
+            if let layerId = c.layerId, let source = c.layerSource {
+                remove.promise = .layer(sceneId: sceneId, layerId: layerId, source: source)
+            }
             out.append(remove)
         }
         return out
     }
 
     static func tileItems(_ c: SourceMenuContext) -> [MenuItemModel] {
-        [preview("Send to Preview (one-up)", c), edit(c), audio(c), .separator,
-         slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
-         grade(c), iso(c)]
+        [preview("Send to Preview (one-up)", c), edit(c), audio(c), .separator, rename(c), grade(c), iso(c)]
     }
 
     /// The strip that carries this source's audio, only when the mixer has it.
@@ -133,6 +149,10 @@ enum SourceMenu {
     static func context(_ model: AppModel, slot: ShowInputSlot, sceneId: String? = nil, layerIndex: Int? = nil,
                         window: String = "main") -> SourceMenuContext {
         let key = slot.sourceKey
+        // A scene layer is named by its stable id and what it shows (seed-aware, never seeding).
+        let layer = sceneId.flatMap { id in layerIndex.flatMap { index in
+            SceneSources.layers(model, sceneId: id).indices.contains(index) ? SceneSources.layers(model, sceneId: id)[index] : nil
+        } }
         return SourceMenuContext(
             sourceId: key, name: slot.name.isEmpty ? "Input \(slot.id)" : slot.name, slot: slot.id,
             assigned: slot.kind != "unassigned",
@@ -142,7 +162,8 @@ enum SourceMenu {
             audioChannel: channel(model, kind: slot.kind, sourceId: slot.sourceId),
             sceneId: sceneId, layerIndex: layerIndex,
             sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false,
-            gradeBlockedReason: gradeBlockedReason(model, window: window))
+            gradeBlockedReason: gradeBlockedReason(model, window: window),
+            layerId: layer?.id, layerSource: layer.map { AppModel.layerLogSource($0.target, mediaAssetId: $0.mediaAssetId) })
     }
 
     @MainActor
