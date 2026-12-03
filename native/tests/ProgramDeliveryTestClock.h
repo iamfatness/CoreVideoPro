@@ -15,7 +15,17 @@
 // bounded). Gated mode ignores deadlines and wake(): every wait blocks until
 // the test calls releaseOne() (or open()), which makes "the delivery thread is
 // still inside its wait" an observable state rather than a race.
+//
+// Host clocks (Task 5), off unless enableHostClocks(): timebase 1/1, the
+// continuous clock is now() and the absolute clock is now() minus the time
+// spent in simulated host sleeps. hostSleep(ns) moves now() and the continuous
+// clock forward by ns together and leaves the absolute clock where it was,
+// exactly what a Mac that slept does (Outcome A, measured 2026-12-03), in ONE
+// step under the clock's mutex: a reader that samples the host clocks before
+// now() can never see the sleep in one and not the other.
+// setRealtimePolicyApplied() sets what realtimePolicyApplied() reports.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -63,6 +73,30 @@ class ManualDeliveryClock final : public core::IProgramDeliveryWaiter {
     }
     cv_.notify_all();
   }
+  void enableHostClocks() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hostClocks_ = true;
+  }
+  // A host sleep of `sleptNs`: see the header comment.
+  void hostSleep(std::int64_t sleptNs) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      now_ += sleptNs;
+      sleptNs_ += sleptNs;
+    }
+    cv_.notify_all();
+  }
+  bool hostClocks(core::HostClockSample& out) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hostClocks_) return false;
+    out.absoluteTicks = static_cast<std::uint64_t>(now_ - sleptNs_);
+    out.continuousTicks = static_cast<std::uint64_t>(now_);
+    out.timebase = core::HostTimebase{1, 1};
+    return true;
+  }
+  void setRealtimePolicyApplied(bool applied) { realtime_.store(applied, std::memory_order_release); }
+  bool realtimePolicyApplied() const override { return realtime_.load(std::memory_order_acquire); }
+
   // Gated mode: let exactly one wait return.
   void releaseOne() {
     {
@@ -121,6 +155,9 @@ class ManualDeliveryClock final : public core::IProgramDeliveryWaiter {
   std::uint64_t returned_ = 0;
   std::uint64_t started_ = 0;
   std::chrono::nanoseconds idleCap_{core::kMaxProgramDeliveryWaitNs};
+  bool hostClocks_ = false;
+  std::int64_t sleptNs_ = 0;
+  std::atomic<bool> realtime_{false};
 };
 
 // Polls `done` (real time) until it holds or `timeout` passes. Real time is
