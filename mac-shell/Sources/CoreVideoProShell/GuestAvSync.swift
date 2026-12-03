@@ -165,3 +165,115 @@ final class GuestAvSyncController: ObservableObject {
         }
     }
 }
+
+// ── The strip's lip-sync button and popover (spec C16 section 4) ─────────────
+
+enum GuestLipSyncCopy {
+    static func title(guestName: String) -> String { "GUEST LIP SYNC · \(guestName)" }
+    static let leftCaption = "Audio later"
+    static let rightCaption = "Video later"
+    static let footnote = "Cleared when the guest rejoins."
+
+    /// The slider's left end is AUDIO later (positive offsets), so the slider
+    /// value is the negated target.
+    static func sliderValue(targetMs: Int) -> Double { targetMs == 0 ? 0 : -Double(targetMs) }
+
+    /// Snaps to the 10 ms step and clamps to +/-200.
+    static func targetMs(sliderValue: Double) -> Int {
+        let step = Double(GuestAvSyncPolicy.stepMs)
+        let ms = GuestAvSyncPolicy.clamp(Int((-sliderValue / step).rounded()) * GuestAvSyncPolicy.stepMs)
+        return ms
+    }
+
+    /// "+40 ms", "0 ms", "−40 ms" (U+2212, as the mockup).
+    static func valueText(targetMs: Int) -> String {
+        targetMs > 0 ? "+\(targetMs) ms" : targetMs < 0 ? "\u{2212}\(-targetMs) ms" : "0 ms"
+    }
+}
+
+/// The full-width button under the channel name. Disabled unless a live Zoom
+/// guest is selected in Per-guest ISO mode; the help text says why.
+struct GuestLipSyncButton: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var sync: GuestAvSyncController
+    let guestName: String
+
+    var body: some View {
+        Button { model.guestLipSyncPopoverOpen = true } label: {
+            Text(sync.label).font(.grotesk(10, .semibold)).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(GhostButtonStyle())
+        .controlSize(.small)
+        .disabled(!sync.canAdjust)
+        .help(sync.explanation)
+        .accessibilityLabel("Guest lip sync, \(sync.label)")
+        .popover(isPresented: Binding(
+            get: { model.guestLipSyncPopoverOpen && sync.canAdjust },
+            set: { model.guestLipSyncPopoverOpen = $0 }), arrowEdge: .trailing) {
+            GuestLipSyncPopover(sync: sync, guestName: guestName) { model.guestLipSyncPopoverOpen = false }
+        }
+    }
+}
+
+struct GuestLipSyncPopover: View {
+    @ObservedObject var sync: GuestAvSyncController
+    let guestName: String
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(GuestLipSyncCopy.title(guestName: guestName))
+                .font(.plexMono(9, .bold)).tracking(0.8).foregroundStyle(Studio.secondary)
+                .lineLimit(1).truncationMode(.tail)
+            Slider(value: Binding(
+                get: { GuestLipSyncCopy.sliderValue(targetMs: sync.targetMs) },
+                set: { sync.set(GuestLipSyncCopy.targetMs(sliderValue: $0)) }),
+                   in: -Double(GuestAvSyncPolicy.limitMs)...Double(GuestAvSyncPolicy.limitMs),
+                   step: Double(GuestAvSyncPolicy.stepMs))
+                .accessibilityLabel("Lip sync offset")
+                .accessibilityValue(GuestLipSyncCopy.valueText(targetMs: sync.targetMs))
+            HStack {
+                Text(GuestLipSyncCopy.leftCaption)
+                Spacer()
+                Text(GuestLipSyncCopy.rightCaption)
+            }
+            .font(.grotesk(10)).foregroundStyle(Studio.secondary)
+            HStack(spacing: 8) {
+                // The left end is audio later: the left button adds delay to audio.
+                Button("\u{2212}10") { sync.nudge(-GuestAvSyncPolicy.stepMs) }
+                Text(GuestLipSyncCopy.valueText(targetMs: sync.targetMs))
+                    .font(.plexMono(13, .bold)).foregroundStyle(Studio.textPrimary)
+                    .frame(maxWidth: .infinity)
+                Button("+10") { sync.nudge(GuestAvSyncPolicy.stepMs) }
+            }
+            .buttonStyle(GhostButtonStyle())
+            .controlSize(.small)
+            HStack {
+                Text(sync.label).font(.grotesk(11, .semibold)).foregroundStyle(Studio.textPrimary)
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer()
+                Button("Reset") { sync.reset() }
+                    .buttonStyle(GhostButtonStyle())
+                    .controlSize(.small)
+                    .keyboardShortcut("0", modifiers: .option)
+            }
+            if !sync.status.isEmpty {
+                Text(sync.status).font(.grotesk(10)).foregroundStyle(Studio.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(GuestLipSyncCopy.footnote).font(.grotesk(10)).foregroundStyle(Studio.textDim)
+        }
+        .padding(12)
+        .frame(width: 290, alignment: .leading)
+        .focusable()
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: sync.nudge(GuestAvSyncPolicy.stepMs)    // toward "Audio later"
+            case .right: sync.nudge(-GuestAvSyncPolicy.stepMs)  // toward "Video later"
+            default: break
+            }
+        }
+        .onExitCommand(perform: close)
+    }
+}

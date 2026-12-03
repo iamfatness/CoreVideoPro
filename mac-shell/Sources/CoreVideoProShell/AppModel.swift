@@ -6885,6 +6885,8 @@ final class AppModel: ObservableObject {
     }
 
     /// AUD-22 lip sync. The seam replaces the wire in the harness.
+    /// Set by the strip's "Lip Sync…" menu item (C18) and by the rack button.
+    @Published var guestLipSyncPopoverOpen = false
     var guestAvSyncSendForTesting: ((String, Int) async throws -> GuestAvSyncAck)?
 
     lazy var guestAvSync: GuestAvSyncController = GuestAvSyncController(

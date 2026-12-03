@@ -16,6 +16,7 @@ extension ShellTests {
             ("c16a-sync/new-core-clears-and-never-resends", testSyncNewCore),
             ("c16a-sync/only-live-zoom-guests", testSyncOnlyGuests),
             ("c16a-sync/wire-and-model-hooks", testSyncWireAndHooks),
+            ("c16a-sync/popover-copy-and-slider-direction", testLipSyncCopy),
         ]
     }
 
@@ -206,5 +207,14 @@ extension ShellTests {
         expectEqual(model.guestAvSync.offsetMs, 0, "a new core clears")
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         expectEqual(called, 0, "and nothing was sent")
+    }
+
+    @MainActor
+    private static func testLipSyncCopy() {
+        expectEqual(GuestLipSyncCopy.title(guestName: "Dana R."), "GUEST LIP SYNC · Dana R.", "title")
+        expectEqual(GuestLipSyncCopy.sliderValue(targetMs: 40), -40, "audio later sits on the left")
+        expectEqual(GuestLipSyncCopy.targetMs(sliderValue: -43), 40, "snaps to the 10 ms step")
+        expectEqual(GuestLipSyncCopy.targetMs(sliderValue: 999), -200, "clamped")
+        expectEqual(GuestLipSyncCopy.footnote, "Cleared when the guest rejoins.", "footnote")
     }
 }
