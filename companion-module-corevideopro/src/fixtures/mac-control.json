@@ -202,6 +202,28 @@
         "Title" : "Configure SRT destination"
       },
       {
+        "Description" : "Toggle NDI output. Independent of streaming; refused (and left off) when the NDI settings are invalid.",
+        "Id" : "transport.ndi.toggle",
+        "OscAddress" : "\/cvp\/transport\/ndi\/toggle",
+        "Params" : [
+
+        ],
+        "Title" : "NDI toggle"
+      },
+      {
+        "Description" : "Turn NDI output on or off explicitly. Independent of streaming; turning on is refused (and NDI left off) when the NDI settings are invalid.",
+        "Id" : "transport.ndi.set",
+        "OscAddress" : "\/cvp\/transport\/ndi\/set",
+        "Params" : [
+          {
+            "Name" : "on",
+            "Required" : true,
+            "Type" : "bool"
+          }
+        ],
+        "Title" : "NDI set"
+      },
+      {
         "Description" : "Toggle the capture engine on\/off.",
         "Id" : "transport.engine.toggle",
         "OscAddress" : "\/cvp\/transport\/engine\/toggle",
@@ -818,6 +840,7 @@
     "FeedbackFields" : [
       "recording",
       "streaming",
+      "ndi",
       "engineOn",
       "canTake",
       "lowerThirdOnAir",
@@ -872,6 +895,8 @@
     "masteringTarget",
     "multiviewLayoutMode",
     "multiviewTileCount",
+    "ndiOutputOn",
+    "ndiOutputStatus",
     "previewSceneId",
     "programBlackout",
     "recording",

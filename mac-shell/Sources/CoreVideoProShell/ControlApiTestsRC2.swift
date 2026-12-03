@@ -102,7 +102,7 @@ extension ShellTests {
         let rows = repoJSON("contracts/control.platforms.json")?["feedbackFields"] as? [[String: Any]] ?? []
         for row in rows where row["mac"] as? String == "supported" {
             let field = row["field"] as? String ?? ""
-            let key = field.hasPrefix("input/") ? "inputs" : field
+            let key = field.hasPrefix("input/") ? "inputs" : (field == "ndi" ? "ndiOutputOn" : field)   // Windows OscFeedback reads ndi from NdiOutputOn
             expect(state[key] != nil, "supported feedback field \(field) is published as \(key)")
         }
         expect(rows.filter { $0["mac"] as? String == "supported" }.count >= 16, "RC2: at least 10 + zoomStatus, engineStatus, 4 input rows")
@@ -593,7 +593,7 @@ extension ShellTests {
             let address = ControlOscAddressMap.stateAddress(field.replacingOccurrences(of: "{slot}", with: "7"))
             expect(addresses.contains(address), "supported feedback field \(field) is encoded (\(address))")
         }
-        expectEqual(supported.count, 23, "quick wins: 23 supported feedback rows (+autoAssignInputs)")
+        expectEqual(supported.count, 24, "RC7: 24 supported feedback rows (+ndi)")
     }
 
     @MainActor
