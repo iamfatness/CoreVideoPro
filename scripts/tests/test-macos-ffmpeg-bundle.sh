@@ -40,5 +40,11 @@ check "libsrt licence ships" '[ -s "$R/notices/ffmpeg/LIBSRT-LICENSE-MPL-2.0.txt
 for sha in "$FFMPEG_SHA256" "$OPENSSL_SHA256" "$SRT_SHA256"; do
     check "PROVENANCE names $sha" 'grep -q "$sha" "$R/notices/ffmpeg/PROVENANCE.txt"'
 done
+PATCH_NAME="$(basename "$FFMPEG_PATCH")"
+check "the ffmpeg patch ships in the notices" 'cmp -s "$FFMPEG_PATCH" "$R/notices/ffmpeg/$PATCH_NAME"'
+check "PROVENANCE names the patch and its SHA-256" 'grep -q "$PATCH_NAME" "$R/notices/ffmpeg/PROVENANCE.txt" && grep -q "$FFMPEG_PATCH_SHA256" "$R/notices/ffmpeg/PROVENANCE.txt"'
+check "SOURCE.txt lists the patch as published source" 'grep -q "$PATCH_NAME" "$R/notices/ffmpeg/SOURCE.txt"'
+SRC_OUT="$OUT/source-bundle"
+check "the source bundle carries the patch and SHA256SUMS lists it" 'scripts/build-macos-ffmpeg.sh --source-bundle "$SRC_OUT" >/dev/null 2>&1 && cmp -s "$FFMPEG_PATCH" "$SRC_OUT/$PATCH_NAME" && (cd "$SRC_OUT" && grep -q "  $PATCH_NAME\$" SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null)'
 check "PROVENANCE states LGPL v3 or later" 'grep -q "Licence: GNU LGPL version 3 or later" "$R/notices/ffmpeg/PROVENANCE.txt"'
 [ "$fail" = 0 ] && echo "test-macos-ffmpeg-bundle: PASS" || { echo "test-macos-ffmpeg-bundle: FAIL"; exit 1; }

@@ -5,7 +5,7 @@
 #   scripts/build-macos-ffmpeg.sh --audit <path/to/ffmpeg>
 #   scripts/build-macos-ffmpeg.sh --source-bundle <dir>
 #       copy the corresponding source (the three pinned tarballs, SHA-256
-#       checked, + this script + the lock) into <dir>: the assets each Mac
+#       checked, + the ffmpeg patch + this script + the lock) into <dir>: the assets each Mac
 #       GitHub release publishes (owner decision 2026-11-21), which the
 #       app's notices/ffmpeg/SOURCE.txt points at.
 #                                            licence + capability audit only (exit 1 on any gap)
@@ -22,7 +22,12 @@
 # prebuilt macOS ffmpeg we could pin is GPL-configured (x264/x265), and
 # Homebrew's is GPL plus dozens of dylibs from /opt/homebrew. This build is
 # reproducible from three SHA-256-pinned upstream tarballs and needs only the
-# Xcode command line tools, cmake, perl and curl. No Homebrew library can leak
+# Xcode command line tools, cmake, perl and curl. One source is MODIFIED: the
+# patch named by FFMPEG_PATCH in the lock (SHA-256 pinned there too) is applied
+# to ffmpeg right after the unpack, and ships in the source bundle and in
+# notices/ffmpeg/ so the published corresponding source includes it (LGPL).
+# Today it is the one hlsenc fix that lets an https HLS upload verify the
+# server certificate (upstream forwards no TLS option there). No Homebrew library can leak
 # in: --disable-autodetect, and pkg-config is a shim that answers ONLY for the
 # two dependencies built here.
 #
@@ -90,8 +95,16 @@ audit() {  # audit <ffmpeg>
     for filter in anullsrc aresample; do
         grep -qE " $filter " <<<"$out" || { echo "audit: missing filter $filter" >&2; fail=1; }
     done
+    # Upstream hlsenc forwards no TLS option to the playlist/segment uploads, so
+    # an https HLS destination is never certificate-checked. The pinned patch
+    # (scripts/patches/, FFMPEG_PATCH_SHA256) adds both options; a binary
+    # without them would silently stream unverified.
+    out="$("$bin" -hide_banner -h muxer=hls 2>&1 || true)"
+    if ! grep -qE '^ +-tls_verify ' <<<"$out" || ! grep -qE '^ +-ca_file ' <<<"$out"; then
+        echo "audit: hls muxer cannot verify https (missing tls_verify/ca_file)" >&2; fail=1
+    fi
     [ "$fail" = 0 ] || return 1
-    echo "audit: $bin OK (arm64, LGPL, system libraries only, h264/hevc_videotoolbox + aac, rtmp/rtmps/srt/https, flv/mpegts/hls)" >&2
+    echo "audit: $bin OK (arm64, LGPL, system libraries only, h264/hevc_videotoolbox + aac, rtmp/rtmps/srt/https, flv/mpegts/hls, hls tls_verify/ca_file)" >&2
 }
 
 if [ "${1:-}" = "--audit" ]; then
@@ -106,11 +119,19 @@ fi
 [ $# -eq 0 ] || die "unknown argument '$1'"
 
 [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ] || die "build on an Apple Silicon Mac"
-for tool in curl shasum tar cmake make perl clang lipo otool strings; do
+for tool in curl shasum tar patch cmake make perl clang lipo otool strings; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 # shellcheck source=macos-ffmpeg.lock
 . "$LOCK"
+PATCH="$ROOT/$FFMPEG_PATCH"
+check_patch() {  # the patch must be exactly the pinned file, every time it is used
+    local got
+    [ -f "$PATCH" ] || die "missing ffmpeg patch $FFMPEG_PATCH"
+    got="$(shasum -a 256 "$PATCH" | cut -d' ' -f1)"
+    [ "$got" = "$FFMPEG_PATCH_SHA256" ] || die "SHA-256 mismatch for $FFMPEG_PATCH: got $got, pinned $FFMPEG_PATCH_SHA256"
+}
+check_patch
 
 CACHE="${COREVIDEO_FFMPEG_CACHE:-$HOME/Library/Caches/CoreVideoPro/ffmpeg-lgpl}"
 KEY="$(cat "$LOCK" "$SELF" | shasum -a 256 | cut -c1-16)"
@@ -142,11 +163,13 @@ fetch "$SRT_URL" "$SRT_SHA256" "srt-$SRT_VERSION.tar.gz"
 
 if [ -n "$SOURCE_BUNDLE" ]; then
     # The corresponding source for the shipped binary: exactly what it was
-    # built from (fetch re-verified every pin above), unmodified.
+    # built from (fetch re-verified every pin above, check_patch the patch):
+    # the upstream tarballs plus the patch the build applies to ffmpeg.
     mkdir -p "$SOURCE_BUNDLE"
     for f in "ffmpeg-$FFMPEG_VERSION.tar.xz" "openssl-$OPENSSL_VERSION.tar.gz" "srt-$SRT_VERSION.tar.gz"; do
         cp "$DOWNLOADS/$f" "$SOURCE_BUNDLE/$f"
     done
+    cp "$PATCH" "$SOURCE_BUNDLE/$(basename "$PATCH")"
     cp "$SELF" "$SOURCE_BUNDLE/build-macos-ffmpeg.sh"
     cp "$LOCK" "$SOURCE_BUNDLE/macos-ffmpeg.lock"
     ( cd "$SOURCE_BUNDLE" && shasum -a 256 ffmpeg-* openssl-* srt-* build-macos-ffmpeg.sh macos-ffmpeg.lock >SHA256SUMS )
@@ -221,6 +244,12 @@ chmod +x "$SHIM"
 
 log "ffmpeg $FFMPEG_VERSION (LGPL, static, ffmpeg CLI only)"
 unpack "ffmpeg-$FFMPEG_VERSION.tar.xz" ffmpeg
+# Apply the pinned patch. A patch that does not apply exactly (no fuzz, not
+# already applied) stops the build: set -e, and patch exits non-zero.
+check_patch
+log "apply $(basename "$PATCH")"
+( cd "$WORK/ffmpeg" && patch -p1 --forward --batch --fuzz=0 <"$PATCH" >&2 ) \
+    || die "$(basename "$PATCH") does not apply cleanly to ffmpeg $FFMPEG_VERSION"
 FFMPEG_CONFIGURE=("--prefix=$STAGE" --arch=arm64 --cc=clang
     --enable-static --disable-shared --disable-autodetect
     --disable-ffplay --disable-ffprobe --disable-doc --disable-debug
@@ -250,6 +279,7 @@ for f in COPYING.LGPLv2.1 COPYING.LGPLv3 COPYING.GPLv3; do
     cp "$WORK/ffmpeg/$f" "$N/FFMPEG-$f"
 done
 cp "$WORK/openssl/LICENSE.txt" "$N/OPENSSL-LICENSE.txt"
+cp "$PATCH" "$N/$(basename "$PATCH")"
 cp "$WORK/srt/LICENSE" "$N/LIBSRT-LICENSE-MPL-2.0.txt"
 LICENSE_TEXT="$("$STAGE/bin/ffmpeg" -hide_banner -L 2>&1 | tr '\n' ' ' | tr -s ' ')"
 case "$LICENSE_TEXT" in
@@ -266,6 +296,10 @@ esac
     echo
     echo "ffmpeg $FFMPEG_VERSION  $FFMPEG_URL"
     echo "  SHA-256 $FFMPEG_SHA256"
+    echo "  MODIFIED by CoreVideo Pro: built from the patched source, the tarball"
+    echo "  above plus $(basename "$PATCH")"
+    echo "  (SHA-256 $FFMPEG_PATCH_SHA256, shipped beside this file):"
+    echo "  the hls muxer forwards tls_verify and ca_file to its https uploads."
     echo "  $LICENSE_LINE"
     echo "  configure: ${FFMPEG_CONFIGURE[*]}" | sed "s|$WORK|<build>|g; s|$STAGE|<prefix>|g"
     echo "OpenSSL $OPENSSL_VERSION (Apache-2.0)  $OPENSSL_URL"
@@ -275,15 +309,17 @@ esac
     echo "  SHA-256 $SRT_SHA256"
     echo "  cmake: ${SRT_CONFIGURE[*]}" | sed "s|$WORK|<build>|g"
     echo
-    echo "None of the three sources is modified. Rebuild with"
-    echo "scripts/build-macos-ffmpeg.sh from the CoreVideo Pro source tree, or set"
-    echo "COREVIDEO_FFMPEG_BIN_DIR to a directory holding a replacement ffmpeg."
+    echo "ffmpeg is modified by the one patch named above; OpenSSL and libsrt are"
+    echo "not modified. Rebuild with scripts/build-macos-ffmpeg.sh from the"
+    echo "CoreVideo Pro source tree, or set COREVIDEO_FFMPEG_BIN_DIR to a directory"
+    echo "holding a replacement ffmpeg."
 } >"$N/PROVENANCE.txt"
 {
     echo "Corresponding source for the bundled ffmpeg"
     echo
-    echo "Contents/Resources/ffmpeg is ffmpeg $FFMPEG_VERSION built, unmodified, from the"
-    echo "pinned sources listed in PROVENANCE.txt and licensed under the GNU LGPL"
+    echo "Contents/Resources/ffmpeg is ffmpeg $FFMPEG_VERSION built from the pinned"
+    echo "sources listed in PROVENANCE.txt, with one CoreVideo Pro modification applied"
+    echo "($(basename "$PATCH"), shipped beside this file), and licensed under the GNU LGPL"
     echo "version 3 or later (FFMPEG-COPYING.LGPLv3, which adds permissions to the GNU"
     echo "GPL version 3 in FFMPEG-COPYING.GPLv3). OpenSSL (Apache-2.0) and libsrt"
     echo "(MPL-2.0) are statically linked into that one executable."
@@ -294,6 +330,7 @@ esac
     echo "  ffmpeg-$FFMPEG_VERSION.tar.xz"
     echo "  openssl-$OPENSSL_VERSION.tar.gz"
     echo "  srt-$SRT_VERSION.tar.gz"
+    echo "  $(basename "$PATCH")   (the modification applied to ffmpeg)"
     echo "  build-macos-ffmpeg.sh   (the exact build script, configure lines included)"
     echo "  macos-ffmpeg.lock       (the pins and their SHA-256s)"
     echo "  SHA256SUMS"
