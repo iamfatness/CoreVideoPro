@@ -1,0 +1,142 @@
+import Foundation
+
+/// What a scene layer follows. Replaces "nil slot means active speaker" with an
+/// explicit target. Roles are per session and are never saved with a participant;
+/// only the role id is persisted, and it resolves to its holder at sync time.
+enum LayerTarget: Equatable {
+    case activeSpeaker
+    case slot(Int)
+    case screenShare
+    case role(String)
+    /// A target kind this version does not know (a `follow` string a newer version
+    /// wrote): kept verbatim, re-saved unchanged, rendered BLANK with a warning naming it.
+    case unsupported(String)
+
+    /// Precedence: a present `follow` (`"screen-share"`, else kept as `.unsupported`),
+    /// then a present `roleId` (always a role: a known id is canonicalised, an unknown
+    /// one is kept verbatim and renders blank as an unheld role), then `slotId`, else
+    /// active speaker. An unknown follow or role never falls back to the slot or the
+    /// active speaker: that would invent a source.
+    init(slotId: Int?, follow: String?, roleId: String?) {
+        if let follow {
+            self = follow == "screen-share" ? .screenShare : .unsupported(follow)
+        } else if let roleId {
+            let known = ProductionRoles.roles.first { $0.value.caseInsensitiveCompare(roleId) == .orderedSame }
+            self = .role(known?.value ?? roleId)
+        } else if let slotId {
+            self = .slot(slotId)
+        } else {
+            self = .activeSpeaker
+        }
+    }
+
+    var persisted: (slotId: Int?, follow: String?, roleId: String?) {
+        switch self {
+        case .activeSpeaker: return (nil, nil, nil)
+        case .slot(let n): return (n, nil, nil)
+        case .screenShare: return (nil, "screen-share", nil)
+        case .role(let id): return (nil, nil, id)
+        case .unsupported(let kind): return (nil, kind, nil)
+        }
+    }
+}
+
+/// The three persisted target keys of a layer, exactly as a file carried them.
+struct LayerTargetTriple: Equatable {
+    var slotId: Int?
+    var follow: String?
+    var roleId: String?
+}
+
+/// What a layer shows and whether it is bound to anything, for the layer row and its warning.
+struct LayerResolution: Equatable {
+    let label: String
+    var warning: String?
+    let participantId: String?
+    /// Set (1-based) when the core will blank this layer because that earlier layer already
+    /// shows the same person (AppModel.layerResolution).
+    var blankedByLayer: Int? = nil
+}
+
+extension LayerTarget {
+    /// Pure. `slotNumber` is the 1-based LAYER number (operator text says "Layer N"; inputs
+    /// are "Input N"). Roles resolve to their holder only while the holder is on the roster;
+    /// nobody is substituted. No label ever ends in an empty part.
+    static func resolve(_ target: LayerTarget, slotNumber: Int, slots: [ShowInputSlot],
+                        roster: [RosterParticipant], roles: [String: String]) -> LayerResolution {
+        let layer = "Layer \(slotNumber)"
+        switch target {
+        case .role(let roleId):
+            guard !roleId.isEmpty else {
+                return LayerResolution(label: "Unknown role", warning: "\(layer): this layer's role is missing.",
+                                       participantId: nil)
+            }
+            let roleLabel = ProductionRoles.label(roleId)
+            let holder = roles.first { $0.value.caseInsensitiveCompare(roleId) == .orderedSame }?.key
+            if let holder, let person = roster.first(where: { $0.id == holder }) {
+                return LayerResolution(label: "\(roleLabel) · \(person.name.isEmpty ? "unnamed guest" : person.name)",
+                                       warning: nil, participantId: person.id)
+            }
+            guard ProductionRoles.isKnown(roleId) else {
+                return LayerResolution(label: "Unknown role · \(roleId)",
+                                       warning: "\(layer): role \"\(roleId)\" does not exist in this version.",
+                                       participantId: nil)
+            }
+            return LayerResolution(label: "\(roleLabel) · not assigned",
+                                   warning: "\(layer): \(roleLabel) is not assigned.",
+                                   participantId: nil)
+        case .screenShare:
+            // This version does not request screen shares yet: the route goes out blank, so
+            // nobody is named or bound, and the card says why in a plain sentence.
+            return LayerResolution(label: "Screen share",
+                                   warning: "\(layer): screen share is not available in this version yet.",
+                                   participantId: nil)
+        case .slot(let id):
+            guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {
+                return LayerResolution(label: "Input \(id) · not assigned",
+                                       warning: "\(layer): Input \(id) is not assigned.",
+                                       participantId: nil)
+            }
+            return LayerResolution(label: slot.name.isEmpty ? "Input \(id)" : "Input \(id) · \(slot.name)",
+                                   warning: nil, participantId: nil)
+        case .unsupported(let kind):
+            guard !kind.isEmpty else {
+                return LayerResolution(label: "Unsupported target",
+                                       warning: "\(layer): this layer's target is not supported by this version.",
+                                       participantId: nil)
+            }
+            return LayerResolution(label: "Unsupported target · \(kind)",
+                                   warning: "\(layer): target \"\(kind)\" is not supported by this version.",
+                                   participantId: nil)
+        case .activeSpeaker:
+            return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
+        }
+    }
+}
+
+/// The layer row's source menu: Follow, Roles, Show inputs. Pure.
+struct LayerSourceMenu {
+    struct Item: Equatable { let title: String; let target: LayerTarget }
+    struct Section: Equatable { let title: String; let items: [Item] }
+
+    static func roleItems(roster: [RosterParticipant], roles: [String: String]) -> [Item] {
+        ProductionRoles.roles.map { role in
+            Item(title: LayerTarget.resolve(.role(role.value), slotNumber: 0, slots: [], roster: roster,
+                                            roles: roles).label,
+                 target: .role(role.value))
+        }
+    }
+
+    static func sections(slots: [ShowInputSlot], roster: [RosterParticipant], roles: [String: String],
+                         includeScreenShare: Bool) -> [Section] {
+        var follow = [Item(title: "Active speaker", target: .activeSpeaker)]
+        if includeScreenShare { follow.append(Item(title: "Screen share", target: .screenShare)) }
+        return [
+            Section(title: "Follow", items: follow),
+            Section(title: "Roles", items: roleItems(roster: roster, roles: roles)),
+            Section(title: "Show inputs", items: slots.filter { $0.kind != "unassigned" }.map {
+                Item(title: "Input \($0.id) · \($0.name)", target: .slot($0.id))
+            }),
+        ]
+    }
+}

@@ -50,6 +50,22 @@ struct ProductionRoles: Equatable {
 
     private(set) var byParticipant: [String: String] = [:]
 
+    static func isKnown(_ role: String) -> Bool {
+        roles.contains { $0.value.caseInsensitiveCompare(role) == .orderedSame }
+    }
+
+    /// The holder of `roleId` (case-insensitive), if any.
+    func holder(of roleId: String) -> String? {
+        byParticipant.first { $0.value.caseInsensitiveCompare(roleId) == .orderedSame }?.key
+    }
+
+    /// Clears `roleId` whoever holds it, present or not. Returns the former holder.
+    mutating func clearRole(_ roleId: String) -> String? {
+        guard let holder = holder(of: roleId) else { return nil }
+        byParticipant[holder] = nil
+        return holder
+    }
+
     static func label(_ role: String) -> String {
         roles.first { $0.value.caseInsensitiveCompare(role) == .orderedSame }?.label ?? role
     }
