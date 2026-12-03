@@ -24,28 +24,56 @@ namespace corevideo::modules {
 // FFmpeg overproduces large raw BGRA frames until its stdin pipe backpressures.
 // This small deadline pacer admits at most the configured video rate while the
 // caller can continue feeding audio on every worker tick.
+//
+// The GPU-direct path at or below the Program rate does not use this: there the
+// Program tick is the timestamp and picks the pictures (chooseStreamVideoPacing).
+// This pacer serves the raw path (FFmpeg stamps raw frames N/fps, so the count
+// it admits IS the video clock), frames with no Program tick (D3D11) and
+// encoders timed by the destination fps.
 class RtmpVideoFramePacer {
  public:
+  // How early a frame may arrive and still take its slot. The caller samples a
+  // whole-millisecond steady clock after the tick's render, wake-up and pre-send
+  // work, so arrivals trail the Program slot by a few milliseconds that vary
+  // every tick; the grid below is anchored on the FIRST arrival, whose own delay
+  // is arbitrary. This tolerance used to be 1 ms: a 60 fps destination on the
+  // 60 Hz Program then refused every frame that arrived >1 ms earlier, relative
+  // to the first, than a frame that had used up the slack - 2 to 152 lost
+  // pictures per 30 s, depending mostly on how late the first frame happened to
+  // be (mac 1.0.0 measurement A). Half a 60 Hz Program tick, in whole ms: a
+  // frame up to that early is this slot's; the previous Program frame (a full
+  // tick early) never is, so 30 fps on 60 Hz still takes every other frame.
+  // Never more than half the destination interval.
+  static constexpr double kMaxEarlyToleranceMs = 8.0;
+
   bool shouldWrite(double elapsedMs, int fps) {
     const double intervalMs = 1000.0 / static_cast<double>((std::max)(1, fps));
-    if (!initialized_ || elapsedMs + intervalMs < nextWriteAtMs_) {
+    const double toleranceMs = (std::min)(kMaxEarlyToleranceMs, intervalMs / 2.0);
+    // After any admission nextWriteAtMs_ <= elapsed + interval + tolerance, so
+    // only a clock that went backwards lands here.
+    if (!initialized_ || elapsedMs + intervalMs + toleranceMs < nextWriteAtMs_) {
       initialized_ = true;
       nextWriteAtMs_ = elapsedMs + intervalMs;
       return true;
     }
 
-    // The caller timestamps a 60 Hz video tick in whole milliseconds. Its
-    // 16/17 ms alternation can land up to 0.67 ms before an ideal deadline;
-    // a sub-millisecond comparison silently rejects every third real frame.
-    if (elapsedMs + 1.0 < nextWriteAtMs_) {
+    if (elapsedMs + toleranceMs < nextWriteAtMs_) {
       return false;
     }
 
     // Advance from the prior deadline rather than from the current tick. This
-    // avoids a 50 Hz producer quantizing a requested 30 fps stream down to 25.
-    do {
+    // avoids a 50 Hz producer quantizing a requested 30 fps stream down to 25,
+    // and it is what bounds the long-run rate: every admission moves the
+    // deadline one full interval, so over any window at most one frame (the
+    // tolerance) runs ahead of fps.
+    nextWriteAtMs_ += intervalMs;
+    // A frame later than a whole interval plus the tolerance means the producer
+    // stalled. Drop the missed slots instead of "catching up" on them with a
+    // burst, but keep the tolerance of slack so the tick that was queued behind
+    // the stall still gets its own slot.
+    while (nextWriteAtMs_ <= elapsedMs - toleranceMs) {
       nextWriteAtMs_ += intervalMs;
-    } while (nextWriteAtMs_ <= elapsedMs);
+    }
     return true;
   }
 
