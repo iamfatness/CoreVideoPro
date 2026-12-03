@@ -32,9 +32,14 @@ sources practical):
 | Multiview tile ceiling per GPU tier | `GpuTierPolicy.ForTier` (#439): under 8 GB or unknown 9, 8-16 GB 16, 16 GB+ 25 capped to 16 | unchanged |
 | Per-guest ISO | `kIsoReaderCount`, `IsoSourceSelectionResolver.DefaultMaxIsoSources` | 8 (unchanged) |
 
-**Mac shell: not ported yet.** The Mac still has 10 Show Input slots (`AppModel.slots`) and
-10 Zoom video subscriptions (`ZoomSourceBudget.maxVideoSubscriptions`). The shared core
-numbers above (CPU-prepared and SHM sources, inspector rows, multiview clamp) apply to both.
+**Mac shell (ported 2026-12):** 16 slots (`ShowInputAssignmentLaw.slotCount`, which
+`AppModel.slots`, `SourceRowFactsProjection` and `SourceFactsStore` follow); auto-assign stops at
+`ShowInputAssignmentLaw.maxAutoAssignedZoomSlots` = `ZoomSourceBudget.maxVideoSubscriptions` (8),
+hand-placed Zoom slots count; multiview tile default 16; `ShellPrefs` v2 moves a saved tile count
+of exactly 10 to 16 once (the Windows v18 rule). The Sources row thumbnails come from the core's
+source sheet (`SourceSheetPlan.h`), now a 4x4 grid of 640x360 cells (2560x1440; it was 5x2,
+3200x720); the shell reads the grid from the `sourceSheet` node, so an older 5x2 core simply has
+no thumbnail past slot 10. The shared core numbers above apply to both.
 
 ## Behavior rules
 

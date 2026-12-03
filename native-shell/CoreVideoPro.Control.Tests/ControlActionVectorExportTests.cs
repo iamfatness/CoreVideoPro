@@ -42,12 +42,12 @@ public sealed class ControlActionVectorExportTests
 
     /// <summary>
     /// <c>SceneCueWithRoutesArgs.Refuse</c> inputs. Fixture invariant: the known lists below are the
-    /// <c>given</c> of every refuse case, slot 11 is NOT a known slot, and route <c>b</c> is not a known
+    /// <c>given</c> of every refuse case (Show Inputs 1-16, owner ruling 2026-11-13), slot 17 is NOT a known slot, and route <c>b</c> is not a known
     /// route of <c>two-up</c>.
     /// </summary>
     private static readonly string[] KnownScenes = ["two-up", "solo"];
     private static readonly string[] KnownRoutes = ["two-up-layer-0", "two-up-layer-1"];
-    private static readonly int[] KnownSlots = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    private static readonly int[] KnownSlots = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
     private static readonly (string Name, string SceneId, string Routes)[] RefuseInputs =
     [
@@ -55,9 +55,9 @@ public sealed class ControlActionVectorExportTests
         ("refuse-unknown-scene", "gone", """{"two-up-layer-0":1}"""),
         ("refuse-blank-scene", "", "{}"),
         ("refuse-unknown-route", "two-up", """{"two-up-layer-0":1,"b":2}"""),
-        ("refuse-unknown-slot", "two-up", """{"two-up-layer-0":11}"""),
+        ("refuse-unknown-slot", "two-up", """{"two-up-layer-0":17}"""),
         // Route check runs before slot check (Windows order): both wrong -> the route sentence.
-        ("refuse-route-before-slot", "two-up", """{"two-up-layer-0":11,"b":1}"""),
+        ("refuse-route-before-slot", "two-up", """{"two-up-layer-0":17,"b":1}"""),
     ];
 
     internal static JsonObject SceneRoutesSection()
@@ -135,7 +135,7 @@ public sealed class ControlActionVectorExportTests
         var cases = section["cases"]!.AsArray();
         string? Error(string name) => cases.Single(c => (string?)c!["name"] == name)!["expect"]!["error"]?.GetValue<string>();
         Assert.Equal("routes 'cam' must be an integer slot or null.", Error("parse-fractional-slot"));
-        Assert.Equal("Unknown Show Input slot 11 for route 'two-up-layer-0'.", Error("refuse-unknown-slot"));
+        Assert.Equal("Unknown Show Input slot 17 for route 'two-up-layer-0'.", Error("refuse-unknown-slot"));
         Assert.StartsWith("routes is not JSON: ", Error("parse-not-json"));
     }
 }

@@ -223,7 +223,9 @@ extension ShellTests {
         let second = AppModel()
         second.cleanShowFileLeftoversAtLaunch()
         second.noteHalfDoneRestoreAtStartup()
-        expectEqual(RestoreJournal.read(), entry, "a launching copy leaves a running copy's record in place")
+        // (Compared by id and owner: a date with fractional seconds need not survive the file bit for bit.)
+        expectEqual(RestoreJournal.read()?.setId, entry.setId, "a launching copy leaves a running copy's record in place")
+        expectEqual(RestoreJournal.read()?.ownerPid, 4242, "still owned by the running copy")
         expectEqual(fsText(path + ".restore.tmp"), "partial", "and its half-written swap file")
         // The owner has exited: the record is stale, nothing changed, it is cleared.
         BackupSets.liveInstanceProbe = { _ in false }
