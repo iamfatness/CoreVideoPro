@@ -19,7 +19,11 @@ struct AudioPane: View {
     // The pop-out window hosts this same view; it just hides the pop-out button.
     var isPopout: Bool = false
     @EnvironmentObject var model: AppModel
-    @State private var surface = AudioPane.initialSurface.surface
+    /// The pill is model state (one per window) so Edit… can switch it and Back can restore it.
+    private var surface: String {
+        get { isPopout ? model.audioPopoutSurface : model.audioSurface }
+        nonmutating set { if isPopout { model.audioPopoutSurface = newValue } else { model.audioSurface = newValue } }
+    }
     @State private var vstBrowserOpen = AudioPane.initialSurface.vstBrowserOpen
     /// XAML:62-73: the Windows pills. OD-2: the Mac-only PLUG-INS pill is
     /// folded into SETUP's collapsed "Advanced · VST3 plug-in browser".
@@ -67,6 +71,8 @@ struct AudioPane: View {
         .background(RoundedRectangle(cornerRadius: 6)
             .fill(surface == "SHOW" ? AudioConsoleColor.console : Studio.panel))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Studio.border, lineWidth: 1))
+        .onAppear { if isPopout { model.mixerPopoutVisible = true } }
+        .onDisappear { if isPopout { model.mixerPopoutVisible = false } }
     }
 
     var header: some View {
