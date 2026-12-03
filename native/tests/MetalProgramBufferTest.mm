@@ -238,7 +238,7 @@ TEST(MetalProgramBuffer, DeliversEachCommittedFrameOnceInSlotOrderAtItsDeadline)
   const auto d = rig.buffer->diagnostics();
   EXPECT_EQ(d.delivered, 6u);
   EXPECT_EQ(d.underruns, 0u);
-  EXPECT_EQ(d.capacity, 9);
+  EXPECT_EQ(d.capacity, 10);  // programSlotCapacity(3) (review round 1: two Monitor pins)
 }
 
 TEST(MetalProgramBuffer, HeldGpuCompletionIsAMissNeverALateDelivery) {
@@ -687,7 +687,7 @@ TEST(MetalProgramBuffer, WatchdogQuarantinesAfterTwoSeconds) {
   // recovery, nothing reallocated, and its slot is never handed out again.
   gate.now();
   ASSERT_TRUE(gpuDone(rig, 1));
-  EXPECT_EQ(rig.buffer->slotCount(), 9);
+  EXPECT_EQ(rig.buffer->slotCount(), 10);
   EXPECT_FALSE(rig.buffer->beginFrame(200, anchor).has_value());
   const auto d = rig.buffer->diagnostics();
   EXPECT_EQ(d.status, std::string("failed"));

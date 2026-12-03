@@ -182,8 +182,8 @@ TEST(MetalProgramBufferAdapter, GateOnDeliversRenderedSlotsOnTheScheduleTimeline
   auto& clock = *clockScope.clock;
   auto d = c->programBufferDiagnostics();
   ASSERT_EQ(d.status, "priming");
-  ASSERT_EQ(d.capacity, 8);
-  // Capacity is 8 (depth 2 + 4 + 2): each slot is
+  ASSERT_EQ(d.capacity, 9);
+  // Capacity is 9 (depth 2 + 5 + 2); 8 slots are rendered here: each slot is
   // rendered at its production time on the controlled clock, which at depth 2
   // is also slot s-2's deadline. The delivered FIFO holds depth + 2 = 4 frames,
   // so frames are taken as the renders go (taking all 8 only afterwards would
@@ -237,7 +237,7 @@ TEST(MetalProgramBufferAdapter, RealClockDeliversRenderedSlotsOnSchedule) {
   std::vector<ProgramFrame> taken;
   ProgramFrame pending;
   for (int s = 0; s < 8; ++s) {
-    sleepUntilNs(anchor + periodsNs(s));  // capacity 8: render each slot at its production time
+    sleepUntilNs(anchor + periodsNs(s));  // capacity 9: render each slot at its production time
     const auto frame = renderTimed(*c, plainPlan("real-clock"), s, anchor);
     ASSERT_TRUE(frame.gpuComposed) << "slot " << s;
     while (c->takeDeliveredProgramFrame(pending, 0)) taken.push_back(pending);
@@ -1056,7 +1056,7 @@ TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
   auto d = c->programBufferDiagnostics();
   ASSERT_EQ(d.status, "priming");
   EXPECT_TRUE(d.telemetryMeasured);
-  EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 8ull) << "depth 2: 8 slots of 1920x1080 BGRA";
+  EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 9ull) << "depth 2: 9 slots of 1920x1080 BGRA";
   EXPECT_FALSE(d.realtimePolicyApplied) << "this waiter has applied no time-constraint policy";
   EXPECT_FALSE(d.wakeLatenessMeasured) << "no deadline wake yet: nothing measured, nothing published";
   clock.setRealtimePolicyApplied(true);
@@ -1111,7 +1111,7 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   c->prepareProgramBuffer(1920, 1080);
   std::weak_ptr<corevideo::compositor::MetalProgramBuffer> oldBuffer = MetalProgramBufferTestAccess::of(*c);
   ASSERT_FALSE(oldBuffer.expired());
-  EXPECT_EQ(c->programBufferDiagnostics().slotBytes, 1920ull * 1080ull * 4ull * 9ull);
+  EXPECT_EQ(c->programBufferDiagnostics().slotBytes, 1920ull * 1080ull * 4ull * 10ull);
   const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   ProgramFrame pending;
   auto drain = [&] {
@@ -1170,7 +1170,7 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   EXPECT_EQ(d.firstMissReason, "generationChange");
   EXPECT_EQ(d.latestMissSlot, 11);
   EXPECT_EQ(d.latestMissReason, "neverProduced");
-  EXPECT_EQ(d.slotBytes, 1280ull * 720ull * 4ull * 9ull) << "the current generation's slots only";
+  EXPECT_EQ(d.slotBytes, 1280ull * 720ull * 4ull * 10ull) << "the current generation's slots only";
   // Task 5: wake lateness is cumulative across generations too. The retired
   // generation's samples stay in, and the published max is the max over all.
   const auto current = MetalProgramBufferTestAccess::of(*c)->wakeLateness();  // read BEFORE the total: it only grows

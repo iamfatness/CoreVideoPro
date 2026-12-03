@@ -41,9 +41,73 @@ TEST(ProgramBufferSchedule, DepthNormalizesOnlyToTwoOrThreeAndCapacityFollowsDep
   EXPECT_EQ(normalizeProgramBufferDepth(1), 3);  // depth 1 is out of scope (owner, 2026-12-02)
   EXPECT_EQ(normalizeProgramBufferDepth(0), 3);
   EXPECT_EQ(normalizeProgramBufferDepth(4), 3);
-  EXPECT_EQ(programSlotCapacity(2), 8);  // depth + 4 + 2 (Stage 2 Task 3: one spare, G8)
-  EXPECT_EQ(programSlotCapacity(3), 9);
+  // depth + 5 + 2 (Stage 2 review round 1, R-B1: the Monitor lease can pin two
+  // slots, so the headroom is 1 writing + 1 Display + 2 Monitor + 1 spare).
+  EXPECT_EQ(programSlotCapacity(2), 9);
+  EXPECT_EQ(programSlotCapacity(3), 10);
   EXPECT_EQ(deliveredFifoCapacity(3), 5);
+}
+
+// Stage 2 review round 1 (R-B1): the slot budget is the sum of every holder at
+// its bound, and the schedule really admits that many. Literals, not the code
+// under test: 1 slot being written, 1 Display (one export, held until its blit
+// completes, R-B2), 2 Monitor (the newest delivered slot plus one an in-flight
+// monitor read still samples), 2 Encoder (Task 9), 1 spare for a late GPU
+// completion.
+TEST(ProgramBufferSchedule, TheSlotBudgetHoldsEveryLeaseAtItsBoundPlusTheSpare) {
+  EXPECT_EQ(kDisplaySlotPins, 1);
+  EXPECT_EQ(kMonitorSlotPins, 2);
+  EXPECT_EQ(kEncoderSlotHeadroom, 2);
+  EXPECT_EQ(kProgramSlotHeadroom, 1 + 1 + 2 + 1);
+  for (const int depth : {2, 3}) {
+    ProgramBufferSchedule s(depth, programSlotCapacity(depth));
+    // Five delivered slots pinned at their bounds: 1 Display, 2 Monitor, 2 Encoder.
+    const ProgramLeaseKind pins[] = {ProgramLeaseKind::Display, ProgramLeaseKind::Monitor, ProgramLeaseKind::Monitor,
+                                     ProgramLeaseKind::Encoder, ProgramLeaseKind::Encoder};
+    std::int64_t slot = 0;
+    for (const auto kind : pins) {
+      const auto t = readyAt(s, slot, static_cast<uint64_t>(slot) + 1);
+      const auto d = s.decide(s.slotDeadlineNs(slot), 1'000);
+      ASSERT_EQ(d.kind, K::Deliver) << "depth " << depth << " slot " << slot;
+      ASSERT_TRUE(s.retain(t, kind));
+      s.release(t, ProgramLeaseKind::Delivered);
+      ++slot;
+    }
+    // `depth` frames waiting for their deadlines, one being written.
+    for (int i = 0; i < depth; ++i, ++slot) {
+      const auto adm = s.admit(slot, 1000);
+      ASSERT_EQ(adm.refusal, ProgramAdmitRefusal::None) << "depth " << depth << " slot " << slot;
+      s.submitted(adm.ticket, static_cast<uint64_t>(slot) + 1, 0);
+    }
+    ASSERT_EQ(s.admit(slot++, 1000).refusal, ProgramAdmitRefusal::None) << "the slot being written";
+    // The spare: one more command buffer may complete late and keep its slot.
+    EXPECT_EQ(s.admit(slot++, 1000).refusal, ProgramAdmitRefusal::None) << "depth " << depth << ": the spare";
+    EXPECT_EQ(s.admit(slot++, 1000).refusal, ProgramAdmitRefusal::NoCapacity) << "depth " << depth << ": beyond the budget";
+    EXPECT_EQ(s.counters().occupancy, programSlotCapacity(depth));
+    EXPECT_EQ(s.counters().leaseOverReleases, 0u);
+  }
+}
+
+// Stage 2 review round 1 (finding 5): a release of a lease that is not held (a
+// double release, or a stale ticket whose slot was already freed) still clamps
+// at zero, but it is COUNTED, so a double release cannot hide in a test.
+TEST(ProgramBufferSchedule, AReleaseOfALeaseNotHeldIsCountedAsAnOverRelease) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = readyAt(s, 0, 1);
+  ASSERT_EQ(s.decide(50'001'000, 1).kind, K::Deliver);
+  ASSERT_TRUE(s.retain(t, ProgramLeaseKind::Display));
+  s.release(t, ProgramLeaseKind::Display);
+  EXPECT_EQ(s.counters().leaseOverReleases, 0u) << "a held lease released once";
+  s.release(t, ProgramLeaseKind::Display);
+  EXPECT_EQ(s.counters().leaseOverReleases, 1u) << "the second release of the same lease";
+  EXPECT_FALSE(s.isFree(t.index)) << "the clamp kept the Delivered lease";
+  s.release(t, ProgramLeaseKind::Delivered);
+  EXPECT_TRUE(s.isFree(t.index));
+  s.release(t, ProgramLeaseKind::Delivered);
+  EXPECT_EQ(s.counters().leaseOverReleases, 2u) << "a release on a freed (stale) ticket";
+  s.stop();
+  s.release(t, ProgramLeaseKind::Monitor);
+  EXPECT_EQ(s.counters().leaseOverReleases, 3u) << "counted after stop too: it is a defect, not a miss";
 }
 TEST(ProgramBufferSchedule, DeliversReadyFrameExactlyAtItsDeadline) {
   ProgramBufferSchedule s(3, 8);
