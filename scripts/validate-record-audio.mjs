@@ -28,16 +28,23 @@
  * 440 Hz. It never joins Zoom (no zoom-join, no engine is spawned).
  *
  * --media-bed (implies --media): an audio-only 440 Hz .wav routed as the Mac shell routes a cued
- * bed (kind "audio-bed") over a flat green background; prints programYavg=. Add --no-bed to
- * record the same scene without the route (the recording must be silent).
+ * bed (kind "audio-bed") over a flat green background; prints programYavg=. Run it TWICE:
+ *   1. --media-bed --no-bed: the same scene without the route. FAILS unless an audio track was
+ *      decoded and at least 1 s of it measured silent (no track, undecodable, or < 1 s FAILS).
+ *      Prints the programYavg= the second run needs.
+ *   2. --media-bed --no-bed-yavg <that value>: FAILS unless the recording carries the 440 Hz
+ *      tone AND |programYavg - no-bed| <= 0.5 (scripts/qa/record-audio-bed-rules.mjs). Without
+ *      --no-bed-yavg the picture check fails rather than being skipped.
  *
- * Usage: node ./scripts/validate-record-audio.mjs [--seconds 30] [--keep-artifact] [--media] [--media-bed [--no-bed]]
+ * Usage: node ./scripts/validate-record-audio.mjs [--seconds 30] [--keep-artifact] [--media]
+ *        [--media-bed [--no-bed | --no-bed-yavg <n>]]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, statSync, rmSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bedYavgFailure, noBedSilenceFailure } from "./qa/record-audio-bed-rules.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
@@ -58,6 +65,11 @@ const noBed = args.includes("--no-bed");       // with --media-bed: same scene, 
 const mediaLeg = args.includes("--media") || bedLeg;
 if (noBed && !bedLeg) {
   console.error("--no-bed only applies with --media-bed.");
+  process.exit(1);
+}
+const noBedYavg = argValue("no-bed-yavg", undefined);  // the --no-bed run's programYavg
+if (noBedYavg !== undefined && (!bedLeg || noBed)) {
+  console.error("--no-bed-yavg only applies to the --media-bed leg without --no-bed.");
   process.exit(1);
 }
 const recordSeconds = Number(argValue("seconds", mediaLeg ? 10 : 30));
@@ -351,8 +363,8 @@ function programYavg(artifactPath, ffmpegBin) {
     ["-v", "error", "-i", artifactPath, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-an", "-f", "null", "-"],
     { encoding: "utf8", maxBuffer: 1 << 28, timeout: 120000 });
   const values = [...(out.stdout ?? "").matchAll(/lavfi\.signalstats\.YAVG=([0-9.]+)/g)].map((m) => Number(m[1]));
-  if (!values.length) return "n/a";
-  return (values.reduce((a, b) => a + b, 0) / values.length).toFixed(3);
+  if (!values.length) return null;
+  return values.reduce((a, b) => a + b, 0) / values.length;
 }
 
 function ffprobeVerdict(artifactPath) {
@@ -553,10 +565,9 @@ try {
         const sound = mediaAudioVerdict(artifactAbsolute, ffmpegBin, MEDIA_TONE_HZ);
         console.log(`media audio   : ${JSON.stringify(sound)}`);
         if (noBed) {
-          // The control: without the bed route the recording must be silent.
-          if (sound.available && (sound.peak ?? 0) >= 0.001) {
-            failures.push(`--no-bed recording is not silent (peak ${sound.peak}, rms ${sound.rms})`);
-          }
+          // The control: an audio track was decoded and measured silent, or FAIL.
+          const silence = noBedSilenceFailure(sound);
+          if (silence) failures.push(silence);
         } else if (!sound.pass) {
           failures.push(
             `recorded audio does not carry the media clip ` +
@@ -565,8 +576,15 @@ try {
         }
       }
     }
-    if (bedLeg && ffmpegBin) {
-      console.log(`programYavg=${programYavg(artifactAbsolute, ffmpegBin)}`);
+    if (bedLeg) {
+      const yavg = ffmpegBin ? programYavg(artifactAbsolute, ffmpegBin) : null;
+      console.log(`programYavg=${yavg === null ? "n/a" : yavg.toFixed(3)}`);
+      if (noBed) {
+        if (yavg === null) failures.push("programYavg could not be measured on the --no-bed recording");
+      } else {
+        const picture = bedYavgFailure(yavg, noBedYavg);
+        if (picture) failures.push(picture);
+      }
     }
     if (ffmpegBin) {
       const pixels = programPixelVerdict(artifactAbsolute, ffmpegBin);

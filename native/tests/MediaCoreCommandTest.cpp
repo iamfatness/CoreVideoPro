@@ -3834,22 +3834,9 @@ corevideo::rpc::Json playingMediaRoute(const std::string& routeId, const std::st
 }
 
 // A channel strip exactly as MediaCoreCommandBuilder.BuildAudioMixCommand
-// serializes one.
-corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted = false) {
-  return corevideo::rpc::Json::Object{
-      {"participantId", participantId},
-      {"inputLevel", 0},
-      {"muted", muted},
-      {"noiseSuppression", false},
-      {"manualGainDb", 0},
-      {"pan", 0},
-      {"solo", false},
-      {"pluginInserts", corevideo::rpc::Json::Array{}},
-      {"insertSettings", corevideo::rpc::Json::Object{}},
-  };
-}
-
-// Same strip with a manual fader gain (the shell clamps the fader to +/-24 dB).
+// serializes one, with a manual fader gain (the shell clamps the fader to
+// +/-24 dB). The unity overload below delegates here, so this one is used in
+// every build configuration (no unused-function warning outside the AVF block).
 corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted, double manualGainDb) {
   return corevideo::rpc::Json::Object{
       {"participantId", participantId},
@@ -3862,6 +3849,11 @@ corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool mute
       {"pluginInserts", corevideo::rpc::Json::Array{}},
       {"insertSettings", corevideo::rpc::Json::Object{}},
   };
+}
+
+// The same strip at unity gain.
+corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted = false) {
+  return shellAudioStrip(participantId, muted, 0.0);
 }
 
 corevideo::rpc::Json shellAudioMix(corevideo::rpc::Json::Array channels) {
@@ -4117,13 +4109,37 @@ TEST(MediaCoreCommand, AnAudioBedCuedByTheMacShellReachesMasterAndTheMediaStripG
     return fadedPeak >= unityPeak * 0.040f && fadedPeak <= unityPeak * 0.090f;
   }, 2000)) << "unityPeak=" << unityPeak << " fadedPeak=" << fadedPeak;
 
-  // Mute silences.
+  // Mute silences master and stream on every tick of a window in which the bed
+  // is demonstrably still feeding the strip: its PRE-MUTE input meter (#481,
+  // measured before mute/fader) reads the tone. That meter is the positive
+  // control: a bed that had ended or stalled would make this silence vacuous.
   (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
       shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media", true), shellAudioStrip("zoom-mix")}),
   });
-  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});
-  EXPECT_TRUE(peakOfSamples(mediaCore.programAudioTapPcm()) < 0.001f);
-  EXPECT_TRUE(peakOfSamples(mediaCore.audioBusTapPcm("stream")) < 0.001f);
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});  // the mute's own tick
+  double mutedInputPeakDbfs = -200.0;
+  float mutedMasterPeak = 0.f, mutedStreamPeak = 0.f;
+  for (int i = 0; i < 25; ++i) {
+    const auto mutedState = mediaCore.applyCommands(corevideo::rpc::Json::Array{});
+    mutedMasterPeak = std::max(mutedMasterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
+    mutedStreamPeak = std::max(mutedStreamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));
+    if (const auto* strip = audioMixParticipant(mutedState, "media"); strip && strip->get("inputPeakDbfs")) {
+      mutedInputPeakDbfs = std::max(mutedInputPeakDbfs, strip->get("inputPeakDbfs")->asNumber());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_GT(mutedInputPeakDbfs, -20.0) << "the bed was not feeding the strip while muted: the silence proves nothing";
+  EXPECT_TRUE(mutedMasterPeak < 0.001f) << "master while muted: " << mutedMasterPeak;
+  EXPECT_TRUE(mutedStreamPeak < 0.001f) << "stream while muted: " << mutedStreamPeak;
+
+  // And the end-to-end control: unmuting brings the tone straight back to both
+  // buses (the 5 s bed is still playing).
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media"), shellAudioStrip("zoom-mix")}),
+  });
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    return peakOfSamples(core.programAudioTapPcm()) > 0.3f && peakOfSamples(core.audioBusTapPcm("stream")) > 0.05f;
+  }, 2000)) << "unmuting did not bring the bed back: the muted silence proves nothing";
 }
 #endif  // !COREVIDEO_STUB && COREVIDEO_WITH_AVF_MEDIA_DECODER
 

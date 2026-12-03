@@ -1061,6 +1061,7 @@ if(BUILD_TESTING)
     tests/SourceRegistryTest.cpp
     tests/SourceRegistryComposedTest.cpp
     tests/EmptyRouteBlankTest.cpp
+    tests/AudioBedDrawsNothingTest.cpp
     tests/OutputLifecyclePolicyTest.cpp
     tests/MonitorShedPolicyTest.cpp
     tests/ProgramPublishCoalescingTest.cpp
