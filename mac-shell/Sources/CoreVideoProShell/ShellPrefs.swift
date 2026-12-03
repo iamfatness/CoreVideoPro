@@ -493,6 +493,9 @@ struct ShellPrefs: Codable, Equatable {
             ("isoSelectedSourceIds", prefs.isoSelectedSourceIds.count),
             ("showInputSlots", prefs.showInputSlots?.count), ("capturePairings", prefs.capturePairings?.count),
             ("chromaKeys", prefs.chromaKeys?.count),
+            ("slotDropoutPolicies", prefs.slotDropoutPolicies?.count),
+            ("masteringUserPresets", prefs.masteringUserPresets?.count),
+            ("removedStarterSceneIds", prefs.removedStarterSceneIds?.count),
         ]
         for (key, decoded) in arrays {
             guard let v = present(key) else { continue }
@@ -503,10 +506,17 @@ struct ShellPrefs: Codable, Equatable {
             ("streamDestinations", prefs.streamDestinations != nil), ("overlays", prefs.overlays != nil),
             ("virtualCamera", prefs.virtualCamera != nil), ("ndiOutput", prefs.ndiOutput != nil),
             ("automation", prefs.automation != nil),
+            ("recordingProfile", prefs.recordingProfile != nil), ("streamEncoder", prefs.streamEncoder != nil),
+            ("masteringCurrent", prefs.masteringCurrent != nil), ("masteringCompareA", prefs.masteringCompareA != nil),
+            ("masteringCompareB", prefs.masteringCompareB != nil), ("multiviewOverlays", prefs.multiviewOverlays != nil),
         ]
         for (key, decoded) in objects {
             guard let v = present(key) else { continue }
             guard v is JSONObject, decoded else { return false }
+        }
+        // A string-to-string map: every entry came back.
+        if let v = present("vstChannelSelections") {
+            guard let map = v as? JSONObject, prefs.vstChannelSelections?.count == map.count else { return false }
         }
         return true
     }
@@ -526,7 +536,67 @@ struct ShellPrefs: Codable, Equatable {
     func save(to path: String = ShellPrefs.path) -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(self) else { return false }
+        guard var data = try? encoder.encode(self) else { return false }
+        data = Self.carryingUnknownKeys(into: data, from: path)
         return SafeJSONFile.save(data, path: path, isUsable: Self.isUsable)
+    }
+
+    /// Every stored property name (= its JSON key; nil optionals included).
+    static let knownKeys: Set<String> = Set(Mirror(reflecting: ShellPrefs()).children.compactMap(\.label))
+
+    /// A newer (or older, after a downgrade) version's top-level keys this build does not
+    /// know are carried forward from the usable file on disk, so this build's saves do not
+    /// erase them. Keys inside a known nested object are not carried (that object is
+    /// rebuilt from this build's fields). A known key this build leaves out stays out.
+    static func carryingUnknownKeys(into data: Data, from path: String) -> Data {
+        guard let disk = FileManager.default.contents(atPath: path), BackupSets.isRegularFile(path), isUsable(disk),
+              let old = (try? JSONSerialization.jsonObject(with: disk)) as? JSONObject,
+              var new = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return data }
+        let unknown = old.filter { !knownKeys.contains($0.key) && new[$0.key] == nil }
+        guard !unknown.isEmpty else { return data }
+        for (k, v) in unknown { new[k] = v }
+        return (try? JSONSerialization.data(withJSONObject: new, options: [.prettyPrinted, .sortedKeys])) ?? data
+    }
+}
+
+// Lenient leaf decoding for persisted settings: a key that is missing, or present with a
+// value this version cannot read, takes the default for that one field. A newer or older
+// file is never damage because of one nested key (review round 2, I-1). Structure (an
+// object where an object belongs, an array where an array belongs) is checked by
+// ShellPrefs.isUsable.
+extension KeyedDecodingContainer {
+    func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
+        ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+    }
+    func lenient<T: Decodable>(_ key: Key) -> T? {
+        (try? decodeIfPresent(T.self, forKey: key)) ?? nil
+    }
+}
+
+extension CapturePairing {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CapturePairing()
+        slotId = c.lenient(.slotId, d.slotId); audioDeviceId = c.lenient(.audioDeviceId, d.audioDeviceId)
+        audioDeviceName = c.lenient(.audioDeviceName, d.audioDeviceName); sourceKey = c.lenient(.sourceKey)
+    }
+}
+
+extension PersistedChromaKey {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedChromaKey()
+        slotId = c.lenient(.slotId, d.slotId); colorHex = c.lenient(.colorHex, d.colorHex)
+        similarity = c.lenient(.similarity, d.similarity); smoothness = c.lenient(.smoothness, d.smoothness)
+        spill = c.lenient(.spill, d.spill); sourceKey = c.lenient(.sourceKey)
+    }
+}
+
+extension PersistedSlotPolicy {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedSlotPolicy()
+        slotId = c.lenient(.slotId, d.slotId); dropoutPolicy = c.lenient(.dropoutPolicy, d.dropoutPolicy)
+        sourceKey = c.lenient(.sourceKey)
     }
 }

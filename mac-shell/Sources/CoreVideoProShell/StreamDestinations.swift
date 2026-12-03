@@ -374,3 +374,17 @@ enum SrtDestinationControlPolicy {
         }
     }
 }
+
+extension StreamDestinationsConfig {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = StreamDestinationsConfig()
+        rtmpEnabled = c.lenient(.rtmpEnabled, d.rtmpEnabled); rtmpUrl = c.lenient(.rtmpUrl, d.rtmpUrl)
+        srtEnabled = c.lenient(.srtEnabled, d.srtEnabled); srtMode = c.lenient(.srtMode, d.srtMode)
+        srtHost = c.lenient(.srtHost, d.srtHost); srtPort = c.lenient(.srtPort, d.srtPort)
+        srtLatencyMs = c.lenient(.srtLatencyMs, d.srtLatencyMs); srtStreamId = c.lenient(.srtStreamId, d.srtStreamId)
+        srtKeyLength = c.lenient(.srtKeyLength, d.srtKeyLength); hlsEnabled = c.lenient(.hlsEnabled, d.hlsEnabled)
+        hlsPlaylistUrl = c.lenient(.hlsPlaylistUrl, d.hlsPlaylistUrl)
+    }
+}
