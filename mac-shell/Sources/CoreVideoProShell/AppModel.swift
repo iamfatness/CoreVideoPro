@@ -4194,6 +4194,10 @@ final class AppModel: ObservableObject {
     var menuDispatchForTesting: ((MenuAction) -> Void)?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
+    /// Set by the source Rename item (slot id); the in-window rename bubble opens from it and clears it.
+    @Published var sourceRenameRequest: Int?
+    /// Opens the grade editor window for a frame key; registered by a view that has `openWindow`.
+    var openSourceGradeWindow: ((String) -> Void)?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
 
     /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
@@ -4222,16 +4226,23 @@ final class AppModel: ObservableObject {
 
     /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
     func dropStaleConfirm() {
-        guard let pending = pendingConfirm,
-              MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId)
-        else { return }
-        pendingConfirm = nil
+        guard let pending = pendingConfirm else { return }
+        if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
+            pendingConfirm = nil
+        } else if case .sourceRemoveFromScene(let sceneId, let index) = pending.action,
+                  sceneId == programSceneId || removeLayerSentence(sceneId: sceneId, layerIndex: index) != pending.sentence {
+            // Its scene went on air, or the layer at that index is no longer the one the sentence names.
+            pendingConfirm = nil
+        }
     }
     func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
     /// Clears the pending value first, then dispatches it once.
     func confirmPending() {
         guard let pending = pendingConfirm else { return }
         pendingConfirm = nil
+        // A layer removal is by index: it goes only if that index still holds the layer the sentence named.
+        if case .sourceRemoveFromScene(let sceneId, let index) = pending.action,
+           removeLayerSentence(sceneId: sceneId, layerIndex: index) != pending.sentence { return }
         if let seam = menuDispatchForTesting { seam(pending.action) } else { dispatchMenu(pending.action, window: pending.window) }
     }
 

@@ -4,7 +4,7 @@
 // A menu never invents a source: an unassigned slot or a rule layer is dimmed with its reason.
 // No item here cues or Takes on its own: "Send to Preview" cues a one-up to Preview and says so.
 
-import Foundation
+import SwiftUI
 
 struct SourceMenuContext: Equatable {
     var sourceId: String?
@@ -121,5 +121,58 @@ enum SourceMenu {
         let canonical = tile.id.hasPrefix("zoom:") || tile.id.hasPrefix("capture:")
         return SourceMenuContext(sourceId: tile.id, name: tile.label, slot: nil, assigned: true,
                                  isoAvailable: canonical, isoOn: model.isoSelectedSourceIds.contains(tile.id), audioChannel: nil)
+    }
+}
+
+/// The in-window rename bubble (same idea as the Remove confirm: drawn inside the console, never a popover,
+/// sheet or alert). Return applies, Esc cancels; it is a text field, so no Take or Return-confirm key acts under it.
+struct SourceRenameBubble: View {
+    @ObservedObject var model: AppModel
+    let slot: Int
+    @State private var text = ""
+    @State private var expectedKey: String?
+    @FocusState private var focused: Bool
+
+    private var currentKey: String? { model.slots.first { $0.id == slot }?.sourceKey }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Rename input \(slot)").font(.grotesk(13, .semibold)).foregroundStyle(Studio.textPrimary)
+            TextField("Name", text: $text)
+                .textFieldStyle(StudioFieldStyle())
+                .focused($focused)
+                .onSubmit(apply)
+                .onExitCommand(perform: cancel)
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                Button("Cancel", action: cancel).buttonStyle(GhostButtonStyle(tint: Studio.secondary))
+                Button("Rename", action: apply).buttonStyle(AccentButtonStyle())
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Studio.panel))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Studio.border, lineWidth: 1))
+        .onAppear {
+            expectedKey = currentKey
+            text = model.slots.first { $0.id == slot }?.name ?? ""
+            focused = true
+        }
+        // The slot now holds another source (or none): the bubble goes rather than rename the wrong one.
+        .onChange(of: currentKey) { key in if key != expectedKey { cancel() } }
+    }
+
+    private func apply() { model.applySourceRename(slot: slot, expectedKey: expectedKey, name: text) }
+    private func cancel() { model.sourceRenameRequest = nil }
+}
+
+extension View {
+    /// Draws the source rename bubble inside this window; attach only where the window gets the model explicitly.
+    func sourceRenameHost(model: AppModel) -> some View {
+        overlay(alignment: .top) {
+            if let slot = model.sourceRenameRequest {
+                SourceRenameBubble(model: model, slot: slot).padding(.top, 56).id(slot)
+            }
+        }
     }
 }

@@ -9,6 +9,12 @@ extension ShellTests {
         [
             ("menu-source/states", testSourceMenuStates),
             ("menu-source/tile-order", testTileMenuOrder),
+            ("menu-source/actions-match-buttons", testSourceActionsMatchButtons),
+            ("menu-source/rename-applies-to-the-same-source", testSourceRenameStaleGuard),
+            ("menu-source/remove-from-scene", testRemoveFromScene),
+            ("menu-source/remove-confirm-rechecks", testRemoveFromSceneRechecks),
+            ("menu-source/sends-nothing-new", testSourceSendsNothingNew),
+            ("menu-source/views-go-through-performmenu", testSourceViewsWiring),
         ]
     }
 
@@ -50,5 +56,157 @@ extension ShellTests {
         expectEqual(items.map(\.title), ["Send to Preview (one-up)", "Edit source…", "Audio…", "", "Rename", "Grade…", "ISO record"], "tile order")
         expectEqual(items.first?.action, .sourcePreview(slot: 1), "same action as a click on the tile")
         expectEqual(MenuSafety.violations(items), [], "safety")
+    }
+
+    // ── Task 9: actions ──────────────────────────────────────────────────────
+
+    @MainActor private static func sourceModel() -> AppModel {
+        let model = sceneEditModel()
+        model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        return model
+    }
+
+    @MainActor private static func sourceItem(_ model: AppModel, _ title: String, slot: Int = 1) -> MenuItemModel {
+        let item = SourceMenu.items(SourceMenu.context(model, slot: model.slots[slot - 1])).first { $0.title == title }
+        expect(item != nil, "menu has \(title)")
+        return item ?? .separator
+    }
+
+    @MainActor private static func testSourceActionsMatchButtons() {
+        let model = sourceModel()
+        model.performMenu(sourceItem(model, "Send to Preview"))
+        expect(AppModel.isSoloScene(model.previewSceneId), "Preview is a one-up scene")
+        expectEqual(model.routedSourceIds(model.previewSceneId), ["zoom:101"], "its route binds participant 101")
+        let button = sourceModel(); button.previewMultiviewSlot(1)
+        expectEqual(model.buildRoutes(for: model.previewSceneId).count, button.buildRoutes(for: button.previewSceneId).count, "same route as the tile click")
+        expectEqual(model.programSceneId, "s2", "a cue never Takes")
+
+        model.performMenu(sourceItem(model, "ISO record"))
+        expect(model.isoSelectedSourceIds.contains("zoom:101"), "ISO on")
+        model.performMenu(sourceItem(model, "ISO record"))
+        expect(!model.isoSelectedSourceIds.contains("zoom:101"), "ISO off again")
+
+        model.performMenu(sourceItem(model, "Rename"))
+        expectEqual(model.sourceRenameRequest, 1, "Rename asks for the in-window bubble")
+        expectEqual(model.applySourceRename(slot: 1, expectedKey: "zoom:101", name: "Host"), true, "applied")
+        expectEqual(model.slots[0].name, "Host", "setSlotName")
+        expectEqual(model.sourceRenameRequest, nil, "request cleared")
+
+        var opened: [String] = []
+        model.openSourceGradeWindow = { opened.append($0) }
+        model.performMenu(sourceItem(model, "Grade…"))
+        expectEqual(opened.count, 1, "the grade window was opened once")
+        expect(model.editNavigator.returnPoint == nil, "Grade… takes no return point")
+
+        let before = model.previewSceneId
+        model.performMenu(.on("Send to Preview", .sourcePreview(slot: 3)))
+        expectEqual(model.previewSceneId, before, "an unassigned slot leaves Preview alone")
+        model.performMenu(.off("Send to Preview", .sourcePreview(slot: 1), "Already on Preview"))
+        expectEqual(model.previewSceneId, before, "a dimmed item does nothing")
+
+        var count = 0
+        let saved = MainWindowTracker.openMain
+        MainWindowTracker.openMain = { count += 1 }
+        model.dispatchMenu(.sourceRename(slot: 1), window: PopoutWindow.multiview)
+        MainWindowTracker.openMain = saved
+        expectEqual(count, 1, "a Rename asked in a pop-out brings the console, where the bubble is drawn")
+    }
+
+    @MainActor private static func testSourceRenameStaleGuard() {
+        let model = sourceModel()
+        model.sourceRenameRequest = 1
+        expectEqual(model.applySourceRename(slot: 1, expectedKey: "zoom:999", name: "Host"), false, "a different source now holds the slot")
+        expectEqual(model.slots[0].name, "Dana", "nothing renamed")
+        model.sourceRenameRequest = 3
+        expectEqual(model.applySourceRename(slot: 3, expectedKey: nil, name: "Host"), false, "an unassigned slot is never named")
+        expectEqual(model.slots[2].name, "", "still blank")
+        expectEqual(model.sourceRenameRequest, nil, "the request is cleared either way")
+        var lines: [String] = []
+        model.slotWriteObserverForTesting = { lines.append($0) }
+        model.assignSlot(4, kind: "capture", sourceId: "cam-b", name: "Cam B")
+        expect(lines.allSatisfy { !$0.contains("UNTRACKED") }, "assignments stay logged with a reason")
+    }
+
+    @MainActor private static func layerModel() -> (AppModel, [String]) {
+        let model = sceneEditModel()
+        model.assignSlot(2, kind: "capture", sourceId: "cam-a", name: "Camera A")
+        model.addLayer(to: "s1")
+        return (model, model.scenes[0].layers.map(\.id))
+    }
+
+    @MainActor private static func removeItem(_ model: AppModel, index: Int, scene: String = "s1") -> MenuItemModel {
+        SourceMenu.items(SourceMenu.context(model, slot: model.slots[1], sceneId: scene, layerIndex: index)).last ?? .separator
+    }
+
+    @MainActor private static func testRemoveFromScene() {
+        let (model, ids) = layerModel()
+        expectEqual(ids.count, 2, "two layers")
+        let syncs = model.sceneSyncRequestCount, preview = model.previewSceneId
+        model.performMenu(removeItem(model, index: 0))
+        expect(model.pendingConfirm?.sentence.hasPrefix("Remove ") == true && model.pendingConfirm?.sentence.hasSuffix(" from Intro?") == true,
+               "asks first: \(model.pendingConfirm?.sentence ?? "")")
+        expectEqual(model.pendingConfirm?.anchor, "layer:s1:0", "anchor")
+        expectEqual(model.scenes[0].layers.count, 2, "still two layers")
+        expectEqual(model.sceneSyncRequestCount, syncs, "asking sends nothing")
+        model.confirmPending()
+        expectEqual(model.scenes[0].layers.map(\.id), [ids[1]], "the layer at index 0 went; the other stayed")
+        expectEqual(model.previewSceneId, preview, "Preview untouched")
+        expectEqual(model.programSceneId, "s2", "no Take")
+        expect(model.scenes[0].layers.first?.slotId == nil, "nothing was bound in its place")
+
+        let air = sceneEditModel()
+        expectEqual(air.removeSourceFromScene(sceneId: "s2", layerIndex: 0), "On air: the scene is on Program", "refused on Program")
+        expectEqual(air.scenes[1].layers.count, 0, "unchanged")
+
+        let preset = sceneEditModel()
+        expectEqual(preset.removeSourceFromScene(sceneId: "s3", layerIndex: 1), nil, "preset scene")
+        expectEqual(preset.scenes[2].layers.count, 1, "one layer left")
+        if let rect = AppModel.layoutRects["pip"]?.first, let layer = preset.scenes[2].layers.first {
+            expect(layer.x == rect.0 && layer.y == rect.1 && layer.width == rect.2 && layer.height == rect.3, "it is the first cell's rect")
+        } else { expect(false, "pip preset has cells") }
+        expectEqual(preset.removeSourceFromScene(sceneId: "s3", layerIndex: 9), nil, "out of range removes nothing")
+        expectEqual(preset.scenes[2].layers.count, 1, "still one")
+    }
+
+    @MainActor private static func testRemoveFromSceneRechecks() {
+        let (model, ids) = layerModel()
+        model.performMenu(removeItem(model, index: 0))
+        model.programSceneId = "s1"
+        expectEqual(model.pendingConfirm, nil, "the scene went to Program: the confirm drops")
+        model.dispatchMenu(.sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), window: "main")
+        expectEqual(model.scenes[0].layers.map(\.id), ids, "and the dispatcher refuses at the moment of confirming")
+        expectEqual(model.studioCommandStatus, "On air: the scene is on Program", "with the refusal")
+
+        let (other, otherIds) = layerModel()
+        other.performMenu(removeItem(other, index: 0))
+        other.removeLayer(sceneId: "s1", layerId: otherIds[0])
+        expectEqual(other.pendingConfirm, nil, "the layer changed under the sentence: the confirm drops")
+        expectEqual(other.scenes[0].layers.map(\.id), [otherIds[1]], "only the operator's own removal happened")
+    }
+
+    @MainActor private static func testSourceSendsNothingNew() {
+        let a = FakeTakeCore(), b = FakeTakeCore()
+        let viaMenu = takeModel(a); viaMenu.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        let viaButton = takeModel(b); viaButton.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        viaMenu.performMenu(sourceItem(viaMenu, "Send to Preview"))
+        viaButton.previewMultiviewSlot(1)
+        spin(until: { !a.bodies.isEmpty && !b.bodies.isEmpty }, limit: 3)
+        func types(_ core: FakeTakeCore) -> [String] { core.bodies.indices.flatMap { core.types($0) } }
+        expect(!types(a).isEmpty, "the cue syncs scenes")
+        expectEqual(types(a), types(b), "the menu sends exactly what the tile click sends")
+        expect(!types(a).contains("take") && !types(a).contains("take-scene"), "and no Take")
+    }
+
+    /// Views only build the context, call the builder, and hand the items to performMenu.
+    @MainActor private static func testSourceViewsWiring() {
+        let row = functionBody(named: "struct SourcesTableRow: View {", in: "SourcesTable.swift") ?? ""
+        expect(row.contains("SourceMenu.items(") && row.contains("model.performMenu("), "the row builds and performs through the model")
+        expect(!row.contains("dispatchMenu"), "never straight to the dispatcher")
+        let canvas = functionBody(named: "struct MultiviewerCanvas: View {", in: "ShellApp.swift") ?? ""
+        expect(canvas.contains("SourceMenu.tileItems(") && canvas.contains("model.performMenu("), "the tile builds and performs through the model")
+        expect(canvas.contains("PopoutWindow.multiview") && !canvas.contains("dispatchMenu"), "pop-out asks in its own window id")
+        expect(canvas.contains("DragGesture(minimumDistance: 8") && canvas.contains("model.previewMultiviewSlot(slot)"), "tap and drag untouched")
+        let shell = sourceFile("ShellApp.swift") ?? ""
+        expectEqual(shell.components(separatedBy: ".confirmHost(").count - 1, 1, "only the console window hosts the confirm")
     }
 }

@@ -294,6 +294,7 @@ struct RootView: View {
         .background(Studio.background)
         .overlay { QuitConfirmation() }
         .confirmHost(window: "main", model: model)
+        .sourceRenameHost(model: model)
         // Identifies THE main window for the quit prompt (not windows.first,
         // which can be a pop-out).
         .background(MainWindowReader())
@@ -881,9 +882,18 @@ struct MultiviewerCanvas: View {
                                           let toSlot = model.slotForSourceId(target.id) else { return }
                                     model.swapMultiviewSlots(fromSlot, toSlot)
                                 })
+                            // Windows tile menu (source tiles only; the bus cells get theirs in a later lane).
+                            .contextMenu {
+                                if tile.role == "source" {
+                                    MenuItemsView(items: SourceMenu.tileItems(SourceMenu.context(model, tile: tile))) {
+                                        model.performMenu($0, window: isPopout ? PopoutWindow.multiview : "main")
+                                    }
+                                }
+                            }
                     }
                 }
                 .coordinateSpace(name: "multiview")
+                .onAppear { model.openSourceGradeWindow = { openWindow(id: PopoutWindow.sourceGrade, value: $0) } }
                 // Windows ShowMultiviewHost ClockChrome: ONE clock, top-right of the whole
                 // multiview, whatever the layout (so Grid has one too). Pop-out only; the
                 // main view's clock is in the header.
