@@ -24,6 +24,8 @@ struct BackupSet: Equatable, Identifiable {
     var sequence: Int? = nil
 }
 
+enum RestoreError: Error { case halfRestored }
+
 /// A backup set whose bytes were copied aside the moment the operator picked it.
 struct StagedRestore: Equatable {
     var picked: BackupSet
@@ -263,9 +265,16 @@ enum BackupSets {
             let ofKind = sets.filter { $0.kind == kind }.sorted(by: newestFirst)
             return Array(ofKind.dropFirst(max(keep, 1)))
         }
+        // The first copy made before a version ever ran is the pristine pre-upgrade state;
+        // switching back and forth must not push it out (review round 2, M-4).
+        var firstOfRepeatedVersion: Set<String> = []
+        for (_, group) in Dictionary(grouping: sets.filter { $0.kind == .preUpgrade }, by: \.label) where group.count > 1 {
+            if let first = group.sorted(by: newestFirst).last { firstOfRepeatedVersion.insert(first.id) }
+        }
         return (beyond(.preUpgrade, keepPreUpgrade) + beyond(.beforeImport, keepBeforeImport)
                 + beyond(.beforeRestore, keepBeforeRestore))
             .filter { !($0.kind == .beforeRestore && madeThisSession.contains($0.id)) }
+            .filter { !firstOfRepeatedVersion.contains($0.id) }
             .sorted { newestFirst($1, $0) }
     }
 
@@ -288,7 +297,32 @@ enum BackupSets {
     /// pending autosave and grade save must not overwrite the restored files); the
     /// caller relaunches. On a thrown error writes resume and the error is rethrown;
     /// files already swapped stay swapped and the before-restore set names them.
-    static func restore(_ set: BackupSet, now: Date = Date()) throws -> BackupSet {
+    /// Puts `source`'s bytes at `original` (temp copy, then an atomic replace or a move).
+    static func place(_ source: String, at original: String) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: (original as NSString).deletingLastPathComponent,
+                               withIntermediateDirectories: true)
+        let tmp = original + ".restore.tmp"
+        try? fm.removeItem(atPath: tmp)
+        try fm.copyItem(atPath: source, toPath: tmp)
+        if fm.fileExists(atPath: original) {
+            _ = try fm.replaceItemAt(URL(fileURLWithPath: original), withItemAt: URL(fileURLWithPath: tmp))
+        } else {
+            try fm.moveItem(atPath: tmp, toPath: original)
+        }
+    }
+
+    /// Removes `corevideo-restore-*` staging folders a crash left in the temp folder. Called
+    /// at launch, when this process has staged nothing yet.
+    static func sweepStagingFolders(root: String = NSTemporaryDirectory()) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where name.hasPrefix("corevideo-restore-") {
+            try? fm.removeItem(atPath: (root as NSString).appendingPathComponent(name))
+        }
+    }
+
+    static func restore(_ set: BackupSet, now: Date = Date(),
+                        place: (String, String) throws -> Void = BackupSets.place) throws -> BackupSet {
         // Every file is checked before any is swapped: an unusable backup changes nothing.
         for file in set.files {
             guard isRegularFile(file.backup), let data = FileManager.default.contents(atPath: file.backup),
@@ -298,20 +332,30 @@ enum BackupSets {
         SafeJSONFile.writesSuspended = true
         do {
             let undo = try create(.beforeRestore, files: set.files.map(\.original), now: now)
-            let fm = FileManager.default
-            for file in set.files {
-                try fm.createDirectory(atPath: (file.original as NSString).deletingLastPathComponent,
-                                       withIntermediateDirectories: true)
-                let tmp = file.original + ".restore.tmp"
-                try? fm.removeItem(atPath: tmp)
-                try fm.copyItem(atPath: file.backup, toPath: tmp)
-                if fm.fileExists(atPath: file.original) {
-                    _ = try fm.replaceItemAt(URL(fileURLWithPath: file.original), withItemAt: URL(fileURLWithPath: tmp))
-                } else {
-                    try fm.moveItem(atPath: tmp, toPath: file.original)
+            var swapped: [BackupFile] = []
+            do {
+                for file in set.files {
+                    try place(file.backup, file.original)
+                    swapped.append(file)
                 }
+            } catch {
+                // Put back every file already swapped (from the undo set, or remove one that
+                // did not exist before). Only a clean rollback lets saving resume; otherwise
+                // writes stay held so the autosave cannot complete a half-restore.
+                var rolledBack = true
+                for file in swapped {
+                    if let saved = undo.files.first(where: { $0.original == file.original }) {
+                        do { try place(saved.backup, file.original) } catch { rolledBack = false }
+                    } else {
+                        do { try FileManager.default.removeItem(atPath: file.original) } catch { rolledBack = false }
+                    }
+                }
+                if rolledBack { SafeJSONFile.writesSuspended = false }
+                throw rolledBack ? error : RestoreError.halfRestored
             }
             return undo
+        } catch let error as RestoreError {
+            throw error
         } catch {
             SafeJSONFile.writesSuspended = false
             throw error

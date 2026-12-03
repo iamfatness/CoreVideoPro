@@ -1069,6 +1069,7 @@ final class AppModel: ObservableObject {
 
     private func restorePrefs() {
         BackupSets.cleanLeftovers(tracked: ShowFilePaths.tracked)
+        BackupSets.sweepStagingFolders()
         preUpgradeOutcome = PreUpgradeBackup.run(
             runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
             files: ShowFilePaths.tracked, statePath: ShowFilePaths.statePath)
@@ -1615,6 +1616,8 @@ final class AppModel: ObservableObject {
         ShellLog.write("prefs: restore done but the app did not quit; saves held")
     }
 
+    static let restoreHalfDone = "The restore did not finish and could not be undone. Saving is paused so nothing more is overwritten. Restore \"Before restore\", or quit and reopen CoreVideo Pro."
+    static let restoreFlushFailed = "The current show files could not be saved, so nothing was restored. Free some disk space or check file access, then try again."
     static let restoreUnusable = "This backup is damaged or missing and cannot be restored. Nothing was changed."
 
     /// Picks and restores in one step (control/test path).
@@ -1636,13 +1639,24 @@ final class AppModel: ObservableObject {
             BackupSets.discard(staged)
             return false
         }
-        sourceGrades.flush()
+        // The unsaved work must reach disk first, so it lands in "Before restore". If it
+        // cannot be saved, refuse: restoring now would lose it.
+        let gradesSaved = sourceGrades.flush()
         persistPrefsNow()
+        let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
         defer { BackupSets.discard(staged) }
+        if prefsUnsaved || !gradesSaved {
+            showFilesStatus = Self.restoreFlushFailed
+            return false
+        }
         do {
             _ = try BackupSets.restore(staged.staged)
+        } catch RestoreError.halfRestored {
+            showFilesStatus = Self.restoreHalfDone
+            if !startupFileNotices.contains(Self.restoreHalfDone) { startupFileNotices.append(Self.restoreHalfDone) }
+            return false
         } catch {
-            showFilesStatus = "The restore did not finish: \(error.localizedDescription). The files that were replaced are in \"Before restore\"."
+            showFilesStatus = "The restore did not finish: \(error.localizedDescription). Nothing was changed."
             return false
         }
         BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked)

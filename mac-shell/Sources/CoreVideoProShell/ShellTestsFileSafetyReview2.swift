@@ -12,6 +12,11 @@ extension ShellTests {
             ("file-safety/review2/newer-file-unknown-keys-survive-a-save", testNewerFileUnknownKeysSurviveASave),
             ("file-safety/review2/lists-are-validated-element-wise", testListsAreValidatedElementWise),
             ("file-safety/review2/unsaved-question-comes-after-the-quit-gate", testUnsavedQuestionComesAfterTheQuitGate),
+            ("file-safety/review2/restore-refused-when-the-flush-fails", testRestoreRefusedWhenTheFlushFails),
+            ("file-safety/review2/partial-restore-rolls-back", testPartialRestoreRollsBack),
+            ("file-safety/review2/identical-pre-upgrade-sets-are-not-stored-again", testIdenticalPreUpgradeSetsAreNotStoredAgain),
+            ("file-safety/review2/first-copy-of-a-version-survives-switching", testFirstCopyOfAVersionSurvivesSwitching),
+            ("file-safety/review2/stale-staging-folders-are-swept", testStaleStagingFoldersAreSwept),
         ]
     }
 
@@ -108,5 +113,92 @@ extension ShellTests {
         model.streamingDesired = false
         expect(model.handleQuitRequest() == .terminateCancel, "idle: the unsaved question is asked, Cancel keeps the app")
         expectEqual(asked, 1, "asked once, on the path that would really quit")
+    }
+
+    // M-1: the restore went on after a failed flush, so the unsaved work was in neither the
+    // live files nor "Before restore".
+    @MainActor static func testRestoreRefusedWhenTheFlushFails() {
+        let f = fsUpgradeFiles()
+        _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
+        graphicsWrite(fsShowFile(0, "after"), f.files[0])
+        let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
+        defer { SafeJSONFile.writesSuspended = false }
+        let model = AppModel()
+        model.applyRestoredPrefs(ShellPrefs())
+        model.prefsSaver = { _ in false }
+        model.joinMeetingId = "unsaved work"
+        var relaunched = 0
+        expect(!model.restoreShowFiles(set, relaunch: { relaunched += 1 }), "refused")
+        expectEqual(model.showFilesStatus, AppModel.restoreFlushFailed, "and says why")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "after"), "nothing was swapped")
+        expectEqual(relaunched, 0, "no relaunch")
+        expect(!SafeJSONFile.writesSuspended, "saving goes on (and keeps retrying)")
+    }
+
+    // M-2: a restore that failed part way left some files swapped and resumed saving.
+    static func testPartialRestoreRollsBack() {
+        let f = fsUpgradeFiles()
+        _ = try? BackupSets.create(.beforeImport, files: f.files, now: Date(timeIntervalSince1970: 0))
+        for (i, file) in f.files.enumerated() { graphicsWrite(fsShowFile(i, "current"), file) }
+        let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
+        defer { SafeJSONFile.writesSuspended = false }
+        var calls = 0
+        let failSecond: (String, String) throws -> Void = { from, to in
+            calls += 1
+            if calls == 2 { throw CocoaError(.fileWriteOutOfSpace) }
+            try BackupSets.place(from, at: to)
+        }
+        expect((try? BackupSets.restore(set, place: failSecond)) == nil, "the restore reports the failure")
+        for (i, file) in f.files.enumerated() { expectEqual(fsText(file), fsShowFile(i, "current"), "file \(i) is back as it was") }
+        expect(!SafeJSONFile.writesSuspended, "rolled back cleanly: saving resumes")
+        // If the rollback itself fails, saving stays held so autosave cannot finish a half-restore.
+        calls = 0
+        let failFromSecond: (String, String) throws -> Void = { from, to in
+            calls += 1
+            if calls >= 2 { throw CocoaError(.fileWriteOutOfSpace) }
+            try BackupSets.place(from, at: to)
+        }
+        expect((try? BackupSets.restore(set, place: failFromSecond)) == nil, "fails again")
+        expect(SafeJSONFile.writesSuspended, "a half-restore that could not be undone keeps saving held")
+    }
+
+    // M-4: switching between two versions with no work in between stored a new identical
+    // set each time, pushing the original pre-upgrade copy out.
+    static func testIdenticalPreUpgradeSetsAreNotStoredAgain() {
+        let f = fsUpgradeFiles()
+        _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
+        for (i, v) in ["1.1.0", "1.2.0", "1.1.0", "1.2.0"].enumerated() {
+            expectEqual(PreUpgradeBackup.run(runningVersion: v, files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: Double(i + 1) * 60)),
+                        .notNeeded, "switch \(i) to \(v) with nothing changed stores nothing new")
+        }
+        expectEqual(BackupSets.list(tracked: f.files).filter { $0.kind == .preUpgrade }.count, 1, "one set: the first")
+        expect(fsText(f.state)?.contains("1.2.0") == true, "the running version is still recorded")
+    }
+
+    static func testFirstCopyOfAVersionSurvivesSwitching() {
+        let f = fsUpgradeFiles()
+        graphicsWrite(fsShowFile(0, "before 1.2.0 ever ran"), f.files[0])
+        _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
+        for (i, v) in ["1.1.0", "1.2.0", "1.1.0", "1.2.0", "1.1.0", "1.2.0"].enumerated() {
+            graphicsWrite(fsShowFile(0, "work \(i)"), f.files[0])
+            _ = PreUpgradeBackup.run(runningVersion: v, files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: Double(i + 1) * 60))
+        }
+        BackupSets.pruneAutomatically(tracked: f.files)
+        let pre = BackupSets.list(tracked: f.files).filter { $0.kind == .preUpgrade }
+        let oldest = pre.filter { $0.label == "Before 1.2.0" }.min { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
+        expectEqual(oldest.flatMap { $0.files.first { $0.original == f.files[0] } }.flatMap { fsText($0.backup) }, fsShowFile(0, "before 1.2.0 ever ran"),
+                    "the first copy made before 1.2.0 ran survives repeated switching")
+    }
+
+    static func testStaleStagingFoldersAreSwept() {
+        let root = graphicsTempDir()
+        let stale = root + "/corevideo-restore-" + UUID().uuidString.lowercased()
+        let other = root + "/something-else"
+        try? FileManager.default.createDirectory(atPath: stale, withIntermediateDirectories: true)
+        graphicsWrite("x", stale + "/0-f.json.bak")
+        try? FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        BackupSets.sweepStagingFolders(root: root)
+        expect(!FileManager.default.fileExists(atPath: stale), "a staged copy left by a crash is swept at launch")
+        expect(FileManager.default.fileExists(atPath: other), "nothing else is touched")
     }
 }

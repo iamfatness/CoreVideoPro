@@ -255,8 +255,11 @@ extension ShellTests {
         _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state)
         // Review round 1 (I2, I4): a downgrade and a re-upgrade each copy first (this case
         // used to pin "copies nothing", which left the work done in between uncopied).
+        // Round 2 (M-4): only when something changed; an identical set is not stored twice.
+        graphicsWrite(fsShowFile(0, "made in 1.2.0"), f.files[0])
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state), .copied(version: "1.1.0", files: 3), "a downgrade copies first")
         expect(fsText(f.state)?.contains("1.1.0") == true, "and records the version now running")
+        graphicsWrite(fsShowFile(0, "made in 1.1.0"), f.files[0])
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 120)), .copied(version: "1.2.0", files: 3), "returning to 1.2.0 copies again")
         let empty = graphicsTempDir()
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: [empty + "/shell-preferences.json"], statePath: empty + "/s.json"), .notNeeded, "a first install has nothing to copy")
@@ -295,6 +298,7 @@ extension ShellTests {
         let f = fsUpgradeFiles()
         for i in 0..<12 { _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: Double(i) * 60)) }
         for (i, v) in ["1.0.1", "1.0.2", "1.0.3", "1.0.4"].enumerated() {
+            graphicsWrite(fsShowFile(0, "work under \(v)"), f.files[0])     // identical sets are not stored twice
             _ = PreUpgradeBackup.run(runningVersion: v, files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: Double(i) * 60))
         }
         let before = BackupSets.list(tracked: f.files)
@@ -338,6 +342,7 @@ extension ShellTests {
         let f = fsUpgradeFiles()
         for i in 0..<12 { _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: Double(i) * 60)) }
         for (i, v) in ["1.0.1", "1.0.2", "1.0.3", "1.0.4"].enumerated() {
+            graphicsWrite(fsShowFile(0, "work under \(v)"), f.files[0])     // identical sets are not stored twice
             _ = PreUpgradeBackup.run(runningVersion: v, files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: Double(i) * 60))
         }
         graphicsWrite("damaged bytes", f.dir + "/shell-preferences.damaged-19700101000000.json")

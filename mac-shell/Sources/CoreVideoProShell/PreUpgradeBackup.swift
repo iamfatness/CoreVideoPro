@@ -95,6 +95,18 @@ enum PreUpgradeBackup {
         return (try? data.write(to: URL(fileURLWithPath: statePath), options: .atomic)) != nil
     }
 
+    /// True when some complete pre-upgrade set covers every existing file byte for byte.
+    private static func alreadyCopied(_ existing: [String]) -> Bool {
+        let fm = FileManager.default
+        let current = Dictionary(uniqueKeysWithValues: existing.map { ($0, fm.contents(atPath: $0)) })
+        return BackupSets.list(tracked: existing).contains { set in
+            set.kind == .preUpgrade && set.files.count == existing.count && set.files.allSatisfy { file in
+                guard let now = current[file.original] ?? nil else { return false }
+                return fm.contents(atPath: file.backup) == now
+            }
+        }
+    }
+
     private static func hasCopy(for path: String, version: String, sequence: Int) -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
         let prefix = (path as NSString).lastPathComponent + ".pre-\(version)-"
@@ -117,6 +129,13 @@ enum PreUpgradeBackup {
         if existing.isEmpty {
             state = State(lastRunVersion: running)
             writeState(state, statePath)
+            return .notNeeded
+        }
+        // An existing pre-upgrade set already holding exactly these bytes makes a new copy
+        // redundant: switching versions with no work in between stores nothing new (and so
+        // pushes no older copy out).
+        if state.pendingVersion != running, alreadyCopied(existing) {
+            writeState(State(lastRunVersion: running), statePath)
             return .notNeeded
         }
         let sequence: Int
