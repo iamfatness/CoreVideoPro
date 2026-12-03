@@ -22,6 +22,8 @@
 #include "core/CaptureBusRoster.h"
 #include "core/AvSyncClapProbe.h"
 #include "core/ZoomBusRoster.h"
+#include "core/ZoomShareBus.h"
+#include "modules/ZoomShareFrameKey.h"
 #include "core/LockHoldGuardrail.h"
 #include "core/CompositorPassStatsFormat.h"
 #include "core/RenderTickPhases.h"
@@ -767,6 +769,11 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
       return frame.participantId == id && frame.hasContent();
     });
   });
+}
+
+bool MediaCore::programHasShareRoute() const {
+  return std::any_of(sceneRoutes_.begin(), sceneRoutes_.end(),
+                     [](const SceneRouteState& route) { return route.mode == "screen-share"; });
 }
 
 std::string MediaCore::tallySpeakerId() const {
@@ -4843,11 +4850,14 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
     const std::string directedSpeaker = hasFollowSpeakerRoute && !videoFrames.empty()
                                             ? followSpeakerForRoutes(videoFrames)
                                             : std::string{};
+    // C03: needs no frames, so the frameless builds (armTakeRecord, sessionState,
+    // the audio worker) name the share too.
+    const std::string screenShareFrameKey = screenShareHold_.bind(sceneId);
     for (const auto& route : sceneRoutes) {
       modules::CompositorRenderPlanLayer layer;
       layer.layerId = "route:" + route.routeId;
       auto binding = resolveRouteSource({route.mode, route.mediaAssetId, route.mediaAssetPath,
-          route.captureDeviceId, route.participantId, directedSpeaker});
+          route.captureDeviceId, route.participantId, directedSpeaker, screenShareFrameKey});
       bool duplicatePerson = false;
       if (binding.kind == "participant-video" && !binding.sourceId.empty()) {
         speakerFloor.observeSource(binding.sourceId, route.personId);
@@ -5595,8 +5605,15 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     observeZoomFrameAgeAtConsume(decoded);
     markStage(s_subFetchUs, 0);
     std::vector<modules::VideoFrame> zoomFrames;
+    std::vector<modules::VideoFrame> shareFrames;
     zoomFrames.reserve(decoded.size());
     for (const auto& frame : decoded) {
+      // C03: a share frame ("share:<pid>") is its own bus kind (zoom-share),
+      // never a Zoom camera source.
+      if (modules::isZoomShareFrameKey(frame.participantId)) {
+        if (frame.hasI420() || frame.hasPixels()) shareFrames.push_back(frame);
+        continue;
+      }
       // Only frames carrying real content are fed to the bus — a metadata-only
       // entry (neither representation set) is never produced by
       // latestDecodedVideoFrames today, but the check mirrors the exact
@@ -5626,6 +5643,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       for (const auto& f : engineFrames) engineRoster.insert(f.participantId);
       core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster);
     }
+    // C03: the live share is the first content share frame of THIS tick's
+    // decoded group (no ZoomEngineRuntime::mutex_ under coreMutex: the group was
+    // already fetched). The hold decides what screen-share routes bind and which
+    // share the bus must keep after its frames stop.
+    screenShareHold_.observe(sceneId_, programHasShareRoute(),
+                             shareFrames.empty() ? std::string_view{} : std::string_view{shareFrames.front().participantId});
+    if (sourceBus_) core::syncZoomShareSources(*sourceBus_, shareFrames, screenShareHold_.heldKey());
   }
   markTickPhase(TickPhase::BusTap);
 
@@ -5677,6 +5701,20 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       std::chrono::steady_clock::now().time_since_epoch()).count();
   auto videoFrames = core::gatherSourceVideo(*sourceBus_, mediaTransports_.get(),
       engineFrames, browserFrames, engineLive, mediaPresentationTime100ns, nowNs);
+  if (!engineLive) {
+    // C03, no engine: the shell's set-screen-share-source names the sharer; a
+    // content frame under "share:<pid>" in this gather makes that share live.
+    std::string liveShareKey;
+    if (!shellScreenShareParticipantId_.empty()) {
+      const std::string candidate = std::string(modules::kZoomShareKeyPrefix) + shellScreenShareParticipantId_;
+      const bool present = std::any_of(videoFrames.begin(), videoFrames.end(),
+          [&candidate](const modules::VideoFrame& frame) {
+            return frame.participantId == candidate && frame.hasContent();
+          });
+      if (present) liveShareKey = candidate;
+    }
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey);
+  }
   // Manual Zoom guest video trim runs once on the source collection before
   // Preview, Program, multiview and ISO branch. No pixels cross into the shell.
   observeZoomGuestAvEpoch();

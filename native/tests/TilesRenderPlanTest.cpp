@@ -1,4 +1,5 @@
 #include "core/MediaCore.h"
+#include "modules/ZoomEngineRuntime.h"
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "compositor/TilesPinnedLayout.h"
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <chrono>
@@ -170,6 +172,10 @@ class RecordingCompositor final : public corevideo::modules::ICompositor {
       const std::vector<corevideo::modules::VideoFrame>& frames) override {
     lastPlan = renderPlan;
     lastFrameCount = frames.size();
+    lastFrameIds.clear();
+    for (const auto& frame : frames) {
+      if (frame.hasContent()) lastFrameIds.push_back(frame.participantId);
+    }
     ++renderCount;
     corevideo::modules::ProgramFrame frame;
     frame.width = renderPlan.width;
@@ -198,6 +204,7 @@ class RecordingCompositor final : public corevideo::modules::ICompositor {
   corevideo::modules::CompositorRenderPlan lastPlan;
   corevideo::modules::CompositorRenderPlan lastPreviewPlan;
   size_t lastFrameCount = 0;
+  std::vector<std::string> lastFrameIds;  // content frames handed to the last Program render
   int64_t renderCount = 0;
   int64_t previewRenderCount = 0;
 };
@@ -2208,4 +2215,169 @@ TEST(TilesNameLines, TheSceneLowerThirdAppearanceIsTheLook) {
   // Anchored at the tile's lower-right corner, inset by the gutter.
   EXPECT_GT(line->rect.x, tile->rect.x + tile->rect.width * .3f);
   EXPECT_NEAR(line->rect.x + line->rect.width, tile->rect.x + tile->rect.width - 0.00741f / (16.f / 9.f), 1e-4f);
+}
+
+// ---------------------------------------------------------------------------
+// C03: a screen-share route binds the live share; Program holds the last share
+// picture after the share ends, until the Program scene changes.
+// ---------------------------------------------------------------------------
+namespace {
+void setShareTestEnv(const char* value) {
+#if defined(_WIN32)
+  _putenv_s("COREVIDEO_ZOOM_ENGINE_PATH", value ? value : "");
+#else
+  if (value) setenv("COREVIDEO_ZOOM_ENGINE_PATH", value, 1); else unsetenv("COREVIDEO_ZOOM_ENGINE_PATH");
+#endif
+}
+
+// A MediaCore with a configured (never launched) Zoom engine runtime, so
+// frames take the real decoded-group -> bus tap -> gather path.
+struct ShareRouteHarness {
+  std::unique_ptr<MediaCore> core;
+  RecordingCompositor* compositor = nullptr;
+  corevideo::modules::ZoomEngineRuntime* runtime = nullptr;
+  ShareRouteHarness() {
+    setShareTestEnv("C:/fake/corevideo-zoom-engine.exe");
+    auto modules = corevideo::modules::createStubModules();
+    auto owned = std::make_unique<RecordingCompositor>();
+    compositor = owned.get();
+    modules.compositor = std::move(owned);
+    core = std::make_unique<MediaCore>(std::move(modules));
+    setShareTestEnv(nullptr);
+    runtime = core->zoomEngineRuntimeForTest();
+  }
+  void publish(const char* uuid, const char* participantId, std::int64_t frameId, std::uint8_t fill) {
+    runtime->publishDecodedVideoFrameForTest(uuid, participantId, frameId,
+        std::make_shared<const std::vector<std::uint8_t>>(16 * 16 * 3 / 2, fill), 16, 16,
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
+  }
+  void publishCamera42() { publish("participant-video-42-camera", "42", 1, 0x30); }
+  void publishShare42() { publish("screen-share-42-share", "42", 1, 0xD0); }
+  void apply(const char* json) {
+    const auto command = corevideo::rpc::Json::parse(json);
+    ASSERT_TRUE(command.has_value()) << json;
+    (void)core->applyCommands(corevideo::rpc::Json::Array{*command});
+  }
+  void tick(int count = 1) { for (int i = 0; i < count; ++i) core->renderDisplayTick(); }
+  bool programDrew(const std::string& id) const {
+    return std::find(compositor->lastFrameIds.begin(), compositor->lastFrameIds.end(), id) !=
+           compositor->lastFrameIds.end();
+  }
+};
+
+constexpr const char* kCameraAndSlidesScene =
+    R"({"type":"load-scene-graph","sceneId":"pgm","routes":[)"
+    R"({"routeId":"cam","mode":"fixed","participantId":"42","rect":{"x":0,"y":0,"width":0.5,"height":1}},)"
+    R"({"routeId":"slides","mode":"screen-share","fitMode":"fit","rect":{"x":0.5,"y":0,"width":0.5,"height":1}}]})";
+constexpr const char* kSlidesOnlyScene =
+    R"({"type":"load-scene-graph","sceneId":"pgm","routes":[{"routeId":"slides","mode":"screen-share","fitMode":"fit"}]})";
+}  // namespace
+
+TEST(ScreenShareRoute, AShareRouteDrawsTheShareAndTheCameraRouteDrawsTheCamera) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(3);
+  const auto& plan = h.compositor->lastPlan;
+  ASSERT_NE(findLayer(plan, "route:cam"), nullptr);
+  ASSERT_NE(findLayer(plan, "route:slides"), nullptr);
+  EXPECT_EQ(findLayer(plan, "route:cam")->participantId, "42");
+  EXPECT_EQ(findLayer(plan, "route:slides")->participantId, "share:42");
+  EXPECT_EQ(findLayer(plan, "route:slides")->kind, "screen-share");
+  EXPECT_TRUE(h.programDrew("42"));
+  EXPECT_TRUE(h.programDrew("share:42")) << "the share frame never reached the compositor";
+  const auto state = h.core->sessionState();
+  ASSERT_NE(state.get("screenShare"), nullptr);
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "share:42");
+  EXPECT_FALSE(state.get("screenShare")->get("holding")->asBool(true));
+}
+
+TEST(ScreenShareRoute, WithNobodySharingTheLayerIsBlankAndThePlanIsNotEmpty) {
+  ShareRouteHarness h;
+  h.apply(kSlidesOnlyScene);
+  h.tick(3);
+  const auto& plan = h.compositor->lastPlan;
+  ASSERT_FALSE(plan.layers.empty());
+  const auto* slides = findLayer(plan, "route:slides");
+  ASSERT_NE(slides, nullptr);
+  EXPECT_TRUE(slides->participantId.empty());
+  EXPECT_EQ(slides->opacity, 0.0);
+}
+
+TEST(ScreenShareRoute, AShareThatEndsOnProgramIsHeldUntilTheSceneChanges) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(3);
+  ASSERT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
+  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  h.tick(120);
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
+  EXPECT_TRUE(h.programDrew("share:42")) << "the held key bound, but its picture was not kept on the bus";
+  const auto state = h.core->sessionState();
+  ASSERT_NE(state.get("screenShare"), nullptr);
+  EXPECT_TRUE(state.get("screenShare")->get("holding")->asBool());
+  EXPECT_EQ(state.get("screenShare")->getString("heldFrameKey"), "share:42");
+  EXPECT_EQ(state.get("screenShare")->getString("heldSceneId"), "pgm");
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "");
+
+  h.apply(R"({"type":"load-scene-graph","sceneId":"other","routes":[{"routeId":"other-slides","mode":"screen-share"}]})");
+  h.tick();
+  ASSERT_NE(findLayer(h.compositor->lastPlan, "route:other-slides"), nullptr);
+  EXPECT_TRUE(findLayer(h.compositor->lastPlan, "route:other-slides")->participantId.empty());
+  EXPECT_FALSE(h.programDrew("share:42")) << "a released hold left its picture on the bus";
+  EXPECT_FALSE(h.core->sessionState().get("screenShare")->get("holding")->asBool(true));
+}
+
+TEST(ScreenShareRoute, AHeldShareIsNeverShownOnAnotherScene) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(3);
+  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  h.tick(3);
+  ASSERT_TRUE(h.core->sessionState().get("screenShare")->get("holding")->asBool());
+  h.apply(R"({"type":"set-preview-scene","sceneId":"pvw","routes":[{"routeId":"pvw-slides","mode":"screen-share"}]})");
+  h.tick(6);
+  ASSERT_GT(h.compositor->previewRenderCount, 0) << "the preview bus never composited";
+  const auto* pvwSlides = findLayer(h.compositor->lastPreviewPlan, "route:pvw-slides");
+  ASSERT_NE(pvwSlides, nullptr);
+  EXPECT_TRUE(pvwSlides->participantId.empty());
+  // ...while Program keeps holding it.
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
+}
+
+TEST(ScreenShareRoute, TheTakeRecordNamesTheShareAmongItsSources) {
+  ShareRouteHarness h;
+  h.core->enableAudioOutputWorker();
+  h.apply(R"({"type":"load-scene-graph","sceneId":"a","routes":[{"routeId":"cam","mode":"fixed","participantId":"42"}]})");
+  h.apply(R"({"type":"set-preview-scene","sceneId":"b","routes":[{"routeId":"b-slides","mode":"screen-share"}]})");
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(5);
+  h.apply(R"({"type":"load-scene-graph","sceneId":"b","routes":[{"routeId":"b-slides","mode":"screen-share"}]})");
+  h.apply(R"({"type":"set-preview-scene","sceneId":"a","routes":[{"routeId":"cam","mode":"fixed","participantId":"42"}]})");
+  h.tick();
+  const auto snapshot = h.core->sessionState();
+  const auto& records = snapshot.get("takeRecords")->get("records")->asArray();
+  ASSERT_FALSE(records.empty());
+  const auto& take = records.back();
+  EXPECT_EQ(take.getString("toSceneId"), "b");
+  bool named = false;
+  for (const auto& id : take.get("fromSourceIds")->asArray()) named = named || id.asString() == "share:42";
+  EXPECT_TRUE(named) << take.stringify();
+  EXPECT_EQ(take.getString("verdict"), "cut") << take.stringify();
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:b-slides")->participantId, "share:42");
+}
+
+TEST(ScreenShareRoute, TheSnapshotNodeIsPresentWithNoEngine) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  const auto state = core.applyCommands(corevideo::rpc::Json::Array{});
+  ASSERT_NE(state.get("screenShare"), nullptr);
+  EXPECT_FALSE(state.get("screenShare")->get("holding")->asBool());
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "");
+  EXPECT_EQ(state.get("screenShare")->getString("heldFrameKey"), "");
 }

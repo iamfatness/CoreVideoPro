@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <cmath>
@@ -136,6 +137,14 @@ TEST(SpeakerFloorRenderPlan, DistinctGuestsKeepBothSlotsAndShareIsNotAPersonSlot
   ASSERT_NE(findLayer(plan, "route:share"), nullptr);
   ASSERT_NE(findLayer(plan, "route:right"), nullptr);
   EXPECT_EQ(findLayer(plan, "route:left")->sourceId, "zoom:guest-7");
-  EXPECT_EQ(findLayer(plan, "route:share")->sourceId, "zoom:guest-7");
+  // C03: a screen-share route binds the SHARE frame ("share:<pid>"), never the
+  // participant named on it, so it no longer shows guest-7's camera; with no
+  // share live it binds nothing. It still claims no person slot: guest-7's
+  // camera on the left keeps its slot, and nothing is refused as a duplicate.
+  EXPECT_TRUE(findLayer(plan, "route:share")->sourceId.empty());
+  EXPECT_EQ(findLayer(plan, "route:share")->kind, "screen-share");
   EXPECT_EQ(findLayer(plan, "route:right")->sourceId, "zoom:guest-8");
+  EXPECT_TRUE(std::none_of(plan.warnings.begin(), plan.warnings.end(), [](const std::string& w) {
+    return w.find("Duplicate person slot") != std::string::npos;
+  }));
 }
