@@ -17,6 +17,8 @@ extension ShellTests {
             ("file-safety/prefs-recovers-from-backup", testPrefsRecoverFromBackup),
             ("file-safety/prefs-damaged-loads-defaults-and-keeps-file", testPrefsDamagedLoadsDefaultsAndKeepsFile),
             ("file-safety/prefs-older-file-with-a-newer-field", testPrefsOlderFileWithANewerField),
+            ("file-safety/grades-recover-from-backup", testGradesRecoverFromBackup),
+            ("file-safety/grades-bad-entry-is-not-damage", testGradesBadEntryIsNotDamage),
         ]
     }
 
@@ -136,5 +138,26 @@ extension ShellTests {
         expectEqual(load.status, .loaded, "an older file with an unknown key is not damage")
         expectEqual(load.prefs.joinMeetingId, "8675309", "values kept")
         expectEqual(load.prefs.streamUrl, "rtmp://a.rtmp.youtube.com/live2", "missing keys take their defaults")
+    }
+
+    static func testGradesRecoverFromBackup() {
+        let path = graphicsTempDir() + "/source-grades.json"
+        var file = SourceGradeFile(); _ = file.remember(SourceColorGrade(), key: "capture:cam")
+        try? file.save(to: path); try? file.save(to: path)          // second save makes the .bak
+        graphicsWrite("{\"grades\":", path)
+        let load = SourceGradeFile.loadWithStatus(from: path)
+        expectEqual(load.status, .recovered, "grades recover")
+        expectEqual(load.file.order, ["capture:cam"], "saved grade is back")
+        try? load.file.save(to: path)
+        let dir = (path as NSString).deletingLastPathComponent
+        expect(((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).contains { $0.hasPrefix("source-grades.damaged-") }, "damaged grades file kept")
+    }
+
+    static func testGradesBadEntryIsNotDamage() {
+        let path = graphicsTempDir() + "/source-grades.json"
+        graphicsWrite(#"{"version":1,"grades":{"capture:cam":"nonsense"},"order":["capture:cam"]}"#, path)
+        let load = SourceGradeFile.loadWithStatus(from: path)
+        expectEqual(load.status, .loaded, "one bad entry is a per-entry notice, not a damaged file")
+        expectEqual(load.notices.count, 1, "the existing per-entry notice still appears")
     }
 }

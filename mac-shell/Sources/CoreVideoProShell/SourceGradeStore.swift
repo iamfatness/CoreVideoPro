@@ -100,6 +100,8 @@ final class SourceGradeStore: ObservableObject {
         let resume: (GradeApplyOutcome) -> Void
     }
 
+    /// How the grades file loaded at launch (the startup notice reads it).
+    private(set) var loadStatus: SafeFileLoadStatus = .missing
     private var known: [String: Known] = [:]
     private var sessions: [String: Session] = [:]
     private var reasserts: [String: Pending] = [:]
@@ -111,8 +113,9 @@ final class SourceGradeStore: ObservableObject {
         self.send = send
         self.filePath = filePath
         self.saveDelay = saveDelay
-        let loaded = SourceGradeFile.load(from: filePath)
+        let loaded = SourceGradeFile.loadWithStatus(from: filePath)
         file = loaded.file
+        loadStatus = loaded.status
         lastNotice = loaded.notices.last ?? ""
     }
 
