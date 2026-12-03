@@ -2343,6 +2343,7 @@ final class AppModel: ObservableObject {
             // the WinUI shell consumes): userId/displayName/videoOn/muted/talking.
             let cameraOnBefore = Set(roster.filter(\.hasVideo).map(\.id))
             let presentBefore = Set(roster.map(\.id))
+            let rolesBefore = productionRoles.byParticipant
             roster = RosterParticipant.parse(participants, assignedIds: assignedIds)
             // THE LAW (ShowInputAssignmentLaw): free departed guests, fill only
             // newcomers. Gated like Windows (StudioViewModel.cs:11128): an
@@ -2375,6 +2376,13 @@ final class AppModel: ObservableObject {
             // exists only while the meeting has participants. A camera-off guest
             // returning to their slot must get their audio back.
             let presentAfter = Set(roster.map(\.id))
+            // A role layer resolves its holder from the roster at sync time, so a holder who
+            // leaves (or roles cleared with the roster) must reach the core now, or the
+            // departed id stays on the Program route. Either bus; debounced like every sync.
+            if (presentAfter != presentBefore || productionRoles.byParticipant != rolesBefore),
+               roleLayerOnABus() {
+                syncScenes()
+            }
             if (cameraOnAfter != cameraOnBefore || presentAfter != presentBefore) && !lawChanged {
                 syncSpine()
                 // A wall's members ARE the camera-on roster: re-send the scene
@@ -2401,6 +2409,15 @@ final class AppModel: ObservableObject {
     static let roleControlAvailable = true
     /// Meeting-scoped production roles (one holder per role); cleared on an empty roster.
     private(set) var productionRoles = ProductionRoles()
+
+    /// True when the Program or Preview scene has a role-targeted layer.
+    func roleLayerOnABus() -> Bool {
+        [programSceneId, previewSceneId].contains { id in
+            scenes.first { $0.id == id }?.layers.contains {
+                if case .role = $0.target { return true } else { return false }
+            } ?? false
+        }
+    }
 
     /// Names of the rail scenes with a layer that targets `roleId`, in rail order.
     func scenesUsingRole(_ roleId: String) -> [String] {
@@ -3732,10 +3749,21 @@ final class AppModel: ObservableObject {
                     route.participantId = LayerTarget.resolve(
                         layer.target, slotNumber: index + 1, slots: slots, roster: roster,
                         roles: productionRoles.byParticipant).participantId
-                } else if let slotId = layer.slotId,
-                   let slot = slots.first(where: { $0.id == slotId }),
-                   slot.kind != "unassigned" {
-                    bindSlot(slot, to: &route)
+                    // The holder's key rides the route exactly as a slot-bound route's would.
+                    // Per-source grades are sent by the grade store against the source, not the
+                    // route, so the same participant id carries the same grade.
+                    if let pid = route.participantId,
+                       let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
+                        route.chromaKey = chromaKeyNode(for: slot)
+                    }
+                } else if let slotId = layer.slotId {
+                    if let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" {
+                        bindSlot(slot, to: &route)
+                    } else {
+                        // A slot that was since unassigned: a fixed route with no source id,
+                        // which the core draws blank. Never the active speaker.
+                        route.mode = "fixed"
+                    }
                 }
                 var json = route.json
                 json["fitMode"] = layer.fitMode

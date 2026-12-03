@@ -21,6 +21,11 @@ extension ShellTests {
             ("layer-target/label-and-warning-table", testTheLabelAndWarningTable),
             ("layer-target/menu-sectioned-share-hidden", testTheMenuIsSectionedAndHidesShareUntilTheCoreLands),
             ("layer-target/used-by-lists-scenes", testUsedByListsTheScenesThatTargetARole),
+            ("layer-target/departed-holder-resent-to-core", testADepartedHolderIsResentToTheCoreWithNoId),
+            ("layer-target/role-change-pushes-scenes", testARoleChangePushesScenesToTheCore),
+            ("layer-target/unassigned-slot-renders-blank", testALayerWhoseSlotWasUnassignedRendersBlankWithAWarning),
+            ("layer-target/role-route-matches-slot-route", testARoleRouteCarriesTheHoldersKeyExactlyLikeASlotRoute),
+            ("layer-target/role-layer-save-restore", testARoleLayerSurvivesSaveAndRestore),
         ]
     }
 
@@ -116,6 +121,117 @@ extension ShellTests {
         model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("reader"))])
         expectEqual(model.scenesUsingRole("reader"), [model.scenes.first { $0.id == "s" }!.name], "one scene")
         expectEqual(model.scenesUsingRole("host"), [], "unused role")
+    }
+
+    // MARK: Review fixes: on-air resend, blank unassigned slot, key parity, save/restore
+
+    private static func layerSceneGraphs(_ core: FakeTakeCore, after count: Int = 0) -> [JSONObject] {
+        core.bodies.dropFirst(count).flatMap { ($0["commands"] as? [JSONObject]) ?? [] }
+            .filter { $0["type"] as? String == "load-scene-graph" }
+    }
+
+    /// Fires the parked debounce until a scene graph lands after `count` bodies.
+    @MainActor private static func flushLayerSync(_ core: FakeTakeCore, _ timers: ManualTimers,
+                                                  after count: Int) -> JSONObject? {
+        spin(until: { timers.fireAll(); return !layerSceneGraphs(core, after: count).isEmpty }, limit: 2)
+        return layerSceneGraphs(core, after: count).last
+    }
+
+    @MainActor private static func roleCoreModel() -> (AppModel, FakeTakeCore, ManualTimers) {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        let timers = ManualTimers()
+        model.timerSleepForTesting = { await timers.sleep($0) }
+        model.setAutoAssignInputs(false)   // no slot law: only the role rule can carry the change
+        model.setLayers("s2", [SceneLayer(id: "s2-layer-0", target: .role("host"))])   // Program scene
+        return (model, core, timers)
+    }
+
+    private static func people(_ ids: [String]) -> JSONObject {
+        ["meetingState": "in_meeting", "participants": ids.map {
+            ["userId": $0, "displayName": "Guest \($0)", "videoOn": true] as JSONObject }]
+    }
+
+    @MainActor static func testADepartedHolderIsResentToTheCoreWithNoId() {
+        let (model, core, timers) = roleCoreModel()
+        model.applyZoomForTesting(people(["7", "8"]))
+        model.setParticipantRole("7", role: "host")
+        var sent = core.bodies.count
+        let first = flushLayerSync(core, timers, after: 0)
+        expectEqual((first?["routes"] as? [JSONObject])?.first?["participantId"] as? String, "7", "holder on Program")
+        sent = core.bodies.count
+        model.applyZoomForTesting(people(["8"]))   // the holder leaves
+        let after = flushLayerSync(core, timers, after: sent)
+        expect(after != nil, "a scene graph is re-sent when a role holder leaves")
+        expect((after?["routes"] as? [JSONObject])?.first?["participantId"] == nil,
+               "the departed holder's id is not kept on the Program route")
+        // And the roster emptying clears roles: the same rule.
+        model.applyZoomForTesting(people(["7", "8"]))
+        _ = flushLayerSync(core, timers, after: sent)
+        sent = core.bodies.count
+        model.applyZoomForTesting(["meetingState": "idle", "participants": [JSONObject](), "rosterRevision": 5])
+        let cleared = flushLayerSync(core, timers, after: sent)
+        expect(cleared != nil, "roles cleared with the roster re-send the scene graph")
+        expect((cleared?["routes"] as? [JSONObject])?.first?["participantId"] == nil, "no id after roles clear")
+    }
+
+    @MainActor static func testARoleChangePushesScenesToTheCore() {
+        let (model, core, timers) = roleCoreModel()
+        model.applyZoomForTesting(people(["7", "8"]))
+        _ = flushLayerSync(core, timers, after: 0)
+        let sent = core.bodies.count
+        model.setParticipantRole("8", role: "host")
+        let graph = flushLayerSync(core, timers, after: sent)
+        expectEqual((graph?["routes"] as? [JSONObject])?.first?["participantId"] as? String, "8",
+                    "a role change reaches the core as a scene graph carrying the new holder")
+    }
+
+    @MainActor static func testALayerWhoseSlotWasUnassignedRendersBlankWithAWarning() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", slotId: 3),
+                              SceneLayer(id: "s-layer-1", target: .activeSpeaker)])
+        let routes = model.buildRoutes(for: "s")
+        expectEqual(routes[0]["mode"] as? String, "fixed", "a dangling slot is a fixed route")
+        expect(routes[0]["participantId"] == nil && routes[0]["captureDeviceId"] == nil,
+               "no source id: it renders blank, nobody is substituted")
+        expectEqual(routes[1]["mode"] as? String, "active-speaker", "a genuine active-speaker layer stays")
+        let resolved = LayerTarget.resolve(.slot(3), slotNumber: 1, slots: model.slots, roster: [], roles: [:])
+        expectEqual(resolved.warning, "Slot 1: Input 3 is not assigned.", "warning names the input")
+        expectEqual(resolved.label, "Input 3 · not assigned", "label says so")
+        let old = #"{"id":"a-layer-0","x":0,"y":0,"width":1,"height":1,"fitMode":"fill","opacity":1}"#
+        let layer = try! JSONDecoder().decode(PersistedLayer.self, from: Data(old.utf8))
+        model.setLayers("old", [SceneLayer(id: "old-layer-0",
+            target: LayerTarget(slotId: layer.slotId, follow: layer.follow, roleId: layer.roleId))])
+        expectEqual(model.buildRoutes(for: "old")[0]["mode"] as? String, "active-speaker",
+                    "an old saved active-speaker layer stays active speaker")
+    }
+
+    @MainActor static func testARoleRouteCarriesTheHoldersKeyExactlyLikeASlotRoute() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        slot.keyEnabled = true; slot.keyColorHex = "#0000ff"; slot.keySimilarity = 0.55
+        model.slots[0] = slot
+        model.setLayers("a", [SceneLayer(id: "a-layer-0", target: .role("host"))])
+        model.setLayers("b", [SceneLayer(id: "b-layer-0", slotId: 1)])
+        var role = model.buildRoutes(for: "a")[0], bound = model.buildRoutes(for: "b")[0]
+        expect(role["chromaKey"] != nil, "the holder's chroma key rides the role route")
+        role["routeId"] = nil; bound["routeId"] = nil
+        expect(NSDictionary(dictionary: role).isEqual(to: bound),
+               "a role route is the slot-bound route for the same person (key included)")
+    }
+
+    @MainActor static func testARoleLayerSurvivesSaveAndRestore() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("reader")),
+                              SceneLayer(id: "s-layer-1", slotId: 2),
+                              SceneLayer(id: "s-layer-2", target: .screenShare)])
+        let data = (try? JSONEncoder().encode(model.currentPrefs())) ?? Data()
+        let decoded = (try? JSONDecoder().decode(ShellPrefs.self, from: data)) ?? ShellPrefs()
+        let fresh = AppModel()
+        fresh.applyRestoredPrefs(decoded)
+        let layers = fresh.scenes.first { $0.id == "s" }?.layers ?? []
+        expectEqual(layers.map(\.target), [.role("reader"), .slot(2), .screenShare], "targets survive a save and restore")
     }
 }
 
