@@ -294,6 +294,11 @@ struct MultiviewTileRect {
 
 struct CompositorRenderPlan;
 
+// gpuNotReady keeps one name on both platforms (owner Q4) but counts different
+// events. D3D11: a slot whose GPU work or keyed-mutex copy was not ready when
+// delivery or preparation needed it. Metal: a GPU completion that arrived after
+// its slot had already been decided without delivery (the schedule's
+// lateGpuCompletions), whatever that slot's miss reason was.
 struct ProgramBufferDiagnostics {
   int requestedFrames = 3;
   int activeFrames = 0;
@@ -307,6 +312,25 @@ struct ProgramBufferDiagnostics {
   double lastPreparationMs = 0, maxPreparationMs = 0;
   uint64_t generation = 0;
   std::string status = "unsupported";
+  // --- Task 7 (additive; D3D11 leaves every field below at its default) ---
+  // True only when the producer measures the fields below (the Metal Program
+  // buffer). False (D3D11, gated-off Metal) means none of them is published:
+  // absent evidence is never reported as a healthy zero.
+  bool telemetryMeasured = false;
+  // Each missed slot counted once, under one reason (core::ProgramMissReason).
+  uint64_t missNeverProduced = 0, missGpuLate = 0, missCompletionPending = 0, missPreparationLate = 0,
+           missPublicationLate = 0, missNoCapacity = 0, missGenerationChange = 0, missHostSleep = 0,
+           missFailed = 0;
+  // The first / most recent miss: slot and camelCase reason ("gpuLate", ...).
+  // An empty reason means no miss yet. A host-sleep miss may carry slot -1.
+  int64_t firstMissSlot = -1, latestMissSlot = -1;
+  std::string firstMissReason, latestMissReason;
+  // True only when a real-time scheduling policy was applied to the delivery thread.
+  bool realtimePolicyApplied = false;
+  uint64_t slotBytes = 0;  // width x height x 4 x slot count of the current generation
+  // Delivery-thread wake lateness. Published only when wakeLatenessMeasured.
+  bool wakeLatenessMeasured = false;
+  double wakeLatenessP99Ms = 0, wakeLatenessMaxMs = 0;
 };
 
 struct ProgramSourceAdmission {
@@ -1034,6 +1058,14 @@ struct OutputSender {
   double stoppedAtMs = 0;
   int64_t lastFrameNumber = 0;
   int64_t framesSent = 0;
+  // Program frames the wall-clock video pacer (RtmpVideoFramePacer) refused in
+  // this run. Counted only while the wall pacer paces (chooseStreamVideoPacing
+  // == WallClock); on the Program tick grid it stays 0, since that grid's
+  // refusals are repeated ticks or intended decimation, not lost pictures.
+  // Diagnostic only: below the Program rate it includes intended decimation;
+  // at the Program rate every count is a frame that never reached the
+  // encoder. Reset wherever framesSent is.
+  int64_t framesPacerRejected = 0;
   int retryCount = 0;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
   // and NDI measure no transport latency, so they leave it unset and the
@@ -1296,6 +1328,14 @@ struct CompositorSourceTexStats {
   uint64_t textureCreates = 0;  // per-source GPU texture set (re)creations
   uint64_t scratchUploads = 0;  // legacy shared-scratch uploads (frames with no stable source id)
   uint64_t zeroCopyBinds = 0;   // native GPU images wrapped as a texture with NO upload (Metal IOSurface, N4)
+  // Task 9 instrumentation (Metal only). D3D11 leaves passTimingsReported false
+  // and the `[render] stages` line prints none of these, so it is unchanged.
+  bool passTimingsReported = false;
+  std::array<uint64_t, 4> uploadsByPass{};  // cachedUploads split: program, multiview, preview, source sheet
+  uint64_t gpuProgramNs = 0;          // sum of GPUEndTime - GPUStartTime, Program command buffers
+  uint64_t gpuProgramBuffers = 0;     // Program command buffers measured
+  uint64_t gpuMultiviewNs = 0;        // the same for multiview command buffers
+  uint64_t gpuMultiviewBuffers = 0;
 };
 
 // One immutable monitor job. Geometry/tally and pixels travel together; a late
@@ -1487,6 +1527,12 @@ class ICompositor {
   // Allocate startup resources before the render clock starts. No frames or
   // delivery timestamps may be produced by this call. Resize stays on render.
   virtual void prepareProgramBuffer(int /*width*/, int /*height*/) {}
+  // Build the GPU pipeline (device, shader compile, pipeline states) ahead of
+  // the first render. Called ONCE by the render thread before its clock starts
+  // and OUTSIDE coreMutex, so a cold shader compile never becomes a lock hold
+  // every command waits behind. Produces no frame. render() must still work
+  // (building lazily) when this was never called. Default: nothing to warm.
+  virtual void warmUp() {}
   virtual void setProgramProductionTiming(int64_t /*slot*/, int64_t /*anchorNs*/) {}
   virtual void beginMonitorTick(bool /*multiviewActive*/) {}
   [[nodiscard]] virtual int programBufferFrames() const { return 0; }
@@ -1568,7 +1614,7 @@ class ICompositor {
   // (its own render target, mirroring renderMultiview) and returns its handle/
   // dimensions. Defaulted to an empty texture so the software/stub compositor
   // stays valid; only the GPU adapter implements it.
-  // Sources Phase 2 (S6): the source sheet, a fixed 5x2 grid where cell N is Show Input
+  // Sources Phase 2 (S6): the source sheet, a fixed 4x4 grid where cell N is Show Input
   // slot N+1, rendered only while the Sources tab holds the demand lease. Default: no
   // texture (a compositor without it leaves the rows on their placeholder).
   virtual ProgramFrameSharedTexture renderSourceSheet(const CompositorRenderPlan& /*renderPlan*/,

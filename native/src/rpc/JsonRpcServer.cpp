@@ -803,6 +803,14 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   std::thread renderThread([&] {
     core::ScopedVideoScheduling scheduling("program-render");
     mediaCore_.reportRenderWorkerStarted();
+    // Cold start, BEFORE the clock and OUTSIDE coreMutex: the compositor's
+    // pipeline build (Metal: a runtime shader compile) used to run inside the
+    // first display tick, i.e. under coreMutex. With a cold shader cache that
+    // hold measured 1.6-4.2 s on the macOS CI runner (`[render] STALL ...
+    // slot=0 program=1822035us`) and every command sent meanwhile waited for
+    // it. Commands are served normally while this runs; the first tick simply
+    // starts after it. No frame is produced here.
+    mediaCore_.warmUpRenderUnlocked();
     long long frames = 0;
     long long lockWaitUs = 0;
     long long renderUs = 0;

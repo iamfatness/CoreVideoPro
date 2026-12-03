@@ -233,6 +233,9 @@ bool zoomEngineDebugLineIsProductionLogged(const std::string& line) {
       R"("stage":"video_range_classified")",
       R"("stage":"enable_hd_video")",
       R"("stage":"create_setting_service_failed")",
+      // C03: a share frame the Mac engine dropped on purpose (delivered inside
+      // its own SDK call). On a static slide that can be the only frame.
+      R"("stage":"share_frame_dropped_synchronous")",
   };
   for (const char* stage : kStages)
     if (line.find(stage) != std::string::npos) return true;
@@ -285,6 +288,7 @@ std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   event.activeSpeakerId = uintField(*parsed, "active_speaker_id");
   event.meetingGeneration = revisionField(*parsed, "meeting_generation");
   event.rosterRevision = revisionField(*parsed, "roster_revision");
+  event.shareGeneration = revisionField(*parsed, "share_generation");
   if (event.activeSpeakerId == 0) {
     event.activeSpeakerId = uintField(*parsed, "active");
   }

@@ -284,8 +284,10 @@ struct ProcessingWorkspace: View {
                 Text(hasChannel ? stripName : "—").font(.grotesk(14, .bold))
                     .foregroundStyle(AudioConsoleColor.title)
                     .lineLimit(1).truncationMode(.tail)
-                // XAML:1005-1035: the guest lip-sync button and flyout land here
-                // in Task 7. Until then nothing renders.
+                // XAML:1005-1035: the guest lip-sync button (AUD-22). The popover
+                // is a live slider (owner decision), not the Windows flyout's steps.
+                GuestLipSyncButton(sync: model.guestAvSync, guestName: stripName)
+                    .padding(.top, 4)
             }
             ScrollView(.vertical) {
                 InsertSlotList(

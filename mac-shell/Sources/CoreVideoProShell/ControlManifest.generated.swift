@@ -80,12 +80,12 @@ enum ControlManifestGenerated {
             availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.ndi.toggle", title: "NDI toggle", description: "Toggle NDI output. Independent of streaming; refused (and left off) when the NDI settings are invalid.", params: []),
-            availability: .blocked(workstream: "OUT", label: "SRT and NDI output")),
+            availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.ndi.set", title: "NDI set", description: "Turn NDI output on or off explicitly. Independent of streaming; turning on is refused (and NDI left off) when the NDI settings are invalid.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
-            availability: .blocked(workstream: "OUT", label: "SRT and NDI output")),
+            availability: .supported),
         ControlManifestEntry(
             action: ControlAction(id: "transport.ndi.graphicsKey.set", title: "NDI graphics key", description: "Turn the NDI graphics key (fill+key: on-air graphics only, BGRA with straight alpha) on or off. It rides with NDI output; omitted name keeps the current one, empty uses \"<NDI program name> Graphics\".", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
@@ -694,7 +694,7 @@ enum ControlManifestGenerated {
     static let feedbackFields: [(field: String, availability: ControlMacAvailability)] = [
         ("recording", .supported),
         ("streaming", .supported),
-        ("ndi", .blocked(workstream: "OUT", label: "SRT and NDI output")),
+        ("ndi", .supported),
         ("engineOn", .supported),
         ("canTake", .supported),
         ("lowerThirdOnAir", .supported),

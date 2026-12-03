@@ -609,6 +609,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   programBlackout_ = core.programBlackout_;
   shellActiveSpeakerId_ = core.shellActiveSpeakerId_;
   shellScreenShareParticipantId_ = core.shellScreenShareParticipantId_;
+  screenShareHold_ = core.screenShareHold_;
   shellZoomRoster_ = core.shellZoomRoster_;
   sourcePolicies_ = core.sourcePolicies_;
   speakerFloor_ = core.speakerFloor_;
@@ -651,6 +652,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   renderWorkerSkippedSlots_.value = core.renderWorkerSkippedSlots_.load(std::memory_order_relaxed);
   renderWorkerWorkMaximumNs_.value = core.renderWorkerWorkMaximumNs_.load(std::memory_order_relaxed);
   renderWorkerWorkTotalNs_.value = core.renderWorkerWorkTotalNs_.load(std::memory_order_relaxed);
+  videoOutputCoalescedFrames_.value = core.videoOutputCoalescedFrames_.load(std::memory_order_relaxed);
   videoOutputWorkerCompletedTicks_.value = core.videoOutputWorkerCompletedTicks_.load(std::memory_order_relaxed);
   videoOutputWorkerGeneration_.value = core.videoOutputWorkerGeneration_.load(std::memory_order_relaxed);
   videoOutputWorkerLastProgressNs_.value = core.videoOutputWorkerLastProgressNs_.load(std::memory_order_relaxed);
@@ -822,6 +824,15 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       // subscription node that appears only once churn happens, is absent in
       // exactly the case worth detecting (the multiviewer-node lesson).
       {"takeRecords", takeRecordsState()},
+      // C03: unconditional, like takeRecords — a held share picture on Program
+      // must be observable, and its absence is evidence too.
+      {"screenShare", rpc::Json::Object{
+          {"liveFrameKey", screenShareHold_.liveKey()},
+          {"heldFrameKey", screenShareHold_.heldKey()},
+          {"heldSceneId", screenShareHold_.heldSceneId()},
+          {"holding", screenShareHold_.holding()},
+          {"heldFrameAvailable", screenShareHold_.heldFrameAvailable()},
+      }},
       {"zoomSubscriptionChurn", zoomSubscriptionChurnState()},
       {"encoderSession", encoderSessionState(session)},
       {"outputSenderSession", outputSenderSessionState(observation)},
@@ -858,7 +869,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   };
   state.emplace("audioObservation", audioObservationMetadata(view, audioMonitorControlEpoch_));
   state.emplace("appliedControlRevision", static_cast<double>(appliedControlRevision_));
-  state.emplace("programBuffer", rpc::Json::Object{
+  rpc::Json::Object programBuffer{
       {"requestedFrames", buffer.requestedFrames}, {"activeFrames", buffer.activeFrames},
       {"generation", static_cast<double>(buffer.generation)},
       {"status", buffer.status}, {"capacity", buffer.capacity}, {"occupancy", buffer.occupancy},
@@ -876,7 +887,35 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayUnconsumed", static_cast<double>(buffer.displayUnconsumed)},
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
-      {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}});
+      {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  // Task 7, additive: only a producer that measures miss attribution (the
+  // Metal Program buffer) publishes it. D3D11 and gated-off Metal keep the node
+  // exactly as before, so an unmeasured count never reads as a healthy zero.
+  if (buffer.telemetryMeasured) {
+    const auto missRecord = [](int64_t slot, const std::string& reason) -> rpc::Json {
+      if (reason.empty()) return nullptr;  // no miss yet
+      return rpc::Json::Object{{"slot", static_cast<double>(slot)}, {"reason", reason}};
+    };
+    programBuffer.emplace("misses", rpc::Json::Object{
+        {"neverProduced", static_cast<double>(buffer.missNeverProduced)},
+        {"gpuLate", static_cast<double>(buffer.missGpuLate)},
+        {"completionPending", static_cast<double>(buffer.missCompletionPending)},
+        {"preparationLate", static_cast<double>(buffer.missPreparationLate)},
+        {"publicationLate", static_cast<double>(buffer.missPublicationLate)},
+        {"noCapacity", static_cast<double>(buffer.missNoCapacity)},
+        {"generationChange", static_cast<double>(buffer.missGenerationChange)},
+        {"hostSleep", static_cast<double>(buffer.missHostSleep)},
+        {"failed", static_cast<double>(buffer.missFailed)}});
+    programBuffer.emplace("firstMiss", missRecord(buffer.firstMissSlot, buffer.firstMissReason));
+    programBuffer.emplace("latestMiss", missRecord(buffer.latestMissSlot, buffer.latestMissReason));
+    programBuffer.emplace("realtimePolicyApplied", buffer.realtimePolicyApplied);
+    programBuffer.emplace("slotBytes", static_cast<double>(buffer.slotBytes));
+    // Null until measured (Task 5 owns the measurement).
+    programBuffer.emplace("wakeLateness", rpc::Json::Object{
+        {"p99Ms", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessP99Ms) : rpc::Json(nullptr)},
+        {"maxMs", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessMaxMs) : rpc::Json(nullptr)}});
+  }
+  state.emplace("programBuffer", std::move(programBuffer));
   const auto logStats = nativeLogStats();
   state.emplace("nativeDiagnostics", rpc::Json::Object{
       {"logDropped", static_cast<double>(logStats.dropped)},
@@ -1104,7 +1143,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
           {"progressAgeMs", progressAgeMs(videoOutputLastProgressNs)},
           {"completedTicks", static_cast<double>(videoOutputWorkerCompletedTicks_.load(std::memory_order_relaxed))},
           {"workTotalNs", static_cast<double>(videoOutputWorkerWorkTotalNs_.load(std::memory_order_relaxed))},
-          {"workMaximumNs", static_cast<double>(videoOutputWorkerWorkMaximumNs_.load(std::memory_order_relaxed))}}}});
+          {"workMaximumNs", static_cast<double>(videoOutputWorkerWorkMaximumNs_.load(std::memory_order_relaxed))},
+          // Program frames replaced before the unbuffered video-out tick took
+          // them, counted only while an output was wanted. completedTicks also
+          // counts idle timeouts, so it cannot stand in for this.
+          {"coalescedFrames", static_cast<double>(videoOutputCoalescedFrames_.load(std::memory_order_relaxed))}}}});
   const auto stubCapture = engineCapture.isNull() ? stubZoomSnapshot() : rpc::Json(nullptr);
   const auto& zoomCapture = engineCapture.isNull() ? stubCapture : engineCapture;
   if (zoomCapture.get("participants")) {
@@ -2958,6 +3001,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
         {"destination", sender.destination},
         {"status", core::publishedSenderStatus(sender.status, lifecycleState, sender.supervisor)},
         {"framesSent", static_cast<double>(sender.framesSent)},
+        {"framesPacerRejected", static_cast<double>(sender.framesPacerRejected)},
         {"retryCount", sender.retryCount},
         {"bitrateMbps", sender.bitrateMbps},
         {"destinationHealth", core::publishedSenderDestinationHealth(sender.destinationHealth, lifecycleState, sender.supervisor)},

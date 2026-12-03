@@ -42,6 +42,8 @@
 #                             --team-id 42394L3353; "CoreVideo Plugin" is the OBS plugin's)
 #   ZOOM_SDK_DIR              Zoom macOS SDK dir holding ZoomSDK.framework
 #                             (default ~/Downloads/zoom-sdk-macos-7.1.5.84750/ZoomSDK)
+#   COREVIDEO_RELEASE_VERSION X.Y.Z of this Mac release (default: package.json
+#                             "version", which follows the Windows line)
 #   COREVIDEO_BUILD_NUMBER    CFBundleVersion (default: git commit count)
 #   COREVIDEO_ALLOW_DIRTY=1   build from a dirty tree (recorded in the manifest)
 #
@@ -74,7 +76,7 @@ while [ $# -gt 0 ]; do
         --skip-notarize) NOTARIZE=0; shift ;;
         # --skip-dmg: accepted and ignored; there is no DMG any more.
         --skip-dmg) shift ;;
-        -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
         *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done
@@ -143,7 +145,7 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     [ "${COREVIDEO_ALLOW_DIRTY:-0}" = "1" ] \
         || die "working tree has uncommitted changes (COREVIDEO_ALLOW_DIRTY=1 to override)"
 fi
-VERSION="$(node -p "require('./package.json').version")"
+VERSION="$(scripts/macos-version.sh)"
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$(git rev-list --count HEAD)}"
 GIT_SHA="$(git rev-parse HEAD)"
 export COREVIDEO_BUILD_NUMBER="$BUILD_NUMBER"

@@ -291,6 +291,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "screenShare": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "takeTransition": {
       "typed": "omit",
       "qualification": "include",

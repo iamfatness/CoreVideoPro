@@ -12,6 +12,9 @@ class BufferedCompositor final : public modules::ICompositor {
   std::string rendererName() const override { return "buffer-test"; }
   void configureProgramBuffer(int frames) override { depth = frames; }
   int programBufferFrames() const override { return depth; }
+  // Default-constructed: exactly the base class's answer.
+  modules::ProgramBufferDiagnostics programBufferDiagnostics() const override { return diagnostics; }
+  modules::ProgramBufferDiagnostics diagnostics;
   modules::ProgramFrame render(const modules::CompositorRenderPlan& plan,
       const std::vector<modules::VideoFrame>&) override {
     lastSkipCpuReadback = plan.skipCpuReadback;
@@ -401,4 +404,120 @@ TEST(ProgramBufferIntegration, IsoVideoStillRidesTheAudioWorkerWithNoVideoTick) 
       << "with no video tick running the audio worker owns both Program and ISO";
   EXPECT_EQ(rig.encoder->isoFramesSubmitted, 2u);
   EXPECT_GT(rig.encoder->programSubmits, 0);
+}
+
+namespace {
+std::set<std::string> keysOf(const corevideo::rpc::Json& node) {
+  std::set<std::string> keys;
+  for (const auto& [key, value] : node.asObject()) keys.insert(key);
+  return keys;
+}
+// The programBuffer node's key set before Task 7 (the D3D11 / unsupported shape).
+const std::set<std::string> kPreTask7ProgramBufferKeys{
+    "requestedFrames", "activeFrames", "generation", "status", "capacity", "occupancy",
+    "produced", "delivered", "underruns", "overflows", "gpuNotReady", "deadlineMisses",
+    "prepared", "lastQueueWaitMs", "maxQueueWaitMs", "lastPreparationMs", "maxPreparationMs",
+    "displayUnconsumed", "displayBusy", "outputSequenceGaps", "displayPresentationVerified",
+    "destinationCompletionVerified"};
+}  // namespace
+
+// Task 7: the Metal buffer's miss-reason telemetry reaches sessionState()
+// additively; every pre-existing key keeps its value.
+TEST(ProgramBufferIntegration, DiagnosticsPublishMissReasonsAdditively) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  auto& d = compositor->diagnostics;
+  d.status = "running";
+  d.underruns = 7;
+  d.deadlineMisses = 4;
+  d.telemetryMeasured = true;
+  d.missGpuLate = 2;
+  d.missNeverProduced = 5;
+  d.firstMissSlot = 3;
+  d.firstMissReason = "neverProduced";
+  d.latestMissSlot = 41;
+  d.latestMissReason = "gpuLate";
+  d.slotBytes = 8'294'400;
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto snapshot = core.sessionState();
+  const auto* buffer = snapshot.get("programBuffer");
+  ASSERT_NE(buffer, nullptr);
+  const auto* misses = buffer->get("misses");
+  ASSERT_NE(misses, nullptr);
+  EXPECT_EQ(misses->getNumber("gpuLate", -1), 2);
+  EXPECT_EQ(misses->getNumber("neverProduced", -1), 5);
+  EXPECT_EQ(keysOf(*misses), (std::set<std::string>{"neverProduced", "gpuLate", "completionPending",
+                                                     "preparationLate", "publicationLate", "noCapacity",
+                                                     "generationChange", "hostSleep", "failed"}));
+  EXPECT_EQ(misses->getNumber("hostSleep", -1), 0);
+  const auto* latest = buffer->get("latestMiss");
+  ASSERT_NE(latest, nullptr);
+  ASSERT_TRUE(latest->isObject());
+  EXPECT_EQ(latest->getNumber("slot", -1), 41);
+  EXPECT_EQ(latest->getString("reason"), "gpuLate");
+  const auto* first = buffer->get("firstMiss");
+  ASSERT_NE(first, nullptr);
+  ASSERT_TRUE(first->isObject());
+  EXPECT_EQ(first->getNumber("slot", -1), 3);
+  EXPECT_EQ(first->getString("reason"), "neverProduced");
+  EXPECT_EQ(buffer->getNumber("slotBytes", -1), 8294400);
+  ASSERT_NE(buffer->get("realtimePolicyApplied"), nullptr);
+  EXPECT_TRUE(buffer->get("realtimePolicyApplied")->isBool());
+  EXPECT_FALSE(buffer->get("realtimePolicyApplied")->asBool(true));
+  // Wake lateness is not measured yet (Task 5): published as null, never as a
+  // healthy-looking 0.
+  const auto* wake = buffer->get("wakeLateness");
+  ASSERT_NE(wake, nullptr);
+  ASSERT_TRUE(wake->isObject());
+  ASSERT_NE(wake->get("p99Ms"), nullptr);
+  ASSERT_NE(wake->get("maxMs"), nullptr);
+  EXPECT_TRUE(wake->get("p99Ms")->isNull());
+  EXPECT_TRUE(wake->get("maxMs")->isNull());
+  // Every pre-existing key is still there with its value.
+  for (const auto& key : kPreTask7ProgramBufferKeys) EXPECT_NE(buffer->get(key), nullptr) << key;
+  EXPECT_EQ(buffer->getString("status"), "running");
+  EXPECT_EQ(buffer->getNumber("underruns", -1), 7);
+  EXPECT_EQ(buffer->getNumber("deadlineMisses", -1), 4);
+  ASSERT_NE(buffer->get("displayPresentationVerified"), nullptr);
+  EXPECT_FALSE(buffer->get("displayPresentationVerified")->asBool(true));
+}
+
+// A measured wake lateness is published as numbers.
+TEST(ProgramBufferIntegration, MeasuredWakeLatenessIsPublishedAsNumbers) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  auto& d = compositor->diagnostics;
+  d.status = "running";
+  d.telemetryMeasured = true;
+  d.wakeLatenessMeasured = true;
+  d.wakeLatenessP99Ms = 0.25;
+  d.wakeLatenessMaxMs = 1.5;
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto snapshot = core.sessionState();
+  const auto* wake = snapshot.get("programBuffer")->get("wakeLateness");
+  ASSERT_NE(wake, nullptr);
+  EXPECT_EQ(wake->getNumber("p99Ms", -1), 0.25);
+  EXPECT_EQ(wake->getNumber("maxMs", -1), 1.5);
+  // No miss yet: there is no miss to name, so the records are null, not slot -1.
+  ASSERT_NE(snapshot.get("programBuffer")->get("firstMiss"), nullptr);
+  EXPECT_TRUE(snapshot.get("programBuffer")->get("firstMiss")->isNull());
+  EXPECT_TRUE(snapshot.get("programBuffer")->get("latestMiss")->isNull());
+}
+
+// D3D11 and the gated-off Metal path do not measure miss reasons: their
+// programBuffer node keeps exactly its pre-Task-7 key set (absent, not zero).
+TEST(ProgramBufferIntegration, UnmeasuredTelemetryKeepsThePreviousNodeShape) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  compositor->diagnostics.status = "running";
+  compositor->diagnostics.underruns = 3;
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto snapshot = core.sessionState();
+  const auto* buffer = snapshot.get("programBuffer");
+  ASSERT_NE(buffer, nullptr);
+  EXPECT_EQ(keysOf(*buffer), kPreTask7ProgramBufferKeys);
+  EXPECT_EQ(buffer->getNumber("underruns", -1), 3);
 }

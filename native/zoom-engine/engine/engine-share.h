@@ -35,7 +35,9 @@
 class EngineShareRosterSink {
 public:
     virtual ~EngineShareRosterSink() = default;
-    virtual void set_active_share_user(uint32_t user_id) = 0;
+    // share_generation: EngineShare's count of active-sharer changes (C03). The
+    // sink publishes it on the roster next to is_sharing_screen.
+    virtual void set_active_share_user(uint32_t user_id, uint64_t share_generation) = 0;
 };
 
 class EngineShare : public ZOOMSDK::IMeetingShareCtrlEvent,
@@ -98,5 +100,11 @@ private:
     std::unordered_map<std::string, std::unique_ptr<ShareTarget>> m_targets;
     uint32_t m_current_share_source_id = 0;
     uint32_t m_current_share_user_id = 0;
+    // C03 share generation: counts every change of m_current_share_user_id
+    // (start, stop, switch, restart) for the life of the process. Guarded by
+    // m_mtx like the user id; stamped on every share frame event and handed
+    // to the roster sink, so the core can tell a frame of the current share
+    // from a leftover of an earlier one whichever arrives first.
+    uint64_t m_share_generation = 0;
     bool m_raw_media_active = false;
 };

@@ -89,6 +89,7 @@ extension AppModel {
         syncCaptureAudio()
         refreshStrips()
         pushRoutingBase()
+        refreshAudition()
     }
 
     var localAudioStatus: String {

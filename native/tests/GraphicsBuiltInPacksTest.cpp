@@ -6,7 +6,6 @@
 
 #include "gtest/gtest.h"
 
-#include "GraphicsRegistryBusyRetry.h"
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsMotion.h"
 #include "graphics/GraphicsPack.h"
@@ -83,6 +82,19 @@ bool waitFor(const std::function<bool()>& done, std::chrono::seconds limit = std
   return true;
 }
 
+// requestThumbnails()/remove() never wait for the registry worker (try_to_lock):
+// contention is a retryable refusal, and the shells retry it. Only that refusal
+// is retried; after 5 s the busy answer is returned and the assertion fails.
+// requestThumbnails() returns false only when busy (or during destruction).
+bool requestWhenIdle(GraphicsTemplateRegistry& registry, const Json& palette) {
+  return waitFor([&] { return registry.requestThumbnails(palette); }, std::chrono::seconds(5));
+}
+std::string removeWhenIdle(GraphicsTemplateRegistry& registry, const std::string& id, int version) {
+  std::string result;
+  waitFor([&] { result = registry.remove(id, version); return result != "template-library-busy"; }, std::chrono::seconds(5));
+  return result;
+}
+
 const Json* packRow(const Json& packs, const std::string& id) {
   for (const auto& row : packs.asArray()) if (row.getString("id") == id) return &row;
   return nullptr;
@@ -107,6 +119,17 @@ Json manifestWithId(const std::string& id) {
   auto document = GraphicsTemplate::corporateLowerThird()->document().asObject();
   document["templateId"] = id;
   return document;
+}
+// apply() reaches the same non-waiting registry calls. Retries only the named
+// busy reason, for 5 s. `make` must build a new request (new requestId) each
+// time: a reused id replays the cached busy result.
+bool applyWhenIdle(GraphicsInstances& state, const std::string& busy, const std::function<Json()>& make) {
+  bool accepted = false;
+  waitFor([&] {
+    accepted = state.apply(make());
+    return accepted || state.snapshot().get("lastResult")->getString("reason") != busy;
+  }, std::chrono::seconds(5));
+  return accepted;
 }
 }  // namespace
 
@@ -154,7 +177,7 @@ TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) 
   // Every shipped pack loads: none is invalid on main.
   for (const auto& row : published->packs.asArray()) EXPECT_EQ("ready", row.getString("state")) << row.stringify();
   // A built-in pack template can never be removed.
-  EXPECT_EQ("template-built-in", graphicsTest::removeRetryingBusy(registry, "news-signal-anchor", 1));
+  EXPECT_EQ("template-built-in", removeWhenIdle(registry, "news-signal-anchor", 1));
 }
 
 TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
@@ -175,7 +198,9 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
   const size_t curated = GraphicsTemplate::curated().size();
   for (size_t i = 0; i <= 16 - curated; ++i) {
     const auto id = "imported-look-" + std::to_string(i);
-    ASSERT_TRUE(graphicsTest::applyRetryingBusy(state, [&] { return request("graphics-template-install", {{"instanceId", "installer"}, {"manifest", Json(manifestWithId(id)).stringify()}}); }));
+    ASSERT_TRUE(applyWhenIdle(state, "template-import-busy", [&] {
+      return request("graphics-template-install", {{"instanceId", "installer"}, {"manifest", Json(manifestWithId(id)).stringify()}});
+    }));
     Json row;
     ASSERT_TRUE(waitFor([&] {
       state.observe({});
@@ -188,7 +213,9 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
     else EXPECT_EQ("template-library-capacity", row.getString("reason")) << row.stringify();
   }
   // The shell cannot remove one either.
-  EXPECT_FALSE(graphicsTest::applyRetryingBusy(state, [&] { return request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}}); }));
+  EXPECT_FALSE(applyWhenIdle(state, "template-library-busy", [] {
+    return request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}});
+  }));
   EXPECT_EQ("template-built-in", state.snapshot().get("lastResult")->getString("reason"));
 }
 
@@ -240,14 +267,14 @@ TEST(GraphicsBuiltInPacks, ThumbnailsRenderInTheRequestedPaletteAndRerenderWhenI
       return true;
     }, std::chrono::seconds(60));
   };
-  ASSERT_TRUE(registry.requestThumbnails(paletteA));
+  ASSERT_TRUE(requestWhenIdle(registry, paletteA));
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> first, second;
   ASSERT_TRUE(settled(1, first)) << "every declarative thumbnail renders under palette revision 1";
   EXPECT_EQ(Json(paletteA).stringify(), first->thumbnailPalette.get("palette")->stringify());
   // The same palette again is not a recolour.
-  ASSERT_TRUE(registry.requestThumbnails(paletteA));
+  ASSERT_TRUE(requestWhenIdle(registry, paletteA));
   EXPECT_EQ(1, registry.poll()->thumbnailPalette.getNumber("revision"));
-  ASSERT_TRUE(registry.requestThumbnails(paletteB));
+  ASSERT_TRUE(requestWhenIdle(registry, paletteB));
   ASSERT_TRUE(settled(2, second)) << "a new palette re-renders every declarative thumbnail";
   // Compatibility presets ignore the palette: no paletteRevision, never re-rendered.
   for (const auto& row : second->catalog.asArray())
