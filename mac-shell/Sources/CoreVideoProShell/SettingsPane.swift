@@ -126,13 +126,13 @@ struct SettingsPane: View {
                     // hardcoded menu: HEVC encode is not shipped on any platform
                     // and AV1 is non-Apple, so this is H.264 here. When a codec
                     // becomes available the list grows without touching the view.
-                    Picker("", selection: $model.streamCodec) {
-                        ForEach(AppModel.supportedStreamCodecs, id: \.id) { codec in
-                            Text(codec.label).tag(codec.id)
+                    Picker("", selection: $model.streamOptions.codec) {
+                        ForEach(StreamOptionsPolicy.codecChoices(gpuDirect: model.coreHasGpuDirectStreamEncode)
+                            .filter(\.available), id: \.value) { codec in
+                            Text(codec.label).tag(codec.value)
                         }
                     }
                     .labelsHidden().frame(width: 200)
-                    .disabled(AppModel.supportedStreamCodecs.count < 2)
                 }
                 // O1 (Windows Streaming > advanced, ProductionSettingsWindow.xaml:339-412).
                 labeled("Stream size") {

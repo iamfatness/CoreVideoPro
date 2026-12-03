@@ -74,7 +74,16 @@ enum ProductionSettingsPolicy {
         (3840, 2160), (2560, 1440), (1920, 1080), (1280, 720),
     ]
     static let canvasFpsChoices = [60, 30, 24]
-    static let streamBitrateRange: ClosedRange<Double> = 1...20
+    static let streamBitrateRange: ClosedRange<Double> = 0.5...80
+
+    /// The shell's clamp is the ONLY ceiling on a row's bitrate: the core reads an explicit
+    /// row value raw (an explicit destination value wins over the stream profile, #606).
+    /// One decimal, so 4.5 (Twitch 1080p30) is reachable; non-finite falls back to 6.0.
+    static func normalizedStreamBitrate(_ value: Double) -> Double {
+        guard value.isFinite else { return 6.0 }
+        let clamped = min(max(value, streamBitrateRange.lowerBound), streamBitrateRange.upperBound)
+        return min(max((clamped * 10).rounded() / 10, streamBitrateRange.lowerBound), streamBitrateRange.upperBound)
+    }
     static let recordFormats = ["mp4", "mov"]
     static let multiviewLayoutModes = ["pgmPvwTop", "pgmPvwLarge", "pgmPvwSide", "grid"]
     static let multiviewTileRange: ClosedRange<Int> = 1...16
@@ -121,8 +130,7 @@ extension AppModel {
             canvasFps = fps
         }
         if let bitrate = prefs.streamBitrateMbps, bitrate.isFinite {
-            let range = ProductionSettingsPolicy.streamBitrateRange
-            streamBitrateMbps = min(max(bitrate, range.lowerBound), range.upperBound)
+            streamBitrateMbps = ProductionSettingsPolicy.normalizedStreamBitrate(bitrate)
         }
         if let format = prefs.recordFormat, ProductionSettingsPolicy.recordFormats.contains(format) {
             recordFormat = format
@@ -137,6 +145,8 @@ extension AppModel {
             recordingProfile = profile.sanitized(fallback: RecordingProfile())
         }
         if let encoder = prefs.streamEncoder { streamEncoder = encoder.sanitized() }
+        // Task 1: applied after the canvas fps above, so a saved 60 on a 30 canvas follows it down.
+        if let options = prefs.streamOptions { streamOptions = options.sanitized(canvasFps: canvasFps) }
         if let overlays = prefs.multiviewOverlays { multiviewOverlays = overlays }
         if let ndi = prefs.ndiOutput { ndiOutput = ndi }
         if let tiles = prefs.multiviewTileCount {
@@ -159,6 +169,7 @@ extension AppModel {
         prefs.multiviewOverlays = multiviewOverlays
         prefs.recordingProfile = recordingProfile
         prefs.streamEncoder = streamEncoder
+        prefs.streamOptions = streamOptions
         prefs.ndiOutput = ndiOutput
     }
 

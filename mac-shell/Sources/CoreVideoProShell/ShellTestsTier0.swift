@@ -99,7 +99,7 @@ extension ShellTests {
         expectEqual(guarded.recordFormat, "mp4", "an unknown format is refused")
         expectEqual(guarded.multiviewLayoutMode, "pgmPvwTop", "an unknown layout is refused")
         expectEqual(guarded.multiviewTileCount, 16, "tile count clamps to the stepper range")
-        expectEqual(guarded.streamBitrateMbps, 20, "bitrate clamps to the slider range")
+        expectEqual(guarded.streamBitrateMbps, 80, "bitrate clamps to the 0.5-80 Mbps range (C15)")
     }
 
     /// A respawned core starts at 1920x1080@60 / grid. The canvas and the

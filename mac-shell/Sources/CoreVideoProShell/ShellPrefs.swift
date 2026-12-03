@@ -213,6 +213,8 @@ struct ShellPrefs: Codable, Equatable {
     // O1: the recording render profile and the stream encoder settings.
     var recordingProfile: RecordingProfile?
     var streamEncoder: StreamEncoderSettings?
+    // C15: codec, fps, Enhanced RTMP, preset. A missing key = today's behaviour.
+    var streamOptions: StreamOptions?
     // Phase 4 N1b: NDI output on/off, program name and group (Windows persists all three).
     var ndiOutput: NdiOutputSettings?
 
@@ -303,6 +305,7 @@ struct ShellPrefs: Codable, Equatable {
         commsPrivate = ((try? c.decodeIfPresent(Bool.self, forKey: .commsPrivate)) ?? nil)
         recordingProfile = ((try? c.decodeIfPresent(RecordingProfile.self, forKey: .recordingProfile)) ?? nil)
         streamEncoder = ((try? c.decodeIfPresent(StreamEncoderSettings.self, forKey: .streamEncoder)) ?? nil)
+        streamOptions = ((try? c.decodeIfPresent(StreamOptions.self, forKey: .streamOptions)) ?? nil)
         ndiOutput = ((try? c.decodeIfPresent(NdiOutputSettings.self, forKey: .ndiOutput)) ?? nil)
     }
 
@@ -380,6 +383,7 @@ struct ShellPrefs: Codable, Equatable {
                                               targetBitrateMbps: 9, audioBitrateKbps: 192)
         p.streamEncoder = StreamEncoderSettings(audioBitrateKbps: 128, keyframeIntervalSeconds: 4,
                                                 rateControl: "vbr", h264Profile: "main", bFrames: 0)
+        p.streamOptions = StreamOptions(codec: "h265", fps: 60, allowEnhancedRtmp: true, presetId: "custom")
         var ndi = NdiOutputSettings()
         ndi.enabled = true
         ndi.programName = "Round Trip"

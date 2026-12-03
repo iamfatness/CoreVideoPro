@@ -2871,7 +2871,11 @@ final class AppModel: ObservableObject {
         lowerThirdVisible && (lowerThirdPhase == "on-air" || lowerThirdPhase == "building-in") ? 1 : 0
     }
 
-    @Published var streamCodec = "h264"
+    /// C15: the operator's codec, frame rate, Enhanced RTMP and preset.
+    @Published var streamOptions = StreamOptions()
+    var streamCodec: String { streamOptions.codec }
+    /// profile.capabilityStates["gpu-direct-stream-encode"] == available; nil before a core answered.
+    @Published private(set) var coreHasGpuDirectStreamEncode: Bool?
     /// O1 (OutputProfiles.swift): the recording render profile and the stream
     /// encoder settings, persisted and sent on every start.
     @Published var recordingProfile = RecordingProfile()
@@ -2885,14 +2889,6 @@ final class AppModel: ObservableObject {
     /// profile.capabilityStates["ndi-output"] == available; nil before a core answered.
     @Published var coreHasNdiOutput: Bool?
 
-    /// Codecs this build can actually ENCODE, per the core's EncoderPolicy:
-    /// HEVC encode is not shipped on any platform, and AV1 is non-Apple only, so
-    /// macOS is H.264 via VideoToolbox and nothing else. Offering an unsupported
-    /// codec is a control that silently does nothing — the operator picks it,
-    /// the core refuses it, and the stream is not what the UI claims.
-    static let supportedStreamCodecs: [(id: String, label: String)] = [
-        ("h264", "H.264 (VideoToolbox)"),
-    ]
     @Published var recordFormat = "mp4"
     /// The operator's recording folder ("" = default). See RecordingFolder.swift.
     @Published var recordingFolderChoice = ""
@@ -6091,6 +6087,8 @@ final class AppModel: ObservableObject {
         if let states = (snapshot["profile"] as? JSONObject)?["capabilityStates"] as? JSONObject {
             let available = (states["media-clip-playback"] as? JSONObject)?["state"] as? String == "available"
             if available != mediaClipPlaybackAvailable { mediaClipPlaybackAvailable = available }
+            let gpuDirect = (states["gpu-direct-stream-encode"] as? JSONObject)?["state"] as? String == "available"
+            if coreHasGpuDirectStreamEncode != gpuDirect { coreHasGpuDirectStreamEncode = gpuDirect }
         }
         if let playback = MediaPlaybackReadModel.parse(snapshot), playback != mediaPlayback { mediaPlayback = playback }
         // The core's rows own the selected flag while the clip is on Program.
