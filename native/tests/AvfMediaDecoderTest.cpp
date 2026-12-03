@@ -442,6 +442,106 @@ TEST(AvfMediaDecoder, TheOwnerDeliversANonLoopingClipsAudioToItsEnd) {
   EXPECT_EQ(positionWhenEnded, lastAudibleAtPositionMs) << "audio was still delivered after Ended";
 }
 
+// AUDIO THAT OUTLASTS ITS VIDEO PLAYS TO ITS END THROUGH THE REAL DECODER
+// (audio-tail investigation, 2026-12-03). The video reader reaches EOS first;
+// the owner must hold the clip Live until the AVFoundation AUDIO reader reports
+// its own end (MediaClipDecoder::mediaAudioEnded), never on an empty poll while
+// that reader is still decoding asynchronously. REAL CLOCK, so ctest label
+// `realtime` (native/CMakeLists.txt COREVIDEO_REALTIME_TEST_FILTER): a stalled
+// VM can still underrun a window anywhere. The consumer is the production
+// pacer's: consecutive 20 ms slots on their scheduled times, catching up back
+// to back after a stall. Fixture: 1 s of H.264 video, 1.3 s of 440 Hz AAC.
+TEST(AvfMediaDecoder, AClipWhoseAudioOutlastsItsVideoEndsWithItsWholeAudioOnTheRealClock) {
+  const auto p = tmp("tone-long-audio.mp4"); Cleanup c{p};
+  const auto written = corevideo::testing::writeToneClip(p.string(), 1, 440.0, /*audioMillis=*/1300);
+  ASSERT_EQ(written, "") << written;
+
+  // The decoder alone, one slot at a time with a generous wait per slot: how
+  // many audible 20 ms windows this file really holds (AAC priming and the
+  // last partial packet make that a little under 65).
+  int baseline = 0;
+  {
+    auto d = modules::createAvFoundationMediaDecoderFactory()();
+    auto* pre = dynamic_cast<modules::IMediaVideoPrefetch*>(d.get());
+    ASSERT_NE(pre, nullptr);
+    auto r = req(p, true);
+    const auto startMs = steadyMs();
+    pre->syncMediaClock(r, startMs);
+    int silentSlots = 0;
+    for (int slot = 0; slot < 150 && silentSlots < 10; ++slot) {
+      const auto slotMs = startMs + slot * 20;
+      std::vector<modules::AudioFrame> frames;
+      for (const auto deadline = (std::max)(slotMs, steadyMs()) + 300; steadyMs() < deadline;) {
+        if (steadyMs() >= slotMs) {
+          (void)pre->prefetchMediaVideo(r, steadyMs());
+          frames = d->pollMediaAudioFrames(r, slotMs);
+          if (!frames.empty()) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (!frames.empty() && audible(frames.front())) { ++baseline; silentSlots = 0; } else if (baseline > 0) ++silentSlots;
+    }
+  }
+  ASSERT_GE(baseline, 60) << "fixture fact: the file holds 1.3 s of tone, 65 windows of 20 ms";
+
+  core::MediaTransports t(modules::createAvFoundationMediaDecoderFactory());
+  core::MediaTransportDesired desired;
+  desired.sourceId = "media:fx"; desired.assetId = "fx"; desired.path = p.string(); desired.kind = "stinger";
+  desired.onProgram = true;
+  auto opened = t.apply({desired}, 0);
+  ASSERT_EQ(opened.size(), 1u);
+  auto e = opened.front().entry;
+  int audible = 0, audibleAfterVideoEnd = 0;
+  bool sawVideoEnd = false;
+  int64_t lastFrameId = -1, lastNewFrameAtMs = -1, endedAtMs = -1;
+  int64_t durationMs = -1, lastAudibleAtPositionMs = -1;
+  int64_t demandMs = -1;
+  for (const auto deadline = steadyMs() + 6000; steadyMs() < deadline;) {
+    const auto now = steadyMs();
+    if (const auto frame = core::MediaTransports::selectVideo(*e, now * 10000)) {
+      if (frame->frameId != lastFrameId) { lastFrameId = frame->frameId; lastNewFrameAtMs = now; }
+    }
+    // The picture stops changing at the video's end; audio heard 200+ ms
+    // after that can only be the part that outlasts the video.
+    sawVideoEnd = sawVideoEnd || (lastNewFrameAtMs > 0 && now - lastNewFrameAtMs > 200);
+    int64_t position = -1;
+    bool ended = false;
+    for (const auto& row : t.snapshot()) {
+      if (row.sourceId != "media:fx") continue;
+      ended = row.state == core::MediaTransportState::Ended;
+      position = row.positionMs;
+      if (row.durationMs > 0) durationMs = row.durationMs;
+    }
+    if (demandMs < 0) demandMs = now - 20;
+    while (demandMs + 20 <= now) {
+      demandMs += 20;
+      for (const auto& window : t.popAudio(demandMs)) {
+        if (::audible(window)) {
+          ++audible;
+          lastAudibleAtPositionMs = position;
+          if (sawVideoEnd) ++audibleAfterVideoEnd;
+        }
+      }
+    }
+    if (ended && endedAtMs < 0) endedAtMs = now;
+    if (endedAtMs >= 0 && now - endedAtMs > 300) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::fprintf(stderr, "[avf-long-audio] audible windows: decoder alone %d, owner %d (%d after the picture stopped); "
+               "last audible window at position %lld of %lld ms\n", baseline, audible, audibleAfterVideoEnd,
+               static_cast<long long>(lastAudibleAtPositionMs), static_cast<long long>(durationMs));
+  ASSERT_GE(endedAtMs, 0) << "the clip never reached Ended";
+  ASSERT_EQ(durationMs, 1300) << "fixture fact: the asset lasts as long as its audio";
+  // THE TAIL: the last audible window is within two windows of the end (one
+  // for the window itself, one for the position being sampled by the worker,
+  // not at the pop) — the bound TheOwnerDeliversANonLoopingClipsAudioToItsEnd uses.
+  EXPECT_GE(lastAudibleAtPositionMs, durationMs - 40) << "the owner cut the audio that outlasts the video";
+  // And the body: two windows of slack for the cold open, which serves no slot
+  // before its first window exists (1 or 2 slots, depending on the open).
+  EXPECT_GE(audible, baseline - 2) << "the owner lost audio windows";
+  EXPECT_GE(audibleAfterVideoEnd, 3) << "fixture: no audio was heard after the video ended";
+}
+
 // N3 (plan 2026-11-21 Task 1). An audio bed (.m4a AAC and .wav LPCM, no video
 // track) decodes: its picture is a transparent 2x2 frame, nothing warns, its
 // duration is the audio track's, and its tone comes out.

@@ -45,6 +45,19 @@ class MediaTransports final {
   }
 
  public:
+  // AUDIO WINDOWS PREPARED AHEAD (audio-tail investigation, 2026-12-03). After
+  // a stall the production pacer runs the missed 20 ms ticks back to back on
+  // their scheduled times (rpc/JsonRpcServer.cpp, bounded catch-up), and a
+  // host pause stops this worker too, so those ticks can all run before it
+  // gets a turn. A tick that finds its window missing plays silence and the
+  // window, arriving later, is discarded as expired: with 2 queued, every
+  // stall over 40 ms cost 20+ ms of clip audio, anywhere in a clip.
+  // 8 windows ride out a 160 ms stall. The bound is the decoder's 200 ms
+  // audio HISTORY (MediaAudioWindows): a Pause drops the prepared windows and
+  // Resume seeks back over them, so they must stay inside what the history
+  // can replay. No latency: a window is stamped with the tick it is FOR.
+  static constexpr std::size_t kAudioQueueWindows = 8;
+
   using DecoderFactory = std::function<std::unique_ptr<modules::IMediaDecoder>()>;
 
   struct Entry {
@@ -570,11 +583,14 @@ class MediaTransports final {
   // only recovery gesture restarts it from 0.
   static constexpr int64_t kEndedBackstopNoNewFrameMs = 6000;
   // #1214. A decoder reports EOS when its READER runs out, which is while the
-  // owner still holds up to three prepared frames not yet due and up to two
-  // audio windows (plus whatever the decoder buffered ahead). Ended holds the
-  // picture and silences the clip, so it waits for those to play out. This cap
-  // only bounds the AUDIO half for a decoder that says "ended" yet never stops
-  // handing back audio; a healthy tail is ~100 ms.
+  // owner still holds up to three prepared frames not yet due and up to
+  // kAudioQueueWindows audio windows (plus whatever the decoder buffered
+  // ahead). Ended holds the picture and silences the clip, so it waits for
+  // those to play out. This cap bounds the AUDIO half for a decoder that says
+  // "ended" yet never stops handing back audio, AND for an audio reader that
+  // never reports its end (mediaAudioEnded() stays false); a healthy tail is
+  // ~100 ms. It counts PLAYING time only: a pause shifts its origin by the
+  // paused duration (pause is a clock state).
   static constexpr int64_t kEndedAudioDrainCapMs = 500;
   // How long a source absent from BOTH desired sets is kept before its decoder
   // is retired. See the Release case in apply() for why this is not zero.
@@ -693,6 +709,10 @@ class MediaTransports final {
             entry->clockFrozen = true; entry->frozenAtMs = nowMs;
           } else if (playing && entry->clockFrozen) {
             entry->video.shift((nowMs - entry->frozenAtMs) * 10000);
+            // The post-EOS drain cap counts playing time only: a clip paused
+            // between its video EOS and its audio end otherwise ended on the
+            // first iteration after a >= 500 ms pause and cut its audio tail.
+            if (decoderEndedSinceMs != 0) decoderEndedSinceMs += nowMs - entry->frozenAtMs;
             entry->clockFrozen = false;
           }
           // THE ENDED WINDOW IS RE-ARMED ON EVERY PLAY/PAUSE TRANSITION. It
@@ -747,7 +767,7 @@ class MediaTransports final {
         }
         bool audioRoom; int64_t audioTarget;
         { std::lock_guard<std::mutex> lock(entry->mutex);
-          audioRoom = entry->audio.size() < 2; audioTarget = entry->audioNextTime + static_cast<int64_t>(entry->audio.size()) * 20;
+          audioRoom = entry->audio.size() < kAudioQueueWindows; audioTarget = entry->audioNextTime + static_cast<int64_t>(entry->audio.size()) * 20;
         }
         // AN AUDIO BED ENDED BY THE BACKSTOP IS STILL POLLED (review round
         // 2026-11-22). A bed's only progress is its audio, so a stall past
@@ -803,7 +823,7 @@ class MediaTransports final {
               entry->lastDecodedAtNs = steadyNowNs();
             }
             for (auto& frame : video) entry->video.push(std::move(frame));
-            if (!audio.empty() && entry->audio.size() < 2 && audioTarget >= entry->audioNextTime) {
+            if (!audio.empty() && entry->audio.size() < kAudioQueueWindows && audioTarget >= entry->audioNextTime) {
               entry->audioEverProduced = true;
               audio.front().timestampMs = audioTarget; entry->audio.push_back(std::move(audio.front()));
             }
