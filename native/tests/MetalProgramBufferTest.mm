@@ -603,4 +603,142 @@ TEST(MetalProgramBuffer, CompletionStampsUseTheDeliveryWaitersClock) {
   EXPECT_EQ(rig.buffer->diagnostics().underruns, 0u);
 }
 
+// ── Task 6: failure, watchdog, bounded stop ─────────────────────────────────
+
+// Spec 6.15 fault seam: a completion with an error status fails the buffer for
+// good. Loud (one line, not from the delivery thread), counted once, and it
+// never comes back by itself.
+TEST(MetalProgramBuffer, GpuErrorFailsLoudlyAndStaysDown) {
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  const auto deliveryId = MetalProgramBufferTestAccess::deliveryThreadId(*rig.buffer);
+  MetalProgramBufferTestAccess::failNextCompletion(*rig.buffer);
+  ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 1));
+  auto d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.status, std::string("failed"));
+  EXPECT_EQ(d.activeFrames, 0);
+  EXPECT_EQ(d.underruns, 1u);
+  EXPECT_FALSE(rig.buffer->beginFrame(1, anchor).has_value());
+  ProgramFrame f;
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_FALSE(rig.buffer->take(f, 20));
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(18));  // a lower bound: load-proof
+  const auto lines = MetalProgramBufferTestAccess::logLines(*rig.buffer);
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_EQ(lines[0], std::string("[program-buffer-failure] stage=gpu-error generation=1 slot=0"));
+  EXPECT_TRUE(MetalProgramBufferTestAccess::lastLogThread(*rig.buffer) != deliveryId);
+  // Stays down: later deadlines count nothing more, a later commit is refused,
+  // the line is not repeated.
+  rig.clock->advanceTo(expectedDeadline(anchor, 6, 3));
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  EXPECT_FALSE(commitSolid(rig, 7, anchor).has_value());
+  rig.buffer->stop();
+  d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.status, std::string("failed"));
+  EXPECT_EQ(d.underruns, 1u);
+  EXPECT_EQ(d.delivered, 0u);
+  EXPECT_EQ(MetalProgramBufferTestAccess::logLines(*rig.buffer).size(), 1u);
+}
+
+// The 2 s watchdog runs on the delivery clock, so the controlled clock proves it
+// without a 2 s real wait (and without depending on how fast the GPU is).
+TEST(MetalProgramBuffer, WatchdogQuarantinesAfterTwoSeconds) {
+  MANUAL_RIG_OR_SKIP(rig);
+  // Far anchor: no deadline passes before the watchdog, so slot 0 is still
+  // undecided when it fails and counts exactly one (Failed) underrun.
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 3'000'000'000;
+  const auto deliveryId = MetalProgramBufferTestAccess::deliveryThreadId(*rig.buffer);
+  GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
+  ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());  // submitted at kStartNs
+  // One nanosecond short of 2 s: not yet.
+  rig.clock->advanceTo(ManualDeliveryClock::kStartNs + corevideo::core::kProgramGpuWatchdogNs - 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  EXPECT_NE(rig.buffer->diagnostics().status, std::string("failed")) << "the watchdog fired before 2 s";
+  rig.clock->advanceTo(ManualDeliveryClock::kStartNs + corevideo::core::kProgramGpuWatchdogNs);
+  ASSERT_TRUE(eventually([&] { return rig.buffer->diagnostics().status == "failed"; }));
+  const auto lines = MetalProgramBufferTestAccess::logLines(*rig.buffer);
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_EQ(lines[0], std::string("[program-buffer-failure] stage=gpu-timeout generation=1 slot=0"));
+  EXPECT_TRUE(MetalProgramBufferTestAccess::lastLogThread(*rig.buffer) != deliveryId);
+  // The held command buffer completes long after the watchdog: no crash, no
+  // recovery, nothing reallocated, and its slot is never handed out again.
+  gate.now();
+  ASSERT_TRUE(gpuDone(rig, 1));
+  EXPECT_EQ(rig.buffer->slotCount(), 8);
+  EXPECT_FALSE(rig.buffer->beginFrame(200, anchor).has_value());
+  const auto d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.status, std::string("failed"));
+  EXPECT_EQ(d.activeFrames, 0);
+  EXPECT_EQ(d.underruns, 1u) << "the failed slot is counted exactly once";
+  rig.buffer->stop();
+}
+
+// stop() with GPU work held is bounded (2 s, then quarantine), and handlers
+// that run after the buffer is destroyed touch only Shared. Run under ASan once
+// (task 6 step 4): a handler capturing the buffer itself is a use-after-free.
+TEST(MetalProgramBuffer, StopWithGpuWorkInFlightIsBoundedAndLateHandlerIsSafe) {
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
+  for (int s = 0; s < 3; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  const auto lateBefore = MetalProgramBufferTestAccess::lateHandlerRuns();
+  auto stopped = std::async(std::launch::async, [&] {
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.buffer->stop();
+    return std::chrono::steady_clock::now() - t0;
+  });
+  if (stopped.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+    gate.now();  // unblock an unbounded stop so the test can finish
+    stopped.wait();
+    ASSERT_TRUE(false) << "stop() did not return within 10 s with GPU work held";
+  }
+  const auto took = stopped.get();
+  EXPECT_TRUE(took >= std::chrono::milliseconds(1900)) << "stop did not wait for the in-flight GPU work";
+  EXPECT_TRUE(took < timingBound("StopWithGpuWorkInFlight", std::chrono::milliseconds(2200), std::chrono::seconds(5)))
+      << "stop took " << std::chrono::duration_cast<std::chrono::milliseconds>(took).count() << " ms";
+  const auto lines = MetalProgramBufferTestAccess::logLines(*rig.buffer);
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_EQ(lines[0], std::string("[program-buffer] stop quarantined=3"));
+  EXPECT_EQ(rig.buffer->diagnostics().status, std::string("stopped"));
+  rig.buffer.reset();  // destroy the buffer with its handlers still pending
+  gate.now();
+  EXPECT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::lateHandlerRuns() >= lateBefore + 3; },
+                         std::chrono::milliseconds(kGpuTimeoutMs)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(MetalProgramBufferTestAccess::lateHandlerRuns(), lateBefore + 3);
+}
+
+// A stop with nothing in flight does not wait and logs nothing.
+TEST(MetalProgramBuffer, StopWithNothingInFlightNeitherWaitsNorQuarantines) {
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 1));
+  const auto t0 = std::chrono::steady_clock::now();
+  rig.buffer->stop();
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500));
+  EXPECT_TRUE(MetalProgramBufferTestAccess::logLines(*rig.buffer).empty());
+}
+
+// Resize hand-over (Task 6): the replacement continues the delivery sequence
+// and counts the slots its stopped predecessor never decided.
+TEST(MetalProgramBuffer, AReplacementContinuesTheSequenceAndCountsInheritedSlots) {
+  MANUAL_RIG_OR_SKIP(rig, 2);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  rig.buffer->inheritFromPredecessor(3, 4, anchor, 41);
+  ASSERT_TRUE(commitSolid(rig, 5, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 1));
+  rig.clock->advanceTo(expectedDeadline(anchor, 5, 2));
+  ProgramFrame f;
+  ASSERT_TRUE(rig.buffer->take(f, 5000));
+  EXPECT_EQ(f.productionSlot, 5);
+  EXPECT_EQ(f.deliverySequence, 42);
+  const auto c = rig.buffer->scheduleCounters();
+  EXPECT_EQ(c.misses[static_cast<std::size_t>(corevideo::core::ProgramMissReason::GenerationChange)], 2u);
+  EXPECT_EQ(rig.buffer->diagnostics().underruns, 2u);
+  EXPECT_EQ(rig.buffer->deliverySequenceEnd(), 42u);
+  rig.buffer->stop();
+}
+
 #endif

@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "compositor/MetalProgramBuffer.h"
 
@@ -39,9 +41,25 @@ class MetalProgramBufferTestAccess {
   // (null restores the steady waiter). Used to put the compositor's buffer on a
   // controlled test clock.
   static void setDeliveryWaiterFactoryForTest(std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory);
+  // Fault seam (spec 6.15): the next completion handler to run treats its
+  // command buffer as failed (status other than Completed).
+  static void failNextCompletion(MetalProgramBuffer&);
+  // Process-wide: completion handlers that ran after their buffer's stop() returned.
+  static std::uint64_t lateHandlerRuns();
+  // The lines this buffer logged (failure, stop quarantine), in order, and the
+  // thread that logged the last one.
+  static std::vector<std::string> logLines(MetalProgramBuffer&);
+  static std::thread::id lastLogThread(MetalProgramBuffer&);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
   // null for another compositor, with the gate off, or after a failed prepare.
   static std::shared_ptr<MetalProgramBuffer> of(modules::ICompositor&);
+  // Resize (Task 6), implemented in MetalCompositorAdapter.mm:
+  // true while a prepared generation waits for the render thread to swap it in;
+  static bool resizePrepared(modules::ICompositor&);
+  // the next preparation job fails instead of creating a buffer;
+  static void failNextPreparation(modules::ICompositor&);
+  // misses of `reason` summed over every generation (retired, retiring, current).
+  static std::uint64_t missesOf(modules::ICompositor&, core::ProgramMissReason reason);
 };
 
 }  // namespace corevideo::compositor

@@ -764,3 +764,71 @@ TEST(ProgramBufferSchedule, AnEarlyReadyAfterTheDeadlineKeepsItsTimeThroughSubmi
   ASSERT_EQ(d.kind, K::Miss);
   EXPECT_EQ(d.reason, ProgramMissReason::PreparationLate);
 }
+
+// Task 6 (resize): a replacement buffer takes over the slots its stopped
+// predecessor never decided. They are counted once, by the replacement, as
+// GenerationChange misses; the refusals were already counted by the old buffer.
+TEST(ProgramBufferSchedule, InheritedSlotsAreGenerationChangeMissesOfTheReplacement) {
+  ProgramBufferSchedule s(3, 8);
+  s.inheritGenerationChange(2, 3, 1000);
+  ASSERT_TRUE(s.nextUndecidedSlot().has_value());
+  EXPECT_EQ(*s.nextUndecidedSlot(), 2);
+  readyAt(s, 4, 1);
+  auto d = s.decide(83'334'334, 1);  // deadline of slot 2
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::GenerationChange);
+  d = s.decide(100'001'000, 1);  // slot 3
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::GenerationChange);
+  d = s.decide(116'667'667, 1);  // slot 4
+  ASSERT_EQ(d.kind, K::Deliver);
+  const auto c = s.counters();
+  EXPECT_EQ(c.misses[r(ProgramMissReason::GenerationChange)], 2u);
+  EXPECT_EQ(c.underruns, 2u);
+  EXPECT_EQ(c.refusals[a(ProgramAdmitRefusal::GenerationChange)], 0u) << "the old buffer counted the refusals";
+  EXPECT_EQ(c.overflows, 0u);
+}
+TEST(ProgramBufferSchedule, InheritingNoSlotsLeavesTheTimelineToTheFirstAdmission) {
+  ProgramBufferSchedule s(3, 8);
+  s.inheritGenerationChange(5, 4, 1000);
+  EXPECT_FALSE(s.nextUndecidedSlot().has_value());
+  EXPECT_FALSE(s.nextDeadlineNs().has_value());
+  readyAt(s, 5, 1);
+  EXPECT_EQ(*s.nextUndecidedSlot(), 5);
+}
+TEST(ProgramBufferSchedule, NextUndecidedSlotFollowsTheTimeline) {
+  ProgramBufferSchedule s(3, 8);
+  EXPECT_FALSE(s.nextUndecidedSlot().has_value());
+  readyAt(s, 0, 1);
+  EXPECT_EQ(*s.nextUndecidedSlot(), 0);
+  const auto d = s.decide(50'001'000, 1);
+  ASSERT_EQ(d.kind, K::Deliver);
+  EXPECT_EQ(*s.nextUndecidedSlot(), 1);
+}
+TEST(ProgramBufferSchedule, FailureSlotNamesTheTicketThatFailedFirst) {
+  {
+    ProgramBufferSchedule s(3, 8);
+    EXPECT_EQ(s.failureSlot(), -1);
+    const auto t0 = s.admit(0, 1000).ticket;
+    const auto t1 = s.admit(1, 1000).ticket;
+    s.submitted(t0, 1, 0);
+    s.submitted(t1, 2, 0);
+    s.gpuCompleted(t1, 10, false);
+    s.gpuCompleted(t0, 11, false);  // the first failure wins
+    EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+    EXPECT_EQ(s.failureSlot(), 1);
+  }
+  {
+    ProgramBufferSchedule s(3, 8);
+    const auto t = s.admit(0, 1000).ticket;
+    s.submitted(t, 1, 5);
+    EXPECT_TRUE(s.checkWatchdog(5 + kProgramGpuWatchdogNs));
+    EXPECT_EQ(s.failure(), ProgramFailure::GpuTimeout);
+    EXPECT_EQ(s.failureSlot(), 0);
+  }
+  {
+    ProgramBufferSchedule s(3, 8);
+    s.fail(ProgramFailure::Internal, 0);
+    EXPECT_EQ(s.failureSlot(), -1);
+  }
+}

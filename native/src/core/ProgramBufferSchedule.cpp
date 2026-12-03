@@ -1,5 +1,6 @@
 #include "core/ProgramBufferSchedule.h"
 
+#include <algorithm>
 #include <cassert>
 #include <stdexcept>
 
@@ -256,6 +257,7 @@ void ProgramBufferSchedule::failTicket(Ticket* ticket, ProgramFailure reason, st
     noteMissRecords(record, record);
   }
   failure_ = reason;
+  failureSlot_ = ticket ? ticket->slot : -1;
   retireUndecided();
 }
 
@@ -291,6 +293,15 @@ void ProgramBufferSchedule::refuse(std::int64_t productionSlot, ProgramAdmitRefu
   if (reason != ProgramAdmitRefusal::GenerationChange || !counting()) return;
   refuseAdmission(reason, true);
   rememberRefusedSlot(productionSlot, ProgramMissReason::GenerationChange);
+}
+
+void ProgramBufferSchedule::inheritGenerationChange(std::int64_t firstSlot, std::int64_t lastSlot,
+                                                    std::int64_t anchorNs) {
+  if (firstSlot < 0 || lastSlot < firstSlot || anchorNs <= 0 || !counting()) return;
+  if (!timeline_) timeline_.emplace(depth_, anchorNs, firstSlot);
+  const std::int64_t from = (std::max)(firstSlot, lastSlot - capacity_ + 1);
+  for (std::int64_t slot = from; slot <= lastSlot; ++slot)
+    if (!timeline_->isExpired(slot)) rememberRefusedSlot(slot, ProgramMissReason::GenerationChange);
 }
 
 void ProgramBufferSchedule::relabelHostSleep(std::int64_t fromNs, std::int64_t toNs) {
@@ -517,6 +528,11 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
 std::optional<std::int64_t> ProgramBufferSchedule::nextDeadlineNs() const {
   if (!timeline_) return std::nullopt;
   return timeline_->nextDeadlineNs();
+}
+
+std::optional<std::int64_t> ProgramBufferSchedule::nextUndecidedSlot() const {
+  if (!timeline_) return std::nullopt;
+  return timeline_->nextSlot();
 }
 
 std::int64_t ProgramBufferSchedule::slotDeadlineNs(std::int64_t slot) const {

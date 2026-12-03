@@ -204,6 +204,100 @@ bool advanceAndDeliver(ICompositor& c, ManualDeliveryClock& clock, std::int64_t 
          c.programBufferDiagnostics().delivered == delivered;
 }
 
+
+// 1280x720: a mid-session canvas resize (Task 6).
+CompositorRenderPlan sizedPlan(const std::string& id, int width, int height) {
+  auto plan = plainPlan(id);
+  plan.width = width;
+  plan.height = height;
+  return plan;
+}
+
+// Forwards to a clock the test scope owns, so the scope can move every
+// generation's clock even after that generation's buffer is destroyed.
+class ForwardingWaiter final : public corevideo::core::IProgramDeliveryWaiter {
+ public:
+  explicit ForwardingWaiter(std::shared_ptr<ManualDeliveryClock> clock) : clock_(std::move(clock)) {}
+  std::int64_t nowNs() override { return clock_->nowNs(); }
+  void waitUntil(std::int64_t deadlineNs) override { clock_->waitUntil(deadlineNs); }
+  void waitIdle() override { clock_->waitIdle(); }
+  void wake() override { clock_->wake(); }
+
+ private:
+  std::shared_ptr<ManualDeliveryClock> clock_;
+};
+
+// Every Program buffer the compositor creates (startup and each resize
+// generation) runs on its own ManualDeliveryClock, all moved together; each
+// starts at the scope's current time. Records the thread each buffer was
+// created on, and can hold creation number `holdFrom` and later until
+// released (a preparation that takes as long as the test wants).
+struct GenerationClockScope {
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::vector<std::shared_ptr<ManualDeliveryClock>> clocks;
+  std::vector<std::thread::id> creators;
+  std::int64_t now = ManualDeliveryClock::kStartNs;
+  int holdFrom = -1;
+  bool released = false;
+
+  explicit GenerationClockScope(int holdCreationFrom = -1) : holdFrom(holdCreationFrom) {
+    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest([this] {
+      std::unique_lock<std::mutex> lock(mutex);
+      const int index = static_cast<int>(clocks.size());
+      if (holdFrom >= 0 && index >= holdFrom) cv.wait(lock, [this] { return released; });
+      auto clock = std::make_shared<ManualDeliveryClock>();
+      clock->advanceTo(now);
+      clocks.push_back(clock);
+      creators.push_back(std::this_thread::get_id());
+      return std::unique_ptr<corevideo::core::IProgramDeliveryWaiter>(new ForwardingWaiter(clock));
+    });
+  }
+  ~GenerationClockScope() {
+    release();
+    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest(nullptr);
+  }
+  void release() {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      released = true;
+    }
+    cv.notify_all();
+  }
+  void advanceAll(std::int64_t ns) {
+    std::lock_guard<std::mutex> lock(mutex);
+    now = ns;
+    for (auto& clock : clocks) clock->advanceTo(ns);
+  }
+  std::size_t created() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return clocks.size();
+  }
+  std::thread::id creator(std::size_t i) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return i < creators.size() ? creators[i] : std::thread::id{};
+  }
+};
+
+// Advance every clock to `ns` and wait until exactly `decided` slots have been
+// decided in total, across generations (delivered + underruns: each slot is
+// one or the other, once). Moving one deadline at a time keeps the delivery
+// thread from skipping slots it simply had no time to reach.
+bool advanceAndDecide(ICompositor& c, GenerationClockScope& clocks, std::int64_t ns, std::uint64_t decided) {
+  clocks.advanceAll(ns);
+  const auto total = [&] {
+    const auto d = c.programBufferDiagnostics();
+    return d.delivered + d.underruns;
+  };
+  return eventually([&] { return total() >= decided; }) && total() == decided;
+}
+
+std::int64_t elapsedNs(std::chrono::steady_clock::time_point since) {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - since).count();
+}
+
+using corevideo::core::ProgramMissReason;
+
 #define COMPOSITOR_OR_SKIP(var) \
   auto var = make();            \
   if (!var) return
@@ -450,6 +544,331 @@ TEST(MetalProgramBufferAdapter, StopProgramDeliveryStopsAndKeepsDepth) {
   c->stopProgramDelivery();
   EXPECT_EQ(c->programBufferDiagnostics().status, "stopped");
   EXPECT_EQ(c->programBufferFrames(), 2);
+}
+
+// ── Task 6: failure and resize ──────────────────────────────────────────────
+
+// A GPU error fails the buffer for good: the configured depth (and so the
+// audio delay) stays, Program keeps rendering into program_, degraded and named.
+TEST(MetalProgramBufferAdapter, GpuErrorKeepsDepthAndDegradesHealth) {
+  GateEnvGuard env;
+  ManualClockScope clockScope;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_NE(buffer, nullptr);
+  MetalProgramBufferTestAccess::failNextCompletion(*buffer);
+  buffer.reset();
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  renderTimed(*c, plainPlan("gpu-error"), 0, anchor);
+  // The failure arrives from the completion handler, asynchronously.
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().status == "failed"; }));
+  ProgramFrame last;
+  for (int s = 1; s <= 2; ++s) last = renderTimed(*c, plainPlan("gpu-error"), s, anchor);
+  EXPECT_EQ(c->programBufferFrames(), 3);
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "failed");
+  EXPECT_EQ(d.activeFrames, 0);
+  EXPECT_EQ(d.underruns, 1u);
+  EXPECT_TRUE(last.gpuComposed);
+  EXPECT_TRUE(hasWarning(last, "program-buffer-failed"));
+  EXPECT_EQ(last.health, "degraded");
+  EXPECT_NE(last.sharedTexture.iosurfaceId, 0u) << "a failed buffer renders into program_";
+  EXPECT_EQ(c->programBufferDiagnostics().produced, 1u) << "nothing is admitted after the failure";
+}
+
+// The old generation's GPU work is held for the whole swap: its finishStop
+// (up to 2 s) runs on the worker, never in render().
+TEST(MetalProgramBufferAdapter, ResizeNeverBlocksTheRenderThreadOnTheOldBuffersGpuWork) {
+  GateEnvGuard env;
+  GenerationClockScope clocks;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  std::weak_ptr<corevideo::compositor::MetalProgramBuffer> oldBuffer = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_FALSE(oldBuffer.expired());
+  GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*oldBuffer.lock())};
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  const auto bound = timingBound("ResizeNeverBlocks", std::chrono::milliseconds(10), std::chrono::milliseconds(200));
+  std::uint64_t lastDelivered = 0, lastUnderruns = 0;
+  auto checkMonotone = [&](int s) {
+    const auto d = c->programBufferDiagnostics();
+    EXPECT_GE(d.delivered, lastDelivered) << "render " << s;
+    EXPECT_GE(d.underruns, lastUnderruns) << "render " << s;
+    lastDelivered = d.delivered;
+    lastUnderruns = d.underruns;
+  };
+  renderTimed(*c, plainPlan("held"), 0, anchor);  // its GPU work is held
+  checkMonotone(0);
+  auto start = std::chrono::steady_clock::now();
+  renderTimed(*c, sizedPlan("resize", 1280, 720), 1, anchor);  // starts the preparation
+  std::int64_t worstNs = elapsedNs(start);
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  for (int s = 2; s <= 5; ++s) {  // slot 2 swaps; 2..5 render into the new generation
+    start = std::chrono::steady_clock::now();
+    renderTimed(*c, sizedPlan("resize", 1280, 720), s, anchor);
+    worstNs = (std::max)(worstNs, elapsedNs(start));
+    checkMonotone(s);
+  }
+  EXPECT_LT(std::chrono::nanoseconds(worstNs), bound) << "worst render() " << worstNs / 1000 << " us";
+  EXPECT_EQ(c->programBufferDiagnostics().generation, 2u);
+  // The old buffer's retirement is still waiting on its held command buffer:
+  // every render above returned while it did.
+  if (auto old = oldBuffer.lock()) EXPECT_EQ(old->diagnostics().status, "stopping");
+  gate.release();
+  gate.release = nullptr;
+  ASSERT_TRUE(gpuDone(*c, 4));  // the new generation's slots 2..5
+  for (int s = 0; s <= 5; ++s)
+    ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s + 3), static_cast<std::uint64_t>(s) + 1)) << s;
+  EXPECT_EQ(c->programBufferDiagnostics().delivered, 4u);
+  checkMonotone(6);
+  // Slot 0 (held, never decided by the old generation) and slot 1 (rendered
+  // unbuffered while preparing) were lost to the generation change.
+  EXPECT_EQ(MetalProgramBufferTestAccess::missesOf(*c, ProgramMissReason::GenerationChange), 2u);
+  EXPECT_EQ(c->programBufferDiagnostics().underruns, 2u);
+  EXPECT_TRUE(eventually([&] { return oldBuffer.expired(); })) << "the worker never released the old generation";
+}
+
+TEST(MetalProgramBufferAdapter, ResizeStartsANewGenerationPreparedOffTheRenderThread) {
+  GateEnvGuard env;
+  GenerationClockScope clocks;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  ASSERT_EQ(c->programBufferDiagnostics().generation, 1u);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  for (int s = 0; s < 3; ++s) {
+    renderTimed(*c, plainPlan("gen-1"), s, anchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1));
+  }
+  for (int s = 0; s < 3; ++s)
+    ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s + 3), static_cast<std::uint64_t>(s) + 1)) << s;
+  ASSERT_EQ(c->programBufferDiagnostics().delivered, 3u);
+  ProgramFrame kept;  // an old-generation packet, held across the resize
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(kept, 0));
+  ASSERT_EQ(kept.width, 1920);
+  const auto bound = timingBound("ResizeStartsANewGeneration", std::chrono::milliseconds(10),
+                                 std::chrono::milliseconds(200));
+  std::int64_t worstNs = 0;
+  std::uint64_t newRenders = 0;
+  bool sawNew = false;
+  ProgramFrame pending;
+  for (int s = 5; s < 40 && !sawNew; ++s) {
+    ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s), static_cast<std::uint64_t>(s) - 2)) << "slot " << s;
+    const auto start = std::chrono::steady_clock::now();
+    renderTimed(*c, sizedPlan("gen-2", 1280, 720), s, anchor);
+    worstNs = (std::max)(worstNs, elapsedNs(start));
+    if (s == 5) ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+    if (c->programBufferDiagnostics().generation == 2) ASSERT_TRUE(gpuDone(*c, ++newRenders)) << "slot " << s;
+    while (c->takeDeliveredProgramFrame(pending, 0)) sawNew = sawNew || pending.width == 1280;
+  }
+  ASSERT_TRUE(sawNew) << "no 1280-wide frame was delivered";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.generation, 2u);
+  EXPECT_EQ(d.status, "running") << "the diagnostics are the new generation's";
+  EXPECT_LT(std::chrono::nanoseconds(worstNs), bound) << "worst render() " << worstNs / 1000 << " us";
+  ASSERT_EQ(clocks.created(), 2u);
+  EXPECT_TRUE(clocks.creator(1) != std::this_thread::get_id()) << "the new generation was created on the render thread";
+  EXPECT_TRUE(kept.gpuOwner != nullptr);
+  EXPECT_EQ(kept.width, 1920);
+}
+
+// Exact accounting across a swap whose preparation takes as long as the test
+// says: every slot is delivered or counted exactly once, the lost ones as
+// GenerationChange, and the delivery sequence runs on without restarting.
+TEST(MetalProgramBufferAdapter, ResizeCountsEverySlotExactlyOnceAcrossTheSwap) {
+  GateEnvGuard env;
+  GenerationClockScope clocks(/*holdCreationFrom*/ 1);
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  std::vector<ProgramFrame> taken;
+  ProgramFrame pending;
+  auto drain = [&] {
+    while (c->takeDeliveredProgramFrame(pending, 0)) taken.push_back(pending);
+  };
+  // Paced like the render loop: slot s at its production time, which is slot
+  // s-3's deadline; wait until every deadline so far is decided.
+  auto pace = [&](int s) {
+    if (s < 3) clocks.advanceAll(anchor + periodsNs(s));
+    else ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s), static_cast<std::uint64_t>(s) - 2)) << "slot " << s;
+  };
+  for (int s = 0; s < 6; ++s) {
+    pace(s);
+    renderTimed(*c, plainPlan("gen-1"), s, anchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1));
+    drain();
+  }
+  for (int s = 6; s < 12; ++s) {  // the preparation is held: every one is refused
+    pace(s);
+    renderTimed(*c, sizedPlan("gen-2", 1280, 720), s, anchor);
+    EXPECT_EQ(c->programBufferDiagnostics().generation, 1u) << "slot " << s;
+    drain();
+  }
+  clocks.release();
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  const int m = 12;  // the first render into the new generation
+  for (int s = m; s < m + 5; ++s) {
+    pace(s);
+    renderTimed(*c, sizedPlan("gen-2", 1280, 720), s, anchor);
+    ASSERT_EQ(c->programBufferDiagnostics().generation, 2u) << "slot " << s;
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s - m) + 1)) << "slot " << s;
+    drain();
+  }
+  for (int s = m + 2; s < m + 5; ++s)
+    ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s + 3), static_cast<std::uint64_t>(s) + 1)) << s;
+  drain();
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.delivered, 11u);
+  EXPECT_EQ(d.underruns, static_cast<std::uint64_t>(m - 6)) << "slots 6..11, once each";
+  EXPECT_EQ(MetalProgramBufferTestAccess::missesOf(*c, ProgramMissReason::GenerationChange),
+            static_cast<std::uint64_t>(m - 6));
+  EXPECT_EQ(MetalProgramBufferTestAccess::missesOf(*c, ProgramMissReason::NeverProduced), 0u);
+  ASSERT_EQ(taken.size(), 11u);
+  for (std::size_t i = 0; i < taken.size(); ++i) {
+    EXPECT_EQ(taken[i].deliverySequence, static_cast<std::int64_t>(i) + 1) << "take " << i;
+    const std::int64_t expectedSlot = i < 6 ? static_cast<std::int64_t>(i) : m + static_cast<std::int64_t>(i) - 6;
+    EXPECT_EQ(taken[i].productionSlot, expectedSlot) << "take " << i;
+    EXPECT_EQ(taken[i].width, i < 6 ? 1920 : 1280) << "take " << i;
+  }
+}
+
+// Carried from the Task 4 review: a failed startup preparation is loud, keeps
+// the depth, renders degraded into program_, and is never retried by a resize.
+TEST(MetalProgramBufferAdapter, FailedStartupPrepareKeepsDepthAndDegradesAndNeverRetries) {
+  GateEnvGuard env;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(0, 0);  // an impossible slot size: MetalProgramBuffer::create fails
+  EXPECT_EQ(MetalProgramBufferTestAccess::of(*c), nullptr);
+  EXPECT_EQ(c->programBufferFrames(), 3);
+  auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "failed");
+  EXPECT_EQ(d.requestedFrames, 3);
+  EXPECT_EQ(d.activeFrames, 0);
+  EXPECT_EQ(d.generation, 1u);
+  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  const auto frame = renderTimed(*c, plainPlan("prepare-failed"), 0, anchor);
+  EXPECT_TRUE(frame.gpuComposed);
+  EXPECT_TRUE(hasWarning(frame, "program-buffer-failed"));
+  EXPECT_EQ(frame.health, "degraded");
+  EXPECT_NE(frame.sharedTexture.iosurfaceId, 0u);
+  renderTimed(*c, sizedPlan("prepare-failed", 1280, 720), 1, anchor);
+  EXPECT_EQ(MetalProgramBufferTestAccess::of(*c), nullptr) << "a resize rebuilt a failed buffer";
+  EXPECT_FALSE(MetalProgramBufferTestAccess::resizePrepared(*c));
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "failed");
+  EXPECT_EQ(d.generation, 1u);
+  ProgramFrame f;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(c->takeDeliveredProgramFrame(f, 20));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(18));
+}
+
+// A resize whose preparation fails: the buffer goes down for good, counters
+// already recorded are kept, and nothing rebuilds it later.
+TEST(MetalProgramBufferAdapter, FailedResizePreparationStaysDownAndKeepsCounters) {
+  GateEnvGuard env;
+  GenerationClockScope clocks;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  renderTimed(*c, plainPlan("gen-1"), 0, anchor);
+  ASSERT_TRUE(gpuDone(*c, 1));
+  clocks.advanceAll(anchor + periodsNs(3));
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().delivered == 1; }));
+  MetalProgramBufferTestAccess::failNextPreparation(*c);
+  renderTimed(*c, sizedPlan("resize", 1280, 720), 1, anchor);
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  const auto swapped = renderTimed(*c, sizedPlan("resize", 1280, 720), 2, anchor);
+  EXPECT_TRUE(hasWarning(swapped, "program-buffer-failed"));
+  EXPECT_EQ(swapped.health, "degraded");
+  EXPECT_EQ(MetalProgramBufferTestAccess::of(*c), nullptr);
+  auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "failed");
+  EXPECT_EQ(d.generation, 2u);
+  EXPECT_EQ(c->programBufferFrames(), 3);
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().delivered == 1; }));
+  // Back to the original size, and another size: no automatic rebuild.
+  renderTimed(*c, plainPlan("after"), 3, anchor);
+  renderTimed(*c, sizedPlan("after", 640, 360), 4, anchor);
+  EXPECT_FALSE(MetalProgramBufferTestAccess::resizePrepared(*c));
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "failed");
+  EXPECT_EQ(d.generation, 2u);
+  EXPECT_EQ(d.delivered, 1u) << "a failed resize must not lose the counters already recorded";
+  EXPECT_EQ(clocks.created(), 1u);
+}
+
+// The old generation fails while the new one is being prepared: the failure
+// stands. Swapping in the fresh buffer would be a silent recovery.
+TEST(MetalProgramBufferAdapter, AFailureDuringAResizeIsNotRecoveredByTheNewGeneration) {
+  GateEnvGuard env;
+  GenerationClockScope clocks(/*holdCreationFrom*/ 1);
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  const auto old = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_NE(old, nullptr);
+  GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*old)};
+  MetalProgramBufferTestAccess::failNextCompletion(*old);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  renderTimed(*c, plainPlan("held"), 0, anchor);                    // held, and will fail
+  renderTimed(*c, sizedPlan("resize", 1280, 720), 1, anchor);       // starts the (held) preparation
+  gate.release();
+  gate.release = nullptr;
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().status == "failed"; }));
+  clocks.release();
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  const auto frame = renderTimed(*c, sizedPlan("resize", 1280, 720), 2, anchor);  // the swap point
+  EXPECT_TRUE(hasWarning(frame, "program-buffer-failed"));
+  EXPECT_EQ(MetalProgramBufferTestAccess::of(*c), old) << "a failed generation was replaced";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "failed");
+  EXPECT_EQ(d.generation, 1u);
+  renderTimed(*c, sizedPlan("resize", 1280, 720), 3, anchor);
+  EXPECT_FALSE(MetalProgramBufferTestAccess::resizePrepared(*c));
+  EXPECT_EQ(MetalProgramBufferTestAccess::of(*c), old);
+}
+
+// The old generation's frame still in flight at the swap fails on the GPU after
+// the swap: the generation that replaced it fails too (never a silent recovery).
+TEST(MetalProgramBufferAdapter, AGpuErrorInARetiringGenerationFailsTheCurrentOne) {
+  GateEnvGuard env;
+  GenerationClockScope clocks;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  const auto old = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_NE(old, nullptr);
+  GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*old)};
+  MetalProgramBufferTestAccess::failNextCompletion(*old);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  renderTimed(*c, plainPlan("held"), 0, anchor);  // held, and will fail
+  renderTimed(*c, sizedPlan("resize", 1280, 720), 1, anchor);
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  renderTimed(*c, sizedPlan("resize", 1280, 720), 2, anchor);  // swap: the old frame is still held
+  ASSERT_EQ(c->programBufferDiagnostics().generation, 2u);
+  EXPECT_NE(c->programBufferDiagnostics().status, "failed");
+  gate.release();
+  gate.release = nullptr;
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().status == "failed"; }))
+      << "the new generation ran on after the old one's GPU error";
+  const auto frame = renderTimed(*c, sizedPlan("resize", 1280, 720), 3, anchor);
+  EXPECT_TRUE(hasWarning(frame, "program-buffer-failed"));
+  EXPECT_EQ(c->programBufferDiagnostics().generation, 2u);
+  EXPECT_EQ(c->programBufferFrames(), 3);
 }
 
 #endif

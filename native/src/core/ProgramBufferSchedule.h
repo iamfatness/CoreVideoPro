@@ -182,6 +182,9 @@ class ProgramBufferSchedule {
   void fail(ProgramFailure, std::int64_t nowNs);
   ProgramFailure failure() const { return failure_; }
   bool failed() const { return failure_ != ProgramFailure::None; }
+  // The production slot of the ticket behind the first failure (GPU error or
+  // watchdog); -1 for fail() without a ticket, or before any failure.
+  std::int64_t failureSlot() const { return failureSlot_; }
   void stop();
   bool stopped() const { return stopped_; }
   void countFifoDrop();
@@ -193,8 +196,19 @@ class ProgramBufferSchedule {
   // Outcome B (steady_clock stops in sleep): counts `slots` HostSleep underruns
   // now, without touching the timeline.
   void countUnskippedHostSleep(std::int64_t slots);
+  // Resize (Task 6): a replacement buffer takes over the slots [firstSlot,
+  // lastSlot] that its stopped predecessor never decided. They count as
+  // GenerationChange misses here when their deadlines pass, exactly once: the
+  // predecessor stopped counting at stop() and already counted the refusals,
+  // so no refusal or overflow is counted again. Creates the timeline at
+  // firstSlot (with anchorNs) when there is none; an empty range does nothing.
+  // At most `capacity` slots (the most recent) are remembered; any earlier one
+  // still counts, as NeverProduced.
+  void inheritGenerationChange(std::int64_t firstSlot, std::int64_t lastSlot, std::int64_t anchorNs);
 
   std::optional<std::int64_t> nextDeadlineNs() const;
+  // The first slot no decide has reached yet; nullopt before the timeline exists.
+  std::optional<std::int64_t> nextUndecidedSlot() const;
   std::int64_t slotDeadlineNs(std::int64_t slot) const;  // 0 before the first admission
   bool isFree(int index) const;
   ProgramScheduleCounters counters() const;
@@ -248,6 +262,7 @@ class ProgramBufferSchedule {
   int refusedHead_ = 0;
   bool stopped_ = false;
   ProgramFailure failure_ = ProgramFailure::None;
+  std::int64_t failureSlot_ = -1;
   std::int64_t lastAdmittedSlot_ = -1;
   bool hostSleepPending_ = false;
   std::int64_t hostSleepFromNs_ = 0, hostSleepToNs_ = 0;

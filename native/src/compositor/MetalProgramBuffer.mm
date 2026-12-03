@@ -6,6 +6,7 @@
 
 #include "compositor/MetalProgramBuffer.h"
 #include "compositor/MetalProgramBufferTestAccess.h"
+#include "core/BoundedAsyncLog.h"
 
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
@@ -16,7 +17,9 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -34,6 +37,13 @@ using FramePtr = std::shared_ptr<const modules::ProgramFrame>;
 
 // Capacity is at most 64 (schedule bound), so the graveyard is at most 128.
 constexpr int kMaxGraveyard = 128;
+
+// finishStop()'s bound on command buffers still in flight (spec: up to 2 s).
+constexpr auto kStopGpuWait = std::chrono::seconds(2);
+
+// Test observation: completion handlers that ran after their buffer's stop()
+// had returned (MetalProgramBufferTestAccess::lateHandlerRuns).
+std::atomic<std::uint64_t> g_lateHandlerRuns{0};
 
 struct UnfairLockGuard {
   explicit UnfairLockGuard(os_unfair_lock& l) : lock(l) { os_unfair_lock_lock(&lock); }
@@ -97,11 +107,54 @@ struct MetalProgramBuffer::Shared {
   // takes the lock. Any admission that sees it set wakes the waiter (review
   // carry a), not only the first admission.
   bool deliveryIdle = false;
+  std::uint64_t sequenceBase = 0;              // resize: the predecessor's deliveries
   std::atomic<std::uint64_t> completions{0};  // completion handlers finished (test observation)
+  std::atomic<bool> failNextCompletion{false};  // test seam (spec 6.15): one-shot GPU error
   id<MTLSharedEvent> holdEvent = nil;         // test seam, one-shot
   id<MTLBuffer> holdScratch = nil;            // test seam: the gated work's target
   std::int64_t retainOnDeliverSlot = -1;      // test seam
   ProgramTicket displayTicket;                // test seam: the Display-leased ticket
+
+  // ---- command buffers committed with a handler that has not run yet ----
+  std::mutex flightMutex;
+  std::condition_variable flightCv;
+  int inFlight = 0;
+  bool stopWaited = false;               // finishStop's GPU wait ran (guarded by flightMutex)
+  std::atomic<bool> stopReturned{false};  // finishStop has returned at least once
+
+  // ---- log lines this buffer emitted (never on the delivery thread) ----
+  std::atomic<bool> failureLogged{false};
+  std::mutex logMutex;
+  std::vector<std::string> logLines;  // test observation; at most two lines (failure, stop)
+  std::thread::id lastLogThread;
+
+  void emit(const std::string& line) {
+    ::corevideo::core::nativeLogf("%s\n", line.c_str());
+    std::lock_guard<std::mutex> guard(logMutex);
+    logLines.push_back(line);
+    lastLogThread = std::this_thread::get_id();
+  }
+
+  // Any thread except the delivery thread (which never logs or formats): the
+  // first caller after a failure emits its one line.
+  void flushFailureLog() {
+    if (failureLogged.load(std::memory_order_acquire)) return;
+    core::ProgramFailure failure = core::ProgramFailure::None;
+    std::int64_t slot = -1;
+    {
+      UnfairLockGuard guard(lock);
+      failure = schedule.failure();
+      slot = schedule.failureSlot();
+    }
+    if (failure == core::ProgramFailure::None || failureLogged.exchange(true)) return;
+    const char* stage = failure == core::ProgramFailure::GpuError     ? "gpu-error"
+                        : failure == core::ProgramFailure::GpuTimeout ? "gpu-timeout"
+                                                                      : "internal";
+    char line[160];
+    std::snprintf(line, sizeof(line), "[program-buffer-failure] stage=%s generation=%llu slot=%lld", stage,
+                  static_cast<unsigned long long>(generation), static_cast<long long>(slot));
+    emit(line);
+  }
 
   // ---- guarded by `takeMutex` ----
   mutable std::mutex takeMutex;
@@ -265,6 +318,7 @@ std::optional<MetalProgramBuffer::Slot> MetalProgramBuffer::beginFrame(std::int6
                                                                        std::int64_t anchorNs) {
   auto& s = *shared_;
   s.drainGraveyard();
+  s.flushFailureLog();
   std::uint64_t unavailable = 0;
   for (std::size_t i = 0; i < s.slots.size(); ++i)
     if (IOSurfaceIsInUse(s.slots[i].surface)) unavailable |= std::uint64_t{1} << i;
@@ -322,14 +376,31 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
     [gated endEncoding];
   }
   [commandBuffer encodeSignalEvent:s.event value:signal];
+  // The handler holds Shared, never the buffer: it may run after the buffer is
+  // destroyed (finishStop's wait is bounded), and then touches only Shared.
   std::shared_ptr<Shared> keep = shared_;
   const ProgramTicket ticket = slot.ticket;
+  {
+    std::lock_guard<std::mutex> guard(s.flightMutex);
+    ++s.inFlight;
+  }
   [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
     const std::int64_t now = keep->clock->nowNs();
-    const bool ok = cb.status == MTLCommandBufferStatusCompleted;
-    UnfairLockGuard guard(keep->lock);
-    keep->schedule.gpuCompleted(ticket, now, ok);
-    if (ok) keep->schedule.ready(ticket, now);  // S3: no derivatives, GPU-ready is Ready
+    const bool injected = keep->failNextCompletion.exchange(false, std::memory_order_acq_rel);
+    const bool ok = cb.status == MTLCommandBufferStatusCompleted && !injected;
+    {
+      UnfairLockGuard guard(keep->lock);
+      keep->schedule.gpuCompleted(ticket, now, ok);
+      if (ok) keep->schedule.ready(ticket, now);  // S3: no derivatives, GPU-ready is Ready
+    }
+    if (!ok) keep->flushFailureLog();  // a Metal completion thread, never the delivery thread
+    if (keep->stopReturned.load(std::memory_order_acquire))
+      g_lateHandlerRuns.fetch_add(1, std::memory_order_relaxed);
+    {
+      std::lock_guard<std::mutex> guard(keep->flightMutex);
+      --keep->inFlight;
+    }
+    keep->flightCv.notify_all();
     keep->completions.fetch_add(1, std::memory_order_release);
   }];
 
@@ -348,6 +419,66 @@ void MetalProgramBuffer::abandonFrame(const Slot& slot) {
   shared_->schedule.abandon(slot.ticket);
 }
 
+void MetalProgramBuffer::refuseSlot(std::int64_t productionSlot) {
+  auto& s = *shared_;
+  bool wake = false;
+  {
+    UnfairLockGuard guard(s.lock);
+    wake = s.deliveryIdle;
+    s.deliveryIdle = false;
+    s.schedule.refuse(productionSlot, core::ProgramAdmitRefusal::GenerationChange);
+  }
+  if (wake) waiter_->wake();
+}
+
+void MetalProgramBuffer::inheritFromPredecessor(std::int64_t firstSlot, std::int64_t lastSlot, std::int64_t anchorNs,
+                                                std::uint64_t deliverySequenceBase) {
+  auto& s = *shared_;
+  bool wake = false;
+  {
+    UnfairLockGuard guard(s.lock);
+    s.sequenceBase = deliverySequenceBase;
+    s.schedule.inheritGenerationChange(firstSlot, lastSlot, anchorNs);
+    wake = s.deliveryIdle;  // the timeline may exist now: leave the idle wait
+    s.deliveryIdle = false;
+  }
+  if (wake) waiter_->wake();
+}
+
+std::optional<std::int64_t> MetalProgramBuffer::nextUndecidedSlot() const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->schedule.nextUndecidedSlot();
+}
+
+std::uint64_t MetalProgramBuffer::deliverySequenceEnd() const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->sequenceBase + shared_->schedule.counters().delivered;
+}
+
+core::ProgramScheduleCounters MetalProgramBuffer::scheduleCounters() const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->schedule.counters();
+}
+
+bool MetalProgramBuffer::failed() const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->schedule.failed();
+}
+
+core::ProgramFailure MetalProgramBuffer::failure() const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->schedule.failure();
+}
+
+void MetalProgramBuffer::failFromPredecessor(core::ProgramFailure reason) {
+  if (reason == core::ProgramFailure::None) return;
+  {
+    UnfairLockGuard guard(shared_->lock);
+    shared_->schedule.fail(reason, shared_->clock->nowNs());
+  }
+  shared_->flushFailureLog();
+}
+
 void MetalProgramBuffer::deliveryLoop() {
   // Deadline-critical thread. The waiter bounds timer leeway (see
   // SteadyDeliveryWaiter); Task 5's waiter adds the realtime policy.
@@ -359,9 +490,11 @@ void MetalProgramBuffer::deliveryLoop() {
     ProgramDecision decision;
     FramePtr frame;
     std::int64_t anchor = 0;
+    std::uint64_t sequenceBase = 0;
     {
       UnfairLockGuard guard(s.lock);
       if (s.stopRequested) break;
+      sequenceBase = s.sequenceBase;
       s.schedule.checkWatchdog(now);
       decision = s.schedule.decide(now, signalled);
       s.deliveryIdle = decision.kind == ProgramDecision::Kind::Idle;
@@ -385,7 +518,7 @@ void MetalProgramBuffer::deliveryLoop() {
       case ProgramDecision::Kind::Deliver: {
         // FIFO entries hold the frame only, never a slot lease (E2).
         Shared::Delivered entry;
-        entry.deliverySequence = decision.deliverySequence;
+        entry.deliverySequence = sequenceBase + decision.deliverySequence;
         entry.deliveredAt100ns = now / 100;
         entry.timelineTimestamp100ns = decision.deadlineNs / 100;
         entry.productionSlot = decision.slot;
@@ -442,6 +575,7 @@ bool MetalProgramBuffer::latest(modules::ProgramFrame& out) const {
 bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
   auto& s = *shared_;
   s.drainGraveyard();
+  s.flushFailureLog();
   Shared::Delivered entry;
   {
     std::unique_lock<std::mutex> lock(s.takeMutex);
@@ -459,6 +593,7 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
 
 modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
   auto& s = *shared_;
+  s.flushFailureLog();
   core::ProgramScheduleCounters c;
   std::uint64_t delivered = 0;
   bool failed = false, stopRequested = false, stopFinished = false, anyDecided = false;
@@ -503,8 +638,25 @@ void MetalProgramBuffer::beginStop() {
 void MetalProgramBuffer::finishStop() {
   std::lock_guard<std::mutex> joinGuard(stopMutex_);
   if (delivery_.joinable()) delivery_.join();
-  UnfairLockGuard guard(shared_->lock);
-  shared_->stopFinished = true;
+  auto& s = *shared_;
+  int quarantined = 0;
+  {
+    // Bounded: a hung command buffer cannot hold shutdown (or a resize's
+    // retirement) for longer than 2 s. Its handler, if it ever runs, holds
+    // Shared and finds a stopped schedule.
+    std::unique_lock<std::mutex> flight(s.flightMutex);
+    if (!s.stopWaited) {
+      s.stopWaited = true;
+      if (!s.flightCv.wait_for(flight, kStopGpuWait, [&] { return s.inFlight == 0; })) quarantined = s.inFlight;
+    }
+  }
+  {
+    UnfairLockGuard guard(s.lock);
+    s.stopFinished = true;
+  }
+  s.flushFailureLog();
+  if (quarantined > 0) s.emit("[program-buffer] stop quarantined=" + std::to_string(quarantined));
+  s.stopReturned.store(true, std::memory_order_release);
 }
 
 void MetalProgramBuffer::stop() {
@@ -549,6 +701,24 @@ std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter() {
 }
 
 // ---- test seam ----
+
+void MetalProgramBufferTestAccess::failNextCompletion(MetalProgramBuffer& buffer) {
+  buffer.shared_->failNextCompletion.store(true, std::memory_order_release);
+}
+
+std::uint64_t MetalProgramBufferTestAccess::lateHandlerRuns() {
+  return g_lateHandlerRuns.load(std::memory_order_relaxed);
+}
+
+std::vector<std::string> MetalProgramBufferTestAccess::logLines(MetalProgramBuffer& buffer) {
+  std::lock_guard<std::mutex> guard(buffer.shared_->logMutex);
+  return buffer.shared_->logLines;
+}
+
+std::thread::id MetalProgramBufferTestAccess::lastLogThread(MetalProgramBuffer& buffer) {
+  std::lock_guard<std::mutex> guard(buffer.shared_->logMutex);
+  return buffer.shared_->lastLogThread;
+}
 
 bool MetalProgramBufferTestAccess::waitForCompletions(MetalProgramBuffer& buffer, std::uint64_t count, int timeoutMs) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
