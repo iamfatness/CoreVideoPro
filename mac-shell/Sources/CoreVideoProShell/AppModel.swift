@@ -1062,6 +1062,7 @@ final class AppModel: ObservableObject {
         preUpgradeOutcome = PreUpgradeBackup.run(
             runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
             files: ShowFilePaths.tracked, statePath: ShowFilePaths.statePath)
+        if case .copied = preUpgradeOutcome { BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked) }
         let load = ShellPrefs.loadWithResult()
         applyRestoredPrefs(load.prefs)
         noteStartupFileLoad(settings: load, grades: sourceGrades.loadStatus)

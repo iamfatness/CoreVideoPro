@@ -1,0 +1,170 @@
+// BackupSets — list, create, prune and restore the rollback copies that sit beside
+// the tracked show files. Plain file copies; the name grammar is the only index:
+//   <name>.pre-<version>-<stamp>.bak       a pre-upgrade set (grouped by version)
+//   <name>.before-import-<stamp>.bak       a before-import set
+//   <name>.before-restore-<stamp>.bak      a before-restore set (the undo of a restore)
+//   <name>.bak                             the last good save (never removed here)
+// Damaged files (<stem>.damaged-<stamp>.<ext>) are not in this grammar: they are
+// never listed for removal and never deleted by the app.
+
+import Foundation
+
+struct BackupFile: Equatable { var original: String; var backup: String }
+
+struct BackupSet: Equatable, Identifiable {
+    enum Kind: String { case preUpgrade, beforeImport, beforeRestore, lastGood }
+    var id: String
+    var kind: Kind
+    var label: String
+    var date: Date
+    var files: [BackupFile]
+}
+
+enum BackupSets {
+    static let keepPreUpgrade = 3, keepBeforeImport = 10, keepBeforeRestore = 3
+
+    private static func parseStamp(_ s: String) -> Date? {
+        guard s.count == 14, s.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMddHHmmss"
+        return f.date(from: s)
+    }
+
+    static func list(tracked: [String]) -> [BackupSet] {
+        let fm = FileManager.default
+        var pre: [String: BackupSet] = [:]
+        var single: [String: BackupSet] = [:]
+        var lastGood: [BackupFile] = []
+        var lastGoodDate = Date.distantPast
+        for original in tracked {
+            let dir = (original as NSString).deletingLastPathComponent
+            let base = (original as NSString).lastPathComponent
+            let names = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+            for name in names where name.hasPrefix(base + ".") && name.hasSuffix(".bak") {
+                let backup = dir + "/" + name
+                let middle = String(name.dropFirst(base.count + 1).dropLast(4))
+                let file = BackupFile(original: original, backup: backup)
+                if middle == "" || middle.isEmpty { continue }
+                if middle.hasPrefix("pre-") {
+                    // pre-<version>-<stamp>
+                    let rest = middle.dropFirst(4)
+                    guard let dash = rest.lastIndex(of: "-") else { continue }
+                    let version = String(rest[rest.startIndex..<dash])
+                    guard let date = parseStamp(String(rest[rest.index(after: dash)...])),
+                          PreUpgradeBackup.isValidVersion(version) else { continue }
+                    let id = "pre-" + version
+                    if var set = pre[id] {
+                        set.files.append(file); set.date = min(set.date, date); pre[id] = set
+                    } else {
+                        pre[id] = BackupSet(id: id, kind: .preUpgrade, label: "Before \(version)", date: date, files: [file])
+                    }
+                } else if middle.hasPrefix("before-import-") || middle.hasPrefix("before-restore-") {
+                    let isImport = middle.hasPrefix("before-import-")
+                    let prefix = isImport ? "before-import-" : "before-restore-"
+                    let stamp = String(middle.dropFirst(prefix.count))
+                    guard let date = parseStamp(stamp) else { continue }
+                    let id = prefix + stamp
+                    if var set = single[id] {
+                        set.files.append(file); single[id] = set
+                    } else {
+                        single[id] = BackupSet(id: id, kind: isImport ? .beforeImport : .beforeRestore,
+                                               label: isImport ? "Before import" : "Before restore", date: date, files: [file])
+                    }
+                }
+            }
+            if fm.fileExists(atPath: original + ".bak") {
+                lastGood.append(BackupFile(original: original, backup: original + ".bak"))
+                let m = (try? fm.attributesOfItem(atPath: original + ".bak"))?[.modificationDate] as? Date
+                if let m, m > lastGoodDate { lastGoodDate = m }
+            }
+        }
+        var sets = Array(pre.values) + Array(single.values)
+        if !lastGood.isEmpty {
+            sets.append(BackupSet(id: "last-good", kind: .lastGood, label: "Last good save (.bak)",
+                                  date: lastGoodDate, files: lastGood))
+        }
+        for i in sets.indices { sets[i].files.sort { $0.original < $1.original } }
+        return sets.sorted { $0.date != $1.date ? $0.date > $1.date : $0.id > $1.id }
+    }
+
+    /// beforeImport / beforeRestore only. A copy is never replaced: when a name is
+    /// taken (two sets in one second) the stamp moves forward until every name is free.
+    static func create(_ kind: BackupSet.Kind, files: [String], now: Date = Date()) throws -> BackupSet {
+        let word: String
+        switch kind {
+        case .beforeImport: word = "before-import"
+        case .beforeRestore: word = "before-restore"
+        default: throw CocoaError(.fileWriteUnknown)
+        }
+        let fm = FileManager.default
+        let existing = files.filter { fm.fileExists(atPath: $0) }
+        var date = now
+        func target(_ f: String) -> String { "\(f).\(word)-\(SafeJSONFile.stamp(date)).bak" }
+        while existing.contains(where: { fm.fileExists(atPath: target($0)) }) {
+            date = date.addingTimeInterval(1)
+        }
+        var made: [BackupFile] = []
+        for f in existing {
+            let t = target(f)
+            try fm.copyItem(atPath: f, toPath: t)
+            made.append(BackupFile(original: f, backup: t))
+        }
+        return BackupSet(id: "\(word)-\(SafeJSONFile.stamp(date))", kind: kind,
+                         label: kind == .beforeImport ? "Before import" : "Before restore", date: date, files: made)
+    }
+
+    /// Sets beyond the keep counts (3 pre-upgrade, 10 before-import, 3 before-restore), oldest.
+    static func surplus(_ sets: [BackupSet]) -> [BackupSet] {
+        func beyond(_ kind: BackupSet.Kind, _ keep: Int) -> [BackupSet] {
+            let ofKind = sets.filter { $0.kind == kind }.sorted { $0.date != $1.date ? $0.date > $1.date : $0.id > $1.id }
+            return Array(ofKind.dropFirst(keep))
+        }
+        return (beyond(.preUpgrade, keepPreUpgrade) + beyond(.beforeImport, keepBeforeImport)
+                + beyond(.beforeRestore, keepBeforeRestore)).sorted { $0.date < $1.date }
+    }
+
+    /// Never removes the last good save.
+    static func remove(_ sets: [BackupSet]) {
+        for set in sets where set.kind != .lastGood {
+            for file in set.files { try? FileManager.default.removeItem(atPath: file.backup) }
+        }
+    }
+
+    /// Owner decision: older sets go automatically, so only the last 3 pre-upgrade and
+    /// the last 10 before-import (and 3 before-restore) sets stay. Called after a
+    /// pre-upgrade copy, after an import's backup, and after a restore. Removes backup
+    /// copies only: damaged files and the live files are never touched.
+    static func pruneAutomatically(tracked: [String]) {
+        remove(surplus(list(tracked: tracked)))
+    }
+
+    /// Returns the before-restore set it made. Writes stay suspended afterwards (the
+    /// pending autosave and grade save must not overwrite the restored files); the
+    /// caller relaunches. On a thrown error writes resume and the error is rethrown;
+    /// files already swapped stay swapped and the before-restore set names them.
+    static func restore(_ set: BackupSet, now: Date = Date()) throws -> BackupSet {
+        SafeJSONFile.writesSuspended = true
+        do {
+            let undo = try create(.beforeRestore, files: set.files.map(\.original), now: now)
+            let fm = FileManager.default
+            for file in set.files {
+                try fm.createDirectory(atPath: (file.original as NSString).deletingLastPathComponent,
+                                       withIntermediateDirectories: true)
+                let tmp = file.original + ".restore.tmp"
+                try? fm.removeItem(atPath: tmp)
+                try fm.copyItem(atPath: file.backup, toPath: tmp)
+                if fm.fileExists(atPath: file.original) {
+                    _ = try fm.replaceItemAt(URL(fileURLWithPath: file.original), withItemAt: URL(fileURLWithPath: tmp))
+                } else {
+                    try fm.moveItem(atPath: tmp, toPath: file.original)
+                }
+            }
+            return undo
+        } catch {
+            SafeJSONFile.writesSuspended = false
+            throw error
+        }
+    }
+}

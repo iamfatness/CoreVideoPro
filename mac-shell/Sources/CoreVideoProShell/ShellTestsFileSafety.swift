@@ -25,6 +25,11 @@ extension ShellTests {
             ("file-safety/pre-upgrade-failed-copy-blocks", testPreUpgradeFailedCopyBlocks),
             ("file-safety/pre-upgrade-version-rules", testPreUpgradeVersionRules),
             ("file-safety/show-file-paths-are-isolated", testShowFilePathsAreIsolated),
+            ("file-safety/backup-sets-list", testBackupSetsList),
+            ("file-safety/backup-sets-surplus", testBackupSetsSurplus),
+            ("file-safety/restore-round-trip", testRestoreRoundTrip),
+            ("file-safety/restore-suspends-writes", testRestoreSuspendsWrites),
+            ("file-safety/backup-sets-prune-automatically", testBackupSetsPruneAutomatically),
         ]
     }
 
@@ -251,5 +256,75 @@ extension ShellTests {
                "a real graphics document is refused")
         expectEqual(ShowFilePaths.supportDirectory, (ShellPrefs.path as NSString).deletingLastPathComponent,
                     "state and copies sit beside the (temp) prefs file")
+    }
+
+    static func testBackupSetsList() {
+        let f = fsUpgradeFiles()
+        _ = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
+        _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 3600))
+        _ = SafeJSONFile.save(Data("{\"n\":9}".utf8), path: f.files[0], isUsable: fsUsable)     // makes .bak
+        let sets = BackupSets.list(tracked: f.files)
+        expectEqual(sets.map(\.label), ["Last good save (.bak)", "Before import", "Before 1.1.0"], "newest first")
+        expectEqual(sets.map { $0.files.count }, [1, 1, 3], "files per set")
+        expectEqual(sets[1].id, "before-import-19700101010000", "id carries the timestamp")
+    }
+
+    static func testBackupSetsSurplus() {
+        let f = fsUpgradeFiles()
+        for i in 0..<12 { _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: Double(i) * 60)) }
+        for (i, v) in ["1.0.1", "1.0.2", "1.0.3", "1.0.4"].enumerated() {
+            _ = PreUpgradeBackup.run(runningVersion: v, files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: Double(i) * 60))
+        }
+        let before = BackupSets.list(tracked: f.files)
+        expectEqual(before.count, 16, "nothing is removed automatically")
+        let surplus = BackupSets.surplus(before)
+        expectEqual(surplus.map(\.id).sorted(), ["before-import-19700101000000", "before-import-19700101000100", "pre-1.0.1"], "beyond the last 10 imports and the last 3 upgrades")
+        BackupSets.remove(surplus)
+        expectEqual(BackupSets.list(tracked: f.files).count, 13, "removed only when asked")
+    }
+
+    static func testRestoreRoundTrip() {
+        let f = fsUpgradeFiles()
+        _ = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
+        for file in f.files { graphicsWrite("{\"after\":true}", file) }
+        defer { SafeJSONFile.writesSuspended = false }
+        guard let set = BackupSets.list(tracked: f.files).first(where: { $0.kind == .preUpgrade }),
+              let undo = try? BackupSets.restore(set, now: Date(timeIntervalSince1970: 7200))
+        else { expect(false, "restore runs"); return }
+        for (i, file) in f.files.enumerated() { expectEqual(fsText(file), "{\"n\":\(i)}", "file \(i) is byte-identical to its copy") }
+        expectEqual(undo.kind, .beforeRestore, "the files that were replaced are kept as a set")
+        expectEqual(undo.files.count, 3, "all three")
+        SafeJSONFile.writesSuspended = false
+        _ = try? BackupSets.restore(undo, now: Date(timeIntervalSince1970: 7260))
+        for file in f.files { expectEqual(fsText(file), "{\"after\":true}", "restoring the Before restore set undoes it") }
+    }
+
+    static func testRestoreSuspendsWrites() {                    // Review Focus 2
+        let f = fsUpgradeFiles()
+        _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
+        graphicsWrite("{\"after\":true}", f.files[0])
+        defer { SafeJSONFile.writesSuspended = false }
+        let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
+        _ = try? BackupSets.restore(set)
+        expect(SafeJSONFile.writesSuspended, "writes stay suspended until the relaunch")
+        var late = ShellPrefs(); late.joinMeetingId = "autosave"
+        expect(!late.save(to: f.files[0]), "the pending autosave is refused")
+        expectEqual(fsText(f.files[0]), "{\"n\":0}", "the restored file is still the restored file")
+    }
+
+    static func testBackupSetsPruneAutomatically() {     // owner decision: 3 pre-upgrade, 10 before-import
+        let f = fsUpgradeFiles()
+        for i in 0..<12 { _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: Double(i) * 60)) }
+        for (i, v) in ["1.0.1", "1.0.2", "1.0.3", "1.0.4"].enumerated() {
+            _ = PreUpgradeBackup.run(runningVersion: v, files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: Double(i) * 60))
+        }
+        graphicsWrite("damaged bytes", f.dir + "/shell-preferences.damaged-19700101000000.json")
+        BackupSets.pruneAutomatically(tracked: f.files)
+        let after = BackupSets.list(tracked: f.files)
+        expectEqual(after.filter { $0.kind == .beforeImport }.count, 10, "the last 10 imports stay")
+        expectEqual(after.filter { $0.kind == .preUpgrade }.map(\.id).sorted(), ["pre-1.0.2", "pre-1.0.3", "pre-1.0.4"], "the last 3 upgrades stay")
+        expect(!after.contains { $0.id == "before-import-19700101000000" }, "the oldest import went")
+        expect(fsText(f.dir + "/shell-preferences.damaged-19700101000000.json") == "damaged bytes", "a damaged file is never pruned")
+        expect(fsText(f.files[0]) != nil, "the live file is untouched")
     }
 }
