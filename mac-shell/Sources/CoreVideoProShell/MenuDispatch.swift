@@ -65,6 +65,19 @@ extension AppModel {
         case .sceneRemove(let id):
             // Re-checked here, not trusted from when the menu opened.
             if let refusal = deleteScene(id) { studioCommandStatus = refusal }
+        case .audioMute(let id): editStrip(id) { $0.muted.toggle() }      // the operator's mute; never sourceMuted
+        case .audioSolo(let id): editStrip(id) { $0.solo.toggle() }
+        case .audioRoute(let channel, let bus, let on):
+            // Only an existing strip and bus; the same send calls the matrix uses, so no path avoids a strip.
+            guard strips.contains(where: { $0.id == channel }), buses.contains(where: { $0.id == bus }) else { return }
+            let routed = sendGain(source: channel, bus: bus) != nil
+            if on, !routed { selectOrRouteSend(source: channel, bus: bus) }
+            else if !on, routed { removeSend(source: channel, bus: bus) }
+        case .audioLipSync(let id):
+            guard strips.contains(where: { $0.id == id }) else { return }
+            selectAudioStrip(id)
+            // Asked now, not when the menu opened: it opens only for a guest that can be adjusted.
+            guestLipSyncPopoverOpen = guestAvSync.canAdjust
         default: break
         }
     }
