@@ -82,15 +82,12 @@ enum MenuInvocationClassifier {
 enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio }
 
 enum MenuKeyGate {
-    /// The actions that change what is on air or being recorded/streamed and would flip back on a second
-    /// firing. A held key must never fire them again. (The audio mute/solo cases are deliberately not listed:
-    /// they are moving to an explicit `on:` form, which a repeat cannot flip.)
-    static func togglesOnAir(_ action: MenuAction) -> Bool {
-        switch action {
-        case .take, .fadeToBlack, .sceneTake, .toggleRecording, .toggleStreaming: return true
-        default: return false
-        }
-    }
+    /// The actions that change what is on air, on Preview, recorded, streamed or heard: a held key must never
+    /// fire them again. Read from the one exhaustive classification (MenuActionRules), so a new MenuAction case
+    /// cannot be left out: Take, Fade to black, Scene > Take and Cue, Start/Stop Recording and Stream, Send to
+    /// Preview, ISO record, audio Mute, Solo and Route. (Mute and Solo carry an explicit `on:`, so a repeat could
+    /// not flip them back; they are listed anyway: a held key is never a new press.)
+    static func togglesOnAir(_ action: MenuAction) -> Bool { MenuActionRules.rule(action).changesOnAir }
 
     /// The single gate. A key REPEAT (the key is held) never fires anything that toggles on-air state, by any
     /// route: the key monitor swallows repeats too (TransportKeys.decide), and the in-flight guards only cover
@@ -105,15 +102,17 @@ enum MenuKeyGate {
         if isRepeat && togglesOnAir(action) { return .repeatPress }
         guard invocation == .keyEquivalent else { return nil }
         guard !quitPromptVisible else { return .quitPrompt }
-        switch action {
-        case .take, .fadeToBlack:
+        switch MenuActionRules.rule(action).key {
+        case .studioConsole:
             if !consoleIsKeyWindow { return .notConsole }
             if textEntryFocus { return .textEntry }
             return tab == .studio ? nil : .offStudio
-        case .selectTab, .back:
+        case .console:
             if !consoleIsKeyWindow { return .notConsole }
             return textEntryFocus ? .textEntry : nil
-        default:
+        case .notWhileTyping:
+            return textEntryFocus ? .textEntry : nil
+        case .open:
             return nil
         }
     }

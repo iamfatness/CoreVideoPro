@@ -112,6 +112,63 @@ struct MenuItemModel: Equatable {
     }
 }
 
+/// Every MenuAction classified ONCE, by an exhaustive switch with no `default:`, so a new case does not
+/// compile until someone decides its safety, its confirm, its on-air class and its key rule. The menu-bar
+/// key gate (MenuKeyGate), the Program-honesty check (MenuSafety) and the confirm cross-check all read it.
+enum MenuActionRules {
+    /// What a key equivalent of this action must satisfy (a click is never gated, except by the repeat rule).
+    enum KeyRule: Equatable {
+        /// Take and Fade to black: Studio tab, console window key, nobody typing (today's key monitor rule).
+        case studioConsole
+        /// Cmd+1-9 and Cmd+[: console window key, nobody typing.
+        case console
+        /// Changes what is on air, on Preview or heard: never by a key while a text field has focus.
+        case notWhileTyping
+        /// No extra rule. (Start/Stop Recording, Start/Stop Stream and Scene > Take have no key equivalent
+        /// today; the Lane 4 matrix pins them here, so a shortcut added for one must move it to a stricter rule.)
+        case open
+    }
+
+    struct Rule: Equatable {
+        /// Changes what is on air, on Preview, recorded, streamed or heard. A held key's repeat never fires it again.
+        let changesOnAir: Bool
+        /// Its item asks the in-window confirm before it runs.
+        let confirms: Bool
+        /// Changes the Program picture: its label must say so (MenuSafety.programLabels).
+        let changesProgram: Bool
+        /// Can change Program audio: its label must carry "(Program audio)".
+        let changesProgramAudio: Bool
+        let key: KeyRule
+    }
+
+    static func rule(_ action: MenuAction) -> Rule {
+        func r(onAir: Bool = false, confirms: Bool = false, program: Bool = false, audio: Bool = false,
+               key: KeyRule = .open) -> Rule {
+            Rule(changesOnAir: onAir, confirms: confirms, changesProgram: program, changesProgramAudio: audio, key: key)
+        }
+        switch action {
+        case .edit, .back: return r(key: action == .back ? .console : .open)
+        case .selectTab: return r(key: .console)
+        case .sceneCue: return r(onAir: true, key: .notWhileTyping)               // moves Preview
+        case .sceneTake: return r(onAir: true, program: true)
+        case .sceneRename, .sceneDuplicate: return r()
+        // Removes ask first, and refuse the Program scene; a repeat only re-asks the same confirm.
+        case .sceneRemove: return r(confirms: true)
+        case .sourceRemoveFromScene: return r(confirms: true)
+        case .sourcePreview: return r(onAir: true, key: .notWhileTyping)          // cues a one-up to Preview
+        case .sourceIso: return r(onAir: true, key: .notWhileTyping)              // arms or disarms an ISO recording
+        case .sourceRename, .sourceGrade: return r()
+        case .audioMute, .audioSolo: return r(onAir: true, audio: true, key: .notWhileTyping)
+        case .audioRoute(_, let bus, _):
+            return r(onAir: true, audio: MenuSafety.programAudioBusIds.contains(bus), key: .notWhileTyping)
+        case .audioLipSync: return r()                                            // opens the popover only
+        case .take, .fadeToBlack: return r(onAir: true, program: true, key: .studioConsole)
+        case .toggleRecording, .toggleStreaming: return r(onAir: true)
+        case .editLayoutHere, .multiviewLayout, .openWindow: return r()
+        }
+    }
+}
+
 /// Program honesty (port of W/Views/ContextMenuSafety.cs): no item changes Program unless its
 /// label says so. Tests run `violations` over every menu builder.
 enum MenuSafety {
@@ -120,18 +177,11 @@ enum MenuSafety {
     static let programAudioBusIds: Set<String> = ["master", "pgm-l", "pgm-r"]
 
     private static func changesProgram(_ action: MenuAction?) -> Bool {
-        switch action {
-        case .take?, .fadeToBlack?, .sceneTake?: return true
-        default: return false
-        }
+        action.map { MenuActionRules.rule($0).changesProgram } ?? false
     }
 
     private static func changesProgramAudio(_ action: MenuAction?) -> Bool {
-        switch action {
-        case .audioMute?, .audioSolo?: return true
-        case .audioRoute(_, let bus, _)?: return programAudioBusIds.contains(bus)
-        default: return false
-        }
+        action.map { MenuActionRules.rule($0).changesProgramAudio } ?? false
     }
 
     /// The title of every item (submenus included) whose action can change Program but whose label does not say so.

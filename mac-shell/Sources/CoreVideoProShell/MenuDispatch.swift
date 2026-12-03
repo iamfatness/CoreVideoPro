@@ -71,7 +71,7 @@ extension AppModel {
         }
     }
 
-    /// The one switch over MenuAction. A case whose lane has not landed does nothing (and says nothing).
+    /// The one switch over MenuAction. Exhaustive, no `default:`: a new case does not compile until it has an arm.
     func dispatchMenu(_ action: MenuAction, window: String) {
         switch action {
         case .edit(let link): openEdit(link, window: window)
@@ -138,7 +138,9 @@ extension AppModel {
         case .toggleRecording: toggleRecording()
         case .toggleStreaming: toggleStreaming()
         case .openWindow(let id): openWindowById?(id)
-        default: break
+        case .editLayoutHere:
+            // Declared for the layout editor's entry point; no menu builds it yet, so there is nothing to run.
+            break
         }
     }
 
