@@ -1209,6 +1209,13 @@ class MediaCore {
   std::condition_variable videoOutCv_;
   std::mutex videoOutWaitMutex_;
   uint64_t lastVideoOutPublishSeq_ = 0;
+  // Unbuffered video-out only: the publish sequence of the Program frame the
+  // tick last COPIED (read under coreMutex, where the render thread bumps it),
+  // and how many publishes were replaced before the tick took them while an
+  // output was wanted (core::coalescedProgramFrames). Video-out thread writes
+  // the sequence; the counter is read by the snapshot.
+  uint64_t lastVideoOutCopiedPublishSeq_ = 0;
+  std::atomic<uint64_t> videoOutputCoalescedFrames_{0};
   std::shared_ptr<const std::vector<std::uint8_t>> latestProgramNv12_;
   // NDI graphics key: a reusable all-zero key the output worker sends when no
   // fresh graphics readback exists (stale, GraphicsKeyRing). Output worker

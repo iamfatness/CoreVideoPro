@@ -1063,6 +1063,7 @@ if(BUILD_TESTING)
     tests/EmptyRouteBlankTest.cpp
     tests/OutputLifecyclePolicyTest.cpp
     tests/MonitorShedPolicyTest.cpp
+    tests/ProgramPublishCoalescingTest.cpp
     tests/AvSyncClapProbeTest.cpp
     tests/MonitorLatencyPolicyTest.cpp
     tests/BitstreamQueueOverflowTest.cpp

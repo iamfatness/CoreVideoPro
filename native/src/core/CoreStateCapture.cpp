@@ -647,6 +647,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   renderWorkerSkippedSlots_.value = core.renderWorkerSkippedSlots_.load(std::memory_order_relaxed);
   renderWorkerWorkMaximumNs_.value = core.renderWorkerWorkMaximumNs_.load(std::memory_order_relaxed);
   renderWorkerWorkTotalNs_.value = core.renderWorkerWorkTotalNs_.load(std::memory_order_relaxed);
+  videoOutputCoalescedFrames_.value = core.videoOutputCoalescedFrames_.load(std::memory_order_relaxed);
   videoOutputWorkerCompletedTicks_.value = core.videoOutputWorkerCompletedTicks_.load(std::memory_order_relaxed);
   videoOutputWorkerGeneration_.value = core.videoOutputWorkerGeneration_.load(std::memory_order_relaxed);
   videoOutputWorkerLastProgressNs_.value = core.videoOutputWorkerLastProgressNs_.load(std::memory_order_relaxed);
@@ -1095,7 +1096,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
           {"progressAgeMs", progressAgeMs(videoOutputLastProgressNs)},
           {"completedTicks", static_cast<double>(videoOutputWorkerCompletedTicks_.load(std::memory_order_relaxed))},
           {"workTotalNs", static_cast<double>(videoOutputWorkerWorkTotalNs_.load(std::memory_order_relaxed))},
-          {"workMaximumNs", static_cast<double>(videoOutputWorkerWorkMaximumNs_.load(std::memory_order_relaxed))}}}});
+          {"workMaximumNs", static_cast<double>(videoOutputWorkerWorkMaximumNs_.load(std::memory_order_relaxed))},
+          // Program frames replaced before the unbuffered video-out tick took
+          // them, counted only while an output was wanted. completedTicks also
+          // counts idle timeouts, so it cannot stand in for this.
+          {"coalescedFrames", static_cast<double>(videoOutputCoalescedFrames_.load(std::memory_order_relaxed))}}}});
   const auto stubCapture = engineCapture.isNull() ? stubZoomSnapshot() : rpc::Json(nullptr);
   const auto& zoomCapture = engineCapture.isNull() ? stubCapture : engineCapture;
   if (zoomCapture.get("participants")) {
@@ -2949,6 +2954,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
         {"destination", sender.destination},
         {"status", core::publishedSenderStatus(sender.status, lifecycleState, sender.supervisor)},
         {"framesSent", static_cast<double>(sender.framesSent)},
+        {"framesPacerRejected", static_cast<double>(sender.framesPacerRejected)},
         {"retryCount", sender.retryCount},
         {"bitrateMbps", sender.bitrateMbps},
         {"destinationHealth", core::publishedSenderDestinationHealth(sender.destinationHealth, lifecycleState, sender.supervisor)},

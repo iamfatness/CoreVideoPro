@@ -603,6 +603,28 @@ const failures = [];
 const senderFps = [];
 let lastFrameSample = null;
 let senderSnapshot = null;
+// Last polled values of the two stream-stage loss counters. Diagnostic only:
+// nothing below gates on them.
+let lastStageCounters = { coalescedFrames: null, framesPacerRejected: null, framesSent: 0,
+                          droppedSyncs: null, retryCount: null };
+function printStageCounters(receivedFrames) {
+  const show = (value) => (value === null || value === undefined ? "n/a" : String(value));
+  // pacerRejected counts only the WALL pacer's refusals. When the Program tick
+  // grid paces (GPU-direct on the Program clock, e.g. Metal) it stays 0: the
+  // grid's refusals are repeated ticks or intended decimation. On the wall
+  // pacer (raw path, an encoder timed by the destination fps) the count below
+  // the Program rate includes intended decimation; at the Program rate every
+  // refusal is a frame that never reached the encoder.
+  const decimationNote = TARGET_FPS < PROGRAM_FPS
+    ? `, wall pacer only; there it includes intended decimation below the ${PROGRAM_FPS}fps Program rate`
+    : ", wall pacer only";
+  console.log(`stage counts  : framesSent=${show(lastStageCounters.framesSent)} ` +
+              `received=${show(receivedFrames)} coalesced=${show(lastStageCounters.coalescedFrames)} ` +
+              `pacerRejected=${show(lastStageCounters.framesPacerRejected)} ` +
+              `(destination ${TARGET_FPS}fps${decimationNote}) ` +
+              `droppedSyncs=${show(lastStageCounters.droppedSyncs)} ` +
+              `retryCount=${show(lastStageCounters.retryCount)} (diagnostic, not gated)`);
+}
 // One row per poll: everything the slow-sink assertions are decided from.
 const samples = [];
 let maxMuxInputPackets = 0;
@@ -777,8 +799,18 @@ try {
       exporting: !!evidence.encoderExport?.exporting,
       status: senderSnapshot?.status ?? "none",
       framesSent: Number(senderSnapshot?.framesSent ?? 0),
+      // The two stream stages that used to lose frames with no counter
+      // (docs/superpowers/specs/2026-11-27-mac-program-buffer-design.md s3).
+      // Printed beside framesSent and the received count; never gated.
+      // null = the core does not publish the counter (older build).
+      coalescedFrames: evidence.videoOutput?.coalescedFrames ?? null,
+      framesPacerRejected: senderSnapshot?.framesPacerRejected ?? null,
       bp: senderSnapshot?.backpressure ?? null,
     };
+    lastStageCounters = { coalescedFrames: row.coalescedFrames, framesPacerRejected: row.framesPacerRejected,
+                          framesSent: row.framesSent,
+                          droppedSyncs: senderSnapshot?.asyncWorker?.droppedSyncs ?? null,
+                          retryCount: senderSnapshot?.retryCount ?? null };
     samples.push(row);
 
     if (senderSnapshot) {
@@ -796,7 +828,9 @@ try {
           `entered=${bp.enteredCount} discards=${bp.discardEvents} dropped=${bp.discardedChunks} reason=${bp.lastReason}}`
         : " bp{absent}";
       console.log(`sender        : status=${senderSnapshot.status} health=${senderSnapshot.destinationHealth ?? "?"} ` +
-                  `frames=${frames} exportDiv=${row.exportDivisor} shed=${row.shedFrames}${bpText}` +
+                  `frames=${frames} coalesced=${row.coalescedFrames ?? "n/a"} ` +
+                  `pacerRejected=${row.framesPacerRejected ?? "n/a"} ` +
+                  `exportDiv=${row.exportDivisor} shed=${row.shedFrames}${bpText}` +
                   `${senderSnapshot.warning ? ` warning=${senderSnapshot.warning}` : ""}`);
     }
 
@@ -1040,6 +1074,7 @@ if (size < 10000) {
     if (frames > 0 && durationSec > 1) {
       const fps = frames / durationSec;
       console.log(`received rate : ${fps.toFixed(1)}fps of ${TARGET_FPS} (${frames} frames / ${durationSec.toFixed(2)}s)`);
+      printStageCounters(frames);
       // A DELIBERATELY slow sink is expected to receive less than realtime —
       // that is the whole experiment. Gating it here would fail the run for
       // doing exactly what it was asked to do.
@@ -1054,6 +1089,7 @@ if (size < 10000) {
       }
     } else {
       console.log("received rate : not measurable (short or unseekable capture)");
+      printStageCounters(null);
       if (!slowSink) failures.push(forceRaw
         ? "raw fallback: could not measure a received frame rate — it did not stream"
         : "could not measure received frame rate");
