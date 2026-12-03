@@ -180,10 +180,12 @@ bool gpuDone(Rig& rig, std::uint64_t completions) {
   return MetalProgramBufferTestAccess::waitForCompletions(*rig.buffer, completions, kGpuTimeoutMs);
 }
 
-// Advance the clock to `ns` and wait until the delivery thread has delivered `delivered` frames.
+// Advance the clock to `ns` and wait until the delivery thread has delivered
+// EXACTLY `delivered` frames (time does not move again, so the count cannot run on).
 bool advanceAndDeliver(Rig& rig, std::int64_t ns, std::uint64_t delivered) {
   rig.clock->advanceTo(ns);
-  return eventually([&] { return rig.buffer->diagnostics().delivered >= delivered; });
+  return eventually([&] { return rig.buffer->diagnostics().delivered >= delivered; }) &&
+         rig.buffer->diagnostics().delivered == delivered;
 }
 
 // Releases a held GPU gate however the test exits (an assertion throws).
@@ -382,6 +384,34 @@ TEST(MetalProgramBuffer, StopIsBoundedByOneWaiterReturn) {
   ASSERT_EQ(stopped.wait_for(std::chrono::seconds(5)), std::future_status::ready)
       << "stop did not complete after the delivery thread's wait returned";
   EXPECT_EQ(rig.clock->waitsReturned(), returnedBefore + 1) << "stop needed more than one waiter return";
+}
+
+// REAL-TIME (ctest label `realtime`): the end-to-end path the manual-clock tests
+// replace, with the production steady waiter, the real clock and real GPU timing.
+// It is the only buffer test that would catch a bug in real deadline waiting.
+// A slow (paravirtual) GPU misses these deadlines, so CI excludes it; the
+// release ctest runs it.
+TEST(MetalProgramBuffer, RealClockDeliversOnSchedule) {
+  Rig rig;
+  if (!makeRigWith(rig, 3, corevideo::core::makeSteadyDeliveryWaiter())) return;
+  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  for (int s = 0; s < 6; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  for (int i = 0; i < 6; ++i) {
+    ProgramFrame f;
+    ASSERT_TRUE(rig.buffer->take(f, 200)) << "take " << i;
+    const auto deadline = expectedDeadline(anchor, i, 3);
+    EXPECT_EQ(f.deliverySequence, i + 1) << "take " << i;
+    EXPECT_EQ(f.productionSlot, i) << "take " << i;
+    EXPECT_EQ(f.programTick, i + 1) << "take " << i;
+    EXPECT_EQ(f.timelineTimestamp100ns, deadline / 100) << "take " << i;
+    EXPECT_TRUE((f.deliveredAt100ns + 1) * 100 > deadline) << "take " << i << " delivered early";
+    EXPECT_EQ(f.sharedTexture.iosurfaceId, 0u);
+    EXPECT_TRUE(f.gpuOwner != nullptr);
+  }
+  rig.buffer->stop();
+  const auto d = rig.buffer->diagnostics();
+  EXPECT_EQ(d.delivered, 6u);
+  EXPECT_EQ(d.underruns, 0u);
 }
 
 // REAL-TIME MEASUREMENT (ctest label `realtime`): with the production cap and a

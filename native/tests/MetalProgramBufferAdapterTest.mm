@@ -196,10 +196,12 @@ bool gpuDone(ICompositor& c, std::uint64_t completions) {
   return buffer && MetalProgramBufferTestAccess::waitForCompletions(*buffer, completions, kGpuTimeoutMs);
 }
 
-// Advance to `ns` and wait until the delivery thread has delivered `delivered` frames.
+// Advance to `ns` and wait until the delivery thread has delivered EXACTLY
+// `delivered` frames (time does not move again, so the count cannot run on).
 bool advanceAndDeliver(ICompositor& c, ManualDeliveryClock& clock, std::int64_t ns, std::uint64_t delivered) {
   clock.advanceTo(ns);
-  return eventually([&] { return c.programBufferDiagnostics().delivered >= delivered; });
+  return eventually([&] { return c.programBufferDiagnostics().delivered >= delivered; }) &&
+         c.programBufferDiagnostics().delivered == delivered;
 }
 
 #define COMPOSITOR_OR_SKIP(var) \
@@ -299,6 +301,40 @@ TEST(MetalProgramBufferAdapter, GateOnDeliversRenderedSlotsOnTheScheduleTimeline
   // encoder ring is untouched under the gate.
   EXPECT_FALSE(c->encoderExporting());
   EXPECT_EQ(c->encoderExportShedFrames(), 0);
+}
+
+// REAL-TIME (ctest label `realtime`): the gate-on path end to end with the real
+// makeProgramDeliveryWaiter() (no test factory), the real clock and real GPU
+// timing. CI excludes it (a paravirtual GPU misses real deadlines); the release
+// ctest runs it.
+TEST(MetalProgramBufferAdapter, RealClockDeliversRenderedSlotsOnSchedule) {
+  GateEnvGuard env;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(2);
+  ASSERT_EQ(c->programBufferFrames(), 2);
+  c->prepareProgramBuffer(1920, 1080);
+  ASSERT_EQ(c->programBufferDiagnostics().status, "priming");
+  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  std::vector<ProgramFrame> taken;
+  ProgramFrame pending;
+  for (int s = 0; s < 8; ++s) {
+    sleepUntilNs(anchor + periodsNs(s));  // capacity 7: render each slot at its production time
+    const auto frame = renderTimed(*c, plainPlan("real-clock"), s, anchor);
+    ASSERT_TRUE(frame.gpuComposed) << "slot " << s;
+    while (c->takeDeliveredProgramFrame(pending, 0)) taken.push_back(pending);
+  }
+  while (taken.size() < 8 && c->takeDeliveredProgramFrame(pending, 500)) taken.push_back(pending);
+  ASSERT_EQ(taken.size(), 8u);
+  for (int s = 0; s < 8; ++s) {
+    const ProgramFrame& f = taken[static_cast<std::size_t>(s)];
+    EXPECT_EQ(f.productionSlot, s) << "take " << s;
+    EXPECT_EQ(f.timelineTimestamp100ns, (anchor + periodsNs(s + 2)) / 100) << "take " << s;
+  }
+  c->stopProgramDelivery();
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.delivered, 8u);
+  EXPECT_EQ(d.underruns, 0u);
 }
 
 TEST(MetalProgramBufferAdapter, DeliveredPacketCarriesTheRenderedFramesHealthWarningsAndEvidence) {

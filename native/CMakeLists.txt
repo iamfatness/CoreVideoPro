@@ -1352,6 +1352,10 @@ if(BUILD_TESTING)
     # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
     # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
     # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
+    # The two RealClockDelivers... cases are the Program buffer's only end-to-end
+    # runs on the production steady waiter, real clock and real GPU timing (buffer,
+    # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
+    # rules on a manual clock. A paravirtual GPU misses real 60 Hz deadlines.
     set(COREVIDEO_REALTIME_TEST_FILTER
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
@@ -1363,7 +1367,9 @@ if(BUILD_TESTING)
       ":AvfProgramTail.AudioStalledBeforeStopIsPaddedWithSilenceNotCut"
       ":AvfProgramTail.IsoVideoStalledBeforeStopIsHeldToItsAudioEnd"
       ":MetalCompositor.VcamTapDeliversEveryRenderedFrame"
-      ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap")
+      ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap"
+      ":MetalProgramBuffer.RealClockDeliversOnSchedule"
+      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on
