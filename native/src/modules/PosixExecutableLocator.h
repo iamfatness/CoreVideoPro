@@ -143,9 +143,8 @@ inline std::string resolveFfmpeg(const FfmpegSearch& search) {
     const auto roots = search.trustedRoots.value_or(
         shipped::trustedHelperRoots(search.executableDirectory.string(), search.realpath));
     const auto accept = [&](const std::string& directory) {
-      if (!shipped::acceptHelperPath(directory.c_str(), true, roots, search.realpath).empty()) {
-        directories.emplace_back(directory);
-      }
+      const auto real = shipped::acceptHelperPath(directory.c_str(), true, roots, search.realpath);
+      if (!real.empty()) directories.emplace_back(real);
     };
     accept(search.configuredDirectory);
     for (const char* variable : {"COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_FFMPEG_DIR", "FFMPEG_BIN_DIR"}) {
@@ -155,9 +154,9 @@ inline std::string resolveFfmpeg(const FfmpegSearch& search) {
     if (!search.executableDirectory.empty()) directories.push_back(search.executableDirectory);
     for (const auto& directory : directories) {
       const auto candidate = directory / name;
-      if (isExecutableFile(candidate) && shipped::insideTrustedRoots(candidate.string(), roots, search.realpath)) {
-        return candidate.string();
-      }
+      if (!isExecutableFile(candidate)) continue;
+      // The real path that was checked is what the caller spawns (see resolvedInsideTrustedRoots).
+      if (const auto real = shipped::resolvedInsideTrustedRoots(candidate.string(), roots, search.realpath)) return *real;
     }
     return {};
   }
@@ -179,6 +178,7 @@ inline std::string resolveFfmpeg(const FfmpegSearch& search) {
 // A helper executable path from the environment (COREVIDEO_ZOOM_ENGINE_PATH, COREVIDEO_CHILD_GUARD_PATH,
 // COREVIDEO_PLUGIN_HOST_PATH): unchanged in a developer build; in a shipped build only inside this
 // core's trusted roots (its directory, its .app, the pkg app), else "" (= not configured).
+// Shipped: the value's REAL path (what the caller must spawn), when it lies inside the roots.
 inline std::string acceptHelperEnvironmentPath(const char* value, bool shippedBuild = shipped::kShippedBuild) {
   if (!shippedBuild) return (value != nullptr) ? std::string(value) : std::string();
   return shipped::acceptHelperPath(value, true, shipped::trustedHelperRoots(currentExecutableDirectory().string()));

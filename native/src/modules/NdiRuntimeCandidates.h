@@ -16,6 +16,7 @@
 #if !defined(_WIN32)
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,14 +33,15 @@ namespace corevideo::modules {
 // sender reports runtime-missing with the sentence below.
 inline std::vector<std::string> ndiLibraryCandidates(
     const std::function<const char*(const char*)>& getenv, bool shippedBuild = shipped::kShippedBuild,
-    const std::function<bool(const std::string&)>& trusted = [](const std::string& path) {
-      return shipped::trustedSystemLibrary(path);
+    const std::function<std::optional<std::string>(const std::string&)>& trusted = [](const std::string& path) {
+      return shipped::trustedSystemLibraryPath(path);
     }) {
   std::vector<std::string> candidates;
 #if defined(__APPLE__)
   if (shippedBuild) {
     for (const char* path : {"/usr/local/lib/libndi.dylib", "/Library/NDI SDK for Apple/lib/macOS/libndi.dylib"}) {
-      if (trusted(path)) candidates.push_back(path);
+      // The RESOLVED path that passed the ownership check is what gets dlopened.
+      if (const auto real = trusted(path)) candidates.push_back(*real);
     }
     return candidates;
   }

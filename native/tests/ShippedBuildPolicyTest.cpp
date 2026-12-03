@@ -2,6 +2,7 @@
 // (modules/ShippedBuildPolicy.h). Every rule is tested on BOTH settings in every build: the setting
 // is a parameter, and the build flag only picks its default.
 #include "modules/NdiRuntimeCandidates.h"
+#include "modules/PosixChildProcess.h"
 #include "modules/PosixExecutableLocator.h"
 #include "modules/ShippedBuildPolicy.h"
 
@@ -132,7 +133,7 @@ TEST(ShippedBuildPolicy, ATrustedLibraryIsCheckedAsNamedAndAsResolved) {
 #if defined(__APPLE__)
 TEST(ShippedBuildPolicy, NdiCandidatesDeveloperSettingIsUnchanged) {
   FakeEnv env{{{"NDI_RUNTIME_DIR", "/tmp/evil"}}};
-  const auto candidates = ndiLibraryCandidates(env, /*shipped=*/false, [](const std::string&) { return false; });
+  const auto candidates = ndiLibraryCandidates(env, /*shipped=*/false, [](const std::string&) -> std::optional<std::string> { return std::nullopt; });
   const std::vector<std::string> expected = {"/tmp/evil/libndi.dylib", "/usr/local/lib/libndi.dylib",
                                              "/Library/NDI SDK for Apple/lib/macOS/libndi.dylib", "libndi.dylib"};
   EXPECT_EQ(candidates, expected) << "developer: environment, install locations, the bare leaf name";
@@ -142,7 +143,7 @@ TEST(ShippedBuildPolicy, NdiCandidatesShippedSettingTrustsOnlyRootLockedInstalls
   FakeEnv env{{{"NDI_RUNTIME_DIR", "/tmp/evil"}, {"NDI_RUNTIME_DIR_V5", "/tmp/evil"}, {"NDI_RUNTIME_DIR_V6", "/tmp/evil"}}};
   auto tree = rootOwnedNdiTree();
   const auto trusted = [&](const std::string& path) {
-    return shipped::trustedSystemLibrary(path, tree.lstat(), tree.realpath());
+    return shipped::trustedSystemLibraryPath(path, tree.lstat(), tree.realpath());
   };
   const std::vector<std::string> both = {"/usr/local/lib/libndi.dylib", "/Library/NDI SDK for Apple/lib/macOS/libndi.dylib"};
   EXPECT_EQ(ndiLibraryCandidates(env, /*shipped=*/true, trusted), both)
@@ -150,9 +151,9 @@ TEST(ShippedBuildPolicy, NdiCandidatesShippedSettingTrustsOnlyRootLockedInstalls
   tree.nodes["/usr/local"] = {501, kDir};  // e.g. an Intel Homebrew /usr/local
   EXPECT_EQ(ndiLibraryCandidates(env, true, trusted),
             std::vector<std::string>{"/Library/NDI SDK for Apple/lib/macOS/libndi.dylib"});
-  EXPECT_TRUE(ndiLibraryCandidates(env, true, [](const std::string&) { return false; }).empty())
+  EXPECT_TRUE(ndiLibraryCandidates(env, true, [](const std::string&) -> std::optional<std::string> { return std::nullopt; }).empty())
       << "nothing trusted: no candidate, so NDI reports runtime-missing";
-  for (const auto& candidate : ndiLibraryCandidates(env, true, [](const std::string&) { return true; })) {
+  for (const auto& candidate : ndiLibraryCandidates(env, true, [](const std::string& p) -> std::optional<std::string> { return p; })) {
     EXPECT_EQ(candidate.front(), '/') << "shipped never tries a leaf name: " << candidate;
   }
 }
@@ -258,4 +259,65 @@ TEST(ShippedBuildPolicy, TheBuildFlagOnlyPicksTheDefault) {
 #else
   EXPECT_FALSE(shipped::kShippedBuild);
 #endif
+}
+
+// The path that was CHECKED is the path that runs: every accepting function returns the resolved real
+// path, never the original value (a symlink swapped after the check cannot redirect the exec).
+TEST(ShippedBuildPolicy, TheResolvedPathIsReturnedNeverTheLink) {
+  TempTree temp;
+  const auto resources = temp.root / "CoreVideo Pro.app/Contents/Resources";
+  const auto engine = temp.file("CoreVideo Pro.app/Contents/Resources/corevideo-zoom-engine");
+  const auto outside = temp.file("evil/engine");
+  fs::create_symlink(engine, resources / "engine-link");
+  fs::create_symlink(outside, resources / "outside-link");
+  const auto roots = shipped::trustedHelperRoots(resources.string());
+  const auto viaLink = (resources / "engine-link").string();
+  EXPECT_EQ(shipped::acceptHelperPath(viaLink.c_str(), true, roots), engine.string())
+      << "a link inside pointing inside returns the TARGET's real path, not the link";
+  EXPECT_EQ(shipped::resolvedInsideTrustedRoots(viaLink, roots), std::optional<std::string>(engine.string()));
+  EXPECT_EQ(shipped::acceptHelperPath((resources / "outside-link").c_str(), true, roots), "")
+      << "a link inside pointing outside is refused";
+  // ffmpeg: the returned (= spawned) path is the real one.
+  const auto realFfmpeg = temp.file("CoreVideo Pro.app/Contents/Resources/bin/ffmpeg");
+  fs::create_symlink(realFfmpeg, resources / "ffmpeg");
+  posix_exec::FfmpegSearch search;
+  search.getenv = [](const char*) -> const char* { return nullptr; };
+  search.executableDirectory = resources;
+  search.shipped = true;
+  EXPECT_EQ(posix_exec::resolveFfmpeg(search), realFfmpeg.string()) << "the spawned ffmpeg is the checked real file";
+}
+
+TEST(ShippedBuildPolicy, NdiDlopensTheResolvedPathThatPassedTheOwnershipCheck) {
+  auto tree = rootOwnedNdiTree();
+  tree.nodes["/usr/local/lib/libndi.dylib"] = {0, kLink};
+  tree.nodes["/usr/local/lib/libndi.6.dylib"] = {0, kFile};
+  tree.links["/usr/local/lib/libndi.dylib"] = "/usr/local/lib/libndi.6.dylib";
+  EXPECT_EQ(shipped::trustedSystemLibraryPath("/usr/local/lib/libndi.dylib", tree.lstat(), tree.realpath()),
+            std::optional<std::string>("/usr/local/lib/libndi.6.dylib"));
+#if defined(__APPLE__)
+  const auto candidates = ndiLibraryCandidates(FakeEnv{}, true, [&](const std::string& path) {
+    return shipped::trustedSystemLibraryPath(path, tree.lstat(), tree.realpath());
+  });
+  ASSERT_FALSE(candidates.empty());
+  EXPECT_EQ(candidates.front(), "/usr/local/lib/libndi.6.dylib") << "the dlopen candidate is the resolved file, not the link";
+#endif
+}
+
+// The seam: the child guard posix_spawn receives is resolveChildGuard()'s return (PosixChildProcess.h).
+TEST(ShippedBuildPolicy, TheChildGuardSpawnedIsTheResolvedPathInsideTheCoreDirectory) {
+  const auto exeDir = posix_exec::currentExecutableDirectory();
+  ASSERT_FALSE(exeDir.empty());
+  const auto real = exeDir / "corevideo-child-guard";
+  ASSERT_TRUE(posix_exec::isExecutableFile(real)) << "the build puts corevideo-child-guard beside the test binary";
+  const auto link = exeDir / "cvp-shipped-policy-guard-link";
+  std::error_code ignored;
+  fs::remove(link, ignored);
+  fs::create_symlink(real, link);
+  ::setenv("COREVIDEO_CHILD_GUARD_PATH", link.c_str(), 1);
+  EXPECT_EQ(posix_child::resolveChildGuard(/*shippedBuild=*/true), fs::canonical(real).string()) << "shipped: the real path, not the link";
+  EXPECT_EQ(posix_child::resolveChildGuard(/*shippedBuild=*/false), link.string()) << "developer: unchanged";
+  ::setenv("COREVIDEO_CHILD_GUARD_PATH", "/bin/sh", 1);
+  EXPECT_EQ(posix_child::resolveChildGuard(true), "") << "shipped: outside the core's directory is refused";
+  ::unsetenv("COREVIDEO_CHILD_GUARD_PATH");
+  fs::remove(link, ignored);
 }

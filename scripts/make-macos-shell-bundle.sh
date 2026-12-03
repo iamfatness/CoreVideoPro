@@ -74,12 +74,6 @@ if [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] || [ -n "${COREVIDEO_RELEASE_T
     echo "==== TEST RUN: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized ====" >&2
 fi
 . scripts/macos-notarize-lib.sh
-if [ -n "$NOTARIZE_PROFILE" ]; then
-    # Before anything is assembled or signed: a missing profile, a locked
-    # keychain, an unaccepted Apple agreement or no network stop here.
-    PROFILE="$NOTARIZE_PROFILE"
-    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
-fi
 APP="${COREVIDEO_APP_OUT:-mac-shell/.build/CoreVideo Pro.app}"
 mkdir -p "$(dirname "$APP")"
 BIN="${COREVIDEO_SHELL_BIN:-mac-shell/.build/release/CoreVideoProShell}"
@@ -123,6 +117,13 @@ if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
     PRE_SIGN_GATE="${TEST_GATE:-scripts/check-macos-no-build-paths.sh}"
 else
     echo "note: ad-hoc developer bundle of $BIN; not a release build (scripts/release-macos.sh makes releases)"
+fi
+# After the shipped-configuration guard (a developer build is refused before any network call):
+if [ -n "$NOTARIZE_PROFILE" ]; then
+    # Before anything is assembled or signed: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network stop here.
+    PROFILE="$NOTARIZE_PROFILE"
+    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
 fi
 if [ "$SIGN_ID" != "-" ]; then
     # A Developer ID build without its profiles would sign restricted

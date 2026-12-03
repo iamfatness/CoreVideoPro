@@ -76,14 +76,21 @@ inline bool rootLockedChain(const std::string& path, const LstatFn& lstatFn) {
 }
 
 // A library a shipped core may dlopen: absolute, root-locked as named AND as resolved, and the
-// resolved file is a regular file.
+// resolved file is a regular file. Returns the RESOLVED path, which is what the caller must dlopen: the
+// path that was checked, never the original name (a link could be swapped after the check).
+inline std::optional<std::string> trustedSystemLibraryPath(const std::string& path, const LstatFn& lstatFn = systemLstat,
+                                                           const RealpathFn& realpathFn = systemRealpath) {
+  if (!rootLockedChain(path, lstatFn)) return std::nullopt;
+  const auto real = realpathFn(path);
+  if (!real || !rootLockedChain(*real, lstatFn)) return std::nullopt;
+  const auto leaf = lstatFn(*real);
+  if (!leaf || !S_ISREG(leaf->mode)) return std::nullopt;
+  return real;
+}
+
 inline bool trustedSystemLibrary(const std::string& path, const LstatFn& lstatFn = systemLstat,
                                  const RealpathFn& realpathFn = systemRealpath) {
-  if (!rootLockedChain(path, lstatFn)) return false;
-  const auto real = realpathFn(path);
-  if (!real || !rootLockedChain(*real, lstatFn)) return false;
-  const auto leaf = lstatFn(*real);
-  return leaf && S_ISREG(leaf->mode);
+  return trustedSystemLibraryPath(path, lstatFn, realpathFn).has_value();
 }
 
 inline constexpr const char* kInstalledCoreDirectory = "/Library/Application Support/CoreVideo Pro";
@@ -111,29 +118,40 @@ inline std::vector<std::string> trustedHelperRoots(const std::string& executable
   return roots;
 }
 
-// True when `path` resolves (symlinks followed) to somewhere at or below one of `roots`. A path that
-// does not resolve (missing) is never inside.
-inline bool insideTrustedRoots(const std::string& path, const std::vector<std::string>& roots,
-                               const RealpathFn& realpathFn = systemRealpath) {
-  if (path.empty()) return false;
+// The REAL path of `path` (symlinks followed) when it lies at or below one of `roots`, else nullopt. A
+// path that does not resolve (missing) is never inside. Callers spawn the returned real path, never the
+// original value, so what runs is what was checked.
+//
+// The remaining window, stated honestly: between this check and the exec a component of the real path
+// could still be replaced, but only by someone who can write inside a trusted root (root, or the owner of
+// the app bundle / build folder). For a signed app in /Applications installed by the pkg that is root,
+// which is outside this threat model (a local process setting environment variables).
+inline std::optional<std::string> resolvedInsideTrustedRoots(const std::string& path, const std::vector<std::string>& roots,
+                                                             const RealpathFn& realpathFn = systemRealpath) {
+  if (path.empty()) return std::nullopt;
   const auto real = realpathFn(path);
-  if (!real) return false;
+  if (!real) return std::nullopt;
   for (const auto& root : roots) {
     if (root.empty()) continue;
-    if (*real == root) return true;
+    if (*real == root) return real;
     const std::string prefix = root.back() == '/' ? root : root + "/";
-    if (real->compare(0, prefix.size(), prefix) == 0) return true;
+    if (real->compare(0, prefix.size(), prefix) == 0) return real;
   }
-  return false;
+  return std::nullopt;
+}
+
+inline bool insideTrustedRoots(const std::string& path, const std::vector<std::string>& roots,
+                               const RealpathFn& realpathFn = systemRealpath) {
+  return resolvedInsideTrustedRoots(path, roots, realpathFn).has_value();
 }
 
 // A helper path from the environment or a command: unchanged in a non-shipped build; in a shipped
-// build only when it lies inside the trusted roots, else "" (the caller's "not configured").
+// build its REAL path when that lies inside the trusted roots, else "" (the caller's "not configured").
 inline std::string acceptHelperPath(const char* value, bool shipped, const std::vector<std::string>& roots,
                                     const RealpathFn& realpathFn = systemRealpath) {
   if (value == nullptr || value[0] == '\0') return {};
   if (!shipped) return value;
-  return insideTrustedRoots(value, roots, realpathFn) ? std::string(value) : std::string();
+  return resolvedInsideTrustedRoots(value, roots, realpathFn).value_or(std::string());
 }
 
 }  // namespace corevideo::modules::shipped
