@@ -766,33 +766,56 @@ TEST(ProgramBufferSchedule, AnEarlyReadyAfterTheDeadlineKeepsItsTimeThroughSubmi
 }
 
 // Task 6 (resize): a replacement buffer takes over the slots its stopped
-// predecessor never decided. They are counted once, by the replacement, as
-// GenerationChange misses; the refusals were already counted by the old buffer.
-TEST(ProgramBufferSchedule, InheritedSlotsAreGenerationChangeMissesOfTheReplacement) {
+// predecessor never decided. Each is counted once, by the replacement, under
+// the reason it was lost for; the refusals were already counted by the old buffer.
+TEST(ProgramBufferSchedule, InheritedSlotsKeepTheReasonTheyWereLostFor) {
   ProgramBufferSchedule s(3, 8);
-  s.inheritGenerationChange(2, 3, 1000);
+  const ProgramLostSlot lost[] = {{2, ProgramMissReason::GenerationChange}, {4, ProgramMissReason::NoCapacity}};
+  s.inheritLostSlots(2, 1000, lost, 2);
   ASSERT_TRUE(s.nextUndecidedSlot().has_value());
   EXPECT_EQ(*s.nextUndecidedSlot(), 2);
-  readyAt(s, 4, 1);
+  readyAt(s, 5, 1);
   auto d = s.decide(83'334'334, 1);  // deadline of slot 2
   ASSERT_EQ(d.kind, K::Miss);
   EXPECT_EQ(d.reason, ProgramMissReason::GenerationChange);
-  d = s.decide(100'001'000, 1);  // slot 3
+  d = s.decide(100'001'000, 1);  // slot 3: never offered (a render overrun)
   ASSERT_EQ(d.kind, K::Miss);
-  EXPECT_EQ(d.reason, ProgramMissReason::GenerationChange);
+  EXPECT_EQ(d.reason, ProgramMissReason::NeverProduced);
   d = s.decide(116'667'667, 1);  // slot 4
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::NoCapacity);
+  d = s.decide(133'334'334, 1);  // slot 5
   ASSERT_EQ(d.kind, K::Deliver);
   const auto c = s.counters();
-  EXPECT_EQ(c.misses[r(ProgramMissReason::GenerationChange)], 2u);
-  EXPECT_EQ(c.underruns, 2u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::GenerationChange)], 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NeverProduced)], 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NoCapacity)], 1u);
+  EXPECT_EQ(c.underruns, 3u);
   EXPECT_EQ(c.refusals[a(ProgramAdmitRefusal::GenerationChange)], 0u) << "the old buffer counted the refusals";
   EXPECT_EQ(c.overflows, 0u);
 }
-TEST(ProgramBufferSchedule, InheritingNoSlotsLeavesTheTimelineToTheFirstAdmission) {
+TEST(ProgramBufferSchedule, LostAtStopListsUndecidedFramesAndRefusalsAheadButNotSkippedSlots) {
   ProgramBufferSchedule s(3, 8);
-  s.inheritGenerationChange(5, 4, 1000);
+  readyAt(s, 0, 1);
+  ASSERT_EQ(s.decide(50'001'000, 1).kind, K::Deliver);   // slot 0 delivered: not lost
+  const auto t1 = s.admit(1, 1000).ticket;                // admitted, undecided: lost to the stop
+  s.submitted(t1, 2, 0);
+  s.refuse(2, ProgramAdmitRefusal::GenerationChange);     // refused, ahead: lost
+  // slot 3 never offered: not listed
+  s.refuse(4, ProgramAdmitRefusal::GenerationChange);
+  ProgramLostSlot out[16];
+  EXPECT_EQ(s.lostAtStop(out, 16), 0u) << "nothing is lost before stop()";
+  s.stop();
+  const auto n = s.lostAtStop(out, 16);
+  ASSERT_EQ(n, 3u);
+  EXPECT_EQ(out[0].slot, 1); EXPECT_EQ(out[0].reason, ProgramMissReason::GenerationChange);
+  EXPECT_EQ(out[1].slot, 2); EXPECT_EQ(out[1].reason, ProgramMissReason::GenerationChange);
+  EXPECT_EQ(out[2].slot, 4); EXPECT_EQ(out[2].reason, ProgramMissReason::GenerationChange);
+}
+TEST(ProgramBufferSchedule, InheritingFromNoSlotLeavesTheTimelineToTheFirstAdmission) {
+  ProgramBufferSchedule s(3, 8);
+  s.inheritLostSlots(-1, 1000, nullptr, 0);
   EXPECT_FALSE(s.nextUndecidedSlot().has_value());
-  EXPECT_FALSE(s.nextDeadlineNs().has_value());
   readyAt(s, 5, 1);
   EXPECT_EQ(*s.nextUndecidedSlot(), 5);
 }

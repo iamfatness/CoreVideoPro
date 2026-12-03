@@ -48,6 +48,13 @@ class MetalProgramBufferTestAccess {
   static std::uint64_t lateHandlerRuns();
   // The lines this buffer logged (failure, stop quarantine), in order, and the
   // thread that logged the last one.
+  // The delivery thread pauses after its next Deliver decision, before it
+  // publishes the frame, until the returned function runs. publishHeld() is
+  // true while it is paused there.
+  static std::function<void()> holdNextPublish(MetalProgramBuffer&);
+  static bool publishHeld(MetalProgramBuffer&);
+  // Process-wide: successful MetalProgramBuffer::create calls.
+  static std::uint64_t buffersCreated();
   static std::vector<std::string> logLines(MetalProgramBuffer&);
   static std::thread::id lastLogThread(MetalProgramBuffer&);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);

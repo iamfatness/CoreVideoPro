@@ -44,6 +44,8 @@ constexpr auto kStopGpuWait = std::chrono::seconds(2);
 // Test observation: completion handlers that ran after their buffer's stop()
 // had returned (MetalProgramBufferTestAccess::lateHandlerRuns).
 std::atomic<std::uint64_t> g_lateHandlerRuns{0};
+// Test observation: successful create() calls (MetalProgramBufferTestAccess::buffersCreated).
+std::atomic<std::uint64_t> g_buffersCreated{0};
 
 struct UnfairLockGuard {
   explicit UnfairLockGuard(os_unfair_lock& l) : lock(l) { os_unfair_lock_lock(&lock); }
@@ -113,6 +115,8 @@ struct MetalProgramBuffer::Shared {
   id<MTLSharedEvent> holdEvent = nil;         // test seam, one-shot
   id<MTLBuffer> holdScratch = nil;            // test seam: the gated work's target
   std::int64_t retainOnDeliverSlot = -1;      // test seam
+  std::atomic<bool> holdPublish{false};       // test seam: delivery thread pauses after a Deliver decision
+  std::atomic<bool> publishHeld{false};       // test seam: it is paused there
   ProgramTicket displayTicket;                // test seam: the Display-leased ticket
 
   // ---- command buffers committed with a handler that has not run yet ----
@@ -120,6 +124,7 @@ struct MetalProgramBuffer::Shared {
   std::condition_variable flightCv;
   int inFlight = 0;
   bool stopWaited = false;               // finishStop's GPU wait ran (guarded by flightMutex)
+  int quarantined = 0;                   // in flight when that wait gave up (guarded by flightMutex)
   std::atomic<bool> stopReturned{false};  // finishStop has returned at least once
 
   // ---- log lines this buffer emitted (never on the delivery thread) ----
@@ -290,6 +295,7 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
   buffer->config_.depth = depth;
   buffer->delivery_ = std::thread([raw = buffer.get()] { raw->deliveryLoop(); });
   buffer->deliveryId_ = buffer->delivery_.get_id();
+  g_buffersCreated.fetch_add(1, std::memory_order_relaxed);
   return buffer;
 }
 
@@ -431,18 +437,48 @@ void MetalProgramBuffer::refuseSlot(std::int64_t productionSlot) {
   if (wake) waiter_->wake();
 }
 
-void MetalProgramBuffer::inheritFromPredecessor(std::int64_t firstSlot, std::int64_t lastSlot, std::int64_t anchorNs,
+void MetalProgramBuffer::inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs,
+                                                const core::ProgramLostSlot* lost, std::size_t lostCount,
                                                 std::uint64_t deliverySequenceBase) {
   auto& s = *shared_;
   bool wake = false;
   {
     UnfairLockGuard guard(s.lock);
     s.sequenceBase = deliverySequenceBase;
-    s.schedule.inheritGenerationChange(firstSlot, lastSlot, anchorNs);
+    s.schedule.inheritLostSlots(firstSlot, anchorNs, lost, lostCount);
     wake = s.deliveryIdle;  // the timeline may exist now: leave the idle wait
     s.deliveryIdle = false;
   }
   if (wake) waiter_->wake();
+}
+
+std::size_t MetalProgramBuffer::lostAtStop(core::ProgramLostSlot* out, std::size_t max) const {
+  UnfairLockGuard guard(shared_->lock);
+  return shared_->schedule.lostAtStop(out, max);
+}
+
+int MetalProgramBuffer::quarantinedAtStop() const {
+  std::lock_guard<std::mutex> guard(shared_->flightMutex);
+  return shared_->quarantined;
+}
+
+std::size_t MetalProgramBuffer::drainDelivered(std::vector<modules::ProgramFrame>& out) {
+  auto& s = *shared_;
+  std::vector<Shared::Delivered> entries;
+  {
+    std::lock_guard<std::mutex> guard(s.takeMutex);
+    const int cap = static_cast<int>(s.fifo.size());
+    while (s.fifoCount > 0) {
+      entries.push_back(std::move(s.fifo[static_cast<std::size_t>(s.fifoHead)]));
+      s.fifoHead = (s.fifoHead + 1) % cap;
+      --s.fifoCount;
+    }
+  }
+  for (const auto& entry : entries) {
+    out.emplace_back();
+    s.stamp(out.back(), entry, shared_);
+  }
+  return entries.size();
 }
 
 std::optional<std::int64_t> MetalProgramBuffer::nextUndecidedSlot() const {
@@ -516,6 +552,13 @@ void MetalProgramBuffer::deliveryLoop() {
       case ProgramDecision::Kind::Miss:
         break;  // counters already moved
       case ProgramDecision::Kind::Deliver: {
+        // Test seam only (holdNextPublish): a frame decided before beginStop()
+        // and published after it. Never armed outside native/tests.
+        if (s.holdPublish.load(std::memory_order_acquire)) {
+          s.publishHeld.store(true, std::memory_order_release);
+          while (s.holdPublish.load(std::memory_order_acquire)) std::this_thread::yield();
+          s.publishHeld.store(false, std::memory_order_release);
+        }
         // FIFO entries hold the frame only, never a slot lease (E2).
         Shared::Delivered entry;
         entry.deliverySequence = sequenceBase + decision.deliverySequence;
@@ -648,6 +691,7 @@ void MetalProgramBuffer::finishStop() {
     if (!s.stopWaited) {
       s.stopWaited = true;
       if (!s.flightCv.wait_for(flight, kStopGpuWait, [&] { return s.inFlight == 0; })) quarantined = s.inFlight;
+      s.quarantined = quarantined;
     }
   }
   {
@@ -706,8 +750,22 @@ void MetalProgramBufferTestAccess::failNextCompletion(MetalProgramBuffer& buffer
   buffer.shared_->failNextCompletion.store(true, std::memory_order_release);
 }
 
+std::uint64_t MetalProgramBufferTestAccess::buffersCreated() {
+  return g_buffersCreated.load(std::memory_order_relaxed);
+}
+
 std::uint64_t MetalProgramBufferTestAccess::lateHandlerRuns() {
   return g_lateHandlerRuns.load(std::memory_order_relaxed);
+}
+
+std::function<void()> MetalProgramBufferTestAccess::holdNextPublish(MetalProgramBuffer& buffer) {
+  auto shared = buffer.shared_;
+  shared->holdPublish.store(true, std::memory_order_release);
+  return [shared] { shared->holdPublish.store(false, std::memory_order_release); };
+}
+
+bool MetalProgramBufferTestAccess::publishHeld(MetalProgramBuffer& buffer) {
+  return buffer.shared_->publishHeld.load(std::memory_order_acquire);
 }
 
 std::vector<std::string> MetalProgramBufferTestAccess::logLines(MetalProgramBuffer& buffer) {

@@ -726,7 +726,9 @@ TEST(MetalProgramBuffer, StopWithNothingInFlightNeitherWaitsNorQuarantines) {
 TEST(MetalProgramBuffer, AReplacementContinuesTheSequenceAndCountsInheritedSlots) {
   MANUAL_RIG_OR_SKIP(rig, 2);
   const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
-  rig.buffer->inheritFromPredecessor(3, 4, anchor, 41);
+  const corevideo::core::ProgramLostSlot lost[] = {{3, corevideo::core::ProgramMissReason::GenerationChange},
+                                                   {4, corevideo::core::ProgramMissReason::GenerationChange}};
+  rig.buffer->inheritFromPredecessor(3, anchor, lost, 2, 41);
   ASSERT_TRUE(commitSolid(rig, 5, anchor).has_value());
   ASSERT_TRUE(gpuDone(rig, 1));
   rig.clock->advanceTo(expectedDeadline(anchor, 5, 2));

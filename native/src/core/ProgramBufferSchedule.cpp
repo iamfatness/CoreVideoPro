@@ -24,6 +24,7 @@ ProgramBufferSchedule::ProgramBufferSchedule(int depth, int capacity)
     throw std::invalid_argument("ProgramBufferSchedule: capacity out of range");
   tickets_.resize(static_cast<std::size_t>(capacity));
   refused_.resize(static_cast<std::size_t>(capacity));
+  undecidedAtStop_.reserve(static_cast<std::size_t>(capacity));
 }
 
 ProgramBufferSchedule::Ticket* ProgramBufferSchedule::lookup(const ProgramTicket& t) {
@@ -263,6 +264,15 @@ void ProgramBufferSchedule::failTicket(Ticket* ticket, ProgramFailure reason, st
 
 void ProgramBufferSchedule::stop() {
   if (stopped_) return;
+  // Resize hand-over (lostAtStop): the frames this stop abandons.
+  if (counting()) {
+    for (const auto& ticket : tickets_) {
+      if (ticket.slotDecided) continue;
+      if (ticket.state == State::Admitted || ticket.state == State::Submitted ||
+          ticket.state == State::GpuComplete || ticket.state == State::Ready)
+        undecidedAtStop_.push_back(ticket.slot);
+    }
+  }
   stopped_ = true;
   retireUndecided();
 }
@@ -295,13 +305,26 @@ void ProgramBufferSchedule::refuse(std::int64_t productionSlot, ProgramAdmitRefu
   rememberRefusedSlot(productionSlot, ProgramMissReason::GenerationChange);
 }
 
-void ProgramBufferSchedule::inheritGenerationChange(std::int64_t firstSlot, std::int64_t lastSlot,
-                                                    std::int64_t anchorNs) {
-  if (firstSlot < 0 || lastSlot < firstSlot || anchorNs <= 0 || !counting()) return;
+std::size_t ProgramBufferSchedule::lostAtStop(ProgramLostSlot* out, std::size_t max) const {
+  if (!stopped_ || !out) return 0;
+  std::size_t n = 0;
+  const auto ahead = [&](std::int64_t slot) { return slot >= 0 && (!timeline_ || !timeline_->isExpired(slot)); };
+  for (const auto slot : undecidedAtStop_)
+    if (ahead(slot) && n < max) out[n++] = ProgramLostSlot{slot, ProgramMissReason::GenerationChange};
+  for (const auto& entry : refused_)
+    if (ahead(entry.slot) && n < max) out[n++] = ProgramLostSlot{entry.slot, entry.reason};
+  std::sort(out, out + n, [](const ProgramLostSlot& a, const ProgramLostSlot& b) { return a.slot < b.slot; });
+  return n;
+}
+
+void ProgramBufferSchedule::inheritLostSlots(std::int64_t firstSlot, std::int64_t anchorNs,
+                                             const ProgramLostSlot* slots, std::size_t count) {
+  if (firstSlot < 0 || anchorNs <= 0 || !counting()) return;
   if (!timeline_) timeline_.emplace(depth_, anchorNs, firstSlot);
-  const std::int64_t from = (std::max)(firstSlot, lastSlot - capacity_ + 1);
-  for (std::int64_t slot = from; slot <= lastSlot; ++slot)
-    if (!timeline_->isExpired(slot)) rememberRefusedSlot(slot, ProgramMissReason::GenerationChange);
+  const std::size_t from = count > static_cast<std::size_t>(capacity_) ? count - static_cast<std::size_t>(capacity_) : 0;
+  for (std::size_t i = from; i < count; ++i)
+    if (slots[i].slot >= firstSlot && !timeline_->isExpired(slots[i].slot))
+      rememberRefusedSlot(slots[i].slot, slots[i].reason);
 }
 
 void ProgramBufferSchedule::relabelHostSleep(std::int64_t fromNs, std::int64_t toNs) {

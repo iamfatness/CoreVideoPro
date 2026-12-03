@@ -19,6 +19,16 @@
 //   shared_ptr<Shared>, never the buffer, so a handler that runs after the
 //   buffer is destroyed touches no freed memory.
 //
+// Resize (Task 6): the Metal compositor replaces a buffer whose slot size no
+// longer matches with a new generation prepared off the render thread. The new
+// generation inherits the old one's undecided slots (lostAtStop /
+// inheritFromPredecessor), the consumer still receives every frame the old one
+// delivered (drainDelivered), and a failure in the old generation fails the new
+// one. If the PREPARATION fails, there is no new generation: the Program
+// buffer is failed, and the slots lost in the preparation window (refused as
+// GenerationChange but not yet decided) are never counted as misses, because
+// after a failure nothing is counted (spec 6.11). Their refusals stay counted.
+//
 // Failure (Task 6): a command buffer whose status is not Completed, or the 2 s
 // watchdog, fails the buffer for good: activeFrames 0, status "failed", every
 // admission refused, no automatic rebuild. One line names it,
@@ -41,6 +51,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/ProgramBufferSchedule.h"
 #include "core/ProgramDeliveryClock.h"
@@ -98,11 +109,20 @@ class MetalProgramBuffer {
   // GenerationChange refusal (and, at its deadline, a GenerationChange miss).
   void refuseSlot(std::int64_t productionSlot);
   // Resize, on the REPLACEMENT before its first admission: it takes over the
-  // slots its stopped predecessor never decided (see
-  // ProgramBufferSchedule::inheritGenerationChange) and continues its delivery
-  // sequence, so deliverySequence never restarts across generations.
-  void inheritFromPredecessor(std::int64_t firstSlot, std::int64_t lastSlot, std::int64_t anchorNs,
-                              std::uint64_t deliverySequenceBase);
+  // slots its stopped predecessor will never decide (the predecessor's
+  // lostAtStop(), see ProgramBufferSchedule::inheritLostSlots), starting its
+  // timeline at firstSlot, and continues its delivery sequence, so
+  // deliverySequence never restarts across generations.
+  void inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs, const core::ProgramLostSlot* lost,
+                              std::size_t lostCount, std::uint64_t deliverySequenceBase);
+  // After beginStop(): the slots this buffer will never decide but had a stake in.
+  std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
+  // After finishStop(): the command buffers it gave up waiting for (0 if none).
+  int quarantinedAtStop() const;
+  // After finishStop(): moves every frame still in the delivered FIFO (delivered
+  // and counted, never taken) into `out`, oldest first, stamped like take().
+  // Lets a resize hand them to the consumer instead of discarding them.
+  std::size_t drainDelivered(std::vector<modules::ProgramFrame>& out);
   // The first slot this buffer has not decided (nullopt before its timeline
   // exists). Final once beginStop() has returned.
   std::optional<std::int64_t> nextUndecidedSlot() const;
