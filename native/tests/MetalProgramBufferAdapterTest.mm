@@ -214,10 +214,6 @@ std::int64_t elapsedNs(std::chrono::steady_clock::time_point since) {
 
 using corevideo::core::ProgramMissReason;
 
-#define COMPOSITOR_OR_SKIP(var) \
-  auto var = make();            \
-  if (!var) return
-
 }  // namespace
 
 TEST(MetalProgramBufferAdapter, GateOffIsUnsupportedAndUnchanged) {

@@ -53,6 +53,7 @@
 #include "compositor/AdvancedGrade.h"
 #include "compositor/MetalCompositorShaders.h"
 #include "compositor/MetalGradePreview.h"
+#include "modules/DeliveryCounterPattern.h"
 #include "modules/Interfaces.h"
 #include "compositor/CoreTextOverlayRaster.h"
 #include "compositor/OverlayRasterRetention.h"
@@ -1748,6 +1749,10 @@ class MetalCompositor final : public ICompositor {
       for (const auto& layer : layers) {
         drawLayer(encoder, layer, deterministicPlan);
       }
+      // QA only (COREVIDEO_QA_PROGRAM_COUNTER=1, latched at creation): the
+      // Program pass alone, after the last layer, so it can never reach a
+      // monitor surface and never changes a pass when the switch is off.
+      if (qaCounter_ && passKind == MonitorPass::Program) drawDeliveryCounter(encoder);
       passCommandBuffer_ = nil;
       passTarget_ = nil;
       [encoder endEncoding];
@@ -2062,6 +2067,43 @@ class MetalCompositor final : public ICompositor {
     if (tilesEffectsAvailable_) applyTilesDecoration(constants, layer.plan, targetWidth_, targetHeight_);
     if (revealEdge) std::memcpy(constants.revealEdge, revealEdge, sizeof(constants.revealEdge));
     [encoder setFragmentBytes:&constants length:sizeof(constants) atIndex:0];
+  }
+
+  // QA Program counter (port of D3D11CompositorAdapter::drawDeliveryCounter).
+  // Identity is programTick_ (the render loop's slot), not frameNumber_ (the
+  // render count): a slot the render loop skipped leaves a gap in the tick an
+  // output decodes, where a render count would hide it (G13). Rows [0, 32) are
+  // white for a set bit; the bottom 32 rows carry the complement. Opaque solid
+  // rects through the existing solid pipeline, scissored per cell; the plan and
+  // layer are members default-constructed once, so no colour grade applies and
+  // nothing is allocated per frame.
+  void drawDeliveryCounter(id<MTLRenderCommandEncoder> encoder) {
+    const int cellWidth = (targetWidth_ / modules::kDeliveryCounterCells) & ~1;
+    if (cellWidth < 4 || targetHeight_ < 64) return;
+    const auto tick = static_cast<uint32_t>(programTick_);
+    for (int cell = 0; cell < modules::kDeliveryCounterCells; ++cell) {
+      const bool bit = modules::deliveryCounterBit(tick, cell);
+      drawCounterRect(encoder, cell * cellWidth, 0, cellWidth, 32, bit);
+      drawCounterRect(encoder, cell * cellWidth, targetHeight_ - 32, cellWidth, 32, !bit);
+    }
+  }
+
+  void drawCounterRect(id<MTLRenderCommandEncoder> encoder, int x, int y, int w, int h, bool white) {
+    MTLViewport viewport{};
+    viewport.originX = x;
+    viewport.originY = y;
+    viewport.width = w;
+    viewport.height = h;
+    viewport.znear = 0.0;
+    viewport.zfar = 1.0;
+    [encoder setViewport:viewport];
+    MTLScissorRect scissor{static_cast<NSUInteger>(x), static_cast<NSUInteger>(y), static_cast<NSUInteger>(w),
+                           static_cast<NSUInteger>(h)};
+    [encoder setScissorRect:scissor];
+    setLayerConstants(encoder, qaCounterLayer_, qaCounterPlan_, white ? 0xffffffffu : 0xff000000u, 1.f, 1.f, 1.f, 0.f,
+                      0.f);
+    [encoder setRenderPipelineState:solidPipeline_];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
   }
 
   void drawSolidQuad(id<MTLRenderCommandEncoder> encoder,
@@ -2956,6 +2998,17 @@ class MetalCompositor final : public ICompositor {
   int64_t frameNumber_ = 0;
   int64_t productionSlot_ = -1;  // render thread
   int64_t programTick_ = 0;
+  // QA Program counter: latched once when the compositor is created, compared
+  // as a string. No setting, wire field or control action reaches it.
+  static bool latchQaCounter() {
+    const char* raw = std::getenv("COREVIDEO_QA_PROGRAM_COUNTER");
+    const bool on = raw != nullptr && std::string_view(raw) == "1";
+    if (on) ::corevideo::core::nativeLogf("[delivery-counter] QA synthetic pixel markers enabled\n");
+    return on;
+  }
+  const bool qaCounter_ = latchQaCounter();
+  ResolvedLayer qaCounterLayer_;
+  CompositorRenderPlan qaCounterPlan_;
   uint64_t fullTickCounter_ = 0;
   id<MTLTexture> previewScaleTex_ = nil;
   int previewScaleWidth_ = 0;

@@ -129,4 +129,8 @@ inline CompositorRenderPlan sizedPlan(const std::string& id, int width, int heig
 
 }  // namespace
 
+#define COMPOSITOR_OR_SKIP(var) \
+  auto var = make();            \
+  if (!var) return
+
 #endif
