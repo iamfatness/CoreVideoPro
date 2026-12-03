@@ -23,7 +23,9 @@ extension ShellTests {
             ("c15-options/recipe-and-labels", testC15Recipe),
             ("c15-options/model-setters", testC15Setters),
             ("c15-options/wrong-typed-options-are-damage", testC15WrongTypedIsDamage),
-            ("c15-options/review-m1-m2-m3", testC15ReviewRound),
+            ("c15-options/m1-frozen-profile", testC15FrozenProfile),
+            ("c15-options/m2-canvas-rate-while-streaming", testC15CanvasRateWhileStreaming),
+            ("c15-options/m3-enhanced-rtmp-only-h265", testC15EnhancedRtmpOnlyForH265),
         ]
     }
 
@@ -301,35 +303,86 @@ extension ShellTests {
         expect(ShellPrefs.loadWithResult(path: old).prefs.streamOptions == nil, "an older file has no stream options at all")
     }
 
-    /// M1: set-output-profile carries the frozen codec and bitrate while streaming.
-    /// M2: a canvas rate that would cut under the running stream's rate is refused with a sentence.
-    /// M3: Enhanced RTMP is on the wire only for H.265 (the saved preference is kept).
-    @MainActor private static func testC15ReviewRound() {
+    private final class C15Capture: @unchecked Sendable {
+        let lock = NSLock(); var bodies: [JSONObject] = []
+        func add(_ b: JSONObject) { lock.withLock { bodies.append(b) } }
+        var count: Int { lock.withLock { bodies.count } }
+        func clear() { lock.withLock { bodies.removeAll() } }
+        /// Every command of one type, across all captured bodies.
+        func commands(_ type: String) -> [JSONObject] {
+            lock.withLock { bodies }.flatMap { ($0["commands"] as? [JSONObject]) ?? [$0] }
+                .filter { $0["type"] as? String == type }
+        }
+    }
+
+    /// A streaming model (H.265, 60, 6 Mbps unless given) whose outbound commands are captured.
+    @MainActor private static func c15LiveModel(codec: String = "h265", fps: Int = 60,
+                                                 enhanced: Bool = true) -> (AppModel, C15Capture) {
         let model = c15StreamModel()
-        final class Box: @unchecked Sendable { let lock = NSLock(); var n = 0 }
-        let box = Box()
-        model.quitRequestForTesting = { _, _ in box.lock.withLock { box.n += 1 }; return [:] }
+        let capture = C15Capture()
+        model.quitRequestForTesting = { body, _ in capture.add(body); return [:] }
         model.streamSecretSaver = { _, _ in }
-        model.streamOptions = StreamOptions(codec: "h265", fps: 60, allowEnhancedRtmp: true)
+        model.streamOptions = StreamOptions(codec: codec, fps: fps, allowEnhancedRtmp: enhanced)
         model.streamBitrateMbps = 6
         model.toggleStreaming()
-        spin(until: { box.lock.withLock { box.n > 0 } }, limit: 3)
+        spin(until: { capture.count > 0 }, limit: 3)
+        return (model, capture)
+    }
+
+    /// M1. Mutations it must turn red: outputProfileCommand reading the live (unfrozen) codec and
+    /// bitrate; or the stop branch not clearing `liveStreamValues`.
+    @MainActor private static func testC15FrozenProfile() {
+        let (model, _) = c15LiveModel()
         model.setStreamCodec("h264"); model.streamBitrateMbps = 20
         let profile = model.outputProfileCommand()
         expectEqual(profile["codec"] as? String, "h265", "M1: the profile reports the codec on air")
         expectEqual(profile["targetBitrateMbps"] as? Double, 6, "M1: and the bitrate on air")
-        expectEqual(model.canvasFpsRefusal(30), "The canvas cannot go below the running stream's frame rate (60 fps). Stop the stream to change it.", "M2: refused")
-        expect(model.canvasFpsRefusal(60) == nil, "M2: the same rate is fine")
-        model.setCanvasFps(30)
+        // The every-core-generation path, not only the canvas-change path.
+        let generation = model.productionSettingsCommands().first { $0["type"] as? String == "set-output-profile" }
+        expectEqual(generation?["codec"] as? String, "h265", "M1: a fresh core generation is told the frozen codec")
+        expectEqual(generation?["targetBitrateMbps"] as? Double, 6, "M1: and the frozen bitrate")
+        model.toggleStreaming()   // stop
+        let after = model.outputProfileCommand()
+        expectEqual(after["codec"] as? String, "h264", "M1: after stop the profile sends the live codec again")
+        expectEqual(after["targetBitrateMbps"] as? Double, 20, "M1: and the live bitrate")
+        let afterGen = model.productionSettingsCommands().first { $0["type"] as? String == "set-output-profile" }
+        expectEqual(afterGen?["targetBitrateMbps"] as? Double, 20, "M1: a fresh core generation after stop carries the live values")
+    }
+
+    /// M2, with a 30 fps stream so a hard-coded 60 fails. Mutation it must turn red:
+    /// `canvasFpsRefusal` returning nil.
+    @MainActor private static func testC15CanvasRateWhileStreaming() {
+        let (model, capture) = c15LiveModel(codec: "h264", fps: 30, enhanced: false)
+        expectEqual(model.canvasFps, 60, "fixture: a 60 canvas")
+        capture.clear()
+        let sentence = "The canvas cannot go below the running stream's frame rate (30 fps). Stop the stream to change it."
+        expectEqual(model.canvasFpsRefusal(24), sentence, "M2: 24 is refused and names the 30 fps stream")
+        model.setCanvasFps(24)
+        spin(until: { false }, limit: 0.3)
         expectEqual(model.canvasFps, 60, "M2: the canvas did not move")
-        model.toggleStreaming()
-        expect(model.canvasFpsRefusal(30) == nil, "M2: allowed once stopped")
-        model.setCanvasFps(30)
-        expectEqual(model.canvasFps, 30, "M2: moves when not streaming")
-        model.canvasFps = 60
+        expectEqual(capture.commands("set-output-profile").count, 0, "M2: no command reached the core")
+        model.setCanvasFps(30)     // equal to the stream: allowed
+        spin(until: { capture.commands("set-output-profile").count == 1 }, limit: 3)
+        expectEqual(model.canvasFps, 30, "M2: 30 is allowed")
+        model.setCanvasFps(60)     // raising is allowed
+        spin(until: { capture.commands("set-output-profile").count == 2 }, limit: 3)
+        expectEqual(model.canvasFps, 60, "M2: raising the canvas while streaming works")
+        let last = capture.commands("set-output-profile").last
+        expectEqual(last?["fps"] as? Int, 60, "M2: and sends its command")
+        expectEqual(model.liveStreamValues?.options.fps, 30, "M2: the running stream is untouched")
+    }
+
+    /// M3. Mutation it must turn red: dropping the `codec == "h265"` condition.
+    @MainActor private static func testC15EnhancedRtmpOnlyForH265() {
+        func rtmp(_ model: AppModel) -> JSONObject? {
+            (model.startProgramOutput(recording: false, streaming: true)["destinationSettings"] as? [JSONObject])?
+                .first { $0["id"] as? String == "rtmp" }
+        }
+        let model = c15StreamModel()
+        model.streamOptions = StreamOptions(codec: "h265", fps: 30, allowEnhancedRtmp: true)
+        expectEqual(rtmp(model)?["allowEnhancedRtmp"] as? Bool, true, "M3: H.265 with the opt-in sends true")
         model.streamOptions = StreamOptions(codec: "h264", fps: 30, allowEnhancedRtmp: true)
-        let rows = model.startProgramOutput(recording: false, streaming: true)["destinationSettings"] as? [JSONObject] ?? []
-        expectEqual(rows.first { $0["id"] as? String == "rtmp" }?["allowEnhancedRtmp"] as? Bool, false, "M3: off the wire for H.264")
-        expectEqual(model.streamOptions.allowEnhancedRtmp, true, "M3: the preference is kept")
+        expect(rtmp(model)?["allowEnhancedRtmp"] as? Bool != true, "M3: H.264 never sends the opt-in")
+        expectEqual(model.streamOptions.allowEnhancedRtmp, true, "M3: the saved preference is still true")
     }
 }

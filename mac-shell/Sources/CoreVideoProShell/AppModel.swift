@@ -3261,10 +3261,10 @@ final class AppModel: ObservableObject {
     }
 
     func applyOutputProfile() {
-        guard let bridge else { return }
         let command = outputProfileCommand()
         Task {
-            _ = try? await bridge.request([
+            // outputRequest = the bridge, or the test seam; with neither it throws and nothing is sent.
+            _ = try? await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": [command],
             ])
