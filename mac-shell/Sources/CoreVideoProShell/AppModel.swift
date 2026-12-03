@@ -3906,7 +3906,7 @@ final class AppModel: ObservableObject {
     /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
     /// the quit prompt). A text field taking focus cancels the confirm outright.
     private func syncConfirmKeys() {
-        let active = pendingConfirm?.window == "main"
+        let active = ConfirmKeys.monitorShouldBeActive(pendingConfirm)
         confirmHotkeys.setActive(active) { [weak self] nsEvent in
             guard let self else { return false }
             switch ConfirmKeys.decide(ConfirmKeys.event(from: nsEvent), hasPending: self.pendingConfirm != nil,

@@ -36,6 +36,7 @@ extension ShellTests {
             ("menu-scene/review-stale-confirm-cleared", testStaleConfirmCleared),
             ("menu-scene/review-back-clears-on-origin", testBackClearsOnOrigin),
             ("menu-scene/review-row-goes-through-performmenu", testRowGoesThroughPerformMenu),
+            ("menu-scene/review-confirm-monitor-wiring", testConfirmMonitorWiring),
         ]
     }
 
@@ -517,5 +518,24 @@ extension ShellTests {
         expectEqual(model.programSceneId, program, "and never Take")
         expectEqual(model.sceneSyncRequestCount, syncs, "and send nothing")
         expect(model.pendingConfirm != nil && model.scenes.count == 3, "Remove… only asks")
+    }
+
+    /// The monitor is on only for a confirm asked in the console window, and its keys route through ConfirmKeys.decide.
+    private static func testConfirmMonitorWiring() {
+        func pending(_ window: String?) -> PendingConfirm? {
+            window.map { PendingConfirm(anchor: "scene:s3", window: $0, sentence: "x", action: .sceneRemove("s3")) }
+        }
+        expect(ConfirmKeys.monitorShouldBeActive(pending("main")), "active for a console-window confirm")
+        expect(!ConfirmKeys.monitorShouldBeActive(pending(nil)), "off with nothing pending")
+        expect(!ConfirmKeys.monitorShouldBeActive(pending(PopoutWindow.audioMixer)), "off for a confirm in another window")
+        let model = (sourceFile("AppModel.swift") ?? "")
+        guard let start = model.range(of: "private func syncConfirmKeys()"),
+              let end = model.range(of: "func dropStaleConfirm()", range: start.upperBound..<model.endIndex) else {
+            expect(false, "syncConfirmKeys found"); return
+        }
+        let body = String(model[start.lowerBound..<end.lowerBound])
+        expect(body.contains("ConfirmKeys.monitorShouldBeActive(pendingConfirm)"), "the monitor's on/off comes from the pure decision")
+        expect(body.contains("ConfirmKeys.decide("), "the monitor routes every key through ConfirmKeys.decide")
+        expect(body.contains("confirmHotkeys.setActive(active)"), "and installs it with that decision")
     }
 }

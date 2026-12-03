@@ -43,6 +43,9 @@ enum ConfirmKeys {
         }
     }
 
+    /// The key monitor runs only while a confirm asked in the console window is pending.
+    static func monitorShouldBeActive(_ pending: PendingConfirm?) -> Bool { pending?.window == "main" }
+
     static func event(from nsEvent: NSEvent) -> ConfirmKeyEvent {
         let kind: ConfirmKeyEvent.Kind
         switch nsEvent.keyCode {
