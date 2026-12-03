@@ -65,8 +65,9 @@ extension AppModel {
         case .sceneRemove(let id):
             // Re-checked here, not trusted from when the menu opened.
             if let refusal = deleteScene(id) { studioCommandStatus = refusal }
-        case .audioMute(let id): editStrip(id) { $0.muted.toggle() }      // the operator's mute; never sourceMuted
-        case .audioSolo(let id): editStrip(id) { $0.solo.toggle() }
+        // The state the item promised, never a toggle: a strip changed elsewhere since the menu opened is not flipped back.
+        case .audioMute(let id, let on): editStrip(id) { $0.muted = on }      // the operator's mute; never sourceMuted
+        case .audioSolo(let id, let on): editStrip(id) { $0.solo = on }
         case .audioRoute(let channel, let bus, let on):
             // Only an existing strip and bus; the same send calls the matrix uses, so no path avoids a strip.
             guard strips.contains(where: { $0.id == channel }), buses.contains(where: { $0.id == bus }) else { return }

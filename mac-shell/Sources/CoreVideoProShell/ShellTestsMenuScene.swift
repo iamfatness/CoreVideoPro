@@ -51,11 +51,11 @@ extension ShellTests {
 
     private static func testMenuSafetyRule() {
         expectEqual(MenuSafety.violations([.on("Take", .take), .on("Fade to black", .fadeToBlack),
-            .on("Mute (Program audio)", .audioMute("101")),
+            .on("Mute (Program audio)", .audioMute("101", on: true)),
             .on("MASTER (Program audio)", .audioRoute(channel: "101", bus: "master", on: true)),
             .on("AUX 1", .audioRoute(channel: "101", bus: "aux-1", on: true))]), [], "labelled items pass")
         expectEqual(MenuSafety.violations([.on("Go live", .sceneTake("s1"))]), ["Go live"], "a Take without the label")
-        expectEqual(MenuSafety.violations([.on("Mute", .audioMute("101"))]), ["Mute"], "Mute without the suffix")
+        expectEqual(MenuSafety.violations([.on("Mute", .audioMute("101", on: true))]), ["Mute"], "Mute without the suffix")
         expectEqual(MenuSafety.violations([.submenu("Route", [.on("PGM L", .audioRoute(channel: "101", bus: "pgm-l", on: true))],
             emptyReason: "No buses")]), ["PGM L"], "children are checked")
     }

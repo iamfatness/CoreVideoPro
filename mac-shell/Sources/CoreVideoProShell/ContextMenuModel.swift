@@ -53,7 +53,7 @@ enum MenuAction: Equatable {
     case sceneCue(String), sceneTake(String), sceneRename(String), sceneDuplicate(String), sceneRemove(String)
     case sourcePreview(slot: Int), sourceRename(slot: Int), sourceGrade(slot: Int), sourceIso(slot: Int)
     case sourceRemoveFromScene(sceneId: String, layerIndex: Int)
-    case audioMute(String), audioSolo(String), audioRoute(channel: String, bus: String, on: Bool), audioLipSync(String)
+    case audioMute(String, on: Bool), audioSolo(String, on: Bool), audioRoute(channel: String, bus: String, on: Bool), audioLipSync(String)
     case take, fadeToBlack, editLayoutHere, multiviewLayout(String)
     case selectTab(StudioTab), back, toggleRecording, toggleStreaming, openWindow(String)
 }

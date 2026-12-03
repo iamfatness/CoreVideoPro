@@ -13,6 +13,8 @@ extension ShellTests {
             ("menu-audio/lip-sync-hook", testAudioLipSyncHook),
             ("menu-audio/stale-menus-act-once", testAudioStaleMenus),
             ("menu-audio/views-wiring", testAudioViewsWiring),
+            ("menu-audio/click-sets-the-promised-state", testAudioClickSetsPromisedState),
+            ("menu-audio/commands-sent", testAudioCommandsSent),
         ]
     }
 
@@ -31,6 +33,8 @@ extension ShellTests {
         let items = AudioStripMenu.items(c)
         expectEqual(items.map(\.title), ["Edit processing…", "Mute (Program audio)", "Solo (Program audio)", "Lip Sync…", "Route"], "order")
         expect(!items[1].checked, "a Zoom-side mute never ticks the A1's Mute")
+        expectEqual(items[1].action, .audioMute("101", on: true), "an unticked Mute promises muted = true")
+        expectEqual(items[2].action, .audioSolo("101", on: true), "an unticked Solo promises solo = true")
         expectEqual(items[0].action, .edit(EditLink(kind: .audio, id: "101")), "edit link")
         let route = items[4].children ?? []
         expectEqual(Array(route.prefix(3).map(\.title)), ["MASTER (Program audio)", "PGM L (Program audio)", "PGM R (Program audio)"], "Program buses say so")
@@ -41,7 +45,9 @@ extension ShellTests {
         expect(items.allSatisfy { !$0.confirm }, "no audio item confirms; each is undone by the same item")
         expect(AudioStripMenu.context(model, stripId: "nope") == nil, "no strip, no menu")
         model.editStrip("101") { $0.muted = true }
-        expect(AudioStripMenu.items(AudioStripMenu.context(model, stripId: "101")!)[1].checked, "the A1's mute ticks it")
+        let muted = AudioStripMenu.items(AudioStripMenu.context(model, stripId: "101")!)
+        expect(muted[1].checked, "the A1's mute ticks it")
+        expectEqual(muted[1].action, .audioMute("101", on: false), "a ticked Mute promises muted = false")
         expect(AudioStripMenu.context(model, stripId: "101") != c, "context equality sees the mute")
         let none = AudioStripMenu.items(AudioStripMenuContext(channelId: "101", muted: false, solo: false, buses: [], lipSyncReason: nil))
         expect(!none[4].enabled && none[4].reason == "No buses" && none[3].enabled, "no buses dims Route with its reason; lip sync open when allowed")
@@ -49,14 +55,14 @@ extension ShellTests {
 
     @MainActor private static func testAudioActionsMatchButtons() {
         let model = audioMenuModel()
-        model.performMenu(.on("Mute (Program audio)", .audioMute("101")))
-        expect(model.strips[0].muted, "Mute toggles the A1's mute on")
+        model.performMenu(.on("Mute (Program audio)", .audioMute("101", on: true)))
+        expect(model.strips[0].muted, "Mute sets the A1's mute on")
         expect(model.strips[0].sourceMuted, "the Zoom-side mute is untouched")
-        model.performMenu(.on("Mute (Program audio)", .audioMute("101")))
-        expect(!model.strips[0].muted && model.strips[0].sourceMuted, "the same item undoes it; sourceMuted still untouched")
-        model.performMenu(.on("Solo (Program audio)", .audioSolo("101")))
+        model.performMenu(.on("Mute (Program audio)", .audioMute("101", on: false)))
+        expect(!model.strips[0].muted && model.strips[0].sourceMuted, "the ticked item undoes it; sourceMuted still untouched")
+        model.performMenu(.on("Solo (Program audio)", .audioSolo("101", on: true)))
         expect(model.strips[0].solo, "Solo on")
-        model.performMenu(.on("Solo (Program audio)", .audioSolo("101")))
+        model.performMenu(.on("Solo (Program audio)", .audioSolo("101", on: false)))
         expect(!model.strips[0].solo, "Solo off")
         let on = MenuItemModel.on("AUX 1", .audioRoute(channel: "101", bus: "aux-1", on: true))
         model.performMenu(on)
@@ -76,10 +82,10 @@ extension ShellTests {
         expect(model.sendGain(source: "101", bus: "iso-1") != nil && model.sendGain(source: "102", bus: "iso-1") == nil,
                "routing to iso-1 moves it, as the matrix does")
         let before = model.strips
-        model.performMenu(.on("Mute (Program audio)", .audioMute("gone")))
-        model.performMenu(.on("Solo (Program audio)", .audioSolo("gone")))
+        model.performMenu(.on("Mute (Program audio)", .audioMute("gone", on: true)))
+        model.performMenu(.on("Solo (Program audio)", .audioSolo("gone", on: true)))
         expectEqual(model.strips, before, "an unknown id changes nothing")
-        model.performMenu(.off("Mute (Program audio)", .audioMute("101"), "x"))
+        model.performMenu(.off("Mute (Program audio)", .audioMute("101", on: true), "x"))
         expect(!model.strips[0].muted, "a dimmed item does nothing")
         model.performMenu(.on("Route", .audioRoute(channel: "gone", bus: "aux-1", on: true)))
         expect(model.sendGain(source: "gone", bus: "aux-1") == nil, "no strip, no route: nothing is created around a strip")
@@ -147,7 +153,61 @@ extension ShellTests {
         expect(src.contains("model.performMenu($0, window: window)"), "items go through performMenu")
         expect(!src.contains("dispatchMenu") && !src.contains("confirmHost"), "no direct dispatch, no confirm host in the audio views")
         expectEqual(src.components(separatedBy: ".stripMenu(model:").count - 1, 2, "one on the chip and one on the strip")
-        let popout = functionBody(named: "AudioPane(isPopout: true)", in: "ShellApp.swift") ?? ""
-        expect(popout.contains("studioChrome") && !popout.contains("confirmHost"), "the Audio Mixer pop-out gets no confirm host")
+        let file = sourceFile("ShellApp.swift") ?? ""
+        let block = file.range(of: "AudioPane(isPopout: true)").map { start -> String in
+            let tail = file[start.lowerBound...]
+            return String(tail[..<(tail.range(of: "\n        }\n")?.lowerBound ?? tail.endIndex)])
+        } ?? ""
+        expect(block.contains("studioChrome"), "the capture covers the whole pop-out block")
+        expect(block.contains(".environmentObject(model)"), "the pop-out is handed the model (the crash guard)")
+        expect(!block.contains("confirmHost"), "the Audio Mixer pop-out gets no confirm host")
+    }
+
+    /// A menu built before another surface changed the strip: the click sets what the item promised, never a toggle.
+    @MainActor private static func testAudioClickSetsPromisedState() {
+        let model = audioMenuModel()
+        let built = AudioStripMenu.items(AudioStripMenu.context(model, stripId: "101")!)
+        model.editStrip("101") { $0.muted = true; $0.solo = true }          // a remote or the other window
+        model.performMenu(built[1])
+        model.performMenu(built[2])
+        expect(model.strips[0].muted && model.strips[0].solo, "an unticked Mute / Solo clicked late still means on, never off")
+        let ticked = AudioStripMenu.items(AudioStripMenu.context(model, stripId: "101")!)
+        model.editStrip("101") { $0.muted = false; $0.solo = false }
+        model.performMenu(ticked[1])
+        model.performMenu(ticked[2])
+        expect(!model.strips[0].muted && !model.strips[0].solo, "a ticked Mute / Solo clicked late still means off, never on")
+        model.performMenu(built[1])
+        expect(model.strips[0].muted, "and the unticked item sets it again")
+        expect(model.strips[0].sourceMuted, "sourceMuted untouched throughout")
+    }
+
+    /// The commands that leave: the full-state mix carries the A1's mute and solo, the routing matrix carries the send.
+    @MainActor private static func testAudioCommandsSent() {
+        let model = audioMenuModel()
+        func channel() -> JSONObject? {
+            (model.audioMixCommand()["channels"] as? [JSONObject])?.first { $0["participantId"] as? String == "101" }
+        }
+        expect(channel()?["muted"] as? Bool == false && channel()?["solo"] as? Bool == false, "starts clear")
+        model.performMenu(.on("Mute (Program audio)", .audioMute("101", on: true)))
+        expect(channel()?["muted"] as? Bool == true && channel()?["solo"] as? Bool == false, "the mix command carries Mute only")
+        model.performMenu(.on("Solo (Program audio)", .audioSolo("101", on: true)))
+        expect(channel()?["solo"] as? Bool == true, "the mix command carries Solo")
+        model.performMenu(.on("Mute (Program audio)", .audioMute("101", on: false)))
+        expect(channel()?["muted"] as? Bool == false && channel()?["solo"] as? Bool == true, "and Mute off")
+        var requests: [JSONObject] = []
+        model.audioRoutingRequestForTesting = { body in requests.append(body); return [:] }
+        func matrix() -> [JSONObject]? {
+            requests.lazy.compactMap { ($0["commands"] as? [JSONObject])?.first }
+                .last { $0["type"] as? String == "sync-audio-routing-matrix" }?["sends"] as? [JSONObject]
+        }
+        model.performMenu(.on("AUX 1", .audioRoute(channel: "101", bus: "aux-1", on: true)))
+        spin(until: { matrix() != nil }, limit: 3)
+        let routed = (matrix() ?? []).map { "\($0["sourceId"] as? String ?? "")>\($0["busId"] as? String ?? "")" }.sorted()
+        expectEqual(routed, ["101>aux-1", "101>master"], "the matrix carries the new send beside the old one")
+        requests = []
+        model.performMenu(.on("AUX 1", .audioRoute(channel: "101", bus: "aux-1", on: false)))
+        spin(until: { matrix() != nil }, limit: 3)
+        let after = (matrix() ?? []).map { "\($0["sourceId"] as? String ?? "")>\($0["busId"] as? String ?? "")" }
+        expectEqual(after, ["101>master"], "un-routing sends the matrix without it")
     }
 }

@@ -34,8 +34,8 @@ enum AudioStripMenu {
         }
         return [
             .on("Edit processing…", .edit(EditLink(kind: .audio, id: c.channelId))),
-            MenuItemModel(title: "Mute \(MenuSafety.programAudioSuffix)", action: .audioMute(c.channelId), checked: c.muted),
-            MenuItemModel(title: "Solo \(MenuSafety.programAudioSuffix)", action: .audioSolo(c.channelId), checked: c.solo),
+            MenuItemModel(title: "Mute \(MenuSafety.programAudioSuffix)", action: .audioMute(c.channelId, on: !c.muted), checked: c.muted),
+            MenuItemModel(title: "Solo \(MenuSafety.programAudioSuffix)", action: .audioSolo(c.channelId, on: !c.solo), checked: c.solo),
             lipSync,
             .submenu("Route", routes, emptyReason: "No buses"),
         ]

@@ -70,7 +70,7 @@ final class GuestAvSyncController: ObservableObject {
         return id
     }
 
-    var canAdjust: Bool { zoomLive() && perGuestIso() && selectedZoomId != nil }
+    var canAdjust: Bool { blockedReason(forChannel: selectedId()) == nil }
     var offsetMs: Int { selectedZoomId.flatMap { applied[$0] } ?? 0 }
     /// What the slider shows: the pending target while a drag is being applied.
     var targetMs: Int { selectedZoomId.flatMap { pending[$0] } ?? offsetMs }
