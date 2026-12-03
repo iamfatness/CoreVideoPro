@@ -615,7 +615,7 @@ final class AppModel: ObservableObject {
     @Published var removedStarterSceneIds: [String] = []
     @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId); dropStaleConfirm() } }
     @Published var previewSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != previewSceneId) } }
-    @Published var mediaAssets: [MediaAsset] = []
+    @Published var mediaAssets: [MediaAsset] = [] { didSet { dropStaleConfirm() } }
     @Published var selectedAssetId = ""
     /// The Media tab's one status line (Windows CommandStatus for media).
     @Published var mediaStatus = ""
@@ -4125,7 +4125,7 @@ final class AppModel: ObservableObject {
         ensureLayers(for: sceneId)
         let count = scenes[index].layers.count
         scenes[index].layers.append(SceneLayer(
-            id: "\(sceneId)-layer-\(count)-\(Int(Date().timeIntervalSince1970))",
+            id: "\(sceneId)-layer-\(count)-\(UUID().uuidString.lowercased())",
             slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4))
         syncScenes()
     }
@@ -4317,7 +4317,7 @@ final class AppModel: ObservableObject {
             name = source.name + " copy \(suffix)"
             suffix += 1
         }
-        let newId = source.id + "-copy-\(Int(Date().timeIntervalSince1970))"
+        let newId = source.id + "-copy-\(UUID().uuidString.lowercased())"
         // Every field is carried (background included); only identity and
         // the per-layer ids change.
         let copy = SceneDef(id: newId, name: name, layout: source.layout,

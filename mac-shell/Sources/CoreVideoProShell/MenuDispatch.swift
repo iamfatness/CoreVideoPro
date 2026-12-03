@@ -94,11 +94,15 @@ extension AppModel {
             if window != "main" { MainWindowTracker.openMain?() }
         case .sourceGrade(let slot):
             // No return point: the grade editor is its own window, not a place to come Back from.
-            // Never silent: a missing opener or the editor's refusal goes to the status line the Studio tab shows.
-            if let open = openSourceGradeWindow {
-                if let refusal = openGradeWorkspace(slotId: slot, openWindow: open) { studioCommandStatus = refusal }
-            } else {
-                studioCommandStatus = SourceMenu.gradeNotReadyReason
+            // Never silent, and shown where the operator is: the notice this surface draws.
+            let refusal: String?
+            if let open = openSourceGradeWindow { refusal = openGradeWorkspace(slotId: slot, openWindow: open) }
+            else { refusal = SourceMenu.gradeNotReadyReason }
+            if let refusal {
+                switch SourceMenu.gradeNoticeSurface(window: window, tab: selectedTab) {
+                case .gradeNotice: gradeNotice = refusal
+                case .studioStatus, .none: studioCommandStatus = refusal
+                }
             }
         case .sourceRemoveFromScene(let sceneId, let index):
             // Re-checked here, not trusted from when the menu opened.

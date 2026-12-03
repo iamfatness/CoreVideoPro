@@ -885,7 +885,7 @@ struct MultiviewerCanvas: View {
                             // Windows tile menu (source tiles only; the bus cells get theirs in a later lane).
                             .contextMenu {
                                 if tile.role == "source" {
-                                    MenuItemsView(items: SourceMenu.tileItems(SourceMenu.context(model, tile: tile))) {
+                                    MenuItemsView(items: SourceMenu.tileItems(SourceMenu.context(model, tile: tile, window: isPopout ? PopoutWindow.multiview : "main"))) {
                                         model.performMenu($0, window: isPopout ? PopoutWindow.multiview : "main")
                                     }
                                 }

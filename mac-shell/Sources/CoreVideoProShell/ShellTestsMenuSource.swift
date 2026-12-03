@@ -20,6 +20,9 @@ extension ShellTests {
             ("menu-source/review1-layer-name-matches-the-canvas", testLayerNameMatchesCanvas),
             ("menu-source/review1-grade-never-silent", testGradeNeverSilent),
             ("menu-source/review1-no-untracked-slot-writes", testNoUntrackedSlotWrites),
+            ("menu-source/review2-grade-refusal-where-the-operator-is", testGradeRefusalSurface),
+            ("menu-source/review2-new-ids-never-repeat", testNewIdsNeverRepeat),
+            ("menu-source/review2-one-layer-label", testOneLayerLabel),
         ]
     }
 
@@ -297,5 +300,55 @@ extension ShellTests {
         expect(lines.allSatisfy { !$0.contains("UNTRACKED") }, "no UNTRACKED slot-write line: \(lines)")
         model.assignSlot(5, kind: "capture", sourceId: "cam-e", name: "Cam E")
         expect(!lines.isEmpty && lines.allSatisfy { !$0.contains("UNTRACKED") }, "the observer is live and assignments are tracked")
+    }
+
+    // ── Review round 2 ───────────────────────────────────────────────────────
+
+    @MainActor private static func testGradeRefusalSurface() {
+        expectEqual(SourceMenu.gradeNoticeSurface(window: "main", tab: .sources), .gradeNotice, "Sources rows show the grade notice")
+        expectEqual(SourceMenu.gradeNoticeSurface(window: "main", tab: .studio), .studioStatus, "the Studio tab shows the status line")
+        expectEqual(SourceMenu.gradeNoticeSurface(window: PopoutWindow.multiview, tab: .sources), .none, "the pop-out draws neither")
+        func fresh() -> AppModel { let m = sourceModel(); m.openSourceGradeWindow = { _ in }; return m }
+        let sources = fresh(); sources.selectedTab = .sources
+        sources.dispatchMenu(.sourceGrade(slot: 3), window: "main")
+        expect(!sources.gradeNotice.isEmpty && sources.studioCommandStatus.isEmpty, "Sources: gradeNotice only")
+        let studio = fresh(); studio.selectedTab = .studio
+        studio.dispatchMenu(.sourceGrade(slot: 3), window: "main")
+        expect(!studio.studioCommandStatus.isEmpty, "Studio: the status line")
+        let notReady = sourceModel(); notReady.selectedTab = .sources
+        notReady.dispatchMenu(.sourceGrade(slot: 1), window: "main")
+        expectEqual(notReady.gradeNotice, SourceMenu.gradeNotReadyReason, "not ready on Sources goes to the grade notice")
+        let tile = MultiviewTile(id: "zoom:101", label: "Dana", role: "source", tally: "none", activeSpeaker: false, x: 0, y: 0, w: 0.2, h: 0.2)
+        let popout = fresh()
+        let item = SourceMenu.tileItems(SourceMenu.context(popout, tile: tile, window: PopoutWindow.multiview)).first { $0.title == "Grade…" }
+        expect(item?.enabled == false && item?.reason == SourceMenu.gradePopoutReason, "the pop-out dims Grade… with a reason rather than refuse silently")
+        let main = SourceMenu.tileItems(SourceMenu.context(popout, tile: tile)).first { $0.title == "Grade…" }
+        expect(main?.enabled == true, "the console's tile keeps it")
+    }
+
+    @MainActor private static func testNewIdsNeverRepeat() {
+        let model = sceneEditModel()
+        model.addLayer(to: "s1")
+        let first = model.scenes[0].layers[1].id
+        model.removeLayer(sceneId: "s1", layerId: first)
+        model.addLayer(to: "s1")
+        expect(model.scenes[0].layers[1].id != first, "add, remove, add in one instant gives a new id")
+        model.duplicateScene("s1"); model.duplicateScene("s1")
+        let copies = model.scenes.filter { $0.id.contains("-copy-") }.map(\.id)
+        expectEqual(Set(copies).count, 2, "two duplicates in one instant have distinct ids")
+        expect(model.scenes[0].layers[0].id == "s1-layer-0", "saved ids are untouched")
+    }
+
+    @MainActor private static func testOneLayerLabel() {
+        let canvas = functionBody(named: "func label(for layer: SceneLayer) -> String {", in: "SceneCanvas.swift") ?? ""
+        expect(canvas.contains("layerSourceName(layer)") && !canvas.contains("Active speaker"), "the canvas uses the menu's naming function")
+        let model = sceneEditModel()
+        model.mediaAssets = [MediaAsset(id: "bug", name: "Bug", kind: "media-video", relativePath: "b.mov", filePath: "/tmp/b.mov", naturalWidth: 1, naturalHeight: 1)]
+        model.scenes[0].layers.append(SceneLayer(id: "s1-media", slotId: nil, x: 0, y: 0, width: 1, height: 1, mediaAssetId: "bug"))
+        expectEqual(model.layerSourceName(model.scenes[0].layers[1]), "Bug", "a media layer reads its asset")
+        model.performMenu(SourceMenu.items(SourceMenu.context(model, slot: model.slots[0], sceneId: "s1", layerIndex: 1)).last ?? .separator)
+        expectEqual(model.pendingConfirm?.sentence, "Remove Bug from Intro?", "asked")
+        model.mediaAssets = [MediaAsset(id: "bug", name: "Logo", kind: "media-video", relativePath: "b.mov", filePath: "/tmp/b.mov", naturalWidth: 1, naturalHeight: 1)]
+        expectEqual(model.pendingConfirm?.sentence, "Remove Logo from Intro?", "a media rename refreshes the sentence")
     }
 }

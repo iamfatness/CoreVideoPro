@@ -30,6 +30,20 @@ enum SourceMenu {
     static let assignFirstReason = "Assign a source first"
     static let noAudioReason = "Audio for this source isn't on the mixer yet"
     static let noIsoReason = "This source has no ISO"
+    static let gradePopoutReason = "Grade from the console window"
+    enum NoticeSurface: Equatable { case gradeNotice, studioStatus, none }
+    /// Which notice the invoking surface can show: the Sources tab draws `gradeNotice`, the Studio tab of the console
+    /// draws the status line, and the pop-out draws neither (its Grade… is dimmed instead of offered).
+    static func gradeNoticeSurface(window: String, tab: StudioTab) -> NoticeSurface {
+        guard window == "main" else { return .none }
+        return tab == .sources ? .gradeNotice : .studioStatus
+    }
+
+    @MainActor
+    static func gradeBlockedReason(_ model: AppModel, window: String) -> String? {
+        if model.openSourceGradeWindow == nil { return gradeNotReadyReason }
+        return gradeNoticeSurface(window: window, tab: model.selectedTab) == .none ? gradePopoutReason : nil
+    }
     static let gradeNotReadyReason = "Grade window not ready"
     static let sceneOnProgramReason = "On air: the scene is on Program"
 
@@ -106,7 +120,8 @@ enum SourceMenu {
     }
 
     @MainActor
-    static func context(_ model: AppModel, slot: ShowInputSlot, sceneId: String? = nil, layerIndex: Int? = nil) -> SourceMenuContext {
+    static func context(_ model: AppModel, slot: ShowInputSlot, sceneId: String? = nil, layerIndex: Int? = nil,
+                        window: String = "main") -> SourceMenuContext {
         let key = slot.sourceKey
         return SourceMenuContext(
             sourceId: key, name: slot.name.isEmpty ? "Input \(slot.id)" : slot.name, slot: slot.id,
@@ -117,19 +132,19 @@ enum SourceMenu {
             audioChannel: channel(model, kind: slot.kind, sourceId: slot.sourceId),
             sceneId: sceneId, layerIndex: layerIndex,
             sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false,
-            gradeBlockedReason: model.openSourceGradeWindow == nil ? gradeNotReadyReason : nil)
+            gradeBlockedReason: gradeBlockedReason(model, window: window))
     }
 
     @MainActor
-    static func context(_ model: AppModel, tile: MultiviewTile) -> SourceMenuContext {
+    static func context(_ model: AppModel, tile: MultiviewTile, window: String = "main") -> SourceMenuContext {
         if let slotId = model.slotForSourceId(tile.id), let slot = model.slots.first(where: { $0.id == slotId }) {
-            return context(model, slot: slot)
+            return context(model, slot: slot, window: window)
         }
         // A tile no slot holds: it is shown as it is, never matched to a guessed slot.
         let canonical = tile.id.hasPrefix("zoom:") || tile.id.hasPrefix("capture:")
         return SourceMenuContext(sourceId: tile.id, name: tile.label, slot: nil, assigned: true,
                                  isoAvailable: canonical, isoOn: model.isoSelectedSourceIds.contains(tile.id), audioChannel: nil,
-                                 gradeBlockedReason: model.openSourceGradeWindow == nil ? gradeNotReadyReason : nil)
+                                 gradeBlockedReason: gradeBlockedReason(model, window: window))
     }
 }
 
