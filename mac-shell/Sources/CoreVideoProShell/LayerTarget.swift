@@ -170,3 +170,35 @@ struct LayerSourceMenu {
         ]
     }
 }
+
+/// The readiness strip's sharing prompt (C03 Task 10). Pure: the strip and the Scene menu only
+/// render it. The button cues the share scene to PREVIEW; nothing here ever Takes.
+struct SharePrompt: Equatable {
+    let text: String
+    let buttonTitle: String
+    /// The first rail scene with a screen-share layer, nil when there is none.
+    let sceneId: String?
+    /// False when there is no share scene, or it is already on Preview or Program.
+    let canCue: Bool
+
+    static let cueTitle = "Cue Speaker + Slides"
+    static let addLayerTitle = "Add a screen share layer in Scenes"
+
+    /// A scene whose routes carry a screen share: a non-Tiles scene (a Tiles scene sends no
+    /// routes) with a screen-share layer that is not a media layer.
+    static func showsShare(_ scene: SceneDef) -> Bool {
+        scene.tiles == nil && scene.layers.contains { $0.target == .screenShare && $0.mediaAssetId == nil }
+    }
+
+    /// nil when nobody shares. `scenes` in rail order.
+    static func decide(sharerName: String?, scenes: [SceneDef], programSceneId: String = "",
+                       previewSceneId: String = "") -> SharePrompt? {
+        guard let sharerName else { return nil }
+        let text = "\(sharerName) is sharing"
+        guard let scene = scenes.first(where: showsShare) else {
+            return SharePrompt(text: text, buttonTitle: addLayerTitle, sceneId: nil, canCue: false)
+        }
+        return SharePrompt(text: text, buttonTitle: cueTitle, sceneId: scene.id,
+                           canCue: scene.id != programSceneId && scene.id != previewSceneId)
+    }
+}

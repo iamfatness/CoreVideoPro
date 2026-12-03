@@ -741,6 +741,22 @@ struct ReadinessStrip: View {
             Text("Show readiness").font(.grotesk(11, .semibold))
                 .foregroundStyle(ready ? Studio.accent : Studio.secondary)
             Text(message).font(.grotesk(11)).foregroundStyle(Studio.textPrimary)
+            // C03: someone is sharing. The button cues the share scene to PREVIEW, never a Take
+            // (owner rule); the decision is SharePrompt.decide, re-checked by the model at the click.
+            if let prompt = model.sharePrompt {
+                Image(systemName: "arrow.up.square")
+                    .font(.system(size: 11))  // design-lint: allow
+                    .foregroundStyle(Studio.accent)
+                    .accessibilityHidden(true)
+                Text(prompt.text).font(.grotesk(11, .semibold)).foregroundStyle(Studio.textPrimary)
+                Button(prompt.buttonTitle) {
+                    model.cueScreenShareScene(promisedSceneId: prompt.sceneId)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!prompt.canCue)
+                .accessibilityLabel(prompt.buttonTitle)
+            }
             Spacer()
             Text("\(model.liveInputCount) assigned · "
                  + "\(model.roster.filter(\.hasVideo).count) Zoom feeds · "

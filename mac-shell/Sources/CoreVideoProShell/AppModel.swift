@@ -680,6 +680,14 @@ final class AppModel: ObservableObject {
         SceneDef(id: "fullscreen", name: "Fullscreen", layout: "single"),
         SceneDef(id: "two-up", name: "Side by side", layout: "two-up"),
         SceneDef(id: "pip", name: "Picture in picture", layout: "pip"),
+        // C03: a real two-layer scene: the screen share full-frame (fit), the active speaker
+        // inset. Not operator-authored. An existing install gains it only via Restore starters.
+        SceneDef(id: "speaker-slides", name: "Speaker + Slides", layout: "speaker-slides", layers: [
+            SceneLayer(id: "speaker-slides-layer-0", target: .screenShare, x: 0, y: 0, width: 1, height: 1,
+                       fitMode: "fit"),
+            SceneLayer(id: "speaker-slides-layer-1", target: .activeSpeaker, x: 0.68, y: 0.68,
+                       width: 0.28, height: 0.28, fitMode: "fill"),
+        ]),
     ]
     static var starterSceneIds: [String] { starterScenes.map(\.id) }
     @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { dropStaleConfirm() } }
@@ -4264,6 +4272,9 @@ final class AppModel: ObservableObject {
         "single": [(0, 0, 1, 1)],
         "two-up": [(0, 0, 0.49, 1), (0.51, 0, 0.49, 1)],
         "pip": [(0, 0, 1, 1), (0.68, 0.68, 0.28, 0.28)],
+        // C03: the Speaker + Slides starter's rects (its own layers carry them; this entry lets
+        // buildRoutes accept the layout).
+        "speaker-slides": [(0, 0, 1, 1), (0.68, 0.68, 0.28, 0.28)],
     ]
 
     // `isProgram` so only the PROGRAM bus honors a cut — preview keeps showing
@@ -4902,6 +4913,24 @@ final class AppModel: ObservableObject {
         syncScenes()
     }
 
+    /// The readiness strip's sharing prompt (C03): who shares and the first rail scene that
+    /// shows a share. nil while nobody shares.
+    var sharePrompt: SharePrompt? {
+        SharePrompt.decide(sharerName: currentSharer.map { $0.name.isEmpty ? "Unnamed guest" : $0.name },
+                           scenes: railScenes, programSceneId: programSceneId, previewSceneId: previewSceneId)
+    }
+
+    /// The strip button: cue the scene the prompt promised to PREVIEW. Owner rule: never a Take.
+    /// Re-checked at the click: someone still shares, the scene still exists and still shows a
+    /// share, and it is not already on a bus. Otherwise nothing happens.
+    func cueScreenShareScene(promisedSceneId: String?) {
+        guard let sceneId = promisedSceneId, currentSharer != nil,
+              let scene = railScenes.first(where: { $0.id == sceneId }), SharePrompt.showsShare(scene),
+              sceneId != programSceneId, sceneId != previewSceneId else { return }
+        ShellLog.write("share: cued scene=\(sceneId) to Preview by=share-prompt")
+        selectPreviewScene(sceneId)
+    }
+
     /// Session-only like Windows (`_takeTransitionMode`, not persisted).
     @Published var takeTransitionMode = "fade"
     @Published var takeStatus = ""
@@ -5365,7 +5394,7 @@ final class AppModel: ObservableObject {
     // scene's name/layout through the same map.
     static let directorSceneMap = [
         "intro": "fullscreen", "interview": "two-up",
-        "speaker-slides": "pip", "panel": "two-up",
+        "speaker-slides": "speaker-slides", "panel": "two-up",
     ]
 
     private var autoTimer: Timer?

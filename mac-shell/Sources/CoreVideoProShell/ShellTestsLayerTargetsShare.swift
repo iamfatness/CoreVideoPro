@@ -37,6 +37,18 @@ extension ShellTests {
             ("share/held-share-says-so", testAHeldShareSaysSo),
             ("share/card-reads-the-cores-hold", testTheCardReadsTheCoresHoldFromTheSnapshot),
             ("share/fake-engine-roster-names-the-sharer", testTheFakeEnginesRosterNamesTheSharer),
+            // Task 10
+            ("share/prompt-names-sharer-and-first-share-scene", testThePromptNamesTheSharerAndTheFirstShareScene),
+            ("share/prompt-without-share-scene-points-at-scenes", testWithNoShareSceneThePromptPointsAtScenes),
+            ("share/cue-goes-to-preview-never-takes", testTheCueGoesToPreviewAndNeverTakes),
+            ("share/cue-is-rechecked-at-click", testACueIsReCheckedAtTheClick),
+            ("share/speaker-slides-starter-two-layers", testTheSpeakerSlidesStarterIsARealTwoLayerScene),
+            ("share/speaker-slides-starter-routes", testTheSpeakerSlidesStarterRoutesTheShareAndTheSpeaker),
+            ("share/existing-install-gains-starter-by-restore", testAnExistingInstallGainsTheStarterOnlyByRestore),
+            ("share/menu-offers-screen-share", testTheMenuNowOffersScreenShare),
+            ("share/add-overlay-offers-share-and-fits", testAddOverlayOffersTheShareAndItFits),
+            ("share/scene-menu-offers-share-cue", testTheSceneMenuOffersTheShareCue),
+            ("share/strip-renders-prompt-and-only-cues", testTheStripRendersThePromptAndCuesOnly),
         ]
     }
 
@@ -355,6 +367,155 @@ extension ShellTests {
         model.roster = RosterParticipant.parse([fakeStoppedRosterEntry])
         expect(model.currentSharer == nil, "nobody after the stop")
     }
+
+    // MARK: Task 10: the menu, the strip prompt and the Speaker + Slides starter
+
+    static func testThePromptNamesTheSharerAndTheFirstShareScene() {
+        let scenes = [SceneDef.forTests(id: "a", layers: []),
+                      SceneDef.forTests(id: "b", layers: [SceneLayer(id: "b-0", target: .screenShare)]),
+                      SceneDef.forTests(id: "c", layers: [SceneLayer(id: "c-0", target: .screenShare)])]
+        let prompt = SharePrompt.decide(sharerName: "Jordan", scenes: scenes)
+        expectEqual(prompt?.text, "Jordan is sharing", "names the sharer")
+        expectEqual(prompt?.buttonTitle, "Cue Speaker + Slides", "button copy")
+        expectEqual(prompt?.sceneId, "b", "first share scene in rail order")
+        expectEqual(prompt?.canCue, true, "cueable")
+        expect(SharePrompt.decide(sharerName: nil, scenes: scenes) == nil, "no sharer, no prompt")
+        let cued = SharePrompt.decide(sharerName: "Jordan", scenes: scenes, previewSceneId: "b")
+        expectEqual(cued?.sceneId, "b", "still names the share scene")
+        expectEqual(cued?.canCue, false, "already on Preview: nothing to cue")
+        expectEqual(SharePrompt.decide(sharerName: "Jordan", scenes: scenes, programSceneId: "b")?.canCue, false,
+                    "already on Program: the share is on air")
+    }
+    static func testWithNoShareSceneThePromptPointsAtScenes() {
+        let prompt = SharePrompt.decide(sharerName: "Jordan", scenes: [SceneDef.forTests(id: "a", layers: [])])
+        expectEqual(prompt?.text, "Jordan is sharing", "still names the sharer")
+        expectEqual(prompt?.buttonTitle, "Add a screen share layer in Scenes", "guidance copy")
+        expect(prompt?.sceneId == nil, "nothing to cue")
+        expectEqual(prompt?.canCue, false, "the button is disabled")
+    }
+    @MainActor static func testTheCueGoesToPreviewAndNeverTakes() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)   // Program s2, Preview s1
+        let timers = ManualTimers()
+        model.timerSleepForTesting = { await timers.sleep($0) }
+        model.roster = [RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)]
+        model.setLayers("s3", [SceneLayer(id: "s3-layer-0", target: .screenShare)])
+        let programBefore = model.programSceneId
+        model.cueScreenShareScene(promisedSceneId: model.sharePrompt?.sceneId)
+        expectEqual(model.previewSceneId, "s3", "cued to Preview")
+        expectEqual(model.programSceneId, programBefore, "Program untouched")
+        spin(until: { timers.fireAll(); return !core.bodies.isEmpty }, limit: 2)
+        let commands = core.bodies.flatMap { ($0["commands"] as? [JSONObject]) ?? [] }
+        expect(!commands.contains { $0["type"] as? String == "begin-take-transition" }, "no Take was started")
+        expectEqual(commands.first { $0["type"] as? String == "load-scene-graph" }?["sceneId"] as? String, programBefore,
+                    "the core's Program scene is unchanged")
+        expectEqual(commands.first { $0["type"] as? String == "set-preview-scene" }?["sceneId"] as? String, "s3",
+                    "the share scene goes to the core's Preview")
+        expect(!model.takeInFlight, "no Take in flight")
+    }
+    @MainActor static func testACueIsReCheckedAtTheClick() {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: "8")
+        model.setLayers("a", [SceneLayer(id: "a-0", target: .activeSpeaker)])
+        model.setLayers("s", [SceneLayer(id: "s-0", target: .screenShare)])
+        model.programSceneId = "a"; model.previewSceneId = "a"
+        model.setLayers("s", [SceneLayer(id: "s-0", target: .activeSpeaker)])   // the share layer went after the prompt drew
+        model.cueScreenShareScene(promisedSceneId: "s")
+        expectEqual(model.previewSceneId, "a", "a scene that no longer shows a share is not cued")
+        model.setLayers("s", [SceneLayer(id: "s-0", target: .screenShare)])
+        model.setSharingForTests(nil)
+        model.cueScreenShareScene(promisedSceneId: "s")
+        expectEqual(model.previewSceneId, "a", "nobody sharing any more: nothing is cued")
+        model.setSharingForTests("8")
+        model.cueScreenShareScene(promisedSceneId: "gone")
+        expectEqual(model.previewSceneId, "a", "a removed scene is not cued")
+        model.cueScreenShareScene(promisedSceneId: "s")
+        expectEqual(model.previewSceneId, "s", "the promised scene, still a share scene, is cued")
+    }
+    @MainActor static func testTheSpeakerSlidesStarterIsARealTwoLayerScene() {
+        let starter = AppModel.starterScenes.first { $0.id == "speaker-slides" }
+        expectEqual(starter?.name, "Speaker + Slides", "name")
+        expectEqual(starter?.layout, "speaker-slides", "layout")
+        expectEqual(starter?.layers.map(\.target), [.screenShare, .activeSpeaker], "share full-frame, speaker inset")
+        expectEqual(starter?.layers.first?.fitMode, "fit", "share fits")
+        expectEqual(starter?.layers.last?.fitMode, "fill", "speaker fills")
+        let inset = starter?.layers.last
+        expect(inset?.x == 0.68 && inset?.y == 0.68 && inset?.width == 0.28 && inset?.height == 0.28, "the inset rect")
+        let full = starter?.layers.first
+        expect(full?.x == 0 && full?.y == 0 && full?.width == 1 && full?.height == 1, "the full-frame rect")
+        expect(starter?.layers.allSatisfy { !$0.workspaceAuthored } == true, "a starter is not operator-authored")
+        expectEqual(AppModel.directorSceneMap["speaker-slides"], "speaker-slides", "no longer an alias of pip")
+        expectEqual(AppModel.starterSceneIds, ["fullscreen", "two-up", "pip", "speaker-slides"], "catalog order")
+    }
+    @MainActor static func testTheSpeakerSlidesStarterRoutesTheShareAndTheSpeaker() {
+        let model = AppModel()
+        let routes = model.buildRoutes(for: "speaker-slides")
+        expectEqual(routes.map { $0["mode"] as? String ?? "" }, ["screen-share", "active-speaker"], "the share, then the speaker")
+        expect(routes.allSatisfy { $0["participantId"] == nil }, "nobody named: the core binds the share and the speaker")
+    }
+    @MainActor static func testAnExistingInstallGainsTheStarterOnlyByRestore() {
+        let model = AppModel()
+        model.scenes = Array(AppModel.starterScenes.prefix(3))   // a show saved before this version
+        expect(!model.scenes.contains { $0.id == "speaker-slides" }, "not added behind the operator's back")
+        _ = model.restoreStarterScenes()
+        expectEqual(model.scenes.map(\.id), AppModel.starterSceneIds, "Restore starters adds it at its catalog place")
+        model.removedStarterSceneIds = []
+        expect(model.deleteScene("speaker-slides") == nil, "removable")
+        expectEqual(model.removedStarterSceneIds, ["speaker-slides"], "a removed starter is recorded as removed")
+    }
+    static func testTheMenuNowOffersScreenShare() {
+        let sections = LayerSourceMenu.sections(slots: [], roster: [], roles: [:], includeScreenShare: true)
+        expectEqual(sections[0].items.map(\.title), ["Active speaker", "Screen share"], "Follow section")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SceneCanvas.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(text.contains("includeScreenShare: true"), "the layer card's menu offers the share")
+        expect(!text.contains("includeScreenShare: false"), "nowhere hidden any more")
+    }
+    @MainActor static func testAddOverlayOffersTheShareAndItFits() {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: "8")
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .activeSpeaker)])
+        model.programSceneId = "a"; model.previewSceneId = "s"
+        expect(model.addOverlayLayer(placement: "top-right", source: .screenShare) == nil, "added")
+        let added = model.scenes.first { $0.id == "s" }?.layers.last
+        expectEqual(added?.target, .screenShare, "a share overlay")
+        expectEqual(added?.fitMode, "fit", "and it fits")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("StudioSceneEditing.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(text.contains("placements(\"Screen share\", .screenShare)"), "Add overlay > Live sources offers it")
+    }
+    @MainActor static func testTheSceneMenuOffersTheShareCue() {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: nil)
+        model.scenes = []   // no starters: the Speaker + Slides starter is itself a share scene
+        model.setLayers("a", [SceneLayer(id: "a-0", target: .activeSpeaker)])
+        model.programSceneId = "a"; model.previewSceneId = "a"
+        func item() -> MenuItemModel? { MenuBarModel.screenShareCue(model).first { !$0.isSeparator } }
+        expectEqual(item()?.title, "Cue Screen Share Scene", "title")
+        expectEqual(item()?.enabled, false, "nobody sharing: dimmed")
+        expectEqual(item()?.reason, "Nobody is sharing a screen.", "and says why")
+        model.setSharingForTests("8")
+        expectEqual(item()?.enabled, false, "no share scene: dimmed")
+        expectEqual(item()?.reason, "Add a screen share layer in Scenes", "and points at Scenes")
+        model.setLayers("s", [SceneLayer(id: "s-0", target: .screenShare)])
+        expectEqual(item()?.enabled, true, "a share scene: live")
+        expectEqual(item()?.action, .sceneCue("s"), "it cues that scene by id (the dispatcher re-checks it exists)")
+        expect(item()?.shortcut == nil, "no keyboard shortcut (C18 owns the key map)")
+        model.previewSceneId = "s"
+        expectEqual(item()?.enabled, false, "already on Preview")
+        expectEqual(item()?.reason, "Already on Preview", "the rail's own words")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("MenuBarCommands.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(text.contains("MenuBarModel.screenShareCue(model)"), "the Scene menu installs it")
+    }
+    static func testTheStripRendersThePromptAndCuesOnly() {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        guard let strip = text.range(of: "struct ReadinessStrip: View") else { expect(false, "the strip exists"); return }
+        let body = String(text[strip.lowerBound...].prefix(3200))
+        expect(body.contains("model.sharePrompt"), "the strip renders the pure decision")
+        expect(body.contains("arrow.up.square"), "the share glyph")
+        expect(body.contains("model.cueScreenShareScene(promisedSceneId: prompt.sceneId)"), "the button cues the promised scene")
+        expect(body.contains(".accessibilityLabel(prompt.buttonTitle)"), "named for VoiceOver")
+        expect(!body.contains("take("), "the strip never Takes")
+    }
 }
 
 // Test-only helpers for this file.
@@ -368,6 +529,12 @@ extension AppModel {
     /// Exactly one roster member (or nobody) shares.
     func setSharingForTests(_ id: String?) {
         for i in roster.indices { roster[i].sharingScreen = roster[i].id == id }
+    }
+}
+
+extension SceneDef {
+    static func forTests(id: String, layers: [SceneLayer]) -> SceneDef {
+        SceneDef(id: id, name: "Scene \(id)", layout: "single", layers: layers)
     }
 }
 
