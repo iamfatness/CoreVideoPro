@@ -23,6 +23,7 @@ extension ShellTests {
             ("menu-scene/nav-dropped-on-leaving", testNavDropped),
             ("menu-scene/nav-model-source-reveal", testNavModelSourceReveal),
             ("menu-scene/nav-sends-no-take", testNavSendsNoTake),
+            ("menu-scene/builder-states", testSceneMenuStates),
         ]
     }
 
@@ -255,5 +256,24 @@ extension ShellTests {
             }
         }
         expect(commandCount > 0, "the cues did sync (the check above is not vacuous)")
+    }
+
+    // ── Scene menu builder ───────────────────────────────────────────────────
+
+    @MainActor private static func testSceneMenuStates() {
+        let model = sceneEditModel()                                   // Program s2 "Panel", Preview s1 "Intro", idle s3
+        func shown(_ id: String) -> [String] { SceneMenu.items(SceneMenu.context(model, sceneId: id)).map(\.shownTitle) }
+        expectEqual(shown("s3"), ["Cue to Preview", "Take", "Edit scene…", "Rename", "Duplicate", "", "Remove…"], "idle scene")
+        expectEqual(shown("s1"), ["Cue to Preview — Already on Preview", "Take", "Edit scene…", "Rename", "Duplicate", "", "Remove…"], "Preview scene")
+        expectEqual(shown("s2"), ["Cue to Preview", "Take — Already on Program",
+            "Edit scene… — On Program. Cue another scene to edit this one.", "Rename", "Duplicate", "",
+            "Remove… — The on-air scene cannot be removed"], "Program scene: the model's real refusal")
+        let idle = SceneMenu.items(SceneMenu.context(model, sceneId: "s3"))
+        expectEqual(idle.map(\.action), [.sceneCue("s3"), .sceneTake("s3"), .edit(EditLink(kind: .scene, id: "s3")),
+            .sceneRename("s3"), .sceneDuplicate("s3"), nil, .sceneRemove("s3")], "actions")
+        expect(idle.last?.confirm == true && idle.dropLast().allSatisfy { !$0.confirm }, "only Remove… confirms")
+        model.scenes = [model.scenes[1]]                               // one scene left, and it is on Program
+        expect(shown("s2").last == "Remove… — The on-air scene cannot be removed", "on-air wins over last-scene")
+        for id in ["s1", "s2", "s3"] { expectEqual(MenuSafety.violations(SceneMenu.items(SceneMenu.context(sceneEditModel(), sceneId: id))), [], "safety") }
     }
 }
