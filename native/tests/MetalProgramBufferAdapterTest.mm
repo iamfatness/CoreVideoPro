@@ -325,6 +325,7 @@ TEST(MetalProgramBufferAdapter, GateOffIsUnsupportedAndUnchanged) {
   EXPECT_EQ(d.status, "unsupported");
   EXPECT_EQ(d.capacity, 0);
   EXPECT_EQ(d.requestedFrames, 3);  // today's default, unchanged
+  EXPECT_FALSE(d.telemetryMeasured) << "gated off: no Task 7 field is published";
   std::uint32_t surface = 0;
   for (int s = 0; s < 3; ++s) {
     const auto frame = renderTimed(*c, plainPlan("gate-off"), s, steadyNowNs());
@@ -1223,6 +1224,168 @@ TEST(MetalProgramBufferAdapter, ARenderTickIsNotDelayedByACarryOverCopy) {
   EXPECT_TRUE(gInSlowCopy.load()) << "the copy ended before the checks: they proved nothing";
   EXPECT_TRUE(consumer.get());
   gSlowCopyArmed = false;
+}
+
+
+// Task 7: the Metal diagnostics carry the schedule's per-reason miss counts,
+// the first / latest miss, the slot memory, and say honestly what is not
+// measured (no realtime policy is applied; wake lateness is Task 5's).
+TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
+  GateEnvGuard env;
+  ManualClockScope clockScope;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(2);
+  c->prepareProgramBuffer(1920, 1080);
+  ASSERT_NE(clockScope.clock, nullptr);
+  auto& clock = *clockScope.clock;
+  auto d = c->programBufferDiagnostics();
+  ASSERT_EQ(d.status, "priming");
+  EXPECT_TRUE(d.telemetryMeasured);
+  EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 7ull) << "depth 2: 7 slots of 1920x1080 BGRA";
+  EXPECT_FALSE(d.realtimePolicyApplied) << "the delivery thread runs at QoS user-interactive, not a realtime policy";
+  EXPECT_FALSE(d.wakeLatenessMeasured) << "nothing measures wake lateness before Task 5";
+  EXPECT_TRUE(d.firstMissReason.empty());
+  EXPECT_TRUE(d.latestMissReason.empty());
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  renderTimed(*c, plainPlan("slot-0"), 0, anchor);
+  ASSERT_TRUE(gpuDone(*c, 1));
+  ASSERT_TRUE(advanceAndDeliver(*c, clock, anchor + periodsNs(2), 1));
+  // Slot 1 is never rendered (a render overrun); slot 2 is.
+  renderTimed(*c, plainPlan("slot-2"), 2, anchor);
+  ASSERT_TRUE(gpuDone(*c, 2));
+  ASSERT_TRUE(advanceAndDeliver(*c, clock, anchor + periodsNs(4), 2));
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.underruns, 1u);
+  EXPECT_EQ(d.missNeverProduced, 1u);
+  EXPECT_EQ(d.firstMissSlot, 1);
+  EXPECT_EQ(d.firstMissReason, "neverProduced");
+  EXPECT_EQ(d.latestMissSlot, 1);
+  EXPECT_EQ(d.latestMissReason, "neverProduced");
+  const std::uint64_t byReason[] = {d.missNeverProduced, d.missGpuLate, d.missCompletionPending,
+                                    d.missPreparationLate, d.missPublicationLate, d.missNoCapacity,
+                                    d.missGenerationChange, d.missHostSleep, d.missFailed};
+  std::uint64_t sum = 0;
+  for (int i = 0; i < static_cast<int>(ProgramMissReason::Count); ++i) {
+    EXPECT_EQ(byReason[i], MetalProgramBufferTestAccess::missesOf(*c, static_cast<ProgramMissReason>(i))) << "reason " << i;
+    sum += byReason[i];
+  }
+  EXPECT_EQ(sum, d.underruns) << "every underrun has exactly one reason";
+}
+
+// Task 7 across a resize: the counts stay cumulative (a new generation adds,
+// never resets), the first miss is still the OLD generation's, the latest is
+// the new one's, and slotBytes is the current generation's memory. Same
+// scenario as ResizeCountsEverySlotExactlyOnceAcrossTheSwap.
+TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
+  GateEnvGuard env;
+  GenerationClockScope clocks(/*holdCreationFrom*/ 1);
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  std::weak_ptr<corevideo::compositor::MetalProgramBuffer> oldBuffer = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_FALSE(oldBuffer.expired());
+  EXPECT_EQ(c->programBufferDiagnostics().slotBytes, 1920ull * 1080ull * 4ull * 8ull);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  ProgramFrame pending;
+  auto drain = [&] {
+    while (c->takeDeliveredProgramFrame(pending, 0)) {}
+  };
+  auto pace = [&](int s) {
+    if (s < 3) clocks.advanceAll(anchor + periodsNs(s));
+    else ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s), static_cast<std::uint64_t>(s) - 2)) << "slot " << s;
+  };
+  for (int s = 0; s < 6; ++s) {
+    pace(s);
+    renderTimed(*c, plainPlan("gen-1"), s, anchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1));
+    drain();
+  }
+  for (int s = 6; s < 12; ++s) {  // preparation held: 6, 7, 9, 10 refused; 8, 11 never rendered
+    pace(s);
+    if (s == 8 || s == 11) continue;
+    renderTimed(*c, sizedPlan("gen-2", 1280, 720), s, anchor);
+    drain();
+  }
+  auto mid = c->programBufferDiagnostics();
+  ASSERT_EQ(mid.generation, 1u);
+  EXPECT_EQ(mid.firstMissSlot, 6);
+  EXPECT_EQ(mid.firstMissReason, "generationChange");
+  clocks.release();
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  const int m = 12;
+  for (int s = m; s < m + 5; ++s) {
+    pace(s);
+    renderTimed(*c, sizedPlan("gen-2", 1280, 720), s, anchor);
+    ASSERT_EQ(c->programBufferDiagnostics().generation, 2u) << "slot " << s;
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s - m) + 1)) << "slot " << s;
+    drain();
+  }
+  for (int s = m + 2; s < m + 5; ++s)
+    ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s + 3), static_cast<std::uint64_t>(s) + 1)) << s;
+  drain();
+  // Read once the old generation is fully retired: its record lives only in
+  // the adapter's retired totals now.
+  ASSERT_TRUE(eventually([&] { return oldBuffer.expired(); })) << "the retirer never released generation 1";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_TRUE(d.telemetryMeasured);
+  EXPECT_EQ(d.underruns, 6u);
+  EXPECT_EQ(d.missGenerationChange, 4u) << "slots 6, 7, 9, 10";
+  EXPECT_EQ(d.missNeverProduced, 2u) << "slots 8, 11";
+  EXPECT_EQ(d.missGenerationChange, MetalProgramBufferTestAccess::missesOf(*c, ProgramMissReason::GenerationChange));
+  EXPECT_EQ(d.missNeverProduced, MetalProgramBufferTestAccess::missesOf(*c, ProgramMissReason::NeverProduced));
+  EXPECT_EQ(d.firstMissSlot, 6) << "the first miss belongs to the retired generation";
+  EXPECT_EQ(d.firstMissReason, "generationChange");
+  EXPECT_EQ(d.latestMissSlot, 11);
+  EXPECT_EQ(d.latestMissReason, "neverProduced");
+  EXPECT_EQ(d.slotBytes, 1280ull * 720ull * 4ull * 8ull) << "the current generation's slots only";
+}
+
+
+// Task 7: the cross-generation merge, order by order. Counts add; the first
+// miss is the OLDER generation's, the latest the NEWER one's; a generation
+// with no miss changes neither record.
+TEST(MetalProgramBufferAdapter, GenerationMergeKeepsOldestFirstAndNewestLatestMiss) {
+  auto gen = [](std::int64_t first, const char* firstReason, std::int64_t latest, const char* latestReason) {
+    ProgramBufferDiagnostics d;
+    d.telemetryMeasured = true;
+    d.missGpuLate = 1;
+    d.missHostSleep = 2;
+    d.firstMissSlot = first;
+    d.firstMissReason = firstReason;
+    d.latestMissSlot = latest;
+    d.latestMissReason = latestReason;
+    return d;
+  };
+  const auto g1 = gen(3, "neverProduced", 5, "gpuLate");
+  const auto g2 = gen(9, "generationChange", 12, "noCapacity");
+  ProgramBufferDiagnostics clean;  // a generation that never missed
+  clean.missGpuLate = 0;
+  // Reading newest first (current, then older ones), as programBufferDiagnostics() does.
+  auto read = g2;
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(read, g1, /*fromIsOlder*/ true);
+  EXPECT_EQ(read.missGpuLate, 2u);
+  EXPECT_EQ(read.missHostSleep, 4u);
+  EXPECT_EQ(read.firstMissSlot, 3);
+  EXPECT_EQ(read.firstMissReason, "neverProduced");
+  EXPECT_EQ(read.latestMissSlot, 12);
+  EXPECT_EQ(read.latestMissReason, "noCapacity");
+  // Accumulating oldest first (retired totals, then each newly retired one).
+  ProgramBufferDiagnostics totals;
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(totals, g1, /*fromIsOlder*/ false);
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(totals, g2, /*fromIsOlder*/ false);
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(totals, clean, /*fromIsOlder*/ false);
+  EXPECT_EQ(totals.firstMissSlot, 3);
+  EXPECT_EQ(totals.firstMissReason, "neverProduced");
+  EXPECT_EQ(totals.latestMissSlot, 12);
+  EXPECT_EQ(totals.latestMissReason, "noCapacity");
+  // A current generation with no miss reads the older generation's records.
+  auto current = clean;
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(current, totals, /*fromIsOlder*/ true);
+  EXPECT_EQ(current.firstMissSlot, 3);
+  EXPECT_EQ(current.latestMissSlot, 12);
+  EXPECT_EQ(current.latestMissReason, "noCapacity");
 }
 
 #endif

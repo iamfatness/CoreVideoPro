@@ -76,6 +76,10 @@ class MetalProgramBufferTestAccess {
   static void failNextPreparation(modules::ICompositor&);
   // misses of `reason` summed over every generation (retired, retiring, current).
   static std::uint64_t missesOf(modules::ICompositor&, core::ProgramMissReason reason);
+  // Task 7: the adapter's cross-generation merge of two diagnostics, `from`
+  // being the older (true) or newer (false) generation of the two.
+  static void addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,
+                                       const modules::ProgramBufferDiagnostics& from, bool fromIsOlder);
 };
 
 }  // namespace corevideo::compositor

@@ -8,6 +8,22 @@ namespace corevideo::core {
 
 int normalizeProgramBufferDepth(int requested) { return requested == 2 ? 2 : 3; }
 
+const char* programMissReasonName(ProgramMissReason reason) {
+  switch (reason) {
+    case ProgramMissReason::NeverProduced: return "neverProduced";
+    case ProgramMissReason::GpuLate: return "gpuLate";
+    case ProgramMissReason::CompletionPending: return "completionPending";
+    case ProgramMissReason::PreparationLate: return "preparationLate";
+    case ProgramMissReason::PublicationLate: return "publicationLate";
+    case ProgramMissReason::NoCapacity: return "noCapacity";
+    case ProgramMissReason::GenerationChange: return "generationChange";
+    case ProgramMissReason::HostSleep: return "hostSleep";
+    case ProgramMissReason::Failed: return "failed";
+    case ProgramMissReason::Count: break;
+  }
+  return "unknown";
+}
+
 namespace {
 constexpr int kMaxCapacity = 64;
 std::size_t idx(ProgramMissReason r) { return static_cast<std::size_t>(r); }

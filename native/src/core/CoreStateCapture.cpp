@@ -860,7 +860,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   };
   state.emplace("audioObservation", audioObservationMetadata(view, audioMonitorControlEpoch_));
   state.emplace("appliedControlRevision", static_cast<double>(appliedControlRevision_));
-  state.emplace("programBuffer", rpc::Json::Object{
+  rpc::Json::Object programBuffer{
       {"requestedFrames", buffer.requestedFrames}, {"activeFrames", buffer.activeFrames},
       {"generation", static_cast<double>(buffer.generation)},
       {"status", buffer.status}, {"capacity", buffer.capacity}, {"occupancy", buffer.occupancy},
@@ -878,7 +878,35 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayUnconsumed", static_cast<double>(buffer.displayUnconsumed)},
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
-      {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}});
+      {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  // Task 7, additive: only a producer that measures miss attribution (the
+  // Metal Program buffer) publishes it. D3D11 and gated-off Metal keep the node
+  // exactly as before, so an unmeasured count never reads as a healthy zero.
+  if (buffer.telemetryMeasured) {
+    const auto missRecord = [](int64_t slot, const std::string& reason) -> rpc::Json {
+      if (reason.empty()) return nullptr;  // no miss yet
+      return rpc::Json::Object{{"slot", static_cast<double>(slot)}, {"reason", reason}};
+    };
+    programBuffer.emplace("misses", rpc::Json::Object{
+        {"neverProduced", static_cast<double>(buffer.missNeverProduced)},
+        {"gpuLate", static_cast<double>(buffer.missGpuLate)},
+        {"completionPending", static_cast<double>(buffer.missCompletionPending)},
+        {"preparationLate", static_cast<double>(buffer.missPreparationLate)},
+        {"publicationLate", static_cast<double>(buffer.missPublicationLate)},
+        {"noCapacity", static_cast<double>(buffer.missNoCapacity)},
+        {"generationChange", static_cast<double>(buffer.missGenerationChange)},
+        {"hostSleep", static_cast<double>(buffer.missHostSleep)},
+        {"failed", static_cast<double>(buffer.missFailed)}});
+    programBuffer.emplace("firstMiss", missRecord(buffer.firstMissSlot, buffer.firstMissReason));
+    programBuffer.emplace("latestMiss", missRecord(buffer.latestMissSlot, buffer.latestMissReason));
+    programBuffer.emplace("realtimePolicyApplied", buffer.realtimePolicyApplied);
+    programBuffer.emplace("slotBytes", static_cast<double>(buffer.slotBytes));
+    // Null until measured (Task 5 owns the measurement).
+    programBuffer.emplace("wakeLateness", rpc::Json::Object{
+        {"p99Ms", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessP99Ms) : rpc::Json(nullptr)},
+        {"maxMs", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessMaxMs) : rpc::Json(nullptr)}});
+  }
+  state.emplace("programBuffer", std::move(programBuffer));
   const auto logStats = nativeLogStats();
   state.emplace("nativeDiagnostics", rpc::Json::Object{
       {"logDropped", static_cast<double>(logStats.dropped)},

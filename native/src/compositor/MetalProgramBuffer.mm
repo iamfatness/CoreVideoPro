@@ -32,6 +32,7 @@ namespace {
 using core::ProgramBufferSchedule;
 using core::ProgramDecision;
 using core::ProgramLeaseKind;
+using core::ProgramMissReason;
 using core::ProgramTicket;
 using FramePtr = std::shared_ptr<const modules::ProgramFrame>;
 
@@ -704,6 +705,33 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   else if (anyDecided) d.status = "running";
   else d.status = "priming";
   d.activeFrames = (d.status == "priming" || d.status == "running") ? s.depth : 0;
+  // Task 7 telemetry (built here, outside the lock).
+  d.telemetryMeasured = true;
+  const auto miss = [&c](ProgramMissReason reason) { return c.misses[static_cast<std::size_t>(reason)]; };
+  d.missNeverProduced = miss(ProgramMissReason::NeverProduced);
+  d.missGpuLate = miss(ProgramMissReason::GpuLate);
+  d.missCompletionPending = miss(ProgramMissReason::CompletionPending);
+  d.missPreparationLate = miss(ProgramMissReason::PreparationLate);
+  d.missPublicationLate = miss(ProgramMissReason::PublicationLate);
+  d.missNoCapacity = miss(ProgramMissReason::NoCapacity);
+  d.missGenerationChange = miss(ProgramMissReason::GenerationChange);
+  d.missHostSleep = miss(ProgramMissReason::HostSleep);
+  d.missFailed = miss(ProgramMissReason::Failed);
+  // Every reason name fits libc++'s short-string buffer (<= 22 chars), so
+  // these strings never allocate, even when the adapter reads this under its
+  // bufferMutex_.
+  if (c.anyMiss) {
+    d.firstMissSlot = c.firstMiss.slot;
+    d.firstMissReason = core::programMissReasonName(c.firstMiss.reason);
+    d.latestMissSlot = c.latestMiss.slot;
+    d.latestMissReason = core::programMissReasonName(c.latestMiss.reason);
+  }
+  // The delivery thread asks for QOS_CLASS_USER_INTERACTIVE only; no realtime
+  // (time-constraint) policy is applied before Task 5, so this stays false.
+  d.realtimePolicyApplied = false;
+  d.slotBytes = static_cast<std::uint64_t>(s.width) * static_cast<std::uint64_t>(s.height) * 4u *
+                static_cast<std::uint64_t>(s.slots.size());
+  // Wake lateness is not measured yet (Task 5): wakeLatenessMeasured stays false.
   return d;
 }
 

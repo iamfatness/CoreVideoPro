@@ -855,3 +855,18 @@ TEST(ProgramBufferSchedule, FailureSlotNamesTheTicketThatFailedFirst) {
     EXPECT_EQ(s.failureSlot(), -1);
   }
 }
+
+// Task 7: the snapshot's reason strings are exactly these camelCase names, one
+// per reason (literals, not read back from the code under test).
+TEST(ProgramBufferSchedule, MissReasonNamesAreTheSnapshotsCamelCaseNames) {
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::NeverProduced), "neverProduced");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::GpuLate), "gpuLate");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::CompletionPending), "completionPending");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::PreparationLate), "preparationLate");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::PublicationLate), "publicationLate");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::NoCapacity), "noCapacity");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::GenerationChange), "generationChange");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::HostSleep), "hostSleep");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::Failed), "failed");
+  EXPECT_EQ(static_cast<int>(ProgramMissReason::Count), 9) << "a new reason needs a name and a snapshot key";
+}
