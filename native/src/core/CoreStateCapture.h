@@ -79,6 +79,8 @@ class CoreStateCapture {
   rpc::Json graphicsState_;
   uint64_t previewSceneRevision_ = 0;
   modules::ProgramFrame lastProgramFrame_;
+  int64_t compositedProgramTick_ = 0;
+  bool compositorProvidesProgramTick_ = false;
   modules::CompositorRenderPlan lastRenderPlan_;
   std::map<std::string, AudioOutputObservation::BusTap> routedBusPcm_;
   decltype(MediaCore::appliedControlRevision_) appliedControlRevision_;
