@@ -52,7 +52,7 @@ extension ShellTests {
         let path = graphicsTempDir() + "/shell-preferences.json"
         graphicsWrite(#"""
         {"version":1,"joinMeetingId":"7",
-         "ndiOutput":{"enabled":"yes","programName":"Studio A","groupName":7},
+         "ndiOutput":{"enabled":"yes","programName":"Studio A"},
          "scenes":[{"id":"s1","name":5,"layers":[{"id":"l1","width":0.5,"opacity":null}]}],
          "showInputSlots":[{"slotId":2,"kind":"capture","sourceId":"cam","name":["x"]}]}
         """#, path)
@@ -126,7 +126,8 @@ extension ShellTests {
             expect(false, "the Before restore set exists"); return
         }
         expectEqual(undo.files.count, 2, "which holds only the two files that existed")
-        expect((try? BackupSets.restore(undo, journalPath: journal)) != nil, "restoring \"Before restore\" works")
+        // (showFiles: the paths an undo may remove are matched exactly; these are in a temp folder.)
+        expect((try? BackupSets.restore(undo, journalPath: journal, showFiles: f.files)) != nil, "restoring \"Before restore\" works")
         expect(!FileManager.default.fileExists(atPath: f.files[2]), "and removes the file the restore added")
         expectEqual(fsText(f.files[0]), fsShowFile(0, "current"), "the settings are as they were")
         expect(RestoreJournal.read(journal) == nil, "the record is gone")

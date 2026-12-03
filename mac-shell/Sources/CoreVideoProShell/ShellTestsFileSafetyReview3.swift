@@ -247,12 +247,12 @@ extension ShellTests {
     // or geometry value with the wrong type IS damage; see review4.)
     static func testWrongTypedNestedValuesAreNotDamage() {
         let path = graphicsTempDir() + "/shell-preferences.json"
-        graphicsWrite(#"{"version":1,"joinMeetingId":"7","ndiOutput":{"enabled":"yes","programName":"Studio A","groupName":7}}"#, path)
+        graphicsWrite(#"{"version":1,"joinMeetingId":"7","ndiOutput":{"enabled":"yes","programName":"Studio A"}}"#, path)
         let load = ShellPrefs.loadWithResult(path: path)
         expectEqual(load.status, .loaded, "one wrong-typed value inside ndiOutput is not damage")
         expectEqual(load.prefs.ndiOutput?.programName, "Studio A", "the readable NDI value is kept")
         expectEqual(load.prefs.ndiOutput?.enabled, false, "the unreadable one takes its default")
-        expectEqual(load.prefs.ndiOutput?.groupName, "public", "the unreadable one takes its default")
+        expectEqual(load.prefs.ndiOutput?.groupName, "public", "a missing one takes its default")
     }
 
     static func testSceneStructureDamageIsStillDamage() {

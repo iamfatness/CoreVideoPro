@@ -97,12 +97,12 @@ enum RestoreJournal {
         close(fd)
     }
 
-    /// The record decides what an undo deletes, so each path is checked: absolute, with
-    /// no `..` or symlink-style detour in its spelling, and named like a show file.
-    static func removable(_ path: String, showFiles: [String] = ShowFilePaths.tracked) -> Bool {
-        guard path.hasPrefix("/"), (path as NSString).standardizingPath == path,
-              !path.components(separatedBy: "/").contains("..") else { return false }
-        return showFiles.map { ($0 as NSString).lastPathComponent }.contains((path as NSString).lastPathComponent)
+    /// The record decides what an undo deletes, so a path from it is removed only when it
+    /// is EXACTLY one of the known show-file paths (the tracked files plus the originals of
+    /// the set being restored). A file with a show file's name in another folder, a relative
+    /// path or a `..` detour never matches.
+    static func removable(_ path: String, among showFiles: [String]) -> Bool {
+        showFiles.contains(path)
     }
 
     /// False when every file of the named "Before restore" set is byte-identical to the
@@ -476,6 +476,7 @@ enum BackupSets {
     /// - A swap failure that could not be put back: saving stays paused, the journal stays,
     ///   `RestoreError.halfRestored` is thrown.
     static func restore(_ set: BackupSet, now: Date = Date(), journalPath: String? = nil,
+                        showFiles: [String] = ShowFilePaths.tracked,
                         place: (String, String) throws -> Void = BackupSets.place,
                         remove: (String) throws -> Void = { try FileManager.default.removeItem(atPath: $0) }) throws -> BackupSet {
         // Every file is checked before any is swapped: an unusable backup changes nothing.
@@ -489,7 +490,13 @@ enum BackupSets {
         // match the files on disk.
         let wasSuspended = SafeJSONFile.writesSuspended
         SafeJSONFile.writesSuspended = true
-        var wroteJournal = false
+        var wroteJournal = false, extendedJournal = false
+        // Nothing was swapped (or all of it was put back): the record goes back to what it was.
+        func settleRecordUnchanged() {
+            guard let journalPath else { return }
+            if wroteJournal { RestoreJournal.clear(journalPath) }
+            if extendedJournal, let prior { try? RestoreJournal.write(prior, journalPath) }
+        }
         // The record of an earlier restore that stopped half way, if any.
         let prior = journalPath.flatMap { RestoreJournal.read($0) }
         // Files this restore puts where none exists: no copy can hold "no file", so the
@@ -499,10 +506,21 @@ enum BackupSets {
             let undo = try create(.beforeRestore, files: set.files.map(\.original), now: now)
             // An earlier half-done restore's record is kept: its set holds the files from
             // before anything went wrong; this call's set would hold the mix.
-            if let journalPath, prior == nil {
-                try RestoreJournal.write(HalfDoneRestore(setId: undo.id, date: undo.date, added: added,
-                                                         ownerPid: getpid()), journalPath)
-                wroteJournal = true
+            if let journalPath {
+                if var record = prior {
+                    // The set it names stays; the files THIS restore adds are recorded too, so
+                    // an undo can remove them and the launch check sees them.
+                    let more = added.filter { !record.added.contains($0) }
+                    if !more.isEmpty {
+                        record.added += more
+                        try RestoreJournal.write(record, journalPath)
+                        extendedJournal = true
+                    }
+                } else {
+                    try RestoreJournal.write(HalfDoneRestore(setId: undo.id, date: undo.date, added: added,
+                                                             ownerPid: getpid()), journalPath)
+                    wroteJournal = true
+                }
             }
             var swapped: [BackupFile] = []
             do {
@@ -524,7 +542,7 @@ enum BackupSets {
                 }
                 if rolledBack {
                     SafeJSONFile.writesSuspended = wasSuspended
-                    if wroteJournal, let journalPath { RestoreJournal.clear(journalPath) }
+                    settleRecordUnchanged()
                     throw error
                 }
                 throw RestoreError.halfRestored(undo: undo)
@@ -535,8 +553,8 @@ enum BackupSets {
             // removal that fails leaves the record.
             if let prior, prior.setId == set.id {
                 let restored = Set(set.files.map(\.original))
-                let names = set.files.map(\.original) + ShowFilePaths.tracked
-                for path in prior.added where !restored.contains(path) && RestoreJournal.removable(path, showFiles: names)
+                let known = set.files.map(\.original) + showFiles
+                for path in prior.added where !restored.contains(path) && RestoreJournal.removable(path, among: known)
                     && FileManager.default.fileExists(atPath: path) {
                     do { try remove(path) } catch { throw RestoreError.halfRestored(undo: undo) }
                 }
@@ -548,7 +566,7 @@ enum BackupSets {
             throw error
         } catch {
             SafeJSONFile.writesSuspended = wasSuspended
-            if wroteJournal, let journalPath { RestoreJournal.clear(journalPath) }
+            settleRecordUnchanged()
             throw error
         }
     }

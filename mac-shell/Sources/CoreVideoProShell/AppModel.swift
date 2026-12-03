@@ -356,21 +356,21 @@ struct MasteringParams: Equatable, Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
-            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
-        }
+        // Missing = the default; present with the wrong type throws (what the show sounds
+        // like is never guessed; ShellPrefs.isUsable reports the file as damaged).
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T { try c.strict(key, fallback) }
         let d = MasteringParams()
-        enabled = v(.enabled, d.enabled); targetLufs = v(.targetLufs, d.targetLufs)
-        ceilingDbfs = v(.ceilingDbfs, d.ceilingDbfs); glueAmount = v(.glueAmount, d.glueAmount)
-        maxRideDb = v(.maxRideDb, d.maxRideDb); inputGainDb = v(.inputGainDb, d.inputGainDb)
-        highPassHz = v(.highPassHz, d.highPassHz); lowShelfDb = v(.lowShelfDb, d.lowShelfDb)
-        presenceDb = v(.presenceDb, d.presenceDb); highShelfDb = v(.highShelfDb, d.highShelfDb)
-        stereoWidth = v(.stereoWidth, d.stereoWidth); lowPassHz = v(.lowPassHz, d.lowPassHz)
-        limiterEnabled = v(.limiterEnabled, d.limiterEnabled); glueRatio = v(.glueRatio, d.glueRatio)
-        glueAttackMs = v(.glueAttackMs, d.glueAttackMs); glueReleaseMs = v(.glueReleaseMs, d.glueReleaseMs)
-        glueMakeupDb = v(.glueMakeupDb, d.glueMakeupDb); glueMultiband = v(.glueMultiband, d.glueMultiband)
-        glueBandLowDb = v(.glueBandLowDb, d.glueBandLowDb); glueBandMidDb = v(.glueBandMidDb, d.glueBandMidDb)
-        glueBandHighDb = v(.glueBandHighDb, d.glueBandHighDb)
+        enabled = try v(.enabled, d.enabled); targetLufs = try v(.targetLufs, d.targetLufs)
+        ceilingDbfs = try v(.ceilingDbfs, d.ceilingDbfs); glueAmount = try v(.glueAmount, d.glueAmount)
+        maxRideDb = try v(.maxRideDb, d.maxRideDb); inputGainDb = try v(.inputGainDb, d.inputGainDb)
+        highPassHz = try v(.highPassHz, d.highPassHz); lowShelfDb = try v(.lowShelfDb, d.lowShelfDb)
+        presenceDb = try v(.presenceDb, d.presenceDb); highShelfDb = try v(.highShelfDb, d.highShelfDb)
+        stereoWidth = try v(.stereoWidth, d.stereoWidth); lowPassHz = try v(.lowPassHz, d.lowPassHz)
+        limiterEnabled = try v(.limiterEnabled, d.limiterEnabled); glueRatio = try v(.glueRatio, d.glueRatio)
+        glueAttackMs = try v(.glueAttackMs, d.glueAttackMs); glueReleaseMs = try v(.glueReleaseMs, d.glueReleaseMs)
+        glueMakeupDb = try v(.glueMakeupDb, d.glueMakeupDb); glueMultiband = try v(.glueMultiband, d.glueMultiband)
+        glueBandLowDb = try v(.glueBandLowDb, d.glueBandLowDb); glueBandMidDb = try v(.glueBandMidDb, d.glueBandMidDb)
+        glueBandHighDb = try v(.glueBandHighDb, d.glueBandHighDb)
     }
 
     /// The `mastering` object, the 20 keys Windows sends (MediaCoreCommandBuilder.cs:519-545).
