@@ -4080,6 +4080,10 @@ TEST(MediaCoreCommand, TwoMediaClipsBothSumThroughTheOneMediaStrip) {
 // an asset that no scene routes must start no transport, poll no media audio, and put
 // nothing on master or the stream bus. The control leg proves the fixture can make
 // sound, so the silence above it means something.
+// WHAT THIS PROVES: the core never plays, polls or mixes an asset that is only selected.
+// WHAT IT DOES NOT PROVE: that the shell's local player cannot reach Program through a
+// DEVICE (a loopback monitor device, or a device captured as a source). The core cannot see
+// that path; the shell's AuditionPolicy (loopback / captured-device rules) owns it.
 TEST(MediaCoreCommand, SelectingAMediaAssetAloneStartsNoTransportAndPutsNothingOnMaster) {
   auto modules = corevideo::modules::createStubModules();
   SolidMediaFrameSource::reset();
@@ -4103,7 +4107,10 @@ TEST(MediaCoreCommand, SelectingAMediaAssetAloneStartsNoTransportAndPutsNothingO
 
   float masterPeak = 0.f;
   float streamPeak = 0.f;
-  for (int i = 0; i < 60; ++i) {
+  // Three seconds of full audio ticks: longer than the decoder open + first window the control
+  // leg below needs, so silence here is not just "too early to hear anything".
+  const auto silenceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < silenceDeadline) {
     (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});
     masterPeak = std::max(masterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
     streamPeak = std::max(streamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));

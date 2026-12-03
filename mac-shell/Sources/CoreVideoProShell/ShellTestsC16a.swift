@@ -49,6 +49,11 @@ extension ShellTests {
             ("c16a-audition/copy", testAuditionCopy),
             ("c16a-audition/space-key", testAuditionSpaceKey),
             ("c16a-audition/space-monitor-lifecycle", testAuditionSpaceMonitorLifecycle),
+            ("c16a-audition/space-on-air-clip-sends-nothing", testAuditionSpaceOnAirClipSendsNothing),
+            ("c16a-audition/background-on-program-counts", testAuditionProgramBackgroundCountsAsOnProgram),
+            ("c16a-audition/pins-resolved-default-and-follows-change", testAuditionPinsDefaultAndFollowsChange),
+            ("c16a-audition/capture-audio-sources-count-as-inputs", testAuditionCaptureAudioSourcesCountAsInputs),
+            ("c16a-audition/device-reads-are-cached", testAuditionDeviceReadsAreCached),
             ("c16a-audition/sends-no-transport-and-no-route", testAuditionSendsNoTransportAndNoRoute),
         ]
     }
@@ -75,7 +80,9 @@ extension ShellTests {
     }
     private static func testAuditionPolicySystemDefault() {
         let result = policy(monitor: systemDefault)
-        expect(result.audible, "audible"); expect(result.deviceUID == nil, "nil = system default")
+        expect(result.audible, "audible")
+        expectEqual(result.deviceUID, "builtin-uid", "pinned to the resolved default, never left to follow it")
+        expect(policy(monitor: systemDefault, defaultUID: nil).deviceUID == nil, "nil only when the default is unknown")
     }
     private static func testAuditionPolicySoundOff() {
         let result = policy(soundOn: false)
@@ -201,7 +208,7 @@ extension ShellTests {
         model.playMediaAsset("clip")
         expect(model.auditionAudibility.audible, "audible with Monitor off")
         expect(!fake.isMuted, "unmuted"); expectEqual(model.mediaStatus, "Auditioning Sting", "status")
-        expectEqual(fake.audioOutputDeviceUniqueID, nil, "on the system default (the monitor's choice)")
+        expectEqual(fake.audioOutputDeviceUniqueID, "builtin-uid", "pinned to the resolved system default")
         fake.clearLog()
         model.setAuditionSound(false)
         expect(fake.isMuted, "sound off mutes"); expect(!fake.log.contains("pause"), "the picture keeps playing")
@@ -230,7 +237,7 @@ extension ShellTests {
         model.playMediaAsset("clip")
         expectEqual(fake.audioOutputDeviceUniqueID, "motu-uid", "on the monitor device")
         model.applyMonitorOutputDevices([])                                  // unplugged: system default
-        expectEqual(fake.audioOutputDeviceUniqueID, nil, "follows the fallback")
+        expectEqual(fake.audioOutputDeviceUniqueID, "builtin-uid", "follows the fallback, pinned to the default's UID")
         expect(!fake.isMuted, "still audible on a hardware default")
         // The fallback is a loopback device: silent, with the reason.
         model.deviceKindForTesting = { $0 == "builtin-uid" ? .loopback : .hardware }
@@ -313,6 +320,87 @@ extension ShellTests {
     }
 
     // ── Task 10: audition never reaches Program (shell side) ────────────────
+
+    private static func spaceKey() -> TransportKeyEvent {
+        TransportKeyEvent(kind: .space, modifiers: [], isRepeat: false, isStudioTab: false, isTextEntryFocus: false)
+    }
+
+    /// A clip rolling on Program: Space must never send the on-air pause.
+    @MainActor private static func testAuditionSpaceOnAirClipSendsNothing() {
+        let (model, fake) = auditionModel()
+        model.applySnapshotForTesting(["profile": ["capabilityStates": ["media-clip-playback": ["state": "available"]]]])
+        model.ensureLayers(for: "s2")
+        model.scenes[1].layers.append(SceneLayer(id: "s2-layer-9", slotId: nil, mediaAssetId: "clip"))
+        model.applySnapshotForTesting(["mediaSources": [["sourceId": "media:clip", "mediaAssetId": "clip",
+                                                         "state": "live", "onProgram": true]]])
+        var sends = 0
+        model.mediaTransportSendForTesting = { _ in sends += 1; return [:] }
+        model.selectedTab = .media
+        model.selectMediaAsset("clip")
+        let before = model.selectedMediaPlaying
+        expect(before, "the on-air clip reads playing")
+        expect(model.handleMediaKey(spaceKey()), "Space is consumed")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        expectEqual(sends, 0, "no set-media-transport reaches the on-air clip")
+        expectEqual(model.selectedMediaPlaying, before, "state untouched")
+        expect(fake.isMuted, "and the local copy stays muted")
+        // Off Program, Space does toggle the audition.
+        model.selectedTab = .media
+        model.selectMediaAsset("logo")   // a still: no playback, Space ignored
+        model.mediaAssets[0] = model.mediaAssets[0]
+        model.scenes[1].layers.removeAll()
+        model.applySnapshotForTesting(["mediaSources": [] as [JSONObject]])
+        model.selectMediaAsset("clip")
+        expect(model.handleMediaKey(spaceKey()), "consumed off Program")
+        expect(model.selectedMediaPlaying, "off-Program Space starts the audition")
+        expectEqual(sends, 0, "still no transport command")
+    }
+
+    @MainActor private static func testAuditionProgramBackgroundCountsAsOnProgram() {
+        let (model, fake) = auditionModel()
+        model.scenes[1].backgroundAssetId = "clip"      // Program is s2
+        model.playMediaAsset("clip")
+        expect(!model.auditionAudibility.audible, "a Program background is on Program")
+        expectEqual(model.auditionAudibility.reason, "Sting is on Program; the monitor already carries it.", "reason")
+        expect(fake.isMuted, "muted")
+    }
+
+    @MainActor private static func testAuditionPinsDefaultAndFollowsChange() {
+        let (model, fake) = auditionModel()
+        model.defaultOutputUIDForTesting = { "builtin-uid" }
+        model.playMediaAsset("clip")
+        expectEqual(fake.audioOutputDeviceUniqueID, "builtin-uid", "pinned")
+        model.defaultOutputUIDForTesting = { "usb-uid" }
+        model.defaultOutputDeviceChanged()
+        expectEqual(fake.audioOutputDeviceUniqueID, "usb-uid", "re-routed the moment the default changes")
+        model.defaultOutputUIDForTesting = { "bh-uid" }
+        model.deviceKindForTesting = { $0 == "bh-uid" ? .loopback : .hardware }
+        model.defaultOutputDeviceChanged()
+        expect(fake.isMuted, "the new default is loopback: silent immediately")
+    }
+
+    @MainActor private static func testAuditionCaptureAudioSourcesCountAsInputs() {
+        let (model, fake) = auditionModel()
+        model.deviceKindForTesting = { _ in .unknown }
+        model.playMediaAsset("clip")
+        expect(!fake.isMuted, "audible with nothing captured")
+        model.applySnapshotForTesting(["captureAudioSources": ["sources": [
+            ["captureDeviceId": "cam-1", "audioDeviceId": "builtin-uid"] as JSONObject]]])
+        expect(fake.isMuted, "a capture source's audio device is a Program input")
+    }
+
+    @MainActor private static func testAuditionDeviceReadsAreCached() {
+        let (model, _) = auditionModel()
+        var reads = 0
+        model.defaultOutputUIDForTesting = { reads += 1; return "builtin-uid" }
+        model.playMediaAsset("clip")
+        let afterFirst = reads
+        for _ in 0..<5 { model.refreshAudition() }
+        model.applySnapshotForTesting(["audioMixSession": ["monitorEnabled": false]])
+        expectEqual(reads, afterFirst, "snapshots and refreshes do not re-read Core Audio")
+        model.defaultOutputDeviceChanged()
+        expect(reads > afterFirst, "a device change invalidates the cache")
+    }
 
     @MainActor private static func testAuditionSendsNoTransportAndNoRoute() {
         func run(_ act: (AppModel) -> Void) -> [JSONObject] {

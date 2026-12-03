@@ -14,6 +14,14 @@ import AVFoundation
 import CoreAudio
 import Foundation
 
+// C16b NOTE: when system-audio capture (ScreenCaptureKit) lands, it MUST exclude this
+// process's own audio (excludesCurrentProcessAudio), or an audition would be captured
+// into Program no matter which device it plays on. Nothing here detects that capture.
+
+// KNOWN CLASSIFICATION GAPS: Dante Virtual Soundcard and AVB/Milan virtual devices report
+// the virtual transport and so read as loopback (false positive: silent although they
+// are real network outputs) or, if a driver reports another transport, as hardware.
+
 // ── what kind of device the audition would play on ──────────────────────────
 
 /// Read from Core Audio's `kAudioDevicePropertyTransportType`.
@@ -89,7 +97,9 @@ enum AuditionPolicy {
             }
         }
         return AuditionAudibility(audible: true,
-                                  deviceUID: monitor.deviceId.isEmpty ? nil : monitor.deviceId,
+                                  // Pinned to the RESOLVED uid even for "system default": an unpinned player
+                                  // would follow a default change by itself before the policy could re-run.
+                                  deviceUID: effective,
                                   volume: Float(min(max(monitorVolume, 0), 1)),
                                   reason: nil, routeLabel: label)
     }
@@ -159,7 +169,10 @@ final class MediaAuditionEngine: ObservableObject {
         self.makeOutput = makeOutput
     }
 
-    deinit { timer?.invalidate() }
+    deinit {
+        timer?.invalidate()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    }
 
     func update(url: URL?, playing: Bool, audibility: AuditionAudibility) {
         guard let url else { teardown(); return }

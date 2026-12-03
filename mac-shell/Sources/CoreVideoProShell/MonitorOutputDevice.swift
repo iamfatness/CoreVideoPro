@@ -105,6 +105,17 @@ enum MonitorOutputDevices {
         return uid
     }
 
+    /// Calls `onChange` on the main queue whenever the system default output changes.
+    /// Installed once per process.
+    static func watchDefaultOutput(_ onChange: @escaping () -> Void) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                            &address, DispatchQueue.main) { _, _ in onChange() }
+    }
+
     /// Whether the device with this UID is a loopback (virtual) device, read
     /// from its Core Audio transport type; an aggregate / multi-output device
     /// is judged by its sub-devices. `.unknown` when it cannot be read.
@@ -238,6 +249,7 @@ extension AppModel {
         }
         let after = monitorDeviceTarget()
         if after.deviceId != before.deviceId { setMonitor(enabled: monitorEnabled, volume: monitorVolume) }
+        invalidateAuditionDeviceCache()
         refreshAudition()   // the fallback output may be the local audio source's device
     }
 
