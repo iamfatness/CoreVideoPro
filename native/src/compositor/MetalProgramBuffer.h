@@ -111,6 +111,27 @@
 // - latest() returns `displayed` (false before the first completed export),
 //   stamped like take(), with sharedTexture = the display surface. take() is
 //   unchanged (its frames carry sharedTexture.iosurfaceId 0).
+//
+// Monitor image (Stage 2 Task 5, S4; config.monitorLease): the multiview PGM
+// cell samples a DELIVERED slot under the Monitor lease.
+// - Delivery thread, same leaf-lock section as the Display retain: on Deliver,
+//   if no monitor read is in flight it releases the Monitor lease of the ticket
+//   it held and retains this ticket's (before Delivered is released);
+//   otherwise it keeps the held ticket and counts displayBusy (Windows counts
+//   both export branches there). So at most ONE slot carries a Monitor lease.
+// - beginMonitorRead (render thread, inside a monitor pass) hands out the held
+//   slot's texture and counts a reader; endMonitorRead (the pass's Metal
+//   completion handler, any thread) uncounts it. The lease is never swapped
+//   while a reader is counted, so a pass that completes late still samples the
+//   pixels it was given.
+// - LEASE INVARIANT: retained only on the delivery thread at Deliver; released
+//   exactly once, at a later Deliver with no reader in flight, or by
+//   finishStop(). Stop, failure, a resize (the old generation's finishStop) and
+//   a host sleep reach one of those; a monitor that stops drawing leaves at most
+//   that one slot pinned until the next delivery or the stop. Every successful
+//   beginMonitorRead is matched by exactly one endMonitorRead (the adapter ends
+//   it from the pass's completion handler, or at once if the pass never gets
+//   that far).
 
 #import <Metal/Metal.h>
 
@@ -145,12 +166,16 @@ struct MetalProgramBufferConfig {
   // Stage 2 Task 3: allocate the display surface, its texture and its command
   // queue, and start the export thread (see the header comment).
   bool displayExport = false;
+  // Stage 2 Task 5: keep the Monitor lease on the newest delivered slot for the
+  // multiview PGM cell (beginMonitorRead / endMonitorRead).
+  bool monitorLease = false;
 };
 
 class MetalProgramBufferTestAccess;
 
 class MetalProgramBuffer {
  public:
+  struct Shared;  // defined in the .mm
   struct Slot {
     core::ProgramTicket ticket;
     id<MTLTexture> texture = nil;
@@ -260,6 +285,22 @@ class MetalProgramBuffer {
   // whose display export COMPLETED, stamped like take(), with sharedTexture
   // naming the display surface; false before the first completed export.
   bool latest(modules::ProgramFrame& out) const;
+
+  // Stage 2 Task 5: the slot the multiview PGM cell samples.
+  struct MonitorImage {
+    id<MTLTexture> texture = nil;          // the slot texture under the Monitor lease
+    std::int64_t frameNumber = 0;
+    std::uint64_t deliverySequence = 0;
+    std::int64_t deliveredAt100ns = 0;     // the buffer clock's delivery stamp
+    std::int64_t age100ns = 0;             // buffer clock at beginMonitorRead minus deliveredAt100ns
+    std::shared_ptr<Shared> owner;         // keeps the slot resources alive; endMonitorRead needs it
+  };
+  // Render thread, never blocks. False before the first delivery, after
+  // beginStop() and after a failure. On true, exactly one endMonitorRead(out)
+  // must follow, from any thread (the monitor pass's completion handler).
+  bool beginMonitorRead(MonitorImage& out);
+  // Any thread; touches only image.owner (the buffer may be gone by then).
+  static void endMonitorRead(const MonitorImage& image);
   // FIFO pop; waits up to timeoutMs in every state, stopped and failed included.
   bool take(modules::ProgramFrame& out, int timeoutMs);
   modules::ProgramBufferDiagnostics diagnostics() const;
@@ -288,8 +329,6 @@ class MetalProgramBuffer {
   bool matches(int width, int height, int depth) const;
   int slotCount() const;
   std::size_t slotBytes() const;
-
-  struct Shared;  // defined in the .mm
 
  private:
   friend class MetalProgramBufferTestAccess;

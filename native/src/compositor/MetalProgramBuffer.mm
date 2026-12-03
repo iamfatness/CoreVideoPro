@@ -140,6 +140,14 @@ struct MetalProgramBuffer::Shared {
   std::uint64_t displayBusy = 0;            // a Deliver found the export busy (Windows meaning)
   std::uint64_t displayExported = 0;        // exports that completed
   std::uint64_t displayExportFailures = 0;  // exports that failed or timed out
+  // Monitor image (Stage 2 Task 5), guarded by `lock`: the ticket holding the
+  // Monitor lease, the readers counted against it, and its identity.
+  bool monitorLease = false;                // immutable after create()
+  ProgramTicket monitorTicket;
+  int monitorReaders = 0;
+  std::uint64_t monitorSequence = 0;
+  std::int64_t monitorFrameNumber = 0;
+  std::int64_t monitorDeliveredAt100ns = 0;
   std::uint64_t hostSleepsObserved = 0;       // detector fires (test observation)
   // Host-sleep detection state (review fix 2): shared by the delivery loop and
   // beginStop(), so a sleep is observed once per buffer whichever sees it first.
@@ -539,6 +547,7 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
       }
       shared->displayExport = true;
     }
+    shared->monitorLease = config.monitorLease;
   }
 
   std::shared_ptr<MetalProgramBuffer> buffer(new MetalProgramBuffer());
@@ -886,6 +895,23 @@ void MetalProgramBuffer::deliveryLoop() {
             ++s.displayBusy;
           }
         }
+        if (s.monitorLease) {
+          // Stage 2 Task 5. Never swapped under a reader: a monitor pass still
+          // in flight keeps sampling the slot it was given. The new ticket is
+          // retained before its Delivered lease is released below.
+          if (s.monitorReaders == 0) {
+            if (s.monitorTicket.valid()) s.schedule.release(s.monitorTicket, ProgramLeaseKind::Monitor);
+            s.monitorTicket = ProgramTicket{};
+            if (s.schedule.retain(decision.ticket, ProgramLeaseKind::Monitor)) {
+              s.monitorTicket = decision.ticket;
+              s.monitorSequence = sequenceBase + decision.deliverySequence;
+              s.monitorFrameNumber = frame ? frame->frameNumber : 0;
+              s.monitorDeliveredAt100ns = now / 100;
+            }
+          } else {
+            ++s.displayBusy;  // Windows counts both export branches here
+          }
+        }
       }
     }
     switch (decision.kind) {
@@ -983,6 +1009,30 @@ bool MetalProgramBuffer::latest(modules::ProgramFrame& out) const {
     out.sharedTexture.publishedFrameNumber.reset();
   }
   return true;
+}
+
+bool MetalProgramBuffer::beginMonitorRead(MonitorImage& out) {
+  auto& s = *shared_;
+  int index = -1;
+  {
+    UnfairLockGuard guard(s.lock);
+    if (!s.monitorTicket.valid() || s.stopRequested || s.schedule.failed()) return false;
+    ++s.monitorReaders;  // the lease is not swapped until endMonitorRead
+    index = s.monitorTicket.index;
+    out.frameNumber = s.monitorFrameNumber;
+    out.deliverySequence = s.monitorSequence;
+    out.deliveredAt100ns = s.monitorDeliveredAt100ns;
+  }
+  out.texture = s.slots[static_cast<std::size_t>(index)].texture;  // immutable after create()
+  out.owner = shared_;
+  out.age100ns = s.clock->nowNs() / 100 - out.deliveredAt100ns;
+  return true;
+}
+
+void MetalProgramBuffer::endMonitorRead(const MonitorImage& image) {
+  if (!image.owner) return;
+  UnfairLockGuard guard(image.owner->lock);
+  if (image.owner->monitorReaders > 0) --image.owner->monitorReaders;
 }
 
 bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
@@ -1114,6 +1164,14 @@ void MetalProgramBuffer::finishStop() {
     }
     s.exportCv.notify_all();
     export_.join();  // bounded: at most one blit's 2 s completion wait
+  }
+  {
+    // Stage 2 Task 5: the held Monitor lease is released here (lease invariant).
+    // No new frame can be written into this buffer, so a read still in flight
+    // keeps valid pixels; its endMonitorRead only uncounts it.
+    UnfairLockGuard guard(s.lock);
+    if (s.monitorTicket.valid()) s.schedule.release(s.monitorTicket, ProgramLeaseKind::Monitor);
+    s.monitorTicket = ProgramTicket{};
   }
   int quarantined = 0;
   {
@@ -1320,6 +1378,11 @@ std::uint64_t MetalProgramBufferTestAccess::displayExported(MetalProgramBuffer& 
 
 std::uint32_t MetalProgramBufferTestAccess::displaySurfaceId(MetalProgramBuffer& buffer) {
   return buffer.shared_->displayIosurfaceId;
+}
+
+std::uint64_t MetalProgramBufferTestAccess::monitorSequence(MetalProgramBuffer& buffer) {
+  UnfairLockGuard guard(buffer.shared_->lock);
+  return buffer.shared_->monitorTicket.valid() ? buffer.shared_->monitorSequence : 0;
 }
 
 void MetalProgramBufferTestAccess::failNextDisplayExport(MetalProgramBuffer& buffer) {

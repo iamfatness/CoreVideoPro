@@ -98,6 +98,9 @@ class MetalProgramBufferTestAccess {
   static std::uint32_t displaySurfaceId(MetalProgramBuffer&);
   // One-shot: the next display export is treated as a failed command buffer.
   static void failNextDisplayExport(MetalProgramBuffer&);
+  // Stage 2 Task 5: the delivery sequence of the slot holding the Monitor lease
+  // (the multiview PGM cell's image), 0 if none.
+  static std::uint64_t monitorSequence(MetalProgramBuffer&);
 };
 
 }  // namespace corevideo::compositor

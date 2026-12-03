@@ -220,6 +220,7 @@ class MetalCompositor final : public ICompositor {
       config.height = height;
       config.generation = generation;
       config.displayExport = true;  // Stage 2 Task 3: the Program monitor follows delivered slots
+      config.monitorLease = true;   // Stage 2 Task 5: the multiview PGM cell samples delivered slots
       made = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
       if (made) made->shareLogKeys(logKeys_);  // one host-sleep line per sleep, not per generation
     }
@@ -809,6 +810,7 @@ class MetalCompositor final : public ICompositor {
     config.height = program_.height;
     config.generation = programBufferGeneration_ + 1;
     config.displayExport = true;  // every generation exports to its own display surface (G1)
+    config.monitorLease = true;
     if (!preparer_.post([this, config] { prepareGenerationJob(config); }))
       return;  // the preparer is stopped (after stopProgramDelivery): stay on this buffer
     ++programBufferGeneration_;
@@ -1784,6 +1786,17 @@ class MetalCompositor final : public ICompositor {
     std::int64_t inflightWaitNs = 0;
     std::int64_t gpuWaitNs = 0;
     const MonitorPass passKind = currentPass_;
+    // Stage 2 Task 5: a monitor read begun by this pass (drawPgmBufferCell) is
+    // ended exactly once: by the completion handler that claims it below, or
+    // here if the pass exits before that (a throw).
+    struct EndUnclaimedMonitorRead {
+      std::optional<compositor::MetalProgramBuffer::MonitorImage>& read;
+      ~EndUnclaimedMonitorRead() {
+        if (read) compositor::MetalProgramBuffer::endMonitorRead(*read);
+        read.reset();
+      }
+    } endUnclaimedMonitorRead{pendingMonitorRead_};
+    pendingMonitorRead_.reset();
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [(monitor ? monitor->queue : queue_) commandBuffer];
       // Leases every zero-copy surface this pass samples until the GPU is done.
@@ -1828,12 +1841,16 @@ class MetalCompositor final : public ICompositor {
       const int64_t encodedFrame = monitor ? monitor->frameNumber : 0;
       std::shared_ptr<std::atomic<uint64_t>> monitorCompletions =
           passKind == MonitorPass::Program ? nullptr : monitorPassesCompleted_;
+      // Claimed by the handler: the read ends when the GPU is done with the slot.
+      const std::optional<compositor::MetalProgramBuffer::MonitorImage> monitorRead = std::move(pendingMonitorRead_);
+      pendingMonitorRead_.reset();
       // GPU truth for the Program and multiview buffers (Task 9): the GPU's
       // own start/end stamps, summed for the [render] stages window average.
       std::shared_ptr<GpuPassTimes> gpuTimes =
           (passKind == MonitorPass::Program || passKind == MonitorPass::Multiview) ? gpuPassTimes_ : nullptr;
       const bool multiviewPass = passKind == MonitorPass::Multiview;
       [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (monitorRead) compositor::MetalProgramBuffer::endMonitorRead(*monitorRead);  // Task 5: the slot is free to swap
         if (completedFrame) completedFrame->store(encodedFrame, std::memory_order_release);  // G2: identity on completion
         if (monitorCompletions) monitorCompletions->fetch_add(1, std::memory_order_release);
         if (inflight) dispatch_semaphore_signal(inflight);
@@ -2624,6 +2641,16 @@ class MetalCompositor final : public ICompositor {
                                      layer.plan.rect.height};
     const float layerAlpha = compositorLayerOpacity(layer.plan);
 
+    // Stage 2 Task 5: MediaCore's buffered PGM-cell marker (emitted only when
+    // programBufferFrames() > 0). It draws the DELIVERED slot under the Monitor
+    // lease, never Program's live target or the newest rendered slot; with no
+    // image (before the first delivery, after a stop or a failure) it draws
+    // nothing and the cell keeps the clear colour.
+    if (layer.plan.layerId == kPgmBufferCellLayerId) {
+      drawPgmBufferCell(encoder, layer.plan, rect);
+      return;
+    }
+
     if (layer.plan.tilesDecoration.enabled && layer.plan.tilesDecoration.glowPass) {
       if (!tilesEffectsAvailable_) return;
       const auto expanded = tilesGlowRect(layer.plan, targetWidth_, targetHeight_);
@@ -2748,6 +2775,35 @@ class MetalCompositor final : public ICompositor {
     const auto border = compositor::computeBorderFraming(layer.plan.borderStyle, layer.plan.borderColor,
                                                          layer.plan.borderThickness);
     drawBorderPass(encoder, layer, renderPlan, rect, border, layerAlpha);
+  }
+
+  // Stage 2 Task 5. The marker's id, exactly as MediaCore::buildMultiviewRenderPlan emits it.
+  static constexpr std::string_view kPgmBufferCellLayerId = "multiview-pgm:buffer-cell";
+
+  // One monitor read per pass: begun at the first marker, ended by that pass's
+  // completion handler (renderPassInto), so the Monitor lease is not swapped
+  // while the GPU may still sample the slot. Textured pipeline, identity grade
+  // (the default-constructed QA layer/plan carry no grade), stretched into the
+  // cell (the cell is the Program aspect, centeredAspectRect).
+  void drawPgmBufferCell(id<MTLRenderCommandEncoder> encoder, const CompositorRenderPlanLayer& plan,
+                         const compositor::LayerRect& rect) {
+    if (!pendingMonitorRead_) {
+      compositor::MetalProgramBuffer::MonitorImage image;
+      if (!programBuffer_ || !programBuffer_->beginMonitorRead(image)) return;
+      lastPgmCellSequence_ = image.deliverySequence;
+      lastPgmCellAge100ns_ = image.age100ns;
+      pendingMonitorRead_ = std::move(image);
+    }
+    setViewportFromRect(encoder, rect);
+    setLayerConstants(encoder, qaCounterLayer_, qaCounterPlan_, 0xffffffffu, 1.f, 1.f, 1.f, 0.f, 0.f);
+    [encoder setRenderPipelineState:texturedPipeline_];
+    [encoder setFragmentTexture:pendingMonitorRead_->texture atIndex:0];
+    [encoder setFragmentSamplerState:sampler_ atIndex:0];
+    setScissorFromRect(encoder, plan.hasClipRect ? compositor::LayerRect{plan.clipRect.x, plan.clipRect.y,
+                                                                         plan.clipRect.width, plan.clipRect.height}
+                                                 : rect);
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    resetScissor(encoder);
   }
 
   // The slate name as a SMALL LABEL anchored bottom-left of the layer, not
@@ -3227,6 +3283,12 @@ class MetalCompositor final : public ICompositor {
   MetalBackdropBlur backdropBlur_;
   MetalBackdropBlur monitorBackdropBlur_;  // Stage 2 Task 4: scratch for passes on monitorQueue_
   bool encodingOnMonitorQueue_ = false;    // render thread: a monitor pass is encoding on monitorQueue_
+  // Stage 2 Task 5 (render thread): the monitor read the pass being encoded
+  // began, and the identity and age of the last image the PGM cell drew (kept
+  // for diagnostics; not published).
+  std::optional<compositor::MetalProgramBuffer::MonitorImage> pendingMonitorRead_;
+  std::uint64_t lastPgmCellSequence_ = 0;
+  std::int64_t lastPgmCellAge100ns_ = 0;
   bool backdropFailedThisFrame_ = false;
   id<MTLCommandBuffer> passCommandBuffer_ = nil;  // set only inside renderPassInto
   id<MTLTexture> passTarget_ = nil;
