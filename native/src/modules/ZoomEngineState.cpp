@@ -78,6 +78,7 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
         rawMediaActive_ = false;
         activeSpeakerId_ = 0;
         screenShareParticipantId_ = 0;
+        shareGeneration_ = 0;
       } else if (meetingState_ != "in-meeting") {
         meetingState_ = "error";
       }
@@ -110,6 +111,7 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       auto previous = std::move(participants_);
       participants_.clear();
       screenShareParticipantId_ = 0;
+      shareGeneration_ = event.shareGeneration;
       auto names = std::make_shared<ZoomParticipantDisplayNames>();
       for (auto participant : event.participants) {
         const auto prior = previous.find(participant.id);
@@ -322,6 +324,7 @@ void ZoomEngineRuntimeState::reset() {
   activeSpeakerId_ = 0;
   speakerDirector_.reset();
   screenShareParticipantId_ = 0;
+  shareGeneration_ = 0;
   participants_.clear();
   std::atomic_store_explicit(&participantDisplayNames_, {}, std::memory_order_release);
   meetingGeneration_ = 0;

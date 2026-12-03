@@ -12,6 +12,7 @@
 #include "iso-video-ring.h"
 #include "modules/LumaRangeProbe.h"
 #include "modules/ProgramFramePreview.h"
+#include "modules/ZoomShareFrameKey.h"
 #include "modules/ZoomSubscriptionResolutionPolicy.h"
 
 #include <algorithm>
@@ -221,9 +222,20 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
     (void)leave();
   }
   speakerEpoch_.fetch_add(1, std::memory_order_relaxed);  // a join is a new meeting
+  joinEpoch_.fetch_add(1, std::memory_order_relaxed);
   bool restart;
   {
     std::lock_guard<EngineMutex> lock(mutex_);
+    // C03: a new meeting never inherits a share picture. An operator Leave
+    // already cleared every slot, but a meeting the ENGINE ended (host ended
+    // it, removed, network) only resets the roster, and Zoom reuses user ids:
+    // the same id sharing in the next meeting would find the last meeting's
+    // slide in its slot. Share generations cannot rule that out across a
+    // fresh engine process (they restart), so the join drops share slots,
+    // queues and stream registrations; the first Frame event re-registers.
+    std::erase_if(latestDecodedFrames_, [](const auto& entry) { return isZoomShareFrameKey(entry.first); });
+    std::erase_if(frameSync_, [](const auto& entry) { return isZoomShareFrameKey(entry.first); });
+    std::erase_if(videoStreams_, [](const auto& entry) { return isZoomShareStream(entry.first); });
     restart = restartBeforeJoin_;
     lateJoinTruthGeneration_ = 0;  // a new join owns the warnings from here
     if (restart) {
@@ -601,7 +613,10 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
 
     // Unsubscribe sources that were active but are no longer requested (participant
     // left / dropped from the show), then forget them.
-    std::set<std::string> retiredVideoParticipants;
+    // C03: retirement is by decoded-frame KEY (participant id for a camera,
+    // "share:<pid>" for a screen share), so the sharer's camera and their share
+    // retire independently and neither erases the other's last frame.
+    std::set<std::string> retiredVideoKeys;
     for (auto it = sentSubscriptions_.begin(); it != sentSubscriptions_.end();) {
       if (desired.find(it->first) == desired.end()) {
         // Record WHY this source stopped being subscribed. A participant still
@@ -632,7 +647,8 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
         }
         const auto stream = videoStreams_.find(it->first);
         if (stream != videoStreams_.end()) {
-          retiredVideoParticipants.insert(std::to_string(stream->second.participantId));
+          retiredVideoKeys.insert(
+              zoomDecodedFrameKey(stream->first, std::to_string(stream->second.participantId)));
           videoStreams_.erase(stream);
         }
         enqueueEngineSendLocked("unsubscribe", buildZoomEngineUnsubscribeCommand(it->first));
@@ -646,24 +662,29 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
     // not outlive its Zoom subscription. Otherwise a departed participant, or a
     // show slot that was reassigned, keeps painting that participant's final frame
     // indefinitely. Retire the participant-level caches only after all removals so
-    // a second still-active video stream for the same participant can keep them.
-    for (const auto& participantId : retiredVideoParticipants) {
-      const auto numericParticipantId = static_cast<std::uint32_t>(std::stoul(participantId));
+    // a second still-active video stream with the same decoded KEY can keep them.
+    for (const auto& key : retiredVideoKeys) {
       const bool hasActiveVideoStream = std::any_of(
           videoStreams_.begin(), videoStreams_.end(),
           [&](const auto& entry) {
-            return entry.second.participantId == numericParticipantId &&
-                   desired.find(entry.first) != desired.end();
+            return desired.find(entry.first) != desired.end() &&
+                   zoomDecodedFrameKey(entry.first, std::to_string(entry.second.participantId)) == key;
           });
-      if (!hasActiveVideoStream) {
-        latestDecodedFrames_.erase(participantId);
+      if (hasActiveVideoStream) {
+        continue;
+      }
+      latestDecodedFrames_.erase(key);
+      frameSync_.erase(key);
+      // ISO queues and ring readers are keyed by the numeric participant id and
+      // belong to the CAMERA; a share stream never feeds or resets them.
+      if (!isZoomShareFrameKey(key)) {
+        const auto& participantId = key;
         if (const auto queue = isoArrivalQueues_.find(participantId); queue != isoArrivalQueues_.end()) {
           queue->second->require(false); queue->second->require(true);
         }
         if (const auto ring = isoRingReaders_.find(participantId); ring != isoRingReaders_.end()) {
           ring->second.region.reset(); ring->second.next = 0;
         }
-        frameSync_.erase(participantId);
       }
     }
   }
@@ -1069,7 +1090,50 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
   // waits on.
   const auto generationBefore = state_.meetingGeneration();
   const auto revisionBefore = state_.rosterRevision();
+  const auto sharerBefore = rosterEvent ? state_.sharingParticipantId() : 0;
   state_.apply(event);
+  if (rosterEvent) {
+    // C03 SHARE GENERATIONS (review round 4). Share frames (shared memory +
+    // a Frame event) and the roster travel separately, and the engines do not
+    // order them: the Mac engine stamps frames with a new sharer before it
+    // sends the roster naming them. The round-3 rule here ("the roster says
+    // this person (re)started: erase their slot") therefore erased the NEW
+    // share's first frame whenever it beat the roster, and on a static slide
+    // no second frame ever came. Nothing in the core can tell that frame from
+    // a leftover of the person's previous share by arrival order alone, so the
+    // ENGINE says it: it counts every change of its one active sharer (start,
+    // stop, switch, restart) and puts that count on each share Frame event
+    // and on each roster.
+    //
+    // Invariant kept under mutex_, for every order the three can arrive in:
+    //   while the roster names sharer S at generation G, the slot "share:S"
+    //   is empty or holds a frame ingested under generation >= G.
+    // So the consumer's rule stays "the reported sharer's retained frame is
+    // live" (liveShareKeyFor), and a frame of an earlier share is never live.
+    // It is kept at three points:
+    //   1. here: a roster naming (S, G) drops share:S frames older than G;
+    //   2. enqueueFrameEventLocked: a Frame event with a new generation drops
+    //      older frames of that sharer, rejects in-flight copies (sourceEpoch)
+    //      and forces a re-read, which by then holds that frame or a newer
+    //      one (the engine writes shared memory BEFORE the event);
+    //   3. publishVideoFrameLocked: content attributed to a generation older
+    //      than the roster's for that sharer is not published at all.
+    // A Program hold is unaffected: it keeps its own copy on the source bus.
+    const auto sharerAfter = state_.sharingParticipantId();
+    if (state_.sharingGeneration() != 0) {
+      dropShareFramesOlderThanLocked(sharerAfter, state_.sharingGeneration());
+    } else if (sharerAfter != 0 && sharerAfter != sharerBefore) {
+      // An OLDER ENGINE (no share_generation on the wire; a current engine's
+      // generation is >= 1 whenever anyone shares). Keep the round-3 rule for
+      // it: the roster reports a (re)start, so this person's retained share
+      // frame is dropped. That still loses a first frame that beat its roster
+      // (the round-4 defect, unfixable without the generation), but an old
+      // slide is never shown as the new share.
+      const auto key = std::string(kZoomShareKeyPrefix) + std::to_string(sharerAfter);
+      latestDecodedFrames_.erase(key);
+      frameSync_.erase(key);
+    }
+  }
   if (rosterEvent && (state_.meetingGeneration() != generationBefore ||
                       state_.rosterRevision() != revisionBefore)) {
     pendingRosterFact_ = rpc::Json::Object{
@@ -1090,6 +1154,32 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
   }
 }
 
+void ZoomEngineRuntime::dropShareFramesOlderThanLocked(std::uint32_t participantId, std::uint64_t shareGeneration) {
+  if (participantId == 0 || shareGeneration == 0) return;
+  const auto key = std::string(kZoomShareKeyPrefix) + std::to_string(participantId);
+  bool queued = false;
+  if (const auto sync = frameSync_.find(key); sync != frameSync_.end()) {
+    auto& frames = sync->second.frames;
+    frames.erase(std::remove_if(frames.begin(), frames.end(), [&](const DecodedFrame& frame) {
+      return frame.shareGeneration < shareGeneration;
+    }), frames.end());
+    queued = !frames.empty();
+    if (!queued) frameSync_.erase(sync);
+  }
+  if (const auto slot = latestDecodedFrames_.find(key);
+      slot != latestDecodedFrames_.end() && slot->second.shareGeneration < shareGeneration) {
+    // The fetch walks latestDecodedFrames_, so a current frame still waiting
+    // in the frame-sync queue needs its (now empty) slot entry kept.
+    if (queued) slot->second = {};
+    else latestDecodedFrames_.erase(slot);
+  }
+}
+
+bool ZoomEngineRuntime::shareFrameIsStaleLocked(std::uint32_t participantId, std::uint64_t shareGeneration) const {
+  return participantId != 0 && state_.sharingParticipantId() == participantId &&
+         shareGeneration < state_.sharingGeneration();
+}
+
 void ZoomEngineRuntime::applyEngineEventForTest(const ZoomEngineEvent& event) { applyEvent(event); }
 
 std::vector<std::string> ZoomEngineRuntime::isoArrivalDemandIdsForTest() {
@@ -1103,6 +1193,12 @@ std::vector<std::string> ZoomEngineRuntime::isoArrivalDemandIdsForTest() {
 void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& participantId, std::int64_t frameId,
     std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
     std::chrono::steady_clock::time_point observedAt) {
+  publishDecodedVideoFrameForTest(participantId, frameId, std::move(i420), width, height, observedAt, 0);
+}
+
+void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& participantId, std::int64_t frameId,
+    std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
+    std::chrono::steady_clock::time_point observedAt, std::uint64_t shareGeneration) {
   std::lock_guard<EngineMutex> lock(mutex_);
   DecodedFrame& decoded = latestDecodedFrames_[participantId];
   ++slotPublished_;
@@ -1114,12 +1210,37 @@ void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& parti
   incoming.frameId = frameId;
   incoming.sourceEpoch = 1;
   incoming.sourceGeneration = 1;
+  incoming.shareGeneration = shareGeneration;
   if (frameSyncEnabled_) {
     slotOverwritten_ += pushZoomVideo(frameSync_[participantId].frames, std::move(incoming));
   } else {
     if (decoded.i420 && !decoded.fetched) ++slotOverwritten_;
     decoded = std::move(incoming);
   }
+}
+
+void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& sourceUuid,
+    const std::string& participantId, std::int64_t frameId,
+    std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
+    std::chrono::steady_clock::time_point observedAt) {
+  // A share stream registered by a Frame event publishes as the ingest does:
+  // attributed to that event's sharer and generation, refused when stale.
+  std::uint64_t shareGeneration = 0;
+  if (isZoomShareStream(sourceUuid)) {
+    std::lock_guard<EngineMutex> lock(mutex_);
+    if (const auto stream = videoStreams_.find(sourceUuid); stream != videoStreams_.end()) {
+      shareGeneration = stream->second.shareGeneration;
+      if (shareFrameIsStaleLocked(stream->second.participantId, shareGeneration)) return;
+    }
+  }
+  publishDecodedVideoFrameForTest(zoomDecodedFrameKey(sourceUuid, participantId), frameId, std::move(i420),
+                                  width, height, observedAt, shareGeneration);
+}
+
+void ZoomEngineRuntime::retireDecodedVideoFrameForTest(const std::string& key) {
+  std::lock_guard<EngineMutex> lock(mutex_);
+  latestDecodedFrames_.erase(key);
+  frameSync_.erase(key);
 }
 
 void ZoomEngineRuntime::stopReader() {
@@ -1570,8 +1691,17 @@ void ZoomEngineRuntime::enqueueFrameEventLocked(const ZoomEngineEvent& event) {
   // under the core lock were the measured queue-drowning source
   // (zoom-media-spine-sync queueWait 3.7s in soak run 10).
   auto& ref = videoStreams_[event.sourceUuid];
+  const bool shareStream = isZoomShareStream(event.sourceUuid);
   const auto sourceGeneration = state_.sourceGenerationForParticipant(event.participantId);
   const bool retiredSource = ref.sourceGeneration != sourceGeneration || ref.participantId != event.participantId;
+  // C03: a share stream follows "whoever is sharing", so its participant can
+  // change under one uuid. The old sharer's "share:<old>" slot must not be left
+  // behind, or Program would keep (or later resurface) the previous share.
+  if (shareStream && ref.participantId != 0 && ref.participantId != event.participantId) {
+    const auto oldKey = zoomDecodedFrameKey(event.sourceUuid, std::to_string(ref.participantId));
+    latestDecodedFrames_.erase(oldKey);
+    frameSync_.erase(oldKey);
+  }
   if (!ref.preparationLifetime || retiredSource)
     ref.preparationLifetime = nextVideoSourceEpoch.fetch_add(1);
   if (ref.width != event.width || ref.height != event.height ||
@@ -1580,12 +1710,26 @@ void ZoomEngineRuntime::enqueueFrameEventLocked(const ZoomEngineEvent& event) {
     ref.lastSequence = 0;
     ref.frameRateBudget = {};
     ref.sourceEpoch = nextVideoSourceEpoch.fetch_add(1);
-    if (retiredSource) {
+    if (retiredSource && !shareStream) {  // ISO queues belong to the camera
       if (const auto queue = isoArrivalQueues_.find(std::to_string(event.participantId)); queue != isoArrivalQueues_.end()) {
         queue->second->require(false);
         queue->second->require(true);
       }
     }
+  }
+  // `>`: generations only move forward within one engine process (streams are
+  // dropped at leave, engine loss and join), so an out-of-order older event
+  // can never move the attribution backwards.
+  if (shareStream && event.shareGeneration > ref.shareGeneration) {
+    // C03: frames of a NEW share (see applyEvent). Whatever this sharer's
+    // slot still holds from an earlier share goes; a copy already in flight
+    // is rejected by the epoch; and the region is re-read from scratch: the
+    // engine wrote this event's frame before sending the event, so that read
+    // returns this frame or a newer one, never an older one.
+    dropShareFramesOlderThanLocked(event.participantId, event.shareGeneration);
+    ref.lastSequence = 0;
+    ref.sourceEpoch = nextVideoSourceEpoch.fetch_add(1);
+    ref.shareGeneration = event.shareGeneration;
   }
   ref.participantId = event.participantId;
   ref.sourceGeneration = sourceGeneration;
@@ -1706,7 +1850,9 @@ void ZoomEngineRuntime::drainVideoStreamsThreePhase(const std::function<void()>&
       const auto sequence = branch != VideoDrain::Iso && region
           ? readZoomEngineI420FrameSequence(region->ptr, region->size) : 0;
       const auto nowMs = runtimeElapsedMs();
-      const bool buildThumbnail = thumbnailDemand_.load(std::memory_order_relaxed) &&
+      // A share never emits a thumbnail (keyed by participant, it would replace
+      // the camera's roster thumb), so it never pays to build one either (C03).
+      const bool buildThumbnail = !isZoomShareStream(uuid) && thumbnailDemand_.load(std::memory_order_relaxed) &&
           (ref.lastThumbnailEmitMs < 0 || nowMs - ref.lastThumbnailEmitMs >= kThumbnailEmitIntervalMs);
       if (sequence && !(sequence & 1u) && sequence != ref.lastSequence)
         jobs.push_back({uuid, ref.regionOpaque, region, ref.participantId, ref.width, ref.height, sequence,
@@ -1814,7 +1960,9 @@ void ZoomEngineRuntime::drainVideoStreamsThreePhase(const std::function<void()>&
           std::make_shared<const std::vector<std::uint8_t>>(std::move(result.frame->i420));
       if (i420Preparation_ && !job.ringHolder) {
         iso_profile::Scope preparing(profileLabel, iso_profile::Prepare);
-        result.preparedGpu = i420Preparation_->offer(result.frame->participantId,
+        // Keyed like the decoded slot so a share and its sharer's camera never
+        // supersede each other's prepared GPU view (C03).
+        result.preparedGpu = i420Preparation_->offer(zoomDecodedFrameKey(job.uuid, result.frame->participantId),
           job.sourceEpoch, result.frame->frameId,
           std::chrono::duration_cast<std::chrono::nanoseconds>(result.observedAt.time_since_epoch()).count() / 100,
           result.frame->i420Width, result.frame->i420Height, result.i420Shared, job.preparationLifetime);
@@ -1918,6 +2066,19 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
     std::shared_ptr<const std::vector<std::uint8_t>> i420,
     std::chrono::steady_clock::time_point observedAt, std::shared_ptr<CpuSourceGpuView> preparedGpu,
     rpc::Json thumbnailEvent, ZoomHandoffCpuScope* timing, bool isoOnly) {
+  // C03: a share's decoded slot is "share:<pid>", never the sharer's camera
+  // slot. The format fact and the thumbnail event are keyed by participant id
+  // and describe the CAMERA, so a share writes neither; ISO is camera-only.
+  const bool shareStream = isZoomShareStream(uuid);
+  if (isoOnly && shareStream) {
+    return;
+  }
+  // C03: content read before its own Frame event is attributed to the previous
+  // generation. When the roster already names this sharer at a newer one, it
+  // is not published (see applyEvent); the event re-reads it.
+  if (shareStream && shareFrameIsStaleLocked(ref.participantId, ref.shareGeneration)) {
+    return;
+  }
   if (isoOnly) {
     if (auto it = isoArrivalQueues_.find(frame.participantId); it != isoArrivalQueues_.end()) {
       VideoFrame arrival;
@@ -1943,7 +2104,7 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
   // it, rather than waiting for the next 500 ms spine snapshot. Coalesce to
   // five small facts/s/source; snapshots still repair dropped facts and stalls.
   const auto formatAtMs = runtimeElapsedMs();
-  if (ref.lastFormatEmitMs < 0 || formatAtMs - ref.lastFormatEmitMs >= 200) {
+  if (!shareStream && (ref.lastFormatEmitMs < 0 || formatAtMs - ref.lastFormatEmitMs >= 200)) {
     ref.lastFormatEmitMs = formatAtMs;
     const auto snapshot = state_.snapshot();
     const auto stats = std::find_if(snapshot.subscriptions.begin(), snapshot.subscriptions.end(),
@@ -1977,7 +2138,8 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
   // the stdout/event queue below that feeds the WinUI multiview tiles.
   if (!frame.participantId.empty() && frame.i420Width > 0 && frame.i420Height > 0 && i420 &&
       !i420->empty()) {
-    DecodedFrame& decoded = latestDecodedFrames_[frame.participantId];
+    const auto decodedKey = zoomDecodedFrameKey(uuid, frame.participantId);
+    DecodedFrame& decoded = latestDecodedFrames_[decodedKey];
     ++slotPublished_;
 
     DecodedFrame incoming;
@@ -1988,13 +2150,14 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
     incoming.frameId = static_cast<std::int64_t>(frame.frameId);
     incoming.sourceEpoch = ref.sourceEpoch;
     incoming.sourceGeneration = ref.sourceGeneration;
+    incoming.shareGeneration = shareStream ? ref.shareGeneration : 0;
     incoming.preparedGpu = std::move(preparedGpu);
 
     if (frameSyncEnabled_) {
       // Queue behind whatever is already waiting — never jump the line, or a
       // parked frame surfaces later and OUT OF ORDER (measured once as an 800ms
       // p99 while the delivery number happily read 97%).
-      auto& sync = frameSync_[frame.participantId];
+      auto& sync = frameSync_[decodedKey];
       slotOverwritten_ += pushZoomVideo(sync.frames, std::move(incoming));
     } else {
       if (decoded.i420 && !decoded.fetched) {
@@ -2008,7 +2171,7 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
 
   // Thumbnail-throttled frames carry only the I420 tap (above) — no event. The
   // pace decision lives in the phase-1 peek (VideoStreamRef.lastThumbnailEmitMs).
-  if (frame.rgba.empty()) {
+  if (frame.rgba.empty() || shareStream) {
     return;
   }
   ref.lastThumbnailEmitMs = runtimeElapsedMs();

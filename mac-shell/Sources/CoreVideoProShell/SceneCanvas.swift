@@ -135,7 +135,7 @@ struct CanvasEditor: View {
                 Rectangle()
                     .stroke(Studio.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .padding(size.width * 0.05)
-                ForEach(layers) { layer in
+                ForEach(layers.filter { SceneLayerPresentation.drawsCanvasBox(SceneLayerPresentation.kind($0, assets: model.mediaAssets)) }) { layer in
                     let selected = selectedLayerId == layer.id
                     ZStack(alignment: .bottomTrailing) {
                         Rectangle()
@@ -266,6 +266,47 @@ struct LayerCard: View {
     }
 
     var body: some View {
+        let kind = SceneLayerPresentation.kind(layer, assets: model.mediaAssets)
+        if !SceneLayerPresentation.drawsCanvasBox(kind) {
+            bedCard(kind)
+        } else {
+            fullCard
+        }
+    }
+
+    /// An audio bed or a layer whose asset left the bin: no source menu, no geometry, no fit/opacity.
+    func bedCard(_ kind: SceneLayerKind) -> some View {
+        HStack(spacing: 6) {
+            Text("\(index + 1)").font(.plexMono(10, .semibold)).foregroundStyle(Studio.secondary)
+            switch kind {
+            case .audioBed(let name):
+                Image(systemName: SceneLayerPresentation.bedGlyph)  // design-lint: allow
+                    .foregroundStyle(Studio.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.grotesk(11)).lineLimit(1)
+                    Text(SceneLayerPresentation.bedDetail).font(.plexMono(9)).foregroundStyle(Studio.secondary)
+                }
+            default:
+                Text("Missing media").font(.grotesk(11, .medium)).foregroundStyle(Studio.amber)
+            }
+            Spacer()
+            Button {
+                model.removeLayer(sceneId: sceneId, layerId: layer.id)
+            } label: {
+                Image(systemName: "trash").font(.system(size: 9))  // design-lint: allow
+            }
+            .buttonStyle(.plain).foregroundStyle(Studio.red)
+            .accessibilityLabel("Remove layer")
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8)
+            .fill(selected ? Studio.surfaceRaised : Studio.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .stroke(selected ? Studio.accent.opacity(0.6) : Studio.border, lineWidth: 1))
+        .onTapGesture(perform: select)
+    }
+
+    var fullCard: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Text("\(index + 1)").font(.plexMono(10, .semibold))

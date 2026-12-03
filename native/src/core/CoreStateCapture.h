@@ -188,6 +188,7 @@ class CoreStateCapture {
   ProgramBlackout programBlackout_;
   decltype(MediaCore::shellActiveSpeakerId_) shellActiveSpeakerId_;
   decltype(MediaCore::shellScreenShareParticipantId_) shellScreenShareParticipantId_;
+  ScreenShareHold screenShareHold_;
   decltype(MediaCore::shellZoomRoster_) shellZoomRoster_;
   decltype(MediaCore::sourcePolicies_) sourcePolicies_;
   decltype(MediaCore::speakerFloor_) speakerFloor_;

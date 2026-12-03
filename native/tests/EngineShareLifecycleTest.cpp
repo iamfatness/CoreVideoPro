@@ -195,3 +195,37 @@ TEST(EngineShareLifecycle, SdkCanWaitForShareControllerEventDuringTeardown) {
     share.onSharingStatus({1,10,ZOOMSDK::Sharing_Other_Share_End});
     EXPECT_EQ(h.destroyed,1);EXPECT_EQ(h.created,1);h.duringUnsubscribe={};
 }
+// C03 review round 4: the share generation the core orders frames and rosters
+// by. It moves on EVERY change of the active sharer (start, stop, restart,
+// switch), never on a repeat of the same state, and each change reaches the
+// roster sink with its new number.
+namespace {
+struct RecordingSink : EngineShareRosterSink {
+    std::vector<std::pair<uint32_t,uint64_t>> calls;
+    void set_active_share_user(uint32_t user,uint64_t generation) override {calls.push_back({user,generation});}
+};
+}
+TEST(EngineShareLifecycle, EveryActiveSharerChangeMovesTheShareGeneration) {
+    h={};h.startupCallbacks=false;Controller controller;RecordingSink sink;EngineShare share(&sink);
+    start(share,controller);                                   // user 1 starts
+    ASSERT_EQ(sink.calls.size(),1u);
+    EXPECT_EQ(sink.calls[0].first,1u);EXPECT_EQ(sink.calls[0].second,1u);
+    share.onSharingStatus({1,10,ZOOMSDK::Sharing_View_Other_Sharing});  // same share again: no change
+    share.resubscribe_all();
+    EXPECT_EQ(sink.calls.size(),1u);
+    controller.sources.items.clear();controller.users.items.clear();
+    share.onSharingStatus({1,10,ZOOMSDK::Sharing_Other_Share_End});     // stop
+    ASSERT_EQ(sink.calls.size(),2u);
+    EXPECT_EQ(sink.calls[1].first,0u);EXPECT_EQ(sink.calls[1].second,2u);
+    controller.users.items={1};controller.sources.items={{1,11,ZOOMSDK::Sharing_Other_Share_Begin}};
+    share.onSharingStatus(controller.sources.items.front());            // the same user restarts
+    ASSERT_EQ(sink.calls.size(),3u);
+    EXPECT_EQ(sink.calls[2].first,1u);EXPECT_EQ(sink.calls[2].second,3u);
+    controller.users.items={2};controller.sources.items={{2,20,ZOOMSDK::Sharing_Other_Share_Begin}};
+    share.onShareContentNotification(controller.sources.items.front()); // switch with no stop
+    ASSERT_EQ(sink.calls.size(),4u);
+    EXPECT_EQ(sink.calls[3].first,2u);EXPECT_EQ(sink.calls[3].second,4u);
+    share.detach();                                                     // leave
+    ASSERT_EQ(sink.calls.size(),5u);
+    EXPECT_EQ(sink.calls[4].first,0u);EXPECT_EQ(sink.calls[4].second,5u);
+}

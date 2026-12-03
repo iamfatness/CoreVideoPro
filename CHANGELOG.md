@@ -67,8 +67,7 @@ been qualified again.
 - VST3 plug-ins: they can be listed, but not loaded or used to process audio.
 - On a CoreVideo Tiles wall: the logo bug, a name on each tile, and other layers over the
   wall.
-- WebM playback and audio-only clips: the Media bin accepts them, but `.webm` files do not
-  play and audio-only files cannot be cued.
+- WebM playback: the Media bin accepts `.webm` files, but they do not play.
 - SRT and RTMP ingest.
 - NDI receive.
 - System audio capture. A loopback device such as BlackHole can be chosen as an input.
