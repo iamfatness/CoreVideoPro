@@ -163,7 +163,7 @@ retried the same way. The shell layers its own **activation state** on top: notI
 activating, needsApproval, active, needsReboot, notInApplications, unavailable, failed.
 That layer drives the Mac-only approval UI. Approval lives in System Settings › General ›
 Login Items & Extensions › Camera Extensions on macOS 15+, and in Privacy & Security on
-macOS 13–14.
+macOS 14 (the minimum is 14.2).
 
 ## 6. Rename
 

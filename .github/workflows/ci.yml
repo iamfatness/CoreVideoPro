@@ -144,10 +144,13 @@ jobs:
           for f in scripts/release-macos.sh scripts/macos-sign-lib.sh \
                    scripts/make-macos-shell-bundle.sh scripts/make-macos-engine-bundle.sh \
                    scripts/run-mac-shell.sh scripts/check-macos-camera-extension.sh \
-                   scripts/macos-vcam-e2e.sh scripts/camera-extension-version.sh; do
+                   scripts/macos-vcam-e2e.sh scripts/camera-extension-version.sh \
+                   scripts/make-macos-pkg.sh scripts/macos-min-version.sh; do
             echo "bash -n $f"
             bash -n "$f"
           done
+      - name: One minimum macOS (14.2) everywhere it is stated
+        run: bash scripts/tests/test-macos-min-version.sh
       - name: Camera extension version gate (sources changed => extensionVersion bumped)
         run: |
           bash scripts/camera-extension-version.sh check

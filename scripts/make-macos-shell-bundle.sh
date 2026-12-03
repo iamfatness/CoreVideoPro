@@ -86,6 +86,10 @@ if [ "$SIGN_ID" != "-" ]; then
     verify_profile "$CAMERA_PROFILE" "42394L3353.$EXT_ID" 0 || exit 2
 fi
 VERSION="$(scripts/macos-version.sh)"
+# The app's minimum macOS: the one source (the camera extension's hashed block
+# below keeps its own literal on purpose; scripts/tests/test-macos-min-version.sh
+# pins the two equal).
+MIN_OS="$(scripts/macos-min-version.sh)"
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}"
 case "$BUILD_NUMBER" in ''|*[!0-9]*) echo "error: build number '$BUILD_NUMBER' is not an integer" >&2; exit 2 ;; esac
 EXT_VERSION="$(scripts/camera-extension-version.sh version)" \
@@ -126,7 +130,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>us.iamfatness.corevideopro.oauth</string>
       <key>CFBundleURLSchemes</key><array><string>corevideo</string><string>corevideopro</string></array>
     </dict></array>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_OS</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>CoreVideo Pro captures cameras as production sources.</string>
     <key>NSMicrophoneUsageDescription</key><string>CoreVideo Pro captures audio inputs for the production mix.</string>

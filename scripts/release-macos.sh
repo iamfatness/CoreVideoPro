@@ -399,6 +399,12 @@ log "write $OUT"
 ( cd "$PUB" && shasum -a 256 "$PKG_NAME" > "$PKG_NAME.sha256" )
 PKG_SHA256="$(cut -d' ' -f1 "$PUB/$PKG_NAME.sha256")"
 HELPERS="$(cd "$APP/Contents/Resources" && ls -d corevideo-* ffmpeg | paste -sd, -)"
+# The minimum macOS the shipped app states (make-macos-pkg.sh already refused
+# one that differs from scripts/macos-min-version.sh).
+MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")" \
+    || die "the app has no LSMinimumSystemVersion"
+[ "$MIN_OS" = "$(scripts/macos-min-version.sh)" ] \
+    || die "the app's LSMinimumSystemVersion $MIN_OS is not scripts/macos-min-version.sh"
 python3 -I - "$PUB/manifest.json" <<PY
 import json, sys
 manifest = {
@@ -432,8 +438,9 @@ manifest = {
     "bundledHelpers": "$HELPERS".split(","),
     "zoomSdk": "$(basename "$(dirname "$ZOOM_SDK")")",
     "runtimeRequirements": [
-        "macOS 13+ on Apple Silicon",
+        "macOS $MIN_OS or later on Apple Silicon",
     ],
+    "minimumMacOS": "$MIN_OS",
     "ffmpeg": {"bundled": True, "path": "Contents/Resources/ffmpeg",
                "version": "$FFMPEG_VERSION_LINE", "licence": "$FFMPEG_LICENCE_LINE",
                "sha256": "$FFMPEG_SHIPPED_SHA256",
