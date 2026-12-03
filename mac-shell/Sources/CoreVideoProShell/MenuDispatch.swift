@@ -15,10 +15,9 @@ enum MenuConfirmCopy {
     static func sentence(for action: MenuAction, model: AppModel) -> String {
         switch action {
         case .sceneRemove(let id): return sceneSentence(name: model.sceneName(id))
-        case .sourceRemoveFromScene(let sceneId, let index):
-            // Seeds the preset's layers first (what the scene already shows, nothing changes on screen), so the
-            // sentence names the layer that will really go.
-            model.ensureLayers(for: sceneId)
+        case .sourceRemoveFromScene(let sceneId, let index, let layerId):
+            // Read only: `performMenu` has already refused an on-air scene and seeded an off-air preset.
+            if let layerId { return model.layerRemoval(sceneId: sceneId, layerId: layerId)?.sentence ?? "" }
             return model.removeLayerSentence(sceneId: sceneId, layerIndex: index) ?? ""
         default: return ""
         }
@@ -40,7 +39,8 @@ enum MenuConfirmCopy {
     /// so the ids exist.
     @MainActor
     static func target(for action: MenuAction, model: AppModel) -> String? {
-        guard case .sourceRemoveFromScene(let sceneId, let index) = action else { return nil }
+        guard case .sourceRemoveFromScene(let sceneId, let index, let layerId) = action else { return nil }
+        if let layerId { return layerId }
         let layers = model.scenes.first { $0.id == sceneId }?.layers ?? []
         return layers.indices.contains(index) ? layers[index].id : nil
     }
@@ -48,7 +48,7 @@ enum MenuConfirmCopy {
     static func anchor(for action: MenuAction) -> String {
         switch action {
         case .sceneRemove(let id): return "scene:\(id)"
-        case .sourceRemoveFromScene(let sceneId, let index): return "layer:\(sceneId):\(index)"
+        case .sourceRemoveFromScene(let sceneId, let index, _): return "layer:\(sceneId):\(index)"
         default: return ""
         }
     }
@@ -103,16 +103,26 @@ extension AppModel {
                      origin: MenuOrigin = .contextMenu) {
         guard item.enabled, !item.isSeparator, var action = item.action else { return }
         func refuse(_ text: String) { showMenuRefusal(text, for: action, origin: origin, window: window) }
-        if let promise = item.promise, !menuPromiseHolds(promise, for: action) { return refuse(Self.menuPromiseChanged) }
+        if let promise = item.promise, !menuPromiseHolds(promise, for: action) {
+            ShellLog.write("menu: refused, changed since the menu opened: \(Self.promiseLog(promise)) window=\(window)")
+            return refuse(Self.menuPromiseChanged)
+        }
         if item.confirm {
             guard window == "main" else { return refuse(PopoutMenuRule.consoleOnlyReason) }
             var target: String?
-            if case .layer(let sceneId, let layerId, _)? = item.promise {
-                // The layer the menu named, by id, at the position it holds now (a preset is seeded first: what
-                // it already shows, nothing changes on screen).
+            if case .sourceRemoveFromScene(let sceneId, let index, let named) = action {
+                // Refused BEFORE anything is seeded: seeding an on-air preset would freeze its layout and change its
+                // route ids on Program (the scene went on air, or a Take is running, since the menu was built).
+                if sceneId == programSceneId { return refuse(SourceMenu.sceneOnProgramReason) }
+                if takeInFlight { return refuse(Self.takeRunningRemoveRefusal) }
+                guard sceneExists(sceneId) else { return refuse(Self.menuPromiseChanged) }
+                // An off-air preset is seeded with what it already shows (nothing changes on screen), then the
+                // layer the menu named is found by its id at the position it holds now.
                 ensureLayers(for: sceneId)
-                guard let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return refuse(Self.menuPromiseChanged) }
-                action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+                let layers = scenes.first { $0.id == sceneId }?.layers ?? []
+                guard let layerId = named ?? (layers.indices.contains(index) ? layers[index].id : nil),
+                      let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return refuse(Self.menuPromiseChanged) }
+                action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
                 target = layerId
             }
             requestConfirm(PendingConfirm(anchor: anchor ?? MenuConfirmCopy.anchor(for: action), window: window,
@@ -186,9 +196,12 @@ extension AppModel {
             if let open = openSourceGradeWindow { refusal = openGradeWorkspace(slotId: slot, openWindow: open) }
             else { refusal = SourceMenu.gradeNotReadyReason }
             if let refusal { refuse(refusal) }
-        case .sourceRemoveFromScene(let sceneId, let index):
-            // Re-checked here, not trusted from when the menu opened.
-            if let refusal = removeSourceFromScene(sceneId: sceneId, layerIndex: index) { refuse(refusal) }
+        case .sourceRemoveFromScene(let sceneId, let index, let layerId):
+            // Re-checked here, not trusted from when the menu opened. By the layer's id; the index only when the
+            // action was built without one.
+            let refusal = layerId.map { removeSourceFromScene(sceneId: sceneId, layerId: $0) }
+                ?? removeSourceFromScene(sceneId: sceneId, layerIndex: index)
+            if let refusal { refuse(refusal) }
         // The state the item promised, never a toggle: a strip changed elsewhere since the menu opened is not flipped back.
         case .audioMute(let id, let on): editStrip(id) { $0.muted = on }      // the operator's mute; never sourceMuted
         case .audioSolo(let id, let on): editStrip(id) { $0.solo = on }
@@ -379,6 +392,18 @@ extension AppModel {
         ensureLayers(for: sceneId)
         guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.indices.contains(layerIndex) else { return nil }
         removeLayer(sceneId: sceneId, layerId: scene.layers[layerIndex].id)
+        return nil
+    }
+
+    /// Removes the layer with this id (and nothing in its place); a layer that is gone removes nothing.
+    @discardableResult
+    func removeSourceFromScene(sceneId: String, layerId: String) -> String? {
+        if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
+        if takeInFlight { return Self.takeRunningRemoveRefusal }
+        guard sceneExists(sceneId) else { return nil }
+        ensureLayers(for: sceneId)
+        guard scenes.first(where: { $0.id == sceneId })?.layers.contains(where: { $0.id == layerId }) == true else { return nil }
+        removeLayer(sceneId: sceneId, layerId: layerId)
         return nil
     }
 

@@ -105,7 +105,7 @@ enum SourceMenu {
                    grade(c), audio(c), iso(c)]
         if let sceneId = c.sceneId, let index = c.layerIndex {
             out.append(.separator)
-            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index)
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index, layerId: c.layerId)
             var remove: MenuItemModel = c.sceneOnProgram ? .off("Remove from scene…", action, sceneOnProgramReason)
                                                          : .on("Remove from scene…", action)
             remove.confirm = true
@@ -140,6 +140,10 @@ enum SourceMenu {
     static func context(_ model: AppModel, slot: ShowInputSlot, sceneId: String? = nil, layerIndex: Int? = nil,
                         window: String = "main") -> SourceMenuContext {
         let key = slot.sourceKey
+        // A scene layer is named by its stable id and what it shows (seed-aware, never seeding).
+        let layer = sceneId.flatMap { id in layerIndex.flatMap { index in
+            SceneSources.layers(model, sceneId: id).indices.contains(index) ? SceneSources.layers(model, sceneId: id)[index] : nil
+        } }
         return SourceMenuContext(
             sourceId: key, name: slot.name.isEmpty ? "Input \(slot.id)" : slot.name, slot: slot.id,
             assigned: slot.kind != "unassigned",
@@ -149,7 +153,8 @@ enum SourceMenu {
             audioChannel: channel(model, kind: slot.kind, sourceId: slot.sourceId),
             sceneId: sceneId, layerIndex: layerIndex,
             sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false,
-            gradeBlockedReason: gradeBlockedReason(model, window: window))
+            gradeBlockedReason: gradeBlockedReason(model, window: window),
+            layerId: layer?.id, layerSource: layer.map { AppModel.layerLogSource($0.target, mediaAssetId: $0.mediaAssetId) })
     }
 
     @MainActor

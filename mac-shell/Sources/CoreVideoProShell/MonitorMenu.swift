@@ -5,7 +5,32 @@
 // when the menu opens (the AppKit host builds it in `menu(for:)`), and every item that promised
 // something (a layer, a tick, a Preview) is re-checked by `performMenu` at the click.
 
+import CoreGraphics
 import Foundation
+
+/// The Studio multiview's picture inside the area it is given. The core composites the multiview at the canvas the
+/// Mac configures (1920x1080, AppModel's multiview payload) and `SurfaceView` draws it aspect-fit (`.resizeAspect`), so
+/// in any area that is not 16:9 the picture has bars. The surface, the tile chrome (labels, tally borders) and the
+/// monitor menu hosts are all laid out in this ONE rect, so what the operator sees under the pointer is what the
+/// chrome and the hit test think is there. Computed by SwiftUI layout on a size change, never per frame.
+enum MultiviewGeometry {
+    static let canvasAspect = 1920.0 / 1080.0
+
+    /// The aspect-fit picture rect inside `container` (container coordinates, top-left origin).
+    static func pictureRect(container: CGSize, aspect: Double = canvasAspect) -> CGRect {
+        guard container.width > 0, container.height > 0, aspect > 0, aspect.isFinite else { return .zero }
+        let width = min(Double(container.width), Double(container.height) * aspect)
+        let height = width / aspect
+        return CGRect(x: (Double(container.width) - width) / 2, y: (Double(container.height) - height) / 2,
+                      width: width, height: height)
+    }
+
+    /// A tile's frame (the core's canvas-normalised rect) inside the picture rect.
+    static func tileFrame(_ tile: MultiviewTile, in picture: CGRect) -> CGRect {
+        CGRect(x: picture.minX + tile.x * picture.width, y: picture.minY + tile.y * picture.height,
+               width: tile.w * picture.width, height: tile.h * picture.height)
+    }
+}
 
 /// A rect in canvas-normalised coordinates (0...1, top-left origin), the space scene layers use.
 struct MonitorRect: Equatable {
@@ -55,7 +80,9 @@ struct SceneSourceEntry: Equatable {
     /// The layer's stable id; nil for a one-up cue (it has no scene layer and cannot be removed).
     let layerId: String?
     let rect: MonitorRect
-    /// False for a layer the scene sends nothing for (an overlay still that left the bin): listed, never hit.
+    /// False for a layer that renders nothing (a still that left the bin, an unassigned slot, a screen share, a role
+    /// nobody holds, an unsupported target, opacity 0): listed under "Sources in this scene" so it can be fixed or
+    /// removed, but never the hit, so it cannot hide the visible layer beneath it.
     let drawn: Bool
     /// `AppModel.layerSourceName`, the one function that names a layer.
     let title: String
@@ -90,10 +117,9 @@ enum SceneSources {
         let onProgram = sceneId == model.programSceneId
         return layers(model, sceneId: sceneId).enumerated().map { index, layer in
             var context: SourceMenuContext
-            var drawn = true
             let title = model.layerSourceName(layer)
-            if let asset = layer.mediaAssetId {
-                drawn = model.mediaAssets.contains { $0.id == asset }
+            let drawn = layer.opacity > 0 && rendersPicture(model, layer: layer, index: index)
+            if layer.mediaAssetId != nil {
                 context = SourceMenuContext(sourceId: nil, name: title, slot: nil, assigned: false, isoAvailable: false,
                                             isoOn: false, audioChannel: nil, noSourceReason: SourceMenu.notOnShowInputReason)
             } else if case .slot(let slotId) = layer.target {
@@ -114,6 +140,22 @@ enum SceneSources {
             context.layerSource = AppModel.layerLogSource(layer.target, mediaAssetId: layer.mediaAssetId)
             return SceneSourceEntry(layerId: layer.id, rect: MonitorRect(x: layer.x, y: layer.y, w: layer.width, h: layer.height),
                                     drawn: drawn, title: title, context: context)
+        }
+    }
+
+    /// Whether `buildRoutes` binds this layer to something with pixels: blank routes (an unassigned slot, a share this
+    /// version does not request, a role with no holder, an unknown target) and a missing still render nothing. A
+    /// layer that follows the active speaker shows whoever is speaking, so it counts as drawn.
+    @MainActor
+    static func rendersPicture(_ model: AppModel, layer: SceneLayer, index: Int) -> Bool {
+        if let asset = layer.mediaAssetId { return model.mediaAssets.contains { $0.id == asset } }
+        switch layer.target {
+        case .activeSpeaker: return true
+        case .slot(let id): return model.slots.contains { $0.id == id && $0.kind != "unassigned" }
+        case .role:
+            return LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots, roster: model.roster,
+                                       roles: model.productionRoles.byParticipant).participantId != nil
+        case .screenShare, .unsupported: return false
         }
     }
 
@@ -283,6 +325,15 @@ extension AppModel {
         }
     }
 
+    /// The log form of a promise: ids and states only, never a name (support bundles carry the log).
+    nonisolated static func promiseLog(_ promise: MenuPromise) -> String {
+        switch promise {
+        case .layer(let sceneId, let layerId, let source): return "layer scene=\(sceneId) layer=\(layerId) source=\(source)"
+        case .toggled(let shown): return "toggle shown=\(shown)"
+        case .preview(let sceneId, let sourceKey): return "take scene=\(sceneId) source=\(sourceKey ?? "none")"
+        }
+    }
+
     /// Does what the item promised still hold? Read only: a preset's layers are compared as they would be seeded.
     func menuPromiseHolds(_ promise: MenuPromise, for action: MenuAction) -> Bool {
         switch promise {
@@ -301,3 +352,4 @@ extension AppModel {
         }
     }
 }
+

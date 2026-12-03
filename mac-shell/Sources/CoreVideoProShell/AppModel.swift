@@ -4587,12 +4587,12 @@ final class AppModel: ObservableObject {
         guard let pending = pendingConfirm else { return }
         if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
             pendingConfirm = nil
-        } else if case .sourceRemoveFromScene(let sceneId, _) = pending.action {
+        } else if case .sourceRemoveFromScene(let sceneId, _, _) = pending.action {
             // Followed by the layer's id, never its position: gone (or its scene on air) drops the confirm; a
             // moved or renamed layer keeps it, with the position and the sentence brought up to date.
             guard sceneId != programSceneId, let layerId = pending.target,
                   let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
-            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
             let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
                                            sentence: now.sentence, action: action, target: layerId, origin: pending.origin)
             if refreshed != pending { pendingConfirm = refreshed }
@@ -4605,9 +4605,9 @@ final class AppModel: ObservableObject {
         pendingConfirm = nil
         // A layer removal goes by the id the confirm was asked for, at the position it holds now.
         var action = pending.action
-        if case .sourceRemoveFromScene(let sceneId, _) = action {
+        if case .sourceRemoveFromScene(let sceneId, _, _) = action {
             guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
-            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
         }
         if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window, origin: pending.origin) }
     }

@@ -32,6 +32,7 @@ enum MenuRenderer {
             let item = NSMenuItem(title: model.shownTitle, action: nil, keyEquivalent: "")
             item.isEnabled = model.enabled
             item.state = model.checked ? .on : .off
+            if let label = model.accessibilityLabel { item.setAccessibilityLabel(label) }
             if let children = model.children, !children.isEmpty {
                 item.submenu = nsMenu(children, perform: perform)
             } else {
@@ -62,17 +63,29 @@ struct MenuItemsView: View {
         } else if let children = item.children, !children.isEmpty {
             Menu(item.shownTitle) { MenuItemsView(items: children, perform: perform) }
                 .disabled(!item.enabled)
+                .modifier(MenuAccessibilityLabel(label: item.accessibilityLabel))
         } else if item.children != nil {
             Button(item.shownTitle) {}.disabled(true)
+                .modifier(MenuAccessibilityLabel(label: item.accessibilityLabel))
         } else if item.checked {
             Toggle(item.shownTitle, isOn: Binding(get: { true }, set: { _ in perform(item) }))
                 .disabled(!item.enabled)
                 .modifier(MenuShortcutModifier(shortcut: item.shortcut))
+                .modifier(MenuAccessibilityLabel(label: item.accessibilityLabel))
         } else {
             Button(item.shownTitle) { perform(item) }
                 .disabled(!item.enabled)
                 .modifier(MenuShortcutModifier(shortcut: item.shortcut))
+                .modifier(MenuAccessibilityLabel(label: item.accessibilityLabel))
         }
+    }
+}
+
+struct MenuAccessibilityLabel: ViewModifier {
+    let label: String?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let label { content.accessibilityLabel(Text(label)) } else { content }
     }
 }
 
@@ -122,13 +135,6 @@ enum PointerMenuPolicy {
         guard width > 0, height > 0, width.isFinite, height.isFinite,
               (0...width).contains(x), (0...height).contains(yFromBottom) else { return nil }
         return (x / width, 1 - yFromBottom / height)
-    }
-
-    /// The same, from backing-store PIXELS (a Retina display has 2 per point). Bounds stay in points.
-    static func normalised(backingX: Double, backingYFromBottom: Double, backingScale: Double, width: Double,
-                           height: Double) -> (x: Double, y: Double)? {
-        guard backingScale > 0, backingScale.isFinite else { return nil }
-        return normalised(x: backingX / backingScale, yFromBottom: backingYFromBottom / backingScale, width: width, height: height)
     }
 
     static func viewAspect(width: Double, height: Double) -> Double {

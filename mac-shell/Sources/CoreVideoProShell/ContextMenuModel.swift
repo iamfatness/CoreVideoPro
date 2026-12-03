@@ -55,7 +55,9 @@ enum MenuAction: Equatable {
     /// promised (`on`): re-checked at the click, so a slot re-seated or an ISO flipped elsewhere is never acted on.
     case sourcePreview(slot: Int, sourceKey: String), sourceRename(slot: Int), sourceGrade(slot: Int)
     case sourceIso(slot: Int, sourceKey: String, on: Bool)
-    case sourceRemoveFromScene(sceneId: String, layerIndex: Int)
+    /// The layer by its stable id (`layerId`); `layerIndex` is where it was when the menu was built, re-resolved from
+    /// the id at every step. Nil only for an action built by hand without an id (the index is then all there is).
+    case sourceRemoveFromScene(sceneId: String, layerIndex: Int, layerId: String? = nil)
     case audioMute(String, on: Bool), audioSolo(String, on: Bool), audioRoute(channel: String, bus: String, on: Bool), audioLipSync(String)
     case take, fadeToBlack, editLayoutHere, multiviewLayout(String)
     /// Start/Stop Recording and Start/Stop Stream carry the direction their title promised (`on`).
@@ -81,6 +83,8 @@ struct MenuItemModel: Equatable {
     /// What the item promised when it was built (the layer it names, the state its tick showed, the Preview it
     /// would Take). Re-checked by `performMenu` at the click: a mismatch does nothing and says so.
     var promise: MenuPromise?
+    /// What VoiceOver reads instead of the title (the menu bar adds the source or channel the item acts on).
+    var accessibilityLabel: String?
 
     init(title: String, action: MenuAction? = nil, enabled: Bool = true, reason: String? = nil,
          checked: Bool = false, isSeparator: Bool = false, confirm: Bool = false,

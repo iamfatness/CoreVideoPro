@@ -28,6 +28,14 @@ extension ShellTests {
             ("menu-monitor/safety-every-surface", testSafetyEverySurface),
             ("menu-monitor/every-action-is-dispatched", testEveryActionDispatched),
             ("menu-monitor/sweep-fix-edit-refusal-shows-where-the-operator-is", testEditRefusalWhereOperatorIs),
+            ("menu-monitor/r1-picture-rect-geometry", testR1PictureRect),
+            ("menu-monitor/r1-chrome-and-surface-share-one-container", testR1OneContainer),
+            ("menu-monitor/r1-stale-remove-never-seeds-program", testR1StaleRemoveNeverSeedsProgram),
+            ("menu-monitor/r1-menu-bar-names-its-target", testR1MenuBarNamesTarget),
+            ("menu-monitor/r1-transport-ftb-promise", testR1TransportFtbPromise),
+            ("menu-monitor/r1-remove-action-carries-the-layer-id", testR1RemoveCarriesLayerId),
+            ("menu-monitor/r1-blank-layer-never-wins-the-hit", testR1BlankLayerNeverWins),
+            ("menu-monitor/r1-stale-refusal-logs-ids", testR1StaleRefusalLogsIds),
         ]
     }
 
@@ -299,12 +307,8 @@ extension ShellTests {
         expect(PointerMenuPolicy.normalised(x: 50, yFromBottom: 75, width: 0, height: 100) == nil, "zero width")
         expect(PointerMenuPolicy.normalised(x: 50, yFromBottom: 75, width: 200, height: 0) == nil, "zero height")
         expect(PointerMenuPolicy.normalised(x: 250, yFromBottom: 75, width: 200, height: 100) == nil, "outside the bounds")
-        // Retina: the same physical spot read in backing pixels at 2x lands on the same normalised point as in points.
-        let points = PointerMenuPolicy.normalised(x: 120, yFromBottom: 40, width: 480, height: 270)
-        let pixels = PointerMenuPolicy.normalised(backingX: 240, backingYFromBottom: 80, backingScale: 2, width: 480, height: 270)
-        expect(near(points?.x, 0.25) && near(pixels?.x, 0.25) && near(points?.y, pixels?.y ?? -1), "2x pixels and points agree")
-        expect(PointerMenuPolicy.normalised(backingX: 240, backingYFromBottom: 80, backingScale: 0, width: 480, height: 270) == nil,
-               "no scale: nothing")
+        // Retina: the host converts the event to view POINTS (`convert(_:from:)`) and divides by bounds in points, so
+        // the backing scale never enters (pointer-host-builds-at-the-click drives that path with a real event).
         expect(near(PointerMenuPolicy.viewAspect(width: 480, height: 270), 16.0 / 9.0), "aspect")
         expectEqual(PointerMenuPolicy.viewAspect(width: 480, height: 0), 0, "no aspect for an empty view")
     }
@@ -428,7 +432,8 @@ extension ShellTests {
         fresh.scenes[0].layers.remove(at: 0)                // the list shifts under the menu: index 1 becomes 0
         fresh.performMenu(remove, window: "main")
         expectEqual(fresh.pendingConfirm?.target, "s1-layer-0", "the confirm follows the layer id")
-        expectEqual(fresh.pendingConfirm?.action, .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), "at its current position")
+        expectEqual(fresh.pendingConfirm?.action, .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0, layerId: "s1-layer-0"),
+                    "at its current position, carrying its id")
         fresh.confirmPending()
         expect(!fresh.scenes[0].layers.contains { $0.id == "s1-layer-0" }, "that layer, and only it, is removed")
     }
@@ -476,24 +481,34 @@ extension ShellTests {
     private static func testMenuBarSourceAudio() {
         let model = monitorModel()
         model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
-        expectEqual(MenuBarModel.source(model).map(\.shownTitle), ["Select a source first."], "no source selected")
-        expect(MenuBarModel.source(model).allSatisfy { !$0.enabled && $0.action == nil }, "a dimmed sentence, no action")
-        expectEqual(MenuBarModel.audio(model).map(\.shownTitle), ["Select an audio channel first."], "no channel selected")
-        expect(MenuBarModel.audio(model).allSatisfy { !$0.enabled && $0.action == nil }, "a dimmed sentence, no action")
+        // Nothing chosen: the same items, dimmed with the reason, acting on nothing (review round 1, I3).
+        expectEqual(MenuBarModel.source(model).map(\.shownTitle),
+                    ["Edit source…", "Send to Preview", "Rename", "Grade…", "Audio…", "ISO record"].map { "\($0) — Select a source first." },
+                    "no source selected")
+        expect(MenuBarModel.source(model).allSatisfy { !$0.enabled && $0.action == nil }, "dimmed, no action")
+        expectEqual(MenuBarModel.audio(model).map(\.shownTitle),
+                    ["Edit processing…", "Mute (Program audio)", "Solo (Program audio)", "Lip Sync…", "Route"]
+                        .map { "\($0) — Select an audio channel first." }, "no channel selected")
+        expect(MenuBarModel.audio(model).allSatisfy { !$0.enabled && $0.action == nil }, "dimmed, no action")
         // Never the first-strip fallback: the menu acts only on a strip the operator chose.
         expect(model.effectiveAudioStrip != nil, "precondition: the console's fallback strip exists")
-        expectEqual(MenuBarModel.audio(model).count, 1, "the fallback strip is not the menu's")
+        expect(MenuBarModel.audio(model).allSatisfy { $0.action == nil }, "the fallback strip is not the menu's")
 
         model.sourcesWorkspace.selectedSlotId = 1
         model.selectAudioStrip("101")
-        expectEqual(MenuBarModel.source(model), SourceMenu.items(SourceMenu.context(model, slot: model.slots[0])),
-                    "Source menu: the source row's menu for the selected input")
+        func actions(_ items: [MenuItemModel]) -> [MenuAction?] { flatMonitor(items).map(\.action) }
+        expectEqual(actions(Array(MenuBarModel.source(model).dropFirst(2))),
+                    actions(SourceMenu.items(SourceMenu.context(model, slot: model.slots[0]))),
+                    "Source menu: the source row's actions for the selected input, after its name")
         guard let strip = AudioStripMenu.context(model, stripId: "101") else { return expect(false, "strip context") }
-        expectEqual(MenuBarModel.audio(model), AudioStripMenu.items(strip), "Audio menu: the strip menu for the selected channel")
+        expectEqual(actions(Array(MenuBarModel.audio(model).dropFirst(2))), actions(AudioStripMenu.items(strip)),
+                    "Audio menu: the strip menu's actions for the selected channel, after its name")
         model.strips = []
-        expectEqual(MenuBarModel.audio(model).map(\.shownTitle), ["Select an audio channel first."], "a strip that went away")
+        expect(MenuBarModel.audio(model).allSatisfy { $0.action == nil && $0.reason == MenuBarModel.selectAudioChannelFirst },
+               "a strip that went away")
         model.sourcesWorkspace.selectedSlotId = 99
-        expectEqual(MenuBarModel.source(model).map(\.shownTitle), ["Select a source first."], "a slot that does not exist")
+        expect(MenuBarModel.source(model).allSatisfy { $0.action == nil && $0.reason == MenuBarModel.selectSourceFirst },
+               "a slot that does not exist")
         let all = MenuBarModel.all(model)
         expectEqual(all.count, 6, "View, Transport, Scene, Source, Audio, Window")
         guard all.count == 6 else { return }
@@ -810,5 +825,236 @@ extension ShellTests {
         model.dispatchMenu(.edit(EditLink(kind: .scene, id: "s2")), window: "main")
         expectEqual(model.studioCommandStatus, "Panel is on Program. Program is never edited directly.", "Studio: its status line")
         expectEqual(model.takeStatus, "", "said once")
+    }
+
+    // ── Review round 1 ───────────────────────────────────────────────────────
+
+    private static func nearRect(_ r: CGRect, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Bool {
+        abs(r.minX - x) < 1e-6 && abs(r.minY - y) < 1e-6 && abs(r.width - w) < 1e-6 && abs(r.height - h) < 1e-6
+    }
+
+    /// I1: the picture is the 16:9 multiview canvas aspect-fit in the area; chrome and the menu host are laid out on it.
+    @MainActor
+    private static func testR1PictureRect() {
+        // The reviewer's case: a 1600 x 700 pt area. The picture is 1244.44 pt wide with 177.78 pt bars each side.
+        let area = CGSize(width: 1600, height: 700)
+        let picture = MultiviewGeometry.pictureRect(container: area)
+        expect(nearRect(picture, 1600.0 / 2 - 700 * 8.0 / 9.0, 0, 700 * 16.0 / 9.0, 700), "wider area: pillarboxed (\(picture))")
+        let pgm = MultiviewTile(id: "pgm", label: "", role: "pgm", tally: "pgm", activeSpeaker: false, x: 0.5, y: 0, w: 0.5, h: 0.5)
+        let cell = MultiviewGeometry.tileFrame(pgm, in: picture)
+        expect(nearRect(cell, 800, 0, 700 * 8.0 / 9.0, 350), "the PGM cell sits on the picture: x 800 to 1422.2 (\(cell))")
+        // A right-click at x 1123.6: on the RIGHT cell of the two-up scene on Program (content x 0.52; that cell starts
+        // at 0.51). The stretched layout put this point at content x 0.377 and named the LEFT cell.
+        let model = monitorModel()                        // Program s2: two-up preset, Dana left, Camera A right
+        let click = CGPoint(x: 800 + 0.52 * cell.width, y: 175)
+        expect(cell.contains(click), "the click is on the PGM cell")
+        let local = PointerMenuPolicy.normalised(x: click.x - cell.minX, yFromBottom: cell.maxY - click.y,
+                                                 width: cell.width, height: cell.height)
+        let hit = MonitorMenu.context(model, isProgram: true, point: local,
+                                      viewAspect: PointerMenuPolicy.viewAspect(width: cell.width, height: cell.height)).hit
+        expectEqual(hit?.layerId, "s2-layer-1", "names the layer really under the pointer")
+        // What the old stretched box did with the same click, kept as the regression it was.
+        let stretched = CGRect(x: 800, y: 0, width: 800, height: 350)
+        let oldLocal = PointerMenuPolicy.normalised(x: click.x - stretched.minX, yFromBottom: stretched.maxY - click.y,
+                                                    width: stretched.width, height: stretched.height)
+        let oldHit = MonitorMenu.context(model, isProgram: true, point: oldLocal, viewAspect: 800.0 / 350.0).hit
+        expectEqual(oldHit?.layerId, "s2-layer-0", "fixture: the stretched box named the wrong layer")
+        // A click in the real side bar is on no cell at all: no menu.
+        expect(!cell.contains(CGPoint(x: 1450, y: 175)) && !picture.contains(CGPoint(x: 1450, y: 175)), "the bar holds nothing")
+        // A taller area: letterboxed.
+        let tall = MultiviewGeometry.pictureRect(container: CGSize(width: 800, height: 900))
+        expect(nearRect(tall, 0, 225, 800, 450), "taller area: letterboxed (\(tall))")
+        expect(nearRect(MultiviewGeometry.pictureRect(container: CGSize(width: 1920, height: 1080)), 0, 0, 1920, 1080), "exact fit")
+        expectEqual(MultiviewGeometry.pictureRect(container: .zero), .zero, "nothing laid out yet")
+        expectEqual(MultiviewGeometry.canvasAspect, 1920.0 / 1080.0, "the multiview canvas the Mac configures")
+        let configured = sourceFile("AppModel.swift") ?? ""
+        expect(configured.contains("\"canvasWidth\": 1920, \"canvasHeight\": 1080"), "AppModel still configures a 1920x1080 multiview")
+        // The pop-out pane is its own 16:9 fit: its host bounds ARE the picture, at any window aspect.
+        for pane in [CGSize(width: 900, height: 506.25), CGSize(width: 1000, height: 450), CGSize(width: 400, height: 400)] {
+            let fitted = MultiviewGeometry.pictureRect(container: pane)
+            expect(abs(fitted.width / fitted.height - 16.0 / 9.0) < 1e-9, "pop-out pane \(pane): a 16:9 picture")
+        }
+    }
+
+    private static func testR1OneContainer() {
+        let canvas = functionBody(named: "struct MultiviewerCanvas: View {", in: "ShellApp.swift") ?? ""
+        guard let start = canvas.range(of: "MultiviewGeometry.pictureRect("),
+              let end = canvas.range(of: ".coordinateSpace(name: \"multiview\")") else {
+            return expect(false, "the canvas lays out one picture container")
+        }
+        let container = String(canvas[start.upperBound..<end.lowerBound])
+        expect(container.contains("SurfaceView(surfaceId: model.multiviewSurfaceId)"), "the surface is inside it")
+        expect(container.contains("ForEach(model.multiviewTiles)"), "the tile chrome is inside it")
+        expect(container.contains("MonitorPointerMenu("), "the menu host is inside it")
+        expect(container.contains("MultiviewGeometry.tileFrame("), "tiles are placed from the picture rect")
+        expectEqual(canvas.components(separatedBy: "SurfaceView(").count - 1, 1, "still ONE surface")
+        let popout = functionBody(named: "struct BusMonitorPopout: View {", in: "ShellApp.swift") ?? ""
+        if let fit = popout.range(of: ".aspectRatio(16.0 / 9.0, contentMode: .fit)"), let host = popout.range(of: "MonitorPointerMenu(") {
+            expect(fit.lowerBound < host.lowerBound, "the pop-out's host sits on its 16:9 picture")
+        } else { expect(false, "pop-out pane fit and host") }
+        expect(!canvas.contains("the bus cells get theirs in a later lane"), "the stale comment is gone")
+    }
+
+    /// I2: a stale Remove from scene… for a scene that went on air, or during a Take, refuses BEFORE seeding.
+    @MainActor
+    private static func testR1StaleRemoveNeverSeedsProgram() {
+        func payload(_ m: AppModel, _ id: String) -> Data {
+            (try? JSONSerialization.data(withJSONObject: m.buildRoutes(for: id, isProgram: true), options: [.sortedKeys])) ?? Data()
+        }
+        let model = monitorModel()
+        model.selectedTab = .studio
+        model.previewSceneId = "s3"                       // an unseeded pip preset on Preview
+        let remove = flatMonitor(MonitorMenu.items(MonitorMenu.context(model, isProgram: false, point: (x: 0.2, y: 0.2),
+                                                                       viewAspect: 16.0 / 9.0)))
+            .first { $0.title == "Remove from scene…" && $0.enabled }
+        guard let remove else { return expect(false, "Remove from scene… on s3") }
+        model.programSceneId = "s3"                       // Taken from elsewhere while the menu was open
+        let before = payload(model, "s3")
+        model.performMenu(remove, window: "main")
+        expect(model.pendingConfirm == nil, "no confirm for the on-air scene")
+        expect(model.scenes[2].layers.isEmpty, "the on-air preset was not seeded")
+        expectEqual(payload(model, "s3"), before, "Program's route payload is byte-identical")
+        expectEqual(model.studioCommandStatus, SourceMenu.sceneOnProgramReason, "the existing refusal, where the operator is")
+
+        // A Take in flight: refused the same way, nothing seeded.
+        let core = FakeTakeCore()
+        let live = takeModel(core)
+        live.selectedTab = .studio
+        live.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        // The menu names idle s3 (unseeded); the Take in flight is s1 (Preview) going to Program.
+        let liveRemove = SceneSources.entries(live, sceneId: "s3").first.flatMap { SourceMenu.items($0.context).last }
+            .flatMap { $0.title == "Remove from scene…" && $0.enabled ? $0 : nil }
+        guard let liveRemove else { return expect(false, "Remove from scene… on s3 (live)") }
+        core.hold = true
+        let box = runTake(live, wait: false)
+        spin(until: { live.takeInFlight }, limit: 2)
+        live.performMenu(liveRemove, window: "main")
+        expect(live.pendingConfirm == nil, "no confirm during a Take")
+        expect(live.scenes.first { $0.id == "s3" }?.layers.isEmpty == true, "nothing seeded during a Take")
+        expectEqual(live.studioCommandStatus, AppModel.takeRunningRemoveRefusal, "the existing refusal")
+        core.hold = false
+        spin(until: { box.result != nil }, limit: 3)
+
+        // No menu path seeds before the on-air check.
+        let perform = functionBody(named: "func performMenu(", in: "MenuDispatch.swift") ?? ""
+        if let check = perform.range(of: "programSceneId"), let seed = perform.range(of: "ensureLayers") {
+            expect(check.lowerBound < seed.lowerBound, "performMenu checks Program before it seeds")
+        } else { expect(false, "performMenu checks Program and seeds") }
+        let sentence = functionBody(named: "static func sentence(for action: MenuAction", in: "MenuDispatch.swift") ?? ""
+        expect(!sentence.contains("ensureLayers"), "building a confirm sentence never seeds")
+    }
+
+    /// I3: the menu bar's Source and Audio menus say what they act on.
+    @MainActor
+    private static func testR1MenuBarNamesTarget() {
+        let model = monitorModel()
+        model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
+        model.sourcesWorkspace.selectedSlotId = 1
+        model.selectAudioStrip("101")
+        let source = MenuBarModel.source(model)
+        expectEqual(source.first?.shownTitle, "Source: Input 1 · Dana", "a dimmed header names the input")
+        expect(source.first?.enabled == false && source.first?.action == nil, "the header does nothing")
+        expect(source.count > 1 && source[1].isSeparator, "then a separator")
+        for item in flatMonitor(Array(source.dropFirst(2))) where item.action != nil {
+            expectEqual(item.accessibilityLabel, "\(item.title), Input 1 · Dana", "\(item.title): VoiceOver hears the target")
+        }
+        let audio = MenuBarModel.audio(model)
+        expectEqual(audio.first?.shownTitle, "Audio channel: Dana", "a dimmed header names the channel")
+        let mute = flatMonitor(audio).first { if case .audioMute? = $0.action { return true } else { return false } }
+        expectEqual(mute?.accessibilityLabel, "Mute (Program audio), Dana", "Mute names whom it mutes")
+        let master = flatMonitor(audio).first { $0.title == "MASTER (Program audio)" }
+        expectEqual(master?.accessibilityLabel, "MASTER (Program audio), Dana", "routes too")
+        expectEqual(MenuSafety.violations(source + audio), [], "still honest about Program")
+        let rendering = sourceFile("ContextMenuRendering.swift") ?? ""
+        expect(rendering.contains(".accessibilityLabel(") && rendering.contains("setAccessibilityLabel"),
+               "both renderers apply the label")
+    }
+
+    /// I4: Transport > Fade to black promises the state its tick showed, by click and by key.
+    @MainActor
+    private static func testR1TransportFtbPromise() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        model.selectedTab = .studio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        guard let stale = MenuBarModel.transport(model).first(where: { $0.action == .fadeToBlack }) else { return expect(false, "FTB") }
+        expectEqual(stale.promise, .toggled(false), "built off black")
+        model.applySnapshotForTesting(["programBlackout": true])
+        expect(model.programBlackout, "fixture: something faded Program to black meanwhile")
+        let sent = core.bodies.count
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: false, characters: "") }
+        model.performMenuBar(stale)
+        expectEqual(core.bodies.count, sent, "the stale click does not restore the picture")
+        expectEqual(model.takeStatus, AppModel.menuPromiseChanged, "it says so on the footer")
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: true, characters: "b", command: true, shift: true) }
+        model.performMenuBar(stale)
+        expectEqual(core.bodies.count, sent, "nor its key equivalent")
+        guard let fresh = MenuBarModel.transport(model).first(where: { $0.action == .fadeToBlack }) else { return }
+        expect(fresh.checked && fresh.promise == .toggled(true), "the rebuilt item shows the new state")
+        model.performMenuBar(fresh)
+        spin(until: { core.bodies.count > sent }, limit: 3)
+        expect(core.bodies.count > sent, "the key equivalent of the current item acts")
+    }
+
+    /// Minor: the Remove action carries the layer's id; the index is re-resolved from it.
+    @MainActor
+    private static func testR1RemoveCarriesLayerId() {
+        let model = monitorModel()
+        model.selectedTab = .studio
+        let remove = flatMonitor(MonitorMenu.items(MonitorMenu.context(model, isProgram: false, point: (x: 0.35, y: 0.5),
+                                                                       viewAspect: 16.0 / 9.0)))
+            .first { $0.title == "Remove from scene…" }
+        expectEqual(remove?.action, .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0, layerId: "s1-layer-0"), "the id rides the action")
+        let row = SourceMenu.items(SourceMenu.context(model, slot: model.slots[1], sceneId: "s1", layerIndex: 0)).last
+        expectEqual(row?.action, .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0, layerId: "s1-layer-0"),
+                    "the row builder names the layer by id too")
+        // The id wins over a stale index: the layer at index 0 is now another one.
+        model.scenes[0].layers.insert(SceneLayer(id: "s1-new", target: .activeSpeaker, x: 0, y: 0, width: 1, height: 1), at: 0)
+        model.dispatchMenu(.sourceRemoveFromScene(sceneId: "s1", layerIndex: 0, layerId: "s1-layer-0"), window: "main")
+        expectEqual(model.scenes[0].layers.map(\.id), ["s1-new"], "the named layer went, not the one now at index 0")
+        model.dispatchMenu(.sourceRemoveFromScene(sceneId: "s1", layerIndex: 0, layerId: "s1-gone"), window: "main")
+        expectEqual(model.scenes[0].layers.map(\.id), ["s1-new"], "a layer that is gone removes nothing, whatever the index")
+    }
+
+    /// Minor: a layer that renders nothing never wins the hit over a visible one beneath it; it is still listed.
+    @MainActor
+    private static func testR1BlankLayerNeverWins() {
+        let blanks: [(String, SceneLayer)] = [
+            ("unassigned slot", SceneLayer(id: "b", target: .slot(9), x: 0, y: 0, width: 1, height: 1)),
+            ("screen share", SceneLayer(id: "b", target: .screenShare, x: 0, y: 0, width: 1, height: 1)),
+            ("role with no holder", SceneLayer(id: "b", target: .role("host"), x: 0, y: 0, width: 1, height: 1)),
+            ("unsupported", SceneLayer(id: "b", target: .unsupported("future"), x: 0, y: 0, width: 1, height: 1)),
+            ("opacity 0", SceneLayer(id: "b", target: .slot(1), x: 0, y: 0, width: 1, height: 1, opacity: 0)),
+        ]
+        for (name, blank) in blanks {
+            let model = monitorModel()
+            model.scenes[0].layers.append(blank)               // drawn ABOVE s1-layer-0
+            let c = MonitorMenu.context(model, isProgram: false, point: (x: 0.35, y: 0.5), viewAspect: 16.0 / 9.0)
+            expectEqual(c.hit?.layerId, "s1-layer-0", "\(name): the visible layer beneath wins")
+            expect(c.sources.contains { $0.layerId == "b" }, "\(name): still listed, to be fixed or removed")
+        }
+        let model = monitorModel()
+        model.scenes[0].layers.append(SceneLayer(id: "top", target: .slot(1), x: 0, y: 0, width: 1, height: 1))
+        expectEqual(MonitorMenu.context(model, isProgram: false, point: (x: 0.35, y: 0.5), viewAspect: 16.0 / 9.0).hit?.layerId,
+                    "top", "a visible layer on top still wins")
+    }
+
+    /// Minor: a "That changed" refusal logs one line, with ids only.
+    @MainActor
+    private static func testR1StaleRefusalLogsIds() {
+        let model = monitorModel()
+        model.selectedTab = .studio
+        var takes = 0
+        model.takeForTesting = { takes += 1 }
+        let take = at(MonitorMenu.items(MonitorMenu.context(model, isProgram: false, point: nil, viewAspect: 16.0 / 9.0)), 0)
+        model.previewSceneId = "s3"
+        let before = ShellLog.harnessLines.count
+        model.performMenu(take, window: "main")
+        let lines = Array(ShellLog.harnessLines.suffix(from: min(before, ShellLog.harnessLines.count)))
+        let stale = lines.filter { $0.contains("menu: refused, changed since the menu opened") }
+        expectEqual(stale.count, 1, "one line")
+        expect(stale.first?.contains("scene=s1") == true, "with the scene id (\(stale.first ?? ""))")
+        expect(!lines.joined().contains("Dana") && !lines.joined().contains("Camera A"), "never a guest name")
+        expectEqual(takes, 0, "and nothing was taken")
     }
 }
