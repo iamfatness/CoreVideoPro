@@ -1570,14 +1570,17 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
         const bool mine = fact.hasRequestedContentHash ? fact.requestedContentHash == hash
             : fact.preparedResource && fact.preparedResource->hasContentHash && fact.preparedResource->contentHash == hash;
         if (!mine) continue;
+        // Every slot with this identity adopts it (round 4, re-review N1): Program and Preview on the same wall geometry hold
+        // the same copy identity in their two slots.
         if (fact.state == "ready" && fact.preparedResource) entry.resource = fact.preparedResource;
         scaledFact = true;
-        break;
       }
-      // A copy that already left the cache (its geometry changed before its raster finished): ignored (review M5).
-      if (!scaledFact && fact.preparedResource && fact.preparedResource->hasContentHash)
-        for (size_t i = 0; i < instance.retiredCount && !scaledFact; ++i)
-          scaledFact = instance.retiredScaled[i] == fact.preparedResource->contentHash;
+      // A copy that already left the cache (its geometry changed before its raster finished): ignored (review M5), whether the
+      // fact names it by its requested identity (preparing or failed, no resource; re-review N2) or by its resource.
+      if (!scaledFact && (fact.hasRequestedContentHash || (fact.preparedResource && fact.preparedResource->hasContentHash))) {
+        const auto& named = fact.hasRequestedContentHash ? fact.requestedContentHash : fact.preparedResource->contentHash;
+        for (size_t i = 0; i < instance.retiredCount && !scaledFact; ++i) scaledFact = instance.retiredScaled[i] == named;
+      }
       if (scaledFact) continue;
     }
     // Tile plates (P4): a compact copy's fact is told apart by its content

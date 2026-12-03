@@ -2900,7 +2900,8 @@ TEST(GraphicsTileNames, AScaledPlateMovingToASoloShotFadesOutAtItsScaledSize) {
   }
   // After the fade-out half, the solo plate (full) fades in at the frame's lower third.
   clock = 1150;
-  const auto after = platesIn(programWith(state, solo));
+  const auto afterPlan = programWith(state, solo);
+  const auto after = platesIn(afterPlan);
   ASSERT_EQ(1u, after.size());
   EXPECT_EQ("test-tile-full", templateOf(*after[0]));
 }
@@ -2922,11 +2923,13 @@ TEST(GraphicsTileNames, PreviewWallSizesNeverEvictProgramsScaledRaster) {
   // Preview: Ada on two other narrow walls in turn (300 and 280 px tiles), each its own scaled copy.
   for (const double width : {300.0, 280.0}) {
     const std::vector<CompositorRenderPlanLayer> narrow{video("tile:45", "45", px(0, 0, width, 400)), video("tile:44", "44", px(width, 0, width, 400))};
-    const auto preview = platesIn(programWith(state, narrow, true));
+    const auto previewPlan = programWith(state, narrow, true);
+    const auto preview = platesIn(previewPlan);
     ASSERT_EQ(1u, preview.size()) << width;
     EXPECT_NE(scaledHash, preview[0]->overlay.graphicsContentHash) << width;
   }
-  const auto program = platesIn(programWith(state, ownerWallLayers()));
+  const auto programPlan = programWith(state, ownerWallLayers());
+  const auto program = platesIn(programPlan);
   ASSERT_EQ(1u, program.size());
   EXPECT_EQ(scaledHash, program[0]->overlay.graphicsContentHash);
   EXPECT_EQ(resource, program[0]->graphicsPreparedResource) << "Preview evicted Program's scaled raster";
@@ -2949,7 +2952,8 @@ TEST(GraphicsTileNames, AScaledPlateFadesInAndOutAtItsScaledSize) {
   int fadingFrames = 0;
   for (int step = 1; step < 8; ++step) {  // 25..175 ms into the 200 ms fade
     clock = 1000 + step * 25.0;
-    const auto plates = platesIn(programWith(state, without));
+    const auto platesPlan = programWith(state, without);
+    const auto plates = platesIn(platesPlan);
     if (plates.empty()) continue;
     ++fadingFrames;
     EXPECT_EQ(scaledHash, plates[0]->overlay.graphicsContentHash) << "fade-out step " << step;
@@ -2965,7 +2969,8 @@ TEST(GraphicsTileNames, AScaledPlateFadesInAndOutAtItsScaledSize) {
   state.observeTiles(planOf(ownerWallLayers()), nullptr);
   for (int step = 1; step < 8; ++step) {  // 25..175 ms into the fade-in (at 0 ms it is fully transparent and not drawn)
     clock = 1500 + step * 25.0;
-    const auto plates = platesIn(programWith(state, ownerWallLayers()));
+    const auto platesPlan = programWith(state, ownerWallLayers());
+    const auto plates = platesIn(platesPlan);
     ASSERT_EQ(1u, plates.size()) << "fade-in step " << step;
     EXPECT_EQ(scaledHash, plates[0]->overlay.graphicsContentHash) << "fade-in step " << step;
     EXPECT_NEAR(400.0 * kOwnerScale, plateWidthPx(*plates[0]), 0.5) << "fade-in step " << step;
@@ -2978,7 +2983,8 @@ TEST(GraphicsTileNames, AScaledPlateFadesInAndOutAtItsScaledSize) {
 TEST(GraphicsTileNames, ALateReadyForARetiredScaledCopyIsNotADraftFailure) {
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(plateOnProgram(state));
-  const auto first = platesIn(programWith(state, ownerWallLayers()));
+  const auto firstPlan = programWith(state, ownerWallLayers());
+  const auto first = platesIn(firstPlan);
   ASSERT_EQ(1u, first.size());
   const auto retired = first[0]->overlay.graphicsContentHash;
   // Program moves to two other narrow geometries: the first copy leaves the cache.
@@ -2998,3 +3004,59 @@ TEST(GraphicsTileNames, ALateReadyForARetiredScaledCopyIsNotADraftFailure) {
   EXPECT_EQ("", rowFor(state, "plate-a").getString("warning"));
 }
 
+
+// ---- Round 4 (re-review N1, N2) ----
+// N1: Program and Preview on the same wall geometry hold the same scaled identity in their two slots; the compositor's ready fact
+// is adopted by both, so both passes draw the scaled plate from the prepared raster (never a null resource on Preview).
+TEST(GraphicsTileNames, ProgramAndPreviewOnTheSameWallBothDrawThePreparedScaledRaster) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateReady(state));
+  ASSERT_TRUE(installFull(state));
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-create", fullPlateBody(sourceBinding(state))))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-cue", {{"expectedRevision", rev(state, "plate-a")}}))) << reason(state);
+  ASSERT_TRUE(state.apply(requestFor("plate-a", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "plate-a")}}))) << reason(state);
+  prepareAll(state, "plate-a", tileFrames());
+  // Both passes on the owner's wall: each slot builds its copy, with the same identity.
+  const auto programPlan = programWith(state, ownerWallLayers());
+  const auto program = platesIn(programPlan);
+  const auto previewPlan = programWith(state, ownerWallLayers(), true);
+  const auto preview = platesIn(previewPlan);
+  ASSERT_EQ(1u, program.size());
+  ASSERT_EQ(1u, preview.size());
+  ASSERT_EQ(program[0]->overlay.graphicsContentHash, preview[0]->overlay.graphicsContentHash);
+  ProgramFrame frame;
+  auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+  resource->native = std::make_shared<int>(1);
+  resource->contentHash = program[0]->overlay.graphicsContentHash; resource->hasContentHash = true;
+  frame.graphicsFacts.push_back({"plate-a", uint64_t(rev(state, "plate-a")), "ready", "", resource});
+  state.observe(frame);
+  const auto programAfterPlan = programWith(state, ownerWallLayers());
+  const auto programAfter = platesIn(programAfterPlan);
+  const auto previewAfterPlan = programWith(state, ownerWallLayers(), true);
+  const auto previewAfter = platesIn(previewAfterPlan);
+  ASSERT_EQ(1u, programAfter.size());
+  ASSERT_EQ(1u, previewAfter.size());
+  EXPECT_EQ(resource, programAfter[0]->graphicsPreparedResource) << "Program's slot did not adopt the prepared raster";
+  EXPECT_EQ(resource, previewAfter[0]->graphicsPreparedResource) << "Preview's slot never adopted the prepared raster";
+}
+
+// N2: a fact that names a retired scaled copy only by its requested identity (no resource: preparing or failed) is ignored too.
+TEST(GraphicsTileNames, ARequestedOnlyFactForARetiredScaledCopyIsIgnored) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  const auto firstPlan = programWith(state, ownerWallLayers());
+  const auto first = platesIn(firstPlan);
+  ASSERT_EQ(1u, first.size());
+  const auto retired = first[0]->overlay.graphicsContentHash;
+  for (const double width : {300.0, 280.0}) {
+    const std::vector<CompositorRenderPlanLayer> narrow{video("tile:45", "45", px(0, 0, width, 400)), video("tile:44", "44", px(width, 0, width, 400))};
+    ASSERT_EQ(1u, platesIn(programWith(state, narrow)).size());
+  }
+  for (const char* stateName : {"failed", "preparing"}) {
+    ProgramFrame frame;
+    frame.graphicsFacts.push_back({"plate-a", uint64_t(rev(state, "plate-a")), stateName, "raster failed", nullptr, retired, true});
+    state.observe(frame);
+    EXPECT_EQ("ready", rowFor(state, "plate-a").getString("preparation")) << stateName;
+    EXPECT_EQ("", rowFor(state, "plate-a").getString("warning")) << stateName;
+  }
+}
