@@ -2,6 +2,7 @@
 #include "graphics/GraphicsResourceBudget.h"
 #include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
+#include "GraphicsRegistryBusyRetry.h"
 
 #include <algorithm>
 #include <chrono>
@@ -323,7 +324,7 @@ const char* kCompactManifest = R"({"schemaVersion":1,"templateId":"test-tile-com
   "animations":{"in":{"type":"fade","durationMs":200,"easing":"ease-out"},"out":{"type":"fade","durationMs":200,"easing":"ease-in"}},
   "defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
 bool installCompact(GraphicsInstances& state) {
-  if (!state.apply(requestFor("installer", "graphics-template-install", {{"manifest", std::string(kCompactManifest)}}))) return false;
+  if (!graphicsTest::applyRetryingBusy(state, [] { return requestFor("installer", "graphics-template-install", {{"manifest", std::string(kCompactManifest)}}); })) return false;
   return waitFor([&] { state.observe({}); return catalogRow(state, "test-tile-compact") != nullptr; }, std::chrono::seconds(5));
 }
 // The state every plate test starts from: one routed Zoom person and the compact template.
@@ -621,7 +622,7 @@ const char* kFullManifest = R"({"schemaVersion":1,"templateId":"test-tile-full",
   "animations":{"in":{"type":"fade","durationMs":200,"easing":"ease-out"},"out":{"type":"fade","durationMs":200,"easing":"ease-in"}},
   "defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
 bool installFull(GraphicsInstances& state) {
-  if (!state.apply(requestFor("installer", "graphics-template-install", {{"manifest", std::string(kFullManifest)}}))) return false;
+  if (!graphicsTest::applyRetryingBusy(state, [] { return requestFor("installer", "graphics-template-install", {{"manifest", std::string(kFullManifest)}}); })) return false;
   return waitFor([&] { state.observe({}); return catalogRow(state, "test-tile-full") != nullptr; }, std::chrono::seconds(5));
 }
 Json::Object fullPlateBody(const Json& binding, const std::string& name = "Ada") {
@@ -2633,7 +2634,7 @@ TEST(GraphicsTemplateCatalogFetch, RevisionMovesOnInstallAndRemoveButNotOnUnrela
   ASSERT_TRUE(waitFor([&] { state.observe({}); return state.snapshot().getNumber("thumbnailsRevision") > 0; }, std::chrono::seconds(5)));
   EXPECT_EQ(installed, state.snapshot().getNumber("templatesRevision"));
 
-  ASSERT_TRUE(state.apply(plainRequest("graphics-template-remove", {{"templateId", "test-tile-compact"}, {"templateVersion", 1}}))) << reason(state);
+  ASSERT_TRUE(graphicsTest::applyRetryingBusy(state, [] { return plainRequest("graphics-template-remove", {{"templateId", "test-tile-compact"}, {"templateVersion", 1}}); })) << reason(state);
   ASSERT_TRUE(waitFor([&] { state.observe({}); return summaryRow(state, "test-tile-compact") == nullptr; }, std::chrono::seconds(5)));
   EXPECT_GT(state.snapshot().getNumber("templatesRevision"), installed);
 }

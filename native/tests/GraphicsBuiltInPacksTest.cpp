@@ -6,6 +6,7 @@
 
 #include "gtest/gtest.h"
 
+#include "GraphicsRegistryBusyRetry.h"
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsMotion.h"
 #include "graphics/GraphicsPack.h"
@@ -153,7 +154,7 @@ TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) 
   // Every shipped pack loads: none is invalid on main.
   for (const auto& row : published->packs.asArray()) EXPECT_EQ("ready", row.getString("state")) << row.stringify();
   // A built-in pack template can never be removed.
-  EXPECT_EQ("template-built-in", registry.remove("news-signal-anchor", 1));
+  EXPECT_EQ("template-built-in", graphicsTest::removeRetryingBusy(registry, "news-signal-anchor", 1));
 }
 
 TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
@@ -174,7 +175,7 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
   const size_t curated = GraphicsTemplate::curated().size();
   for (size_t i = 0; i <= 16 - curated; ++i) {
     const auto id = "imported-look-" + std::to_string(i);
-    ASSERT_TRUE(state.apply(request("graphics-template-install", {{"instanceId", "installer"}, {"manifest", Json(manifestWithId(id)).stringify()}})));
+    ASSERT_TRUE(graphicsTest::applyRetryingBusy(state, [&] { return request("graphics-template-install", {{"instanceId", "installer"}, {"manifest", Json(manifestWithId(id)).stringify()}}); }));
     Json row;
     ASSERT_TRUE(waitFor([&] {
       state.observe({});
@@ -187,7 +188,7 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
     else EXPECT_EQ("template-library-capacity", row.getString("reason")) << row.stringify();
   }
   // The shell cannot remove one either.
-  EXPECT_FALSE(state.apply(request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}})));
+  EXPECT_FALSE(graphicsTest::applyRetryingBusy(state, [&] { return request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}}); }));
   EXPECT_EQ("template-built-in", state.snapshot().get("lastResult")->getString("reason"));
 }
 

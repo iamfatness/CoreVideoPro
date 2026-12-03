@@ -2,6 +2,7 @@
 #include "graphics/GraphicsSlots.h"
 #include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
+#include "GraphicsRegistryBusyRetry.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1491,7 +1492,8 @@ TEST(GraphicsSlots, ThumbnailOfAnInstalledTemplateMatchesProgramAndRenders) {
   const auto found = std::find_if(curated.begin(), curated.end(), [](const auto& d) { return d->id() == "centered-title"; });
   ASSERT_NE(curated.end(), found);
   auto document = (*found)->document().asObject(); document["templateVersion"] = 2;
-  ASSERT_TRUE(state.apply(requestFor("", "graphics-template-install", {{"manifest", Json(std::move(document)).stringify()}}))) << reason(state);
+  const auto manifest = Json(std::move(document)).stringify();
+  ASSERT_TRUE(graphicsTest::applyRetryingBusy(state, [&] { return requestFor("", "graphics-template-install", {{"manifest", manifest}}); })) << reason(state);
   const auto listed = [&] {
     for (const auto& item : state.snapshot().get("templates")->asArray())
       if (item.getString("templateId") == "centered-title" && item.getNumber("templateVersion") == 2) return true;

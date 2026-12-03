@@ -1,4 +1,5 @@
 #include "GraphicsMotionFixture.h"
+#include "GraphicsRegistryBusyRetry.h"
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsTemplate.h"
 #include "core/CaptureDeviceSource.h"
@@ -975,7 +976,7 @@ TEST(GraphicsInstances, NewTemplateVersionAdoptsOnlyOnExplicitPreparedUpdateAndR
   auto publication=std::find_if(corevideo::graphics::GraphicsTemplate::curated().begin(),corevideo::graphics::GraphicsTemplate::curated().end(),[](const auto& d){return d->id()=="logo-accent";});
   ASSERT_NE(corevideo::graphics::GraphicsTemplate::curated().end(),publication);
   auto document=(*publication)->document().asObject();document["templateVersion"]=2;
-  ASSERT_TRUE(state.apply(request("graphics-template-install",{{"manifest",Json(document).stringify()}})));
+  ASSERT_TRUE(graphicsTest::applyRetryingBusy(state,[&]{return request("graphics-template-install",{{"manifest",Json(document).stringify()}});}));
   const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);bool installed=false;
   do {state.observe({});for(const auto& item:state.snapshot().get("templates")->asArray()) if(item.getString("templateId")=="logo-accent" && item.getNumber("templateVersion")==2) installed=true;
     if(!installed) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1369,7 +1370,8 @@ bool catalogLists(const GraphicsInstances& state, const std::string& id, int ver
 }
 bool installAndWait(GraphicsInstances& state, Json::Object document) {
   const auto id=document["templateId"].asString();const int version=int(document["templateVersion"].asNumber());
-  if(!state.apply(request("graphics-template-install",{{"manifest",Json(std::move(document)).stringify()}}))) return false;
+  const auto manifest=Json(std::move(document)).stringify();
+  if(!graphicsTest::applyRetryingBusy(state,[&]{return request("graphics-template-install",{{"manifest",manifest}});})) return false;
   const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
   while(!catalogLists(state,id,version) && std::chrono::steady_clock::now()<until) {state.observe({});std::this_thread::sleep_for(std::chrono::milliseconds(1));}
   return catalogLists(state,id,version);
@@ -1395,10 +1397,10 @@ TEST(GraphicsInstances, RemoveRefusesAVersionAnInstanceUses) {
   EXPECT_EQ("template-built-in",lastReason(state));
   EXPECT_FALSE(state.apply(request("graphics-template-remove",{{"templateId","broadcast"},{"templateVersion",1}})));
   EXPECT_EQ("template-built-in",lastReason(state));
-  EXPECT_FALSE(state.apply(request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",9}})));
+  EXPECT_FALSE(graphicsTest::applyRetryingBusy(state,[]{return request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",9}});}));
   EXPECT_EQ("template-not-found",lastReason(state));
   ASSERT_TRUE(state.apply(request("graphics-instance-remove")));
-  EXPECT_TRUE(state.apply(request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",2}})));
+  EXPECT_TRUE(graphicsTest::applyRetryingBusy(state,[]{return request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",2}});}));
   EXPECT_EQ("template-removed",lastReason(state));
   EXPECT_FALSE(catalogLists(state,"centered-title",2));
   EXPECT_TRUE(catalogLists(state,"centered-title",1));
