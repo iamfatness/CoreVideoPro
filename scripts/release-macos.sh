@@ -13,9 +13,11 @@
 #   manifest.json                            version, build, git sha, identity,
 #                                            notarization ids, helper inventory,
 #                                            dSYM archive + per-binary UUIDs
-#   CoreVideoPro-<version>-arm64-dSYMs.zip   dSYMs of the four binaries we build, for
-#                                            symbolicating crash reports. Kept local and
-#                                            NEVER placed inside the .pkg or uploaded here.
+#   ../private-symbols/<version>/CoreVideoPro-<version>-arm64-dSYMs.zip
+#                                            dSYMs of the four binaries we build, for
+#                                            symbolicating crash reports. A sibling of this
+#                                            folder, NOT in it: symbols are not for public
+#                                            release. Never inside the .pkg, never uploaded here.
 #
 # Steps: clean Release build of the media core (CI's mac Metal config plus the
 # adapters the shipped app uses: AVF capture, ScreenCaptureKit, RTMP output),
@@ -253,6 +255,19 @@ cp "$ENGINE_BUILD/corevideo-zoom-engine" "$DSYM_IN/corevideo-zoom-engine"
 cp "$SHELL_SCRATCH/release/CoreVideoProCamera" "$DSYM_IN/CoreVideoProCamera"
 make_dsyms "$DSYM_IN" || die "dsymutil failed (see above); release stopped"
 
+# Debug symbols and the debug map carry absolute build paths (the build machine's user name), so
+# they must not ship. The dSYMs above came from the copies; now strip -S what goes into the bundle,
+# BEFORE signing (no signing step changes). Skipped on purpose: the Zoom SDK (vendor binaries, already
+# signed, not ours) and the bundled ffmpeg (a pinned-source build with its own audit and recorded
+# sha256; the bundle audit re-checks it).
+log "strip debug symbols from the binaries we build (before signing)"
+strip_debug "$SHELL_BIN" CoreVideoProShell || die "strip failed: CoreVideoProShell"
+strip_debug "$SHELL_SCRATCH/release/CoreVideoProCamera" CoreVideoProCamera || die "strip failed: CoreVideoProCamera"
+strip_debug "$CORE_BUILD/corevideo-native" corevideo-native || die "strip failed: corevideo-native"
+strip_debug "$CORE_BUILD/corevideo-plugin-host" corevideo-plugin-host || die "strip failed: corevideo-plugin-host"
+strip_debug "$CORE_BUILD/corevideo-child-guard" corevideo-child-guard || die "strip failed: corevideo-child-guard"
+strip_debug "$ENGINE_BUILD/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine || die "strip failed: corevideo-zoom-engine"
+
 # ── Bundle + sign ───────────────────────────────────────────────────────────
 log "assemble + sign $APP"
 COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
@@ -375,7 +390,10 @@ PUB="$WORK/out"
 mkdir -p "$PUB"
 # dSYM archive: beside the pkg, never inside it. Fails the release on a missing dSYM or a UUID gap.
 DSYM_NAME="${PKG_NAME%.pkg}-dSYMs.zip"
-DSYM_ZIP="$PUB/$DSYM_NAME"
+# Private: a sibling of the folder of files to publish, never inside it.
+PRIVATE_SYMBOLS="$(dirname "$OUT")/private-symbols/$(basename "$OUT")"
+DSYM_ZIP="$WORK/private-symbols/$DSYM_NAME"
+mkdir -p "$WORK/private-symbols"
 DSYM_MAP_FILE="$WORK/dsym-uuids.txt"
 archive_dsyms "$DSYM_IN" "$DSYM_ZIP" CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera \
     >"$DSYM_MAP_FILE" || die "dSYM archive failed (see above); release stopped"
@@ -456,7 +474,7 @@ manifest = {
             "submissionId": "$PKG_SUBMISSION",
             "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
             "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False )},
-    "dsyms": {"file": "$DSYM_NAME", "sha256": "$DSYM_SHA256",
+    "dsyms": {"file": "private-symbols/$(basename "$OUT")/$DSYM_NAME", "sha256": "$DSYM_SHA256",
               "uuids": {$DSYM_UUIDS_JSON}},
     "cameraExtension": {"bundleVersion": "$EXT_BUNDLE_VERSION",
                         "sourceHash": "$EXT_SOURCE_HASH",
@@ -492,8 +510,11 @@ if ! mv "$PUB" "$OUT"; then
     exit 1
 fi
 rm -rf "$OLD"
+# The private symbols go beside, not inside, the folder of files to publish.
+mkdir -p "$PRIVATE_SYMBOLS"
+mv -f "$DSYM_ZIP" "$PRIVATE_SYMBOLS/$DSYM_NAME" || die "could not store the dSYM archive in $PRIVATE_SYMBOLS"
 cat "$OUT/manifest.json"
 [ "$NOTARIZE" = "1" ] || echo "NOTE: --skip-notarize build; NOT distributable"
 echo "release: $OUT/$PKG_NAME"
-echo "dSYMs (keep with the release; not uploaded by this script): $OUT/$DSYM_NAME"
+echo "dSYMs stored in $PRIVATE_SYMBOLS/$DSYM_NAME: symbols are NOT for public release; do not upload them with the release assets"
 echo "ffmpeg source assets (upload every file to the same GitHub release): $OUT/ffmpeg-source/"

@@ -70,3 +70,12 @@ dsym_expect_uuid() {
     [ -n "$want" ] || { echo "error: no archived dSYM UUID for $name" >&2; return 1; }
     [ "$want" = "$got" ] || { echo "error: shipped $name has UUID ${got:-none}, its dSYM is $want" >&2; return 1; }
 }
+
+# strip_debug <binary>: remove debug symbols and the debug map (strip -S) so no build-machine path
+# ships. Keeps the symbol table the dynamic linker and crash reporter use. Run only AFTER make_dsyms
+# on a copy and BEFORE signing: it invalidates any existing signature. Never run on a third-party
+# binary that is already signed.
+strip_debug() {
+    [ -f "$1" ] || { echo "error: cannot strip $1: no such file" >&2; return 1; }
+    strip -S "$1" || { echo "error: strip -S failed for $1" >&2; return 1; }
+}

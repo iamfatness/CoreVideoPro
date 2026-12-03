@@ -57,11 +57,33 @@ cp "$W/beta" "$T/w2/beta"
 ( PATH="$T/stubs:$PATH"; make_dsyms "$T/w2" >/dev/null 2>&1; archive_dsyms "$T/w2" "$T/out/stub.zip" >/dev/null 2>"$T/err5.txt" ); rc=$?
 check "a dsymutil that writes nothing fails the release" '[ $rc -ne 0 ] && grep -q "error: missing dSYM for beta" "$T/err5.txt"'
 
+# Stripping: after the dSYMs exist, the binaries that ship carry no build-machine path and keep their UUID.
+SR="$T/buildroot-secret-user-7431"; mkdir -p "$SR"
+printf 'int main(void){return 4;}\n' >"$SR/d.c"
+clang -g -c "$SR/d.c" -o "$SR/d.o" && clang "$SR/d.o" -o "$T/w3bin" || { echo "FAIL clang strip fixture"; exit 1; }
+mkdir -p "$T/w3"; cp "$T/w3bin" "$T/w3/gamma"
+make_dsyms "$T/w3" >/dev/null 2>&1
+before="$( { strings -a "$T/w3/gamma"; nm -a "$T/w3/gamma"; } 2>/dev/null | grep -c "buildroot-secret-user-7431" )"
+check "fixture: the unstripped binary does carry the build path" '[ "$before" -gt 0 ]'
+cp "$T/w3/gamma" "$T/shipped-gamma"
+strip_debug "$T/shipped-gamma" >/dev/null 2>&1; rc=$?
+after="$( { strings -a "$T/shipped-gamma"; nm -a "$T/shipped-gamma"; } 2>/dev/null | grep -c "buildroot-secret-user-7431" )"
+check "strip_debug succeeds" '[ $rc -eq 0 ]'
+check "the stripped binary has no build path (strings, nm -a)" '[ "$after" -eq 0 ]'
+check "the stripped binary keeps the dSYM's UUID" '[ "$(dwarfdump --uuid "$T/shipped-gamma" | awk "{print \$2}")" = "$(dwarfdump --uuid "$T/w3/gamma.dSYM/Contents/Resources/DWARF/gamma" | awk "{print \$2}")" ]'
+archive_dsyms "$T/w3" "$T/out/g.zip" >"$T/gmap.txt" 2>/dev/null
+check "dsym_expect_uuid accepts the stripped binary" 'dsym_expect_uuid "$T/shipped-gamma" gamma "$T/gmap.txt"'
+check "strip_debug fails on a missing file" '! strip_debug "$T/does-not-exist" >/dev/null 2>&1'
+
 # The wiring in release-macos.sh (it cannot be dry-run without the signing identities).
 R=scripts/release-macos.sh
 check "release script sources the lib" 'grep -q "macos-dsym-lib.sh" "$R"'
 check "release script archives the four dSYMs" 'grep -q "archive_dsyms .* CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera" "$R"'
-check "the zip goes to the publish dir, beside the pkg" 'grep -q "DSYM_ZIP=\"\$PUB/" "$R"'
+check "the dSYM zip is NOT in the folder of files to publish" '! grep -q "DSYM_ZIP=\"\$PUB/" "$R" && grep -q "private-symbols" "$R"'
+check "a line says symbols are not for public release" 'grep -q "NOT for public release" "$R"'
+sl() { grep -n "$1" "$R" | head -1 | cut -d: -f1; }
+check "every shipped binary is stripped" 'for n in CoreVideoProShell CoreVideoProCamera corevideo-native corevideo-plugin-host corevideo-child-guard corevideo-zoom-engine; do grep -q "strip_debug .*$n" "$R" || return 1; done'
+check "stripping comes after the dSYMs and before the bundle is signed" '[ "$(sl "make_dsyms \"")" -lt "$(sl "strip_debug")" ] && [ "$(sl "strip_debug")" -lt "$(sl "scripts/make-macos-shell-bundle.sh$")" ]'
 check "the zip is never given to pkgbuild" '! grep -n "make-macos-pkg.sh" "$R" | grep -qi dsym'
 check "manifest carries dsyms" 'grep -q "\"dsyms\":" "$R"'
 check "the shipped binaries are compared to the dSYM UUIDs" 'grep -q "dsym_expect_uuid" "$R"'
