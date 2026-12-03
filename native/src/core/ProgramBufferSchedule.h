@@ -61,6 +61,16 @@ namespace corevideo::core {
 // misses: the decision saw an unsubmitted ticket). A held failed completion
 // still fails the schedule if the ticket is abandoned instead of submitted.
 //
+// Readiness is judged at the deadline, not when decide() runs (ruling, Task 3
+// review): a target delivers only if it is Ready, readyNs <= its deadline and
+// it is outside any host-sleep interval. A frame completed after its deadline
+// is never delivered, even if the delivery thread decides late. Otherwise a
+// Ready or GpuComplete ticket whose GPU completed after its deadline misses as
+// GpuLate (deadlineMisses and lateGpuCompletions both count, since the
+// completion has already arrived), and one whose GPU was on time but whose
+// ready() came after the deadline misses as PreparationLate. A skipped Ready
+// ticket that was ready in time keeps PublicationLate.
+//
 // Leases: retain() succeeds only while the ticket is not Free and its revision
 // is unchanged, so a late caller can never pin a slot that has been reused. A
 // ticket becomes Free only after its GPU work completed (if submitted), it was
@@ -207,7 +217,10 @@ class ProgramBufferSchedule {
     bool earlyCompletionOk = false;
     bool earlyReady = false;       // ready() arrived after an early completion, before submitted()
     std::int64_t earlyCompletedNs = 0;
+    std::int64_t earlyReadyNs = 0;
     std::int64_t submittedNs = 0;
+    std::int64_t gpuCompletedNs = 0;  // set with gpuDone, early path included
+    std::int64_t readyNs = 0;         // set when the ticket becomes Ready
     std::array<int, static_cast<std::size_t>(ProgramLeaseKind::Count)> leases{};
   };
   struct RefusedSlot {

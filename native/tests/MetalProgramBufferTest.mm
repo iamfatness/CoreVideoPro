@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -69,16 +70,36 @@ std::int64_t expectedDeadline(std::int64_t anchor, std::int64_t slot, int depth)
 std::int64_t productionTime(std::int64_t anchor, std::int64_t slot) { return anchor + periodsNs(slot); }
 
 // Models Task 5's mach_wait_until waiter: wake() cannot interrupt a wait, so
-// every wait runs to min(deadline, now + 20 ms). Stop latency then comes from
-// the cap alone, and a join on the render thread would cost up to 20 ms.
+// every wait runs to min(deadline, now + cap). With the production cap (20 ms)
+// stop latency comes from the cap alone. A longer cap amplifies what a join on
+// the render thread would cost, so a blocking beginStop() is caught with a
+// load-tolerant bound.
 class UninterruptibleWaiter final : public corevideo::core::IProgramDeliveryWaiter {
  public:
+  explicit UninterruptibleWaiter(std::int64_t capNs) : capNs_(capNs) {}
   std::int64_t nowNs() override { return steadyNowNs(); }
-  void waitUntil(std::int64_t deadlineNs) override {
-    sleepUntilNs(std::min(deadlineNs, steadyNowNs() + corevideo::core::kMaxProgramDeliveryWaitNs));
-  }
+  void waitUntil(std::int64_t deadlineNs) override { sleepUntilNs(std::min(deadlineNs, steadyNowNs() + capNs_)); }
   void wake() override {}
+
+ private:
+  std::int64_t capNs_;
 };
+
+// The repo's opt-in for wall-clock bounds a loaded machine cannot hold
+// (MonitorRenderFaultInjectionTest.cpp). By default a looser bound that still
+// catches the failure mode is asserted and the strict one is announced as skipped.
+bool timingMeasurementsEnabled() {
+  const char* raw = std::getenv("COREVIDEO_TIMING_TESTS");
+  return raw != nullptr && std::string(raw) == "1";
+}
+std::chrono::nanoseconds timingBound(const char* name, std::chrono::nanoseconds strict,
+                                     std::chrono::nanoseconds loadTolerant) {
+  if (timingMeasurementsEnabled()) return strict;
+  std::fprintf(stderr, "[timing-test] %s: strict %lld us bound SKIPPED, asserting %lld us "
+                       "(run on a QUIET machine with COREVIDEO_TIMING_TESTS=1)\n",
+               name, static_cast<long long>(strict.count() / 1000), static_cast<long long>(loadTolerant.count() / 1000));
+  return loadTolerant;
+}
 
 struct Rig {
   id<MTLDevice> device = nil;
@@ -88,7 +109,7 @@ struct Rig {
 
 // The vendored gtest predates GTEST_SKIP: a machine without a usable Metal
 // device logs the reason and returns green (MetalCompositorTest.cpp pattern).
-bool makeRig(Rig& rig, int depth = 3, bool uninterruptible = false) {
+bool makeRig(Rig& rig, int depth = 3, std::int64_t uninterruptibleCapNs = 0) {
   rig.device = MTLCreateSystemDefaultDevice();
   if (!rig.device) {
     std::fprintf(stderr, "[ SKIPPED ] no Metal device\n");
@@ -99,7 +120,7 @@ bool makeRig(Rig& rig, int depth = 3, bool uninterruptible = false) {
   MetalProgramBufferConfig config;
   config.depth = depth;
   std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter;
-  if (uninterruptible) waiter = std::make_unique<UninterruptibleWaiter>();
+  if (uninterruptibleCapNs > 0) waiter = std::make_unique<UninterruptibleWaiter>(uninterruptibleCapNs);
   else waiter = corevideo::core::makeSteadyDeliveryWaiter();
   rig.buffer = MetalProgramBuffer::create(rig.device, config, std::move(waiter), error);
   if (!rig.buffer) throw std::runtime_error("MetalProgramBuffer::create failed: " + error);
@@ -197,15 +218,17 @@ TEST(MetalProgramBuffer, HeldGpuCompletionIsAMissNeverALateDelivery) {
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
   GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
   ASSERT_TRUE(commitSolid(rig, 1, anchor).has_value());
-  ASSERT_TRUE(commitSolid(rig, 2, anchor).has_value());
+  // Slot 4, not 2: slot 4 queues behind held slot 1 and needs ~50 ms of slack,
+  // because a GPU resuming from a CPU-signalled event was measured at 7.7-13.9 ms
+  // (too close to one 16.7 ms period). Slots 2 and 3 are never produced.
+  ASSERT_TRUE(commitSolid(rig, 4, anchor).has_value());
 
   ProgramFrame f;
   ASSERT_TRUE(rig.buffer->take(f, 200));
   EXPECT_EQ(f.productionSlot, 0);
   // Release slot 1's gate once its slot has been decided as a miss, so its
   // completion is provably late (the brief's "2 ms after deadline(1)", made
-  // exact). Slot 2 then has the rest of one period to complete behind it; a
-  // GPU resuming from a CPU-signalled event was measured at 7.7-13.9 ms.
+  // exact).
   sleepUntilNs(expectedDeadline(anchor, 1, 3) - 1'000'000);
   const auto spinCap = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
   while (rig.buffer->diagnostics().deadlineMisses < 1 && std::chrono::steady_clock::now() < spinCap)
@@ -218,13 +241,13 @@ TEST(MetalProgramBuffer, HeldGpuCompletionIsAMissNeverALateDelivery) {
   ASSERT_TRUE(second) << "no second delivery; released " << (releasedAt - expectedDeadline(anchor, 1, 3)) / 1000
                       << " us after deadline(1); delivered " << mid.delivered << " underruns " << mid.underruns
                       << " gpuNotReady " << mid.gpuNotReady << " deadlineMisses " << mid.deadlineMisses;
-  EXPECT_EQ(f.productionSlot, 2) << "got slot " << f.productionSlot
+  EXPECT_EQ(f.productionSlot, 4) << "got slot " << f.productionSlot
                                  << ": slot 1 completed after its deadline and must never be delivered";
   rig.buffer->stop();
   EXPECT_FALSE(rig.buffer->take(f, 0));
   const auto d = rig.buffer->diagnostics();
   EXPECT_EQ(d.deadlineMisses, 1u);
-  EXPECT_EQ(d.underruns, 1u);
+  EXPECT_EQ(d.underruns, 3u);  // slot 1 (GPU late), slots 2 and 3 (never produced)
   EXPECT_EQ(d.gpuNotReady, 1u);
   EXPECT_EQ(d.delivered, 2u);
 }
@@ -262,7 +285,8 @@ TEST(MetalProgramBuffer, NoFreeSlotRefusesImmediatelyWithoutBlocking) {
   const auto refused = rig.buffer->beginFrame(8, anchor);
   const auto elapsed = std::chrono::steady_clock::now() - t0;
   EXPECT_FALSE(refused.has_value());
-  EXPECT_TRUE(elapsed < std::chrono::milliseconds(2));
+  // A refusal that blocked would wait on the held GPU (indefinitely here).
+  EXPECT_TRUE(elapsed < timingBound("NoFreeSlot refusal", std::chrono::milliseconds(2), std::chrono::milliseconds(50)));
   EXPECT_EQ(rig.buffer->diagnostics().overflows, 1u);
   gate.now();
   rig.buffer->stop();
@@ -310,7 +334,7 @@ TEST(MetalProgramBuffer, StopIsIdempotentKeepsCountersAndTakeStillHonoursItsTime
 }
 
 TEST(MetalProgramBuffer, StopIsBoundedWhileWaitingOnAFarDeadline) {
-  RIG_OR_SKIP(rig, 3, /*uninterruptible*/ true);
+  RIG_OR_SKIP(rig, 3, corevideo::core::kMaxProgramDeliveryWaitNs);
   const std::int64_t anchor = steadyNowNs() + 10'000'000'000;
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(30));  // the thread is now waiting on ~10 s
@@ -360,13 +384,18 @@ TEST(MetalProgramBuffer, DeliveryThreadNeverRunsAFrameDestructor) {
 }
 
 TEST(MetalProgramBuffer, BeginStopIsNonBlockingAndCountsNothingAfter) {
-  RIG_OR_SKIP(rig, 3, /*uninterruptible*/ true);
+  // A 200 ms uninterruptible cap: the delivery thread sits in its wait for
+  // deadline(0) (~70 ms after the anchor is taken), so a join inside beginStop()
+  // would block for ~40 ms, well over the load-tolerant bound.
+  RIG_OR_SKIP(rig, 3, 200'000'000);
   const std::int64_t anchor = steadyNowNs() + 20'000'000;
   GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
+  sleepUntilNs(anchor + 10'000'000);  // past the first idle wait, into the deadline(0) wait
   const auto t0 = std::chrono::steady_clock::now();
   rig.buffer->beginStop();
-  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1));
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 <
+              timingBound("beginStop", std::chrono::milliseconds(1), std::chrono::milliseconds(15)));
   const auto underrunsAtStop = rig.buffer->diagnostics().underruns;
   sleepUntilNs(expectedDeadline(anchor, 3, 3) + 2'000'000);
   EXPECT_EQ(rig.buffer->diagnostics().underruns, underrunsAtStop);

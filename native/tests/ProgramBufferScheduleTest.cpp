@@ -693,3 +693,74 @@ TEST(ProgramBufferSchedule, AHeldFailedCompletionStillFailsWhenTheTicketIsAbando
   EXPECT_EQ(s.counters().misses[r(ProgramMissReason::Failed)], 1u);
   EXPECT_FALSE(s.isFree(t.index));
 }
+
+// Ruling (Task 3 review): a frame completed after its deadline is NEVER
+// delivered, even when the decision runs later than the deadline.
+TEST(ProgramBufferSchedule, AFrameCompletedAfterItsDeadlineMissesEvenWhenDecidedLater) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  const auto deadline = s.slotDeadlineNs(0);
+  s.submitted(t, 1, 2000);
+  s.gpuCompleted(t, deadline + 1, true);
+  s.ready(t, deadline + 1);
+  const auto d = s.decide(deadline + 2'000'000, 1);  // the delivery thread woke 2 ms late
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::GpuLate);
+  const auto c = s.counters();
+  EXPECT_EQ(c.misses[r(ProgramMissReason::GpuLate)], 1u);
+  EXPECT_EQ(c.deadlineMisses, 1u);
+  EXPECT_EQ(c.lateGpuCompletions, 1u);
+  EXPECT_EQ(c.underruns, 1u);
+  EXPECT_EQ(c.delivered, 0u);
+  EXPECT_TRUE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, AFrameCompletedExactlyAtItsDeadlineDeliversWhenDecidedLater) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  const auto deadline = s.slotDeadlineNs(0);
+  s.submitted(t, 1, 2000);
+  s.gpuCompleted(t, deadline, true);
+  s.ready(t, deadline);
+  const auto d = s.decide(deadline + 2'000'000, 1);
+  ASSERT_EQ(d.kind, K::Deliver);
+  EXPECT_EQ(s.counters().lateGpuCompletions, 0u);
+  EXPECT_EQ(s.counters().underruns, 0u);
+}
+TEST(ProgramBufferSchedule, GpuOnTimeButReadyAfterTheDeadlineIsPreparationLate) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  const auto deadline = s.slotDeadlineNs(0);
+  s.submitted(t, 1, 2000);
+  s.gpuCompleted(t, deadline - 5, true);
+  s.ready(t, deadline + 1);
+  const auto d = s.decide(deadline + 2'000'000, 1);
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::PreparationLate);
+  EXPECT_EQ(s.counters().deadlineMisses, 0u);
+  EXPECT_EQ(s.counters().lateGpuCompletions, 0u);
+  EXPECT_EQ(s.counters().underruns, 1u);
+}
+TEST(ProgramBufferSchedule, AnEarlyCompletionAfterTheDeadlineKeepsItsTimesThroughSubmitted) {
+  // The completion handler won the race with submitted(); its times must survive.
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  const auto deadline = s.slotDeadlineNs(0);
+  s.gpuCompleted(t, deadline + 1, true);
+  s.ready(t, deadline + 1);
+  s.submitted(t, 1, 2000);
+  const auto d = s.decide(deadline + 2'000'000, 1);
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::GpuLate);
+  EXPECT_EQ(s.counters().lateGpuCompletions, 1u);
+}
+TEST(ProgramBufferSchedule, AnEarlyReadyAfterTheDeadlineKeepsItsTimeThroughSubmitted) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  const auto deadline = s.slotDeadlineNs(0);
+  s.gpuCompleted(t, deadline - 5, true);
+  s.ready(t, deadline + 1);
+  s.submitted(t, 1, 2000);
+  const auto d = s.decide(deadline + 2'000'000, 1);
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::PreparationLate);
+}

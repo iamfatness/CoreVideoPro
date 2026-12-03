@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -60,6 +61,10 @@ class MetalProgramBuffer {
   static std::shared_ptr<MetalProgramBuffer> create(id<MTLDevice> device, const MetalProgramBufferConfig& config,
                                                     std::unique_ptr<core::IProgramDeliveryWaiter> waiter,
                                                     std::string& error);
+  // BLOCKS: runs stop(), which joins the delivery thread (up to one 20 ms
+  // waiter cap, and from Task 6 up to 2 s for in-flight command buffers).
+  // Never drop the last reference on the render thread or under coreMutex
+  // (Task 4): call beginStop() there and release the buffer elsewhere.
   ~MetalProgramBuffer();
   MetalProgramBuffer(const MetalProgramBuffer&) = delete;
   MetalProgramBuffer& operator=(const MetalProgramBuffer&) = delete;
@@ -80,6 +85,7 @@ class MetalProgramBuffer {
   // Non-blocking; safe on the render thread under coreMutex.
   void beginStop();
   // Blocking: joins the delivery thread. Never call it on the render thread.
+  // Safe to call from several threads; later callers return once joined.
   void finishStop();
   // beginStop(); finishStop(). Idempotent.
   void stop();
@@ -97,6 +103,7 @@ class MetalProgramBuffer {
 
   std::shared_ptr<Shared> shared_;
   std::unique_ptr<core::IProgramDeliveryWaiter> waiter_;
+  std::mutex stopMutex_;  // serialises finishStop()'s join
   std::thread delivery_;
   std::thread::id deliveryId_;
   MetalProgramBufferConfig config_;

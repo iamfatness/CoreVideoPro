@@ -27,6 +27,10 @@ class IProgramDeliveryWaiter {
   virtual void waitUntil(std::int64_t deadlineNs) = 0;
   virtual void wake() = 0;
   virtual bool realtimePolicyApplied() const { return false; }
+  // Nothing scheduled: one wait of up to kMaxProgramDeliveryWaitNs (or until
+  // wake()). No precision is needed here, so implementations should not spend
+  // extra wakes on it.
+  virtual void waitIdle() { waitUntil(nowNs() + kMaxProgramDeliveryWaitNs); }
 };
 
 namespace detail {
@@ -61,6 +65,14 @@ class SteadyDeliveryWaiter final : public IProgramDeliveryWaiter {
       const std::int64_t step = remaining > kFinalStepNs ? remaining / 2 : remaining;
       cv_.wait_until(lock, std::chrono::steady_clock::time_point(std::chrono::nanoseconds(now + step)));
     }
+    woken_ = false;
+  }
+
+  void waitIdle() override {
+    const auto until = std::chrono::steady_clock::time_point(
+        std::chrono::nanoseconds(steadyNowNs() + kMaxProgramDeliveryWaitNs));
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait_until(lock, until, [this] { return woken_; });  // a single wait: idle needs no precision
     woken_ = false;
   }
 

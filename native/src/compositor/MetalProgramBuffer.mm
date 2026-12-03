@@ -83,6 +83,7 @@ struct MetalProgramBuffer::Shared {
   std::vector<std::int64_t> slotProduction;   // per ticket index: last admitted production slot
   std::uint64_t nextSignal = 0;
   bool anyDecided = false;
+  std::uint64_t deliveredPublished = 0;       // delivered AND in the FIFO (what diagnostics reports)
   bool stopRequested = false;
   bool stopFinished = false;
   id<MTLSharedEvent> holdEvent = nil;         // test seam, one-shot
@@ -279,6 +280,7 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
   frame.sharedTexture = {};
   frame.encoderSharedTexture = {};
   frame.preview = {};
+  frame.gpuOwner.reset();  // take()/latest() set it on the copy they hand out
   frame.productionSlot = slot.ticket.slot;
   auto stored = std::make_shared<const modules::ProgramFrame>(std::move(frame));
 
@@ -354,7 +356,7 @@ void MetalProgramBuffer::deliveryLoop() {
     }
     switch (decision.kind) {
       case ProgramDecision::Kind::Idle:
-        waiter_->waitUntil(now + core::kMaxProgramDeliveryWaitNs);
+        waiter_->waitIdle();
         break;
       case ProgramDecision::Kind::Wait:
         waiter_->waitUntil(decision.untilNs);
@@ -394,6 +396,7 @@ void MetalProgramBuffer::deliveryLoop() {
         {
           UnfairLockGuard guard(s.lock);
           if (dropped) s.schedule.countFifoDrop();
+          ++s.deliveredPublished;  // counted only once take() can see the frame
           if (s.retainOnDeliverSlot == decision.slot && s.schedule.retain(decision.ticket, ProgramLeaseKind::Display)) {
             s.displayTicket = decision.ticket;
             s.retainOnDeliverSlot = -1;
@@ -438,10 +441,12 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
 modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
   auto& s = *shared_;
   core::ProgramScheduleCounters c;
+  std::uint64_t delivered = 0;
   bool failed = false, stopRequested = false, stopFinished = false, anyDecided = false;
   {
     UnfairLockGuard guard(s.lock);
     c = s.schedule.counters();
+    delivered = s.deliveredPublished;
     failed = s.schedule.failed();
     stopRequested = s.stopRequested;
     stopFinished = s.stopFinished;
@@ -452,7 +457,7 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
   d.capacity = static_cast<int>(s.slots.size());
   d.occupancy = c.occupancy;
   d.produced = c.submitted;
-  d.delivered = c.delivered;
+  d.delivered = delivered;
   d.underruns = c.underruns;
   d.overflows = c.overflows;
   d.deadlineMisses = c.deadlineMisses;
@@ -477,6 +482,7 @@ void MetalProgramBuffer::beginStop() {
 }
 
 void MetalProgramBuffer::finishStop() {
+  std::lock_guard<std::mutex> joinGuard(stopMutex_);
   if (delivery_.joinable()) delivery_.join();
   UnfairLockGuard guard(shared_->lock);
   shared_->stopFinished = true;

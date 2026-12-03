@@ -108,7 +108,10 @@ void ProgramBufferSchedule::submitted(const ProgramTicket& t, std::uint64_t gpuS
   if (ticket->earlyCompletion) {  // the completion handler ran before submitted()
     ticket->earlyCompletion = false;
     applyCompletion(*ticket, ticket->earlyCompletedNs, ticket->earlyCompletionOk, /*early*/ true);
-    if (ticket->earlyReady && ticket->state == State::GpuComplete) ticket->state = State::Ready;
+    if (ticket->earlyReady && ticket->state == State::GpuComplete) {
+      ticket->state = State::Ready;
+      ticket->readyNs = ticket->earlyReadyNs;
+    }
     ticket->earlyReady = false;
   }
 }
@@ -130,6 +133,7 @@ void ProgramBufferSchedule::gpuCompleted(const ProgramTicket& t, std::int64_t co
 
 void ProgramBufferSchedule::applyCompletion(Ticket& ticket, std::int64_t completedNs, bool ok, bool early) {
   ticket.gpuDone = true;
+  ticket.gpuCompletedNs = completedNs;
   if (!ok) {
     failTicket(&ticket, ProgramFailure::GpuError, completedNs);
     return;
@@ -148,15 +152,17 @@ void ProgramBufferSchedule::applyCompletion(Ticket& ticket, std::int64_t complet
   }
 }
 
-void ProgramBufferSchedule::ready(const ProgramTicket& t, std::int64_t /*readyNs*/) {
+void ProgramBufferSchedule::ready(const ProgramTicket& t, std::int64_t readyNs) {
   auto* ticket = lookup(t);
   if (!ticket) return;
   if (!ticket->wasSubmitted && ticket->earlyCompletion && ticket->earlyCompletionOk) {
     ticket->earlyReady = true;  // the completion handler ran before submitted(); applied there
+    ticket->earlyReadyNs = readyNs;
     return;
   }
   if (ticket->state != State::GpuComplete) return;
   ticket->state = State::Ready;
+  ticket->readyNs = readyNs;
 }
 
 void ProgramBufferSchedule::abandon(const ProgramTicket& t) {
@@ -319,6 +325,12 @@ void ProgramBufferSchedule::noteMissRecords(const ProgramMissRecord& lowest,
 
 ProgramMissReason ProgramBufferSchedule::ticketMissReason(const Ticket& ticket,
                                                           std::uint64_t gpuSignalledValue) const {
+  if (timeline_ && (ticket.state == State::Ready || ticket.state == State::GpuComplete)) {
+    // Judged at the deadline, not at the decision (the decision may run late).
+    const auto deadline = timeline_->deadlineNs(ticket.slot);
+    if (ticket.gpuCompletedNs > deadline) return ProgramMissReason::GpuLate;
+    if (ticket.state == State::Ready && ticket.readyNs > deadline) return ProgramMissReason::PreparationLate;
+  }
   switch (ticket.state) {
     case State::Ready: return ProgramMissReason::PublicationLate;
     case State::GpuComplete: return ProgramMissReason::PreparationLate;
@@ -383,7 +395,10 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
       break;
     }
   }
-  const bool deliver = targetTicket && targetTicket->state == State::Ready && !inSleep(target);
+  // Ready by the deadline, not merely by now: a late decision never delivers late.
+  const bool deliver = targetTicket && targetTicket->state == State::Ready && !inSleep(target) &&
+                       targetTicket->gpuCompletedNs <= due->deadlineNs &&
+                       targetTicket->readyNs <= due->deadlineNs;
   const std::uint64_t totalMissed = static_cast<std::uint64_t>(due->skippedSlots) + (deliver ? 0 : 1);
 
   // Every missed slot is attributed exactly once. The lowest and highest missed
@@ -415,7 +430,11 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
       count(reason, 1);
       note(t.slot, reason);
       ++attributed;
-      if (reason == ProgramMissReason::GpuLate) ++counters_.deadlineMisses;
+      if (reason == ProgramMissReason::GpuLate) {
+        ++counters_.deadlineMisses;
+        // Its completion has already arrived, after the deadline.
+        if (t.gpuDone) ++counters_.lateGpuCompletions;
+      }
     }
     if (t.slot == target) { out.reason = reason; targetReasonSet = true; }
     t.state = State::Terminal;
