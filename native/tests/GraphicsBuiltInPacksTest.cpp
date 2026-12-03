@@ -139,11 +139,11 @@ TEST(GraphicsBuiltInPacks, PlateAdmissionBytesAreComputedOncePerDefinitionNotPer
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> published;
   ASSERT_TRUE(waitFor([&] { published = registry.poll(); 
     const auto& packs = published->packs.asArray();
-    if (packs.size() < 7) return false;
+    if (packs.size() < 8) return false;
     for (const auto& pack : packs) if (pack.getString("state") != "ready") return false;
     return true; }));
   const auto computed = registry.plateAdmissionComputations();
-  EXPECT_EQ(14u, computed) << "one per shipped tile-name template";
+  EXPECT_EQ(16u, computed) << "one per shipped tile-name template";
   // A republish that changes no definition (library thumbnails) recomputes nothing.
   ASSERT_TRUE(registry.requestThumbnails());
   ASSERT_TRUE(waitFor([&] { return registry.poll() != published; }));
@@ -312,7 +312,7 @@ TEST(GraphicsBuiltInPacks, ThumbnailRequestsAreNeverRefusedWhileTheWorkerLoadsAn
   ASSERT_TRUE(waitFor([&] {
     const auto out = registry.poll();
     const auto* applied = out->thumbnailPalette.get("palette");
-    if (!applied || applied->stringify() != last || out->packs.asArray().size() < 7) return false;
+    if (!applied || applied->stringify() != last || out->packs.asArray().size() < 8) return false;
     const double revision = out->thumbnailPalette.getNumber("revision");
     for (const auto& row : out->catalog.asArray()) {
       const auto* thumb = row.get("thumbnail");

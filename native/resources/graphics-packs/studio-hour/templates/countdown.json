@@ -1,0 +1,167 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-countdown",
+ "templateVersion": 1,
+ "name": "Studio Hour countdown",
+ "family": "clock",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 860,
+  "height": 352
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.onPrimaryMuted",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Starting in",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "time",
+   "type": "string",
+   "default": "00:05:00",
+   "bindable": true,
+   "maxLength": 32,
+   "required": true
+  },
+  {
+   "id": "caption",
+   "type": "string",
+   "default": "The Studio Hour",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "edge",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 860,
+   "height": 60,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "cornerRadius": 27
+  },
+  {
+   "id": "card",
+   "type": "rect",
+   "x": 0,
+   "y": 10,
+   "width": 860,
+   "height": 342,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 27
+  },
+  {
+   "id": "label-text",
+   "type": "text",
+   "x": 40,
+   "y": 40,
+   "width": 780,
+   "height": 42,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow",
+   "fontSize": 35,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.16
+  },
+  {
+   "id": "time-text",
+   "type": "text",
+   "x": 40,
+   "y": 84,
+   "width": 780,
+   "height": 189,
+   "text": {
+    "field": "time"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 180,
+   "fontWeight": 700,
+   "lineHeight": 1.05,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "shadow": {
+    "color": "#00000040",
+    "x": 0,
+    "y": 3,
+    "blur": 8
+   },
+   "fixed": true
+  },
+  {
+   "id": "caption-text",
+   "type": "text",
+   "x": 40,
+   "y": 266,
+   "width": 780,
+   "height": 46,
+   "text": {
+    "field": "caption"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 38,
+   "fontWeight": 500,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "opacity": 0.75,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 250,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

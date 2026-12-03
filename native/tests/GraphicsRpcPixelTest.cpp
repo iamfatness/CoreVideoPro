@@ -1864,7 +1864,8 @@ std::vector<corevideo::modules::CompositorLayerRect> ownersWallRects() {
 // wall geometry with the owner's show palette, draws a band behind the name: in the plate's box, the part to the right of a
 // short name is the band, not the picture. A pack whose compact name would fall under the 16 px floor at this wall's scale
 // (corporate-clarity, 26 px -> 15.6 px) draws nothing and says too-small; the floor is not loosened. Real D3D11 Program pixels
-// at 1920 x 1080, so the 240 x 31 px plate is measured at its reference size.
+// at 1920 x 1080, so the 240 x 31 px plate is measured at its reference size. A compact plate narrow enough to fit the tile
+// with its 16 px insets (Studio Hour's 240 px plate, Task 8.2) is drawn at its designed size, variant compact, scale 1.
 TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwnersWall) {
   using corevideo::rpc::Json;
   using namespace corevideo::modules;
@@ -1890,7 +1891,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
       if (layer.getString("type") == "text" && layer.get("text") && layer.get("text")->getString("field") == "name") pack.compactNamePx = layer.getNumber("fontSize");
     packs.push_back(pack);
   }
-  ASSERT_GE(packs.size(), 7u);
+  ASSERT_GE(packs.size(), 8u);
   corevideo::graphics::GraphicsInstances graphics{"test-core"};
   {
     const auto u8 = packsDir.u8string();
@@ -1973,9 +1974,16 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
   ASSERT_TRUE(std::abs(154.0 / 256.0 - scale) < 1e-12) << scale;
   std::string summary;
   for (const auto& pack : packs) {
-    ASSERT_EQ(400.0, pack.compactWidth);
+    // The native rule (placeTileName): the compact plate as designed when its width plus the two insets fits the tile, else shrunk.
+    const bool designed = pack.compactWidth + 32.0 <= tile.width * 1920.0;
+    const double packScale = designed ? 1.0 : std::floor((tile.width * 1920.0 - 32.0) / pack.compactWidth * 256.0) / 256.0;
+    const std::string variant = designed ? "compact" : "compact-scaled";
+    if (!designed) EXPECT_EQ(400.0, pack.compactWidth) << pack.id << ": a shrunk plate here is the 400 px shipped shape";
+    // Task 8.2: Studio Hour's compact plate is designed for this wall, so it is never shrunk here.
+    if (pack.id == "studio-hour") EXPECT_TRUE(designed) << "studio-hour's " << pack.compactWidth << " px compact plate no longer fits the owner's tile";
     const auto id = "plate-" + pack.id;
-    ASSERT_TRUE(command("graphics-instance-create", id, {{"templateId", pack.id + "-tile-name-compact"}, {"templateVersion", pack.compactVersion}, {"scope", "global"},
+    // The pack's real pair: its full plate (560 px, never fits this tile) with its compact plate.
+    ASSERT_TRUE(command("graphics-instance-create", id, {{"templateId", pack.id + "-tile-name"}, {"templateVersion", pack.compactVersion}, {"scope", "global"},
         {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding}, {"palette", ownerPalette},
         {"fields", Json::Object{{"name", "Ada"}}},
         {"tile", Json::Object{{"compactTemplateId", pack.id + "-tile-name-compact"}, {"compactTemplateVersion", pack.compactVersion}}}}))
@@ -1986,7 +1994,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
     };
     ASSERT_TRUE(command("graphics-instance-trigger", id, {{"action", "show"}, {"expectedRevision", rowOf().getNumber("revision")}}))
         << pack.id << " " << graphics.snapshot().get("lastResult")->stringify();
-    const double namePx = pack.compactNamePx * scale;
+    const double namePx = pack.compactNamePx * packScale;
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     std::vector<uint8_t> pixels;
     while (std::chrono::steady_clock::now() < until) {
@@ -1994,7 +2002,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
       const auto row = rowOf();
       const auto* tileState = row.get("tile");
       if (namePx < 16.0 && tileState && tileState->getString("state") == "too-small") break;
-      if (row.getNumber("firstDrawSubmittedFrame") > 0 && tileState && tileState->getString("variant") == "compact-scaled") break;
+      if (row.getNumber("firstDrawSubmittedFrame") > 0 && tileState && tileState->getString("variant") == variant) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
@@ -2002,7 +2010,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
     pixels = render();
     ASSERT_EQ(bare.size(), pixels.size()) << pack.id << ": no full Program readback";
     const auto row = rowOf();
-    const double plateW = 400.0 * scale, plateH = pack.compactHeight * scale;
+    const double plateW = pack.compactWidth * packScale, plateH = pack.compactHeight * packScale;
     const double left = tile.x * 1920.0 + 16, bottom = (tile.y + tile.height) * 1080.0 - 16;  // reference px
     if (!row.get("tile")) { EXPECT_TRUE(false) << pack.id << ": the plate has no tile state: " << row.stringify(); continue; }
     if (namePx < 16.0) {
@@ -2013,8 +2021,9 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
       EXPECT_FALSE(any) << "a plate under the 16 px name floor drew";
       summary += " " + pack.id + "=too-small(" + std::to_string(namePx) + "px)";
     } else {
-      EXPECT_EQ("compact-scaled", row.get("tile")->getString("variant")) << pack.id << " " << row.stringify();
-      EXPECT_NEAR(scale, row.get("tile")->getNumber("scale"), 1e-9) << pack.id;
+      EXPECT_EQ(variant, row.get("tile")->getString("variant")) << pack.id << " " << row.stringify();
+      // "scale" is only reported for a shrunk plate (absent, i.e. 1, at the designed size).
+      EXPECT_NEAR(packScale, row.get("tile")->getNumber("scale", 1.0), 1e-9) << pack.id;
       // The band: thumbnail pixels lying wholly inside the plate's 50-85 % columns and its middle half of rows are to the right
       // of "Ada" in every pack and inside any rounded end. Every one of them must be the plate, not the picture.
       int inBand = 0, total = 0;
@@ -2024,7 +2033,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
         }
       ASSERT_GE(total, 5) << pack.id;
       EXPECT_EQ(total, inBand) << pack.id << ": only " << inBand << " of " << total << " pixels right of the name are a band; the name is bare text";
-      summary += " " + pack.id + "=band(" + std::to_string(namePx) + "px)";
+      summary += " " + pack.id + "=band(" + variant + ", " + std::to_string(pack.compactWidth * packScale) + "px wide, " + std::to_string(namePx) + "px name)";
     }
     ASSERT_TRUE(command("graphics-instance-trigger", id, {{"action", "hide"}, {"expectedRevision", row.getNumber("revision")}}))
         << graphics.snapshot().get("lastResult")->stringify();

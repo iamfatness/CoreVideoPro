@@ -1,0 +1,66 @@
+{
+ "id": "studio-hour",
+ "name": "Studio Hour",
+ "genre": "studio",
+ "version": "1.0.0",
+ "palettes": [
+  "palettes/studio-blue.json",
+  "palettes/studio-gold.json",
+  "palettes/studio-red.json"
+ ],
+ "fonts": [
+  {
+   "family": "Barlow Condensed",
+   "file": "fonts/BarlowCondensed-Medium.ttf",
+   "weight": 500,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  },
+  {
+   "family": "Barlow Condensed",
+   "file": "fonts/BarlowCondensed-SemiBold.ttf",
+   "weight": 600,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  },
+  {
+   "family": "Barlow Condensed",
+   "file": "fonts/BarlowCondensed-Bold.ttf",
+   "weight": 700,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  },
+  {
+   "family": "Barlow",
+   "file": "fonts/Barlow-Medium.ttf",
+   "weight": 500,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  },
+  {
+   "family": "Barlow",
+   "file": "fonts/Barlow-SemiBold.ttf",
+   "weight": 600,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  }
+ ],
+ "templates": [
+  "templates/lower-third-2-line.json",
+  "templates/headline.json",
+  "templates/title.json",
+  "templates/bug.json",
+  "templates/live-bug.json",
+  "templates/sponsor.json",
+  "templates/countdown.json",
+  "templates/qa-question.json",
+  "templates/crawl.json",
+  "templates/tile-name.json",
+  "templates/tile-name-compact.json"
+ ],
+ "metadata": {
+  "status": "Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.",
+  "defaultPalette": "palettes/studio-blue.json",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

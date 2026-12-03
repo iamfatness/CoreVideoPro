@@ -222,7 +222,7 @@ TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
   ASSERT_NE(compact, nullptr) << "no compact tile-name template is shipped";
   const uint64_t fullBytes = admission(*full), compactBytes = admission(*compact);
   // Task 5 ships the tile-name packs, so the 64 MiB ceiling is unconditional: the tile-name templates
-  // exist (all seven packs), and the heaviest full plus the heaviest compact one, 16 of each, must fit.
+  // exist (all eight packs), and the heaviest full plus the heaviest compact one, 16 of each, must fit.
   ASSERT_EQ("full", full->tileName) << "no full tile-name template is shipped";
   ASSERT_EQ("compact", compact->tileName) << "no compact tile-name template is shipped";
   size_t tileNameTemplates = 0;
@@ -235,7 +235,7 @@ TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
     ASSERT_NE(definition, nullptr) << row.id << ": " << error;
     EXPECT_LE(definition->motionSummary().units + definition->motionSummary().staggerUnits, 5u) << row.id;
   }
-  EXPECT_EQ(14u, tileNameTemplates);
+  EXPECT_EQ(16u, tileNameTemplates);
   const uint64_t total = 16 * fullBytes + 16 * compactBytes;
   std::printf("[tile-names] tile-name packs: full %s %gx%g admits %llu B; compact %s %gx%g admits %llu B; 16+16 = %llu B (%.2f MiB, limit %llu B)\n",
               full->id.c_str(), full->width, full->height, (unsigned long long)fullBytes,
@@ -2512,7 +2512,7 @@ TEST(GraphicsTileNames, CatalogRowsCarryPlateAdmissionBytes) {
       EXPECT_EQ(nullptr, row.get("plateAdmissionBytes")) << id << ": only tile-name rows carry plate admission bytes";
     }
   }
-  EXPECT_EQ(14u, tileRows);
+  EXPECT_EQ(16u, tileRows);  // eight packs (Studio Hour, Task 8.2), two plates each
   EXPECT_GT(otherRows, 0u);
   state.setTemplateCatalogByFetch(true);
   size_t summaryTile = 0;

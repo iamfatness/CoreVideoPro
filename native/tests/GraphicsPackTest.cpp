@@ -141,6 +141,13 @@ TEST(GraphicsPack, ShippedPackFontsMatchTheirPinnedChecksums) {
       {"minimal-line/fonts/Inter-Italic.ttf", "bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a"},
       {"minimal-line/fonts/Inter-Bold.ttf", "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f"},
       {"minimal-line/fonts/OFL.txt", "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"},
+      // Task 8.2: Studio Hour (the approved rail mockup's look).
+      {"studio-hour/fonts/BarlowCondensed-Medium.ttf", "262bd143292ce479ee0cd09a42b47ab173fca8e9c6eb5ed0b5c8a845bc371d17"},
+      {"studio-hour/fonts/BarlowCondensed-SemiBold.ttf", "7b619d14bc2327509a9ef32b0890f709626f7ecc9ff61191c2a4314c5499d2d9"},
+      {"studio-hour/fonts/BarlowCondensed-Bold.ttf", "e476562ec9c1e16cf16475895b511f08c804f438cc9a9f80a44ea50a0eeb5b65"},
+      {"studio-hour/fonts/Barlow-Medium.ttf", "f8906f762cb73dca441da034bc363b2d8e2e68bc10d5c05e58717646c20cc4b4"},
+      {"studio-hour/fonts/Barlow-SemiBold.ttf", "86577cb32f8abe3673db53ca0f4221e6856751a4f6730c867e00f720f8bb1fc5"},
+      {"studio-hour/fonts/OFL.txt", "186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f"},
   };
   std::string mismatched;
   for (const auto& [file, digest] : pinned)

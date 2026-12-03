@@ -1,6 +1,7 @@
 // Wave 1 style packs (graphics styles spec 6.3, slice 10). The pack lint
 // (GraphicsPack.ShippedPacksPassTheLint) checks each pack's format, fonts and
-// colours; this checks the launch set itself: all seven packs, the spec 6.3
+// colours; this checks the shipped set itself: all eight packs (the seven launch
+// packs plus Studio Hour, Task 8.2), the spec 6.3
 // deliverables, 2-3 palettes each, and every template resolving under every
 // one of its palettes. Pixels are judged by the parity fixtures.
 
@@ -29,9 +30,9 @@ std::string readText(const fs::path& path) {
 }
 
 const char* const kWaveOne[] = {"news-signal", "sports-kinetic", "worship-grace", "corporate-clarity",
-                                "esports-neon", "talk-studio", "minimal-line"};
+                                "esports-neon", "talk-studio", "minimal-line", "studio-hour"};
 
-TEST(GraphicsStylePacks, AllSevenPacksShipTheSpecDeliverables) {
+TEST(GraphicsStylePacks, AllEightPacksShipTheSpecDeliverables) {
   for (const char* id : kWaveOne) {
     const auto manifest = Json::parse(readText(kPacks / id / "pack.json"));
     ASSERT_TRUE(manifest && manifest->isObject()) << id;

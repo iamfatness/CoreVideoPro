@@ -868,6 +868,192 @@ def minimal():
          [lt1, lt2, tag, title, bug, quote, tn, tnc])
 
 
+# ── Studio Hour ─────────────────────────────────────────────────────────────
+# Task 8.2 (owner ruling 2026-12-03): the look of the approved graphics rail mockup, built as a pickable pack. Ink, blue, paper,
+# sky and gold (--g-ink #0C1626, --g-blue #2F8CFF, --g-paper #F5F7FA, --g-sky #BFD9FF, --g-gold #FFC857); Barlow Condensed
+# 700/600/500 for names and numbers, Barlow 600/500 for the small caps. The mockup sizes are cqw of a 1920 frame (1 cqw = 19.2 px),
+# converted here and rounded to whole pixels. Its bars hug their text; template bars are fixed widths (the other packs' rule), so
+# long text ellipsizes inside the bar instead of growing it.
+STUDIO_LOWER = {'anchor': 'lower-left', 'x': 106, 'y': -182, 'scale': 1}
+
+
+def studio():
+    BC, B = 'Barlow Condensed', 'Barlow'
+    p = 'studio-hour'
+    name_f = field('name', 'Ada Otieno', True)
+    title_f = field('title', 'Head of Engineering, Northwind', max_length=512)
+    # filter: drop-shadow(0 .4cqw .8cqw rgba(0,0,0,.35)) on the stacked bars.
+    drop = {'color': '#00000059', 'dx': 0, 'dy': 8, 'blur': 15}
+
+    def reveal(n, start, duration=400):
+        return animate(n, motion('reveal', start, duration, 'expo-out', direction='left', feather=24),
+                       motion('reveal', 0, 260, 'ease-in', direction='left', feather=24))
+
+    def rise(n, start):
+        return animate(n, motion('rise', start, 300, 'quint-out', distance=10), motion('fade', 0, 140, 'ease-in'))
+
+    # .g-lt: the name on a paper bar with a 0.8 cqw blue left edge (3.6 cqw Barlow Condensed 700, ink), the title on an ink bar in
+    # sky caps (1.75 cqw Barlow 600, 0.08 em).
+    def name_plate(y, w=940):
+        return [reveal(fixed(rect('name-edge', 0, y, w, 104, tok('accent'), shadow=drop)), 0),
+                reveal(rect('name-bar', 15, y, w - 15, 104, tok('secondary')), 80)]
+
+    def name_text(y, w=940):
+        return rise(text('name-text', 46, y + 24, w - 76, 84, fld('name'), BC, 69, 700, tok('onSecondary'), letterSpacing=0.01), 250)
+
+    def title_bar(y, w=800):
+        return reveal(fixed(rect('title-bar', 0, y, w, 62, tok('primary'), shadow=drop)), 150)
+
+    def title_text(y, w=800):
+        return rise(text('title-text', 46, y + 15, w - 76, 40, fld('title'), B, 34, 600, tok('onPrimaryMuted'),
+                         textTransform='uppercase', letterSpacing=0.08), 330)
+
+    # The pack ships the mockup's two-line lower third only. A one-line lower third and a name with tag (kinds the launch packs ship)
+    # were built and removed: with them the shipped catalog's summary rows passed the 8 KiB every-reply budget
+    # (GraphicsTemplateCatalogFetch.SummarySnapshotBench); see the Task 8.2 report.
+    lt2 = template(p, 'lower-third-2-line', 'Studio Hour two-line', 'lower-third', 1000, 166, [name_f, title_f], [
+        title_bar(104), *name_plate(0), name_text(0), title_text(104)], STUDIO_LOWER,
+        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-hl: a blue tag (2.5 cqw Barlow Condensed 700 caps, 5.5 cqw in) and the headline on an ink gradient bar (3.1 cqw, 600),
+    # 5.6 cqw tall, 4.5 cqw above the bottom. Full width, so no shadow: its reach would push the bounds past the frame.
+    headline = template(p, 'headline', 'Studio Hour headline', 'lower-third', 1920, 108,
+                        [field('label', 'Now', max_length=32), field('name', 'Why every show needs a second camera', True, 512)], [
+        reveal(rect('tag-plate', 0, 0, 320, 108, tok('accent')), 0),
+        reveal(rect('text-bar', 320, 0, 1600, 108, {'type': 'linear', 'angle': 90, 'stops': [tok('primary'), tok('surface')]}, opacity=0.96), 100),
+        rise(text('label-text', 106, 36, 200, 58, fld('label'), BC, 48, 700, tok('onAccent'), textTransform='uppercase',
+                  letterSpacing=0.06), 200),
+        rise(text('name-text', 358, 31, 1520, 72, fld('name'), BC, 60, 600, tok('onPrimary')), 280)],
+        {'anchor': 'lower-center', 'x': 0, 'y': -86, 'scale': 1}, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-title: 8 cqw Barlow Condensed 700 white with a soft shadow, a 10 x 0.5 cqw blue rule, a 2 cqw Barlow 600 sky caps line.
+    title = template(p, 'title', 'Studio Hour centered title', 'title', 1600, 250,
+                     [field('heading', 'The Studio Hour', True), field('subtitle', 'Live conversation, every Thursday', max_length=512)], [
+        rise(fixed(text('heading-text', 0, 0, 1600, 185, fld('heading'), BC, 154, 700, tok('onPrimary'), align='center',
+                        letterSpacing=-0.005, shadow={'color': '#00000066', 'x': 0, 'y': 6, 'blur': 16})), 100),
+        reveal(rect('rule', 704, 172, 192, 10, tok('accent')), 250, 300),
+        rise(text('subtitle-text', 0, 200, 1600, 46, fld('subtitle'), B, 38, 600, tok('onPrimaryMuted'), align='center',
+                  textTransform='uppercase', letterSpacing=0.16, collapseWhenEmpty=True), 320)], CENTER,
+        {'type': 'fade', 'durationMs': 300, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-logo: a 5.4 cqw rounded blue square (140 degree light-to-deep gradient) with the mark, and a two-line wordmark over a
+    # small sky caps line. The square is the accent under a fixed light/shade wash, so a palette still recolours it.
+    bug = template(p, 'bug', 'Studio Hour logo', 'bug', 230, 104,
+                   [field('mark', 'SH', True, 4), field('line-1', 'Studio', max_length=24), field('line-2', 'Hour', max_length=24),
+                    field('tag', 'Live', max_length=24)], [
+        fixed(rect('square', 0, 0, 104, 104, tok('accent'), cornerRadius=21, shadow={'color': '#00000066', 'dx': 0, 'dy': 6, 'blur': 12})),
+        fixed(rect('square-wash', 0, 0, 104, 104, {'type': 'linear', 'angle': 140, 'stops': ['#FFFFFF2E', '#00000038']}, cornerRadius=21)),
+        text('mark-text', 0, 28, 104, 60, fld('mark'), BC, 50, 700, tok('onAccent'), align='center', letterSpacing=-0.02),
+        fixed(text('line-1-text', 123, 4, 107, 42, fld('line-1'), BC, 42, 600, tok('onPrimary'), lineHeight=0.95,
+                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10})),
+        fixed(text('line-2-text', 123, 44, 107, 42, fld('line-2'), BC, 42, 600, tok('onPrimary'), lineHeight=0.95,
+                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10})),
+        fixed(text('tag-text', 123, 83, 107, 24, fld('tag'), B, 20, 600, tok('onPrimaryMuted'), textTransform='uppercase',
+                   letterSpacing=0.12, shadow={'color': '#00000080', 'x': 0, 'y': 2, 'blur': 6}))],
+        {'anchor': 'upper-right', 'x': -69, 'y': 69, 'scale': 1})
+    # .g-live: a white pill (0.6 cqw corners), a red dot with a 25 % red ring, LIVE in 2.1 cqw Barlow Condensed 700 at 0.1 em.
+    live = template(p, 'live-bug', 'Studio Hour LIVE bug', 'bug', 172, 66, [field('label', 'LIVE', True, 16)], [
+        rect('pill', 0, 0, 172, 66, tok('secondary'), cornerRadius=12),
+        fixed(ellipse('dot-ring', 19, 14, 38, 38, '#FF2D2D40')),
+        fixed(ellipse('dot', 25, 20, 26, 26, '#FF2D2DFF')),
+        text('label-text', 66, 17, 96, 48, fld('label'), BC, 40, 700, tok('onSecondary'), textTransform='uppercase', letterSpacing=0.1)],
+        {'anchor': 'upper-left', 'x': 73, 'y': 73, 'scale': 1})
+    # .g-sp: a paper card (0.8 cqw corners) with the ink-and-blue wave mark, "Brought to you by" in small caps and the sponsor in
+    # 2.7 cqw Barlow Condensed 700. The wave is the mockup's SVG path drawn as line segments (no round caps).
+    k = 76.8 / 40
+
+    def wave_segment(ident, x0, y0, x1, y1):
+        if y0 == y1:
+            return rect(ident, 34 + x0 * k, 21 + y0 * k - 2.5, (x1 - x0) * k, 5, tok('accent'))
+        return node('line', ident, 34 + x0 * k, 21 + min(y0, y1) * k, (x1 - x0) * k, abs(y1 - y0) * k,
+                    diagonal='up' if y1 < y0 else 'down', stroke=tok('accent'), strokeWidth=5)
+
+    wave = [(7, 20, 10, 20), (10, 20, 13, 12), (13, 12, 17, 28), (17, 28, 21, 16), (21, 16, 24, 24), (24, 24, 27, 20), (27, 20, 33, 20)]
+    sponsor = template(p, 'sponsor', 'Studio Hour sponsor card', 'lower-third', 540, 119,
+                       [field('label', 'Brought to you by', max_length=64), field('sponsor', 'Northwind Audio', True, 64)], [
+        fixed(rect('card', 0, 0, 540, 119, tok('secondary'), cornerRadius=15, opacity=0.96, shadow=drop)),
+        rect('mark', 34, 21, 77, 77, tok('primary'), cornerRadius=17),
+        *[wave_segment('wave-%d' % i, *s) for i, s in enumerate(wave)],
+        text('label-text', 136, 20, 370, 30, fld('label'), B, 24, 500, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
+             letterSpacing=0.1),
+        text('sponsor-text', 136, 48, 370, 54, fld('sponsor'), BC, 52, 700, tok('onSecondary'), lineHeight=1.0)],
+        {'anchor': 'lower-right', 'x': -69, 'y': -182, 'scale': 1},
+        {'type': 'slide', 'direction': 'right', 'durationMs': 400, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-cd: an ink card (1.4 cqw corners, a 0.5 cqw blue top edge), a sky caps label, the time in Barlow Condensed 700 and a
+    # caption at 75 %. The core's countdown writes HH:MM:SS (the mockup shows MM:SS at 11 cqw), so the time is 180 px to fit.
+    countdown = template(p, 'countdown', 'Studio Hour countdown', 'clock', 860, 352,
+                         [field('label', 'Starting in', max_length=64), field('time', '00:05:00', True, 32),
+                          field('caption', 'The Studio Hour', max_length=128)], [
+        # The blue top edge follows the rounded corners, as a CSS border-top does: a rounded accent plate under an opaque
+        # ink card set 10 px lower (the mockup's card is 88 % ink; opaque here, so the edge never shows through it).
+        rect('edge', 0, 0, 860, 60, tok('accent'), cornerRadius=27),
+        rect('card', 0, 10, 860, 342, tok('primary'), cornerRadius=27),
+        text('label-text', 40, 40, 780, 42, fld('label'), B, 35, 600, tok('onPrimaryMuted'), align='center', textTransform='uppercase',
+             letterSpacing=0.16),
+        # The soft shadow also keeps this 180 px text off the primitive raster cache: cached plain text at this size was not byte
+        # identical to the direct draw (PrimitiveRasterCache.EveryParityFixtureIsByteIdenticalColdAndWarm, Task 8.2 report).
+        fixed(text('time-text', 40, 84, 780, 189, fld('time'), BC, 180, 700, tok('onPrimary'), align='center', lineHeight=1.05,
+                   shadow={'color': '#00000040', 'x': 0, 'y': 3, 'blur': 8})),
+        text('caption-text', 40, 266, 780, 46, fld('caption'), BC, 38, 500, tok('onPrimary'), align='center', opacity=0.75,
+             collapseWhenEmpty=True)], CENTER,
+        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-qa: a paper card (1 cqw corners, 46 cqw wide) under an ink header with "Your questions" and the asker in sky caps
+    # (1.5 cqw Barlow 600, 0.12 em); the question in 3 cqw Barlow Condensed 600, up to two lines. The Q&A feed writes the question
+    # as name and the asker line as title.
+    qa = template(p, 'qa-question', 'Studio Hour Q&A question', 'lower-third', 883, 251,
+                  [field('label', 'Your questions', max_length=48), field('name', 'What would you tell someone starting their first live show?', True, 512),
+                   field('title', 'from Maya, Lagos', max_length=128)], [
+        fixed(rect('card', 0, 0, 883, 251, tok('secondary'), cornerRadius=19, opacity=0.97,
+                   shadow={'color': '#00000059', 'dx': 0, 'dy': 10, 'blur': 19})),
+        rect('header', 0, 0, 883, 64, tok('primary'), cornerRadius=19),
+        rect('header-base', 0, 32, 883, 32, tok('primary')),
+        text('label-text', 35, 22, 480, 38, fld('label'), B, 29, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.12),
+        text('title-text', 420, 22, 428, 38, fld('title'), B, 29, 600, tok('onPrimaryMuted'), align='right', textTransform='uppercase',
+             letterSpacing=0.12, collapseWhenEmpty=True),
+        rise(text('name-text', 35, 101, 813, 126, fld('name'), BC, 58, 600, tok('onSecondary'), lineHeight=1.08, maxLines=2,
+                  overflow='wrap-then-ellipsis'), 150)],
+        {'anchor': 'upper-left', 'x': 106, 'y': 134, 'scale': 1},
+        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-crawl: a 4.6 cqw ink bar with a 0.25 cqw blue top rule, a gold tag (2.1 cqw Barlow Condensed 700 ink caps) and the items in
+    # 2.4 cqw Barlow Condensed 500 white. The gold tag and its ink text are fixed (the mockup's highlight colour in every palette).
+    crawl = template(p, 'crawl', 'Studio Hour crawl', 'lower-third', 1920, 88,
+                     [field('label', 'Coming up', max_length=32),
+                      field('items', '["Next: Dr. Lena Park on sleep","Send questions with #StudioHour","Live every Thursday at 8"]', True, 4096)], [
+        rect('band', 0, 0, 1920, 88, tok('primary'), opacity=0.97),
+        rect('rule', 0, 0, 1920, 5, tok('accent')),
+        node('crawl', 'crawl', 358, 21, 1562, 56, items=fld('items'), font=BC, fontSize=46, fontWeight=500, color=tok('onPrimary'),
+             speed=140, gap=96),
+        fixed(rect('tag-plate', 0, 5, 320, 83, '#FFC857FF')),
+        fixed(text('label-text', 106, 27, 200, 48, fld('label'), BC, 40, 700, '#0C1626FF', textTransform='uppercase', letterSpacing=0.08))],
+        BOTTOM)
+    # Tile names (P4). .g-tn: the name in Barlow Condensed 700 white on an 88 % ink band with a blue rule under it, the title in sky
+    # caps. The mockup's title sits on a sky bar; a bar cannot collapse with an empty title (Zoom names have none), so here the
+    # title is sky caps on the ink band. .g-tnc: Barlow Condensed 600 on an 86 % ink band with a 0.4 cqw blue left edge, 240 px wide
+    # so it fits the owner's 273.8 px wall tiles (16 px insets) at its designed size, a 34 px name. Light by design (see news).
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Studio Hour tile name', 'lower-third', 560, 92, tn_full, [
+        rect('band', 0, 0, 560, 92, tok('surface')),
+        animate(rect('rule', 0, 58, 560, 4, tok('accent')),
+                motion('reveal', 0, 300, 'expo-out', direction='left', feather=24), motion('reveal', 0, 200, 'ease-in', direction='left', feather=24)),
+        text('name-text', 24, 6, 520, 55, fld('name'), BC, 46, 700, tok('onPrimary')),
+        text('title-text', 24, 64, 520, 24, fld('title'), B, 19, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.1,
+             collapseWhenEmpty=True)],
+        TILE_LEFT, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Studio Hour tile name (compact)', 'lower-third', 240, 50, tn_compact, [
+        animate(rect('edge', 0, 0, 7, 50, tok('accent')),
+                motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down')),
+        rect('band', 7, 0, 233, 50, tok('surface')),
+        text('name-text', 19, 7, 213, 41, fld('name'), BC, 34, 600, tok('onPrimary'))],
+        TILE_LEFT, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}, tn_out, tile_name='compact')
+    shared = dict(primary='#0C1626FF', secondary='#F5F7FAFF', surface='#0C1626E0', on_primary='#FFFFFFFF', on_secondary='#0C1626FF')
+    pack(p, 'Studio Hour', 'studio',
+         [{'family': BC, 'files': ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf', 'BarlowCondensed-Bold.ttf']},
+          {'family': B, 'files': ['Barlow-Medium.ttf', 'Barlow-SemiBold.ttf']}],
+         {'studio-blue': palette('Studio Blue', accent='#2F8CFFFF', on_primary_muted='#BFD9FFFF', on_accent='#FFFFFFFF', **shared),
+          'studio-gold': palette('Studio Gold', accent='#FFC857FF', on_primary_muted='#FFE3A3FF', on_accent='#0C1626FF', **shared),
+          'studio-red': palette('Studio Red', accent='#E5433FFF', on_primary_muted='#FFC9C7FF', on_accent='#FFFFFFFF', **shared)},
+         [lt2, headline, title, bug, live, sponsor, countdown, qa, crawl, tn, tnc])
+    STATUS[p] = 'Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.'
+
+
 FACES = {'Regular': (400, 'normal'), 'Italic': (400, 'italic'), 'Medium': (500, 'normal'), 'SemiBold': (600, 'normal'),
          'SemiBoldItalic': (600, 'italic'), 'Bold': (700, 'normal'), 'BoldItalic': (700, 'italic')}
 
@@ -894,7 +1080,7 @@ def write(path, value):
 
 
 def main():
-    for build in (news, sports, worship, corporate, esports, talk, minimal):
+    for build in (news, sports, worship, corporate, esports, talk, minimal, studio):
         build()
     for ident, p in PACKS.items():
         base = os.path.join(OUT, ident)

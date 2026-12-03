@@ -1,0 +1,195 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-qa-question",
+ "templateVersion": 1,
+ "name": "Studio Hour Q&A question",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 971,
+  "height": 339
+ },
+ "brandTokens": [
+  "brand.onPrimaryMuted",
+  "brand.onSecondary",
+  "brand.primary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Your questions",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "What would you tell someone starting their first live show?",
+   "bindable": true,
+   "maxLength": 512,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "from Maya, Lagos",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "card",
+   "type": "rect",
+   "x": 44,
+   "y": 44,
+   "width": 883,
+   "height": 251,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 19,
+   "opacity": 0.97,
+   "shadow": {
+    "color": "#00000059",
+    "dx": 0,
+    "dy": 10,
+    "blur": 19
+   },
+   "fixed": true
+  },
+  {
+   "id": "header",
+   "type": "rect",
+   "x": 44,
+   "y": 44,
+   "width": 883,
+   "height": 64,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 19
+  },
+  {
+   "id": "header-base",
+   "type": "rect",
+   "x": 44,
+   "y": 76,
+   "width": 883,
+   "height": 32,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "label-text",
+   "type": "text",
+   "x": 79,
+   "y": 66,
+   "width": 480,
+   "height": 38,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow",
+   "fontSize": 29,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.12
+  },
+  {
+   "id": "title-text",
+   "type": "text",
+   "x": 464,
+   "y": 66,
+   "width": 428,
+   "height": 38,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow",
+   "fontSize": 29,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "right",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.12,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 79,
+   "y": 145,
+   "width": 813,
+   "height": 126,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 58,
+   "fontWeight": 600,
+   "lineHeight": 1.08,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 2,
+   "overflow": "wrap-then-ellipsis",
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 150,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 250,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "upper-left",
+  "x": 62,
+  "y": 90,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

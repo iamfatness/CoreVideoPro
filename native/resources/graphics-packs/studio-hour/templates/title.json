@@ -1,0 +1,173 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-title",
+ "templateVersion": 1,
+ "name": "Studio Hour centered title",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1600,
+  "height": 250
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.onPrimaryMuted"
+ ],
+ "fields": [
+  {
+   "id": "heading",
+   "type": "string",
+   "default": "The Studio Hour",
+   "bindable": true,
+   "maxLength": 256,
+   "required": true
+  },
+  {
+   "id": "subtitle",
+   "type": "string",
+   "default": "Live conversation, every Thursday",
+   "bindable": true,
+   "maxLength": 512
+  }
+ ],
+ "layers": [
+  {
+   "id": "heading-text",
+   "type": "text",
+   "x": 0,
+   "y": 0,
+   "width": 1600,
+   "height": 185,
+   "text": {
+    "field": "heading"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 154,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "letterSpacing": -0.005,
+   "shadow": {
+    "color": "#00000066",
+    "x": 0,
+    "y": 6,
+    "blur": 16
+   },
+   "fixed": true,
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 100,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  },
+  {
+   "id": "rule",
+   "type": "rect",
+   "x": 704,
+   "y": 172,
+   "width": 192,
+   "height": 10,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 250,
+     "durationMs": 300,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 260,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "subtitle-text",
+   "type": "text",
+   "x": 0,
+   "y": 200,
+   "width": 1600,
+   "height": 46,
+   "text": {
+    "field": "subtitle"
+   },
+   "font": "Barlow",
+   "fontSize": 38,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.16,
+   "collapseWhenEmpty": true,
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 320,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 300,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}
