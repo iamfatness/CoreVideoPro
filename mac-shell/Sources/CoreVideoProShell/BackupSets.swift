@@ -35,6 +35,11 @@ enum RestoreError: Error {
 struct HalfDoneRestore: Equatable {
     var setId: String
     var date: Date
+    /// Files the restore put where none existed. They are in no "Before restore" copy, so
+    /// undoing the restore means removing them.
+    var added: [String] = []
+    /// The process that began the restore (0 = unknown).
+    var ownerPid: Int32 = 0
 }
 
 /// The durable record of a restore in progress. Written (and fsynced) after the "Before
@@ -50,34 +55,66 @@ enum RestoreJournal {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
               let id = obj["beforeRestoreId"] as? String, !id.isEmpty,
               let date = obj["date"] as? Double else { return nil }
-        return HalfDoneRestore(setId: id, date: Date(timeIntervalSince1970: date))
+        return HalfDoneRestore(setId: id, date: Date(timeIntervalSince1970: date),
+                               added: (obj["added"] as? [Any])?.compactMap { $0 as? String } ?? [],
+                               ownerPid: (obj["pid"] as? NSNumber)?.int32Value ?? 0)
     }
 
+    /// Durable before it returns: the bytes are flushed to the disk itself (F_FULLFSYNC;
+    /// plain fsync where the volume does not support it), renamed into place, and the
+    /// folder entry is synced. The first swap happens only after this.
     static func write(_ entry: HalfDoneRestore, _ path: String = RestoreJournal.path) throws {
-        let obj: JSONObject = ["beforeRestoreId": entry.setId, "date": entry.date.timeIntervalSince1970]
+        let obj: JSONObject = ["beforeRestoreId": entry.setId, "date": entry.date.timeIntervalSince1970,
+                               "added": entry.added, "pid": Int(entry.ownerPid)]
         let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
-        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
-                                                withIntermediateDirectories: true)
+        let dir = (path as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let tmp = path + ".tmp"
         try? FileManager.default.removeItem(atPath: tmp)
-        try SafeJSONFile.writeSynced(data, to: tmp)
-        do { try SafeJSONFile.rename(tmp, path) } catch {
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        let synced = written == data.count && (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0)
+        close(fd)
+        guard synced, Darwin.rename(tmp, path) == 0 else {
             try? FileManager.default.removeItem(atPath: tmp)
-            throw error
+            throw CocoaError(.fileWriteUnknown)
         }
+        syncDirectory(dir)
     }
 
     static func clear(_ path: String = RestoreJournal.path) {
+        guard FileManager.default.fileExists(atPath: path) else { return }
         try? FileManager.default.removeItem(atPath: path)
+        syncDirectory((path as NSString).deletingLastPathComponent)
+    }
+
+    /// Makes a rename or removal in `dir` durable.
+    static func syncDirectory(_ dir: String) {
+        let fd = open(dir, O_RDONLY)
+        guard fd >= 0 else { return }
+        if fcntl(fd, F_FULLFSYNC) != 0 { fsync(fd) }
+        close(fd)
+    }
+
+    /// The record decides what an undo deletes, so each path is checked: absolute, with
+    /// no `..` or symlink-style detour in its spelling, and named like a show file.
+    static func removable(_ path: String, showFiles: [String] = ShowFilePaths.tracked) -> Bool {
+        guard path.hasPrefix("/"), (path as NSString).standardizingPath == path,
+              !path.components(separatedBy: "/").contains("..") else { return false }
+        return showFiles.map { ($0 as NSString).lastPathComponent }.contains((path as NSString).lastPathComponent)
     }
 
     /// False when every file of the named "Before restore" set is byte-identical to the
-    /// live file it was copied from: the restore stopped before it changed anything (or
-    /// was undone), so there is nothing to tell the operator. A set that is gone cannot
+    /// live file it was copied from and no file the restore added is present: the restore
+    /// stopped before it changed anything (or was undone), so there is nothing to tell
+    /// the operator. A set that is gone cannot
     /// prove that, so it counts as still mixed.
     static func stillMixed(_ entry: HalfDoneRestore, tracked: [String]) -> Bool {
-        guard let set = BackupSets.list(tracked: tracked).first(where: { $0.id == entry.setId }) else { return true }
         let fm = FileManager.default
+        // A file the restore added is in no copy: its presence alone is a change.
+        if entry.added.contains(where: { fm.fileExists(atPath: $0) }) { return true }
+        guard let set = BackupSets.list(tracked: tracked).first(where: { $0.id == entry.setId }) else { return true }
         return !set.files.allSatisfy { file in
             guard let saved = fm.contents(atPath: file.backup), let live = fm.contents(atPath: file.original) else { return false }
             return saved == live
@@ -394,6 +431,29 @@ enum BackupSets {
         }
     }
 
+    /// Whether `pid` is another running copy of this app (tests replace it). Nothing
+    /// enforces one process: LaunchServices reuses a running .app, but `open -n`, a second
+    /// copy of the bundle or `swift run` start another. The executable is compared so a pid
+    /// reused by an unrelated process (after a restart) never counts.
+    static var liveInstanceProbe: (Int32) -> Bool = BackupSets.isLiveInstance
+
+    static func isLiveInstance(_ pid: Int32) -> Bool {
+        guard pid > 0, pid != getpid(), processIsAlive(pid) else { return false }
+        func executable(_ p: Int32) -> String? {
+            var buffer = [CChar](repeating: 0, count: 4096)
+            return proc_pidpath(p, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
+        }
+        guard let theirs = executable(pid), let ours = executable(getpid()) else { return false }
+        return theirs == ours
+    }
+
+    /// True while another running copy of the app owns the restore record: it may be in
+    /// the middle of swapping files, so a launching copy must not clean up after it.
+    static func restoreRunningElsewhere(journalPath: String = RestoreJournal.path) -> Bool {
+        guard let entry = RestoreJournal.read(journalPath) else { return false }
+        return liveInstanceProbe(entry.ownerPid)
+    }
+
     static func processIsAlive(_ pid: Int32) -> Bool {
         guard pid > 0 else { return false }
         return kill(pid, 0) == 0 || errno == EPERM
@@ -416,7 +476,8 @@ enum BackupSets {
     /// - A swap failure that could not be put back: saving stays paused, the journal stays,
     ///   `RestoreError.halfRestored` is thrown.
     static func restore(_ set: BackupSet, now: Date = Date(), journalPath: String? = nil,
-                        place: (String, String) throws -> Void = BackupSets.place) throws -> BackupSet {
+                        place: (String, String) throws -> Void = BackupSets.place,
+                        remove: (String) throws -> Void = { try FileManager.default.removeItem(atPath: $0) }) throws -> BackupSet {
         // Every file is checked before any is swapped: an unusable backup changes nothing.
         for file in set.files {
             guard isRegularFile(file.backup), let data = FileManager.default.contents(atPath: file.backup),
@@ -429,12 +490,18 @@ enum BackupSets {
         let wasSuspended = SafeJSONFile.writesSuspended
         SafeJSONFile.writesSuspended = true
         var wroteJournal = false
+        // The record of an earlier restore that stopped half way, if any.
+        let prior = journalPath.flatMap { RestoreJournal.read($0) }
+        // Files this restore puts where none exists: no copy can hold "no file", so the
+        // record names them and undoing the restore removes them.
+        let added = set.files.map(\.original).filter { !FileManager.default.fileExists(atPath: $0) }
         do {
             let undo = try create(.beforeRestore, files: set.files.map(\.original), now: now)
             // An earlier half-done restore's record is kept: its set holds the files from
             // before anything went wrong; this call's set would hold the mix.
-            if let journalPath, RestoreJournal.read(journalPath) == nil {
-                try RestoreJournal.write(HalfDoneRestore(setId: undo.id, date: undo.date), journalPath)
+            if let journalPath, prior == nil {
+                try RestoreJournal.write(HalfDoneRestore(setId: undo.id, date: undo.date, added: added,
+                                                         ownerPid: getpid()), journalPath)
                 wroteJournal = true
             }
             var swapped: [BackupFile] = []
@@ -452,7 +519,7 @@ enum BackupSets {
                     if let saved = undo.files.first(where: { $0.original == file.original }) {
                         do { try place(saved.backup, file.original) } catch { rolledBack = false }
                     } else {
-                        do { try FileManager.default.removeItem(atPath: file.original) } catch { rolledBack = false }
+                        do { try remove(file.original) } catch { rolledBack = false }
                     }
                 }
                 if rolledBack {
@@ -461,6 +528,18 @@ enum BackupSets {
                     throw error
                 }
                 throw RestoreError.halfRestored(undo: undo)
+            }
+            // Undoing a half-done restore (this is the set its record names): the files that
+            // restore added go too (each was copied from the backup set that restore was bringing
+            // back, which still holds it). A path the record should not name is skipped; a
+            // removal that fails leaves the record.
+            if let prior, prior.setId == set.id {
+                let restored = Set(set.files.map(\.original))
+                let names = set.files.map(\.original) + ShowFilePaths.tracked
+                for path in prior.added where !restored.contains(path) && RestoreJournal.removable(path, showFiles: names)
+                    && FileManager.default.fileExists(atPath: path) {
+                    do { try remove(path) } catch { throw RestoreError.halfRestored(undo: undo) }
+                }
             }
             // Every file is the restored one: whatever an earlier restore left half done is over.
             if let journalPath { RestoreJournal.clear(journalPath) }

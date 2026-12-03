@@ -123,21 +123,23 @@ struct PersistedSlotPolicy: Codable, Equatable {
     var sourceKey: String?   // see CapturePairing
 }
 
-// Field-by-field decoders (in extensions, so the memberwise initializers stay): a leaf
-// that is missing, or holds a value this version cannot read, takes its default, like every
-// other nested settings object (one bad value must not cost the operator the whole file).
-// Two things still throw, and ShellPrefs.isUsable reports them as damage: structure (a
-// scene or layer that is not an object, `layers` that is not a list of objects) and
-// identity (a scene id, layer id or slot number that is present but unreadable: without
-// it the entry is not the operator's scene or slot, and a default would invent one).
+// Field-by-field decoders (in extensions, so the memberwise initializers stay). The rule
+// (controller ruling, review round 4): anything that decides WHAT goes on air or WHERE is
+// not lenient. A MISSING key (or null) takes its default, so older and newer files load.
+// A key that is PRESENT with the wrong type throws for ids, source bindings (a layer's
+// slot or media asset, a slot's kind and source), geometry, fit, opacity, layout,
+// background and inShow: the scenes or slots list then fails and ShellPrefs.isUsable
+// reports the file as damaged (backup tried, original kept aside, operator told). A
+// default there would silently put a different picture on air, and the next autosave
+// would write the loss back. Only names (cosmetic) decode leniently.
 extension PersistedScene {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PersistedScene()
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
         name = c.lenient(.name, d.name)
-        layout = c.lenient(.layout, d.layout)
-        backgroundAssetId = c.lenient(.backgroundAssetId, d.backgroundAssetId)
+        layout = try c.decodeIfPresent(String.self, forKey: .layout) ?? d.layout
+        backgroundAssetId = try c.decodeIfPresent(String.self, forKey: .backgroundAssetId) ?? d.backgroundAssetId
         layers = try c.decodeIfPresent([PersistedLayer].self, forKey: .layers) ?? d.layers
         tiles = try c.decodeIfPresent(PersistedTilesSettings.self, forKey: .tiles)
     }
@@ -148,14 +150,14 @@ extension PersistedLayer {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PersistedLayer()
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
-        slotId = c.lenient(.slotId)
-        x = c.lenient(.x, d.x)
-        y = c.lenient(.y, d.y)
-        width = c.lenient(.width, d.width)
-        height = c.lenient(.height, d.height)
-        fitMode = c.lenient(.fitMode, d.fitMode)
-        opacity = c.lenient(.opacity, d.opacity)
-        mediaAssetId = c.lenient(.mediaAssetId)
+        slotId = try c.decodeIfPresent(Int.self, forKey: .slotId)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? d.width
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? d.height
+        fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? d.fitMode
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        mediaAssetId = try c.decodeIfPresent(String.self, forKey: .mediaAssetId)
     }
 }
 
@@ -164,10 +166,10 @@ extension PersistedSlot {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PersistedSlot()
         slotId = try c.decodeIfPresent(Int.self, forKey: .slotId) ?? d.slotId
-        kind = c.lenient(.kind, d.kind)
-        sourceId = c.lenient(.sourceId, d.sourceId)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? d.kind
+        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? d.sourceId
         name = c.lenient(.name, d.name)
-        inShow = c.lenient(.inShow, d.inShow)
+        inShow = try c.decodeIfPresent(Bool.self, forKey: .inShow) ?? d.inShow
     }
 }
 

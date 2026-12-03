@@ -242,28 +242,17 @@ extension ShellTests {
         expect(!SafeJSONFile.writesSuspended, "saving goes on")
     }
 
-    // Finding 3: ndiOutput (and scenes, layers, slots) still threw on a wrong-typed value,
-    // and the shape check made that whole-file damage.
+    // Finding 3: ndiOutput still threw on a wrong-typed value, and the shape check made that
+    // whole-file damage. (Round 4 replaced the scene/layer/slot half of this case: a binding
+    // or geometry value with the wrong type IS damage; see review4.)
     static func testWrongTypedNestedValuesAreNotDamage() {
         let path = graphicsTempDir() + "/shell-preferences.json"
-        graphicsWrite(#"""
-        {"version":1,"joinMeetingId":"7",
-         "ndiOutput":{"enabled":"yes","programName":"Studio A","groupName":7},
-         "scenes":[{"id":"s1","name":"Wide","layout":5,
-                    "layers":[{"id":"l1","x":"left","width":0.5,"opacity":null,"slotId":"two"}]}],
-         "showInputSlots":[{"slotId":2,"kind":"capture","sourceId":"cam","inShow":"yes"}]}
-        """#, path)
+        graphicsWrite(#"{"version":1,"joinMeetingId":"7","ndiOutput":{"enabled":"yes","programName":"Studio A","groupName":7}}"#, path)
         let load = ShellPrefs.loadWithResult(path: path)
-        expectEqual(load.status, .loaded, "one wrong-typed value inside a nested object is not damage")
-        let p = load.prefs
-        expectEqual(p.ndiOutput?.programName, "Studio A", "the readable NDI value is kept")
-        expectEqual(p.ndiOutput?.enabled, false, "the unreadable one takes its default")
-        expectEqual(p.ndiOutput?.groupName, "public", "the unreadable one takes its default")
-        expectEqual(p.scenes.first?.name, "Wide", "the scene is kept")
-        expectEqual(p.scenes.first?.layout, PersistedScene().layout, "its unreadable value takes the default")
-        expectEqual(p.scenes.first?.layers.first?.width, 0.5, "the layer keeps what it could read")
-        expectEqual(p.scenes.first?.layers.first?.x, PersistedLayer().x, "and defaults what it could not")
-        expectEqual(p.showInputSlots?.first?.sourceId, "cam", "the slot is kept")
+        expectEqual(load.status, .loaded, "one wrong-typed value inside ndiOutput is not damage")
+        expectEqual(load.prefs.ndiOutput?.programName, "Studio A", "the readable NDI value is kept")
+        expectEqual(load.prefs.ndiOutput?.enabled, false, "the unreadable one takes its default")
+        expectEqual(load.prefs.ndiOutput?.groupName, "public", "the unreadable one takes its default")
     }
 
     static func testSceneStructureDamageIsStillDamage() {

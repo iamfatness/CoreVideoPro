@@ -817,7 +817,10 @@ final class AppModel: ObservableObject {
     private let gradeFilePath = AppModel.gradeFilePathForTesting ?? SourceGradeFile.path
     /// The ONE graphics sub-model (graphics G1, spec 5.1): decode, gateway,
     /// playout and the On Air strip. No graphics behaviour lives on AppModel.
+    /// True once `graphics` exists (reading the lazy property would create it).
+    private(set) var graphicsCreated = false
     private(set) lazy var graphics: GraphicsModel = {
+        graphicsCreated = true
         let model = GraphicsModel(coreRunning: { [weak self] in
             if case .connected = self?.status { return true }
             return false
@@ -1067,8 +1070,18 @@ final class AppModel: ObservableObject {
         return saved.layout == "dynamic-gallery" ? TilesSettings() : nil
     }
 
-    private func restorePrefs() {
+    /// Launch: remove the temp files a crash left beside the show files.
+    func cleanShowFileLeftoversAtLaunch() {
+        // Another running copy in the middle of a restore owns its `.restore.tmp` files.
+        guard !BackupSets.restoreRunningElsewhere() else {
+            ShellLog.write("prefs: another running copy is restoring show files; leftovers left alone")
+            return
+        }
         BackupSets.cleanLeftovers(tracked: ShowFilePaths.tracked)
+    }
+
+    private func restorePrefs() {
+        cleanShowFileLeftoversAtLaunch()
         BackupSets.sweepStagingFolders()
         preUpgradeOutcome = PreUpgradeBackup.run(
             runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
@@ -1132,6 +1145,8 @@ final class AppModel: ObservableObject {
     func noteHalfDoneRestoreAtStartup() {
         guard let entry = RestoreJournal.read() else { return }
         guard RestoreJournal.stillMixed(entry, tracked: ShowFilePaths.tracked) else {
+            // Nothing has changed YET if another running copy is about to swap: its record stays.
+            if BackupSets.liveInstanceProbe(entry.ownerPid) { return }
             RestoreJournal.clear()
             ShellLog.write("prefs: a restore record was found but no file had changed; cleared")
             return
@@ -1669,6 +1684,8 @@ final class AppModel: ObservableObject {
         return "The last restore did not finish, so these files are a mix of restored and earlier files. \"Before restore\"\(when) stays in Show Files."
     }
     static let restoreStillPaused = "Saving is still paused."
+    /// The graphics flush before a restore (tests replace it).
+    var restoreGraphicsFlushForTesting: (() -> Bool)?
     /// The file swap of a restore (tests make it fail part way).
     var restorePlaceForTesting: ((String, String) throws -> Void)?
     static let restoreFlushFailed = "The current show files could not be saved, so nothing was restored. Free some disk space or check file access, then try again."
@@ -1706,7 +1723,10 @@ final class AppModel: ObservableObject {
             let gradesSaved = sourceGrades.flush()
             persistPrefsNow()
             let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
-            if prefsUnsaved || !gradesSaved {
+            // The graphics document too: an edit not yet written (or whose write failed)
+            // must be on disk before the files are copied. Never creates the graphics model.
+            let graphicsSaved = restoreGraphicsFlushForTesting?() ?? (graphicsCreated ? graphics.flushDocumentForRestore() : true)
+            if prefsUnsaved || !gradesSaved || !graphicsSaved {
                 showFilesStatus = Self.restoreFlushFailed
                 return false
             }

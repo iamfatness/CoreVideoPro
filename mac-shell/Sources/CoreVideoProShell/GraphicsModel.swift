@@ -46,6 +46,10 @@ final class GraphicsModel: ObservableObject {
     let documentStore: GraphicsDocumentStore
     let documentQueue = DispatchQueue(label: "us.iamfatness.corevideopro.graphics-document")
     var saveTask: Task<Void, Never>?
+    /// True while the document in memory may differ from the file (an edit not yet written,
+    /// or a write that failed).
+    var documentDirty = false
+    var documentEdits = 0
     /// The show's scene ids (AppModel supplies them; a layout must name one of them or none).
     var sceneIds: () -> [String] = { [] }
     /// Shot Layouts (Task 14), wired by AppModel: select a scene to Preview (false = not in this show),
