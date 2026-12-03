@@ -27,6 +27,13 @@ inline std::string& activeFilter() {
   return filter;
 }
 
+// Upstream gtest: a suite or test named DISABLED_* runs only with
+// --gtest_also_run_disabled_tests (and still only when the filter matches).
+inline bool& alsoRunDisabledTests() {
+  static bool enabled = false;
+  return enabled;
+}
+
 inline bool wildcardMatch(const std::string& pattern, const std::string& value) {
   size_t patternIndex = 0;
   size_t valueIndex = 0;
@@ -73,6 +80,9 @@ inline bool matchesAnyPattern(const std::string& patterns, const std::string& va
 
 inline bool shouldRunTest(const TestInfo& test) {
   const std::string fullName = test.suite + "." + test.name;
+  if (!alsoRunDisabledTests() && (test.suite.rfind("DISABLED_", 0) == 0 || test.name.rfind("DISABLED_", 0) == 0)) {
+    return false;
+  }
   const std::string& filter = activeFilter();
   const size_t dash = filter.find('-');
   std::string positive = dash == std::string::npos ? filter : filter.substr(0, dash);
@@ -124,6 +134,8 @@ inline int InitGoogleTest(int* argc, char** argv) {
     const std::string arg = argv[i] ? argv[i] : "";
     if (arg.rfind(prefix, 0) == 0) {
       activeFilter() = arg.substr(prefixLength);
+    } else if (arg == "--gtest_also_run_disabled_tests") {
+      alsoRunDisabledTests() = true;
     }
   }
   return 0;
