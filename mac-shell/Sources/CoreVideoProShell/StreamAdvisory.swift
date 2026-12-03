@@ -11,11 +11,25 @@ struct MachineForAdvisory: Equatable {
     let ramGigabytes: Int
 
     static func probe() -> MachineForAdvisory {
-        let brand = sysctlBrand()
-        let memory = ProcessInfo.processInfo.physicalMemory
-        return MachineForAdvisory(chipName: brand ?? "Unknown chip",
-                                  gpuTier: MachineClassProbe.gpuTier(brandString: brand),
-                                  ramGigabytes: memory > 0 ? MachineClassProbe.ramGigabytes(memory) : 0)
+        make(brand: sysctlBrand(), memoryBytes: ProcessInfo.processInfo.physicalMemory)
+    }
+
+    /// A missing brand or memory reading stays missing (empty name, 0 GB); the policy treats that
+    /// as untrustworthy and gives no advisory.
+    static func make(brand: String?, memoryBytes: UInt64) -> MachineForAdvisory {
+        MachineForAdvisory(chipName: brand ?? "Unknown chip",
+                           gpuTier: MachineClassProbe.gpuTier(brandString: brand),
+                           ramGigabytes: memoryBytes > 0 ? MachineClassProbe.ramGigabytes(memoryBytes) : 0)
+    }
+
+    /// A real memory reading and a name that is an Apple M-series chip ("Apple M2", "Apple M3 Pro").
+    /// Rosetta ("VirtualApple..."), a missing brand or a failed memory read are not trusted.
+    var isTrustworthy: Bool {
+        guard ramGigabytes > 0 else { return false }
+        let words = chipName.split(separator: " ")
+        guard words.count >= 2, words[0] == "Apple", words[1].count >= 2, words[1].first == "M",
+              words[1].dropFirst().allSatisfy(\.isNumber) else { return false }
+        return true
     }
 
     private static func sysctlBrand() -> String? {
@@ -37,6 +51,7 @@ struct StreamWorkload: Equatable {
 enum StreamAdvisoryPolicy {
     /// Provisional band (spec section 9, decision 4): the base M1 to M4 chips, or 8 GB or less.
     static func isConstrained(_ m: MachineForAdvisory) -> Bool {
+        guard m.isTrustworthy else { return false }
         if ["apple-m1", "apple-m2", "apple-m3", "apple-m4"].contains(m.gpuTier ?? "") { return true }
         return m.ramGigabytes <= 8
     }

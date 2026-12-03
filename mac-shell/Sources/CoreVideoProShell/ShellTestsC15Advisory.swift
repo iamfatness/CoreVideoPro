@@ -11,6 +11,7 @@ extension ShellTests {
             ("c15-advisory/constrained", testC15AdvisoryConstrained),
             ("c15-advisory/sentences", testC15AdvisorySentences),
             ("c15-advisory/order", testC15AdvisoryOrder),
+            ("c15-advisory/untrustworthy-probe", testC15AdvisoryUntrusted),
             ("c15-advisory/model", testC15AdvisoryModel),
             ("c15-advisory/stream-rows-live-in-the-stream-card", testC15StreamRowsPlacement),
         ]
@@ -28,7 +29,7 @@ extension ShellTests {
         expect(!P.isConstrained(advisoryMachine("Apple M2 Pro", "apple-m2-pro", 16)), "M2 Pro at 16 GB is not")
         expect(P.isConstrained(advisoryMachine("Apple M3 Max", "apple-m3-max", 8)), "8 GB is constrained whatever the chip")
         expect(!P.isConstrained(advisoryMachine("Unknown", nil, 36)), "an unknown chip with 36 GB gets no guess")
-        expect(P.isConstrained(advisoryMachine("Unknown", nil, 8)), "an unknown chip with 8 GB is constrained by memory")
+        expect(!P.isConstrained(advisoryMachine("Unknown", nil, 8)), "an unrecognised chip name is not trusted, even with 8 GB")
         expect(!P.isConstrained(advisoryMachine("Apple M5", "apple-m5", 16)), "M5 is outside the provisional band")
         expect(!P.isConstrained(advisoryMachine("Apple M6", "apple-m6", 16)), "later base chips get no advisory")
     }
@@ -50,6 +51,21 @@ extension ShellTests {
         expectEqual(P.advisory(advisoryMachine("Apple M3 Pro", "apple-m3-pro", 36), w(2160, 30)), nil, "M3 Pro 36 GB")
         expectEqual(P.advisory(advisoryMachine("Apple M5", "apple-m5", 16), w(2160, 60, streaming: true, isos: true)), nil,
                     "a newer base chip with 16 GB gets no advisory rather than a guess")
+    }
+
+    private static func testC15AdvisoryUntrusted() {
+        typealias P = StreamAdvisoryPolicy
+        let heavy = StreamWorkload(canvasHeight: 2160, streamFps: 60, streaming: true, recordingIsos: true)
+        expectEqual(P.advisory(advisoryMachine("Apple M2", "apple-m2", 0), heavy), nil, "RAM 0 (failed reading) gives none")
+        expectEqual(P.advisory(advisoryMachine("Unknown chip", nil, 8), heavy), nil, "a missing brand string gives none")
+        expectEqual(P.advisory(advisoryMachine("VirtualApple @ 2.50GHz Processor", nil, 8), heavy), nil, "Rosetta gives none")
+        expectEqual(P.advisory(advisoryMachine("", nil, 8), heavy), nil, "an empty name gives none")
+        expectEqual(P.advisory(advisoryMachine("Apple M5", "apple-m5", 8), heavy),
+                    "This Mac (Apple M5, 8 GB): a 4K canvas may drop frames.", "M5 with 8 GB is warned by the memory rule")
+        let missing = MachineForAdvisory.make(brand: nil, memoryBytes: 8 << 30)
+        expectEqual(P.advisory(missing, heavy), nil, "probe with no brand gives none")
+        let noRam = MachineForAdvisory.make(brand: "Apple M2", memoryBytes: 0)
+        expectEqual(P.advisory(noRam, heavy), nil, "probe with no memory reading gives none")
     }
 
     private static func testC15AdvisoryOrder() {
