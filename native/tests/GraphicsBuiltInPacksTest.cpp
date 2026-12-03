@@ -81,6 +81,19 @@ bool waitFor(const std::function<bool()>& done, std::chrono::seconds limit = std
   return true;
 }
 
+// requestThumbnails()/remove() never wait for the registry worker (try_to_lock):
+// contention is a retryable refusal, and the shells retry it. Only that refusal
+// is retried; after 5 s the busy answer is returned and the assertion fails.
+// requestThumbnails() returns false only when busy (or during destruction).
+bool requestWhenIdle(GraphicsTemplateRegistry& registry, const Json& palette) {
+  return waitFor([&] { return registry.requestThumbnails(palette); }, std::chrono::seconds(5));
+}
+std::string removeWhenIdle(GraphicsTemplateRegistry& registry, const std::string& id, int version) {
+  std::string result;
+  waitFor([&] { result = registry.remove(id, version); return result != "template-library-busy"; }, std::chrono::seconds(5));
+  return result;
+}
+
 const Json* packRow(const Json& packs, const std::string& id) {
   for (const auto& row : packs.asArray()) if (row.getString("id") == id) return &row;
   return nullptr;
@@ -135,7 +148,7 @@ TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) 
   // Every shipped pack loads: none is invalid on main.
   for (const auto& row : published->packs.asArray()) EXPECT_EQ("ready", row.getString("state")) << row.stringify();
   // A built-in pack template can never be removed.
-  EXPECT_EQ("template-built-in", registry.remove("news-signal-anchor", 1));
+  EXPECT_EQ("template-built-in", removeWhenIdle(registry, "news-signal-anchor", 1));
 }
 
 TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
@@ -221,14 +234,14 @@ TEST(GraphicsBuiltInPacks, ThumbnailsRenderInTheRequestedPaletteAndRerenderWhenI
       return true;
     }, std::chrono::seconds(60));
   };
-  ASSERT_TRUE(registry.requestThumbnails(paletteA));
+  ASSERT_TRUE(requestWhenIdle(registry, paletteA));
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> first, second;
   ASSERT_TRUE(settled(1, first)) << "every declarative thumbnail renders under palette revision 1";
   EXPECT_EQ(Json(paletteA).stringify(), first->thumbnailPalette.get("palette")->stringify());
   // The same palette again is not a recolour.
-  ASSERT_TRUE(registry.requestThumbnails(paletteA));
+  ASSERT_TRUE(requestWhenIdle(registry, paletteA));
   EXPECT_EQ(1, registry.poll()->thumbnailPalette.getNumber("revision"));
-  ASSERT_TRUE(registry.requestThumbnails(paletteB));
+  ASSERT_TRUE(requestWhenIdle(registry, paletteB));
   ASSERT_TRUE(settled(2, second)) << "a new palette re-renders every declarative thumbnail";
   // Compatibility presets ignore the palette: no paletteRevision, never re-rendered.
   for (const auto& row : second->catalog.asArray())
