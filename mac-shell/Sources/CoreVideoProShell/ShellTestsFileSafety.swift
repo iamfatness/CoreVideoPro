@@ -21,6 +21,10 @@ extension ShellTests {
             ("file-safety/grades-bad-entry-is-not-damage", testGradesBadEntryIsNotDamage),
             ("file-safety/notice-words-are-windows", testNoticeWordsAreWindows),
             ("file-safety/notice-reaches-the-model", testNoticeReachesTheModel),
+            ("file-safety/pre-upgrade-copies-once", testPreUpgradeCopiesOnce),
+            ("file-safety/pre-upgrade-failed-copy-blocks", testPreUpgradeFailedCopyBlocks),
+            ("file-safety/pre-upgrade-version-rules", testPreUpgradeVersionRules),
+            ("file-safety/show-file-paths-are-isolated", testShowFilePathsAreIsolated),
         ]
     }
 
@@ -180,5 +184,72 @@ extension ShellTests {
         expect(model.startupFileNotices.isEmpty, "Dismiss clears it")
         model.noteStartupFileLoad(settings: ShellPrefsLoad(prefs: ShellPrefs(), status: .loaded, primaryFailure: nil), grades: .missing)
         expect(model.startupFileNotices.isEmpty, "a clean launch shows nothing")
+    }
+
+    static func fsUpgradeFiles() -> (dir: String, files: [String], state: String) {
+        let dir = graphicsTempDir()
+        let files = [dir + "/shell-preferences.json", dir + "/source-grades.json", dir + "/graphics/default.json"]
+        for (i, f) in files.enumerated() { graphicsWrite("{\"n\":\(i)}", f) }
+        return (dir, files, dir + "/show-files-state.json")
+    }
+
+    static func testPreUpgradeCopiesOnce() {
+        let f = fsUpgradeFiles(); let t0 = Date(timeIntervalSince1970: 0)
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: t0), .copied(version: "1.1.0", files: 3), "first launch of 1.1.0")
+        for (i, file) in f.files.enumerated() {
+            expectEqual(fsText(file + ".pre-1.1.0-19700101000000.bak"), "{\"n\":\(i)}", "copy beside file \(i)")
+        }
+        graphicsWrite("{\"changed\":true}", f.files[0])
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: t0.addingTimeInterval(60)), .notNeeded, "second launch copies nothing")
+        expectEqual(fsText(f.files[0] + ".pre-1.1.0-19700101000000.bak"), "{\"n\":0}", "the earlier copy is never replaced")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: f.dir)) ?? []
+        expectEqual(names.filter { $0.contains(".pre-") }.count, 2, "no second copy of the two files in this folder")
+    }
+
+    static func testPreUpgradeFailedCopyBlocks() {
+        let f = fsUpgradeFiles(); var calls = 0
+        let failing: (String, String) throws -> Void = { from, to in
+            calls += 1
+            if calls == 2 { throw CocoaError(.fileWriteOutOfSpace) }
+            try FileManager.default.copyItem(atPath: from, toPath: to)
+        }
+        guard case .blocked = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, copy: failing)
+        else { expect(false, "a failed copy blocks"); return }
+        expect(fsText(f.state) == nil, "the version is not recorded, so the next launch retries")
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 60)), .copied(version: "1.1.0", files: 2), "the retry copies only what is missing")
+        expectEqual(fsText(f.files[0] + ".pre-1.1.0-19700101000100.bak"), nil, "the file copied on the first try is not copied again")
+    }
+
+    static func testPreUpgradeVersionRules() {
+        expect(PreUpgradeBackup.isNewer("1.10.0", than: "1.9.9"), "numeric, not text, compare")
+        expect(!PreUpgradeBackup.isNewer("1.1.0", than: "1.1.0"), "same version")
+        let f = fsUpgradeFiles()
+        expectEqual(PreUpgradeBackup.run(runningVersion: nil, files: f.files, statePath: f.state), .skippedNoVersion, "a build with no version")
+        expectEqual(PreUpgradeBackup.run(runningVersion: "dev", files: f.files, statePath: f.state), .skippedNoVersion, "not X.Y.Z")
+        expect(fsText(f.state) == nil, "nothing recorded for a dev build")
+        _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state)
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state), .notNeeded, "a downgrade copies nothing")
+        expect(fsText(f.state)?.contains("1.1.0") == true, "but records the version now running")
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 120)), .notNeeded, "returning to 1.2.0: its copies already exist and are kept")
+        let empty = graphicsTempDir()
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: [empty + "/shell-preferences.json"], statePath: empty + "/s.json"), .notNeeded, "a first install has nothing to copy")
+        expect(fsText(empty + "/s.json")?.contains("1.1.0") == true, "and records the version")
+    }
+
+    static func testShowFilePathsAreIsolated() {
+        expect(ShellHarness.isActive, "the harness is active")
+        for path in ShowFilePaths.tracked + [ShowFilePaths.statePath] {
+            expect(!path.hasPrefix(ShowFilePaths.realDirectory), "\(path) is not in the operator's folder")
+        }
+        expect(ShowFilePaths.isolationFailure(paths: ShowFilePaths.tracked + [ShowFilePaths.statePath],
+                                              realDirectory: ShowFilePaths.realDirectory) == nil, "isolated")
+        expect(ShowFilePaths.isolationFailure(paths: [ShowFilePaths.realDirectory + "/shell-preferences.json"],
+                                              realDirectory: ShowFilePaths.realDirectory) != nil,
+               "a real path is refused")
+        expect(ShowFilePaths.isolationFailure(paths: [ShowFilePaths.realDirectory + "/graphics/default.json"],
+                                              realDirectory: ShowFilePaths.realDirectory) != nil,
+               "a real graphics document is refused")
+        expectEqual(ShowFilePaths.supportDirectory, (ShellPrefs.path as NSString).deletingLastPathComponent,
+                    "state and copies sit beside the (temp) prefs file")
     }
 }

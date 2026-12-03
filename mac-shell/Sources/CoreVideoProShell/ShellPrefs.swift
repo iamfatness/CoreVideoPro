@@ -36,6 +36,13 @@ enum ShellHarness {
             print(failure)
             exit(3)
         }
+        let showFailure = ShowFilePaths.isolationFailure(
+            paths: ShowFilePaths.tracked + [ShowFilePaths.statePath], realDirectory: ShowFilePaths.realDirectory)
+        if let showFailure {
+            FileHandle.standardError.write(Data((showFailure + "\n").utf8))
+            print(showFailure)
+            exit(3)
+        }
     }
 }
 

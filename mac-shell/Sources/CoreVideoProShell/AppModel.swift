@@ -1059,11 +1059,26 @@ final class AppModel: ObservableObject {
     }
 
     private func restorePrefs() {
+        preUpgradeOutcome = PreUpgradeBackup.run(
+            runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+            files: ShowFilePaths.tracked, statePath: ShowFilePaths.statePath)
         let load = ShellPrefs.loadWithResult()
         applyRestoredPrefs(load.prefs)
         noteStartupFileLoad(settings: load, grades: sourceGrades.loadStatus)
+        if case .blocked(let notice) = preUpgradeOutcome {
+            startupFileNotices.append(notice)
+            ShellLog.write("prefs: pre-upgrade copy blocked")
+        }
         streamKey = StreamKeychain.load()
         srtPassphrase = StreamKeychain.load(account: StreamKeychain.srtPassphraseAccount)
+    }
+
+    private(set) var preUpgradeOutcome: PreUpgradeOutcome = .notNeeded
+    /// False only when the pre-upgrade copy failed: a migration must wait (none exists yet;
+    /// the first reader is C8's legacy-keyer migration).
+    var migrationsAllowed: Bool {
+        if case .blocked = preUpgradeOutcome { return false }
+        return true
     }
 
     /// Fills `startupFileNotices` for the one or two files that did not load cleanly
