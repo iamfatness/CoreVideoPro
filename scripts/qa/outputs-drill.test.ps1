@@ -1064,6 +1064,9 @@ Check 'GraphicsFtb collection deadline outlasts every receiver, at the minimum a
 }
 Remove-Item -LiteralPath $ftbTemp -Recurse -Force -ErrorAction SilentlyContinue
 
+# ---------------------------------------------------------------- -TileNamesOwnerCopy (its own file, sharing Check / Assert)
+. (Join-Path $PSScriptRoot 'outputs-drill-tilenames.test.ps1')
+
 # ---------------------------------------------------------------- verdict aggregation (Python)
 if (-not $SkipPython) {
   Check 'verdict aggregation + offline judge orchestration (test_outputs_drill.py)' {

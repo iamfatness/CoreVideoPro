@@ -1,0 +1,356 @@
+# Tests for the outputs drill's -TileNamesOwnerCopy mode (outputs-drill-tilenames-lib.ps1 / outputs-drill-tilenames.ps1).
+# Never launches the app, never joins a meeting and never reads the owner's real files: every "owner" here is a fake
+# %LOCALAPPDATA% tree in a temp folder with fake secrets. The end-to-end dry run runs the real script in a child PowerShell
+# with LOCALAPPDATA pointed at that fake tree (skipped with a note when D: is missing or CoreVideo Pro is running).
+# Dot-sourced by outputs-drill.test.ps1 (sharing its Check / Assert); also runs on its own:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill-tilenames.test.ps1
+$tnStandalone = -not (Get-Command Check -CommandType Function -ErrorAction SilentlyContinue)
+if ($tnStandalone) {
+  $ErrorActionPreference = 'Stop'
+  . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
+  $script:failures = 0; $script:cases = 0; $script:skipped = @()
+  function Check([string]$Name, [scriptblock]$Body) {
+    $script:cases++
+    try { & $Body; Write-Host "PASS  $Name" } catch { $script:failures++; Write-Host "FAIL  $Name :: $($_.Exception.Message)" -ForegroundColor Red }
+  }
+  function Assert($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+}
+. (Join-Path $PSScriptRoot 'outputs-drill-tilenames-lib.ps1')
+
+$tnTemp = Join-Path ([IO.Path]::GetTempPath()) ('tn-test-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $tnTemp
+$tnSecretKey = 'FAKE-RTMP-KEY-do-not-leak-7f3a'
+$tnSecretPass = 'FAKE-SRT-PASS-do-not-leak-91c2'
+
+function New-TnFakeOwner {
+  # A fake owner %LOCALAPPDATA% with the stores the Tiles scene needs, fake secrets, and a 3-byte "scene background".
+  param([Parameter(Mandatory)][string]$Root, [switch]$NoBackground, [switch]$NotAWall)
+  $app = Join-Path $Root 'CoreVideoPro'
+  foreach ($d in (Join-Path $app 'graphics\assets'), (Join-Path $app 'media\stinger'), (Join-Path $app 'media\.trash')) { $null = New-Item -ItemType Directory -Path $d -Force }
+  $gallery = if ($NotAWall) { $null } else { [ordered]@{ MembershipMode = 'routed'; AutoFill = $true; MaxTiles = 8; TileAspect = '9:16'; BoundMeetingId = '97682593786'
+      OmittedSourceIds = @('capture:screen:0'); ExcludedSourceIds = @(); ManualSlots = @(); NameEachTile = $false } }
+  $prefs = [ordered]@{ Version = 18; StreamRtmpEnabled = $true; StreamRtmpStreamKey = $tnSecretKey; StreamRtmpServerUrl = 'rtmp://a.example.invalid/live2'
+    StreamSrtEnabled = $true; StreamSrtPassphrase = $tnSecretPass; StreamSrtPort = '9000'; StreamHlsEnabled = $false; VirtualCameraEnabled = $true
+    NdiOutputEnabled = $true; StreamNdiEnabled = $false; StreamNdiGraphicsKeyEnabled = $true; StreamNdiProgramName = 'CoreVideo Pro Program'
+    IsoRecordingEnabled = $true; IsoRecordingSourceIds = @('zoom:1', 'zoom:2'); RecordingTargetFolder = 'D:\owner\recordings'; AudioMonitorVolume = 0.8
+    CustomScenes = @([ordered]@{ Id = 'custom-3356fc09'; Name = 'CoreVideo Tiles 2'; Layout = 'five-up'; DynamicGallery = $gallery; Routes = @() },
+                     [ordered]@{ Id = 'custom-18f11a5b'; Name = 'Solo'; Layout = 'host-focus'; DynamicGallery = $null; Routes = @() })
+    SceneNames = [ordered]@{ 'custom-3356fc09' = 'CoreVideo Tiles 2' }
+    SceneBackgroundAssetIds = $(if ($NoBackground) { [ordered]@{} } else { [ordered]@{ 'custom-3356fc09' = (Get-DrillMediaAssetId 'stinger/earth.mov') } })
+    SourceDisplayNames = [ordered]@{ 'zoom:1' = 'Pastor Dave' } }
+  Write-DrillJsonFile -Path (Join-Path $app 'production-output-preferences.json') -Value $prefs -Depth 20
+  $doc = [ordered]@{ schemaVersion = 3; showId = 'default'; playlist = @([ordered]@{ id = 'title'; kind = 'title' }, [ordered]@{ id = 'tile-names'; kind = 'tileNames'; templateId = '' })
+    tileNamesMigrated = $true; nameEachTileMigrated = $true; tileNamesRepaired = $true; tileNamesPlacementNormalized = $true }
+  Write-DrillJsonFile -Path (Join-Path $app ('graphics\' + $script:TnOwnerGraphicsBackup)) -Value $doc
+  Write-DrillJsonFile -Path (Join-Path $app 'graphics\default.json') -Value ([ordered]@{ schemaVersion = 3; showId = 'live-owner-doc' })
+  Set-Content -LiteralPath (Join-Path $app 'graphics\palette-default.json') -Value '{"version":1}' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'graphics\assets\aa.png') -Value 'png-a' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'graphics\assets\bb.jpg') -Value 'jpg-b' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'show-input-roster.json') -Value '{"Version":2,"Slots":[]}' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'sources-workspace.json') -Value '{"ShowType":true}' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'studio-layout.json') -Value '{"PreviewProgramSplitRatio":0.5}' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'zoom-oauth.json') -Value '{"RefreshToken":"owner-token"}' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'recent-meetings.json') -Value '[]' -Encoding ASCII
+  Set-Content -LiteralPath (Join-Path $app 'launch.log') -Value 'owner log' -Encoding ASCII
+  [IO.File]::WriteAllBytes((Join-Path $app 'media\stinger\earth.mov'), [byte[]](1, 2, 3))
+  [IO.File]::WriteAllBytes((Join-Path $app 'media\.trash\old.png'), [byte[]](9))
+  return $app
+}
+
+function Get-TnTreeStamps([string]$Root) {
+  $map = [ordered]@{}
+  foreach ($f in @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Sort-Object FullName)) { $map[$f.FullName] = Get-TnFileStamp -Path $f.FullName }
+  return $map
+}
+
+# ---------------------------------------------------------------- parameters and the build folder
+Check 'tile names: a dry run needs only an evidence folder on D:; a live run needs a staged build and the full meeting link' {
+  Assert (@(Test-TnParameters -Out 'D:\x' -DryRun $true -OwnerLocalAppData 'C:\Users\o\AppData\Local').Count -eq 0) 'dry run refused'
+  $live = @(Test-TnParameters -Out 'D:\x' -MeetingUrl $script:TnMeetingUrl -OwnerLocalAppData 'C:\Users\o\AppData\Local')
+  Assert ($live.Count -eq 1 -and $live[0] -match 'InstallRoot is required') ($live -join ';')
+  Assert (@(Test-TnParameters -Out 'D:\x' -InstallRoot 'C:\w\artifacts\releases\b\CoreVideoPro-Beta' -MeetingUrl $script:TnMeetingUrl -OwnerLocalAppData 'C:\Users\o\AppData\Local').Count -eq 0) 'valid live refused'
+  Assert (@(Test-TnParameters -Out 'C:\x' -DryRun $true).Count -eq 1) 'C: evidence accepted'
+  Assert (@(Test-TnParameters -Out 'D:\x' -InstallRoot 'C:\w\stage' -MeetingUrl 'https://myivi.zoom.us/j/8916561023' -OwnerLocalAppData 'C:\o').Count -eq 1) 'a link without pwd accepted'
+  Assert (@(Test-TnParameters -Out 'D:\x' -InstallRoot 'stage' -MeetingUrl $script:TnMeetingUrl).Count -eq 1) 'relative install root accepted'
+}
+Check 'tile names: the installed (old) app and the owner''s data folder are refused as the build' {
+  $installed = @(Test-TnParameters -Out 'D:\x' -InstallRoot 'C:\Users\o\AppData\Local\Programs\CoreVideoPro\beta-2026-12-02-8a460df' -MeetingUrl $script:TnMeetingUrl -OwnerLocalAppData 'C:\Users\o\AppData\Local')
+  Assert ($installed.Count -eq 1 -and $installed[0] -match 'installed \(old\) app') ($installed -join ';')
+  Assert (@(Test-TnParameters -Out 'D:\x' -InstallRoot 'C:\Users\o\AppData\Local\CoreVideoPro\app' -MeetingUrl $script:TnMeetingUrl -OwnerLocalAppData 'C:\Users\o\AppData\Local').Count -eq 1) 'owner data folder accepted'
+  # A dry run checks a given build too.
+  Assert (@(Test-TnParameters -Out 'D:\x' -InstallRoot 'C:\Users\o\AppData\Local\Programs\CoreVideoPro\x' -DryRun $true -OwnerLocalAppData 'C:\Users\o\AppData\Local').Count -eq 1) 'dry run accepted the installed app'
+}
+Check 'tile names: a staged folder without the media runtime is refused with the one command that fixes it' {
+  $stage = Join-Path $tnTemp 'stage'; $null = New-Item -ItemType Directory -Path (Join-Path $stage 'notices\ffmpeg') -Force
+  $p = @(Get-TnStageMediaRuntimeProblems -InstallRoot $stage)
+  Assert ($p.Count -eq 1 -and $p[0] -match 'Install-MediaRuntime\.ps1' -and $p[0] -match 'ffmpeg\.exe') ($p -join ';')
+  foreach ($f in 'notices\ffmpeg\download-provenance.txt', 'ffmpeg.exe', 'avcodec-62.dll', 'avformat-62.dll', 'avutil-60.dll', 'swscale-9.dll', 'swresample-6.dll') { Set-Content -LiteralPath (Join-Path $stage $f) -Value 'x' }
+  Assert (@(Get-TnStageMediaRuntimeProblems -InstallRoot $stage).Count -eq 0) 'complete stage refused'
+}
+
+# ---------------------------------------------------------------- the copy plan
+Check 'tile names: the copy plan takes the pre-upgrade show, scenes, roster, images and the Tiles scene background by its asset id' {
+  $owner = Join-Path $tnTemp 'plan-owner'; $app = New-TnFakeOwner -Root $owner
+  $out = Join-Path $tnTemp 'plan-out'; $profile = New-DrillIsolatedProfile -Out $out
+  $paths = Get-TnOwnerPaths -OwnerLocalAppData $owner
+  $plan = @(Get-TnCopyPlan -OwnerPaths $paths -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($paths.Preferences) | ConvertFrom-Json))
+  $roles = @($plan | ForEach-Object { $_.Role })
+  foreach ($r in 'graphics document (pre-upgrade)', 'production preferences (scenes, names, outputs)', 'show input roster', 'Sources workspace', 'Studio layout', 'graphics palette default') { Assert ($roles -contains $r) "missing $r" }
+  Assert (@($plan | Where-Object { $_.Role -eq 'graphics image' }).Count -eq 2) 'graphics images'
+  $doc = $plan | Where-Object { $_.Role -eq 'graphics document (pre-upgrade)' }
+  Assert ($doc.Source -like "*\$($script:TnOwnerGraphicsBackup)" -and $doc.Destination -eq $profile.GraphicsDocument) "$($doc.Source) -> $($doc.Destination)"
+  $bg = @($plan | Where-Object { $_.Role -like 'scene background*' })
+  Assert ($bg.Count -eq 1 -and $bg[0].Destination -eq (Join-Path $profile.MediaBinRoot 'stinger\earth.mov')) "background $($bg.Destination)"
+  Assert (@($plan | Where-Object { $_.Role -eq 'production preferences (scenes, names, outputs)' -and $_.Patched }).Count -eq 1) 'preferences not marked patched'
+  foreach ($row in $plan) { Assert ($row.Destination.StartsWith($out, [StringComparison]::OrdinalIgnoreCase)) "destination outside the evidence folder: $($row.Destination)" }
+}
+Check 'tile names: the copy plan refuses a missing scene, a scene that is not a wall, a missing background and a missing show' {
+  $out = Join-Path $tnTemp 'refuse-out'; $profile = New-DrillIsolatedProfile -Out $out
+  $o1 = Join-Path $tnTemp 'refuse-1'; $null = New-TnFakeOwner -Root $o1 -NotAWall; $p1 = Get-TnOwnerPaths -OwnerLocalAppData $o1
+  $threw = $null; try { $null = Get-TnCopyPlan -OwnerPaths $p1 -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($p1.Preferences) | ConvertFrom-Json) } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'not a Tiles wall') "not a wall: $threw"
+  $threw = $null; try { $null = Get-TnCopyPlan -OwnerPaths $p1 -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($p1.Preferences) | ConvertFrom-Json) -SceneId 'custom-nope' } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'not in the owner') "missing scene: $threw"
+  $o2 = Join-Path $tnTemp 'refuse-2'; $app2 = New-TnFakeOwner -Root $o2; Remove-Item -LiteralPath (Join-Path $app2 'media\stinger\earth.mov'); $p2 = Get-TnOwnerPaths -OwnerLocalAppData $o2
+  $threw = $null; try { $null = Get-TnCopyPlan -OwnerPaths $p2 -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($p2.Preferences) | ConvertFrom-Json) } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'not in the owner''s media bin') "missing background: $threw"
+  $o3 = Join-Path $tnTemp 'refuse-3'; $app3 = New-TnFakeOwner -Root $o3; Remove-Item -LiteralPath (Join-Path $app3 ('graphics\' + $script:TnOwnerGraphicsBackup)); $p3 = Get-TnOwnerPaths -OwnerLocalAppData $o3
+  $threw = $null; try { $null = Get-TnCopyPlan -OwnerPaths $p3 -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($p3.Preferences) | ConvertFrom-Json) } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'Owner file missing' -and $threw -match 'pre-upgrade') "missing show: $threw"
+  # A wall with no background needs no media file.
+  $o4 = Join-Path $tnTemp 'refuse-4'; $null = New-TnFakeOwner -Root $o4 -NoBackground; $p4 = Get-TnOwnerPaths -OwnerLocalAppData $o4
+  $plan4 = @(Get-TnCopyPlan -OwnerPaths $p4 -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($p4.Preferences) | ConvertFrom-Json))
+  Assert (-not @($plan4 | Where-Object { $_.Role -like 'scene background*' }).Count) 'background planned without one'
+}
+
+# ---------------------------------------------------------------- the copy, the patch, the hashes
+Check 'tile names: the copy leaves every owner file byte-identical, copies are hash-identical, and no stream credential reaches the evidence' {
+  $owner = Join-Path $tnTemp 'copy-owner'; $app = New-TnFakeOwner -Root $owner
+  $tree = Get-TnTreeStamps $owner
+  $out = Join-Path $tnTemp 'copy-out'; $profile = New-DrillIsolatedProfile -Out $out
+  $paths = Get-TnOwnerPaths -OwnerLocalAppData $owner
+  $plan = @(Get-TnCopyPlan -OwnerPaths $paths -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($paths.Preferences) | ConvertFrom-Json))
+  $before = Get-TnOwnerStamps -Plan $plan -OwnerApp $app
+  $copy = Copy-TnOwnerShow -Plan $plan -Stamps $before -RecordingFolder (Join-Path $out 'recordings') -Out $out
+  foreach ($r in $copy.Records) { if (-not $r.patched) { Assert ($r.copyStamp -eq $r.sourceStamp) "copy differs: $($r.role)" } }
+  $after = Get-TnTreeStamps $owner
+  Assert (($tree.Keys | ForEach-Object { "$_=$($tree[$_])" }) -join '|' -ceq (($after.Keys | ForEach-Object { "$_=$($after[$_])" }) -join '|')) 'the owner tree changed'
+  Assert (@(Compare-TnOwnerStamps -Before $before -After (Get-TnOwnerStamps -Plan $plan -OwnerApp $app)).Count -eq 0) 'stamps differ'
+  foreach ($f in @(Get-ChildItem -LiteralPath $out -Recurse -File)) {
+    $text = [IO.File]::ReadAllText($f.FullName)
+    Assert (-not $text.Contains($tnSecretKey) -and -not $text.Contains($tnSecretPass)) "a stream credential is in $($f.FullName)"
+  }
+  $p = [IO.File]::ReadAllText($profile.PreferencesPath) | ConvertFrom-Json
+  Assert ($p.StreamRtmpEnabled -eq $false -and $p.StreamRtmpStreamKey -eq '' -and $p.StreamSrtEnabled -eq $false -and $p.StreamSrtPassphrase -eq '') 'streams not off / secrets not blank'
+  Assert ($p.VirtualCameraEnabled -eq $false -and $p.NdiOutputEnabled -eq $false -and $p.StreamNdiGraphicsKeyEnabled -eq $false -and $p.IsoRecordingEnabled -eq $false) 'camera / NDI / ISO not off'
+  Assert ($p.StreamNdiProgramName -eq $script:TnNdiProgramName -and $p.RecordingTargetFolder -eq (Join-Path $out 'recordings')) 'NDI name or recording folder'
+  Assert ($p.StreamRtmpServerUrl -eq 'rtmp://a.example.invalid/live2' -and $p.StreamSrtPort -eq '9000' -and $p.AudioMonitorVolume -eq 0.8) 'unrelated settings changed'
+  Assert ((@($p.CustomScenes)[0].DynamicGallery.TileAspect) -eq '9:16' -and $p.SourceDisplayNames.'zoom:1' -eq 'Pastor Dave') 'scene or names lost'
+  Assert ((@($copy.Patch.Scrubbed) -join ',') -eq 'StreamRtmpStreamKey,StreamSrtPassphrase') "scrubbed: $(@($copy.Patch.Scrubbed) -join ',')"
+  Assert (@(Test-DrillPreferencesApplied -Path $profile.PreferencesPath -Expected $copy.Patch.Expected).Count -eq 0) 'the expected patch does not match the written copy'
+  Assert ([IO.File]::ReadAllText($profile.GraphicsDocument).Contains('"tileNames"')) 'the pre-upgrade show is not the profile''s graphics document'
+  # The copy keeps the relative path, so the asset id the scene names resolves in the isolated bin too.
+  $isolatedAsset = Find-TnMediaAsset -Root $profile.MediaBinRoot -AssetId (Get-DrillMediaAssetId 'stinger/earth.mov')
+  Assert ($isolatedAsset -and $isolatedAsset.RelativePath -eq 'stinger/earth.mov') 'the scene background id does not resolve in the isolated bin'
+  # A second copy into the same profile is refused (never overwrite).
+  $threw = $null; try { $null = Copy-TnOwnerShow -Plan $plan -Stamps $before -RecordingFolder (Join-Path $out 'recordings') -Out $out } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'Refusing to overwrite') "second copy: $threw"
+}
+Check 'tile names: an owner file that changes between hash and copy, or after, is caught' {
+  $owner = Join-Path $tnTemp 'change-owner'; $app = New-TnFakeOwner -Root $owner
+  $out = Join-Path $tnTemp 'change-out'; $profile = New-DrillIsolatedProfile -Out $out
+  $paths = Get-TnOwnerPaths -OwnerLocalAppData $owner
+  $plan = @(Get-TnCopyPlan -OwnerPaths $paths -IsolatedProfile $profile -OwnerPreferences ([IO.File]::ReadAllText($paths.Preferences) | ConvertFrom-Json))
+  $before = Get-TnOwnerStamps -Plan $plan -OwnerApp $app
+  Set-Content -LiteralPath $paths.Roster -Value '{"Version":2,"Slots":[{}]}' -Encoding ASCII
+  $threw = $null; try { $null = Copy-TnOwnerShow -Plan $plan -Stamps $before -RecordingFolder (Join-Path $out 'r') -Out $out } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'does not match the source') "changed source copied: $threw"
+  Set-Content -LiteralPath (Join-Path $app 'zoom-oauth.json') -Value '{"RefreshToken":"rotated"}' -Encoding ASCII
+  Remove-Item -LiteralPath (Join-Path $app 'recent-meetings.json')
+  $changes = @(Compare-TnOwnerStamps -Before $before -After (Get-TnOwnerStamps -Plan $plan -OwnerApp $app))
+  Assert ($changes -contains "changed $($paths.Roster)") ($changes -join ';')
+  Assert ($changes -contains "changed $(Join-Path $app 'zoom-oauth.json')") 'sentinel change missed'
+  Assert ($changes -contains "removed $(Join-Path $app 'recent-meetings.json')") 'removal missed'
+}
+Check 'tile names: a preferences copy that would change a JSON type is refused (the app would discard it)' {
+  $text = '{"StreamRtmpEnabled":"true","CustomScenes":[]}'
+  $threw = $null; try { $null = ConvertTo-TnIsolatedPreferences -Text $text -RecordingFolder 'D:\r' } catch { $threw = $_.Exception.Message }
+  Assert ($threw -match 'changes JSON types' -and $threw -match 'StreamRtmpEnabled') "kind change accepted: $threw"
+  $ok = ConvertTo-TnIsolatedPreferences -Text '{"Version":18,"CustomScenes":[{"Id":"a"}]}' -RecordingFolder 'D:\r'
+  Assert ($ok.Scrubbed.Count -eq 0 -and ($ok.Json | ConvertFrom-Json).StreamNdiProgramName -eq $script:TnNdiProgramName) 'missing fields not added'
+}
+
+# ---------------------------------------------------------------- the launch environment
+Check 'tile names: the launch is isolated, uses the drill''s sign-in, the copied show, and no QA counter bands' {
+  $out = Join-Path $tnTemp 'env-out'; $profile = New-DrillIsolatedProfile -Out $out
+  $values = Get-TnLaunchEnvironment -Out $out -IsolatedProfile $profile -ZoomTokenPath 'D:\CoreVideo-QA\drill-credentials\zoom-oauth.json'
+  foreach ($name in 'COREVIDEO_QA_PROGRAM_COUNTER', 'COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_DELIVERY_TRACE', 'COREVIDEO_DELIVERY_TRACE_PATH') { Assert (-not $values.Contains($name)) "$name set" }
+  Assert ($values.COREVIDEO_GRAPHICS_DOCUMENT_PATH -eq $profile.GraphicsDocument) 'graphics document'
+  Assert ($values.COREVIDEO_GRAPHICS_ASSET_ROOT -eq (Split-Path -Parent $profile.GraphicsDocument)) 'asset root is not the graphics folder (images live in <root>\assets)'
+  Assert ($values.COREVIDEO_ZOOM_TOKEN_PATH -eq 'D:\CoreVideo-QA\drill-credentials\zoom-oauth.json') 'token'
+  foreach ($k in @($values.Keys)) { Assert ($script:DrillLaunchEnvironmentNames -contains $k) "$k is not restored after the launch" }
+  $iso = @(Test-DrillOwnerDataIsolation -Environment $values -Out $out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+  Assert ($iso.Count -eq 0) ($iso -join '; ')
+  $bad = Get-TnLaunchEnvironment -Out $out -IsolatedProfile $profile -ZoomTokenPath (Join-Path $env:LOCALAPPDATA 'CoreVideoPro\zoom-oauth.json')
+  Assert (@(Test-DrillOwnerDataIsolation -Environment $bad -Out $out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA).Count -eq 1) 'the owner''s token was accepted'
+}
+
+# ---------------------------------------------------------------- the upgrade decision
+Check 'tile names: the upgrade decision is read from launch.log, failures and refusals included' {
+  $log = @('[2026-12-03T01:00:00] shell: started', '[2026-12-03T01:00:01] graphics: solo names: CoreVideo Tiles 2: names on (All except, follows every cut)',
+    '[2026-12-03T01:00:01] graphics: Tile names repair: nothing to repair', '[2026-12-03T01:00:02] graphics: press Show') -join "`r`n"
+  $d = Get-TnUpgradeDecision $log
+  Assert ($d.SoloNamesRan -and @($d.Lines).Count -eq 2 -and @($d.Problems).Count -eq 0) "lines $(@($d.Lines).Count) problems $(@($d.Problems).Count)"
+  $f = Get-TnUpgradeDecision ($log + "`r`n[x] graphics: solo names failed: disk full")
+  Assert (@($f.Problems).Count -eq 1) 'failure missed'
+  $r = Get-TnUpgradeDecision '[x] graphics: solo names: not run: this console is a read-only host of a running show.'
+  Assert (@($r.Problems).Count -eq 1) 'refusal missed'
+  Assert (-not (Get-TnUpgradeDecision '').SoloNamesRan) 'empty log ran'
+}
+Check 'tile names: a cut into the scene enters the row exactly as TileNamesSceneMigration.Tied says' {
+  $doc = { param($ties) [pscustomobject]@{ playlist = @([pscustomobject]@{ id = 'tile-names'; kind = 'tileNames'; sceneTies = $ties }) } }
+  Assert (-not (Test-TnSceneTied -Document (& $doc $null) -SceneId 's1')) 'untied row enters'
+  Assert (Test-TnSceneTied -Document (& $doc ([pscustomobject]@{ mode = 'except'; scenes = @() })) -SceneId 's1') 'All except nothing does not enter'
+  Assert (-not (Test-TnSceneTied -Document (& $doc ([pscustomobject]@{ mode = 'except'; scenes = @([pscustomobject]@{ sceneId = 's1'; sceneName = 'Wall' }) })) -SceneId 's1')) 'excluded wall enters'
+  Assert (Test-TnSceneTied -Document (& $doc ([pscustomobject]@{ mode = 'only'; scenes = @([pscustomobject]@{ sceneId = 's1'; sceneName = 'Wall' }) })) -SceneId 's1') 'only-listed does not enter'
+  Assert (-not (Test-TnSceneTied -Document (& $doc ([pscustomobject]@{ mode = 'only'; scenes = @([pscustomobject]@{ sceneId = 's2'; sceneName = 'x' }) })) -SceneId 's1')) 'only-other enters'
+  Assert (-not (Test-TnSceneTied -Document ([pscustomobject]@{ playlist = @() }) -SceneId 's1')) 'no row enters'
+}
+
+# ---------------------------------------------------------------- plates, people and verdicts
+$tnSnapshot = {
+  param([object[]]$Instances, [object[]]$Participants = @())
+  [pscustomobject]@{ graphics = [pscustomobject]@{ instances = $Instances }; participants = $Participants; programBlackout = $false; programBlackoutOpacity = 0 }
+}
+$tnPlate = {
+  param([string]$Hex, [string]$State, [string]$Variant, $Scale, [bool]$Drawn, [double]$Revision = 3, [string]$Row = 'tile-names')
+  $tile = [ordered]@{ compactTemplateId = 'x-tile-name-compact'; state = $State; variant = $Variant; drawn = $Drawn; asideFor = '' }
+  if ($null -ne $Scale) { $tile.scale = $Scale }
+  [pscustomobject]@{ instanceId = "playlist-$Row-$Hex"; sourceId = "zoom:$Hex"; visibility = 'on-air'; programRevision = $Revision; tile = [pscustomobject]$tile }
+}
+Check 'tile names: plates are this row''s per-person instances only, with variant, scale and drawn' {
+  $s = & $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'compact-scaled' 0.62 $true), (& $tnPlate 'bbbbbbbbbbbb' 'too-small' '' $null $false),
+    (& $tnPlate 'cccccccccccc' 'shown' 'full' $null $true 3 'tile-names-copy'), [pscustomobject]@{ instanceId = 'playlist-title'; programRevision = 2; visibility = 'on-air' })
+  $p = @(Get-TnPlates $s 'tile-names')
+  Assert ($p.Count -eq 2) "plates $($p.Count) (a copied row or the title counted)"
+  Assert ($p[0].variant -eq 'compact-scaled' -and $p[0].scale -eq 0.62 -and $p[0].drawn -and $p[0].onProgram) 'first plate'
+  Assert ($p[1].state -eq 'too-small' -and $null -eq $p[1].scale -and -not $p[1].drawn) 'second plate'
+}
+Check 'tile names: a shown step passes only with plates drawn and no name missing from a tile' {
+  $ok = @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'compact-scaled' 0.5 $true), (& $tnPlate 'dddddddddddd' 'not-in-scene' '' $null $false))) 'tile-names')
+  Assert ((Get-TnPlatesVerdict -Plates $ok -Expect 'shown' -EligibleCount 2).Result -eq 'PASS') 'drawn plates failed'
+  $small = @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'compact' $null $true), (& $tnPlate 'bbbbbbbbbbbb' 'too-small' '' $null $false))) 'tile-names')
+  $v = Get-TnPlatesVerdict -Plates $small -Expect 'shown' -EligibleCount 2
+  Assert ($v.Result -eq 'FAIL' -and $v.Detail -match 'too small') "a missing name passed: $($v.Detail)"
+  $stalled = @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'full' $null $false))) 'tile-names')
+  Assert ((Get-TnPlatesVerdict -Plates $stalled -Expect 'shown' -EligibleCount 1).Result -eq 'FAIL') 'shown-but-not-drawn passed'
+  Assert ((Get-TnPlatesVerdict -Plates @() -Expect 'shown' -EligibleCount 1).Result -eq 'FAIL') 'no plates passed with someone to name'
+  $nobody = Get-TnPlatesVerdict -Plates @() -Expect 'shown' -EligibleCount 0
+  Assert ($nobody.Result -eq 'NOT JUDGED' -and $nobody.Detail -match 'nobody to name') "nobody to name: $($nobody.Result)"
+}
+Check 'tile names: a hidden step passes only with no plate drawn' {
+  $drawn = @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'full' $null $true))) 'tile-names')
+  Assert ((Get-TnPlatesVerdict -Plates $drawn -Expect 'hidden' -EligibleCount 1).Result -eq 'FAIL') 'a drawn plate passed hidden'
+  $gone = @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'full' $null $false 0))) 'tile-names')
+  Assert ((Get-TnPlatesVerdict -Plates $gone -Expect 'hidden' -EligibleCount 1).Result -eq 'PASS') 'hidden failed'
+  Assert ((Get-TnPlatesVerdict -Plates @() -Expect 'hidden' -EligibleCount 0).Result -eq 'PASS') 'empty hidden failed'
+}
+Check 'tile names: people come from the snapshot roster; the drill''s own video and video-off people cannot be named' {
+  $s = & $tnSnapshot @() @([pscustomobject]@{ id = '1'; name = 'CVP Drill'; videoOn = $true; isMe = $true }, [pscustomobject]@{ id = '2'; name = 'Owner phone'; videoOn = $true },
+    [pscustomobject]@{ id = '3'; name = 'Audio only'; videoOn = $false }, [pscustomobject]@{ id = '4'; name = 'Self by is_me'; videoOn = $true; is_me = $true })
+  $people = @(Get-TnPeople $s)
+  Assert ($people.Count -eq 4 -and $people[0].isMe -and $people[3].isMe) 'isMe / is_me'
+  $eligible = @(Get-TnEligiblePeople $people)
+  Assert ($eligible.Count -eq 1 -and $eligible[0].name -eq 'Owner phone') "eligible: $(($eligible | ForEach-Object { $_.name }) -join ',')"
+  Assert (@(Get-TnPeople ([pscustomobject]@{})).Count -eq 0) 'no roster'
+}
+Check 'tile names: Fade to black passes only black at full opacity over drawn names' {
+  $black = [pscustomobject]@{ programBlackout = $true; programBlackoutOpacity = 1 }
+  Assert ((Get-TnFtbVerdict -Snapshot $black -Shot ([pscustomobject]@{ maxLuma = 16.0 }) -PlatesDrawnBefore 2).Result -eq 'PASS') 'black failed'
+  $leak = Get-TnFtbVerdict -Snapshot $black -Shot ([pscustomobject]@{ maxLuma = 41.2 }) -PlatesDrawnBefore 2
+  Assert ($leak.Result -eq 'FAIL' -and $leak.Detail -match 'not black') "a leak passed: $($leak.Detail)"
+  Assert ((Get-TnFtbVerdict -Snapshot ([pscustomobject]@{ programBlackout = $true; programBlackoutOpacity = 0.5 }) -Shot ([pscustomobject]@{ maxLuma = 16 }) -PlatesDrawnBefore 2).Result -eq 'FAIL') 'half opacity passed'
+  Assert ((Get-TnFtbVerdict -Snapshot $black -Shot ([pscustomobject]@{ maxLuma = $null; error = 'no frame' }) -PlatesDrawnBefore 2).Result -eq 'FAIL') 'no screenshot passed'
+  Assert ((Get-TnFtbVerdict -Snapshot $black -Shot ([pscustomobject]@{ maxLuma = 16 }) -PlatesDrawnBefore 0).Result -eq 'NOT JUDGED') 'black over nothing passed'
+}
+Check 'tile names: overall is PASS only with every step passing and the owner''s files untouched' {
+  $pass = @([pscustomobject]@{ result = 'PASS' }, [pscustomobject]@{ result = 'PASS' })
+  Assert ((Get-TnOverall -Steps $pass -OwnerUnchanged $true) -eq 'PASS') 'pass'
+  Assert ((Get-TnOverall -Steps $pass -OwnerUnchanged $false) -eq 'FAIL') 'owner change passed'
+  Assert ((Get-TnOverall -Steps ($pass + [pscustomobject]@{ result = 'NOT JUDGED' }) -OwnerUnchanged $true) -eq 'NOT JUDGED') 'not judged passed'
+  Assert ((Get-TnOverall -Steps ($pass + [pscustomobject]@{ result = 'NOT JUDGED' } + [pscustomobject]@{ result = 'FAIL' }) -OwnerUnchanged $true) -eq 'FAIL') 'fail hidden'
+  Assert ((Get-TnOverall -Steps @() -OwnerUnchanged $true) -eq 'NOT JUDGED') 'no steps passed'
+}
+Check 'tile names: summary.md names the build, the owner check, the people and every step with its screenshot' {
+  $ctx = [ordered]@{ mode = 'live'; startedUtc = 'now'; out = 'D:\e'; installRoot = 'C:\w\stage'; shellSha256 = 'AB'; nativeSha256 = 'CD'; graphicsSource = 'C:\o\g.bak'
+    sceneId = 's1'; sceneName = 'CoreVideo Tiles 2'; meeting = 'https://x.zoom.us/j/1?pwd=<redacted>'; ownerFilesChecked = 12
+    upgrade = [pscustomobject]@{ Lines = @('graphics: solo names: on') }; people = @([pscustomobject]@{ name = 'a'; videoOn = $true; isMe = $false }); notes = @('n1') }
+  $steps = @([pscustomobject]@{ name = 'cut'; result = 'PASS'; detail = 'a|b'; screenshot = 'screenshots\01-cut.png' }, [pscustomobject]@{ name = 'ftb'; result = 'FAIL'; detail = 'leak'; screenshot = $null })
+  $md = New-TnSummaryMarkdown -Context $ctx -Steps $steps -OwnerChanges @() -Overall 'FAIL'
+  foreach ($want in '**Overall: FAIL**', '`C:\w\stage`', 'PASS: every copied owner file', '1 eligible', '| 1 | cut | PASS | a\|b | [01-cut.png](screenshots/01-cut.png) |', '| 2 | ftb | FAIL | leak |  |', 'graphics: solo names: on', '- n1') {
+    Assert ($md.Contains($want)) "summary lacks: $want"
+  }
+  $changed = New-TnSummaryMarkdown -Context $ctx -Steps $steps -OwnerChanges @('changed C:\o\zoom-oauth.json') -Overall 'FAIL'
+  Assert ($changed.Contains('FAIL: the owner''s files changed') -and $changed.Contains('- changed C:\o\zoom-oauth.json')) 'owner change not loud'
+}
+
+# ---------------------------------------------------------------- the drill's switch and the screenshot tool
+Check 'tile names: outputs-drill.ps1 dispatches -TileNamesOwnerCopy and refuses -DryRun alone' {
+  $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
+  Assert ($text -match '\[switch\]\$TileNamesOwnerCopy' -and $text -match "outputs-drill-tilenames\.ps1") 'no dispatch'
+  $ErrorActionPreference = 'Continue'
+  $output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'outputs-drill.ps1') -DryRun 2>&1 | Out-String
+  $code = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+  Assert ($code -ne 0 -and $output -match 'only used with -TileNamesOwnerCopy') "exit $code : $output"
+}
+Check 'tile names: ndi-snapshot.py writes a correct PNG and measures luma (test_ndi_snapshot.py)' {
+  $python = (Get-Command python -ErrorAction Stop).Source
+  $ErrorActionPreference = 'Continue'
+  $output = & $python -W ignore (Join-Path $PSScriptRoot 'test_ndi_snapshot.py') 2>&1 | Out-String
+  $code = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+  if ($code -ne 0) { throw $output }
+}
+
+# ---------------------------------------------------------------- end to end: the real script, dry run, on a fake owner
+$tnDrive = Test-Path -LiteralPath 'D:\'
+$tnRunning = @(Get-Process CoreVideoPro.WinUI, corevideo-native, corevideo-zoom-engine -ErrorAction SilentlyContinue).Count
+if (-not $tnDrive) { $script:skipped += 'tile names dry run end to end: no D: drive (evidence must be on D:)' }
+elseif ($tnRunning) { $script:skipped += 'tile names dry run end to end: CoreVideo Pro is running (the mode refuses to run beside it)' }
+else {
+  Check 'tile names: the dry run copies and hashes a (fake) owner show, leaves it untouched and writes summary.md without launching' {
+    $owner = Join-Path $tnTemp 'e2e-owner\Local'; $app = New-TnFakeOwner -Root $owner
+    $tree = Get-TnTreeStamps $owner
+    $out = Join-Path 'D:\CoreVideo-QA\test-tmp' ('tn-e2e-' + [Guid]::NewGuid().ToString('N'))
+    try {
+      $saved = $env:LOCALAPPDATA
+      $env:LOCALAPPDATA = $owner   # the child inherits the fake owner; the real one is never read
+      try {
+        $ErrorActionPreference = 'Continue'
+        $output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'outputs-drill.ps1') -TileNamesOwnerCopy -DryRun -Out $out 2>&1 | Out-String
+        $code = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+      } finally { $env:LOCALAPPDATA = $saved }
+      $after = Get-TnTreeStamps $owner
+      Assert (($tree.Keys | ForEach-Object { "$_=$($tree[$_])" }) -join '|' -ceq (($after.Keys | ForEach-Object { "$_=$($after[$_])" }) -join '|')) 'the fake owner tree changed'
+      Assert (Test-Path -LiteralPath (Join-Path $out 'summary.md')) "no summary.md (exit $code): $output"
+      $result = [IO.File]::ReadAllText((Join-Path $out 'tilenames-result.json')) | ConvertFrom-Json
+      Assert ($result.ownerCheck.checked -and $result.ownerCheck.unchanged) 'owner check not run or not clean'
+      Assert ((@($result.steps | ForEach-Object { $_.name }) -join ',') -eq 'owner show copied,isolation guard') "steps: $(@($result.steps | ForEach-Object { $_.name }) -join ',')"
+      Assert (@($result.steps | Where-Object { $_.result -ne 'PASS' }).Count -eq 0) 'a setup step failed'
+      Assert (-not (Test-Path -LiteralPath (Join-Path $out 'launch.json'))) 'the dry run launched something'
+      Assert ($code -eq 0) "dry run exit $code (overall $($result.overall)): $output"
+      Assert (Test-Path -LiteralPath (Join-Path $out 'profile\LocalAppData\CoreVideoPro\media\stinger\earth.mov')) 'scene background not copied'
+      foreach ($f in @(Get-ChildItem -LiteralPath $out -Recurse -File)) {
+        $text = [IO.File]::ReadAllText($f.FullName)
+        Assert (-not $text.Contains($tnSecretKey) -and -not $text.Contains($tnSecretPass)) "a stream credential is in $($f.FullName)"
+      }
+    } finally { if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue } }
+  }
+}
+Remove-Item -LiteralPath $tnTemp -Recurse -Force -ErrorAction SilentlyContinue
+
+if ($tnStandalone) {
+  foreach ($s in $script:skipped) { Write-Host "SKIP  $s" -ForegroundColor Yellow }
+  Write-Host "`n$($script:cases - $script:failures)/$($script:cases) passed$(if ($script:skipped.Count) { ", $($script:skipped.Count) skipped" })"
+  if ($script:failures) { exit 1 }
+  exit 0
+}

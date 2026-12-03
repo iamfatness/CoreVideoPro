@@ -72,6 +72,16 @@
   joins the per-frame identity judgment, and every output is judged under
   Fade to black by graphics-ftb-verdict.py (outputs-drill-judge.py).
 
+  -TileNamesOwnerCopy (owner requirement 2026-12-03) is a separate mode, run by
+  outputs-drill-tilenames.ps1: a worktree build's staged app folder (-InstallRoot,
+  never the installed app) on a read-only COPY of the owner's show (the
+  pre-upgrade graphics document, scenes, Show Inputs, names, the Tiles scene's
+  background), hashed before and after, joins the CVP Soak test meeting with the
+  drill's own Zoom sign-in and goes through the owner's Tile names steps with an
+  NDI Program screenshot and a PASS / FAIL / NOT JUDGED per step (summary.md).
+  -DryRun stops after the copy, hashes and isolation guard. No output is
+  recorded or streamed and nothing is judged per frame in that mode.
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -Seconds 1800
 #>
@@ -92,10 +102,23 @@ param(
   # Fix round 3: the drill's own Zoom sign-in (never the owner's). -SignInZoom opens the isolated app once so the
   # owner can sign the drill in to Zoom by hand; no output starts and nothing is judged.
   [switch]$SignInZoom,
-  [string]$ZoomCredentialFolder = 'D:\CoreVideo-QA\drill-credentials'
+  [string]$ZoomCredentialFolder = 'D:\CoreVideo-QA\drill-credentials',
+  # The owner's Tile names steps on a copy of the owner's show (outputs-drill-tilenames.ps1); -DryRun only with it.
+  [switch]$TileNamesOwnerCopy,
+  [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
+if ($DryRun -and -not $TileNamesOwnerCopy) { throw '-DryRun is only used with -TileNamesOwnerCopy.' }
+if ($TileNamesOwnerCopy) {
+  # Its own flow end to end: none of the outputs drill's recording, ISO, stream or camera steps run.
+  $tileNamesArgs = @{ ZoomCredentialFolder = $ZoomCredentialFolder; DryRun = $DryRun }
+  if ($PSBoundParameters.ContainsKey('Out')) { $tileNamesArgs.Out = $Out }
+  if ($InstallRoot) { $tileNamesArgs.InstallRoot = $InstallRoot }
+  if ($MeetingUrl) { $tileNamesArgs.MeetingUrl = $MeetingUrl }
+  & (Join-Path $PSScriptRoot 'outputs-drill-tilenames.ps1') @tileNamesArgs
+  exit $LASTEXITCODE
+}
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $api = 'http://127.0.0.1:8011'
 

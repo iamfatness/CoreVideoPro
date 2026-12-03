@@ -468,12 +468,85 @@ unverified:
 - the sender timestamp jitter;
 - the 125 s setup allowance (the coverage check refuses a run that exceeds it before any graphics action).
 
+## `-TileNamesOwnerCopy`: the owner's Tile names steps on a copy of the owner's show
+
+Owner requirement 2026-12-03. The 1.3.0 beta passed every headless case on fake shows and failed the owner's first
+try: cut to the Tiles scene "CoreVideo Tiles 2", press Tile names, nothing appeared. Before any installer, this mode
+runs a separate copy of the new build on a copy of the owner's show in a real meeting, with screenshots.
+
+```powershell
+# Setup only: copy, patch, hashes, isolation guard. No launch, no meeting.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -TileNamesOwnerCopy -DryRun
+# Live: a worktree build's staged app folder (scripts\package-alpha.ps1), never the installed app.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -TileNamesOwnerCopy -InstallRoot <worktree>\artifacts\releases\<id>\CoreVideoPro-Beta
+```
+
+`outputs-drill-tilenames.ps1` runs the mode; its helpers are in `outputs-drill-tilenames-lib.ps1`.
+
+**The copy.** Every source is read, never written:
+- the pre-upgrade graphics document `graphics\default.json.pre-solo-names-20261202210308.bak`, copied as the profile's
+  `default.json` so that the upgrade runs live;
+- `palette-default.json` and `graphics\assets\*`;
+- the production preferences, which hold the scenes (`CustomScenes`, `SceneNames`, `SceneBackgroundAssetIds`) and the
+  Sources names;
+- `show-input-roster.json`, `sources-workspace.json` and `studio-layout.json`;
+- the Tiles scene's background from the media bin. It is found by its asset id and keeps its relative path, so the id
+  still resolves.
+
+Each source is hashed before and after the run, together with sentinels: the live `graphics\default.json`,
+`zoom-oauth.json`, `recent-meetings.json` and `launch.log`. Any difference fails the run.
+
+The preferences are patched in memory and written into the profile:
+- RTMP, SRT and HLS off; the stream key and the SRT passphrase are blanked, so no stream credential reaches the
+  evidence;
+- virtual camera off (its registered DLL belongs to the installed app);
+- NDI off, named `CoreVideo Tile names drill`; the run turns it on;
+- ISO off.
+
+The app's own serializer loads the patched copy.
+
+**The launch.** The drill's isolated profile and owner-data guard apply, the drill's own Zoom sign-in is used, and the
+mode refuses to start while CoreVideo Pro is running. The QA counter and delivery trace are off, so the screenshots
+show what the owner sees. The graphics asset root is the profile's graphics folder, the shell's own layout. The mode
+refuses an `-InstallRoot` inside `%LOCALAPPDATA%\Programs\CoreVideoPro` or the owner's data folder. It also refuses a
+staged folder without FFmpeg: the launcher would run `Install-MediaRuntime.ps1` and pause, hidden.
+
+**The steps.** The run goes through these in order:
+1. Upgrade decision: the upgrade's `launch.log` lines, and the upgraded document must tie Tile names to the scene.
+2. Join the meeting and turn the engine on.
+3. Wait up to `-ParticipantWaitSeconds` (180) for camera-on participants.
+4. Cut: `scene.select`, then `transport.take`.
+5. Press Tile names: `graphics.row.toggle`, the rail button's own action.
+6. Names off, then on: `scene.tiles.names.set false` / `true`.
+7. Rail hide, then rail show.
+8. FTB on, then FTB off.
+
+Each step saves `screenshots\NN-step.png` (NDI Program, `ndi-snapshot.py`), a `tile-plates.ndjson` line (each plate's
+`state`, `variant`, `scale` and `drawn`, plus the people) and `steps\NN-step.graphics.json`. The run writes
+`summary.md` and `tilenames-result.json`.
+
+A shown step passes only when plates are drawn and no plate on Program is `too-small` or shown but not drawn. A press
+while the names are already up from the cut is a Hide; it is recorded as such, never excused. FTB passes only when
+the blackout is at full opacity, the screenshot's maximum luma is 18 or less, and plates were drawn just before.
+
+**Who can be named.** The Tiles wall fills from people with video on who are in an in-show Show Input slot (routed
+mode). In a meeting, auto-assign fills those slots. The drill's own participant never gets a plate (`is_me`). With
+nobody else on camera, a step that expects names is NOT JUDGED, never PASS. Someone must join the test meeting with a
+camera on: three or more people for narrow tiles.
+
+**Not yet proven.** The mode has not run live. Phase 1 (2026-12-03) ran the tests and a dry run on the owner's real
+show: 12 files copied, the owner's files unchanged, the patched preferences loaded by the app's serializer.
+
 ## Tests
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.test.ps1
 python scripts\qa\test_outputs_drill.py
 ```
+
+The tile names tests are in `outputs-drill-tilenames.test.ps1`. `outputs-drill.test.ps1` dot-sources them; they also
+run standalone. They use fake owner trees with fake secrets and end with a real dry run of the script, with
+`LOCALAPPDATA` pointed at a fake owner. `test_ndi_snapshot.py` covers the PNG writer and the luma measure.
 
 The PowerShell test covers:
 - Parameters and the workload plan.
