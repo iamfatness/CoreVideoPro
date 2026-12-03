@@ -184,7 +184,7 @@ extension ShellTests {
         expectEqual(profile?["fps"] as? Int, 60, "and the canvas fps, not 30")
         expectEqual(profile?["codec"] as? String, "h264", "under the key the core reads (codec)")
         let rtmp = (start["destinationSettings"] as? [JSONObject])?.first
-        expectEqual(rtmp?["fps"] as? Int, 30, "the stream itself stays at the destination's 30 fps")
+        expectEqual(rtmp?["fps"] as? Int, 30, "the default stream rate is 30")
 
         // Labels show what the core renders, never the shell's setting.
         expectEqual(model.coreCanvasLabel, "\u{2014}", "no core yet: no claim")

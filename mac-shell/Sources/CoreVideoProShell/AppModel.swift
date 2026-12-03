@@ -729,16 +729,29 @@ final class AppModel: ObservableObject {
             // silently restarted the destination with half-typed settings.
             if streamingDesired {
                 liveStreamDestinations = (streamConfig, streamSecrets)
+                liveStreamValues = currentStreamValues
                 if !streamedDestinations.contains(where: { $0.config == streamConfig && $0.secrets == streamSecrets }) {
                     streamedDestinations.append((streamConfig, streamSecrets))
                 }
             } else {
                 liveStreamDestinations = nil
+                liveStreamValues = nil
             }
         }
     }
     /// The config + secrets captured when streaming started (nil when off).
     private(set) var liveStreamDestinations: (config: StreamDestinationsConfig, secrets: StreamDestinationSecrets)?
+    /// C15: the stream's codec, rate, bitrate and encoder settings as the operator has them now.
+    var currentStreamValues: StreamValues {
+        StreamValues(options: streamOptions, encoder: streamEncoder, bitrateMbps: streamBitrateMbps)
+    }
+    /// The values frozen at stream start (nil when off), set and cleared with
+    /// `liveStreamDestinations`. A Record toggle mid-stream re-sends the full state; it must carry
+    /// THESE, or a changed bitrate or rate would restart the stream encoder on air.
+    private(set) var liveStreamValues: StreamValues?
+    var activeStreamValues: StreamValues { liveStreamValues ?? currentStreamValues }
+    /// Streaming, and the operator has changed a stream value since Start.
+    var streamChangesPending: Bool { liveStreamValues != nil && liveStreamValues != currentStreamValues }
     /// Every distinct copy frozen this session, in memory only: the logs still
     /// quote them after Stop, so the support bundle scrubs them (SupportBundleSecrets).
     private var streamedDestinations: [(config: StreamDestinationsConfig, secrets: StreamDestinationSecrets)] = []
@@ -4815,7 +4828,10 @@ final class AppModel: ObservableObject {
     }
 
     /// Why Start streaming cannot start (Windows ValidateSelectedDestinations), or nil.
-    var streamStartRefusal: String? { StreamDestinationPolicy.validateSelected(streamConfig, streamSecrets) }
+    var streamStartRefusal: String? {
+        StreamDestinationPolicy.validateSelected(streamConfig, streamSecrets)
+            ?? StreamDestinationPolicy.optionsRefusal(streamOptions, gpuDirect: coreHasGpuDirectStreamEncode)
+    }
 
     /// One row per destination from the core's sender records. The labels are
     /// decided from lifecycle + supervisor (never `status`). `streamStatus` /
@@ -4894,15 +4910,18 @@ final class AppModel: ObservableObject {
                 .map { String($0.dropFirst(5)) },
         ]
         if streaming {
-            command["streamOutputProfile"] = streamOutputProfile()
+            let values = activeStreamValues
+            var profile = streamOutputProfile()          // width, height, fps stay the canvas
+            profile["targetBitrateMbps"] = ProductionSettingsPolicy.normalizedStreamBitrate(values.bitrateMbps)
+            profile["codec"] = values.options.codec
+            command["streamOutputProfile"] = profile
             // An explicit destination bitrate WINS over streamOutputProfile in the
             // core (#606), so every row carries the operator's value.
             // O1 (plan D6): the operator's advanced encoder settings overwrite the
             // RTMP and HLS rows' fields; Windows sends none of them on the SRT row
             // (StudioViewModel.StreamDestinations.cs), so neither does the Mac.
             command["destinationSettings"] = StreamDestinationPolicy.destinationSettings(
-                activeStreamConfig, activeStreamSecrets, bitrateMbps: streamBitrateMbps)
-                .map { ($0["id"] as? String) == "srt" ? $0 : streamEncoder.apply(to: $0) }
+                activeStreamConfig, activeStreamSecrets, values: values)
         }
         if !ndiRows.isEmpty {
             command["destinationSettings"] = ((command["destinationSettings"] as? [JSONObject]) ?? []) + ndiRows

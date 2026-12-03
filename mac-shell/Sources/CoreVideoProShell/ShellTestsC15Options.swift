@@ -15,6 +15,11 @@ extension ShellTests {
             ("c15-options/capability-read", testC15CapabilityRead),
             ("c15-options/preset-table", testC15PresetTable),
             ("c15-options/preset-apply", testC15PresetApply),
+            ("c15-options/rows-carry-the-options", testC15Rows),
+            ("c15-options/profile-stays-the-canvas", testC15ProfileStaysCanvas),
+            ("c15-options/sixty-refused-without-encoder", testC15SixtyRefused),
+            ("c15-options/values-frozen-while-live", testC15Frozen),
+            ("c15-options/codecs-offered-follow-the-core", testC15CodecsFollowCore),   // replaces encoder/no-unlicensed-codecs
         ]
     }
 
@@ -129,5 +134,103 @@ extension ShellTests {
         expectEqual(StreamPresetPolicy.displayedId(applied.values, canvas: hd60, gpuDirect: true), "youtube-1080p60", "still the preset")
         var edited = applied.values; edited.bitrateMbps = 11
         expectEqual(StreamPresetPolicy.displayedId(edited, canvas: hd60, gpuDirect: true), "custom", "an edit reads as Custom")
+    }
+
+    // Every destination valid, as testO1 at ShellTestsQuickWins.swift.
+    @MainActor private static func c15StreamModel() -> AppModel {
+        let model = AppModel()
+        model.streamKey = "rtmp-key-1"
+        model.streamDestinations.srtEnabled = true
+        model.streamDestinations.srtHost = "receiver.example.com"
+        model.streamDestinations.srtKeyLength = "16"
+        model.srtPassphrase = "srt-passphrase-1"
+        model.streamDestinations.hlsEnabled = true
+        model.streamDestinations.hlsPlaylistUrl = "https://ingest.example.com/live/playlist.m3u8"
+        model.applySnapshotForTesting(["profile": ["capabilityStates": ["gpu-direct-stream-encode": ["state": "available", "detail": "videotoolbox"]]]])
+        return model
+    }
+
+    @MainActor private static func testC15Rows() {
+        let model = c15StreamModel()
+        model.streamOptions = StreamOptions(codec: "h265", fps: 60, allowEnhancedRtmp: true)
+        model.streamBitrateMbps = 500                                  // a hand-edited value
+        let rows = model.startProgramOutput(recording: false, streaming: true)["destinationSettings"] as? [JSONObject] ?? []
+        func row(_ id: String) -> JSONObject { rows.first { $0["id"] as? String == id } ?? [:] }
+        expectEqual(rows.map { $0["id"] as? String ?? "" }, ["rtmp", "srt", "hls"], "three rows")
+        for id in ["rtmp", "srt", "hls"] {
+            expectEqual(row(id)["fps"] as? Int, 60, "\(id) fps")
+            expectEqual(row(id)["videoCodec"] as? String, "h265", "\(id) codec")
+            expectEqual(row(id)["targetBitrateMbps"] as? Double, 80, "\(id) bitrate is clamped by the shell")
+            expectEqual(row(id)["encoderMode"] as? String, "auto", "\(id) encoder mode")
+        }
+        expectEqual(row("rtmp")["allowEnhancedRtmp"] as? Bool, true, "RTMP carries the checkbox")
+        expect(row("hls")["allowEnhancedRtmp"] == nil && row("srt")["allowEnhancedRtmp"] == nil, "only RTMP carries it")
+        for key in StreamEncoderSettings.ownedKeys { expect(row("srt")[key] == nil, "the srt row carries no \(key), as on Windows") }
+    }
+
+    @MainActor private static func testC15ProfileStaysCanvas() {
+        let model = c15StreamModel()
+        model.canvasWidth = 3840; model.canvasHeight = 2160; model.canvasFps = 60
+        model.streamOptions = StreamOptions(fps: 30)
+        let command = model.startProgramOutput(recording: false, streaming: true)
+        let profile = command["streamOutputProfile"] as? JSONObject ?? [:]
+        expectEqual(profile["width"] as? Int, 3840, "Program width"); expectEqual(profile["height"] as? Int, 2160, "Program height")
+        expectEqual(profile["fps"] as? Int, 60, "Program is never re-rated")
+        expectEqual((command["destinationSettings"] as? [JSONObject])?.first?["fps"] as? Int, 30, "the row carries the stream rate")
+    }
+
+    @MainActor private static func testC15SixtyRefused() {
+        expectEqual(StreamDestinationPolicy.optionsRefusal(StreamOptions(fps: 60), gpuDirect: false),
+                    "60 fps streaming needs the hardware stream encoder, which this media core does not report. Choose 30 fps or lower.", "refused")
+        expectEqual(StreamDestinationPolicy.optionsRefusal(StreamOptions(fps: 60), gpuDirect: nil) != nil, true, "unknown is refused too")
+        expectEqual(StreamDestinationPolicy.optionsRefusal(StreamOptions(fps: 60), gpuDirect: true), nil, "admitted")
+        expectEqual(StreamDestinationPolicy.optionsRefusal(StreamOptions(codec: "h265", fps: 30), gpuDirect: false), nil, "H.265 is the core's refusal, not the shell's")
+        let model = c15StreamModel(); model.streamOptions = StreamOptions(fps: 60)
+        expect(model.streamStartRefusal == nil, "available: no refusal")
+        model.applySnapshotForTesting(["profile": ["capabilityStates": ["gpu-direct-stream-encode": ["state": "omitted", "detail": "no-platform-gpu-encoder"]]]])
+        expect(model.streamStartRefusal?.hasPrefix("60 fps streaming needs") == true, "omitted: refused before any command is sent")
+    }
+
+    /// Mutation it must turn red: reading `currentStreamValues` instead of
+    /// `activeStreamValues` in startProgramOutput (a Record toggle would then
+    /// re-send a changed bitrate or rate and restart the stream encoder).
+    @MainActor private static func testC15Frozen() {
+        let model = c15StreamModel()
+        final class Box: @unchecked Sendable { let lock = NSLock(); var bodies: [JSONObject] = [] }
+        let box = Box()
+        model.quitRequestForTesting = { body, _ in box.lock.withLock { box.bodies.append(body) }; return [:] }
+        model.streamSecretSaver = { _, _ in }          // never touch the Keychain
+        model.streamBitrateMbps = 6
+        model.streamOptions = StreamOptions(fps: 30)
+        model.toggleStreaming()
+        spin(until: { box.lock.withLock { !box.bodies.isEmpty } }, limit: 3)
+        expect(model.streamingDesired, "streaming started")
+        expect(!model.streamChangesPending, "nothing pending yet")
+        model.streamBitrateMbps = 20
+        model.streamOptions.fps = 60
+        let resent = model.startProgramOutput(recording: true, streaming: true)
+        let rtmp = (resent["destinationSettings"] as? [JSONObject])?.first { $0["id"] as? String == "rtmp" }
+        expectEqual(rtmp?["targetBitrateMbps"] as? Double, 6, "the live bitrate is the Start-time one")
+        expectEqual(rtmp?["fps"] as? Int, 30, "the live rate is the Start-time one")
+        expectEqual((resent["streamOutputProfile"] as? JSONObject)?["targetBitrateMbps"] as? Double, 6, "and so is the profile's")
+        expect(model.streamChangesPending, "the change is pending")
+        model.toggleStreaming()      // stop
+        expect(model.liveStreamValues == nil, "stop clears the frozen values")
+        expect(!model.streamChangesPending, "nothing pending when not streaming")
+        let next = model.startProgramOutput(recording: false, streaming: true)
+        let nextRtmp = (next["destinationSettings"] as? [JSONObject])?.first { $0["id"] as? String == "rtmp" }
+        expectEqual(nextRtmp?["targetBitrateMbps"] as? Double, 20, "the next stream carries the edit")
+        expectEqual(nextRtmp?["fps"] as? Int, 60, "and the new rate")
+    }
+
+    @MainActor private static func testC15CodecsFollowCore() {
+        let model = c15StreamModel()
+        expectEqual(StreamOptionsPolicy.codecChoices(gpuDirect: model.coreHasGpuDirectStreamEncode).filter(\.available).map(\.value),
+                    ["h264", "h265"], "available: H.264 and H.265")
+        model.applySnapshotForTesting(["profile": ["capabilityStates": ["gpu-direct-stream-encode": ["state": "omitted", "detail": "no-platform-gpu-encoder"]]]])
+        expectEqual(StreamOptionsPolicy.codecChoices(gpuDirect: model.coreHasGpuDirectStreamEncode).filter(\.available).map(\.value),
+                    ["h264"], "omitted: H.264 only")
+        expect(!StreamOptionsPolicy.codecChoices(gpuDirect: true).filter(\.available).map(\.value).contains("av1"), "AV1 is never available")
+        expectEqual(AppModel().streamOptions.codec, "h264", "the default is always encodable")
     }
 }
