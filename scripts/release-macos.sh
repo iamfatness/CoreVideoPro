@@ -410,7 +410,7 @@ for pair in "ffmpeg|us.iamfatness.corevideopro.ffmpeg" "corevideo-child-guard|us
     if grep -q "<key>" <<<"$ents"; then die "$helper carries entitlements; it must carry none"; fi
 done
 [ -s "$APP/Contents/Resources/notices/ffmpeg/PROVENANCE.txt" ] || die "ffmpeg notices missing from the app"
-for notice in SOURCE.txt FFMPEG-COPYING.LGPLv3 FFMPEG-COPYING.GPLv3; do
+for notice in SOURCE.txt FFMPEG-COPYING.LGPLv3 FFMPEG-COPYING.GPLv3 "$(sed -n "s|^FFMPEG_PATCH=.*/||p" scripts/macos-ffmpeg.lock)"; do
     [ -s "$APP/Contents/Resources/notices/ffmpeg/$notice" ] || die "ffmpeg notice $notice missing from the app"
 done
 FFMPEG_SHIPPED_SHA256="$(shasum -a 256 "$APP/Contents/Resources/ffmpeg" | cut -d' ' -f1)"

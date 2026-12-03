@@ -1,0 +1,45 @@
+CoreVideo Pro modification to ffmpeg 8.1.3 (libavformat/hlsenc.c), 2026-12-03.
+Licensed under the GNU LGPL version 2.1 or later, like the file it modifies.
+
+Upstream's hls muxer builds the protocol options for every playlist, segment,
+key and delete request in set_http_options(), and forwards only method,
+user_agent, multiple_requests, timeout and headers. No TLS option reaches the
+tls protocol, so an https HLS upload is never certificate-checked, whatever
+the command line says. This patch adds two muxer options, tls_verify and
+ca_file, and forwards each (only when set) beside the others. Unset, the
+muxer behaves exactly as upstream.
+
+Applied by scripts/build-macos-ffmpeg.sh with `patch -p1 --forward` after the
+SHA-256 in scripts/macos-ffmpeg.lock (FFMPEG_PATCH_SHA256) is checked.
+
+--- a/libavformat/hlsenc.c
++++ b/libavformat/hlsenc.c
+@@ -262,6 +262,8 @@
+     int64_t timeout;
+     int ignore_io_errors;
+     char *headers;
++    int tls_verify; /* -1: not set, the tls protocol's own default applies */
++    char *ca_file;
+     int has_default_key; /* has DEFAULT field of var_stream_map */
+     int has_video_m3u8; /* has video stream m3u8 list */
+ } HLSContext;
+@@ -347,6 +349,10 @@
+         av_dict_set_int(options, "timeout", c->timeout, 0);
+     if (c->headers)
+         av_dict_set(options, "headers", c->headers, 0);
++    if (c->tls_verify >= 0)
++        av_dict_set_int(options, "tls_verify", c->tls_verify, 0);
++    if (c->ca_file)
++        av_dict_set(options, "ca_file", c->ca_file, 0);
+ }
+ 
+ static void write_codec_attr(AVStream *st, VariantStream *vs)
+@@ -3183,6 +3189,8 @@
+     {"timeout", "set timeout for socket I/O operations", OFFSET(timeout), AV_OPT_TYPE_DURATION, { .i64 = -1 }, -1, INT_MAX, .flags = E },
+     {"ignore_io_errors", "Ignore IO errors for stable long-duration runs with network output", OFFSET(ignore_io_errors), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, E },
+     {"headers", "set custom HTTP headers, can override built in default headers", OFFSET(headers), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, E },
++    {"tls_verify", "verify the server certificate of an https playlist, segment or key upload", OFFSET(tls_verify), AV_OPT_TYPE_BOOL, { .i64 = -1 }, -1, 1, E },
++    {"ca_file", "certificate authority file used to verify an https upload", OFFSET(ca_file), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, E },
+     { NULL },
+ };
+ 
