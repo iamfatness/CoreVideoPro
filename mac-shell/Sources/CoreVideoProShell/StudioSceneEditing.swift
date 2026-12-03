@@ -188,7 +188,7 @@ extension AppModel {
         var placed = layer
         placed.workspaceAuthored = true   // the operator placed it (Windows BuildAddedSourceRoute)
         scenes[index].layers.append(placed)   // last = top-most
-        ShellLog.write("overlay: added scene=\(sceneId) source=\(label) placement=\(placement)")
+        ShellLog.write("overlay: added scene=\(sceneId) source=\(Self.layerLogSource(placed.target, mediaAssetId: placed.mediaAssetId)) placement=\(placement)")
         studioCommandStatus = "\(label) overlay added to \(scenes[index].name) "
             + "(\(OverlayPlacementPolicy.label(placement))) - drag or use Edit layout to fine-tune"
         syncScenes()

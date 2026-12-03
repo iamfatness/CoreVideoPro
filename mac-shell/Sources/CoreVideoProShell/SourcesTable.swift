@@ -267,6 +267,13 @@ struct SourcesTableRow: View {
             .fill(selected ? Studio.accent.opacity(0.08) : Color.clear))
         .contentShape(Rectangle())
         .onTapGesture { model.sourcesWorkspace.selectedSlotId = slot.id }
+        // Windows source row menu: items from the pure builder, every one through performMenu.
+        .contextMenu {
+            MenuItemsView(items: SourceMenu.items(SourceMenu.context(model, slot: slot))) {
+                model.performMenu($0, window: "main")
+            }
+        }
+        .onAppear { model.openSourceGradeWindow = { openWindow(id: PopoutWindow.sourceGrade, value: $0) } }
     }
 
     private var audioText: String {

@@ -51,11 +51,11 @@ extension ShellTests {
 
     private static func testMenuSafetyRule() {
         expectEqual(MenuSafety.violations([.on("Take", .take), .on("Fade to black", .fadeToBlack),
-            .on("Mute (Program audio)", .audioMute("101")),
+            .on("Mute (Program audio)", .audioMute("101", on: true)),
             .on("MASTER (Program audio)", .audioRoute(channel: "101", bus: "master", on: true)),
             .on("AUX 1", .audioRoute(channel: "101", bus: "aux-1", on: true))]), [], "labelled items pass")
         expectEqual(MenuSafety.violations([.on("Go live", .sceneTake("s1"))]), ["Go live"], "a Take without the label")
-        expectEqual(MenuSafety.violations([.on("Mute", .audioMute("101"))]), ["Mute"], "Mute without the suffix")
+        expectEqual(MenuSafety.violations([.on("Mute", .audioMute("101", on: true))]), ["Mute"], "Mute without the suffix")
         expectEqual(MenuSafety.violations([.submenu("Route", [.on("PGM L", .audioRoute(channel: "101", bus: "pgm-l", on: true))],
             emptyReason: "No buses")]), ["PGM L"], "children are checked")
     }
@@ -359,7 +359,7 @@ extension ShellTests {
         let busyCore = FakeTakeCore(); busyCore.hold = true; let busy = takeModel(busyCore)
         _ = runTake(busy, wait: false)
         spin(until: { busy.takeInFlight }, limit: 3)
-        expectEqual(run(busy, "s3"), "Take is not available right now.", "a Take in flight")
+        expectEqual(run(busy, "s3"), "A Take is already running.", "a Take in flight says why")
         busyCore.hold = false
         spin(until: { !busy.takeInFlight }, limit: 3)
         let unknown = takeModel(FakeTakeCore()); let preview = unknown.previewSceneId
@@ -382,7 +382,8 @@ extension ShellTests {
         // Even a stale action that still reaches the dispatcher is refused by the model, not trusted.
         model.dispatchMenu(.sceneRemove("s3"), window: "main")
         expectEqual(model.scenes.count, 3, "the dispatcher re-checks too")
-        expectEqual(model.studioCommandStatus, "The on-air scene cannot be removed", "with the model's refusal")
+        expectEqual(model.sceneEditMessage, "The on-air scene cannot be removed", "with the model's refusal, on the rail's line")
+        expect(!model.studioCommandStatus.contains("cannot be removed"), "shown once (not also on the Studio line)")
         let fresh = takeModel(FakeTakeCore())
         fresh.performMenu(sceneItem(fresh, "s3", "Remove…"))
         fresh.confirmPending()
@@ -464,7 +465,7 @@ extension ShellTests {
         var answer: String??
         Task { @MainActor in answer = .some(await model.takeScene("s3")) }
         spin(until: { answer != nil }, limit: 3)
-        expectEqual(answer ?? "none", "Take is not available right now.", "refused")
+        expectEqual(answer ?? "none", "A Take is already running.", "refused, saying why")
         expectEqual(model.previewSceneId, preview, "Preview was not touched, so the in-flight Take can still roll back")
         expectEqual(model.programSceneId, program, "nor was Program")
         core.hold = false

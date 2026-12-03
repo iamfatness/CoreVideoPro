@@ -12,6 +12,10 @@ struct PendingConfirm: Equatable {
     let window: String      // "main" or a PopoutWindow id
     let sentence: String
     let action: MenuAction
+    /// What the action targets by identity (a layer's id), so a shifted list position can never retarget it.
+    var target: String? = nil
+    /// Where the menu was used, so a refusal at confirm time is shown on the right line.
+    var origin: MenuOrigin = .contextMenu
 }
 
 private struct ConfirmAnchorKey: PreferenceKey {
