@@ -1106,6 +1106,42 @@ struct ZoomEngineRuntimeTestAccess {
     std::lock_guard<EngineMutex> lock(runtime.mutex_);
     return runtime.videoIngestThread_.joinable();
   }
+  // C03 fixtures.
+  static void disableFrameSync(ZoomEngineRuntime& runtime) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    runtime.frameSyncEnabled_ = false;
+  }
+  // A frame beacon through the production event path, with a no-op ingest
+  // thread so nothing tries to map a named region.
+  static void frameBeacon(ZoomEngineRuntime& runtime, const std::string& uuid, std::uint32_t participantId,
+                          std::uint32_t width = 4, std::uint32_t height = 4) {
+    std::lock_guard lock(runtime.mutex_);
+    if (!runtime.videoIngestThread_.joinable()) runtime.videoIngestThread_ = std::thread([] {});
+    ZoomEngineEvent event; event.kind = ZoomEngineEventKind::Frame;
+    event.sourceUuid = uuid; event.participantId = participantId; event.width = width; event.height = height;
+    runtime.enqueueFrameEventLocked(event);
+  }
+  static void installVideoRegionFor(ZoomEngineRuntime& runtime, const std::string& uuid,
+                                    std::uint32_t participantId, std::shared_ptr<void> region,
+                                    std::uint32_t width, std::uint32_t height) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    auto& stream = runtime.videoStreams_[uuid];
+    stream = {};
+    stream.regionOpaque = std::move(region);
+    stream.participantId = participantId;
+    stream.width = width;
+    stream.height = height;
+    stream.sourceEpoch = 5;
+    stream.preparationLifetime = 5;
+    stream.sourceGeneration = 3;
+    stream.lumaRangeProbed = true;
+    stream.lastFormatEmitMs = -1;
+    runtime.frameSyncEnabled_ = false;
+  }
+  static void forceFormatFactDue(ZoomEngineRuntime& runtime, const std::string& uuid) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    runtime.videoStreams_.at(uuid).lastFormatEmitMs = -1;
+  }
 };
 }  // namespace corevideo::modules
 
@@ -1116,6 +1152,10 @@ struct InMemoryVideoRegion {
   std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(sizeof(ShmFrameHeader) + 4 * 4 * 3 / 2, 128);
   ShmRegion region{};
   InMemoryVideoRegion() { region.ptr = bytes.data(); region.size = bytes.size(); setHeader(2, 4, 4); }
+  InMemoryVideoRegion(std::uint32_t width, std::uint32_t height)
+      : bytes(sizeof(ShmFrameHeader) + static_cast<std::size_t>(width) * height * 3 / 2, 128) {
+    region.ptr = bytes.data(); region.size = bytes.size(); setHeader(2, width, height);
+  }
   void setHeader(std::uint32_t sequence, std::uint32_t width, std::uint32_t height) {
     const ShmFrameHeader header{sequence, width, height, width * height};
     std::memcpy(bytes.data(), &header, sizeof(header));
@@ -2520,4 +2560,161 @@ TEST(ZoomEngineRuntime, CommsVerbsAreGatedThenQueuedAsEngineLines) {
     EXPECT_FALSE(runtime.commsState().has_value());
   }
   unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+// ---------------------------------------------------------------------------
+// C03: a Zoom screen share has its own decoded slot ("share:<pid>"), apart from
+// the sharer's camera. Both engines stamp share frames with the SHARER's id.
+// ---------------------------------------------------------------------------
+#include "modules/ZoomShareFrameKey.h"
+
+namespace {
+std::shared_ptr<const std::vector<std::uint8_t>> shareTestFill(std::uint8_t value) {
+  return std::make_shared<const std::vector<std::uint8_t>>(4 * 4 * 3 / 2, value);
+}
+const corevideo::modules::VideoFrame* shareTestFrameFor(const std::vector<corevideo::modules::VideoFrame>& frames,
+                                                        const std::string& key) {
+  for (const auto& frame : frames) {
+    if (frame.participantId == key) return &frame;
+  }
+  return nullptr;
+}
+bool shareTestNoFrameFor(const std::vector<corevideo::modules::VideoFrame>& frames, const std::string& key) {
+  return shareTestFrameFor(frames, key) == nullptr;
+}
+// The last zoom-source-format fact queued for `participantId` (null object when none).
+corevideo::rpc::Json shareTestLastSourceFormatFor(corevideo::modules::ZoomEngineRuntime& runtime,
+                                                  const std::string& participantId) {
+  corevideo::rpc::Json found = corevideo::rpc::Json::Object{};
+  for (const auto& event : runtime.drainFrameEvents()) {
+    if (event.getString("type") != "zoom-source-format") continue;
+    const auto* format = event.get("format");
+    if (format && format->getString("participantId") == participantId) found = *format;
+  }
+  return found;
+}
+}  // namespace
+
+TEST(ZoomShareFrameKey, AShareStreamIsKeyedApartFromTheCamera) {
+  using namespace corevideo::modules;
+  EXPECT_EQ(zoomDecodedFrameKey("participant-video-42-camera", "42"), "42");
+  EXPECT_EQ(zoomDecodedFrameKey("screen-share-42-share", "42"), "share:42");
+  EXPECT_FALSE(isZoomShareStream("participant-video-42-camera"));
+  EXPECT_TRUE(isZoomShareStream("screen-share-42-share"));
+  EXPECT_TRUE(isZoomShareFrameKey("share:42"));
+  EXPECT_FALSE(isZoomShareFrameKey("42"));
+  EXPECT_FALSE(isZoomShareFrameKey("share:"));
+}
+
+TEST(ZoomEngineRuntime, AShareAndACameraFromOneParticipantStayInSeparateSlots) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+  const auto now = std::chrono::steady_clock::now();
+  runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+  const auto frames = runtime.latestDecodedVideoFrames(0);
+  ASSERT_EQ(frames.size(), 2u);
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr);
+  ASSERT_NE(shareTestFrameFor(frames, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->i420->front(), 0x40);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:42")->i420->front(), 0xC0);
+}
+
+namespace {
+// Subscribes camera 42 and share 42, registers both streams with a beacon and
+// publishes one frame each, then syncs with only `kept` still requested.
+std::vector<corevideo::modules::VideoFrame> shareTestRetireAllBut(const char* keptKind) {
+  using namespace corevideo::modules;
+  std::vector<VideoFrame> frames;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  {
+    ZoomEngineRuntime runtime;
+    runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+    ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+    (void)runtime.syncSpine(spinePayload({subscriptionRequest("42", "participant-video", "program"),
+                                          subscriptionRequest("42", "screen-share", "program")}), 10.0);
+    ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "participant-video-42-camera", 42);
+    ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "screen-share-42-share", 42);
+    const auto now = std::chrono::steady_clock::now();
+    runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+    runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+    EXPECT_EQ(runtime.latestDecodedVideoFrames(0).size(), 2u);
+    (void)runtime.syncSpine(spinePayload({subscriptionRequest("42", keptKind, "program")}), 20.0);
+    frames = runtime.latestDecodedVideoFrames(0);
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  return frames;
+}
+}  // namespace
+
+TEST(ZoomEngineRuntime, RetiringAShareKeepsTheCameraSlot) {
+  const auto frames = shareTestRetireAllBut("participant-video");
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_EQ(frames.front().participantId, "42");
+  EXPECT_EQ(frames.front().i420->front(), 0x40);
+}
+
+TEST(ZoomEngineRuntime, RetiringACameraKeepsTheShareSlot) {
+  const auto frames = shareTestRetireAllBut("screen-share");
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_EQ(frames.front().participantId, "share:42");
+  EXPECT_EQ(frames.front().i420->front(), 0xC0);
+}
+
+TEST(ZoomEngineRuntime, ASharerChangeMovesTheShareSlotAndLeavesNoStaleOne) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+  const auto now = std::chrono::steady_clock::now();
+  ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "participant-video-42-camera", 42);
+  runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "screen-share-42-share", 42);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+  ASSERT_NE(shareTestFrameFor(runtime.latestDecodedVideoFrames(0), "share:42"), nullptr);
+  // Zoom hands the share to participant 43 under the same subscription uuid.
+  ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "screen-share-42-share", 43);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "43", 2, shareTestFill(0xC1), 4, 4, now);
+  const auto frames = runtime.latestDecodedVideoFrames(0);
+  EXPECT_TRUE(shareTestNoFrameFor(frames, "share:42"));
+  ASSERT_NE(shareTestFrameFor(frames, "share:43"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:43")->i420->front(), 0xC1);
+  // The old sharer's camera is untouched.
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->i420->front(), 0x40);
+}
+
+TEST(ZoomEngineRuntime, AShareNeverOverwritesTheCamerasFormatFact) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  auto camera = std::make_shared<InMemoryVideoRegion>(1280, 720);
+  auto share = std::make_shared<InMemoryVideoRegion>(1728, 1116);
+  ZoomEngineRuntimeTestAccess::installVideoRegionFor(runtime, "participant-video-42-camera", 42,
+                                                     InMemoryVideoRegion::holder(camera), 1280, 720);
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  camera->setHeader(4, 1280, 720);
+  ZoomEngineRuntimeTestAccess::forceFormatFactDue(runtime, "participant-video-42-camera");
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+
+  ZoomEngineRuntimeTestAccess::installVideoRegionFor(runtime, "screen-share-42-share", 42,
+                                                     InMemoryVideoRegion::holder(share), 1728, 1116);
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  share->setHeader(4, 1728, 1116);
+  ZoomEngineRuntimeTestAccess::forceFormatFactDue(runtime, "screen-share-42-share");
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+
+  // Both pictures reached their own slots through the SHM path...
+  const auto frames = runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr);
+  ASSERT_NE(shareTestFrameFor(frames, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->width, 1280);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:42")->width, 1728);
+  // ...and the camera's format fact still describes the camera.
+  const auto format = shareTestLastSourceFormatFor(runtime, "42");
+  EXPECT_EQ(format.getNumber("width"), 1280);
+  EXPECT_EQ(format.getNumber("height"), 720);
 }

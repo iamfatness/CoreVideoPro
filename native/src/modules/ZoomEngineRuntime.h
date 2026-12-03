@@ -144,6 +144,14 @@ class ZoomEngineRuntime {
   void publishDecodedVideoFrameForTest(const std::string& participantId, std::int64_t frameId,
       std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
       std::chrono::steady_clock::time_point observedAt);
+  // TEST SEAM (C03): the same publish, keyed the way the ingest keys a frame
+  // from stream `sourceUuid` (zoomDecodedFrameKey: "share:<pid>" for a share).
+  void publishDecodedVideoFrameForTest(const std::string& sourceUuid, const std::string& participantId,
+      std::int64_t frameId, std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
+      std::chrono::steady_clock::time_point observedAt);
+  // TEST SEAM (C03): erases one decoded key's slot and frame-sync queue, as a
+  // subscription retire does. Takes mutex_.
+  void retireDecodedVideoFrameForTest(const std::string& key);
 
  private:
   std::atomic<bool> thumbnailDemand_{true}; // legacy clients retain CPU previews
