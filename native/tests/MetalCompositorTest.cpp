@@ -1153,6 +1153,51 @@ TEST(MetalCompositor, AnAppearanceBandIsDrawnOnceNotTwice) {
   for (int c = 0; c < 3; ++c) EXPECT_NEAR(band[c], 128, 3) << "channel " << c;
 }
 
+// C03: a Zoom screen share is drawn as kind "screen-share" from its own
+// "share:<pid>" frame. Share content is odd-aspect and can be 4K; it must fit
+// inside its layer (pillarbox, never stretched) at 1080p output.
+double shareLumaAt(const ProgramFramePreviewPixels& preview, float fx, float fy) {
+  const auto px = previewAt(preview, fx, fy);
+  return 0.114 * px[0] + 0.587 * px[1] + 0.299 * px[2];
+}
+CompositorRenderPlan fullCanvasSharePlan(const char* planId) {
+  CompositorRenderPlan plan;
+  plan.renderPlanId = planId;
+  plan.width = 1920;
+  plan.height = 1080;
+  CompositorRenderPlanLayer layer;
+  layer.layerId = "route:slides";
+  layer.kind = "screen-share";
+  layer.participantId = "share:42";
+  layer.sourceId = "share:42";
+  layer.rect = {0.f, 0.f, 1.f, 1.f};
+  layer.fitMode = "fit";
+  plan.layers.push_back(layer);
+  return plan;
+}
+
+TEST(MetalCompositor, AnOddAspectShareFitsInsideItsLayer) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  const auto plan = fullCanvasSharePlan("plan-share-odd-aspect");
+  const auto share = i420Frame("share:42", 1728, 1116, 0xD0, 128, 128, true, false);
+  const auto gpu = compositor->render(plan, {share});
+  ASSERT_FALSE(gpu.preview.bgra.empty());
+  EXPECT_NEAR(shareLumaAt(gpu.preview, 0.5f, 0.5f), 0xD0, 6);   // picture
+  EXPECT_LT(shareLumaAt(gpu.preview, 0.02f, 0.5f), 0x20);       // pillarbox, not stretched
+  EXPECT_LT(shareLumaAt(gpu.preview, 0.98f, 0.5f), 0x20);
+  EXPECT_NEAR(shareLumaAt(gpu.preview, 0.5f, 0.02f), 0xD0, 6);  // full height
+}
+
+TEST(MetalCompositor, A4KShareFrameRendersAt1080pOutput) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  const auto plan = fullCanvasSharePlan("plan-share-4k");
+  const auto share = i420Frame("share:42", 3840, 2160, 0xD0, 128, 128, true, false);
+  const auto gpu = compositor->render(plan, {share});
+  ASSERT_FALSE(gpu.preview.bgra.empty());
+  EXPECT_NEAR(shareLumaAt(gpu.preview, 0.5f, 0.5f), 0xD0, 6);
+  EXPECT_NEAR(shareLumaAt(gpu.preview, 0.02f, 0.5f), 0xD0, 6);  // 16:9 fills the canvas
+}
+
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
 // ── GPU NV12 tap for the macOS virtual camera (roadmap M9.2, Task 5) ─────────
 //
