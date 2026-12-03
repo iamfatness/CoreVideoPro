@@ -1021,6 +1021,14 @@ struct OutputSender {
   double stoppedAtMs = 0;
   int64_t lastFrameNumber = 0;
   int64_t framesSent = 0;
+  // Program frames the wall-clock video pacer (RtmpVideoFramePacer) refused in
+  // this run. Counted only while the wall pacer paces (chooseStreamVideoPacing
+  // == WallClock); on the Program tick grid it stays 0, since that grid's
+  // refusals are repeated ticks or intended decimation, not lost pictures.
+  // Diagnostic only: below the Program rate it includes intended decimation;
+  // at the Program rate every count is a frame that never reached the
+  // encoder. Reset wherever framesSent is.
+  int64_t framesPacerRejected = 0;
   int retryCount = 0;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
   // and NDI measure no transport latency, so they leave it unset and the
