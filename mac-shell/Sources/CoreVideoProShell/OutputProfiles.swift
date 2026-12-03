@@ -130,3 +130,26 @@ struct StreamEncoderSettings: Codable, Equatable {
         return row
     }
 }
+
+extension RecordingProfile {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = RecordingProfile()
+        width = c.lenient(.width, d.width); height = c.lenient(.height, d.height); codec = c.lenient(.codec, d.codec)
+        targetBitrateMbps = c.lenient(.targetBitrateMbps, d.targetBitrateMbps)
+        audioBitrateKbps = c.lenient(.audioBitrateKbps, d.audioBitrateKbps)
+    }
+}
+
+extension StreamEncoderSettings {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = StreamEncoderSettings()
+        audioBitrateKbps = c.lenient(.audioBitrateKbps, d.audioBitrateKbps)
+        keyframeIntervalSeconds = c.lenient(.keyframeIntervalSeconds, d.keyframeIntervalSeconds)
+        rateControl = c.lenient(.rateControl, d.rateControl); h264Profile = c.lenient(.h264Profile, d.h264Profile)
+        bFrames = c.lenient(.bFrames, d.bFrames)
+    }
+}

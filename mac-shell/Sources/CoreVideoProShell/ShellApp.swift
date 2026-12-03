@@ -279,6 +279,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HeaderBar()
+            StartupFileNoticeBar()
             ReadinessStrip()
             Group {
                 if model.selectedTab == .studio {

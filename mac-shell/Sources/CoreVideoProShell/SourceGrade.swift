@@ -134,10 +134,29 @@ struct SourceGradeFile: Equatable {
         key.hasPrefix("capture:") || key.hasPrefix("zoom-person:")
     }
 
-    /// Tolerant per entry. An unreadable file is an empty file with no notice.
+    /// A JSON object whose "grades" is an object. Per-entry problems are not damage.
+    static func isUsable(_ data: Data) -> Bool {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return false }
+        return root["grades"] is JSONObject
+    }
+
     static func load(from path: String) -> (file: SourceGradeFile, notices: [String]) {
-        guard let data = FileManager.default.contents(atPath: path),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
+        let loaded = loadWithStatus(from: path)
+        return (loaded.file, loaded.notices)
+    }
+
+    /// Reads through SafeJSONFile (primary, then `.bak`), then the tolerant per-entry
+    /// parse. A damaged file with no usable backup starts empty; the status says so.
+    static func loadWithStatus(from path: String) -> (file: SourceGradeFile, notices: [String], status: SafeFileLoadStatus) {
+        let read = SafeJSONFile.load(path: path, isUsable: isUsable)
+        guard let data = read.data else { return (SourceGradeFile(), [], read.status) }
+        let parsed = parse(data)
+        return (parsed.file, parsed.notices, read.status)
+    }
+
+    /// Tolerant per entry.
+    private static func parse(_ data: Data) -> (file: SourceGradeFile, notices: [String]) {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
               let rawGrades = root["grades"] as? JSONObject
         else { return (SourceGradeFile(), []) }
         let listed = (root["order"] as? [Any])?.compactMap { $0 as? String } ?? []
@@ -178,15 +197,16 @@ struct SourceGradeFile: Equatable {
         return (file, notices)
     }
 
-    /// Atomic write; creates the directory.
+    /// Goes through SafeJSONFile (last-good `.bak`, damaged file kept aside); creates the directory.
     func save(to path: String) throws {
-        let dir = (path as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let body = Envelope(version: 1, grades: grades, order: order,
                             scopeRegions: scopeRegions, scopeRegionOrder: scopeRegionOrder)
-        try encoder.encode(body).write(to: URL(fileURLWithPath: path), options: .atomic)
+        let data = try encoder.encode(body)
+        guard SafeJSONFile.save(data, path: path, isUsable: Self.isUsable) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
     /// Re-saving a key moves it to the end; a 65th key retires the oldest and returns the notice.

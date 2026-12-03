@@ -262,35 +262,44 @@ extension ShellTests {
     }
 
     @MainActor static func testABadTilesValueCostsOnlyItself() {
-        let w = "Review Focus 1 (bad values inside and around the tiles object)"
-        // A `tiles` that is not an object must not fail the scene: ShellPrefs drops
-        // every scene when one fails.
+        // Controller ruling (file-safety review round 5): the wall decides who is on air and
+        // where, so a value of the wrong type is never replaced by a default. It makes the
+        // settings file DAMAGED (backup tried, original kept aside, operator told). This case
+        // used to pin the opposite (a bad value cost only itself, silently).
+        let w = "Review Focus 1, re-ruled (a wrong-typed tiles value is damage; a missing one is not)"
         let json = """
-            {"scenes": [
+            {"version": 1, "scenes": [
                {"id": "wall", "name": "Wall", "layout": "dynamic-gallery", "backgroundAssetId": "", "layers": [], "tiles": "oops"},
                {"id": "duo", "name": "Duo", "layout": "two-up", "backgroundAssetId": "", "layers": []}]}
             """
-        let prefs = try? JSONDecoder().decode(ShellPrefs.self, from: Data(json.utf8))
-        expectEqual(prefs?.scenes.map(\.id) ?? [], ["wall", "duo"], "\(w): a non-object tiles keeps every scene")
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite(json, path)
+        expectEqual(ShellPrefs.loadWithResult(path: path).status, .damaged,
+                    "\(w): a non-object tiles is reported as damage, never a silent loss of the scenes")
+        for (bad, what) in [(#"{"maxTiles": "nine", "glowSize": 12}"#, "a wrong-typed key"),
+                            (#"{"overrides": {"zoom:9": "bad"}}"#, "a non-object override"),
+                            (#"{"overrides": {"zoom:4": {"rect": "bad", "cropLeftPercent": 5}}}"#, "a bad override rect"),
+                            (#"{"manualSlots": ["zoom-name:Ann", 7]}"#, "a bad manual slot"),
+                            (#"{"excludedSourceIds": ["a", 1, "b"]}"#, "a bad excluded id")] {
+            expect(decodePersistedTiles(bad) == nil, "\(w): \(what) does not decode")
+        }
         guard let p = decodePersistedTiles("""
-            {"wallRect": {"x": 0.5}, "maxTiles": "nine", "glowSize": 12,
+            {"wallRect": {"x": 0.5}, "glowSize": 12,
              "overrides": {"zoom:7": {"rect": {"x": 0.5, "y": 0, "width": 0.5, "height": 1}},
-                           "zoom:5": {"z": 3}, "zoom:9": "bad", "zoom:4": {"rect": "bad", "cropLeftPercent": 5}},
-             "manualSlots": ["zoom-name:Ann", 7, null, "capture:cam-a"],
-             "excludedSourceIds": ["a", 1, "b"]}
+                           "zoom:5": {"z": 3}},
+             "manualSlots": ["zoom-name:Ann", null, "capture:cam-a"],
+             "excludedSourceIds": ["a", "b"]}
             """) else {
-            expect(false, "\(w): the object decodes"); return
+            expect(false, "\(w): a partial object decodes"); return
         }
         expectEqual(p.wallRect, TilesRect(x: 0.5, y: 0, width: 1, height: 1), "\(w): a partial wallRect keeps its key")
-        expectEqual(p.maxTiles, 16, "\(w): a wrong-typed key takes its default")
-        expectEqual(p.glowSize, 12.0, "\(w): its neighbours survive")
+        expectEqual(p.maxTiles, 16, "\(w): a missing key takes its default")
+        expectEqual(p.glowSize, 12.0, "\(w): its neighbours are kept")
         expectEqual(p.overrides["zoom:7"], TilesMemberOverride(rect: TilesRect(x: 0.5, y: 0, width: 0.5, height: 1)),
-                    "\(w): an override without crop keys survives")
-        expectEqual(p.overrides["zoom:5"], TilesMemberOverride(z: 3), "\(w): a z-only override survives")
-        expect(p.overrides["zoom:9"] == nil, "\(w): a non-object override is dropped alone")
-        expectEqual(p.overrides["zoom:4"], TilesMemberOverride(cropLeftPercent: 5), "\(w): a bad override rect is no rect")
-        expectEqual(p.manualSlots, ["zoom-name:Ann", nil, nil, "capture:cam-a"], "\(w): a bad slot is a hole, positions kept")
-        expectEqual(p.excludedSourceIds, ["a", "b"], "\(w): a bad id is dropped alone")
+                    "\(w): an override without crop keys is kept")
+        expectEqual(p.overrides["zoom:5"], TilesMemberOverride(z: 3), "\(w): a z-only override is kept")
+        expectEqual(p.manualSlots, ["zoom-name:Ann", nil, "capture:cam-a"], "\(w): an empty slot (null) is a hole, positions kept")
+        expectEqual(p.excludedSourceIds, ["a", "b"], "\(w): the ids are kept")
     }
 
     @MainActor static func testTilesSurviveASaveAndRelaunchThroughTheModel() {

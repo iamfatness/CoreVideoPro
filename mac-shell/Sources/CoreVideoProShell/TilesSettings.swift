@@ -13,14 +13,13 @@ struct TilesRect: Codable, Equatable {
         self.x = x; self.y = y; self.width = width; self.height = height
     }
 
-    /// A missing or wrong-typed key keeps its default instead of failing the
-    /// rect. A value that is not an object still throws, so the caller's
-    /// fallback applies (the default wall rect, or no override rect).
+    /// A missing key keeps its default. A key that is present with the wrong type throws
+    /// (review round 5: where the wall sits is never guessed).
     init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        x = TilesDecode.value(c, .x, x); y = TilesDecode.value(c, .y, y)
-        width = TilesDecode.value(c, .width, width); height = TilesDecode.value(c, .height, height)
+        x = try c.strict(.x, x); y = try c.strict(.y, y)
+        width = try c.strict(.width, width); height = try c.strict(.height, height)
     }
 }
 
@@ -36,54 +35,11 @@ struct TilesMemberOverride: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         self.init()
-        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
-        rect = TilesDecode.value(c, .rect, nil as TilesRect?)
-        cropLeftPercent = TilesDecode.value(c, .cropLeftPercent, cropLeftPercent)
-        cropRightPercent = TilesDecode.value(c, .cropRightPercent, cropRightPercent)
-        z = TilesDecode.value(c, .z, nil as Int?)
-    }
-}
-
-/// Lossy decoding helpers for the persisted Tiles object: one bad value never
-/// costs its neighbours (Review Focus 1, N1/S1 review round 1).
-enum TilesDecode {
-    static func value<K: CodingKey, T: Decodable>(_ c: KeyedDecodingContainer<K>, _ key: K, _ fallback: T) -> T {
-        ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
-    }
-
-    /// Decodes anything and keeps only a String (nil for null or another type).
-    struct LossyString: Decodable {
-        let value: String?
-        init(from decoder: Decoder) throws {
-            value = try? decoder.singleValueContainer().decode(String.self)
-        }
-    }
-
-    /// Element by element: a non-string element is dropped from a string list,
-    /// and becomes a hole (nil) in `manualSlots`, keeping slot positions.
-    static func strings<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> [String]? {
-        ((try? c.decodeIfPresent([LossyString].self, forKey: key)) ?? nil)?.compactMap(\.value)
-    }
-
-    static func optionalStrings<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> [String?]? {
-        ((try? c.decodeIfPresent([LossyString].self, forKey: key)) ?? nil)?.map(\.value)
-    }
-
-    struct AnyKey: CodingKey {
-        var stringValue: String
-        var intValue: Int? { nil }
-        init?(stringValue: String) { self.stringValue = stringValue }
-        init?(intValue: Int) { return nil }
-    }
-
-    /// Override values decode tolerantly (never throw), so a bad entry costs
-    /// only itself: one that is not an object is dropped.
-    struct LossyOverride: Decodable {
-        let value: TilesMemberOverride?
-        init(from decoder: Decoder) throws {
-            value = (try? decoder.container(keyedBy: AnyKey.self)) == nil
-                ? nil : try? TilesMemberOverride(from: decoder)
-        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rect = try c.strict(.rect)
+        cropLeftPercent = try c.strict(.cropLeftPercent, cropLeftPercent)
+        cropRightPercent = try c.strict(.cropRightPercent, cropRightPercent)
+        z = try c.strict(.z)
     }
 }
 
@@ -200,9 +156,12 @@ struct TilesSettings: Equatable {
 
 /// What the prefs file stores. Every key is optional on decode (an older build
 /// omits keys, a newer one adds some): a missing key takes the `TilesSettings()`
-/// default and an unknown key is ignored, so one partial `tiles` object can never
-/// fail the scene decode and drop the whole prefs file (Review Focus 1). A key of
-/// the wrong JSON type also falls back to its default rather than throwing.
+/// default and an unknown key is ignored, so a partial `tiles` object never fails
+/// the scene decode. A key that is PRESENT with the wrong JSON type throws
+/// (controller ruling, file-safety review round 5): the wall decides who is on air
+/// and where, so the scene fails, ShellPrefs.isUsable reports the file as damaged,
+/// the backup is tried, the original is kept aside and the operator is told. A
+/// `null` in `manualSlots` is an empty slot, not a wrong type.
 struct PersistedTilesSettings: Codable, Equatable {
     var wallRect = TilesRect()
     var wallOrder = 0
@@ -248,44 +207,40 @@ struct PersistedTilesSettings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         self.init()
-        // A `tiles` value that is not an object at all keeps every default rather
-        // than throwing: a throw would fail the scene, and ShellPrefs drops ALL
-        // scenes when any one fails to decode.
-        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
-        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { TilesDecode.value(c, key, fallback) }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T { try c.strict(key, fallback) }
         let d = PersistedTilesSettings()
-        wallRect = value(.wallRect, d.wallRect)
-        wallOrder = value(.wallOrder, d.wallOrder)
-        wallOpacity = value(.wallOpacity, d.wallOpacity)
-        wallVisible = value(.wallVisible, d.wallVisible)
-        wallLocked = value(.wallLocked, d.wallLocked)
-        transparentBackground = value(.transparentBackground, d.transparentBackground)
-        backgroundColor = value(.backgroundColor, d.backgroundColor)
-        backgroundSourceId = value(.backgroundSourceId, d.backgroundSourceId)
-        overrides = ((try? c.decodeIfPresent([String: TilesDecode.LossyOverride].self, forKey: .overrides)) ?? nil)?
-            .compactMapValues(\.value) ?? d.overrides
-        autoFill = value(.autoFill, d.autoFill)
-        membershipMode = (try? c.decodeIfPresent(String.self, forKey: .membershipMode)) ?? nil
-        manualSlots = TilesDecode.optionalStrings(c, .manualSlots) ?? d.manualSlots
-        excludedSourceIds = TilesDecode.strings(c, .excludedSourceIds) ?? d.excludedSourceIds
-        omittedSourceIds = TilesDecode.strings(c, .omittedSourceIds) ?? d.omittedSourceIds
-        boundMeetingId = (try? c.decodeIfPresent(String.self, forKey: .boundMeetingId)) ?? nil
-        maxTiles = value(.maxTiles, d.maxTiles)
-        tileAspect = value(.tileAspect, d.tileAspect)
-        customAspectRatio = value(.customAspectRatio, d.customAspectRatio)
-        gutterPercent = value(.gutterPercent, d.gutterPercent)
-        marginPercent = value(.marginPercent, d.marginPercent)
-        borderShape = value(.borderShape, d.borderShape)
-        borderColor = value(.borderColor, d.borderColor)
-        borderThickness = value(.borderThickness, d.borderThickness)
-        cornerRadius = value(.cornerRadius, d.cornerRadius)
-        glowColor = value(.glowColor, d.glowColor)
-        glowSize = value(.glowSize, d.glowSize)
-        glowIntensity = value(.glowIntensity, d.glowIntensity)
-        glowSoftness = value(.glowSoftness, d.glowSoftness)
-        animateLayout = value(.animateLayout, d.animateLayout)
-        animationDurationMs = value(.animationDurationMs, d.animationDurationMs)
-        nameEachTile = value(.nameEachTile, d.nameEachTile)
+        wallRect = try value(.wallRect, d.wallRect)
+        wallOrder = try value(.wallOrder, d.wallOrder)
+        wallOpacity = try value(.wallOpacity, d.wallOpacity)
+        wallVisible = try value(.wallVisible, d.wallVisible)
+        wallLocked = try value(.wallLocked, d.wallLocked)
+        transparentBackground = try value(.transparentBackground, d.transparentBackground)
+        backgroundColor = try value(.backgroundColor, d.backgroundColor)
+        backgroundSourceId = try value(.backgroundSourceId, d.backgroundSourceId)
+        overrides = try value(.overrides, d.overrides)
+        autoFill = try value(.autoFill, d.autoFill)
+        membershipMode = try c.strict(.membershipMode)
+        manualSlots = try value(.manualSlots, d.manualSlots)
+        excludedSourceIds = try value(.excludedSourceIds, d.excludedSourceIds)
+        omittedSourceIds = try value(.omittedSourceIds, d.omittedSourceIds)
+        boundMeetingId = try c.strict(.boundMeetingId)
+        maxTiles = try value(.maxTiles, d.maxTiles)
+        tileAspect = try value(.tileAspect, d.tileAspect)
+        customAspectRatio = try value(.customAspectRatio, d.customAspectRatio)
+        gutterPercent = try value(.gutterPercent, d.gutterPercent)
+        marginPercent = try value(.marginPercent, d.marginPercent)
+        borderShape = try value(.borderShape, d.borderShape)
+        borderColor = try value(.borderColor, d.borderColor)
+        borderThickness = try value(.borderThickness, d.borderThickness)
+        cornerRadius = try value(.cornerRadius, d.cornerRadius)
+        glowColor = try value(.glowColor, d.glowColor)
+        glowSize = try value(.glowSize, d.glowSize)
+        glowIntensity = try value(.glowIntensity, d.glowIntensity)
+        glowSoftness = try value(.glowSoftness, d.glowSoftness)
+        animateLayout = try value(.animateLayout, d.animateLayout)
+        animationDurationMs = try value(.animationDurationMs, d.animationDurationMs)
+        nameEachTile = try value(.nameEachTile, d.nameEachTile)
     }
 }
 
