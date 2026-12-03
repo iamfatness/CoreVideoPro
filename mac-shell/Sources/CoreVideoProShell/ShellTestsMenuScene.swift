@@ -21,6 +21,8 @@ extension ShellTests {
             ("menu-scene/nav-chain-keeps-first", testNavChainKeepsFirst),
             ("menu-scene/nav-audio-popout-and-tab", testNavAudio),
             ("menu-scene/nav-dropped-on-leaving", testNavDropped),
+            ("menu-scene/nav-model-source-reveal", testNavModelSourceReveal),
+            ("menu-scene/nav-sends-no-take", testNavSendsNoTake),
         ]
     }
 
@@ -200,5 +202,58 @@ extension ShellTests {
         _ = nav.open(EditLink(kind: .scene, id: "s3"))
         nav.tabChanged(to: .scenes); expect(nav.returnPoint != nil, "the target tab keeps it")
         nav.tabChanged(to: .studio); expect(nav.returnPoint != nil, "the return tab keeps it")
+    }
+
+    // ── Navigator wired to the model ─────────────────────────────────────────
+
+    @MainActor private static func testNavModelSourceReveal() {
+        let model = sceneEditModel()
+        model.assignSlot(3, kind: "zoom", sourceId: "101", name: "Dana")
+        model.sourcesWorkspace.query = "zzz"
+        model.sourcesWorkspace.category = "Cameras"
+        model.openEdit(EditLink(kind: .source, id: "zoom:101"), window: "main")
+        expectEqual(model.selectedTab, .sources, "lands on Sources")
+        expectEqual(model.sourcesWorkspace.selectedSlotId, 3, "the slot is selected")
+        expect(model.sourcesWorkspace.columns.inspectorOpen, "the inspector opens")
+        expectEqual(model.sourcesWorkspace.query, "", "a hiding filter is cleared")
+        expectEqual(model.sourcesWorkspace.category, "All sources", "and so is the category")
+        expectEqual(model.editNavigator.backLabel, "Back to Studio", "Back label")
+        model.goBack()
+        expectEqual(model.selectedTab, .studio, "Back returns to Studio")
+        model.openEdit(EditLink(kind: .source, id: "zoom:999"), window: "main")
+        expectEqual(model.studioCommandStatus, "No Show Input holds 'zoom:999'.", "refusal text")
+        expectEqual(model.selectedTab, .studio, "the tab did not move")
+        model.openEdit(EditLink(kind: .source, id: "zoom:101"), window: "main")
+        model.selectedTab = .media
+        expect(model.editNavigator.returnPoint == nil, "choosing another tab by hand drops the return point")
+        // A visible row keeps the operator's filter.
+        let kept = sceneEditModel()
+        kept.assignSlot(3, kind: "zoom", sourceId: "101", name: "Dana")
+        kept.sourcesWorkspace.query = "dana"
+        kept.openEdit(EditLink(kind: .source, id: "zoom:101"), window: "main")
+        expectEqual(kept.sourcesWorkspace.query, "dana", "a filter that still shows the row is left alone")
+    }
+
+    @MainActor private static func testNavSendsNoTake() {
+        let core = FakeTakeCore(); let model = takeModel(core)
+        model.openEdit(EditLink(kind: .scene, id: "s3"), window: "main")
+        spin(until: { false }, limit: 0.3)
+        expectEqual(model.previewSceneId, "s3", "Preview is the jumped scene")
+        expectEqual(model.selectedTab, .scenes, "Scenes tab")
+        model.goBack()
+        spin(until: { false }, limit: 0.3)
+        expectEqual(model.previewSceneId, "s1", "Back restores Preview")
+        expectEqual(model.selectedTab, .studio, "and the tab")
+        expectEqual(model.programSceneId, "s2", "Program never changed")
+        var commandCount = 0
+        for index in core.bodies.indices {
+            for command in (core.bodies[index]["commands"] as? [[String: Any]]) ?? [] {
+                commandCount += 1
+                let type = command["type"] as? String ?? ""
+                expect(type != "begin-take-transition", "no Take transition was sent")
+                if type == "load-scene-graph" { expectEqual(command["sceneId"] as? String ?? "", "s2", "only Program's graph loads") }
+            }
+        }
+        expect(commandCount > 0, "the cues did sync (the check above is not vacuous)")
     }
 }

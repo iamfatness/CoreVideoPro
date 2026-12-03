@@ -585,7 +585,7 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm() }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab) }
             if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
@@ -3886,6 +3886,15 @@ final class AppModel: ObservableObject {
     /// asked in). Shell-only state: nothing is sent to the core until it is confirmed, so a core
     /// respawn needs no re-arm.
     @Published private(set) var pendingConfirm: PendingConfirm?
+    /// C18a Edit… and Back: the one return point lives in the navigator; the audio surface pills are
+    /// model state so a jump can set them (the console window and the mixer pop-out each keep one).
+    lazy var editNavigator = EditNavigator(host: self)
+    @Published var audioSurface = AudioPane.initialSurface.surface
+    @Published var audioPopoutSurface = AudioPane.initialSurface.surface
+    /// True while the Audio Mixer pop-out is on screen (set by its root's appear and disappear).
+    @Published var mixerPopoutVisible = false
+    var mixerPopoutOpenForTesting: (() -> Bool)?
+    var bringMixerForwardForTesting: (() -> Void)?
     /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
     var menuDispatchForTesting: ((MenuAction) -> Void)?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }

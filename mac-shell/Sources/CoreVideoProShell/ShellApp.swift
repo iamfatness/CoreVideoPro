@@ -475,6 +475,7 @@ struct HeaderBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            BackButton()
             BrandBadge()
             VStack(alignment: .leading, spacing: 0) {
                 Text("CoreVideo Pro").font(.grotesk(14, .semibold))
