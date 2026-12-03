@@ -131,6 +131,7 @@ struct ShellApp: App {
         Window("Multiviewer", id: PopoutWindow.multiview) {
             MultiviewerCanvas(isPopout: true)
                 .environmentObject(model)
+                .confirmHost(window: PopoutWindow.multiview)
                 .modifier(MainWindowOpenerRegistration())
                 .padding(8)
                 .frame(minWidth: 640, minHeight: 400)
@@ -140,6 +141,7 @@ struct ShellApp: App {
         Window("Program / Preview", id: PopoutWindow.busMonitor) {
             BusMonitorPopout()
                 .environmentObject(model)
+                .confirmHost(window: PopoutWindow.busMonitor)
                 .modifier(MainWindowOpenerRegistration())
                 .frame(minWidth: 720, minHeight: 260)
                 .studioChrome()
@@ -172,6 +174,7 @@ struct ShellApp: App {
         Window("Audio Mixer", id: PopoutWindow.audioMixer) {
             AudioPane(isPopout: true)
                 .environmentObject(model)
+                .confirmHost(window: PopoutWindow.audioMixer)
                 .modifier(MainWindowOpenerRegistration())
                 .frame(minWidth: AudioLayout.popoutMin.width, minHeight: AudioLayout.popoutMin.height)
                 .studioChrome()
@@ -292,6 +295,7 @@ struct RootView: View {
         }
         .background(Studio.background)
         .overlay { QuitConfirmation() }
+        .confirmHost(window: "main")
         // Identifies THE main window for the quit prompt (not windows.first,
         // which can be a pop-out).
         .background(MainWindowReader())

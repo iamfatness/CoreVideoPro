@@ -13,6 +13,8 @@ extension ShellTests {
             ("menu-scene/safety-rule", testMenuSafetyRule),
             ("menu-scene/nsmenu-mirrors-model", testNSMenuMirrorsModel),
             ("menu-scene/edit-link-grammar", testEditLinkGrammar),
+            ("menu-scene/confirm-request-replace-cancel", testConfirmLifecycle),
+            ("menu-scene/confirm-does-not-own-space", testConfirmLeavesSpaceToTake),
         ]
     }
 
@@ -56,5 +58,28 @@ extension ShellTests {
                     String(repeating: "e", count: 1025)] { expect((try? EditLink.parse(bad).get()) == nil, "refused") }
         if case .failure(let error) = EditLink.parse("edit://scene/%20") { expectEqual(error.message, "Edit link has no id.", "blank id") }
         else { expect(false, "a blank id is refused") }
+    }
+
+    @MainActor private static func testConfirmLifecycle() {
+        let model = sceneEditModel(); var sent: [MenuAction] = []
+        model.menuDispatchForTesting = { sent.append($0) }
+        let a = PendingConfirm(anchor: "scene:s1", window: "main", sentence: "Remove the scene Intro?", action: .sceneRemove("s1"))
+        model.requestConfirm(a); expectEqual(model.pendingConfirm, a, "pending")
+        let b = PendingConfirm(anchor: "scene:s3", window: "main", sentence: "Remove the scene Closing?", action: .sceneRemove("s3"))
+        model.requestConfirm(b); expectEqual(model.pendingConfirm, b, "a second request replaces the first")
+        model.cancelConfirm(); expect(model.pendingConfirm == nil && sent.isEmpty, "cancel sends nothing")
+        model.requestConfirm(a); model.confirmPending()
+        expect(model.pendingConfirm == nil, "cleared"); expectEqual(sent, [.sceneRemove("s1")], "confirm dispatches once")
+        model.confirmPending(); expectEqual(sent.count, 1, "confirm with nothing pending does nothing")
+        model.requestConfirm(a); model.selectedTab = .audio; expect(model.pendingConfirm == nil, "leaving the tab cancels")
+    }
+
+    @MainActor private static func testConfirmLeavesSpaceToTake() {
+        let model = takeModel(FakeTakeCore()); var takes = 0
+        model.requestConfirm(PendingConfirm(anchor: "scene:s3", window: "main", sentence: "Remove the scene Closing?", action: .sceneRemove("s3")))
+        let space = TransportKeyEvent(kind: .space, modifiers: [], isRepeat: false, isStudioTab: true, isTextEntryFocus: false)
+        expect(model.handleTransportKey(space, takeOverride: { takes += 1 }), "Space is consumed by transport")
+        expectEqual(takes, 1, "Space still Takes while a confirm is showing")
+        expect(model.pendingConfirm != nil, "and the confirm is still there")
     }
 }

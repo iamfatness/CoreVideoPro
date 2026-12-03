@@ -585,7 +585,7 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand() }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm() }
             if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
@@ -3881,6 +3881,21 @@ final class AppModel: ObservableObject {
     @Published var studioLayoutEditing = false
     /// Windows CommandStatus for the Studio scene gestures (overlay, swap, duplicate).
     @Published var studioCommandStatus = ""
+
+    /// C18a: the one pending Remove confirm (MenuConfirm.swift draws it inside the window it was
+    /// asked in). Shell-only state: nothing is sent to the core until it is confirmed, so a core
+    /// respawn needs no re-arm.
+    @Published private(set) var pendingConfirm: PendingConfirm?
+    /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
+    var menuDispatchForTesting: ((MenuAction) -> Void)?
+    func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
+    func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
+    /// Clears the pending value first, then dispatches it once.
+    func confirmPending() {
+        guard let pending = pendingConfirm else { return }
+        pendingConfirm = nil
+        menuDispatchForTesting?(pending.action)
+    }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused
     /// edit must leave this unchanged (nothing reached the wire).
