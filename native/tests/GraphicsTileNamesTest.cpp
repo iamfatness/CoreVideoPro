@@ -2809,6 +2809,8 @@ TEST(GraphicsTileNames, AScaledPlateDrawsItsOwnRasterPreparedOnceAndReused) {
   EXPECT_LT(plate->rect.width * 1920.0, 400.0);
   EXPECT_NEAR(plate->rect.width * 1920.0 / 400.0, plate->rect.height * 1080.0 / 56.0, 1e-3);
   const auto scaledHash = plate->overlay.graphicsContentHash;
+  // By value: `plan` is reassigned below, and `plate` points into it.
+  const auto scaledRect = plate->rect;
   ASSERT_TRUE(plate->overlay.hasGraphicsContentHash);
   EXPECT_EQ(nullptr, plate->graphicsPreparedResource) << "nothing prepared yet at this size";
   // The compositor prepares it once and reports it ready (the draw path's fact): the instance keeps that resource.
@@ -2828,7 +2830,7 @@ TEST(GraphicsTileNames, AScaledPlateDrawsItsOwnRasterPreparedOnceAndReused) {
     ASSERT_EQ(1u, plates.size());
     EXPECT_EQ(resource, plates[0]->graphicsPreparedResource) << "frame " << i;
     EXPECT_EQ(scaledHash, plates[0]->overlay.graphicsContentHash);
-    EXPECT_EQ(plate->rect.width, plates[0]->rect.width);
+    EXPECT_EQ(scaledRect.width, plates[0]->rect.width);
   }
   // A wide tile goes back to the designed copies and their resources.
   plan = programWith(state, {video("tile:44", "44", px(0, 0, 960, 540)), video("tile:45", "45", px(960, 0, 960, 540))});
