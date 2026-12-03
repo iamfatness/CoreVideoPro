@@ -1,5 +1,6 @@
 #include "core/MediaCore.h"
 #include "modules/ZoomEngineRuntime.h"
+#include "modules/ZoomEngineClient.h"
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "compositor/TilesPinnedLayout.h"
@@ -2252,7 +2253,23 @@ struct ShareRouteHarness {
         std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
   }
   void publishCamera42() { publish("participant-video-42-camera", "42", 1, 0x30); }
-  void publishShare42() { publish("screen-share-42-share", "42", 1, 0xD0); }
+  // The engine's share STATE: both engines publish their one active sharer as
+  // the roster's is_sharing_screen (C03 review round 2). "" = nobody sharing.
+  void reportSharer(const std::string& sharer) {
+    const std::string json = R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" +
+        std::to_string(++rosterRevision) + R"(,"participants":[)" +
+        R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" + (sharer == "42" ? "true" : "false") + "}," +
+        R"({"id":43,"name":"Dana","has_video":true,"is_sharing_screen":)" + (sharer == "43" ? "true" : "false") + "}]}";
+    const auto event = corevideo::modules::parseZoomEngineEvent(json);
+    ASSERT_TRUE(event.has_value()) << json;
+    runtime->applyEngineEventForTest(*event);
+  }
+  // Participant 42 starts sharing and its first share frame arrives.
+  void publishShare42() {
+    reportSharer("42");
+    publish("screen-share-42-share", "42", 1, 0xD0);
+  }
+  int rosterRevision = 0;
   void apply(const char* json) {
     const auto command = corevideo::rpc::Json::parse(json);
     ASSERT_TRUE(command.has_value()) << json;
@@ -2312,7 +2329,8 @@ TEST(ScreenShareRoute, AShareThatEndsOnProgramIsHeldUntilTheSceneChanges) {
   h.publishShare42();
   h.tick(3);
   ASSERT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
-  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  h.reportSharer("");  // the engine reports the share ended...
+  h.runtime->retireDecodedVideoFrameForTest("share:42");  // ...and the shell unsubscribes
   h.tick(120);
   EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
   EXPECT_TRUE(h.programDrew("share:42")) << "the held key bound, but its picture was not kept on the bus";
@@ -2337,7 +2355,7 @@ TEST(ScreenShareRoute, AHeldShareIsNeverShownOnAnotherScene) {
   h.publishCamera42();
   h.publishShare42();
   h.tick(3);
-  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  h.reportSharer("");  // stopped; the decoded slot is still retained
   h.tick(3);
   ASSERT_TRUE(h.core->sessionState().get("screenShare")->get("holding")->asBool());
   h.apply(R"({"type":"set-preview-scene","sceneId":"pvw","routes":[{"routeId":"pvw-slides","mode":"screen-share"}]})");
@@ -2417,13 +2435,15 @@ class ShareFeedSource final : public corevideo::core::ISource {
 };
 
 // Past the share liveness window (ShareLiveness::kLiveWindowNs, 1.5 s).
-void waitPastShareLivenessWindow() { std::this_thread::sleep_for(std::chrono::milliseconds(1650)); }
+// Past the Zoom on-air stall threshold (kOnAirStallNs, 1.5 s) on the real clock.
+void waitPastOnAirStall() { std::this_thread::sleep_for(std::chrono::milliseconds(1650)); }
 }  // namespace
 
-// Review item 2: a share whose frames STOPPED (its decoded slot still exists
-// until the shell unsubscribes) is not live: it is held on the Program scene it
-// was held for and binds on no other scene. Item 4: the held layer reports a
-// truthful health (stalled, not producing) and still keeps its picture (hold).
+// Review items 2 (round 2 form): a share the ENGINE REPORTS STOPPED, whose
+// decoded slot still exists until the shell unsubscribes, is not live: it is
+// held on the Program scene it was held for and binds on no other scene.
+// Item 4: the held layer reports a truthful health (stalled once no new frame
+// for kOnAirStallNs, not producing) and still keeps its picture (hold).
 TEST(ScreenShareRoute, AStoppedShareIsHeldOnItsProgramSceneOnlyAndBindsNowhereElse) {
   ShareRouteHarness h;
   h.apply(kCameraAndSlidesScene);
@@ -2431,7 +2451,8 @@ TEST(ScreenShareRoute, AStoppedShareIsHeldOnItsProgramSceneOnlyAndBindsNowhereEl
   h.publishShare42();
   h.tick(3);
   ASSERT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
-  waitPastShareLivenessWindow();  // no new share frame; the slot keeps re-serving frame 1
+  h.reportSharer("");  // the engine reports the share ended; the slot keeps re-serving frame 1
+  waitPastOnAirStall();
   h.apply(R"({"type":"set-preview-scene","sceneId":"pvw","routes":[{"routeId":"pvw-slides","mode":"screen-share"}]})");
   h.tick(6);
   const auto state = h.core->sessionState();
@@ -2449,14 +2470,16 @@ TEST(ScreenShareRoute, AStoppedShareIsHeldOnItsProgramSceneOnlyAndBindsNowhereEl
   EXPECT_TRUE(pvwSlides->participantId.empty()) << "a stopped share bound on another scene";
 }
 
-// Review item 2: with two share keys the ADVANCING one is live, not the
-// alphabetically smallest ("share:42" < "share:43").
-TEST(ScreenShareRoute, TheAdvancingShareWinsOverAStaleOne) {
+// Review round 2: with two retained share keys the one the ENGINE reports as
+// the current share wins — not the alphabetically smallest ("share:42" <
+// "share:43") and not the one whose frames are moving (42 advances here).
+TEST(ScreenShareRoute, TheEngineReportedSharerWinsOverAnotherRetainedShare) {
   ShareRouteHarness h;
   h.apply(kSlidesOnlyScene);
-  h.publish("screen-share-42-share", "42", 1, 0xD0);
+  h.reportSharer("43");
+  h.publish("screen-share-43-share", "43", 1, 0xA0);
   for (int i = 0; i < 6; ++i) {
-    h.publish("screen-share-43-share", "43", 1 + i, 0xA0);
+    h.publish("screen-share-42-share", "42", 1 + i, 0xD0);
     h.tick();
   }
   EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:43");
@@ -2513,4 +2536,38 @@ TEST(ScreenShareRoute, ANoEngineHoldWithNoPictureRendersBlankNotASlate) {
   const auto state = core.sessionState();
   EXPECT_TRUE(state.get("screenShare")->get("holding")->asBool(false));
   EXPECT_FALSE(state.get("screenShare")->get("heldFrameAvailable")->asBool(true));
+}
+
+// Review round 2: screen shares are usually STATIC. An active share that sent
+// ONE frame long ago and nothing since is still live: it binds on Preview and
+// on a newly taken scene. (MediaCore has no injectable clock; the liveness
+// decision has no time input at all — see liveShareKeyFor — so the frame is
+// stamped as observed 60 s ago and the test also waits past the 1.5 s on-air
+// stall threshold the previous frame-age rule used, which made this fail.)
+TEST(ScreenShareRoute, AnActiveStaticShareStillBindsOnPreviewAndOnANewlyTakenScene) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.reportSharer("42");
+  h.runtime->publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1,
+      std::make_shared<const std::vector<std::uint8_t>>(16 * 16 * 3 / 2, 0xD0), 16, 16,
+      std::chrono::steady_clock::now() - std::chrono::seconds(60));
+  h.tick(3);
+  waitPastOnAirStall();  // no new share frame: a still slide
+  h.apply(R"({"type":"set-preview-scene","sceneId":"pvw","routes":[{"routeId":"pvw-slides","mode":"screen-share"}]})");
+  h.tick(6);
+  ASSERT_GT(h.compositor->previewRenderCount, 0);
+  ASSERT_NE(findLayer(h.compositor->lastPreviewPlan, "route:pvw-slides"), nullptr);
+  EXPECT_EQ(findLayer(h.compositor->lastPreviewPlan, "route:pvw-slides")->participantId, "share:42")
+      << "an active static share did not bind on Preview";
+  auto state = h.core->sessionState();
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "share:42");
+  EXPECT_FALSE(state.get("screenShare")->get("holding")->asBool(true));
+  // Take a scene that was never on Program while the share is live.
+  h.apply(R"({"type":"load-scene-graph","sceneId":"taken","routes":[{"routeId":"taken-slides","mode":"screen-share"}]})");
+  h.tick(3);
+  ASSERT_NE(findLayer(h.compositor->lastPlan, "route:taken-slides"), nullptr);
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:taken-slides")->participantId, "share:42")
+      << "an active static share did not bind on a newly taken scene";
+  EXPECT_TRUE(h.programDrew("share:42"));
 }

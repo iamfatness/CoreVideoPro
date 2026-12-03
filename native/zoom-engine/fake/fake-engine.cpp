@@ -57,6 +57,9 @@
 //   COREVIDEO_FAKE_SHARE_STOP_MS         share stops this long after `joined` (default 0 = never)
 //   COREVIDEO_FAKE_SHARE_SIZE            share frame WxH (default 1728x1116, an odd-aspect screen;
 //                                        rounded down to even, capped at 3840x2160)
+//   COREVIDEO_FAKE_SHARE_STATIC          "1": a STATIC SLIDE — the share writes ONE frame (and one
+//                                        frame beacon) and then nothing while it stays shared, the
+//                                        way Zoom sends few or no frames for unchanging content
 //
 // Windows-focused; a minimal POSIX fallback keeps the file portable so the
 // CMake target stays green on the Linux stub build.
@@ -288,6 +291,7 @@ static int64_t                    g_share_stop_ms = 0;   // from `joined`; 0 = n
 static uint32_t                   g_share_w = 1728, g_share_h = 1116;
 static std::chrono::steady_clock::time_point g_joined_at{};
 static bool                       g_sharing = false;     // the share is live right now
+static bool                       g_share_static = false; // one frame, then nothing (still slide)
 
 // Baseline roster: numeric ids, has_video=true, names per the mission spec.
 // The first six keep their historical names/ids so the existing validators
@@ -416,6 +420,8 @@ static bool share_live_locked() {
 // nothing while nobody is sharing.
 static void produce_share_frame_locked(Target& t) {
     if (!g_sharing) return;
+    // Static slide: Zoom delivers the picture once and nothing until it changes.
+    if (g_share_static && t.frame_count > 0) return;
     const uint32_t w = g_share_w, h = g_share_h;
     const size_t y_len = static_cast<size_t>(w) * static_cast<size_t>(h);
     const size_t total = sizeof(ShmFrameHeader) + y_len + y_len / 4 + y_len / 4;
@@ -998,8 +1004,9 @@ int main(int argc, char** argv) {
             g_share_h = (std::min)(2160u, h) & ~1u;
         }
     }
+    if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_STATIC")) g_share_static = v[0] == '1';
     if (g_share_pid != 0)
-        diag("share participant=" + std::to_string(g_share_pid) + " start_ms=" +
+        diag(std::string(g_share_static ? "share STATIC slide " : "share ") + "participant=" + std::to_string(g_share_pid) + " start_ms=" +
              std::to_string(g_share_start_ms) + " stop_ms=" + std::to_string(g_share_stop_ms) +
              " size=" + std::to_string(g_share_w) + "x" + std::to_string(g_share_h));
     diag("fake-engine start autosubscribe=" + std::to_string(g_autosubscribe) +

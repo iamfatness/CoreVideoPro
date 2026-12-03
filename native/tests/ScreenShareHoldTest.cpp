@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <set>
+#include <string>
 
 using corevideo::core::ScreenShareHold;
 
@@ -95,31 +97,26 @@ TEST(ScreenShareHold, AHeldKeyWithNoPictureBindsNothing) {
   EXPECT_EQ(hold.bind("pgm"), "share:42");
 }
 
-using corevideo::core::ShareLiveness;
-constexpr std::int64_t kMs = 1'000'000;
-TEST(ShareLiveness, AShareIsLiveOnlyWhileItsFrameIdAdvances) {
-  ShareLiveness live;
-  live.beginTick(); live.see("share:42", 1, 0); live.endTick();
-  EXPECT_EQ(live.freshestLiveKey(0), "share:42");
-  // The decoded slot keeps re-serving frame 1: not an advance.
-  live.beginTick(); live.see("share:42", 1, ShareLiveness::kLiveWindowNs - kMs); live.endTick();
-  EXPECT_EQ(live.freshestLiveKey(ShareLiveness::kLiveWindowNs - kMs), "share:42");
-  live.beginTick(); live.see("share:42", 1, ShareLiveness::kLiveWindowNs); live.endTick();
-  EXPECT_EQ(live.freshestLiveKey(ShareLiveness::kLiveWindowNs), "") << "a stopped share is not live";
-  live.beginTick(); live.see("share:42", 2, ShareLiveness::kLiveWindowNs + kMs); live.endTick();
-  EXPECT_EQ(live.freshestLiveKey(ShareLiveness::kLiveWindowNs + kMs), "share:42") << "a new frame revives it";
+// Review round 2: liveness comes from the engine's share STATE (the roster's
+// one active sharer), never from picture motion: a static slide sends no new
+// frames and is still a live share.
+using corevideo::core::liveShareKeyFor;
+namespace {
+struct Retained {
+  std::set<std::string> keys;
+  bool operator()(const std::string& key) const { return keys.count(key) > 0; }
+};
+}  // namespace
+TEST(LiveShareKey, TheReportedSharersRetainedFrameIsLiveHoweverOld) {
+  // No time input exists: a frame retained for minutes is as live as a new one.
+  EXPECT_EQ(liveShareKeyFor("42", Retained{{"share:42"}}), "share:42");
 }
-TEST(ShareLiveness, TheAdvancingShareWinsNotTheAlphabeticallyFirst) {
-  ShareLiveness live;
-  live.beginTick(); live.see("share:42", 7, 0); live.see("share:43", 1, 0); live.endTick();
-  for (std::int64_t t = 1; t <= 5; ++t) {
-    live.beginTick(); live.see("share:42", 7, t * 16 * kMs); live.see("share:43", 1 + t, t * 16 * kMs); live.endTick();
-  }
-  EXPECT_EQ(live.freshestLiveKey(80 * kMs), "share:43");
+TEST(LiveShareKey, ASharerWithNoFrameYetIsNotLive) {
+  EXPECT_EQ(liveShareKeyFor("42", Retained{{}}), "");
 }
-TEST(ShareLiveness, AnAbsentShareIsForgotten) {
-  ShareLiveness live;
-  live.beginTick(); live.see("share:42", 1, 0); live.endTick();
-  live.beginTick(); live.endTick();
-  EXPECT_EQ(live.freshestLiveKey(kMs), "");
+TEST(LiveShareKey, NobodyReportedSharingMeansNothingIsLiveEvenWithARetainedFrame) {
+  EXPECT_EQ(liveShareKeyFor("", Retained{{"share:42"}}), "") << "a stopped share is never live";
+}
+TEST(LiveShareKey, TheEngineReportedSharerWinsOverAnotherRetainedShare) {
+  EXPECT_EQ(liveShareKeyFor("43", Retained{{"share:42", "share:43"}}), "share:43");
 }

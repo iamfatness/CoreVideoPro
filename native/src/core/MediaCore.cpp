@@ -5659,17 +5659,25 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       for (const auto& f : engineFrames) engineRoster.insert(f.participantId);
       core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster);
     }
-    // C03: the live share is the FRESHEST share key in THIS tick's decoded group
-    // whose frame id is still advancing (ShareLiveness); a slot the engine only
-    // re-serves is not live. No ZoomEngineRuntime::mutex_ under coreMutex: the
-    // group was already fetched and joinEpoch() is an atomic. The hold decides
-    // what screen-share routes bind and which share the bus must keep.
-    const auto shareNowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    shareLiveness_.beginTick();
-    for (const auto& share : shareFrames) shareLiveness_.see(share.participantId, share.frameId, shareNowNs);
-    shareLiveness_.endTick();
-    screenShareHold_.observe(sceneId_, programHasShareRoute(), shareLiveness_.freshestLiveKey(shareNowNs),
+    // C03: the live share is the ENGINE-REPORTED sharer's share (roster
+    // is_sharing_screen, from the tick's pre-read) when its frame is retained in
+    // THIS tick's decoded group, however old: a static slide sends no new
+    // frames and is still an active share. See liveShareKeyFor. No
+    // ZoomEngineRuntime::mutex_ under coreMutex: the roster and the group were
+    // pre-read and joinEpoch() is an atomic. The hold decides what screen-share
+    // routes bind and which share the bus must keep.
+    std::string reportedSharer;
+    for (const auto& participant : renderEngineInputs_.floorRoster) {
+      if (participant.isSharingScreen) {
+        reportedSharer = std::to_string(participant.id);
+        break;
+      }
+    }
+    const auto liveShareKey = liveShareKeyFor(reportedSharer, [&shareFrames](const std::string& key) {
+      return std::any_of(shareFrames.begin(), shareFrames.end(),
+                         [&key](const modules::VideoFrame& frame) { return frame.participantId == key; });
+    });
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey,
                              transitionOutgoingSceneId(), zoomEngineRuntime_->joinEpoch());
     if (sourceBus_) {
       core::syncZoomShareSources(*sourceBus_, shareFrames, screenShareHold_.heldKey());
@@ -5730,19 +5738,14 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   if (!engineLive) {
     // C03, no engine: the shell's set-screen-share-source names the sharer; a
     // content frame under "share:<pid>" in this gather makes that share live.
-    // Live means its frames are still advancing (ShareLiveness), as with an engine.
-    shareLiveness_.beginTick();
-    if (!shellScreenShareParticipantId_.empty()) {
-      const std::string candidate = std::string(modules::kZoomShareKeyPrefix) + shellScreenShareParticipantId_;
-      for (const auto& frame : videoFrames) {
-        if (frame.participantId == candidate && frame.hasContent()) {
-          shareLiveness_.see(frame.participantId, frame.frameId, nowNs);
-          break;
-        }
-      }
-    }
-    shareLiveness_.endTick();
-    screenShareHold_.observe(sceneId_, programHasShareRoute(), shareLiveness_.freshestLiveKey(nowNs),
+    // The shell's sharer is the state signal here (it mirrors the roster's
+    // sharingScreen); the share's last frame counts however old (static slide).
+    const auto liveShareKey = liveShareKeyFor(shellScreenShareParticipantId_, [&videoFrames](const std::string& key) {
+      return std::any_of(videoFrames.begin(), videoFrames.end(), [&key](const modules::VideoFrame& frame) {
+        return frame.participantId == key && frame.hasContent();
+      });
+    });
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey,
                              transitionOutgoingSceneId(), zoomStubJoinEpoch_);
     // Nothing keeps a no-engine share on the bus: a hold whose picture left the
     // gather binds nothing, so its layer renders blank, never a slate.

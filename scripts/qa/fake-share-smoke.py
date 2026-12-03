@@ -10,7 +10,13 @@ for that participant, and asserts from snapshots:
   2. the sources[] node has a zoom-share row "share:101" sized 1728x1116;
   3. participant 101's CAMERA row keeps advancing framesIngested while the
      share is live (the share subscribe must not retire the camera target);
-  4. after 5 s the roster entry for 101 reports sharingScreen == false.
+  4. after the stop the roster entry for 101 reports sharingScreen == false
+     and screenShare.liveFrameKey is empty.
+
+With --static the share is a STILL SLIDE (COREVIDEO_FAKE_SHARE_STATIC=1: one
+frame, then nothing; stop at 6 s): step 1 must still hold 3 s after join, past
+any frame-age window, with the zoom-share row's framesIngested still 1 — the
+share is live because the ENGINE reports it active, not because pixels move.
 
 Exit 0 on pass, 1 with the failed assertion named.
 
@@ -113,14 +119,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", required=True)
     ap.add_argument("--fake", required=True)
+    ap.add_argument("--static", action="store_true", help="the share is a still slide (one frame, then nothing)")
     a = ap.parse_args()
+    stop_ms = 6000 if a.static else 4000
     env = {"COREVIDEO_ZOOM_ENGINE_PATH": os.path.abspath(a.fake),
            "COREVIDEO_FAKE_ENGINE_FPS": "30",
            "COREVIDEO_FAKE_ENGINE_PARTICIPANTS": "3",
            "COREVIDEO_FAKE_NO_CHURN": "1",
            "COREVIDEO_FAKE_SHARE_PARTICIPANT_ID": SHARER,
-           "COREVIDEO_FAKE_SHARE_STOP_MS": "4000"}
-    print(f"fake engine fps pinned at {env['COREVIDEO_FAKE_ENGINE_FPS']}; sharer {SHARER}; share stops at 4000 ms")
+           "COREVIDEO_FAKE_SHARE_STOP_MS": str(stop_ms)}
+    if a.static:
+        env["COREVIDEO_FAKE_SHARE_STATIC"] = "1"
+    print(f"fake engine fps pinned at {env['COREVIDEO_FAKE_ENGINE_FPS']}; sharer {SHARER}; "
+          f"share stops at {stop_ms} ms{'; STATIC slide' if a.static else ''}")
     core = Core(a.core, env)
     t0 = time.time()
 
@@ -171,8 +182,23 @@ def main():
     if sharing is not None and sharing.get("sharingScreen") is not True:
         fail(core, f"roster says {SHARER} is not sharing while the share is live: {sharing}")
 
-    # 4: after 5 s the share has stopped and the roster says so.
-    while time.time() - joined_at < 5.0:
+    if a.static:
+        # A still slide: no new share frame since the first, still the live share.
+        while time.time() - joined_at < 3.0:
+            core.spine(el())
+            core.sync(el())
+            time.sleep(0.1)
+        snap = core.sync(el())
+        live_key = (snap.get("screenShare") or {}).get("liveFrameKey", "")
+        row = source_row(snap, "share:" + SHARER) or {}
+        if live_key != "share:" + SHARER:
+            fail(core, f"a static share stopped counting as live at 3 s: liveFrameKey={live_key!r}")
+        if row.get("framesIngested") != 1:
+            fail(core, f"static share delivered {row.get('framesIngested')} frames, expected exactly 1")
+        print(f"PASS static slide still live at 3 s after ONE frame (framesIngested=1)")
+
+    # 4: after the share stops, the roster says so.
+    while time.time() - joined_at < stop_ms / 1000.0 + 1.0:
         core.spine(el())
         core.sync(el())
         time.sleep(0.1)
@@ -184,8 +210,10 @@ def main():
     if participant is None:
         fail(core, f"no roster entry for {SHARER} in the snapshot or spine response")
     if participant.get("sharingScreen") is not False:
-        fail(core, f"roster entry for {SHARER} has sharingScreen={participant.get('sharingScreen')!r} after 5 s")
-    print(f"PASS roster reports {SHARER} sharingScreen=false after the share stopped")
+        fail(core, f"roster entry for {SHARER} has sharingScreen={participant.get('sharingScreen')!r} after the stop")
+    if (snap.get("screenShare") or {}).get("liveFrameKey", ""):
+        fail(core, f"liveFrameKey still {(snap.get('screenShare') or {}).get('liveFrameKey')!r} after the engine reported the share stopped")
+    print(f"PASS roster reports {SHARER} sharingScreen=false and no live share after the share stopped")
 
     core.request({"type": "zoom-leave", "payload": {}}, timeout=5)
     core.kill()

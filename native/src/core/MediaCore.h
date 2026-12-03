@@ -1238,8 +1238,6 @@ class MediaCore {
   // Observed once per render tick (bus tap, before any plan); read by every plan
   // build through bind(sceneId). Under coreMutex. See core/ScreenShareHold.h.
   ScreenShareHold screenShareHold_;
-  // C03 review: which share keys are still ARRIVING (frame id advancing).
-  ShareLiveness shareLiveness_;
   // #1037: the last render tick's engine pre-read (coreMutex state). Every
   // roster/speaker consumer on the render tick and the command lane reads it.
   RenderEngineInputs renderEngineInputs_;

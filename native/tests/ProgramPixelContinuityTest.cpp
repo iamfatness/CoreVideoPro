@@ -426,6 +426,7 @@ TEST(ProgramPixelContinuity, SecondTakeDuringWarmupStartsFromTheSceneStillOnAir)
 // GPU compositor (the stub configuration) logs a skip and returns.
 // ---------------------------------------------------------------------------
 #include "modules/ZoomEngineRuntime.h"
+#include "modules/ZoomEngineClient.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -467,6 +468,7 @@ struct SharePixelHarness {
   std::unique_ptr<MediaCore> core;
   corevideo::modules::ZoomEngineRuntime* runtime = nullptr;
   bool available = false;
+  bool sharerReported = false;
   SharePixelHarness() {
     auto compositor = createSharePixelCompositor();
     if (!compositor) {
@@ -483,6 +485,15 @@ struct SharePixelHarness {
     available = runtime && runtime->configured();
   }
   void publish(const char* uuid, std::int64_t frameId, std::uint8_t y) {
+    if (std::string(uuid).rfind("screen-share-", 0) == 0 && !sharerReported) {
+      // The engine's share state (roster is_sharing_screen) says 42 is sharing.
+      const auto event = corevideo::modules::parseZoomEngineEvent(
+          R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[)"
+          R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":true}]})");
+      ASSERT_TRUE(event.has_value());
+      runtime->applyEngineEventForTest(*event);
+      sharerReported = true;
+    }
     constexpr int kW = 64, kH = 36;
     auto planes = std::make_shared<std::vector<std::uint8_t>>(kW * kH * 3 / 2, 128);
     std::fill(planes->begin(), planes->begin() + kW * kH, y);

@@ -1,12 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <iterator>
-#include <map>
 #include <string>
 #include <string_view>
 
-#include "core/SourceHealth.h"
 
 namespace corevideo::core {
 
@@ -28,7 +25,7 @@ namespace corevideo::core {
 class ScreenShareHold {
  public:
   // liveShareKey: the share frame key that is LIVE this tick ("share:<pid>",
-  // from ShareLiveness: its frames are still advancing), "" when none.
+  // from liveShareKeyFor: the engine reports that share active), "" when none.
   // transitionOutgoingSceneId: the scene a Take transition is still fading out
   // (fade/dip/wipe, or a cut waiting on cold media), "" when none.
   // joinEpoch: moves on every meeting JOIN only (not on leave or Engine off).
@@ -92,62 +89,26 @@ class ScreenShareHold {
   bool heldFrameAvailable_ = false;
 };
 
-// C03 review round 1: a share is LIVE only while frames are ARRIVING. The
-// engine re-serves a share's last decoded frame every tick until the shell
-// unsubscribes, so "a decoded slot exists" is not evidence the share is still
-// running (a peek is not an observation). A key is live while its frame id
-// advanced within kLiveWindowNs, the on-air stall threshold Zoom sources use
-// (a static slide that Zoom stops refreshing for longer reads as ended, and
-// Program holds it). With more than one live key, the FRESHEST wins (latest
-// advance; then the higher frame id) — never the alphabetically first.
-//
-// Fed once per render tick: beginTick(), see() per share frame present this
-// tick, endTick() (forgets keys not seen). No allocation for a known key.
-class ShareLiveness {
- public:
-  static constexpr std::int64_t kLiveWindowNs = kOnAirStallNs;
-
-  void beginTick() {
-    for (auto& [key, entry] : entries_) entry.seen = false;
-  }
-  void see(std::string_view key, std::int64_t frameId, std::int64_t nowNs) {
-    auto it = entries_.find(key);
-    if (it == entries_.end()) {
-      entries_.emplace(std::string(key), Entry{frameId, nowNs, true});
-      return;
-    }
-    if (it->second.frameId != frameId) {
-      it->second.frameId = frameId;
-      it->second.lastAdvanceNs = nowNs;
-    }
-    it->second.seen = true;
-  }
-  void endTick() {
-    for (auto it = entries_.begin(); it != entries_.end();) {
-      it = it->second.seen ? std::next(it) : entries_.erase(it);
-    }
-  }
-  [[nodiscard]] std::string freshestLiveKey(std::int64_t nowNs) const {
-    const std::string* best = nullptr;
-    const Entry* bestEntry = nullptr;
-    for (const auto& [key, entry] : entries_) {
-      if (nowNs - entry.lastAdvanceNs >= kLiveWindowNs) continue;
-      if (!bestEntry || entry.lastAdvanceNs > bestEntry->lastAdvanceNs ||
-          (entry.lastAdvanceNs == bestEntry->lastAdvanceNs && entry.frameId > bestEntry->frameId)) {
-        best = &key;
-        bestEntry = &entry;
-      }
-    }
-    return best ? *best : std::string{};
-  }
-
- private:
-  struct Entry {
-    std::int64_t frameId = 0;
-    std::int64_t lastAdvanceNs = 0;
-    bool seen = false;
-  };
-  std::map<std::string, Entry, std::less<>> entries_;
-};
+// C03 review round 2: which share is LIVE comes from the ENGINE'S SHARE STATE,
+// never from picture motion. Screen shares are usually static (a slide can sit
+// for minutes) and Zoom sends few or no new frames for static content, so a
+// frame-age rule would end an active share. Both engines (main-macos.mm
+// onSharingStatusChanged, Windows EngineShare::onSharingStatus ->
+// set_active_share_user) track ONE active share user, overwritten when a new
+// share begins and cleared when it ends, and publish it as the roster's
+// is_sharing_screen (re-sent on every share status change). So:
+//   live = "share:<the engine-reported sharer>" when a share frame for that key
+//   is retained (its last frame, however old); otherwise nothing is live.
+// A retained frame for anyone else (a stopped share whose slot the shell has
+// not unsubscribed yet) is never live. The engine's single sharer is by
+// construction the current / most recently started share.
+// `hasRetainedFrame(key)` answers whether a content frame for `key` exists.
+template <class HasRetainedFrame>
+[[nodiscard]] std::string liveShareKeyFor(std::string_view reportedSharerId, HasRetainedFrame&& hasRetainedFrame) {
+  if (reportedSharerId.empty()) return {};
+  std::string key = "share:";
+  key.append(reportedSharerId);
+  return hasRetainedFrame(key) ? key : std::string{};
+}
 
 }  // namespace corevideo::core
