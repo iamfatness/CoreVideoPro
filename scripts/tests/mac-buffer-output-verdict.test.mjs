@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, BUFFER_DEPTH_TICKS, PROGRAM_FPS, discoverProgramFiles, requireFreshDir,
+import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, BUFFER_DEPTH_TICKS, PROGRAM_FPS, DURATION_ERROR_MEASURED_MAX_NS, discoverProgramFiles, requireFreshDir,
   decodeRecording, finalVerdict, UsageError, main } from '../qa/mac-buffer-output-verdict.mjs';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -230,7 +230,8 @@ test('without start/stop ticks the output is unverified, never pass', () => {
   }
 });
 test('the tolerances are named constants and are carried in the verdict', () => {
-  assert.deepEqual(Object.keys(T).sort(), ['clockMarginTicks', 'countMarginTicks', 'endSkewTicks', 'startSlackTicks', 'stopSlackTicks']);
+  assert.deepEqual(Object.keys(T).sort(), ['clockMarginTicks', 'countMarginTicks', 'declaredSecondsMarginTicks', 'elapsedClockMarginTicks',
+    'endSkewTicks', 'startSlackTicks', 'stopSlackTicks']);
   for (const k of Object.keys(T)) assert.equal(Number.isInteger(T[k]) && T[k] >= 0, true, k);
   assert.deepEqual(judgeWindow(fileOf(1002, 2800)).tolerances, T);
 });
@@ -352,7 +353,7 @@ test('R2: the intact real recording passes and its verdict prints every bound an
   for (const k of ['firstLo', 'firstHi', 'lastLo', 'lastHi', 'minCount', 'expectedTicks', 'bufferDepthTicks'])
     assert.equal(Number.isInteger(w.bounds[k]), true, k);
   assert.deepEqual(w.measured, { first: 18, last: 498, count: 481, span: 481, firstMinusStartBefore: 2, firstMinusStartAfter: 1,
-    lastMinusStopBefore: 0, lastMinusStopAfter: -3, windowTicks: 481, windowMinusExpected: 1, countMinusWindow: 0 });
+    lastMinusStopBefore: 0, lastMinusStopAfter: -3, windowTicks: 481, windowMinusExpected: 1, countMinusWindow: 0, ptsDurationErrorMs: -3.333 });
 });
 
 test('R2 defect 1: frames lost at the END fail (last 2, 10, 60 removed)', () => {
@@ -500,4 +501,52 @@ test('R2 defect 9: the python judge\'s own error JSON is surfaced as a decoder r
   const r = decodeRecording(file, {}, { spawn: fakeSpawn });
   assert.equal(r.result, undefined);
   assert.equal(r.error, 'decoder refused the file: Missing recording time base');
+});
+
+// ---- Review round 3 ---------------------------------------------------------------------------
+
+test('R3 defect 1: total duration is checked: the real identities retimed to 100 fps or 48 fps fail; both real files pass', () => {
+  const us = (x) => Math.round(x / 1000) * 1000;
+  for (const fps of [100, 48]) {
+    const v = realRun(ids, ids.map((_, i) => us(i * 1e9 / fps)));
+    assert.equal(v.verdict, 'fail', `${fps} fps`);
+    assert.match(v.reasons.join(' '), /pts duration/, `${fps} fps`);
+  }
+  assert.equal(realRun(ids, pts).verdict, 'pass');
+  assert.equal(realRun(early.identities, early.ptsNs, { window: early.window }).verdict, 'pass');
+  const r = judgeIdentities({ identities: ids, ptsNs: pts });
+  assert.equal(Math.round(r.ptsDurationErrorNs / 1e6), -3);
+  assert.equal(r.ptsDurationBad, false);
+  assert.equal(DURATION_ERROR_MEASURED_MAX_NS, 5_000_000);
+  // The bound is the measured max plus one period (per step).
+  const P = 16_666_667, bound = DURATION_ERROR_MEASURED_MAX_NS + P;
+  assert.equal(judgeIdentities({ identities: [1, 2, 3], ptsNs: [0, P, 2 * P + bound - 1] }).ptsDurationBad, false);
+  assert.equal(judgeIdentities({ identities: [1, 2, 3], ptsNs: [0, P, 2 * P + bound + 1] }).ptsDurationBad, true);
+});
+
+test('R3 defect 2: the tick window is compared with the MEASURED elapsed time when the harness gives it', () => {
+  const W = real.window, F = PROGRAM_FPS;
+  const elapsedFor = (ticks) => Math.round(ticks * 1e9 / F);
+  // Timer overshoot: the window ran 483 ticks for a declared 8 s. Against the declared seconds
+  // that is 3 over (not credible); against the measured elapsed time it is exact.
+  const over = { ...W, stopBefore: W.startAfter + 483, stopAfter: W.startAfter + 485 };
+  assert.equal(realRun(ids, pts, { window: over }).verdict, 'unverified');
+  const measured = realRun(ids, pts, { window: { ...over, elapsedNs: elapsedFor(483) } });
+  assert.doesNotMatch(measured.reasons.join(' '), /clock evidence/);
+  assert.match(measured.reasons.join(' '), /last identity/);  // the file really is short for that window
+  // The real window with its own elapsed time passes, and the bounds say which clock was used.
+  const ok = realRun(ids, pts, { window: { ...W, elapsedNs: elapsedFor(481) } });
+  assert.equal(ok.verdict, 'pass', ok.reasons.join('; '));
+  assert.equal(ok.rows[0].window.bounds.clock, 'elapsed');
+  assert.equal(realRun(ids, pts).rows[0].window.bounds.clock, 'declared');
+  // Ticks that disagree with the measured time are not credible.
+  const off = W.stopBefore - W.startAfter + T.elapsedClockMarginTicks + 1;
+  const bad = realRun(ids, pts, { window: { ...W, elapsedNs: elapsedFor(off) } });
+  assert.equal(bad.verdict, 'unverified');
+  assert.match(bad.reasons.join(' '), /clock evidence is not credible/);
+  // The declared seconds stay a coarse sanity bound, and frozen ticks are still refused.
+  const halfW = { ...W, stopBefore: W.startAfter + 240, stopAfter: W.startAfter + 242, elapsedNs: elapsedFor(240) };
+  assert.equal(realRun(ids.slice(0, 240), pts.slice(0, 240), { window: halfW }).verdict, 'unverified');
+  const frozen = { startBefore: 100, startAfter: 100, stopBefore: 100, stopAfter: 100, elapsedNs: 8e9 };
+  assert.equal(realRun(ids, pts, { window: frozen }).verdict, 'unverified');
 });

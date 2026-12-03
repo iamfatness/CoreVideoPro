@@ -19,6 +19,13 @@ import { startCore } from './core-harness.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PERIOD_NS = 16_666_667;
+// Total-duration check (review round 3): the per-step PTS bounds alone let a file whose every
+// step is in range run at the wrong RATE (481 frames timed at 100 fps or 48 fps passed).
+// |lastPts - firstPts - (count - 1) x period x step| must stay within the measured max plus one
+// period. MEASURED on the twelve round-2 gate-off recordings and both committed fixtures
+// (1/600 s time base): error in ms -5.000, -1.666, 1.666, 0, 5.000, -1.667, 0, -1.666, -3.333,
+// -1.667, 0.001, -1.667 (runs 1..12), -3.333 and -1.666 (fixtures): max |error| 5.000 ms.
+export const DURATION_ERROR_MEASURED_MAX_NS = 5_000_000;
 
 // identities: array of integers, or null for a frame whose counter did not decode.
 // ptsNs: presentation time of each frame, in nanoseconds, one per identity, strictly
@@ -63,8 +70,13 @@ export function judgeIdentities({ identities, ptsNs, step = 1, periodNs = DEFAUL
   } else {
     ptsInvalid = identities.length;
   }
+  let ptsDurationErrorNs = null, ptsDurationBad = false;
+  if (Array.isArray(ptsNs) && ptsNs.length >= 2 && Number.isFinite(ptsNs[0]) && Number.isFinite(ptsNs.at(-1))) {
+    ptsDurationErrorNs = ptsNs.at(-1) - ptsNs[0] - (ptsNs.length - 1) * periodNs * step;
+    ptsDurationBad = Math.abs(ptsDurationErrorNs) > DURATION_ERROR_MEASURED_MAX_NS + periodNs * step;
+  }
   return { count: identities.length, readable, first, last, missing, repeated, reordered, invalid, ptsGaps, ptsShort,
-    ptsInvalid, ptsLengthMismatch, step };
+    ptsInvalid, ptsLengthMismatch, ptsDurationErrorNs, ptsDurationBad, step };
 }
 
 // ---- The intended window --------------------------------------------------------------------
@@ -98,6 +110,13 @@ export const PROGRAM_FPS = 60;
 //   (stopBefore - startAfter) - 480   0:2 1:10     count - (stopBefore - startAfter)  -1:3 0:6 1:3
 // Round 1's five runs (same tick semantics with the gate off) add first - startAfter up to 3.
 // Each constant is the extreme observed plus one tick, except endSkewTicks (see its comment).
+// ELAPSED (review round 3, 2026-12-03, this Mac, 1-min load 2.0-2.6): six fresh 8-second gate-off
+// runs of this CLI. Measured elapsed between the startAfter and stopBefore samples 8.0127..8.0141 s
+// (480.76..480.85 ticks; the overshoot of the 8 s sleep is why 10 of round 2's 12 windows read
+// +1 against the declared seconds). (stopBefore - startAfter) - elapsed ticks: 0.174, 0.155, 0.207,
+// -0.762, 0.174, 0.206: max |error| 0.762 tick. Margin = 0.762 + 1 tick = 1.76, rounded up to the
+// integer tick 2.
+const ELAPSED_CLOCK_MARGIN_TICKS = 2;
 export const WINDOW_TOLERANCES = Object.freeze({
   // first - startAfter: max observed 3 (round 1; 2 in round 2's twelve) + 1. The lower bound
   // (first >= startBefore) has no slack: observed first - startBefore >= 1.
@@ -115,8 +134,14 @@ export const WINDOW_TOLERANCES = Object.freeze({
   stopSlackTicks: 0,
   // (stopBefore - startAfter) - count: max observed 1 + 1.
   countMarginTicks: 2,
-  // |(stopBefore - startAfter) - seconds x fps|: max observed 1 + 1. Wider than this the clock
-  // evidence is not credible (a frozen or skipping tick) and the window is unverified.
+  // Clock credibility. The CLI measures the monotonic time between the startAfter and stopBefore
+  // samples (window.elapsedNs); the tick window must agree with it within elapsedClockMarginTicks
+  // (MEASURED, see ELAPSED below), and with the DECLARED seconds only within the coarse
+  // declaredSecondsMarginTicks (0.5 s: it catches a misdeclared run length, never timer
+  // overshoot). A window recorded without elapsedNs (the committed fixtures, made before round 3)
+  // falls back to the declared seconds within clockMarginTicks (round 2: max observed 1 + 1).
+  elapsedClockMarginTicks: ELAPSED_CLOCK_MARGIN_TICKS,
+  declaredSecondsMarginTicks: 30,
   clockMarginTicks: 2,
 });
 // The lag of a buffered output behind the composited tick. Separate and explicit so Task 8 adds
@@ -139,14 +164,24 @@ export function checkWindow(pixel, window, { tolerances = WINDOW_TOLERANCES, sec
   const expectedTicks = Math.round(seconds * fps);
   const windowTicks = stopBefore - startAfter;
   const ordered = startBefore <= startAfter && startAfter < stopBefore && stopBefore <= stopAfter;
-  if (!ordered || Math.abs(windowTicks - expectedTicks) > clockMarginTicks)
+  const elapsedNs = window.elapsedNs;
+  const clock = Number.isFinite(elapsedNs) && elapsedNs > 0 ? 'elapsed' : 'declared';
+  const elapsedTicks = clock === 'elapsed' ? elapsedNs * fps / 1e9 : null;
+  const { elapsedClockMarginTicks = 0, declaredSecondsMarginTicks = 0 } = tolerances;
+  const credible = ordered && (clock === 'elapsed'
+    ? Math.abs(windowTicks - elapsedTicks) <= elapsedClockMarginTicks && Math.abs(windowTicks - expectedTicks) <= declaredSecondsMarginTicks
+    : Math.abs(windowTicks - expectedTicks) <= clockMarginTicks);
+  if (!credible)
     return { unverified: `clock evidence is not credible: ticks ${startBefore}/${startAfter}/${stopBefore}/${stopAfter} `
-      + `(need startBefore <= startAfter < stopBefore <= stopAfter and stopBefore - startAfter within ${clockMarginTicks} of ${expectedTicks})` };
+      + (clock === 'elapsed'
+        ? `(need startBefore <= startAfter < stopBefore <= stopAfter, stopBefore - startAfter within ${elapsedClockMarginTicks} of the `
+          + `measured ${elapsedTicks.toFixed(2)} ticks and within ${declaredSecondsMarginTicks} of the declared ${expectedTicks})`
+        : `(need startBefore <= startAfter < stopBefore <= stopAfter and stopBefore - startAfter within ${clockMarginTicks} of ${expectedTicks})`) };
   const d = bufferDepthTicks;
   const bounds = {
     firstLo: startBefore - d, firstHi: startAfter + startSlackTicks - d,
     lastLo: stopBefore - endSkewTicks - d, lastHi: stopAfter + stopSlackTicks - d,
-    minCount: Math.floor(windowTicks / step) - countMarginTicks, expectedTicks, bufferDepthTicks: d,
+    minCount: Math.floor(windowTicks / step) - countMarginTicks, expectedTicks, bufferDepthTicks: d, clock,
   };
   const span = (pixel.last - pixel.first) / step + 1;
   const measured = {
@@ -154,6 +189,8 @@ export function checkWindow(pixel, window, { tolerances = WINDOW_TOLERANCES, sec
     firstMinusStartBefore: pixel.first - startBefore, firstMinusStartAfter: pixel.first - startAfter,
     lastMinusStopBefore: pixel.last - stopBefore, lastMinusStopAfter: pixel.last - stopAfter,
     windowTicks, windowMinusExpected: windowTicks - expectedTicks, countMinusWindow: pixel.count - windowTicks,
+    ...(clock === 'elapsed' ? { elapsedTicks: Number(elapsedTicks.toFixed(3)), windowMinusElapsed: Number((windowTicks - elapsedTicks).toFixed(3)) } : {}),
+    ptsDurationErrorMs: pixel.ptsDurationErrorNs == null ? null : Number((pixel.ptsDurationErrorNs / 1e6).toFixed(3)),
   };
   const problems = [];
   if (pixel.first < bounds.firstLo || pixel.first > bounds.firstHi)
@@ -234,6 +271,9 @@ export function judgeRun({ before, after, depth, outputs, pixels = {}, window, s
         if (decoderBad) note('fail', `decoder error: ${String(decoder.errors).slice(0, 120) || 'decode incomplete'}`);
         if (pixel.ptsInvalid > 0) note('fail', `pts invalid in ${pixel.ptsInvalid} frames (missing, null, equal or backward)`);
         if (pixel.ptsLengthMismatch) note('fail', 'pts count differs from the decoded frame count');
+        if (pixel.ptsDurationBad)
+          note('fail', `pts duration off by ${(pixel.ptsDurationErrorNs / 1e6).toFixed(3)} ms for ${pixel.count} frames `
+            + `(limit ${(DURATION_ERROR_MEASURED_MAX_NS / 1e6 + DEFAULT_PERIOD_NS * (pixel.step ?? 1) / 1e6).toFixed(3)} ms: the file is not timed at the Program rate)`);
         if (pixel.ptsShort > 0) note('fail', `pts spacing below half a period in ${pixel.ptsShort} frames (timed faster than the Program clock)`);
         if ((decoder?.layoutFlips ?? 0) > 0)
           note('fail', `counter layout changed in ${decoder.layoutFlips} frame(s) after it was locked to ${decoder.counterLayout}`);
@@ -378,8 +418,10 @@ export async function runRecordingJudge(options) {
   // The compositor's own tick as of its last Program composite (an observation; see the window
   // notes above). Never programFrame.programTick: that is the DELIVERED frame's tick, which with
   // the buffer on comes from a peek and can stand still while Program composites.
-  const tickOf = async () => {
+  const sampledAtNs = {};
+  const tickOf = async (name) => {
     const t = (await core.snapshot())?.compositedProgramTick;
+    sampledAtNs[name] = process.hrtime.bigint();  // monotonic, when the sample arrived
     return isTick(t) ? t : null;
   };
   const evidence = { before: null, after: null, recording: null, window: {} };
@@ -401,13 +443,16 @@ export async function runRecordingJudge(options) {
     }
     evidence.before = (await core.snapshot()).programBuffer;
     // The window evidence is read from the core's own snapshot around each command.
-    evidence.window.startBefore = await tickOf();
+    evidence.window.startBefore = await tickOf('startBefore');
     await core.sync([{ type: 'start-recording-session', sessionId: 'verdict' }], 60000);
-    evidence.window.startAfter = await tickOf();
+    evidence.window.startAfter = await tickOf('startAfter');
     await sleep(options.seconds * 1000);
-    evidence.window.stopBefore = await tickOf();
+    evidence.window.stopBefore = await tickOf('stopBefore');
     await core.sync([{ type: 'stop-recording-session', reason: 'verdict complete' }], 60000);
-    evidence.window.stopAfter = await tickOf();
+    evidence.window.stopAfter = await tickOf('stopAfter');
+    // Measured run length between the two samples that bound the window (round 3): the clock
+    // check compares the tick window with THIS, not with the declared --seconds.
+    evidence.window.elapsedNs = Number(sampledAtNs.stopBefore - sampledAtNs.startAfter);
     await sleep(3000);  // the writer finalizes on its own thread
     snap = await core.snapshot();
     evidence.after = snap.programBuffer;
