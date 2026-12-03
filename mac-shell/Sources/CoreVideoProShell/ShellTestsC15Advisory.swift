@@ -12,6 +12,7 @@ extension ShellTests {
             ("c15-advisory/sentences", testC15AdvisorySentences),
             ("c15-advisory/order", testC15AdvisoryOrder),
             ("c15-advisory/model", testC15AdvisoryModel),
+            ("c15-advisory/stream-rows-live-in-the-stream-card", testC15StreamRowsPlacement),
         ]
     }
 
@@ -80,5 +81,31 @@ extension ShellTests {
         expectEqual(StreamOptionsPolicy.fpsChoices(canvasFps: model.canvasFps, gpuDirect: model.coreHasGpuDirectStreamEncode).map(\.available),
                     fpsBefore.map(\.available), "the pickers stay as they were")
         model.streamingDesired = false
+    }
+
+    /// Layout fix: "Stream URL" and "Stream key" are the RTMP destination's values (the
+    /// Streaming destinations card has no RTMP URL or key field; AppModel.streamConfig takes
+    /// rtmpUrl from streamUrl), so they belong in the Stream card, not under the recording folder.
+    @MainActor private static func testC15StreamRowsPlacement() {
+        let model = AppModel()
+        model.streamUrl = "rtmp://example.test/live"
+        model.streamKey = "key-sentinel"
+        expectEqual(model.streamConfig.rtmpUrl, "rtmp://example.test/live", "streamUrl is the RTMP destination URL")
+        expectEqual(model.streamSecrets.rtmpKey, "key-sentinel", "streamKey is the RTMP destination key")
+        guard let source = try? String(contentsOfFile: #filePath.replacingOccurrences(
+            of: "ShellTestsC15Advisory.swift", with: "SettingsPane.swift"), encoding: .utf8) else {
+            expect(false, "SettingsPane.swift is readable"); return
+        }
+        func at(_ needle: String) -> Int? { source.range(of: needle).map { source.distance(from: source.startIndex, to: $0.lowerBound) } }
+        guard let stream = at("card(\"Stream\") {"), let recording = at("card(\"Recording\") {"),
+              let url = at("labeled(\"Stream URL\")"), let key = at("labeled(\"Stream key\")"),
+              let destinations = at("card(\"Streaming destinations\")") else {
+            expect(false, "the cards and rows are all present"); return
+        }
+        expect(stream < url && url < key && key < recording, "Stream URL and Stream key sit inside the Stream card")
+        expect(recording < destinations, "the Recording card is followed by Streaming destinations")
+        expect(source.contains("accessibilityLabel(\"Performance advisory\")"), "advisory keeps its accessibility name")
+        expect(source.components(separatedBy: "$model.streamUrl").count == 2, "one Stream URL control")
+        expect(source.components(separatedBy: "$model.streamKey").count == 2, "one Stream key control")
     }
 }
