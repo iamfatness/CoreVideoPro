@@ -41,11 +41,16 @@ extension AppModel: EditNavigationHost {
 
     func revealAudio(channel: String) { selectAudioStrip(channel) }
 
-    var mixerPopoutOpen: Bool { mixerPopoutOpenForTesting?() ?? mixerPopoutVisible }
+    /// Open only while a real, visible, un-minimised mixer window exists right now (a minimised window sends no
+    /// disappear event, so the appeared flag alone would stick).
+    var mixerPopoutOpen: Bool {
+        if let seam = mixerPopoutOpenForTesting { return seam() }
+        return MixerPopoutPolicy.isOpen(appeared: mixerPopoutVisible, windows: (NSApp?.windows ?? []).map(MixerWindowState.init))
+    }
 
     func bringMixerForward() {
         if let seam = bringMixerForwardForTesting { seam(); return }
-        NSApp.windows.first { $0.title == "Audio Mixer" && $0.isVisible }?.makeKeyAndOrderFront(nil)
+        NSApp?.windows.first { MixerWindowState($0).isLive }?.makeKeyAndOrderFront(nil)
     }
 
     func bringConsoleForward() { MainWindowTracker.bringForward() }
@@ -58,6 +63,26 @@ extension AppModel: EditNavigationHost {
     }
 
     func goBack() { editNavigator.back() }
+}
+
+struct MixerWindowState: Equatable {
+    var title: String
+    var isVisible: Bool
+    var isMiniaturized: Bool
+
+    init(title: String, isVisible: Bool, isMiniaturized: Bool) {
+        self.title = title
+        self.isVisible = isVisible
+        self.isMiniaturized = isMiniaturized
+    }
+
+    init(_ window: NSWindow) { self.init(title: window.title, isVisible: window.isVisible, isMiniaturized: window.isMiniaturized) }
+
+    var isLive: Bool { title == "Audio Mixer" && isVisible && !isMiniaturized }
+}
+
+enum MixerPopoutPolicy {
+    static func isOpen(appeared: Bool, windows: [MixerWindowState]) -> Bool { appeared && windows.contains { $0.isLive } }
 }
 
 /// Shown only while there is somewhere to go back to.

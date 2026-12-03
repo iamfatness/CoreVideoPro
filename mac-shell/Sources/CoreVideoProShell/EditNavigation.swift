@@ -147,10 +147,11 @@ final class EditNavigator: ObservableObject {
         return nil
     }
 
-    /// A tab chosen by hand that is neither the return tab nor the jump's target drops the return point.
+    /// Only the jump's target keeps the return point. Any other tab chosen by hand drops it, and so does reaching
+    /// the return tab itself (the operator is already home, so Back would only re-cue an old Preview).
     func tabChanged(to tab: StudioTab) {
-        guard !navigating, let point = returnPoint else { return }
-        if tab != point.tab, tab != jumpTarget {
+        guard !navigating, returnPoint != nil else { return }
+        if tab != jumpTarget {
             returnPoint = nil
             jumpTarget = nil
         }

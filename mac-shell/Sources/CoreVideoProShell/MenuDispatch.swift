@@ -11,9 +11,18 @@ enum MenuConfirmCopy {
     @MainActor
     static func sentence(for action: MenuAction, model: AppModel) -> String {
         switch action {
-        case .sceneRemove(let id): return "Remove the scene \(model.sceneName(id))?"
+        case .sceneRemove(let id): return sceneSentence(name: model.sceneName(id))
         default: return ""
         }
+    }
+
+    static func sceneSentence(name: String) -> String { "Remove the scene \(name)?" }
+
+    /// Pure: is this pending confirm no longer true of the show? (Its scene is gone, on air, or renamed.)
+    static func isStale(_ pending: PendingConfirm, scenes: [(id: String, name: String)], programSceneId: String) -> Bool {
+        guard case .sceneRemove(let id) = pending.action else { return false }
+        guard let scene = scenes.first(where: { $0.id == id }), id != programSceneId else { return true }
+        return pending.sentence != sceneSentence(name: scene.name)
     }
 
     static func anchor(for action: MenuAction) -> String {
@@ -60,11 +69,30 @@ extension AppModel {
         }
     }
 
+    /// The Scenes tab's Delete: the same Remove… item and the same in-window confirm as the rail. A refusal is
+    /// shown on the status line, not asked about.
+    func requestSceneRemove(_ sceneId: String, window: String = "main") {
+        guard sceneExists(sceneId),
+              let item = SceneMenu.items(SceneMenu.context(self, sceneId: sceneId))
+                .first(where: { $0.action == .sceneRemove(sceneId) }) else { return }
+        if item.enabled { performMenu(item, window: window) } else { sceneEditMessage = item.reason ?? "" }
+    }
+
+    /// Take availability for a scene that is not on Preview yet; the same terms as `canTake`, asked WITHOUT cueing.
+    private func canTakeScene(_ sceneId: String) -> Bool {
+        guard !takeInFlight else { return false }
+        if pendingGuardedTake != nil { return true }
+        return !graphics.playout.layoutPreparing && sceneExists(sceneId) && sceneExists(programSceneId)
+            && (graphics.playout.preparedLayout != nil || sceneId != programSceneId)
+    }
+
     /// Cue, then Take, as one gesture (port of Windows SceneMenuActions.TakeSceneAsync). Returns the
     /// status it set, nil when the Take went through.
     func takeScene(_ sceneId: String) async -> String? {
         func fail(_ text: String) -> String { studioCommandStatus = text; return text }
         guard sceneExists(sceneId) else { return fail(Self.sceneQueueFailure) }
+        // Asked BEFORE cueing: a cue during a Take in flight would move Preview under that Take's rollback.
+        guard canTakeScene(sceneId) else { return fail(Self.takeUnavailable) }
         selectPreviewScene(sceneId)
         guard previewSceneId == sceneId else { return fail(Self.sceneQueueFailure) }
         guard canTake else { return fail(Self.takeUnavailable) }

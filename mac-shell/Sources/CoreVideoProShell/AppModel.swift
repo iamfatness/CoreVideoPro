@@ -603,7 +603,7 @@ final class AppModel: ObservableObject {
         SceneDef(id: "pip", name: "Picture in picture", layout: "pip"),
     ]
     static var starterSceneIds: [String] { starterScenes.map(\.id) }
-    @Published var scenes: [SceneDef] = AppModel.starterScenes
+    @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { dropStaleConfirm() } }
     /// Starter ids the operator deleted (Windows RemovedCatalogSceneIds), persisted and
     /// cleared by restoreStarterScenes(). BOOKKEEPING ONLY on the Mac: Windows re-seeds its
     /// catalog every launch and needs the set to drop removed scenes again
@@ -611,7 +611,7 @@ final class AppModel: ObservableObject {
     /// starter stays deleted without it, and Restore keys on presence, as Windows does.
     // Nothing on the Mac reads this set yet (owner decision 2026-11-23: keep it Windows-shaped).
     @Published var removedStarterSceneIds: [String] = []
-    @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId) } }
+    @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId); dropStaleConfirm() } }
     @Published var previewSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != previewSceneId) } }
     @Published var mediaAssets: [MediaAsset] = []
     @Published var selectedAssetId = ""
@@ -3885,7 +3885,9 @@ final class AppModel: ObservableObject {
     /// C18a: the one pending Remove confirm (MenuConfirm.swift draws it inside the window it was
     /// asked in). Shell-only state: nothing is sent to the core until it is confirmed, so a core
     /// respawn needs no re-arm.
-    @Published private(set) var pendingConfirm: PendingConfirm?
+    @Published private(set) var pendingConfirm: PendingConfirm? { didSet { syncConfirmKeys() } }
+    private let confirmHotkeys = TransportHotkeyMonitor()
+    private var confirmEditToken: NSObjectProtocol?
     /// C18a Edit… and Back: the one return point lives in the navigator; the audio surface pills are
     /// model state so a jump can set them (the console window and the mixer pop-out each keep one).
     lazy var editNavigator = EditNavigator(host: self)
@@ -3900,6 +3902,38 @@ final class AppModel: ObservableObject {
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
+
+    /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
+    /// the quit prompt). A text field taking focus cancels the confirm outright.
+    private func syncConfirmKeys() {
+        let active = pendingConfirm?.window == "main"
+        confirmHotkeys.setActive(active) { [weak self] nsEvent in
+            guard let self else { return false }
+            switch ConfirmKeys.decide(ConfirmKeys.event(from: nsEvent), hasPending: self.pendingConfirm != nil,
+                                      quitPromptShowing: self.quitPromptVisible || self.quitFinishing) {
+            case .confirm: self.confirmPending(); return true
+            case .cancel: self.cancelConfirm(); return true
+            case .ignore: return false
+            }
+        }
+        if active, confirmEditToken == nil {
+            confirmEditToken = NotificationCenter.default.addObserver(
+                forName: NSControl.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancelConfirm() }
+            }
+        } else if !active, let token = confirmEditToken {
+            NotificationCenter.default.removeObserver(token)
+            confirmEditToken = nil
+        }
+    }
+
+    /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
+    func dropStaleConfirm() {
+        guard let pending = pendingConfirm,
+              MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId)
+        else { return }
+        pendingConfirm = nil
+    }
     func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
     /// Clears the pending value first, then dispatches it once.
     func confirmPending() {

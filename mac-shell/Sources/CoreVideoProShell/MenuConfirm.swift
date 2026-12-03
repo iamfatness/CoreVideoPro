@@ -2,7 +2,8 @@
 // INSIDE the window it was asked in. Never a popover, sheet or alert: a popover is its
 // own key window, and the Take key monitor ignores every window but the console, so
 // Space would stop Taking. The bubble takes no keyboard focus on appearing; Return and
-// Esc reach it through its default and cancel buttons.
+// Esc reach it through the key monitor below (never a SwiftUI default or cancel button, which would
+// fire from a focused text field), and no key acts on a confirm while the operator is typing.
 
 import SwiftUI
 
@@ -17,6 +18,42 @@ private struct ConfirmAnchorKey: PreferenceKey {
     static var defaultValue: [String: Anchor<CGRect>] = [:]
     static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
         value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// A key as the confirm sees it. Space is here only so the decision can say it is never ours.
+struct ConfirmKeyEvent: Equatable {
+    enum Kind: Equatable { case returnKey, escape, space, other }
+    var kind: Kind
+    var hasModifiers: Bool
+    var isTextEntryFocus: Bool
+}
+
+enum ConfirmKeyAction: Equatable { case confirm, cancel, ignore }
+
+enum ConfirmKeys {
+    /// Pure routing decision, over the same text-entry check the transport key monitor uses. Bare Return
+    /// confirms and Esc cancels, and only with a confirm pending, nobody typing, and no quit prompt.
+    static func decide(_ event: ConfirmKeyEvent, hasPending: Bool, quitPromptShowing: Bool) -> ConfirmKeyAction {
+        guard hasPending, !quitPromptShowing, !event.isTextEntryFocus, !event.hasModifiers else { return .ignore }
+        switch event.kind {
+        case .returnKey: return .confirm
+        case .escape: return .cancel
+        case .space, .other: return .ignore
+        }
+    }
+
+    static func event(from nsEvent: NSEvent) -> ConfirmKeyEvent {
+        let kind: ConfirmKeyEvent.Kind
+        switch nsEvent.keyCode {
+        case 36, 76: kind = .returnKey
+        case 53: kind = .escape
+        case 49: kind = .space
+        default: kind = .other
+        }
+        return ConfirmKeyEvent(kind: kind,
+                               hasModifiers: !nsEvent.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+                               isTextEntryFocus: TransportKeys.isTextEntry(nsEvent.window?.firstResponder))
     }
 }
 
@@ -35,10 +72,8 @@ struct ConfirmBubble: View {
                 Spacer(minLength: 0)
                 Button("Cancel", action: cancel)
                     .buttonStyle(GhostButtonStyle(tint: Studio.secondary))
-                    .keyboardShortcut(.cancelAction)
                 Button("Remove", action: confirm)
                     .buttonStyle(AccentButtonStyle())
-                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(14)
@@ -51,7 +86,8 @@ struct ConfirmBubble: View {
 }
 
 private struct ConfirmHost: ViewModifier {
-    @EnvironmentObject var model: AppModel
+    /// Handed in, not read from the environment: a window root that lacks the environment object must not crash.
+    @ObservedObject var model: AppModel
     let window: String
 
     func body(content: Content) -> some View {
@@ -72,7 +108,7 @@ private struct ConfirmHost: ViewModifier {
 
 extension View {
     /// Draws the pending confirm inside this window when it was asked here.
-    func confirmHost(window: String) -> some View { modifier(ConfirmHost(window: window)) }
+    func confirmHost(window: String, model: AppModel) -> some View { modifier(ConfirmHost(model: model, window: window)) }
 
     /// Registers this view as where a confirm with the given anchor key points.
     func confirmAnchor(_ key: String) -> some View {

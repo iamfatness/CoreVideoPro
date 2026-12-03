@@ -1069,6 +1069,13 @@ extension ShellTests {
         expect(row.contains("MenuItemsView(items: SceneMenu.items(SceneMenu.context(model, sceneId: scene.id)))")
                && row.contains(".confirmAnchor(\"scene:\\(scene.id)\")"),
                "the row's context menu is the scene menu, with its confirm anchored on the row")
+        expect(row.contains("model.performMenu(") && !row.contains("dispatchMenu"),
+               "every row item goes through the confirming path, never straight to the dispatcher")
+        let railPreview = model.previewSceneId
+        model.performMenu(SceneMenu.items(SceneMenu.context(model, sceneId: "s3")).first { $0.title == "Rename" }!)
+        model.performMenu(SceneMenu.items(SceneMenu.context(model, sceneId: "s3")).first { $0.title == "Remove…" }!)
+        expectEqual(model.previewSceneId, railPreview, "a row's Rename and Remove… never cue")
+        expectEqual(model.programSceneId, "s2", "and never Take")
         expectEqual(SceneMenu.items(SceneMenu.context(model, sceneId: "s2")).last?.shownTitle,
                     "Remove… — The on-air scene cannot be removed", "the on-air row's Remove is dimmed with the reason (#1070)")
         expect(row.contains("model.duplicateScene(scene.id)") && row.contains(".help(\"Duplicate scene\")"),

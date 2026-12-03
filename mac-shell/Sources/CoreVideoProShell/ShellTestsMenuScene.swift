@@ -28,6 +28,14 @@ extension ShellTests {
             ("menu-scene/take-cues-then-takes-once", testSceneTakeCuesThenTakes),
             ("menu-scene/take-failure-lines", testSceneTakeFailureLines),
             ("menu-scene/confirm-rechecks-at-confirm", testSceneRemoveRechecks),
+            ("menu-scene/review-confirm-host-has-the-model", testConfirmHostHasTheModel),
+            ("menu-scene/review-confirm-keys-never-while-typing", testConfirmKeysNeverWhileTyping),
+            ("menu-scene/review-mixer-open-needs-a-visible-window", testMixerOpenNeedsAVisibleWindow),
+            ("menu-scene/review-scenes-tab-delete-via-model", testScenesTabDeleteViaModel),
+            ("menu-scene/review-take-in-flight-leaves-preview", testTakeInFlightLeavesPreview),
+            ("menu-scene/review-stale-confirm-cleared", testStaleConfirmCleared),
+            ("menu-scene/review-back-clears-on-origin", testBackClearsOnOrigin),
+            ("menu-scene/review-row-goes-through-performmenu", testRowGoesThroughPerformMenu),
         ]
     }
 
@@ -87,13 +95,23 @@ extension ShellTests {
         model.requestConfirm(a); model.selectedTab = .audio; expect(model.pendingConfirm == nil, "leaving the tab cancels")
     }
 
+    /// The protection is structural: the confirm's keys come from their own decision function, which never
+    /// answers Space, and the transport key decision does not look at a confirm at all.
     @MainActor private static func testConfirmLeavesSpaceToTake() {
+        func space(typing: Bool, studio: Bool = true) -> TransportKeyEvent {
+            TransportKeyEvent(kind: .space, modifiers: [], isRepeat: false, isStudioTab: studio, isTextEntryFocus: typing)
+        }
+        expectEqual(TransportKeys.decide(space(typing: false)), .take, "Space Takes on Studio with no text focus")
+        expectEqual(TransportKeys.decide(space(typing: true)), .ignore, "and nothing while typing")
+        expectEqual(TransportKeys.decide(space(typing: false, studio: false)), .ignore, "and nothing off Studio")
+        let spaceKey = ConfirmKeyEvent(kind: .space, hasModifiers: false, isTextEntryFocus: false)
+        expectEqual(ConfirmKeys.decide(spaceKey, hasPending: true, quitPromptShowing: false), .ignore,
+                    "the confirm never consumes Space, so a pending confirm cannot stop a Take")
         let model = takeModel(FakeTakeCore()); var takes = 0
         model.requestConfirm(PendingConfirm(anchor: "scene:s3", window: "main", sentence: "Remove the scene Closing?", action: .sceneRemove("s3")))
-        let space = TransportKeyEvent(kind: .space, modifiers: [], isRepeat: false, isStudioTab: true, isTextEntryFocus: false)
-        expect(model.handleTransportKey(space, takeOverride: { takes += 1 }), "Space is consumed by transport")
-        expectEqual(takes, 1, "Space still Takes while a confirm is showing")
-        expect(model.pendingConfirm != nil, "and the confirm is still there")
+        expect(model.handleTransportKey(space(typing: false), takeOverride: { takes += 1 }), "the handler consumes Space")
+        expectEqual(takes, 1, "and Takes with a confirm showing")
+        expect(model.pendingConfirm != nil, "the confirm is still there")
     }
 
     // ── Edit navigator ───────────────────────────────────────────────────────
@@ -206,7 +224,7 @@ extension ShellTests {
         host.tab = .studio; host.preview = "s1"                // the operator went back by hand
         _ = nav.open(EditLink(kind: .scene, id: "s3"))
         nav.tabChanged(to: .scenes); expect(nav.returnPoint != nil, "the target tab keeps it")
-        nav.tabChanged(to: .studio); expect(nav.returnPoint != nil, "the return tab keeps it")
+        nav.tabChanged(to: .studio); expect(nav.returnPoint == nil, "the operator reaching the return tab by hand clears it")
     }
 
     // ── Navigator wired to the model ─────────────────────────────────────────
@@ -357,13 +375,147 @@ extension ShellTests {
         expectEqual(model.scenes.count, 3, "nothing is removed by asking")
         model.performMenu(.on("Take", .sceneTake("s3")))                // the show changes before the click
         spin(until: { model.programSceneId == "s3" }, limit: 3)
+        expect(model.pendingConfirm == nil, "the scene going on air drops the confirm")
         model.confirmPending()
-        expectEqual(model.scenes.count, 3, "confirm refuses to remove the on-air scene")
+        expectEqual(model.scenes.count, 3, "so confirming removes nothing")
+        // Even a stale action that still reaches the dispatcher is refused by the model, not trusted.
+        model.dispatchMenu(.sceneRemove("s3"), window: "main")
+        expectEqual(model.scenes.count, 3, "the dispatcher re-checks too")
         expectEqual(model.studioCommandStatus, "The on-air scene cannot be removed", "with the model's refusal")
         let fresh = takeModel(FakeTakeCore())
         fresh.performMenu(sceneItem(fresh, "s3", "Remove…"))
         fresh.confirmPending()
         expectEqual(fresh.scenes.map(\.id), ["s1", "s2"], "control: a confirmed Remove removes the scene")
         expectEqual(fresh.sceneEditMessage, "Closing removed", "and says so")
+    }
+
+    // ── Review round 1 ───────────────────────────────────────────────────────
+
+    /// ConfirmHost reads the model it is handed, never an environment object a pop-out root may lack.
+    private static func testConfirmHostHasTheModel() {
+        guard let source = sourceFile("ShellApp.swift") else { expect(false, "ShellApp.swift"); return }
+        let uses = source.components(separatedBy: "\n").filter { $0.contains(".confirmHost(") }
+        expect(!uses.isEmpty, "the console root hosts the confirm")
+        expect(uses.allSatisfy { $0.contains("model: model") }, "every host is given its model explicitly")
+        expect(uses.allSatisfy { !$0.contains("PopoutWindow") }, "no pop-out window hosts a confirm in Lane 1")
+        expect(!(sourceFile("MenuConfirm.swift") ?? "").contains("@EnvironmentObject"), "ConfirmHost has no environment object to miss")
+    }
+
+    private static func testConfirmKeysNeverWhileTyping() {
+        func decide(_ kind: ConfirmKeyEvent.Kind, mods: Bool = false, typing: Bool = false,
+                    pending: Bool = true, quit: Bool = false) -> ConfirmKeyAction {
+            ConfirmKeys.decide(ConfirmKeyEvent(kind: kind, hasModifiers: mods, isTextEntryFocus: typing),
+                               hasPending: pending, quitPromptShowing: quit)
+        }
+        expectEqual(decide(.returnKey), .confirm, "Return confirms")
+        expectEqual(decide(.escape), .cancel, "Esc cancels")
+        expectEqual(decide(.returnKey, typing: true), .ignore, "Return while typing does nothing to the confirm")
+        expectEqual(decide(.escape, typing: true), .ignore, "Esc while typing does nothing to the confirm")
+        expectEqual(decide(.returnKey, mods: true), .ignore, "Cmd+Return is the Take key, not a confirm")
+        expectEqual(decide(.space), .ignore, "Space is never ours")
+        expectEqual(decide(.other), .ignore, "other keys are never ours")
+        expectEqual(decide(.returnKey, pending: false), .ignore, "nothing pending, nothing to act on")
+        expectEqual(decide(.returnKey, quit: true), .ignore, "the quit prompt owns Return while it shows")
+        expectEqual(decide(.escape, quit: true), .ignore, "and Esc")
+        let source = sourceFile("MenuConfirm.swift") ?? ""
+        expect(!source.contains(".keyboardShortcut"), "the bubble has no SwiftUI default or cancel button")
+    }
+
+    @MainActor private static func testMixerOpenNeedsAVisibleWindow() {
+        func win(_ visible: Bool, _ mini: Bool = false, _ title: String = "Audio Mixer") -> MixerWindowState {
+            MixerWindowState(title: title, isVisible: visible, isMiniaturized: mini)
+        }
+        expect(MixerPopoutPolicy.isOpen(appeared: true, windows: [win(true)]), "a visible mixer window is open")
+        expect(!MixerPopoutPolicy.isOpen(appeared: true, windows: [win(true, true)]), "a minimised mixer is not (no disappear event)")
+        expect(!MixerPopoutPolicy.isOpen(appeared: true, windows: [win(false)]), "a hidden one is not")
+        expect(!MixerPopoutPolicy.isOpen(appeared: true, windows: []), "a flag with no window is not")
+        expect(!MixerPopoutPolicy.isOpen(appeared: true, windows: [win(true, false, "Multiviewer")]), "another window is not the mixer")
+        expect(!MixerPopoutPolicy.isOpen(appeared: false, windows: [win(true)]), "never appeared, never open")
+        let model = sceneEditModel()
+        model.mixerPopoutVisible = true
+        expect(!model.mixerPopoutOpen, "with no real window found the model takes the tab path")
+    }
+
+    @MainActor private static func testScenesTabDeleteViaModel() {
+        let model = sceneEditModel()
+        model.requestSceneRemove("s3")
+        expectEqual(model.pendingConfirm?.sentence, "Remove the scene Closing?", "Delete asks first, like the rail")
+        expectEqual(model.scenes.count, 3, "and removes nothing yet")
+        model.cancelConfirm()
+        let syncs = model.sceneSyncRequestCount
+        model.requestSceneRemove("s2")                                  // the on-air scene
+        expect(model.pendingConfirm == nil, "the on-air scene asks nothing")
+        expectEqual(model.sceneEditMessage, "The on-air scene cannot be removed", "it shows the model's refusal")
+        expectEqual(model.scenes.count, 3, "and removes nothing")
+        expectEqual(model.sceneSyncRequestCount, syncs, "and sends nothing")
+        let before = model.sceneEditMessage
+        model.requestSceneRemove("gone")
+        expect(model.pendingConfirm == nil && model.sceneEditMessage == before, "an unknown scene does nothing")
+        let view = functionBody(named: "struct ScenesPane: View {", in: "SceneCanvas.swift") ?? ""
+        expect(view.contains("model.requestSceneRemove(sceneId)"), "the Delete button calls the model")
+    }
+
+    @MainActor private static func testTakeInFlightLeavesPreview() {
+        let core = FakeTakeCore(); core.hold = true; let model = takeModel(core)
+        _ = runTake(model, wait: false)
+        spin(until: { model.takeInFlight }, limit: 3)
+        let preview = model.previewSceneId, program = model.programSceneId
+        var answer: String??
+        Task { @MainActor in answer = .some(await model.takeScene("s3")) }
+        spin(until: { answer != nil }, limit: 3)
+        expectEqual(answer ?? "none", "Take is not available right now.", "refused")
+        expectEqual(model.previewSceneId, preview, "Preview was not touched, so the in-flight Take can still roll back")
+        expectEqual(model.programSceneId, program, "nor was Program")
+        core.hold = false
+        spin(until: { !model.takeInFlight }, limit: 3)
+    }
+
+    @MainActor private static func testStaleConfirmCleared() {
+        let remove3 = PendingConfirm(anchor: "scene:s3", window: "main", sentence: "Remove the scene Closing?", action: .sceneRemove("s3"))
+        let scenes = [(id: "s1", name: "Intro"), (id: "s3", name: "Closing")]
+        expect(!MenuConfirmCopy.isStale(remove3, scenes: scenes, programSceneId: "s1"), "a live confirm is fresh")
+        expect(MenuConfirmCopy.isStale(remove3, scenes: [scenes[0]], programSceneId: "s1"), "its scene removed")
+        expect(MenuConfirmCopy.isStale(remove3, scenes: scenes, programSceneId: "s3"), "its scene on air")
+        expect(MenuConfirmCopy.isStale(remove3, scenes: [scenes[0], (id: "s3", name: "Outro")], programSceneId: "s1"), "its scene renamed")
+        let model = sceneEditModel()
+        model.performMenu(sceneItem(model, "s3", "Remove…"))
+        _ = model.renameScene("s1", to: "Opening")
+        expect(model.pendingConfirm != nil, "another scene's rename leaves it")
+        _ = model.renameScene("s3", to: "Outro")
+        expect(model.pendingConfirm == nil, "a rename of its own scene drops the stale sentence")
+        model.performMenu(sceneItem(model, "s1", "Remove…"))
+        model.deleteScene("s1")
+        expect(model.pendingConfirm == nil, "a removal drops it")
+        let live = sceneEditModel()
+        live.performMenu(sceneItem(live, "s3", "Remove…"))
+        live.programSceneId = "s3"
+        expect(live.pendingConfirm == nil, "going on air drops it")
+    }
+
+    @MainActor private static func testBackClearsOnOrigin() {
+        let host = FakeEditHost(); let nav = EditNavigator(host: host)
+        _ = nav.open(EditLink(kind: .scene, id: "s3"))
+        host.tab = .studio                                          // the operator clicks the origin tab
+        nav.tabChanged(to: .studio)
+        expect(nav.returnPoint == nil && !nav.canGoBack, "Back disappears once the operator is already home")
+        let model = sceneEditModel()
+        model.assignSlot(3, kind: "zoom", sourceId: "101", name: "Dana")
+        model.openEdit(EditLink(kind: .source, id: "zoom:101"), window: "main")
+        model.selectedTab = .studio
+        expect(model.editNavigator.returnPoint == nil, "the model drops it too")
+    }
+
+    @MainActor private static func testRowGoesThroughPerformMenu() {
+        let row = functionBody(named: "struct SceneRow: View {", in: "ShellApp.swift") ?? ""
+        expect(row.contains("model.performMenu("), "the row sends every item through performMenu")
+        expect(!row.contains("dispatchMenu"), "and never straight to the dispatcher")
+        let model = sceneEditModel()
+        let syncs = model.sceneSyncRequestCount, preview = model.previewSceneId, program = model.programSceneId
+        model.performMenu(sceneItem(model, "s3", "Rename"), window: "main", anchor: "scene:s3")
+        model.performMenu(sceneItem(model, "s3", "Remove…"), window: "main", anchor: "scene:s3")
+        expectEqual(model.previewSceneId, preview, "Rename and Remove… never cue")
+        expectEqual(model.programSceneId, program, "and never Take")
+        expectEqual(model.sceneSyncRequestCount, syncs, "and send nothing")
+        expect(model.pendingConfirm != nil && model.scenes.count == 3, "Remove… only asks")
     }
 }
