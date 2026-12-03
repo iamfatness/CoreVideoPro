@@ -171,6 +171,8 @@ enum CoreLog {
 // GUI sessions undiagnosable. Continuous (not rotated) and capped.
 enum ShellLog {
     private static let queue = DispatchQueue(label: "us.iamfatness.corevideopro.shelllog", qos: .utility)
+    /// Harness runs only: the lines written this process (bounded), so tests can assert them.
+    nonisolated(unsafe) static var harnessLines: [String] = []
 
     static var path: String { LogSources.source("shell").path }
 
@@ -179,7 +181,11 @@ enum ShellLog {
         print("shell: \(message)")
         // The in-binary harness must never touch the operator's real log.
         // Cached harness predicate (tests AND selfcheck), not an env read per line.
-        if ShellHarness.isActive { return }
+        if ShellHarness.isActive {
+            harnessLines.append(message)
+            if harnessLines.count > 2000 { harnessLines.removeFirst(harnessLines.count - 2000) }
+            return
+        }
         let target = path
         queue.async { BoundedLog.append(path: target, text: line) }
     }
