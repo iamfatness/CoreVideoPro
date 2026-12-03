@@ -25,6 +25,7 @@ extension ShellTests {
             ("c15-status/unknown-is-not-fine", testC15UnknownIsNotFine),
             ("c15-status/not-health", testC15LineIsNeverGood),
             ("c15-status/hidden-after-the-run", testC15HiddenByLifecycle),
+            ("c15-status/interrupted-has-a-cause", testC15InterruptedHasACause),
             ("c15-status/captured-failed-sender", testC15CapturedFailedSender),
             ("c15-status/diagnostics-rows", testC15DiagnosticsRows),
         ]
@@ -37,8 +38,26 @@ extension ShellTests {
         return row
     }
 
+    // health as the core emits it per state: OutputLifecyclePolicy.h:88-93 (preparing unknown, producing
+    // healthy, interrupted degraded), :108/:136 (failed failed), :96-99 (stopping/finalizing unknown).
     private static func c15Lifecycle(_ state: String) -> JSONObject {
-        ["sessionId": "rtmp:program", "desiredActive": true, "state": state, "health": "healthy", "finalized": false]
+        let health = ["preparing": "unknown", "producing": "healthy", "interrupted": "degraded",
+                      "failed": "failed", "completed": "healthy", "idle": "unknown"][state] ?? "unknown"
+        return ["sessionId": "rtmp:program", "desiredActive": true, "state": state, "health": health,
+                "finalized": state == "completed" || state == "failed"]
+    }
+
+    // derived from the producing row: a sender that has not yet had a unit accepted (state preparing,
+    // health unknown, framesSent 0, supervisor nothing accepted).
+    private static func c15Preparing(_ overrides: JSONObject = [:]) -> JSONObject {
+        var o: JSONObject = [
+            "status": "starting", "destinationHealth": "starting", "framesSent": 0, "lastResultCode": "waiting-for-frame",
+            "lifecycle": c15Lifecycle("preparing"),
+            "supervisor": ["healthy": false, "gaveUp": false, "consecutiveFailures": 0, "failureClass": "none",
+                           "reason": "", "lastProgressAgeMs": -1, "acceptedUnits": 0] as JSONObject,
+        ]
+        for (k, v) in overrides { o[k] = v }
+        return c15Producing(o)
     }
 
     // derived from capturedSenderFailedEarly: a sender that is producing on the hardware path.
@@ -150,22 +169,49 @@ extension ShellTests {
         expect(StreamDestinationLinePolicy.line(row)?.tone != .good, "never .good")
     }
 
-    // Keyed on the lifecycle state, not on a label, and on the supervisor's give-up and failures.
+    // Keyed on the lifecycle state, not on a label. The core's sender lifecycle emits idle, preparing,
+    // producing, interrupted, failed and completed (OutputLifecyclePolicy.h SenderLifecyclePolicy); the
+    // names requested, stopping and finalizing are handled defensively and are NOT core sender shapes.
     private static func testC15HiddenByLifecycle() {
         typealias P = StreamDestinationLinePolicy
-        for state in ["requested", "preparing", "producing"] {
-            expect(P.line(c15Producing(["lifecycle": c15Lifecycle(state)])) != nil, "shown while \(state)")
-        }
-        for state in ["idle", "completed", "failed", "interrupted", "stopping", "finalizing", "mystery"] {
+        expect(P.line(c15Producing()) != nil, "shown while producing")
+        expect(P.line(c15Preparing()) != nil, "shown while preparing (nothing accepted yet)")
+        let lifecycleOnly: [(String, String)] = [("idle", "idle"), ("completed", "completed"),
+            ("failed", "failed"), ("interrupted", "interrupted")]
+        for (state, _) in lifecycleOnly {
             expect(P.line(c15Producing(["lifecycle": c15Lifecycle(state)])) == nil, "hidden while \(state)")
+        }
+        // defensive only: names a sender lifecycle never emits
+        for state in ["requested"] {
+            expect(P.line(c15Producing(["lifecycle": c15Lifecycle(state)])) != nil, "defensive: shown while \(state)")
+        }
+        for state in ["stopping", "finalizing", "mystery"] {
+            expect(P.line(c15Producing(["lifecycle": c15Lifecycle(state)])) == nil, "defensive: hidden while \(state)")
         }
         var noLifecycle = c15Producing(); noLifecycle.removeValue(forKey: "lifecycle")
         expect(P.line(noLifecycle) == nil, "no lifecycle is unknown, hidden")
+        // defensive: the core never emits producing with gaveUp (give-up rewrites status to failed)
         let gaveUp: JSONObject = ["healthy": false, "gaveUp": true, "consecutiveFailures": 0, "failureClass": "terminal"]
-        expect(P.line(c15Producing(["supervisor": gaveUp])) == nil, "hidden after the supervisor gave up")
+        expect(P.line(c15Producing(["supervisor": gaveUp])) == nil, "defensive: hidden when the supervisor gave up")
         let retrying: JSONObject = ["healthy": false, "gaveUp": false, "consecutiveFailures": 2, "failureClass": "transient"]
-        expect(P.line(c15Producing(["lifecycle": c15Lifecycle("preparing"), "supervisor": retrying])) == nil,
-               "hidden while the supervisor is failing and retrying")
+        expect(P.line(c15Preparing(["supervisor": retrying])) == nil, "hidden while the supervisor is failing and retrying")
+    }
+
+    // derived from the producing row: lifecycle interrupted (health degraded), supervisor unhealthy with a reason.
+    private static func testC15InterruptedHasACause() {
+        let cause = "Destination stopped accepting output for 7s without being asked to stop."
+        let sup: JSONObject = ["healthy": false, "gaveUp": false, "consecutiveFailures": 1, "nextAttemptInMs": 9000,
+                               "lastProgressAgeMs": 7000, "failureClass": "transient", "reason": cause]
+        let row = c15Producing(["status": "warning", "lifecycle": c15Lifecycle("interrupted"), "supervisor": sup])
+        let status = DestinationStatusProjection.project(row, desired: true)
+        expectEqual(status.label, "Interrupted", "label")
+        expectEqual(status.detail, "No media accepted for 7 s; retrying in 9 s. " + cause, "cause on the row")
+        // no supervisor reason: the sender's lastError stands in
+        var noReason = sup; noReason["reason"] = ""
+        var errRow = c15Producing(["status": "warning", "lifecycle": c15Lifecycle("interrupted"), "supervisor": noReason])
+        errRow["lastError"] = "FFmpeg stdin write failed"
+        let viaError = DestinationStatusProjection.project(errRow, desired: true)
+        expect(viaError.detail.hasSuffix(" FFmpeg stdin write failed"), "lastError appended: \(viaError.detail)")
     }
 
     private static func testC15CapturedFailedSender() {
@@ -183,6 +229,9 @@ extension ShellTests {
         func item(_ items: [DiagItem], _ label: String) -> DiagItem? { items.first { $0.label == label } }
         let captured = StreamingDiagnostics.senderItems(c15Row(C15CapturedRows.capturedSenderFailedEarly))
         expectEqual(item(captured, "  encode path")?.value, "gpu-direct / gpu-direct", "encode path row")
+        let bitrate = item(captured, "  latency / target bitrate")
+        expect(bitrate?.value?.hasSuffix("6.00 Mbps") == true, "bitrate shown: \(bitrate?.value ?? "nil")")
+        expect(item(captured, "  latency / bitrate") == nil, "the old label, which read as measured, is gone")
         let pacer = item(captured, "  pacer refused")
         expect(pacer?.value?.hasPrefix("0. ") == true, "raw counter first: \(pacer?.value ?? "nil")")
         expect(pacer?.value?.hasSuffix(StreamingDiagnostics.pacerSentence) == true, "then the sentence")

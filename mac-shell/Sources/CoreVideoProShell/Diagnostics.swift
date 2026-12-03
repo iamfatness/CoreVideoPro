@@ -1013,7 +1013,7 @@ enum StreamingDiagnostics {
                 + (DiagFormat.count(entry.int("retryCount")) ?? "—"),
             tone: (entry.int("retryCount") ?? 0) > 0 ? .warn : .neutral))
         items.append(DiagItem(
-            label: "  latency / bitrate",
+            label: "  latency / target bitrate",
             value: (DiagFormat.decimal(entry.number("latencyMs"), 0, suffix: " ms") ?? "—")
                 + " / "
                 + (DiagFormat.decimal(entry.number("bitrateMbps"), 2, suffix: " Mbps") ?? "—")))

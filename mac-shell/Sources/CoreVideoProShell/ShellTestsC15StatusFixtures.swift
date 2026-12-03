@@ -14,11 +14,14 @@
 // ~/Library, so the sender ran Homebrew's ffmpeg (ffmpegBinDirectory
 // /opt/homebrew/bin; test tooling only), which rejects the core's
 // thread_queue_size option. The "sender failed" rows therefore fail on that
-// option error, NOT on DNS resolution, and no sample caught the connecting
-// state, a reconnect with failures > 0, or a healthy producing row.
-// (2) The producing, connecting and fallback rows used by the tests are
-// DERIVED by overriding fields of the captured rows (see c15Derive) and are
-// labelled as derived where used. Nothing was streamed to a real endpoint.
+// option error, NOT on DNS resolution, and no sample caught a preparing state,
+// a reconnect with failures > 0, or a healthy producing row.
+// (2) The producing and preparing rows used by the tests are DERIVED by
+// overriding fields of a captured row (c15Producing / c15Preparing in
+// ShellTestsC15Status.swift list every override), using the lifecycle health and
+// supervisor values the core emits for those states. Fallback, interrupted and
+// retrying variants are derived the same way. Nothing was streamed to a real
+// endpoint.
 
 import Foundation
 
