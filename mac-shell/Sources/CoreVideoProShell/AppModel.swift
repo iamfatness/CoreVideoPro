@@ -477,6 +477,7 @@ final class AppModel: ObservableObject {
         didSet {
             latchZoomCameraCeilingIfJoined()   // Z1: a join reached the meeting
             feedCommsMeeting()
+            guestAvSync.refresh()   // AUD-22: eligibility depends on the meeting state
         }
     }
     /// Z1 (ZoomCameraQuality.swift): the operator's ceilings, what the in-flight
@@ -491,7 +492,9 @@ final class AppModel: ObservableObject {
     /// in budget order) and whether meeting-audio was subscribed with it. The audio
     /// console builds its strips from these — the FADER LAW needs a strip for
     /// every source the core is sent, not only for the ones it has echoed.
-    @Published var zoomAudioSourceIds: [String] = []
+    @Published var zoomAudioSourceIds: [String] = [] {
+        didSet { if zoomAudioSourceIds != oldValue { guestAvSync.refresh() } }   // AUD-22 eligibility
+    }
     /// A1: the Zoom -> program topology (Windows StudioViewModel._zoomAudioMode,
     /// default perGuestIso). Changed only through setZoomAudioMode.
     @Published private(set) var zoomAudioMode: ZoomAudioMode = .perGuestIso
@@ -525,7 +528,7 @@ final class AppModel: ObservableObject {
         return String(format: "%d (%.1f%%)", recordingDroppedFrames, percent)
     }
     @Published var strips: [AudioStrip] = [] {
-        didSet { reconcileAudioSelection() }
+        didSet { reconcileAudioSelection(); guestAvSync.refresh() }   // AUD-22: the selected strip may be gone
     }
     @Published var channelInserts: [String: ChannelInserts] = [:]
     // VST3 plug-in inserts — all logic lives in VstInserts.swift (stored
@@ -2274,6 +2277,8 @@ final class AppModel: ObservableObject {
     /// Every core generation (initial handshake AND respawn). Internal: the
     /// harness drives it to prove the console is re-asserted.
     func onConnected() {
+        guestSyncSeqFloor = snapshotRequestsIssued
+        guestAvSync.coreGenerationChanged()   // AUD-22: a new core has no trims; never re-sent
         tilesMeetingStateObserved = false   // a new core generation: the meeting state is unknown again
         // Comms: a new core generation has no held keys and no report yet
         // (every-core-generation rule). Private is re-sent only when the new
@@ -2461,6 +2466,15 @@ final class AppModel: ObservableObject {
             observeAudioObservation(snapshot)
         }
         if !snapshot.isEmpty { applyProgramBlackout(snapshot) }
+        if let revision = (snapshot["zoomGuestAvSyncRevision"] as? NSNumber)?.int64Value,
+           requestSeq.map({ $0 > guestSyncSeqFloor }) ?? true {
+            let rows = (snapshot["zoomGuestAvSync"] as? [JSONObject]) ?? []
+            guestAvSync.applySnapshot(revision: revision, settings: rows.compactMap { row in
+                guard let id = row["participantId"] as? String,
+                      let ms = (row["offsetMs"] as? NSNumber)?.intValue else { return nil }
+                return (id, ms)
+            })
+        }
         if !snapshot.isEmpty { applyMediaReadModels(snapshot) }
         if !snapshot.isEmpty { graphics.observe(snapshot: snapshot) }
         if !snapshot.isEmpty {
@@ -2607,6 +2621,7 @@ final class AppModel: ObservableObject {
         }
         if acceptRoster, Self.meetingHasEnded(snapshot["meetingState"] as? String ?? "") {
             endMeetingAudioSession()
+            guestAvSync.clearSession()
             sourceGrades.meetingEnded()
         }
         if acceptRoster, let participants = snapshot["participants"] as? [JSONObject] {
@@ -2708,6 +2723,7 @@ final class AppModel: ObservableObject {
     func setZoomAudioMode(_ mode: ZoomAudioMode) {
         guard mode != zoomAudioMode else { return }
         zoomAudioMode = mode
+        guestAvSync.refresh()
         takeStatus = mode.statusSentence
         persistPrefsNow()
         pushRoutingBase()
@@ -5319,6 +5335,7 @@ final class AppModel: ObservableObject {
     /// its channel processing target.
     func selectAudioStrip(_ id: String) {
         selectedAudioStripId = id
+        guestAvSync.refresh()
         selectProcessingTarget(AudioProcessingTargetPolicy.channelId(id))
     }
 
@@ -7173,6 +7190,45 @@ final class AppModel: ObservableObject {
             recomputeFromSlots()
         }
         sourcesStatus = "\(name) is offline."
+    }
+
+    /// AUD-22 lip sync. The seam replaces the wire in the harness.
+    /// Set by the strip's "Lip Sync…" menu item (C18) and by the rack button.
+    @Published var guestLipSyncPopoverOpen = false
+    var guestAvSyncSendForTesting: ((String, Int) async throws -> GuestAvSyncAck)?
+
+    /// Snapshot polls issued up to the last core generation; a snapshot whose
+    /// request left before it came from the OLD core and must not set the new
+    /// core's revision baseline.
+    private var guestSyncSeqFloor = 0
+
+    lazy var guestAvSync: GuestAvSyncController = makeGuestAvSync()
+
+    private func makeGuestAvSync() -> GuestAvSyncController {
+        let controller = GuestAvSyncController(
+        send: { [unowned self] id, ms in try await self.sendGuestAvSync(id, ms) },
+        selectedId: { [unowned self] in self.effectiveAudioStrip?.id },
+        perGuestIso: { [unowned self] in self.zoomAudioMode == .perGuestIso },
+        zoomLive: { [unowned self] in Self.isInMeeting(self.meetingState) },
+        isZoomGuest: { [unowned self] in
+            AudioConsolePolicy.isZoomParticipantChannel($0) && self.zoomAudioSourceIds.contains($0)
+        })
+        // An ineligible guest closes the popover so it cannot reopen by itself.
+        controller.onRefresh = { [unowned self, unowned controller] in
+            if !controller.canAdjust, self.guestLipSyncPopoverOpen { self.guestLipSyncPopoverOpen = false }
+        }
+        return controller
+    }
+
+    private func sendGuestAvSync(_ id: String, _ ms: Int) async throws -> GuestAvSyncAck {
+        if let seam = guestAvSyncSendForTesting { return try await seam(id, ms) }
+        let response = try await captureRequest(
+            CoreCommands.setZoomGuestAvSyncOffset(participantId: id, offsetMs: ms))
+        guard let ack = GuestAvSyncAck.decode(response) else {
+            throw NSError(domain: "GuestAvSync", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "the core's reply had no setting"])
+        }
+        return ack
     }
 
     /// The capture connect/disconnect path through its harness seam.
