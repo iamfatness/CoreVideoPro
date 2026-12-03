@@ -92,46 +92,62 @@
 //   the FIFO push, in the same take-mutex section, it puts {ticket, frame} in a
 //   one-entry mailbox (empty by construction: the export is idle) and notifies.
 //   It allocates nothing and never drops a frame's last reference.
-// - Export thread: blits the slot into the display texture, commits, and waits
-//   (up to 2 s) for completion on its own thread. Completed: the frame becomes
-//   `displayed` (under the take mutex), then the Display lease is released and
-//   the export marked idle (one leaf-lock section). Error or timeout:
-//   displayExportFailures + 1, `displayed` unchanged, lease released, still
-//   enabled. The frame it displaced is destroyed on the export thread, unlocked.
+// - Export thread: blits the slot into the display texture and commits. The
+//   copy's COMPLETION HANDLER (holding Shared, never the buffer) is what
+//   finishes the export, however late (review round 1, R-B2): Completed: the
+//   frame becomes `displayed` (under the take mutex), displayExported + 1;
+//   error: displayExportFailures + 1, `displayed` unchanged; either way the
+//   Display lease is released and the export marked idle (one leaf-lock
+//   section). The export thread waits up to 2 s only to COUNT a late copy
+//   (displayExportTimeouts): it never releases a committed copy's lease, so a
+//   copy still running keeps its slot from being rewritten under it and keeps
+//   the export busy (no second copy races it into the display texture), and
+//   latest() never names a frame whose copy has not completed. The frame a
+//   completed copy displaced dies on that Metal thread, unlocked.
 // - LEASE INVARIANT: the export holds at most one Display lease, taken only by
-//   the delivery thread while the export is idle and released exactly once by
-//   the export thread: after a completed export, after a failed or timed-out
-//   one, or at exit (finishStop) for an entry it never blitted. Stop, failure,
-//   a resize (the old generation's finishStop) and a host sleep all reach one of
-//   those three; nothing else releases it. A consumer never holds it: the shell
-//   samples the display surface, not the slot.
+//   the delivery thread while the export is idle and released exactly once:
+//   by the copy's completion handler, or by the export thread for an entry that
+//   never reached the GPU (no command buffer, or abandoned at stop). Stop,
+//   failure, a resize (the old generation's finishStop) and a host sleep all
+//   reach one of those; nothing else releases it. A consumer never holds it:
+//   the shell samples the display surface, not the slot.
 // - finishStop() joins the delivery thread first (so no entry can arrive
 //   later), then tells the export thread to stop (a held test pause is
-//   abandoned) and joins it. beginStop() never waits for it.
+//   abandoned; a copy's wait ends early) and joins it. beginStop() never waits
+//   for it. A copy still running is in flight like a Program command buffer:
+//   finishStop's bounded 2 s wait covers it, and if it is still running then
+//   it is QUARANTINED (counted in quarantinedAtStop and the stop line): its
+//   slot keeps the Display lease and is never freed or reused until the copy
+//   completes; the late handler then releases the lease and counts nothing.
 // - latest() returns `displayed` (false before the first completed export),
 //   stamped like take(), with sharedTexture = the display surface. take() is
 //   unchanged (its frames carry sharedTexture.iosurfaceId 0).
 //
-// Monitor image (Stage 2 Task 5, S4; config.monitorLease): the multiview PGM
-// cell samples a DELIVERED slot under the Monitor lease.
-// - Delivery thread, same leaf-lock section as the Display retain: on Deliver,
-//   if no monitor read is in flight it releases the Monitor lease of the ticket
-//   it held and retains this ticket's (before Delivered is released);
-//   otherwise it keeps the held ticket and counts displayBusy (Windows counts
-//   both export branches there). So at most ONE slot carries a Monitor lease.
-// - beginMonitorRead (render thread, inside a monitor pass) hands out the held
-//   slot's texture and counts a reader; endMonitorRead (the pass's Metal
-//   completion handler, any thread) uncounts it. The lease is never swapped
-//   while a reader is counted, so a pass that completes late still samples the
-//   pixels it was given.
-// - LEASE INVARIANT: retained only on the delivery thread at Deliver; released
-//   exactly once, at a later Deliver with no reader in flight, or by
-//   finishStop(). Stop, failure, a resize (the old generation's finishStop) and
-//   a host sleep reach one of those; a monitor that stops drawing leaves at most
-//   that one slot pinned until the next delivery or the stop. Every successful
-//   beginMonitorRead is matched by exactly one endMonitorRead (the adapter ends
-//   it from the pass's completion handler, or at once if the pass never gets
-//   that far).
+// Monitor image (Stage 2 Task 5, S4; config.monitorLease; review round 1,
+// R-B1): the multiview PGM cell samples a DELIVERED slot under the Monitor lease.
+// - Delivery thread, same leaf-lock section as the Display retain: EVERY
+//   Deliver retains this ticket's Monitor lease (before Delivered is released)
+//   and makes it the newest monitor slot. The previous newest slot's lease is
+//   released at once if no read samples it; otherwise it is kept (and
+//   monitorReadBusy counted) until that slot's last endMonitorRead. Readers are
+//   counted PER TICKET, so a read always samples the slot it began with and the
+//   PGM cell follows every delivery even when reads overlap every delivery.
+// - beginMonitorRead (render thread, inside a monitor pass) hands out the
+//   newest slot's texture and counts a reader on it; endMonitorRead (the pass's
+//   Metal completion handler, any thread) uncounts it and, if that slot is no
+//   longer the newest and has no other reader, releases its lease.
+// - PIN BUDGET (core::kMonitorSlotPins == 2): the newest slot plus one older
+//   slot an in-flight read still samples. beginMonitorRead refuses a new read
+//   while an older slot still has a reader, so a third pin cannot arise.
+// - LEASE INVARIANT: each Monitor lease is retained only on the delivery thread
+//   at Deliver and released exactly once: at the next Deliver (no reader), by
+//   its last endMonitorRead (a reader outlived one or more deliveries), or by
+//   finishStop() for the newest slot (at once, or at its last endMonitorRead).
+//   Stop, failure, a resize (the old generation's finishStop) and a host sleep
+//   reach one of those. Every successful beginMonitorRead is matched by exactly
+//   one endMonitorRead (the adapter ends it from the pass's completion handler,
+//   or at once if the pass never gets that far); an extra end is clamped and
+//   counted in leaseOverReleases.
 
 #import <Metal/Metal.h>
 
@@ -293,6 +309,7 @@ class MetalProgramBuffer {
     std::uint64_t deliverySequence = 0;
     std::int64_t deliveredAt100ns = 0;     // the buffer clock's delivery stamp
     std::int64_t age100ns = 0;             // buffer clock at beginMonitorRead minus deliveredAt100ns
+    int ticketIndex = -1;                  // the slot whose reader count this read holds
     std::shared_ptr<Shared> owner;         // keeps the slot resources alive; endMonitorRead needs it
   };
   // Render thread, never blocks. False before the first delivery, after

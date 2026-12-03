@@ -1231,4 +1231,20 @@ TEST(MetalProgramBufferAdapter, GenerationMergeKeepsOldestFirstAndNewestLatestMi
   EXPECT_EQ(current.latestMissReason, "noCapacity");
 }
 
+// Review round 1 (R-B5, constraint 10): the new per-generation counters are
+// cumulative across a resize (they join addCounters). The compositor-level
+// ones (monitor skips, render-thread waits, fallback skips, scratch uploads)
+// live on the compositor, not on a generation, so a resize cannot reset them.
+TEST(MetalProgramBufferAdapter, GenerationMergeAddsTheReviewRoundOneCounters) {
+  ProgramBufferDiagnostics g1, g2;
+  g1.displayExportBusy = 1; g1.monitorReadBusy = 2; g1.displayExportTimeouts = 3; g1.leaseOverReleases = 4;
+  g2.displayExportBusy = 10; g2.monitorReadBusy = 20; g2.displayExportTimeouts = 30; g2.leaseOverReleases = 40;
+  auto read = g2;
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(read, g1, /*fromIsOlder*/ true);
+  EXPECT_EQ(read.displayExportBusy, 11u);
+  EXPECT_EQ(read.monitorReadBusy, 22u);
+  EXPECT_EQ(read.displayExportTimeouts, 33u);
+  EXPECT_EQ(read.leaseOverReleases, 44u);
+}
+
 #endif

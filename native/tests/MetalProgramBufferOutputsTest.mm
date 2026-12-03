@@ -19,6 +19,7 @@
 
 #import <IOSurface/IOSurface.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <future>
@@ -435,6 +436,7 @@ TEST(MetalProgramBufferOutputs, StopWithTheDisplayExportHeldIsBounded) {
   EXPECT_EQ(d.occupancy, 0) << "the abandoned export released its Display lease";
   EXPECT_EQ(d.displayExported, 0u);
   EXPECT_EQ(d.displayExportFailures, 0u) << "an export abandoned at stop is not a failure";
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "stop: every lease released exactly once";
   release();  // after the stop: touches only what the closure keeps alive
 }
 
@@ -467,6 +469,7 @@ TEST(MetalProgramBufferOutputs, AFailedDisplayExportKeepsThePreviousFrameAndStay
   // leaked Display lease would pin slot 1 as well.
   EXPECT_EQ(d.occupancy, 1) << "the failed export released its Display lease";
   EXPECT_EQ(d.underruns, 0u) << "an output failure never touches Program delivery";
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "a failed export: its lease released exactly once";
 }
 
 // Lease invariant across a resize: the retiring generation's held export is
@@ -520,6 +523,7 @@ TEST(MetalProgramBufferOutputs, AResizeRetiresAHeldDisplayExportAndTheNewGenerat
   EXPECT_EQ(d.displayExportFailures, 0u);
   EXPECT_EQ(d.displayBusy, 0u);
   EXPECT_EQ(d.missGenerationChange, 3u);
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "resize: every lease of both generations released exactly once";
 }
 
 // The anti-goal (spec 1, constraint 2): with the buffer on, no tap reads the
@@ -552,7 +556,7 @@ TEST(MetalProgramBufferOutputs, MonitorPassesNeverWaitOnTheGpuWhenBuffered) {
   std::atomic<bool> done{false}, paced{true};
   std::thread tick([&] {
     for (int i = 0; i < 10; ++i) {
-      // Paced like the render loop (capacity 9 at depth 3): slot i renders at its
+      // Paced like the render loop (capacity 10 at depth 3): slot i renders at its
       // production time, which is slot i-3's deadline. Program is on its own queue.
       if (i >= 3) {
         paced = paced && gpuDone(*c, static_cast<std::uint64_t>(i));
@@ -570,13 +574,20 @@ TEST(MetalProgramBufferOutputs, MonitorPassesNeverWaitOnTheGpuWhenBuffered) {
   ASSERT_TRUE(returned) << "a monitor pass waited on the held monitor queue";
   ASSERT_TRUE(paced.load());
   EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), 0u);
-  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 20u - static_cast<std::uint64_t>(cc::kMetalMonitorInflight))
-      << "20 passes issued, kMetalMonitorInflight admitted, none completes";
-  EXPECT_EQ(c->programBufferDiagnostics().produced, 10u) << "every Program render was admitted";
+  // Review round 1 (R-B4): each kind has its own slot(s): 10 passes of each
+  // kind issued, kMetalMonitorInflightPerKind of each admitted, none completes.
+  const auto perKind = static_cast<std::uint64_t>(cc::kMetalMonitorInflightPerKind);
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.monitorPassesSkippedMultiview, 10u - perKind);
+  EXPECT_EQ(d.monitorPassesSkippedPreview, 10u - perKind);
+  EXPECT_EQ(d.monitorPassesSkippedSheet, 0u);
+  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 20u - 2 * perKind);
+  EXPECT_EQ(d.renderThreadGpuWaits, 0u) << "published, and 0 while buffered";
+  EXPECT_EQ(d.produced, 10u) << "every Program render was admitted";
   monitors.release();
   monitors.release = nullptr;
   EXPECT_TRUE(gpuDone(*c, 10)) << "every Program slot completed (Program is on the other queue)";
-  EXPECT_TRUE(cc::waitForMonitorPassesForTest(*c, static_cast<std::uint64_t>(cc::kMetalMonitorInflight), kGpuTimeoutMs));
+  EXPECT_TRUE(cc::waitForMonitorPassesForTest(*c, 2 * perKind, kGpuTimeoutMs));
 }
 
 // G3: with every ring slot still being read (Program GPU held, monitor queue
@@ -627,7 +638,7 @@ TEST(MetalProgramBufferOutputs, AFullReaderFenceFallsBackToAScratchUploadNotAWai
   } releaseOnExit{holds};
   const std::vector<VideoFrame> frames{bgraSource("held", {10, 120, 230}, 1)};  // one frame, never advancing
   const auto scratchBefore = c->sourceTexStats().scratchUploads;
-  for (int k = 0; k < 9; ++k) {  // capacity 9 at depth 3: every render is admitted
+  for (int k = 0; k < 9; ++k) {  // capacity 10 at depth 3: every render is admitted
     holds.push_back(MetalProgramBufferTestAccess::holdGpu(*buffer));
     c->setProgramProductionTiming(k, kAnchor);
     c->render(sourcePlan("program", "held", 1920, 1080), frames);
@@ -695,14 +706,17 @@ TEST(MetalProgramBufferOutputs, PgmCellShowsTheDeliveredFrameNotTheProducedOne) 
   // Lease invariant at stop: finishStop releases the held Monitor lease.
   c->stopProgramDelivery();
   EXPECT_EQ(c->programBufferDiagnostics().occupancy, 0) << "the Monitor lease outlived the stop";
+  EXPECT_EQ(c->programBufferDiagnostics().leaseOverReleases, 0u) << "stop: released exactly once";
 }
 
-// Review Focus 1: a monitor pass in flight (its queue held) keeps the slot it
-// samples: the Monitor lease is not swapped while a read is in flight, so 30
-// paced deliveries later the pass still draws that slot's pixels, and only one
-// slot is ever pinned (every render admitted, no underrun). Production path:
-// render + renderMultiview(marker) as MediaCore calls them, then delivery.
-TEST(MetalProgramBufferOutputs, AMonitorReadInFlightKeepsItsSlotAndPinsOnlyOne) {
+// Review Focus 1, review round 1 (R-B1): a monitor pass in flight (its queue
+// held) keeps the slot it samples although 29 deliveries move the Monitor
+// lease past it: that slot stays pinned by its reader (30 paced deliveries
+// later the pass still draws its pixels), at most kMonitorSlotPins slots are
+// ever pinned (every render admitted, no underrun), and when the read ends its
+// lease is released exactly once. Production path: render +
+// renderMultiview(marker) as MediaCore calls them, then delivery.
+TEST(MetalProgramBufferOutputs, AMonitorReadThatOutlivesManyDeliveriesKeepsItsSlotAndReleasesOnce) {
   BUFFERED_OR_SKIP(c, clockScope);
   for (int s = 0; s < 3; ++s) renderTimed(*c, solidPlan("first", s == 0 ? kRed : kBlue), s, kAnchor);
   ASSERT_TRUE(gpuDone(*c, 3));
@@ -710,21 +724,32 @@ TEST(MetalProgramBufferOutputs, AMonitorReadInFlightKeepsItsSlotAndPinsOnlyOne) 
   GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
   const auto mv = c->renderMultiview(pgmMarkerPlan(), {});  // a read of sequence 1, now in flight
   ASSERT_NE(mv.iosurfaceId, 0u);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
   for (int s = 3; s <= 32; ++s) {  // 30 more slots, paced; deliveries 2..30
-    if (s > 3) ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s - 3), static_cast<std::uint64_t>(s) - 2));
+    if (s > 3) {
+      ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s - 3), static_cast<std::uint64_t>(s) - 2));
+      EXPECT_EQ(monitorSequenceOf(*c), static_cast<std::uint64_t>(s) - 2) << "the lease follows every delivery";
+      EXPECT_EQ(MetalProgramBufferTestAccess::monitorPinnedSlots(*buffer), corevideo::core::kMonitorSlotPins)
+          << "the newest slot plus the one the read samples";
+    }
     renderTimed(*c, solidPlan("paced", s % 2 ? kGreen : kBlue), s, kAnchor);
     ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
   }
   auto d = c->programBufferDiagnostics();
   EXPECT_EQ(d.produced, 33u) << "every render was admitted";
   EXPECT_EQ(d.underruns, 0u);
-  EXPECT_EQ(monitorSequenceOf(*c), 1u) << "the held ticket is never swapped while its read is in flight";
+  EXPECT_EQ(d.monitorReadBusy, 1u) << "only delivery 2 found the read in flight on the newest slot";
   monitors.release();
   monitors.release = nullptr;
   ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 1, kGpuTimeoutMs));
-  EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kRed) << "the leased slot was never rewritten";
-  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(30), 31));
-  EXPECT_EQ(monitorSequenceOf(*c), 31u) << "with no read in flight the next delivery takes the lease";
+  EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kRed) << "the slot under the read was never rewritten";
+  EXPECT_EQ(MetalProgramBufferTestAccess::monitorPinnedSlots(*buffer), 1) << "the read's last end released its slot";
+  for (int s = 30; s <= 32; ++s)  // the three frames still waiting
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1));
+  EXPECT_EQ(monitorSequenceOf(*c), 33u);
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.occupancy, 1) << "only the newest slot's Monitor lease is left";
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "released exactly once";
 }
 
 // Constraint 3 with both optional pins at once: a held display export AND a
@@ -744,9 +769,14 @@ TEST(MetalProgramBufferOutputs, AHeldDisplayExportAndAMonitorReadNeverStarveRend
     ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
   }
   const auto d = c->programBufferDiagnostics();
-  EXPECT_EQ(d.produced, 33u);
+  EXPECT_EQ(d.produced, 33u) << "Display + 2 Monitor pins held throughout: render never refused (budget)";
   EXPECT_EQ(d.underruns, 0u);
-  EXPECT_EQ(d.displayBusy, 58u) << "deliveries 2..30 found both the export and the monitor busy (29 + 29)";
+  EXPECT_EQ(d.missNoCapacity, 0u);
+  // Review round 1 (finding 5): the two busy counts are separate. displayBusy
+  // keeps its Windows meaning (the export only).
+  EXPECT_EQ(d.displayBusy, 29u) << "deliveries 2..30 found the export busy";
+  EXPECT_EQ(d.displayExportBusy, 29u);
+  EXPECT_EQ(d.monitorReadBusy, 1u) << "delivery 2 found the read in flight; the lease moved anyway";
 }
 
 // Before the first delivery the cell draws nothing (the clear colour); after a
@@ -770,6 +800,9 @@ TEST(MetalProgramBufferOutputs, PgmCellIsEmptyBeforeTheFirstDeliveryAndAfterFail
   mv = c->renderMultiview(pgmMarkerPlan(), {});
   EXPECT_NE(mv.iosurfaceId, 0u) << "the multiview still renders";
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kClear);
+  EXPECT_FALSE(c->programBufferDiagnostics().pgmCellAgeMeasured) << "no cell picture: the age is absent, not 0";
+  c->stopProgramDelivery();
+  EXPECT_EQ(c->programBufferDiagnostics().leaseOverReleases, 0u) << "GPU failure then stop";
 }
 
 // Failed keeps today's behaviour too: once the buffer has failed, the monitor
@@ -796,6 +829,316 @@ TEST(MetalProgramBufferOutputs, AFailedBufferKeepsTheMonitorWaits) {
   EXPECT_FALSE(returnedWhileHeld) << "a failed buffer must restore the monitor waits";
   EXPECT_TRUE(returnedAfter);
   EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 0u);
+}
+
+// ── Review round 1 ───────────────────────────────────────────────────────────
+
+namespace {
+constexpr std::uint32_t kYellow = 0xFFFFFF00u, kCyan = 0xFF00FFFFu, kMagenta = 0xFFFF00FFu;
+std::uint32_t paletteColour(int slot) {
+  const std::uint32_t palette[] = {kRed, kGreen, kBlue, kYellow, kCyan, kMagenta};
+  return palette[slot % 6];
+}
+}  // namespace
+
+// R-B1: deliveries and multiview passes locked to the same tick, with every
+// pass still on the GPU when the next delivery lands (the monitor queue is held
+// across it). Before the fix the Monitor lease moved only when no read was in
+// flight, so it never moved and the PGM cell froze on sequence 1 while looking
+// live. Now every delivery moves it, each read samples the slot it began with,
+// and the cell shows the newest delivered frame. Production path: render ->
+// delivery -> renderMultiview(marker) -> the multiview surface and diagnostics.
+TEST(MetalProgramBufferOutputs, PgmCellFollowsEveryDeliveryWhileAMonitorReadIsAlwaysInFlight) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  for (int s = 0; s < 3; ++s) renderTimed(*c, solidPlan("paced", paletteColour(s)), s, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 3));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  std::uint32_t multiview = 0;
+  for (int k = 1; k <= 6; ++k) {
+    GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
+    const auto mv = c->renderMultiview(pgmMarkerPlan(), {});  // reads sequence k (slot k-1)
+    if (mv.iosurfaceId != 0) multiview = mv.iosurfaceId;
+    renderTimed(*c, solidPlan("paced", paletteColour(k + 2)), k + 2, kAnchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(k) + 3));
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(k), static_cast<std::uint64_t>(k) + 1));
+    EXPECT_EQ(monitorSequenceOf(*c), static_cast<std::uint64_t>(k) + 1) << "the lease moved with a read in flight";
+    EXPECT_LE(MetalProgramBufferTestAccess::monitorPinnedSlots(*buffer), corevideo::core::kMonitorSlotPins);
+    monitors.release();
+    monitors.release = nullptr;
+    ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, static_cast<std::uint64_t>(k), kGpuTimeoutMs));
+    ASSERT_NE(multiview, 0u);
+    EXPECT_EQ(surfacePixel(multiview, 960, 180), paletteColour(k - 1)) << "tick " << k << ": the newest delivered slot";
+  }
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.monitorReadBusy, 6u) << "every delivery found a read in flight";
+  EXPECT_EQ(d.underruns, 0u);
+  EXPECT_EQ(d.leaseOverReleases, 0u);
+  EXPECT_EQ(MetalProgramBufferTestAccess::monitorPinnedSlots(*buffer), 1) << "each read released its slot when it ended";
+  // R-B5: the cell's picture age (buffer clock): each read began at the instant
+  // its slot was delivered, so the newest frame is 0 ms old. A frozen cell
+  // would read ever older (50 ms after three more deliveries).
+  EXPECT_TRUE(d.pgmCellAgeMeasured);
+  EXPECT_EQ(d.pgmCellAgeMs, 0.0);
+}
+
+// R-B2: a display copy that outlives the export's wait. Before the fix the
+// Display lease was released at the timeout while the copy still ran on the
+// export queue, which nothing orders against the render queue: the slot was
+// readmitted and rewritten under the copy (a torn or later frame on the monitor).
+// Now the copy keeps its lease (and the export stays busy) until its completion
+// handler runs; latest() names nothing until a copy completed. The copy is held
+// on the GPU by the fault seam. Production path: render -> delivery -> export ->
+// latestDeliveredProgramFrame and diagnostics.
+TEST(MetalProgramBufferOutputs, ATimedOutDisplayCopyKeepsItsLeaseUntilItCompletes) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  const std::uint32_t display = MetalProgramBufferTestAccess::displaySurfaceId(*buffer);
+  MetalProgramBufferTestAccess::setDisplayExportTimeoutMsForTest(*buffer, 50);
+  GateGuard blit{MetalProgramBufferTestAccess::holdDisplayBlit(*buffer)};
+  for (int s = 0; s < 3; ++s) renderTimed(*c, solidPlan("first", s == 0 ? kRed : kBlue), s, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 3));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().displayExportTimeouts == 1; }));
+  ProgramFrame latest;
+  EXPECT_FALSE(c->latestDeliveredProgramFrame(latest)) << "latest() names no frame whose copy has not completed";
+  for (int s = 3; s <= 32; ++s) {  // 30 more paced slots while the copy still runs; deliveries 2..30
+    if (s > 3) ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s - 3), static_cast<std::uint64_t>(s) - 2));
+    renderTimed(*c, solidPlan("paced", s % 2 ? kGreen : kBlue), s, kAnchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
+  }
+  EXPECT_EQ(MetalProgramBufferTestAccess::centerPixel(*buffer, 0), kRed)
+      << "the slot under the running copy was never readmitted";
+  auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.produced, 33u) << "the held copy never starved render";
+  EXPECT_EQ(d.underruns, 0u);
+  EXPECT_EQ(d.displayExportBusy, 29u) << "the export stayed busy: no second copy raced the first";
+  EXPECT_EQ(d.displayExported, 0u);
+  EXPECT_EQ(d.displayExportFailures, 0u) << "a late copy is not a failure";
+  EXPECT_EQ(d.displayExportTimeouts, 1u);
+  blit.release();
+  blit.release = nullptr;
+  ASSERT_TRUE(eventually([&] { return exportedOf(*c) == 1; })) << "the copy completed late and was published";
+  ASSERT_TRUE(c->latestDeliveredProgramFrame(latest));
+  EXPECT_EQ(latest.deliverySequence, 1);
+  EXPECT_EQ(surfaceCenter(display), kRed) << "the copy read the slot's own pixels";
+  for (int s = 30; s <= 32; ++s)  // the three frames still waiting
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1));
+  // The export is idle again and copies newer frames; once they complete only
+  // the newest slot's Monitor lease is left.
+  EXPECT_TRUE(eventually([&] { return c->programBufferDiagnostics().occupancy == 1; }))
+      << "the completion released the Display lease";
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "released exactly once, by the completion handler";
+}
+
+// R-B2 at stop: a copy still running when the generation stops is treated like a
+// hung command buffer. The stop is bounded, the copy is quarantined (counted in
+// the stop line), its slot keeps the Display lease (not freed under the copy),
+// and the late completion releases it exactly once, counting nothing. ASan run.
+// Production path: stopProgramDelivery, then the late completion.
+TEST(MetalProgramBufferOutputs, StopWithADisplayCopyStillRunningQuarantinesItsSlot) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  MetalProgramBufferTestAccess::setDisplayExportTimeoutMsForTest(*buffer, 50);
+  auto releaseBlit = MetalProgramBufferTestAccess::holdDisplayBlit(*buffer);
+  GateGuard releaseOnExit{releaseBlit};
+  renderTimed(*c, solidPlan("stop", kRed), 0, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 1));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().displayExportTimeouts == 1; }));
+  auto stopped = std::async(std::launch::async, [&] { c->stopProgramDelivery(); });
+  const bool bounded = eventually([&] {
+    return stopped.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+  }, std::chrono::seconds(8));
+  if (!bounded) releaseBlit();
+  ASSERT_TRUE(bounded) << "stop waited on a running display copy";
+  EXPECT_EQ(buffer->quarantinedAtStop(), 1) << "the running copy is quarantined like a hung command buffer";
+  const auto lines = MetalProgramBufferTestAccess::logLines(*buffer);
+  EXPECT_NE(std::find(lines.begin(), lines.end(), std::string("[program-buffer] stop quarantined=1")), lines.end());
+  auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.status, "stopped");
+  EXPECT_EQ(d.occupancy, 1) << "the slot under the copy is not freed (the Monitor lease ended at the stop)";
+  releaseBlit();
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().occupancy == 0; }))
+      << "the late completion released the Display lease";
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "exactly once";
+  EXPECT_EQ(d.displayExported, 0u) << "a copy abandoned at stop publishes nothing";
+  EXPECT_EQ(d.displayExportFailures, 0u);
+}
+
+// R-B3: an untimed render while buffered goes to program_. Before the fix its
+// pass took the in-flight slot with a blocking wait of up to 1 s on the render
+// thread; with the render queue held, the 4th and 5th renders blocked. Now it
+// takes the slot without waiting, and with none free the pass is skipped and
+// counted by reason. Production path: ICompositor::render, diagnostics.
+TEST(MetalProgramBufferOutputs, ABufferedFallbackRenderNeverWaitsForAnInflightSlot) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  GateGuard queue{cc::stallMetalCompositorQueueForTest(*c)};
+  ASSERT_TRUE(static_cast<bool>(queue.release));
+  std::atomic<bool> done{false};
+  std::vector<ProgramFrame> frames(5);
+  std::thread tick([&] {
+    for (int i = 0; i < 5; ++i) frames[static_cast<std::size_t>(i)] = renderTimed(*c, plainPlan("untimed"), -1, 0);
+    done = true;
+  });
+  const bool returned = eventually([&] { return done.load(); }, std::chrono::milliseconds(5000));
+  if (!returned) queue.release();
+  tick.join();
+  ASSERT_TRUE(returned);
+  // A skipped pass composed nothing and says so: no surface, not GPU-composed,
+  // a named warning (never program_'s previous picture under a new frame number).
+  EXPECT_TRUE(frames[2].gpuComposed);
+  EXPECT_NE(frames[2].sharedTexture.iosurfaceId, 0u);
+  EXPECT_FALSE(frames[4].gpuComposed);
+  EXPECT_EQ(frames[4].sharedTexture.iosurfaceId, 0u);
+  EXPECT_EQ(frames[4].health, "degraded");
+  EXPECT_NE(std::find(frames[4].warnings.begin(), frames[4].warnings.end(), "program-pass-skipped-no-inflight"),
+            frames[4].warnings.end());
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.renderThreadGpuWaits, 0u) << "a fallback render waited on the GPU";
+  EXPECT_EQ(d.renderPassesSkippedNoInflightUntimed, 2u) << "3 in-flight slots, 5 renders, none completes";
+  EXPECT_EQ(d.renderPassesSkippedNoInflightRefused, 0u);
+  EXPECT_EQ(d.renderPassesSkippedNoInflightGenerationChange, 0u);
+  queue.release();
+  queue.release = nullptr;
+}
+
+// R-B3 accounting: renders the schedule refuses (NoCapacity: every slot is held
+// behind a stalled render queue) go to program_; two of them find no in-flight
+// slot and are skipped. Either way each refused slot is counted exactly once,
+// as a NoCapacity miss, when its deadline passes. Production path: render ->
+// delivery thread -> diagnostics.
+TEST(MetalProgramBufferOutputs, ARefusedRenderSkippedForNoInflightIsStillCountedOnceAsItsMiss) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  const int capacity = corevideo::core::programSlotCapacity(3);
+  GateGuard queue{cc::stallMetalCompositorQueueForTest(*c)};
+  for (int s = 0; s < capacity; ++s) renderTimed(*c, solidPlan("held", kRed), s, kAnchor);
+  for (int s = capacity; s < capacity + 5; ++s) renderTimed(*c, solidPlan("refused", kGreen), s, kAnchor);
+  auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.produced, static_cast<std::uint64_t>(capacity));
+  EXPECT_EQ(d.renderThreadGpuWaits, 0u);
+  EXPECT_EQ(d.renderPassesSkippedNoInflightRefused, 2u);
+  queue.release();
+  queue.release = nullptr;
+  ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(capacity)));
+  for (int s = 0; s < capacity; ++s)
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1)) << s;
+  clockScope.clock->advanceTo(deadline3(capacity + 4));
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().underruns >= 5; }));
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.underruns, 5u) << "five refused slots, each counted once";
+  EXPECT_EQ(d.missNoCapacity, 5u) << "under their real reason, skipped or not";
+  EXPECT_EQ(d.delivered, static_cast<std::uint64_t>(capacity));
+  EXPECT_EQ(d.leaseOverReleases, 0u);
+}
+
+// R-B4: the monitor GPU falls one pass behind and stays there (the fault seam
+// holds every monitor pass; the test completes exactly one per tick, oldest
+// first). Before the fix the two monitor slots were one pool: multiview (called
+// first) took the slot freed each tick and preview never ran again. Now each
+// kind has its own slot: preview keeps its own cadence, and each kind's skips
+// are counted separately. Production path: render, renderMultiview,
+// renderPreview in MediaCore's order; diagnostics.
+TEST(MetalProgramBufferOutputs, ASlowMonitorSkipsOnlyItselfAndPreviewKeepsItsCadence) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  renderTimed(*c, solidPlan("program", kRed), 0, kAnchor);  // latches the buffered monitor mode
+  cc::armMetalMonitorPassHoldsForTest(*c, true);
+  struct Disarm {
+    ICompositor& c;
+    ~Disarm() { cc::armMetalMonitorPassHoldsForTest(c, false); }
+  } disarm{*c};
+  constexpr int kTicks = 12;
+  std::uint64_t completed = 0;
+  for (int tick = 0; tick < kTicks; ++tick) {
+    if (tick > 0) {
+      ASSERT_TRUE(cc::releaseOldestMetalMonitorPassHoldForTest(*c)) << "tick " << tick;
+      ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, ++completed, kGpuTimeoutMs)) << "tick " << tick;
+    }
+    c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    c->renderPreview(monitorPlan("preview", kBlue), {});
+  }
+  const auto d = c->programBufferDiagnostics();
+  const std::uint64_t previewEncoded = kTicks - d.monitorPassesSkippedPreview;
+  const std::uint64_t multiviewEncoded = kTicks - d.monitorPassesSkippedMultiview;
+  EXPECT_EQ(previewEncoded, 6u) << "preview ran every other tick: its own slot freed when its own pass completed";
+  EXPECT_EQ(multiviewEncoded, 7u);
+  EXPECT_EQ(d.monitorPassesSkippedPreview, 6u);
+  EXPECT_EQ(d.monitorPassesSkippedMultiview, 5u);
+  EXPECT_EQ(d.monitorPassesSkippedSheet, 0u);
+  EXPECT_EQ(d.renderThreadGpuWaits, 0u);
+}
+
+// Finding 5 (gate off unchanged): the monitor queue and its glass scratch (a
+// second blur shader library compile) exist only with the Program buffer on.
+// Production path: configure/prepare + render + renderMultiview, gate unset then set.
+TEST(MetalProgramBufferOutputs, GateOffBuildsNoMonitorQueueAndNoSecondGlassLibrary) {
+  {
+    GateEnvGuard env;
+    COMPOSITOR_OR_SKIP(c);
+    c->configureProgramBuffer(3);
+    c->prepareProgramBuffer(1920, 1080);
+    ASSERT_TRUE(renderTimed(*c, plainPlan("program"), 0, steadyNowNs()).gpuComposed);
+    c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    const auto r = cc::metalMonitorResourcesForTest(*c);
+    EXPECT_FALSE(r.queue) << "gate off: no monitor queue";
+    EXPECT_FALSE(r.glassScratch) << "gate off: no second glass library";
+  }
+  BUFFERED_OR_SKIP(c, clockScope);
+  const auto r = cc::metalMonitorResourcesForTest(*c);
+  EXPECT_TRUE(r.queue);
+  EXPECT_TRUE(r.glassScratch);
+}
+
+// Finding 5: after a monitor target is resized (a new IOSurface), the published
+// frame number never belongs to the old surface: the new surface reads 0 until
+// a pass on it completes. Production path: renderMultiview (buffered).
+TEST(MetalProgramBufferOutputs, AResizedMonitorTargetNeverCarriesTheOldSurfacesFrameNumber) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  renderTimed(*c, solidPlan("program", kRed), 0, kAnchor);
+  c->renderMultiview(monitorPlan("mv", kGreen), {});
+  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 1, kGpuTimeoutMs));
+  const auto before = c->renderMultiview(monitorPlan("mv", kGreen), {});
+  ASSERT_NE(before.iosurfaceId, 0u);
+  ASSERT_GT(before.frameNumber, 0) << "a pass on this surface completed";
+  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 2, kGpuTimeoutMs));
+  GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
+  const auto resized = c->renderMultiview(solidPlan("mv-small", kBlue, 960, 540), {});
+  ASSERT_NE(resized.iosurfaceId, 0u);  // (the kernel may hand the new surface the old id)
+  EXPECT_EQ(resized.width, 960);
+  EXPECT_EQ(resized.frameNumber, 0) << "no pass on the NEW surface has completed";
+  monitors.release();
+  monitors.release = nullptr;
+  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 3, kGpuTimeoutMs));
+  const auto after = c->renderMultiview(solidPlan("mv-small", kBlue, 960, 540), {});
+  EXPECT_EQ(after.iosurfaceId, resized.iosurfaceId);
+  EXPECT_GT(after.frameNumber, 0) << "its own pass completed";
+}
+
+// Finding 5 (leases across a host sleep): a delivered slot holding the Display
+// and Monitor leases, a 1 s host sleep (60 HostSleep underruns), delivery
+// resumes on the anchor, then stop: every lease released exactly once.
+// Production path: render -> delivery (manual clock with host clocks) -> export
+// -> stopProgramDelivery; diagnostics.
+TEST(MetalProgramBufferOutputs, AHostSleepWithTheDisplayAndMonitorLeasesHeldReleasesEachOnce) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  clockScope.clock->enableHostClocks();
+  for (int s = 0; s < 3; ++s) renderTimed(*c, solidPlan("before", kRed), s, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 3));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  ASSERT_TRUE(eventually([&] { return exportedOf(*c) == 1; }));
+  clockScope.clock->hostSleep(1'000'000'000);
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().missHostSleep >= 60; }));
+  renderTimed(*c, solidPlan("after", kGreen), 61, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 4));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(61), 2));
+  ASSERT_TRUE(eventually([&] { return exportedOf(*c) == 2; }));
+  c->stopProgramDelivery();
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.missHostSleep, 60u);
+  EXPECT_EQ(d.occupancy, 0) << "every lease ended";
+  EXPECT_EQ(d.leaseOverReleases, 0u) << "host sleep then stop: each lease released exactly once";
 }
 
 // MEASUREMENT ONLY (Stage 2 Task 6 runs it on a quiet Mac; never in ctest):

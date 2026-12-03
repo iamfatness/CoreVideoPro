@@ -915,6 +915,24 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     programBuffer.emplace("wakeLateness", rpc::Json::Object{
         {"p99Ms", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessP99Ms) : rpc::Json(nullptr)},
         {"maxMs", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessMaxMs) : rpc::Json(nullptr)}});
+    // macOS Stage 2 review round 1 (R-B5): monitor and render-thread evidence,
+    // cumulative across generations. pgmCellAgeMs is null until a pass drew a
+    // PGM cell picture.
+    programBuffer.emplace("monitorPassesSkipped", rpc::Json::Object{
+        {"multiview", static_cast<double>(buffer.monitorPassesSkippedMultiview)},
+        {"preview", static_cast<double>(buffer.monitorPassesSkippedPreview)},
+        {"sheet", static_cast<double>(buffer.monitorPassesSkippedSheet)}});
+    programBuffer.emplace("renderThreadGpuWaits", static_cast<double>(buffer.renderThreadGpuWaits));
+    programBuffer.emplace("renderPassesSkippedNoInflight", rpc::Json::Object{
+        {"untimed", static_cast<double>(buffer.renderPassesSkippedNoInflightUntimed)},
+        {"refused", static_cast<double>(buffer.renderPassesSkippedNoInflightRefused)},
+        {"generationChange", static_cast<double>(buffer.renderPassesSkippedNoInflightGenerationChange)}});
+    programBuffer.emplace("scratchUploads", static_cast<double>(buffer.scratchUploads));
+    programBuffer.emplace("pgmCellAgeMs", buffer.pgmCellAgeMeasured ? rpc::Json(buffer.pgmCellAgeMs) : rpc::Json(nullptr));
+    programBuffer.emplace("displayExportBusy", static_cast<double>(buffer.displayExportBusy));
+    programBuffer.emplace("monitorReadBusy", static_cast<double>(buffer.monitorReadBusy));
+    programBuffer.emplace("displayExportTimeouts", static_cast<double>(buffer.displayExportTimeouts));
+    programBuffer.emplace("leaseOverReleases", static_cast<double>(buffer.leaseOverReleases));
   }
   state.emplace("programBuffer", std::move(programBuffer));
   // The compositor's own Program tick as of its last composite (strictly increasing per

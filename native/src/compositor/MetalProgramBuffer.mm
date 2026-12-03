@@ -137,14 +137,23 @@ struct MetalProgramBuffer::Shared {
   // Display export (Stage 2 Task 3), guarded by `lock`. exportBusy is true from
   // the delivery thread's Display retain until the export thread's release.
   bool exportBusy = false;
-  std::uint64_t displayBusy = 0;            // a Deliver found the export busy (Windows meaning)
+  std::uint64_t displayBusy = 0;            // a Deliver found the export busy (Windows meaning; export only)
   std::uint64_t displayExported = 0;        // exports that completed
-  std::uint64_t displayExportFailures = 0;  // exports that failed or timed out
-  // Monitor image (Stage 2 Task 5), guarded by `lock`: the ticket holding the
-  // Monitor lease, the readers counted against it, and its identity.
+  std::uint64_t displayExportFailures = 0;  // exports that failed (or never reached the GPU)
+  std::uint64_t displayExportTimeouts = 0;  // copies still running when the export's wait ran out (R-B2)
+  // Monitor image (Stage 2 Task 5; review round 1, R-B1), guarded by `lock`.
+  // monitorTicket is the NEWEST delivered slot (the one a new read samples).
+  // Readers are counted PER TICKET, and monitorHeld[i] is the ticket whose
+  // Monitor lease the monitor logic holds at index i (invalid: none). A Deliver
+  // always moves monitorTicket; the old ticket's lease is released at once if
+  // it has no reader, else by its last endMonitorRead. Both vectors are sized
+  // to the slot count at create() and never reallocated.
   bool monitorLease = false;                // immutable after create()
   ProgramTicket monitorTicket;
-  int monitorReaders = 0;
+  std::vector<int> monitorReaders;          // per ticket index
+  std::vector<ProgramTicket> monitorHeld;   // per ticket index
+  std::uint64_t monitorReadBusy = 0;        // a Deliver found a read in flight on the old slot
+  std::uint64_t monitorOverReleases = 0;    // an endMonitorRead with no read counted (must stay 0)
   std::uint64_t monitorSequence = 0;
   std::int64_t monitorFrameNumber = 0;
   std::int64_t monitorDeliveredAt100ns = 0;
@@ -318,6 +327,8 @@ struct MetalProgramBuffer::Shared {
   std::atomic<bool> exportStopFlag{false};   // set by finishStop after the delivery join
   std::atomic<bool> holdExport{false};       // test seam: pause before the next blit
   std::atomic<bool> failNextExport{false};   // test seam: next export fails
+  std::atomic<int> exportTimeoutMs{2000};    // the export thread's wait for one copy (test seam may shorten it)
+  id<MTLSharedEvent> holdBlitEvent = nil;    // test seam, one-shot (guarded by `lock`): the next copy waits on it
 
   // ---- guarded by `takeMutex` ----
   mutable std::mutex takeMutex;
@@ -372,31 +383,85 @@ struct MetalProgramBuffer::Shared {
     // `local` destroys the frames here, outside every lock.
   }
 
-  // Export thread (Stage 2 Task 3): never the delivery or render thread, so it
-  // may block on the GPU, allocate its command buffer and destroy frames.
-  // Returns true only for a blit that completed without error within 2 s.
-  bool blitToDisplay(int ticketIndex) {
+  // Under `lock`: releases the Monitor lease the monitor logic holds at `index`.
+  void releaseMonitorLocked(int index) {
+    auto& held = monitorHeld[static_cast<std::size_t>(index)];
+    if (!held.valid()) return;
+    schedule.release(held, ProgramLeaseKind::Monitor);
+    held = ProgramTicket{};
+  }
+
+  // Export thread (Stage 2 Task 3; review round 1, R-B2). Encodes and commits
+  // the copy of the job's slot into the display texture. On commit the job
+  // belongs to the copy's COMPLETION HANDLER, which is the one place that
+  // publishes it as `displayed`, releases its Display lease and marks the
+  // export idle, however late it runs: a copy that outlives the export's wait
+  // keeps its slot leased (never rewritten under it) and the export busy (no
+  // second copy races it into the display texture). The handler holds `self`
+  // (Shared), never the buffer. Returns false when nothing reached the GPU; the
+  // caller then releases. `done` is signalled by the handler.
+  bool commitBlit(const std::shared_ptr<Shared>& self, ExportJob&& job, dispatch_semaphore_t done) {
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [displayQueue commandBuffer];
       if (!commandBuffer) return false;
+      id<MTLSharedEvent> hold = nil;
+      {
+        UnfairLockGuard guard(lock);
+        hold = holdBlitEvent;
+        holdBlitEvent = nil;
+      }
+      // Test seam only: the copy (real work after the wait) is held on the GPU.
+      if (hold) [commandBuffer encodeWaitForEvent:hold value:1];
       id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
-      [blit copyFromTexture:slots[static_cast<std::size_t>(ticketIndex)].texture toTexture:displayTexture];
+      [blit copyFromTexture:slots[static_cast<std::size_t>(job.ticket.index)].texture toTexture:displayTexture];
       [blit endEncoding];
-      // One semaphore per export: a late signal from a timed-out blit can never
-      // be taken as the next export's completion.
-      dispatch_semaphore_t done = dispatch_semaphore_create(0);
-      [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+      auto owned = std::make_shared<ExportJob>(std::move(job));
+      // A block captures a C++ REFERENCE by reference: copy it, so the handler
+      // owns Shared even after the export thread (and its `self`) is gone.
+      std::shared_ptr<Shared> keep = self;
+      [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+        const std::shared_ptr<Shared>& self = keep;
+        const bool injected = self->failNextExport.exchange(false, std::memory_order_acq_rel);
+        const bool ok = cb.status == MTLCommandBufferStatusCompleted && !injected;
+        // After finishStop asked the export to stop, a late copy publishes
+        // nothing and counts nothing (abandoned, like an entry never blitted).
+        const bool stopping = self->exportStopFlag.load(std::memory_order_acquire);
+        if (ok && !stopping) {
+          std::lock_guard<std::mutex> guard(self->takeMutex);
+          std::swap(self->displayed, owned->entry);  // the displaced frame leaves in `owned`
+        }
+        {
+          UnfairLockGuard guard(self->lock);
+          if (!stopping) {
+            if (ok) ++self->displayExported;
+            else ++self->displayExportFailures;
+          }
+          // The one release of this Display lease (header: LEASE INVARIANT).
+          self->schedule.release(owned->ticket, ProgramLeaseKind::Display);
+          self->exportBusy = false;
+        }
+        {
+          std::lock_guard<std::mutex> guard(self->flightMutex);
+          --self->inFlight;
+        }
+        self->flightCv.notify_all();
         dispatch_semaphore_signal(done);
+        // The displaced (or abandoned) frame dies here, on a Metal thread, unlocked;
+        // the block keeps only an empty job.
+        { ExportJob dying = std::move(*owned); }
       }];
+      {
+        // Counted in flight like a Program command buffer, so finishStop's
+        // bounded wait covers a copy that is still running and quarantines it.
+        std::lock_guard<std::mutex> guard(flightMutex);
+        ++inFlight;
+      }
       [commandBuffer commit];
-      if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * static_cast<int64_t>(NSEC_PER_SEC))) != 0)
-        return false;  // timed out: the lease is released anyway (the slot is complete; only this copy is late)
-      const bool injected = failNextExport.exchange(false, std::memory_order_acq_rel);
-      return commandBuffer.status == MTLCommandBufferStatusCompleted && !injected;
+      return true;
     }
   }
 
-  void exportLoop() {
+  void exportLoop(const std::shared_ptr<Shared>& self) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
     for (;;) {
       ExportJob job;
@@ -411,20 +476,28 @@ struct MetalProgramBuffer::Shared {
       while (holdExport.load(std::memory_order_acquire) && !exportStopFlag.load(std::memory_order_acquire))
         std::this_thread::sleep_for(std::chrono::microseconds(200));
       const bool stopping = exportStopFlag.load(std::memory_order_acquire);
-      const bool ok = !stopping && blitToDisplay(job.ticket.index);
-      if (ok) {
-        std::lock_guard<std::mutex> guard(takeMutex);
-        std::swap(displayed, job.entry);  // the displaced frame leaves in `job`, destroyed below
-      }
-      {
+      const ProgramTicket ticket = job.ticket;
+      // One semaphore per export: a late signal can never be taken as the next export's.
+      dispatch_semaphore_t done = dispatch_semaphore_create(0);
+      if (stopping || !commitBlit(self, std::move(job), done)) {
+        // Nothing reached the GPU: this thread is the one release.
         UnfairLockGuard guard(lock);
-        if (ok) ++displayExported;
-        else if (!stopping) ++displayExportFailures;  // abandoned at stop: not a failure
-        // The one release of this Display lease (header: LEASE INVARIANT).
-        schedule.release(job.ticket, ProgramLeaseKind::Display);
+        if (!stopping) ++displayExportFailures;  // abandoned at stop: not a failure
+        schedule.release(ticket, ProgramLeaseKind::Display);
         exportBusy = false;
+        continue;  // `job` (never displayed) dies here, unlocked
       }
-      // `job` (the displaced frame, or the one never displayed) dies here, unlocked.
+      // Bounded wait, for the count only: the handler releases. A stop ends the wait early.
+      const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(exportTimeoutMs.load());
+      bool completed = false;
+      while (!completed && !exportStopFlag.load(std::memory_order_acquire)) {
+        completed = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC)) == 0;
+        if (!completed && std::chrono::steady_clock::now() >= until) {
+          UnfairLockGuard guard(lock);
+          ++displayExportTimeouts;  // the copy keeps its lease and the export stays busy until it completes
+          break;
+        }
+      }
     }
   }
 
@@ -477,6 +550,8 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
   shared->graveyard.resize(static_cast<std::size_t>(2 * capacity));
   shared->parked.resize(static_cast<std::size_t>(capacity));
   shared->slots.resize(static_cast<std::size_t>(capacity));
+  shared->monitorReaders.assign(static_cast<std::size_t>(capacity), 0);
+  shared->monitorHeld.assign(static_cast<std::size_t>(capacity), ProgramTicket{});
 
   @autoreleasepool {
     for (int i = 0; i < capacity; ++i) {
@@ -561,7 +636,7 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
   buffer->deliveryId_ = buffer->delivery_.get_id();
   // Holds Shared (never the buffer); joined by finishStop() after the delivery thread.
   if (buffer->shared_->displayExport)
-    buffer->export_ = std::thread([shared = buffer->shared_] { shared->exportLoop(); });
+    buffer->export_ = std::thread([shared = buffer->shared_] { shared->exportLoop(shared); });
   g_buffersCreated.fetch_add(1, std::memory_order_relaxed);
   return buffer;
 }
@@ -896,20 +971,25 @@ void MetalProgramBuffer::deliveryLoop() {
           }
         }
         if (s.monitorLease) {
-          // Stage 2 Task 5. Never swapped under a reader: a monitor pass still
-          // in flight keeps sampling the slot it was given. The new ticket is
+          // Stage 2 Task 5, review round 1 (R-B1): EVERY delivery moves the
+          // Monitor lease to the newest slot, so the PGM cell never freezes on
+          // an old frame while monitor reads overlap every delivery. A read in
+          // flight keeps sampling the slot it began with: that slot keeps its
+          // lease until its last endMonitorRead (at most kMonitorSlotPins
+          // slots pinned; beginMonitorRead enforces it). The new ticket is
           // retained before its Delivered lease is released below.
-          if (s.monitorReaders == 0) {
-            if (s.monitorTicket.valid()) s.schedule.release(s.monitorTicket, ProgramLeaseKind::Monitor);
-            s.monitorTicket = ProgramTicket{};
-            if (s.schedule.retain(decision.ticket, ProgramLeaseKind::Monitor)) {
-              s.monitorTicket = decision.ticket;
-              s.monitorSequence = sequenceBase + decision.deliverySequence;
-              s.monitorFrameNumber = frame ? frame->frameNumber : 0;
-              s.monitorDeliveredAt100ns = now / 100;
-            }
-          } else {
-            ++s.displayBusy;  // Windows counts both export branches here
+          if (s.monitorTicket.valid()) {
+            const int old = s.monitorTicket.index;
+            if (s.monitorReaders[static_cast<std::size_t>(old)] == 0) s.releaseMonitorLocked(old);
+            else ++s.monitorReadBusy;  // retired with a reader: its last endMonitorRead releases it
+          }
+          s.monitorTicket = ProgramTicket{};
+          if (s.schedule.retain(decision.ticket, ProgramLeaseKind::Monitor)) {
+            s.monitorTicket = decision.ticket;
+            s.monitorHeld[static_cast<std::size_t>(decision.ticket.index)] = decision.ticket;
+            s.monitorSequence = sequenceBase + decision.deliverySequence;
+            s.monitorFrameNumber = frame ? frame->frameNumber : 0;
+            s.monitorDeliveredAt100ns = now / 100;
           }
         }
       }
@@ -1017,8 +1097,18 @@ bool MetalProgramBuffer::beginMonitorRead(MonitorImage& out) {
   {
     UnfairLockGuard guard(s.lock);
     if (!s.monitorTicket.valid() || s.stopRequested || s.schedule.failed()) return false;
-    ++s.monitorReaders;  // the lease is not swapped until endMonitorRead
+    // The pin budget (kMonitorSlotPins == 2: the newest slot plus ONE retired
+    // slot a read still samples). A new read while a retired slot still has a
+    // reader could make a third pin at the next delivery, so it is refused.
+    // Unreachable from MediaCore: only the multiview pass draws the PGM cell,
+    // and it has one in-flight slot (R-B4), so its next read starts only after
+    // the previous one ended.
+    for (std::size_t i = 0; i < s.monitorHeld.size(); ++i)
+      if (static_cast<int>(i) != s.monitorTicket.index && s.monitorHeld[i].valid() && s.monitorReaders[i] > 0)
+        return false;
     index = s.monitorTicket.index;
+    ++s.monitorReaders[static_cast<std::size_t>(index)];  // this slot keeps its lease until endMonitorRead
+    out.ticketIndex = index;
     out.frameNumber = s.monitorFrameNumber;
     out.deliverySequence = s.monitorSequence;
     out.deliveredAt100ns = s.monitorDeliveredAt100ns;
@@ -1031,8 +1121,18 @@ bool MetalProgramBuffer::beginMonitorRead(MonitorImage& out) {
 
 void MetalProgramBuffer::endMonitorRead(const MonitorImage& image) {
   if (!image.owner) return;
-  UnfairLockGuard guard(image.owner->lock);
-  if (image.owner->monitorReaders > 0) --image.owner->monitorReaders;
+  auto& s = *image.owner;
+  UnfairLockGuard guard(s.lock);
+  const int index = image.ticketIndex;
+  if (index < 0 || index >= static_cast<int>(s.monitorReaders.size()) ||
+      s.monitorReaders[static_cast<std::size_t>(index)] <= 0) {
+    ++s.monitorOverReleases;  // clamped; a double end is a defect the diagnostics name
+    return;
+  }
+  auto& readers = s.monitorReaders[static_cast<std::size_t>(index)];
+  --readers;
+  // The last reader of a slot that is no longer the newest releases its lease.
+  if (readers == 0 && !(s.monitorTicket.valid() && s.monitorTicket.index == index)) s.releaseMonitorLocked(index);
 }
 
 bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
@@ -1070,11 +1170,15 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   bool failed = false, stopRequested = false, stopFinished = false, anyDecided = false;
   core::WakeLatenessStats wake;
   std::uint64_t displayBusy = 0, displayExported = 0, displayExportFailures = 0;
+  std::uint64_t displayExportTimeouts = 0, monitorReadBusy = 0, monitorOverReleases = 0;
   {
     UnfairLockGuard guard(s.lock);
     displayBusy = s.displayBusy;
     displayExported = s.displayExported;
     displayExportFailures = s.displayExportFailures;
+    displayExportTimeouts = s.displayExportTimeouts;
+    monitorReadBusy = s.monitorReadBusy;
+    monitorOverReleases = s.monitorOverReleases;
     c = s.schedule.counters();
     wake = s.wake;
     delivered = s.deliveredPublished;
@@ -1097,6 +1201,10 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   d.displayBusy = displayBusy;
   d.displayExported = displayExported;
   d.displayExportFailures = displayExportFailures;
+  d.displayExportBusy = displayBusy;
+  d.monitorReadBusy = monitorReadBusy;
+  d.displayExportTimeouts = displayExportTimeouts;
+  d.leaseOverReleases = c.leaseOverReleases + monitorOverReleases;
   if (failed) d.status = "failed";
   else if (stopFinished) d.status = "stopped";
   else if (stopRequested) d.status = "stopping";
@@ -1166,12 +1274,15 @@ void MetalProgramBuffer::finishStop() {
     export_.join();  // bounded: at most one blit's 2 s completion wait
   }
   {
-    // Stage 2 Task 5: the held Monitor lease is released here (lease invariant).
-    // No new frame can be written into this buffer, so a read still in flight
-    // keeps valid pixels; its endMonitorRead only uncounts it.
+    // Stage 2 Task 5 (R-B1): the newest slot's Monitor lease ends here (lease
+    // invariant): at once if no read samples it, else at its last
+    // endMonitorRead, exactly like a slot a later delivery retired.
     UnfairLockGuard guard(s.lock);
-    if (s.monitorTicket.valid()) s.schedule.release(s.monitorTicket, ProgramLeaseKind::Monitor);
-    s.monitorTicket = ProgramTicket{};
+    if (s.monitorTicket.valid()) {
+      const int index = s.monitorTicket.index;
+      s.monitorTicket = ProgramTicket{};
+      if (s.monitorReaders[static_cast<std::size_t>(index)] == 0) s.releaseMonitorLocked(index);
+    }
   }
   int quarantined = 0;
   {
@@ -1383,6 +1494,26 @@ std::uint32_t MetalProgramBufferTestAccess::displaySurfaceId(MetalProgramBuffer&
 std::uint64_t MetalProgramBufferTestAccess::monitorSequence(MetalProgramBuffer& buffer) {
   UnfairLockGuard guard(buffer.shared_->lock);
   return buffer.shared_->monitorTicket.valid() ? buffer.shared_->monitorSequence : 0;
+}
+
+std::function<void()> MetalProgramBufferTestAccess::holdDisplayBlit(MetalProgramBuffer& buffer) {
+  id<MTLSharedEvent> event = [buffer.shared_->device newSharedEvent];
+  {
+    UnfairLockGuard guard(buffer.shared_->lock);
+    buffer.shared_->holdBlitEvent = event;
+  }
+  return [event] { event.signaledValue = 1; };
+}
+
+void MetalProgramBufferTestAccess::setDisplayExportTimeoutMsForTest(MetalProgramBuffer& buffer, int ms) {
+  buffer.shared_->exportTimeoutMs.store(ms, std::memory_order_release);
+}
+
+int MetalProgramBufferTestAccess::monitorPinnedSlots(MetalProgramBuffer& buffer) {
+  UnfairLockGuard guard(buffer.shared_->lock);
+  int pinned = 0;
+  for (const auto& held : buffer.shared_->monitorHeld) pinned += held.valid() ? 1 : 0;
+  return pinned;
 }
 
 void MetalProgramBufferTestAccess::failNextDisplayExport(MetalProgramBuffer& buffer) {

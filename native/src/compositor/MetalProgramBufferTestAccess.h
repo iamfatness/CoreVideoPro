@@ -101,6 +101,13 @@ class MetalProgramBufferTestAccess {
   // Stage 2 Task 5: the delivery sequence of the slot holding the Monitor lease
   // (the multiview PGM cell's image), 0 if none.
   static std::uint64_t monitorSequence(MetalProgramBuffer&);
+  // Review round 1 (R-B2). One-shot: the NEXT display copy waits on the GPU
+  // until the returned function runs (an encoded event wait before the copy).
+  static std::function<void()> holdDisplayBlit(MetalProgramBuffer&);
+  // The export thread's wait for one copy before it counts a timeout (default 2000 ms).
+  static void setDisplayExportTimeoutMsForTest(MetalProgramBuffer&, int ms);
+  // Review round 1 (R-B1): slots whose Monitor lease is held right now.
+  static int monitorPinnedSlots(MetalProgramBuffer&);
 };
 
 }  // namespace corevideo::compositor

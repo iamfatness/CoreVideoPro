@@ -51,17 +51,30 @@ BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor& compositor);
 
 // Stage 2 Task 4: monitor passes (multiview, preview, source sheet) while the
 // Program buffer is enabled and not failed. They encode on their own queue and
-// never wait on the render thread; at most this many are in flight, and a pass
-// that finds none free is SKIPPED (counted) and republishes its surface.
-constexpr long kMetalMonitorInflight = 2;
+// never wait on the render thread. Review round 1 (R-B4): each pass KIND has
+// its own in-flight slots, this many, and a pass that finds its kind's slot
+// busy is SKIPPED (counted per kind) and republishes its surface.
+constexpr long kMetalMonitorInflightPerKind = 1;
 // Commits a command buffer that blocks the MONITOR queue until the returned
 // function is called (as stallMetalCompositorQueueForTest does for the render queue).
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor);
 // Every waitUntilCompleted and every blocking semaphore wait executed inside
 // render, renderMultiview, renderPreview and renderSourceSheet.
 std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor& compositor);
-// Monitor passes skipped because kMetalMonitorInflight passes were in flight.
+// Monitor passes skipped (every kind) because their kind's slot was busy.
 std::uint64_t metalMonitorPassesSkippedForTest(modules::ICompositor& compositor);
+// Review round 1 (finding 5): the monitor queue and its glass scratch exist
+// only once the Program buffer is prepared (gate on).
+struct MetalMonitorResources {
+  bool queue = false;
+  bool glassScratch = false;
+};
+MetalMonitorResources metalMonitorResourcesForTest(modules::ICompositor& compositor);
+// Review round 1 (R-B4): while armed, every monitor pass encoded on the monitor
+// queue waits on the GPU for its own event; release completes the OLDEST held
+// pass (false if none is held). Disarming releases every held pass.
+void armMetalMonitorPassHoldsForTest(modules::ICompositor& compositor, bool armed);
+bool releaseOldestMetalMonitorPassHoldForTest(modules::ICompositor& compositor);
 // Waits (real time as a ceiling only) until `completed` monitor passes have
 // completed on the GPU. False on timeout.
 bool waitForMonitorPassesForTest(modules::ICompositor& compositor, std::uint64_t completed, int timeoutMs);

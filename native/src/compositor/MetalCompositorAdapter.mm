@@ -214,6 +214,9 @@ class MetalCompositor final : public ICompositor {
     if (!ensurePipeline("program buffer preparation, on the RPC thread before the command loop")) {
       error = "Metal pipeline unavailable: " + pipelineError_;
     } else {
+      // Review round 1 (finding 5): the monitor queue and its glass scratch
+      // (a second blur shader library) exist only with the buffer on.
+      ensureMonitorResources();
       compositor::MetalProgramBufferConfig config;
       config.depth = requestedDepth_;
       config.width = width;
@@ -301,6 +304,22 @@ class MetalCompositor final : public ICompositor {
       addCounters(d, (*it)->diagnosticsQuiet(), Generation::Older);
     addCounters(d, retiredTotals_, Generation::Older);
     if (!programBuffer_) d.telemetryMeasured = true;  // the counts above are measured; no slots exist
+    // Review round 1 (R-B5): the compositor's own counters. They live on the
+    // compositor, not on a generation, so they are cumulative across a resize.
+    d.monitorPassesSkippedMultiview = monitorPassesSkipped_[0].load(std::memory_order_relaxed);
+    d.monitorPassesSkippedPreview = monitorPassesSkipped_[1].load(std::memory_order_relaxed);
+    d.monitorPassesSkippedSheet = monitorPassesSkipped_[2].load(std::memory_order_relaxed);
+    d.renderThreadGpuWaits = renderThreadGpuWaits_.load(std::memory_order_relaxed);
+    const auto skippedBy = [this](FallbackReason reason) {
+      return renderPassesSkippedNoInflight_[static_cast<std::size_t>(reason)].load(std::memory_order_relaxed);
+    };
+    d.renderPassesSkippedNoInflightUntimed = skippedBy(FallbackReason::Untimed);
+    d.renderPassesSkippedNoInflightRefused = skippedBy(FallbackReason::Refused);
+    d.renderPassesSkippedNoInflightGenerationChange = skippedBy(FallbackReason::GenerationChange);
+    d.scratchUploads = scratchUploadsTotal_.load(std::memory_order_relaxed);
+    d.pgmCellAgeMeasured = pgmCellAgeMeasured_.load(std::memory_order_relaxed);
+    d.pgmCellAgeMs =
+        d.pgmCellAgeMeasured ? static_cast<double>(lastPgmCellAge100ns_.load(std::memory_order_relaxed)) / 1e4 : 0.0;
     // Task 5: wake lateness is cumulative across generations like the counts
     // (a resize never forgets a late wake). realtimePolicyApplied stays the
     // current generation's: it describes the delivery thread running now.
@@ -381,10 +400,20 @@ class MetalCompositor final : public ICompositor {
     // Latched here (render already read failed()), so a monitor pass takes no lock.
     monitorsUnwaited_ = bufferEnabled_ && !programBufferDown;
     BufferedProgramPass buffered(activeBuffer);
+    // Review round 1 (R-B3): while buffered, a pass that goes to program_ (not
+    // timed, refused by the schedule, or during a resize) takes the in-flight
+    // slot WITHOUT waiting; none free, it is skipped and counted by this reason.
+    FallbackReason fallbackReason = FallbackReason::Untimed;
     if (bufferEnabled_ && activeBuffer && timed && !resizePending_ && !programBufferDown &&
         activeBuffer->matches(program_.width, program_.height, requestedDepth_)) {
       buffered.slot = activeBuffer->beginFrame(productionSlot_, productionAnchorNs_);
+      fallbackReason = FallbackReason::Refused;
+    } else if (timed) {
+      fallbackReason = FallbackReason::GenerationChange;  // resize pending, or the slots no longer match
     }
+    programFallbackNonBlocking_ = monitorsUnwaited_ && !buffered.slot;
+    programFallbackReason_ = fallbackReason;
+    programPassSkipped_ = false;
     if (timed) {
       lastTimedSlot_ = productionSlot_;
       lastTimedAnchorNs_ = productionAnchorNs_;
@@ -433,7 +462,9 @@ class MetalCompositor final : public ICompositor {
     } else {
       renderPassInto(program_, deterministicPlan, frames, /*waitForCompletion=*/fullTick);
     }
+    programFallbackNonBlocking_ = false;
     traceFrame_ = nullptr;
+    if (programPassSkipped_) frame.warnings.push_back("program-pass-skipped-no-inflight");
     // Same frame warnings as D3D11CompositorAdapter::render: an overlay still
     // preparing (or failed) is named on the Program frame and degrades health.
     if (backdropFailedThisFrame_) frame.warnings.push_back("graphics-backdrop-unavailable");
@@ -465,12 +496,14 @@ class MetalCompositor final : public ICompositor {
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
     // EVERY tick, light ticks included: the camera is a 60 fps per-frame
     // output, and the light display tick IS the 60 Hz tick. No CPU wait here.
-    if (renderPlan.vcamNv12Tap && !buffered.slot) {
+    // A skipped fallback pass (R-B3) composed nothing: no output gets program_'s
+    // previous picture again (no output repeats or pads).
+    if (renderPlan.vcamNv12Tap && !buffered.slot && !programPassSkipped_) {
       dispatchVcamTap();
     }
 #endif
 
-    frame.gpuComposed = true;
+    frame.gpuComposed = !programPassSkipped_;
     if (buffered.slot) {
       // The frame is complete: hand a copy to the buffer, then commit. The
       // taps below encode on the same queue after this commit, so they read
@@ -481,7 +514,7 @@ class MetalCompositor final : public ICompositor {
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
       if (renderPlan.vcamNv12Tap) dispatchVcamTap();
 #endif
-    } else {
+    } else if (!programPassSkipped_) {
       frame.sharedTexture.iosurfaceId = program_.iosurfaceId;
       frame.sharedTexture.width = program_.width;
       frame.sharedTexture.height = program_.height;
@@ -489,7 +522,7 @@ class MetalCompositor final : public ICompositor {
     }
     // Phase 4 O4b: the GPU-direct stream encoder's texture, on fast and full
     // ticks alike (the stream is a 60 fps output). Never waits on the GPU.
-    exportEncoderTexture(frame, renderPlan.encoderTextureExport);
+    if (!programPassSkipped_) exportEncoderTexture(frame, renderPlan.encoderTextureExport);
     // While an output/encoder session keeps every tick "full", cap the CPU
     // cost: readbacks every 2nd call (a 30fps encoder feed from a 60fps
     // render) and MOVE the full-res buffer instead of copying it. The
@@ -502,7 +535,7 @@ class MetalCompositor final : public ICompositor {
     // deliberately NOT filled: the encoder falls back to the preview exactly
     // like the Windows sink today; the full-res feed returns with the
     // GPU-tap analogue (documented follow-up in the Phase 4 spec).
-    if (fullTick) {
+    if (fullTick && !programPassSkipped_) {
       readPreviewViaGpuDownscale(frame.preview);
       frame.programPixelSignature = previewPixelSignature(frame.preview);
       if (renderPlan.fullProgramReadback) {
@@ -680,6 +713,9 @@ class MetalCompositor final : public ICompositor {
     uint32_t iosurfaceId = 0;
     int width = 0;
     int height = 0;
+    // Bumped by every (re)allocation in ensureTarget. IOSurface ids are reused
+    // by the kernel, so the id alone cannot tell a resized surface from the old.
+    uint64_t allocation = 0;
 
     void release() {
       texture = nil;
@@ -989,6 +1025,10 @@ class MetalCompositor final : public ICompositor {
     into.displayBusy += from.displayBusy;
     into.displayExported += from.displayExported;
     into.displayExportFailures += from.displayExportFailures;
+    into.displayExportBusy += from.displayExportBusy;
+    into.monitorReadBusy += from.monitorReadBusy;
+    into.displayExportTimeouts += from.displayExportTimeouts;
+    into.leaseOverReleases += from.leaseOverReleases;
     into.missNeverProduced += from.missNeverProduced;
     into.missGpuLate += from.missGpuLate;
     into.missCompletionPending += from.missCompletionPending;
@@ -1082,9 +1122,9 @@ class MetalCompositor final : public ICompositor {
       return fail("no Metal device");
     }
     queue_ = [device_ newCommandQueue];
-    // Stage 2 Task 4: the monitor passes' own queue, used only while the Program
-    // buffer is enabled and not failed (monitorsUnwaited_). Gate off, nothing encodes on it.
-    monitorQueue_ = [device_ newCommandQueue];
+    // Stage 2 Task 4: the monitor passes' own queue (and its glass scratch) are
+    // built by ensureMonitorResources(), only when the Program buffer is
+    // prepared (gate on). Gate off, neither exists.
     pixelBufferTextures_ = std::make_unique<compositor::MetalPixelBufferTextures>(device_);
     std::string libraryError;
     id<MTLLibrary> library = compileMetalCompositorLibrary(device_, kMetalCompositorShaderSource,
@@ -1114,16 +1154,23 @@ class MetalCompositor final : public ICompositor {
     std::string backdropError;
     if (!backdropBlur_.initialize(device_, backdropError))
       ::corevideo::core::nativeLogf("[backdrop] glass pass unavailable: %s\n", backdropError.c_str());
-    // Stage 2 Task 4: a second instance (its own scratch planes) for monitor
-    // passes encoded on monitorQueue_. Metal's automatic hazard tracking does
-    // not order work across command queues, so Program (queue_) and a monitor
-    // glass plate must never share the blur scratch.
-    std::string monitorBackdropError;
-    if (!monitorBackdropBlur_.initialize(device_, monitorBackdropError))
-      ::corevideo::core::nativeLogf("[backdrop] monitor glass pass unavailable: %s\n", monitorBackdropError.c_str());
     // Published LAST (release): a render that sees ready sees every object above.
     pipelineReady_.store(true, std::memory_order_release);
     return true;
+  }
+
+  // Gate on only (prepareProgramBuffer, before the render clock; idempotent):
+  // the monitor passes' own queue, and a second glass instance (its own scratch
+  // planes) for passes encoded on it. Metal's automatic hazard tracking does not
+  // order work across command queues, so Program (queue_) and a monitor glass
+  // plate must never share the blur scratch.
+  void ensureMonitorResources() {
+    std::lock_guard<std::mutex> lock(pipelineInitMutex_);
+    if (monitorQueue_ || !device_) return;
+    monitorQueue_ = [device_ newCommandQueue];
+    std::string monitorBackdropError;
+    if (!monitorBackdropBlur_.initialize(device_, monitorBackdropError))
+      ::corevideo::core::nativeLogf("[backdrop] monitor glass pass unavailable: %s\n", monitorBackdropError.c_str());
   }
 
   bool fail(const std::string& why) {
@@ -1206,6 +1253,7 @@ class MetalCompositor final : public ICompositor {
     target.iosurfaceId = IOSurfaceGetID(target.iosurface);
     target.width = width;
     target.height = height;
+    ++target.allocation;
     return true;
   }
 
@@ -1253,7 +1301,7 @@ class MetalCompositor final : public ICompositor {
       [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
       [encoder endEncoding];
       [commandBuffer commit];
-      ++renderThreadGpuWaits_;
+      renderThreadGpuWaits_.fetch_add(1, std::memory_order_relaxed);
       [commandBuffer waitUntilCompleted];
     }
     preview.width = previewScaleWidth_;
@@ -1762,8 +1810,9 @@ class MetalCompositor final : public ICompositor {
   // commits it once the frame is built. Otherwise returns nil (committed).
   // monitor (Stage 2 Task 4, buffered monitor passes only): encode on the
   // monitor queue, take no blocking in-flight wait (the caller already holds one
-  // of kMetalMonitorInflight, released by the completion handler), never wait
-  // for completion, and stamp the target's completed frame number on completion.
+  // of its kind's kMetalMonitorInflightPerKind slots, released by the completion
+  // handler), never wait for completion, and stamp the target's completed frame
+  // number on completion.
   struct MonitorEncode {
     id<MTLCommandQueue> queue = nil;
     dispatch_semaphore_t acquired = nullptr;
@@ -1797,8 +1846,33 @@ class MetalCompositor final : public ICompositor {
       }
     } endUnclaimedMonitorRead{pendingMonitorRead_};
     pendingMonitorRead_.reset();
+    // Review round 1 (R-B3): the buffered fallback pass takes its in-flight
+    // slot BEFORE encoding, without waiting. None free: nothing is encoded (so
+    // no source-ring fence names a command buffer that never commits), the
+    // pass is counted by reason, and render() marks the frame. The slot it
+    // would have produced is decided by the schedule like any other miss.
+    const bool nonBlockingInflight =
+        programFallbackNonBlocking_ && passKind == MonitorPass::Program && !deferCommit && !monitor;
+    if (nonBlockingInflight && dispatch_semaphore_wait(inflight_, DISPATCH_TIME_NOW) != 0) {
+      programPassSkipped_ = true;
+      renderPassesSkippedNoInflight_[static_cast<std::size_t>(programFallbackReason_)].fetch_add(
+          1, std::memory_order_relaxed);
+      return nil;
+    }
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [(monitor ? monitor->queue : queue_) commandBuffer];
+      if (monitor) {
+        // Test seam only (armMonitorPassHoldsForTest): never armed in the product.
+        id<MTLSharedEvent> hold = nil;
+        {
+          std::lock_guard<std::mutex> guard(monitorHoldsMutex_);
+          if (holdMonitorPasses_) {
+            hold = [device_ newSharedEvent];
+            monitorHolds_.push_back(hold);
+          }
+        }
+        if (hold) [commandBuffer encodeWaitForEvent:hold value:1];
+      }
       // Leases every zero-copy surface this pass samples until the GPU is done.
       if (pixelBufferTextures_) pixelBufferTextures_->beginPass(commandBuffer);
       MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1831,8 +1905,8 @@ class MetalCompositor final : public ICompositor {
       // ones starved). Acquire one of 3 in-flight slots before commit; the
       // completion handler releases it.
       const auto inflightStart = timed ? std::chrono::steady_clock::now() : passStart;
-      if (!deferCommit && !monitor) {
-        ++renderThreadGpuWaits_;
+      if (!deferCommit && !monitor && !nonBlockingInflight) {
+        renderThreadGpuWaits_.fetch_add(1, std::memory_order_relaxed);
         dispatch_semaphore_wait(inflight_, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
       }
       if (timed) inflightWaitNs = nanosSince(inflightStart);
@@ -1871,7 +1945,7 @@ class MetalCompositor final : public ICompositor {
       // readbacks / secondary-surface consumers).
       if (waitForCompletion && !deferCommit && !monitor) {
         const auto gpuWaitStart = timed ? std::chrono::steady_clock::now() : passStart;
-        ++renderThreadGpuWaits_;
+        renderThreadGpuWaits_.fetch_add(1, std::memory_order_relaxed);
         [commandBuffer waitUntilCompleted];
         if (timed) gpuWaitNs = nanosSince(gpuWaitStart);
       }
@@ -1895,8 +1969,13 @@ class MetalCompositor final : public ICompositor {
   // Stage 2 Task 4: what a buffered monitor pass publishes for its target. The
   // surface id is stable; frameNumber is the frame of the LAST pass that
   // COMPLETED on it (G2), stored by that pass's completion handler.
+  // Review round 1 (finding 5): the completed frame belongs to ONE surface: a
+  // target resize (a new IOSurface) starts a new counter, so a pass that
+  // completed on the old surface never lends its frame number to the new one,
+  // which reads 0 until its own first pass completes.
   struct MonitorSurface {
     std::shared_ptr<std::atomic<int64_t>> completedFrame = std::make_shared<std::atomic<int64_t>>(0);
+    uint64_t completedAllocation = 0;  // render thread: the target allocation completedFrame counts for
     ProgramFrameSharedTexture published;  // render thread: the last surface returned
   };
   MonitorSurface& monitorSurfaceFor(MonitorPass pass) {
@@ -1921,10 +2000,19 @@ class MetalCompositor final : public ICompositor {
     // Buffered (Stage 2 Task 4): bounded and never waited. With no in-flight
     // slot free the pass is SKIPPED: nothing is encoded, it is counted, and the
     // target's last surface is republished (the shell keeps sampling it).
+    // Review round 1 (R-B4): each pass KIND has its own in-flight slot and its
+    // own skip counter, so a slow monitor can only skip itself (multiview,
+    // which MediaCore calls first, can no longer take preview's slot).
     const bool unwaited = monitorsUnwaited_ && monitorQueue_ != nil;
     MonitorSurface& surface = monitorSurfaceFor(pass);
-    if (unwaited && dispatch_semaphore_wait(monitorInflight_, DISPATCH_TIME_NOW) != 0) {
-      ++monitorPassesSkipped_;
+    const auto kind = static_cast<std::size_t>(monitorKindIndex(pass));
+    dispatch_semaphore_t kindInflight = monitorInflight_[kind];
+    if (unwaited && dispatch_semaphore_wait(kindInflight, DISPATCH_TIME_NOW) != 0) {
+      monitorPassesSkipped_[kind].fetch_add(1, std::memory_order_relaxed);
+      // The last surface this target published, with its last COMPLETED frame;
+      // none (all zero) before its first encoded pass, never an id-0 surface
+      // carrying a frame number.
+      if (surface.published.iosurfaceId == 0) return out;
       out = surface.published;
       out.frameNumber = surface.completedFrame->load(std::memory_order_acquire);
       return out;
@@ -1934,7 +2022,7 @@ class MetalCompositor final : public ICompositor {
     const auto deterministicPlan = sortCompositorRenderPlan(renderPlan);
     if (deterministicPlan.width <= 0 || deterministicPlan.height <= 0 ||
         !ensureTarget(target, deterministicPlan.width, deterministicPlan.height)) {
-      if (unwaited) dispatch_semaphore_signal(monitorInflight_);
+      if (unwaited) dispatch_semaphore_signal(kindInflight);
       return out;
     }
     const int savedWidth = targetWidth_;
@@ -1944,8 +2032,15 @@ class MetalCompositor final : public ICompositor {
     // Monitor passes share the raster (and its cache) but report nothing.
     overlayRaster_.beginFrame();
     currentPass_ = pass;
+    if (unwaited && surface.completedAllocation != target.allocation) {
+      // A new surface (first pass, or the target was resized): a fresh counter.
+      // Allocates only when the target itself was just reallocated.
+      surface.completedFrame = std::make_shared<std::atomic<int64_t>>(0);
+      surface.completedAllocation = target.allocation;
+    }
+    pgmCellDrawnThisPass_ = false;
     if (unwaited) {
-      const MonitorEncode monitor{monitorQueue_, monitorInflight_, surface.completedFrame, frameNumber_};
+      const MonitorEncode monitor{monitorQueue_, kindInflight, surface.completedFrame, frameNumber_};
       struct OnMonitorQueue {  // reset however the pass exits, a throw included
         bool& flag;
         explicit OnMonitorQueue(bool& f) : flag(f) { flag = true; }
@@ -1964,6 +2059,9 @@ class MetalCompositor final : public ICompositor {
     out.height = target.height;
     out.frameNumber = unwaited ? surface.completedFrame->load(std::memory_order_acquire) : frameNumber_;
     surface.published = out;
+    // R-B5: the PGM cell's picture age, as of the multiview pass that last drew
+    // (absent when that pass drew no picture).
+    if (pass == MonitorPass::Multiview) pgmCellAgeMeasured_.store(pgmCellDrawnThisPass_, std::memory_order_relaxed);
     return out;
   }
 
@@ -2381,7 +2479,7 @@ class MetalCompositor final : public ICompositor {
     // command buffer here and in acquireUploadSlot.
     for (size_t i = 0; i < fence.count; ++i) {
       if (fence.readers[i] != passCommandBuffer_) {
-        ++renderThreadGpuWaits_;
+        renderThreadGpuWaits_.fetch_add(1, std::memory_order_relaxed);
         [fence.readers[i] waitUntilCompleted];
         ++sourceRingWaits_;
         break;
@@ -2417,7 +2515,7 @@ class MetalCompositor final : public ICompositor {
         // Buffered (Stage 2 Task 4, G3): never wait on the render thread; this
         // frame's pixels take the scratch-upload fallback in drawLayer.
         if (monitorsUnwaited_) return -1;
-        ++renderThreadGpuWaits_;
+        renderThreadGpuWaits_.fetch_add(1, std::memory_order_relaxed);
         for (size_t i = 0; i < fence.count; ++i) [fence.readers[i] waitUntilCompleted];
         fence.prune(commandBufferDone);
         ++sourceRingWaits_;
@@ -2561,8 +2659,38 @@ class MetalCompositor final : public ICompositor {
     [commandBuffer commit];
     return [event]() { event.signaledValue = 1; };
   }
-  std::uint64_t renderThreadGpuWaitsForTest() const { return renderThreadGpuWaits_; }
-  std::uint64_t monitorPassesSkippedForTest() const { return monitorPassesSkipped_; }
+  std::uint64_t renderThreadGpuWaitsForTest() const { return renderThreadGpuWaits_.load(std::memory_order_relaxed); }
+  std::uint64_t monitorPassesSkippedForTest() const {
+    std::uint64_t total = 0;
+    for (const auto& skipped : monitorPassesSkipped_) total += skipped.load(std::memory_order_relaxed);
+    return total;
+  }
+  compositor::MetalMonitorResources monitorResourcesForTest() const {
+    return {monitorQueue_ != nil, monitorBackdropBlur_.ready()};
+  }
+  // Review round 1 (R-B4 test seam): while armed, every monitor pass encodes a
+  // wait on its own event at the start of its command buffer; the test
+  // completes them one at a time, oldest first (one queue runs in order).
+  void armMonitorPassHoldsForTest(bool armed) {
+    std::deque<id<MTLSharedEvent>> release;
+    {
+      std::lock_guard<std::mutex> guard(monitorHoldsMutex_);
+      holdMonitorPasses_ = armed;
+      if (!armed) release.swap(monitorHolds_);
+    }
+    for (id<MTLSharedEvent> event : release) event.signaledValue = 1;
+  }
+  bool releaseOldestMonitorPassHoldForTest() {
+    id<MTLSharedEvent> event = nil;
+    {
+      std::lock_guard<std::mutex> guard(monitorHoldsMutex_);
+      if (monitorHolds_.empty()) return false;
+      event = monitorHolds_.front();
+      monitorHolds_.pop_front();
+    }
+    event.signaledValue = 1;
+    return true;
+  }
   bool waitForMonitorPassesForTest(std::uint64_t completed, int timeoutMs) const {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (monitorPassesCompleted_->load(std::memory_order_acquire) < completed) {
@@ -2721,6 +2849,7 @@ class MetalCompositor final : public ICompositor {
         uploadScratchTex(*layer.frame, scratch)) {
       sourceTex = &scratch;
       ++stats_.scratchUploads;
+      scratchUploadsTotal_.fetch_add(1, std::memory_order_relaxed);  // published (R-B5)
     }
     if (sourceTex != nullptr) {
       [encoder setFragmentSamplerState:sampler_ atIndex:0];
@@ -2791,9 +2920,10 @@ class MetalCompositor final : public ICompositor {
       compositor::MetalProgramBuffer::MonitorImage image;
       if (!programBuffer_ || !programBuffer_->beginMonitorRead(image)) return;
       lastPgmCellSequence_ = image.deliverySequence;
-      lastPgmCellAge100ns_ = image.age100ns;
+      lastPgmCellAge100ns_.store(image.age100ns, std::memory_order_relaxed);
       pendingMonitorRead_ = std::move(image);
     }
+    pgmCellDrawnThisPass_ = true;
     setViewportFromRect(encoder, rect);
     setLayerConstants(encoder, qaCounterLayer_, qaCounterPlan_, 0xffffffffu, 1.f, 1.f, 1.f, 0.f, 0.f);
     [encoder setRenderPipelineState:texturedPipeline_];
@@ -3134,10 +3264,31 @@ class MetalCompositor final : public ICompositor {
   dispatch_semaphore_t inflight_ = dispatch_semaphore_create(3);
   // Stage 2 Task 4 (render thread unless noted): the buffered monitor passes.
   id<MTLCommandQueue> monitorQueue_ = nil;
-  dispatch_semaphore_t monitorInflight_ = dispatch_semaphore_create(compositor::kMetalMonitorInflight);
+  // Review round 1 (R-B4): one in-flight slot per monitor pass kind
+  // (multiview, preview, sheet), each kMetalMonitorInflightPerKind deep.
+  static int monitorKindIndex(MonitorPass pass) {
+    return pass == MonitorPass::Multiview ? 0 : pass == MonitorPass::Preview ? 1 : 2;
+  }
+  std::array<dispatch_semaphore_t, 3> monitorInflight_{
+      dispatch_semaphore_create(compositor::kMetalMonitorInflightPerKind),
+      dispatch_semaphore_create(compositor::kMetalMonitorInflightPerKind),
+      dispatch_semaphore_create(compositor::kMetalMonitorInflightPerKind)};
   bool monitorsUnwaited_ = false;              // latched by render(): buffer enabled and not failed
-  std::uint64_t monitorPassesSkipped_ = 0;     // no in-flight slot free: nothing encoded
-  std::uint64_t renderThreadGpuWaits_ = 0;     // waitUntilCompleted + blocking semaphore waits (test observation)
+  // Published counters (R-B5): written on the render thread, read by
+  // programBufferDiagnostics() on any thread. Relaxed atomics: no lock.
+  std::array<std::atomic<std::uint64_t>, 3> monitorPassesSkipped_{};  // per kind: its slot busy, nothing encoded
+  std::atomic<std::uint64_t> renderThreadGpuWaits_{0};  // waitUntilCompleted + blocking semaphore waits
+  // R-B3: why a render went to program_ (render thread), and its skips by that reason.
+  enum class FallbackReason : std::uint8_t { Untimed, Refused, GenerationChange, Count };
+  bool programFallbackNonBlocking_ = false;
+  FallbackReason programFallbackReason_ = FallbackReason::Untimed;
+  bool programPassSkipped_ = false;
+  std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(FallbackReason::Count)> renderPassesSkippedNoInflight_{};
+  std::atomic<std::uint64_t> scratchUploadsTotal_{0};
+  // Test seam (armMonitorPassHoldsForTest); never armed in the product.
+  std::mutex monitorHoldsMutex_;
+  bool holdMonitorPasses_ = false;
+  std::deque<id<MTLSharedEvent>> monitorHolds_;
   // Completion handlers (any thread): monitor passes completed (test observation).
   std::shared_ptr<std::atomic<uint64_t>> monitorPassesCompleted_ = std::make_shared<std::atomic<uint64_t>>(0);
   PassTarget program_;
@@ -3288,7 +3439,9 @@ class MetalCompositor final : public ICompositor {
   // for diagnostics; not published).
   std::optional<compositor::MetalProgramBuffer::MonitorImage> pendingMonitorRead_;
   std::uint64_t lastPgmCellSequence_ = 0;
-  std::int64_t lastPgmCellAge100ns_ = 0;
+  std::atomic<std::int64_t> lastPgmCellAge100ns_{0};  // published as pgmCellAgeMs (R-B5)
+  std::atomic<bool> pgmCellAgeMeasured_{false};       // the last multiview pass drew a picture
+  bool pgmCellDrawnThisPass_ = false;                 // render thread
   bool backdropFailedThisFrame_ = false;
   id<MTLCommandBuffer> passCommandBuffer_ = nil;  // set only inside renderPassInto
   id<MTLTexture> passTarget_ = nil;
@@ -3317,6 +3470,20 @@ std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& com
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor) {
   auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
   return metal ? metal->stallMonitorQueueForTest() : std::function<void()>{};
+}
+
+MetalMonitorResources metalMonitorResourcesForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->monitorResourcesForTest() : MetalMonitorResources{};
+}
+
+void armMetalMonitorPassHoldsForTest(modules::ICompositor& compositor, bool armed) {
+  if (auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor)) metal->armMonitorPassHoldsForTest(armed);
+}
+
+bool releaseOldestMetalMonitorPassHoldForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal && metal->releaseOldestMonitorPassHoldForTest();
 }
 
 std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor& compositor) {
@@ -3422,6 +3589,9 @@ MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor&, const s
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor&) { return {}; }
 BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor&) { return {}; }
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor&) { return {}; }
+MetalMonitorResources metalMonitorResourcesForTest(modules::ICompositor&) { return {}; }
+void armMetalMonitorPassHoldsForTest(modules::ICompositor&, bool) {}
+bool releaseOldestMetalMonitorPassHoldForTest(modules::ICompositor&) { return false; }
 std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor&) { return 0; }
 std::uint64_t metalMonitorPassesSkippedForTest(modules::ICompositor&) { return 0; }
 bool waitForMonitorPassesForTest(modules::ICompositor&, std::uint64_t, int) { return false; }
