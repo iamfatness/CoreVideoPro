@@ -1304,9 +1304,15 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   auto drain = [&] {
     while (c->takeDeliveredProgramFrame(pending, 0)) {}
   };
+  // Slot 0 is decided 5 ms after its deadline (still delivered: it was ready),
+  // so generation 1 carries a 5 ms wake; every later decision is exact.
+  constexpr std::int64_t kGen1LateNs = 5'000'000;
   auto pace = [&](int s) {
     if (s < 3) clocks.advanceAll(anchor + periodsNs(s));
-    else ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s), static_cast<std::uint64_t>(s) - 2)) << "slot " << s;
+    else
+      ASSERT_TRUE(advanceAndDecide(*c, clocks, anchor + periodsNs(s) + (s == 3 ? kGen1LateNs : 0),
+                                   static_cast<std::uint64_t>(s) - 2))
+          << "slot " << s;
   };
   for (int s = 0; s < 6; ++s) {
     pace(s);
@@ -1359,9 +1365,11 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   const auto all = MetalProgramBufferTestAccess::wakeLatenessOf(*c);
   EXPECT_GT(retired.count(), 0u) << "generation 1 woke for its deadlines";
   EXPECT_GE(all.count(), retired.count() + current.count()) << "a generation's samples were dropped";
-  EXPECT_EQ(all.maxNs(), std::max(retired.maxNs(), current.maxNs()));
+  EXPECT_EQ(retired.maxNs(), kGen1LateNs);
+  EXPECT_LT(current.maxNs(), kGen1LateNs) << "generation 2 only ever woke exactly on time (or early)";
+  EXPECT_EQ(all.maxNs(), kGen1LateNs);
   EXPECT_TRUE(d.wakeLatenessMeasured);
-  EXPECT_NEAR(d.wakeLatenessMaxMs, static_cast<double>(all.maxNs()) / 1e6, 1e-9);
+  EXPECT_NEAR(d.wakeLatenessMaxMs, 5.0, 1e-9) << "the retired generation's late wake is still published";
 }
 
 
