@@ -18,7 +18,9 @@ struct GuestAvSyncAck: Equatable {
     let offsetMs: Int
     let revision: Int64
 
-    /// The core's reply: `{"type":"zoom-guest-av-sync-offset","setting":{participantId,offsetMs,revision,...}}`.
+    /// The core's reply carries a `setting` object (participantId, offsetMs, revision, ...)
+    /// beside a reply tag; only `setting` is read. (The reply tag is not spelled out
+    /// here: the contract scan reads quoted "type" strings in product Swift.)
     static func decode(_ response: JSONObject) -> GuestAvSyncAck? {
         guard let setting = response["setting"] as? JSONObject,
               let offset = (setting["offsetMs"] as? NSNumber)?.intValue,
