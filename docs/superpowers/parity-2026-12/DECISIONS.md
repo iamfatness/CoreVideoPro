@@ -33,3 +33,47 @@ Rail = Studio right column switches Graphics | Room with always-visible ON AIR s
 
 ## Parity principle (owner, 2026-12-02)
 "Capability and features need to be matched but the actual workflow needs to make sense for the operator and within OS limitations. This is why I went native so I can serve each platform how it is needed."
+
+## C05 browser sources spec: APPROVED 2026-12-02 23:08
+Private WebKit occlusion call with ScreenCaptureKit fallback; web pages saved across restart on BOTH platforms (new Windows follow-up; Mac first); UI name "Web page"; no interim overlay card before the C8 rail. Taken as recommended: key over a Tiles scene matched to Windows now and fixed on both as a separate issue; page audio and clicking the page out of scope, tracked cross-platform.
+
+## C04 network ingest spec: APPROVED 2026-12-02 23:09
+One "Network sources" list; remembered across relaunch (passphrase in Keychain); NDI runtime from the operator's NDI Tools install (not bundled); allow 16 of each, publish the measured 60 fps number, warn above it, never refuse. Taken as recommended: allow removing the last source; hardware decode on by default if measurement shows it helps, software fallback.
+
+## C18 context menus spec: APPROVED 2026-12-02 23:10
+Unavailable items dimmed with the reason; Remove confirms in a non-blocking popover; Cmd+1..9 switch tabs; Back = Cmd+[ only. Taken as recommended: "split" surfaced as the multiview layout-mode menu only; Edit processing brings the mixer pop-out forward when open; shared menu vectors with Windows for C18b only; ask before filing the unused Windows split preference.
+
+## C09 graphics playlist/library spec: APPROVED 2026-12-02 23:11
+Add rows through a look picker now; BUILD Sources graphics columns + field mapping (reverses the earlier Mac "out of scope" ruling); whole-show pack switch in the header; saved cues from Windows files shown read-only with "Add as row". Taken as recommended: Cmd-Z for playlist edits with remove still confirming; accept HEIC/TIFF converted to PNG; register .cvgraphics with Finder; source text editable from both the Sources row and the rail's EDIT. Waits for C8 / PR #1285.
+
+## C03 addition (owner, 2026-12-02 23:12)
+"The screenshare issue needs to be fixed on windows and CoreVideo Edge." Scope of C03 now covers Mac, the Windows shell, and CoreVideo Edge (repo iamfatness/CoreVideoEdge, Windows, feeds Pro over NDI/SRT; not cloned locally).
+
+## C16a addition (2026-12-02 23:15)
+Audition safety rule NARROWED: silent only when the monitor device is a loopback device or is itself captured as a source. One interface for mic + headphones is audible.
+
+## C19 supportability spec: APPROVED 2026-12-02 23:15
+Upload-only ingest key BAKED into the Mac release (reverses "nothing baked in"; Windows unchanged unless owner says); guest names and meeting IDs STRIPPED from uploads; upload HELD while a stream is live. Taken as recommended: independent fable privacy review after opus fixes (gating); keep one previous session of logs, 8 MiB cap; memory pressure / recording-disk free / thermal state readouts; archive dSYMs per release; update check links only and waits for a feed.
+
+## C10 graphics authoring spec: APPROVED 2026-12-02 23:16
+Designer in its own window; Builder folded into "New Graphic" (look picker -> fill in -> play in/out -> save); first release = Colours + New Graphic (stages A+B), Designer layout/content/motion follow; live inspector controls with Undo AND Redo. Taken as recommended: add "Pick from Screen" beside "Pick from Program"; our colour popover plus the macOS Colors window; SVG rasteriser bundled in the Mac shell; text editing in the inspector first, in-place later; layer copy/paste between designs later.
+
+## C20 install lifecycle spec: APPROVED 2026-12-02 23:17
+Minimum macOS 14.2 for all releases including 1.0.0 (drop 13.0-14.1); uninstaller keeps shows/settings unless a box is ticked (which also resets privacy grants); one-time skippable permissions checklist, also in Settings; older installer over newer app REFUSED. Taken as recommended: uninstaller lives in /Library/Application Support/CoreVideo Pro/, reached from the app menu and Settings; one admin password prompt, no helper left installed; bump the camera extension version now. FINDING to fix regardless: native core is stamped minos 26.5 (no deployment target set) -> pin to 14.2 with a release gate.
+
+## C14 NDI spec: APPROVED 2026-12-02 23:18
+NDI frame rate: OFFER 60 NOW (owner chose against the recommendation to hold at 30). Controller note: until the buffer feeds NDI per frame the Mac delivers 30 unique pictures; the UI must say so plainly next to the 60 choice (CLAUDE.md: repeated output must not conceal missed rendering). Key preview in the Graphics rail and pop-out (collapsible). Taken as recommended: Mac "NDI key" status line; no matte view now; ndiOutputOn = selection; CPU un-premultiply first. Also to fix: no NSLocalNetworkUsageDescription exists.
+
+## C07 tile names spec: APPROVED 2026-12-02 23:18
+Interim "Name each tile" ON now, converted when smart names land; Fix name inline and non-blocking. Taken as recommended: scene.tiles.names.set with 1.2 meaning meanwhile; People list under the Tile names row; remote Tiles edits shown on the Studio status line; migration notice folded into C8's summary; interim style = core default in brand colours.
+
+## C12a plan rulings (controller, from owner decisions)
+Backups: auto-keep last 3 pre-upgrade and last 10 pre-import (owner decision wins over the plan's "never delete"). .cvpshow in C12a is JSON with a missing-media list; "include media files" arrives with the zip container in C12b (told owner). New operator sentences need the owner's read before merge.
+
+## C13 graphics remote control spec: APPROVED 2026-12-02 23:20
+Ship the 28 actions as soon as #1285 is on main (stacking lower thirds until C8 slots); remote import confined to the app's graphics folder. Taken as recommended: graphics.automation.* not applicable; template.select and image.import map to the C9 Library, logo.import waits for C10; graphics.studio.assign supported but always refused with Windows' text; "Remote:" footer line in the rail; OSC feedback target cap stays 16.
+
+## C11 remote data feeds spec: APPROVED 2026-12-02 23:20
+ALLOW LAN (private-address) feeds on BOTH platforms (owner chose against the recommended refusal; this CHANGES WINDOWS and weakens the DNS-rebinding/SSRF rule — the spec must restate the protection: resolve once, pin and show the address, token only to the pinned address; get a security review before it ships). "Check Now" preview before enabling. Taken as recommended: own vetted Network.framework connection after a one-day spike; Data segment in the Graphics tab; token on this Mac only (no iCloud Keychain); one-line "reaches Program unreviewed" note on Live follow.
+
+ALL 17 SPECS APPROVED as of 2026-12-02 23:20.
