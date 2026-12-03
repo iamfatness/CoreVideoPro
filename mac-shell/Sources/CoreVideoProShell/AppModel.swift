@@ -76,6 +76,10 @@ struct SceneRoute {
     var chromaKey: JSONObject?
     // A media slot's identity (mediaAssetId/Name/Kind/Path/Loop), merged as-is.
     var media: JSONObject?
+    // Windows SourceRoute.WorkspaceAuthored (MediaCoreCommandBuilder.cs:282): an operator-
+    // authored canvas route. The core then lets one person fill two layers instead of
+    // refusing the second ("Duplicate person slot refused", MediaCore.cpp:4890).
+    var workspaceAuthored = false
 
     var json: JSONObject {
         var object: JSONObject = [
@@ -86,6 +90,7 @@ struct SceneRoute {
         if let participantId { object["participantId"] = participantId }
         if let captureDeviceId { object["captureDeviceId"] = captureDeviceId }
         if let media { object.merge(media) { _, new in new } }
+        if workspaceAuthored { object["workspaceAuthored"] = true }
         if let rect {
             object["rect"] = ["x": rect.x, "y": rect.y, "width": rect.w, "height": rect.h]
         }
@@ -2711,6 +2716,7 @@ final class AppModel: ObservableObject {
             let cameraOnBefore = Set(roster.filter(\.hasVideo).map(\.id))
             let presentBefore = Set(roster.map(\.id))
             let rolesBefore = productionRoles.byParticipant
+            let bindingsBefore = roleBusBindings(roster: roster, roles: productionRoles)
             roster = RosterParticipant.parse(participants, assignedIds: assignedIds)
             // THE LAW (ShowInputAssignmentLaw): free departed guests, fill only
             // newcomers. Gated like Windows (StudioViewModel.cs:11128): an
@@ -2720,7 +2726,10 @@ final class AppModel: ObservableObject {
             if !participants.isEmpty || revision > 0 {
                 let state = snapshot["meetingState"] as? String ?? meetingState
                 let lawRoster = Self.isInMeeting(state) ? roster : []
-                if lawRoster.isEmpty { productionRoles.clear() }
+                if lawRoster.isEmpty, !productionRoles.byParticipant.isEmpty {
+                    ShellLog.write("role: all roles cleared (\(productionRoles.byParticipant.count)) by=roster-empty")
+                    productionRoles.clear()
+                }
                 lawChanged = ShowInputWriteScope.run("roster-sync") {
                     runAssignmentLaw { law, slots in law.syncFromMeeting(&slots, roster: lawRoster) }
                 }
@@ -2746,6 +2755,14 @@ final class AppModel: ObservableObject {
             // A role layer resolves its holder from the roster at sync time, so a holder who
             // leaves (or roles cleared with the roster) must reach the core now, or the
             // departed id stays on the Program route. Either bus; debounced like every sync.
+            let bindingsAfter = roleBusBindings(roster: roster, roles: productionRoles)
+            for role in Set(bindingsBefore.keys).union(bindingsAfter.keys).sorted() {
+                let was = bindingsBefore[role] ?? nil, now = bindingsAfter[role] ?? nil
+                guard was != now else { continue }
+                let reason = now != nil ? "holder-returned"
+                    : (productionRoles.holder(of: role) != nil ? "holder-left" : "roles-cleared")
+                ShellLog.write("role: \(ProductionRoles.label(role)) layers now show \(now.map(roleLogName) ?? "nobody") by=\(reason)")
+            }
             if (presentAfter != presentBefore || productionRoles.byParticipant != rolesBefore),
                roleLayerOnABus() {
                 syncScenes()
@@ -2789,16 +2806,91 @@ final class AppModel: ObservableObject {
     /// Names of the rail scenes with a layer that targets `roleId`, in rail order.
     func scenesUsingRole(_ roleId: String) -> [String] {
         railScenes.filter { scene in
-            scene.layers.contains { $0.target == .role(roleId) }
+            scene.layers.contains {
+                if case .role(let id) = $0.target { return id.caseInsensitiveCompare(roleId) == .orderedSame }
+                return false
+            }
         }.map(\.name)
     }
 
+    /// One held role for the Sources "Production roles" list: who holds it, present or not.
+    struct RoleHolderRow: Equatable { let roleId: String; let text: String }
+
+    /// Every held role, known roles in their fixed order then any other id: who holds it
+    /// ("Host · Dana"), or that the holder left. Pure over productionRoles + roster.
+    func roleHolderRows() -> [RoleHolderRow] {
+        let held = productionRoles.byParticipant
+        let known = ProductionRoles.roles.map(\.value).filter { productionRoles.holder(of: $0) != nil }
+        let others = Set(held.values.filter { !ProductionRoles.isKnown($0) }).sorted()
+        return (known + others).compactMap { roleId in
+            guard let holder = productionRoles.holder(of: roleId) else { return nil }
+            let label = ProductionRoles.label(roleId)
+            guard let person = roster.first(where: { $0.id == holder }) else {
+                return RoleHolderRow(roleId: roleId, text: "\(label) · held by a guest who left")
+            }
+            return RoleHolderRow(roleId: roleId, text: "\(label) · \(person.name.isEmpty ? "unnamed guest" : person.name)")
+        }
+    }
+
+    /// "7 (Dana)" for the role log.
+    private func roleLogName(_ id: String) -> String {
+        let name = roster.first { $0.id == id }?.name ?? ""
+        return name.isEmpty ? id : "\(id) (\(name))"
+    }
+
+    /// One ShellLog line per role whose holder changed (like slot-write).
+    private func logRoleChanges(from before: [String: String], reason: String) {
+        func holders(_ map: [String: String]) -> [String: String] {
+            Dictionary(map.map { ($0.value.lowercased(), $0.key) }, uniquingKeysWith: { a, _ in a })
+        }
+        let old = holders(before), new = holders(productionRoles.byParticipant)
+        for role in Set(old.keys).union(new.keys).sorted() where old[role] != new[role] {
+            let from = old[role].map { " " + roleLogName($0) } ?? ""
+            ShellLog.write("role: \(ProductionRoles.label(role))\(from) -> \(new[role].map(roleLogName) ?? "none") by=\(reason)")
+        }
+    }
+
+    /// Clears a role whoever holds it, even a guest who left or is in no slot (Sources).
+    func clearRole(_ roleId: String) {
+        let before = productionRoles.byParticipant
+        guard productionRoles.clearRole(roleId) != nil else { return }
+        sourcesStatus = "\(ProductionRoles.label(roleId)) role cleared"
+        logRoleChanges(from: before, reason: "operator-clear")
+        syncSpine()
+        syncScenes()
+    }
+
     func setParticipantRole(_ participantId: String, role: String?) {
+        let before = productionRoles.byParticipant
         if let line = productionRoles.set(participantId, role: role, present: roster) {
             sourcesStatus = line
+            logRoleChanges(from: before, reason: "operator")
             syncSpine()
             syncScenes()   // role-targeted layers resolve their holder at sync time
         }
+    }
+
+    /// Which participant each role used by a Program or Preview layer resolves to right now
+    /// (nil = nobody: no holder, or the holder is not in the meeting). Keyed lowercased.
+    func roleBusBindings(roster people: [RosterParticipant], roles: ProductionRoles) -> [String: String?] {
+        var out: [String: String?] = [:]
+        for id in [programSceneId, previewSceneId] {
+            for layer in scenes.first(where: { $0.id == id })?.layers ?? [] {
+                guard case .role(let roleId) = layer.target else { continue }
+                let holder = roles.holder(of: roleId)
+                out[roleId.lowercased()] = holder.flatMap { h in people.contains { $0.id == h } ? h : nil }
+            }
+        }
+        return out
+    }
+
+    /// The sentence for taking a role holder off a slot: they stay on air through the role.
+    func roleHolderStaysOnAirNotice(_ slot: ShowInputSlot) -> String? {
+        guard slot.kind == "zoom", let role = productionRoles.byParticipant[slot.sourceId] else { return nil }
+        let name = slot.name.isEmpty ? (roster.first { $0.id == slot.sourceId }?.name ?? slot.sourceId) : slot.name
+        let label = ProductionRoles.label(role)
+        return "\(name) still holds the \(label) role, so layers that target \(label) keep showing them. "
+            + "Clear the role under Zoom feed health to take them off."
     }
 
     static func isInMeeting(_ state: String) -> Bool {
@@ -3071,8 +3163,12 @@ final class AppModel: ObservableObject {
         // Reserved against auto-assign until the roster empties, whatever its kind
         // (ShowInputsCoordinator.cs:517).
         assignmentLaw.operatorUnassigned(slotId: slotId)
+        let former = slots[index]
         ShowInputWriteScope.run("operator-unassign") { slots[index] = ShowInputSlot(id: slotId) }
         recomputeFromSlots()
+        // Windows keeps a role on unassign (roles change only by SetParticipantProductionRole,
+        // StudioViewModel.cs:5020): say so, never leave the guest on air silently.
+        if let notice = roleHolderStaysOnAirNotice(former) { sourcesStatus = notice }
     }
 
     func toggleSlotInShow(_ slotId: Int) {
@@ -3082,6 +3178,7 @@ final class AppModel: ObservableObject {
         // reservation, nothing freed.
         ShowInputWriteScope.run("operator-in-show") { slots[index].inShow.toggle() }
         recomputeFromSlots()
+        if !slots[index].inShow, let notice = roleHolderStaysOnAirNotice(slots[index]) { sourcesStatus = notice }
     }
 
     func toggleSlotIso(_ slotId: Int) {
@@ -4110,6 +4207,7 @@ final class AppModel: ObservableObject {
                         "mediaAssetKind": asset.kind, "mediaAssetPath": asset.filePath,
                         "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(asset.kind),
                         "rect": ["x": layer.x, "y": layer.y, "width": layer.width, "height": layer.height],
+                        "workspaceAuthored": true,   // like every edited-canvas route (below)
                     ]
                 }
                 // Exhaustive, no default and no pre-seeded mode: a new LayerTarget case fails to
@@ -4147,6 +4245,14 @@ final class AppModel: ObservableObject {
                     // A target kind a newer version wrote: blank, the card's warning names it.
                     route = blankRoute()
                 }
+                // Every edited-canvas layer is operator-authored: it exists only once the
+                // operator opens or edits the canvas, adds a layer or cues onto one. Windows
+                // marks routes the operator placed or edited WorkspaceAuthored
+                // (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377) and sends
+                // it (StudioViewModel.cs:9457); a role route keeps its route's flag
+                // (StudioViewModel.cs:14044-14057). So a role layer and its holder's own slot
+                // layer both show the person instead of the core blanking one.
+                route.workspaceAuthored = true
                 var json = route.json
                 json["fitMode"] = layer.fitMode
                 json["opacity"] = max(0, min(1, layer.opacity))
@@ -7867,6 +7973,8 @@ enum CoreLog {
 // Always-on file log (~/Library/Logs/CoreVideoPro-shell.log): LaunchServices
 // launches have no attached stdout, which made GUI sessions undiagnosable.
 enum ShellLog {
+    /// Harness runs only: the lines written this process (bounded), so tests can assert them.
+    nonisolated(unsafe) static var harnessLines: [String] = []
     static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-shell.log"
 
     static func write(_ message: String) {
@@ -7874,7 +7982,11 @@ enum ShellLog {
         print("shell: \(message)")
         // The in-binary harness must never touch the operator's real log.
         // Cached harness predicate (tests AND selfcheck), not an env read per line.
-        if ShellHarness.isActive { return }
+        if ShellHarness.isActive {
+            harnessLines.append(message)
+            if harnessLines.count > 2000 { harnessLines.removeFirst(harnessLines.count - 2000) }
+            return
+        }
         if let handle = FileHandle(forWritingAtPath: path) {
             handle.seekToEndOfFile()
             handle.write(Data(line.utf8))

@@ -205,13 +205,27 @@ extension AppModel {
                 }
             } else {
                 // Edited canvas: the layers' slot bindings ARE the program sources.
-                for layer in scene.layers {
-                    // Only a slot-targeted layer names a show input; follow, share and role
-                    // layers are not program sources here.
-                    guard case .slot(let slotId) = layer.target,
-                          let slot = slots.first(where: { $0.id == slotId }),
-                          slot.kind != "unassigned" else { continue }
-                    candidates.append(label(slot))
+                for (index, layer) in scene.layers.enumerated() {
+                    switch layer.target {
+                    case .slot(let slotId):
+                        guard let slot = slots.first(where: { $0.id == slotId }),
+                              slot.kind != "unassigned" else { continue }
+                        candidates.append(label(slot))
+                    case .role:
+                        // The role's present holder is on Program: name them, keyed like their
+                        // Zoom slot would be.
+                        guard let pid = LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: slots,
+                                                            roster: roster, roles: productionRoles.byParticipant)
+                            .participantId else { continue }
+                        if let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
+                            candidates.append(label(slot))
+                        } else {
+                            let name = roster.first { $0.id == pid }?.name ?? ""
+                            candidates.append(("zoom:" + pid, name.isEmpty ? pid : name))
+                        }
+                    case .activeSpeaker, .screenShare, .unsupported:
+                        continue   // not a named program source
+                    }
                 }
             }
         }

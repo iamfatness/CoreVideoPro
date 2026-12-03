@@ -56,37 +56,54 @@ struct LayerResolution: Equatable {
 }
 
 extension LayerTarget {
-    /// Pure. `slotNumber` is the 1-based layer index. Roles resolve to their
-    /// holder only while the holder is on the roster; nobody is substituted.
+    /// Pure. `slotNumber` is the 1-based LAYER number (operator text says "Layer N"; inputs
+    /// are "Input N"). Roles resolve to their holder only while the holder is on the roster;
+    /// nobody is substituted. No label ever ends in an empty part.
     static func resolve(_ target: LayerTarget, slotNumber: Int, slots: [ShowInputSlot],
                         roster: [RosterParticipant], roles: [String: String]) -> LayerResolution {
+        let layer = "Layer \(slotNumber)"
         switch target {
         case .role(let roleId):
+            guard !roleId.isEmpty else {
+                return LayerResolution(label: "Unknown role", warning: "\(layer): this layer's role is missing.",
+                                       participantId: nil)
+            }
             let roleLabel = ProductionRoles.label(roleId)
             let holder = roles.first { $0.value.caseInsensitiveCompare(roleId) == .orderedSame }?.key
             if let holder, let person = roster.first(where: { $0.id == holder }) {
-                return LayerResolution(label: "\(roleLabel) · \(person.name)", warning: nil,
-                                       participantId: person.id)
+                return LayerResolution(label: "\(roleLabel) · \(person.name.isEmpty ? "unnamed guest" : person.name)",
+                                       warning: nil, participantId: person.id)
+            }
+            guard ProductionRoles.isKnown(roleId) else {
+                return LayerResolution(label: "Unknown role · \(roleId)",
+                                       warning: "\(layer): role \"\(roleId)\" does not exist in this version.",
+                                       participantId: nil)
             }
             return LayerResolution(label: "\(roleLabel) · not assigned",
-                                   warning: "Slot \(slotNumber): \(roleLabel) is not assigned.",
+                                   warning: "\(layer): \(roleLabel) is not assigned.",
                                    participantId: nil)
         case .screenShare:
             // This version does not request screen shares yet: the route goes out blank, so
             // nobody is named or bound, and the card says why in a plain sentence.
             return LayerResolution(label: "Screen share",
-                                   warning: "Slot \(slotNumber): screen share is not available in this version yet.",
+                                   warning: "\(layer): screen share is not available in this version yet.",
                                    participantId: nil)
         case .slot(let id):
             guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {
                 return LayerResolution(label: "Input \(id) · not assigned",
-                                       warning: "Slot \(slotNumber): Input \(id) is not assigned.",
+                                       warning: "\(layer): Input \(id) is not assigned.",
                                        participantId: nil)
             }
-            return LayerResolution(label: "Input \(id) · \(slot.name)", warning: nil, participantId: nil)
+            return LayerResolution(label: slot.name.isEmpty ? "Input \(id)" : "Input \(id) · \(slot.name)",
+                                   warning: nil, participantId: nil)
         case .unsupported(let kind):
+            guard !kind.isEmpty else {
+                return LayerResolution(label: "Unsupported target",
+                                       warning: "\(layer): this layer's target is not supported by this version.",
+                                       participantId: nil)
+            }
             return LayerResolution(label: "Unsupported target · \(kind)",
-                                   warning: "Slot \(slotNumber): target \"\(kind)\" is not supported by this version.",
+                                   warning: "\(layer): target \"\(kind)\" is not supported by this version.",
                                    participantId: nil)
         case .activeSpeaker:
             return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)

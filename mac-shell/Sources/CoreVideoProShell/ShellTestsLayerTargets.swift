@@ -41,6 +41,15 @@ extension ShellTests {
             ("layer-target/unknown-target-keeps-original-triple", testAnUnknownTargetKeepsItsOriginalTripleUntilEdited),
             ("layer-target/canvas-box-label-matches-card", testTheCanvasBoxLabelMatchesTheLayerCard),
             ("layer-target/grade-decoders-read-every-field", testEveryGradeFileDecoderReadsEveryStoredField),
+            // Whole-branch final review of a5575cae6.
+            ("layer-target/edited-canvas-routes-are-workspace-authored", testEditedCanvasRoutesAreWorkspaceAuthored),
+            ("layer-target/role-changes-are-logged", testRoleChangesAndHolderReResolvesAreLogged),
+            ("layer-target/role-holders-listed-and-clearable", testRoleHoldersAreListedAndClearableFromSources),
+            ("layer-target/unassigning-a-role-holder-says-so", testUnassigningARoleHolderSaysTheyStayOnAir),
+            ("layer-target/volt-clip-retargets-deliberately", testAVoltClipRetargetsTheLayerDeliberately),
+            ("layer-target/lower-third-names-role-holder", testTheLowerThirdNamesARoleHolderOnProgram),
+            ("layer-target/scenes-using-role-ignores-case", testScenesUsingRoleIgnoresCase),
+            ("layer-target/operator-text", testTheOperatorTextSaysLayerAndIsNeverEmpty),
         ]
     }
 
@@ -111,13 +120,13 @@ extension ShellTests {
         expectEqual(host.label, "Host · Dana", "held role"); expect(host.warning == nil, "no warning")
         let reader = LayerTarget.resolve(.role("reader"), slotNumber: 2, slots: [], roster: roster, roles: [:])
         expectEqual(reader.label, "Reader · not assigned", "free role")
-        expectEqual(reader.warning, "Slot 2: Reader is not assigned.", "role warning")
+        expectEqual(reader.warning, "Layer 2: Reader is not assigned.", "role warning")
         // Coordinator ruling (review of edbf4298b): this version does not request shares, so a
         // share layer names nobody, binds nobody and says so in a plain sentence.
         let share = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: roster, roles: [:])
         expectEqual(share.label, "Screen share", "nobody named, even while someone shares")
         expect(share.participantId == nil, "nobody bound")
-        expectEqual(share.warning, "Slot 1: screen share is not available in this version yet.", "plain sentence")
+        expectEqual(share.warning, "Layer 1: screen share is not available in this version yet.", "plain sentence")
     }
 
     // MARK: Task 3: source menu and "Used by"
@@ -216,7 +225,7 @@ extension ShellTests {
                "no source id: it renders blank, nobody is substituted")
         expectEqual(routes[1]["mode"] as? String, "active-speaker", "a genuine active-speaker layer stays")
         let resolved = LayerTarget.resolve(.slot(3), slotNumber: 1, slots: model.slots, roster: [], roles: [:])
-        expectEqual(resolved.warning, "Slot 1: Input 3 is not assigned.", "warning names the input")
+        expectEqual(resolved.warning, "Layer 1: Input 3 is not assigned.", "warning names the input")
         expectEqual(resolved.label, "Input 3 · not assigned", "label says so")
         let old = #"{"id":"a-layer-0","x":0,"y":0,"width":1,"height":1,"fitMode":"fill","opacity":1}"#
         let layer = try! JSONDecoder().decode(PersistedLayer.self, from: Data(old.utf8))
@@ -331,7 +340,7 @@ extension ShellTests {
         let res = LayerTarget.resolve(layer?.target ?? .activeSpeaker, slotNumber: 1, slots: model.slots,
                                       roster: model.roster, roles: [:])
         expect(res.participantId == nil, "nobody is bound")
-        expectEqual(res.warning, "Slot 1: director-2 is not assigned.", "the warning names the role")
+        expectEqual(res.warning, "Layer 1: role \"director-2\" does not exist in this version.", "the warning names the role")
         let route = model.buildRoutes(for: "s1").first
         expectEqual(route?["mode"] as? String, "fixed", "a fixed route")
         expect(route?["participantId"] == nil && route?["captureDeviceId"] == nil, "with no source: blank")
@@ -348,7 +357,7 @@ extension ShellTests {
                                       roster: model.roster, roles: [:])
         expect(res.participantId == nil, "nobody is bound")
         expectEqual(res.label, "Unsupported target · spotlight", "the label names it")
-        expectEqual(res.warning, "Slot 1: target \"spotlight\" is not supported by this version.", "the warning names it")
+        expectEqual(res.warning, "Layer 1: target \"spotlight\" is not supported by this version.", "the warning names it")
         let route = model.buildRoutes(for: "s1").first
         expectEqual(route?["mode"] as? String, "fixed", "a fixed route, not active speaker")
         expect(route?["participantId"] == nil && route?["captureDeviceId"] == nil, "with no source: blank")
@@ -510,6 +519,132 @@ extension ShellTests {
         decoderReadsEveryField("GradeOperation", [op], blank: GradeOperation())
         decoderReadsEveryField("AdvancedGradeDocument", [doc], blank: AdvancedGradeDocument())
         decoderReadsEveryField("SourceColorGrade", [grade], blank: SourceColorGrade())
+    }
+    // MARK: Whole-branch final review of a5575cae6
+
+    /// Windows sends WorkspaceAuthored for operator-placed/edited canvas routes
+    /// (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377, StudioViewModel.cs:9457,
+    /// MediaCoreCommandBuilder.cs:282) and the core then lets one person fill two layers
+    /// (MediaCore.cpp:4890). Every Mac edited-canvas layer is operator-authored.
+    @MainActor static func testEditedCanvasRoutesAreWorkspaceAuthored() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: [:])
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.setLayers("d", [SceneLayer(id: "d-layer-0", slotId: 1), SceneLayer(id: "d-layer-1", target: .role("host"))])
+        model.setParticipantRole("7", role: "host")
+        let routes = model.buildRoutes(for: "d")
+        expectEqual(routes.map { $0["participantId"] as? String }, ["7", "7"], "Dana is on both layers")
+        expectEqual(routes.map { $0["workspaceAuthored"] as? Bool }, [true, true],
+                    "both are operator-authored, so the core shows the same person twice instead of blanking one")
+        model.setLayers("e", everyTarget.enumerated().map { SceneLayer(id: "e-\($0.offset)", target: $0.element) })
+        expect(model.buildRoutes(for: "e").allSatisfy { $0["workspaceAuthored"] as? Bool == true }, "every edited-canvas target kind")
+        let preset = model.buildRoutes(for: "two-up")
+        expect(!preset.isEmpty && preset.allSatisfy { $0["workspaceAuthored"] == nil }, "a layout-preset scene stays automatic")
+    }
+
+    @MainActor static func testRoleChangesAndHolderReResolvesAreLogged() {
+        let (model, _, _) = roleCoreModel()   // Program scene s2 has a Host layer
+        model.applyZoomForTesting(people(["7", "8"]))
+        ShellLog.harnessLines.removeAll()
+        model.setParticipantRole("7", role: "host")
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host -> 7 (Guest 7)") && $0.contains("by=operator") },
+               "an assignment is logged: \(ShellLog.harnessLines)")
+        model.setParticipantRole("8", role: "host")
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host 7 (Guest 7) -> 8 (Guest 8)") }, "a move is logged")
+        model.applyZoomForTesting(people(["7"]))   // the holder leaves
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host layers now show nobody") && $0.contains("by=holder-left") },
+               "a holder leaving changes the role route and is logged: \(ShellLog.harnessLines)")
+        model.applyZoomForTesting(people(["7", "8"]))   // and returns
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host layers now show 8 (Guest 8)") && $0.contains("by=holder-returned") },
+               "a holder returning is logged")
+        model.clearRole("host")
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host 8 (Guest 8) -> none") && $0.contains("by=operator-clear") },
+               "a clear is logged")
+        model.setParticipantRole("7", role: "reader")
+        model.applyZoomForTesting(["meetingState": "idle", "participants": [JSONObject](), "rosterRevision": 9])
+        expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: all roles cleared") && $0.contains("by=roster-empty") },
+               "roles cleared with the roster are logged")
+    }
+
+    @MainActor static func testRoleHoldersAreListedAndClearableFromSources() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana"), ("8", "Jordan")], roles: ["7": "host", "9": "reader"])
+        let rows = model.roleHolderRows()
+        expectEqual(rows.map(\.roleId), ["host", "reader"], "held roles, in role order")
+        expectEqual(rows.map(\.text), ["Host · Dana", "Reader · held by a guest who left"], "who holds each role")
+        model.clearRole("reader")   // the holder is not in the meeting and not in a slot
+        expectEqual(model.roleHolderRows().map(\.roleId), ["host"], "an absent holder's role can still be cleared")
+        expectEqual(model.sourcesStatus, "Reader role cleared", "and the status says so")
+        model.clearRole("host")
+        expect(model.productionRoles.byParticipant.isEmpty, "every role cleared")
+    }
+
+    @MainActor static func testUnassigningARoleHolderSaysTheyStayOnAir() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        model.setAutoAssignInputs(false)
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("host"))])
+        model.toggleSlotInShow(1)
+        expectEqual(model.sourcesStatus,
+                    "Dana still holds the Host role, so layers that target Host keep showing them. Clear the role under Zoom feed health to take them off.",
+                    "taking a role holder out of the show says they stay on air")
+        model.unassignSlot(1)
+        expectEqual(model.productionRoles.byParticipant["7"], "host", "unassign keeps the role, as on Windows")
+        expect(model.sourcesStatus.hasPrefix("Dana still holds the Host role"), "and says so")
+        expectEqual(model.buildRoutes(for: "s").first?["participantId"] as? String, "7", "the role layer still shows Dana")
+        model.setParticipantRole("7", role: nil)
+        model.slots[0] = slot
+        model.unassignSlot(1)
+        expect(!model.sourcesStatus.contains("still holds"), "no role, no sentence")
+    }
+
+    @MainActor static func testAVoltClipRetargetsTheLayerDeliberately() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        var layer = SceneLayer(id: "v-layer-0", target: .role("director-2"))
+        layer.preservedTarget = LayerTargetTriple(slotId: 3, follow: nil, roleId: "director-2")
+        model.setLayers("v", [layer])
+        model.retargetLayerToVoltClip(sceneId: "v", layerIndex: 0, clipId: "clip-1")
+        let after = model.scenes.first { $0.id == "v" }?.layers.first
+        expectEqual(after?.mediaAssetId, "clip-1", "the clip is cued on the layer")
+        expectEqual(after?.target, .activeSpeaker, "the role is replaced, as Windows clears ProductionRoleId (VoltRundown.cs:68)")
+        expect(after?.preservedTarget == nil, "and the preserved keys go with it: an operator retarget")
+    }
+
+    @MainActor static func testTheLowerThirdNamesARoleHolderOnProgram() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        model.setLayers(model.programSceneId, [SceneLayer(id: "p-layer-0", target: .role("host"))])
+        let source = model.automationLowerThirdSource()
+        expectEqual(source?.name, "Dana", "the role holder on Program is a lower-third candidate")
+        expectEqual(source?.id, "zoom:7", "keyed like a Zoom slot source")
+    }
+
+    @MainActor static func testScenesUsingRoleIgnoresCase() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("host"))])
+        expectEqual(model.scenesUsingRole("HOST"), ["Scene s"], "matched like resolve: case-insensitive")
+    }
+
+    static func testTheOperatorTextSaysLayerAndIsNeverEmpty() {
+        let named = RosterParticipant.forTests(id: "7", name: "")
+        var slot = ShowInputSlot(id: 3); slot.kind = "zoom"; slot.sourceId = "7"; slot.name = ""
+        let rows: [(LayerTarget, [RosterParticipant], [String: String], String, String?)] = [
+            (.role("director-2"), [], [:], "Unknown role · director-2", "Layer 2: role \"director-2\" does not exist in this version."),
+            (.role(""), [], [:], "Unknown role", "Layer 2: this layer's role is missing."),
+            (.role("host"), [named], ["7": "host"], "Host · unnamed guest", nil),
+            (.slot(3), [], [:], "Input 3", nil),
+            (.unsupported(""), [], [:], "Unsupported target", "Layer 2: this layer's target is not supported by this version."),
+            (.role("reader"), [], [:], "Reader · not assigned", "Layer 2: Reader is not assigned."),
+            (.slot(4), [], [:], "Input 4 · not assigned", "Layer 2: Input 4 is not assigned."),
+            (.screenShare, [], [:], "Screen share", "Layer 2: screen share is not available in this version yet."),
+        ]
+        for (target, roster, roles, label, warning) in rows {
+            let r = LayerTarget.resolve(target, slotNumber: 2, slots: [slot], roster: roster, roles: roles)
+            expectEqual(r.label, label, "\(target) label")
+            expectEqual(r.warning, warning, "\(target) warning")
+            expect(!r.label.hasSuffix(" · ") && !r.label.isEmpty, "\(target): no empty label part")
+        }
     }
 }
 

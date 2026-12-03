@@ -73,10 +73,19 @@ extension AppModel {
               let layerIndex = scenes[sceneIndex].layers.firstIndex(where: { $0.id == layerId }) else {
             return .fail("The clip route is unavailable on Preview.")
         }
-        scenes[sceneIndex].layers[layerIndex].slotId = nil
-        scenes[sceneIndex].layers[layerIndex].mediaAssetId = clip.id
+        retargetLayerToVoltClip(sceneId: sceneId, layerIndex: layerIndex, clipId: clip.id)
         syncScenes()
         return .appliedPreview(sceneId)
+    }
+
+    /// The clip replaces whatever the layer targeted, role or unsupported included, and its
+    /// preserved file keys: an operator retarget, exactly as Windows overwrites the route and
+    /// clears ProductionRoleId (StudioViewModel.VoltRundown.cs:63-69).
+    func retargetLayerToVoltClip(sceneId: String, layerIndex: Int, clipId: String) {
+        guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
+              scenes[sceneIndex].layers.indices.contains(layerIndex) else { return }
+        scenes[sceneIndex].layers[layerIndex].target = .activeSpeaker   // drops preservedTarget
+        scenes[sceneIndex].layers[layerIndex].mediaAssetId = clipId
     }
 
     /// Windows CheckVoltRundownPreview: nil when Take may run.
