@@ -119,12 +119,8 @@ struct CanvasEditor: View {
         model.scenes.first { $0.id == sceneId }?.layers ?? []
     }
 
-    func label(for layer: SceneLayer) -> String {
-        guard let slotId = layer.slotId,
-              let slot = model.slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
-        return slot.name.isEmpty ? "Input \(slotId)" : slot.name
-    }
+    /// The one layer label: the same function the right-click menu's sentences use.
+    func label(for layer: SceneLayer) -> String { model.layerSourceName(layer) }
 
     var body: some View {
         GeometryReader { geometry in

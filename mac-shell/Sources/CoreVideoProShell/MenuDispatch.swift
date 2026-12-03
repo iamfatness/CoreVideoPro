@@ -12,11 +12,19 @@ enum MenuConfirmCopy {
     static func sentence(for action: MenuAction, model: AppModel) -> String {
         switch action {
         case .sceneRemove(let id): return sceneSentence(name: model.sceneName(id))
+        case .sourceRemoveFromScene(let sceneId, let index):
+            // Seeds the preset's layers first (what the scene already shows, nothing changes on screen), so the
+            // sentence names the layer that will really go.
+            model.ensureLayers(for: sceneId)
+            return model.removeLayerSentence(sceneId: sceneId, layerIndex: index) ?? ""
         default: return ""
         }
     }
 
     static func sceneSentence(name: String) -> String { "Remove the scene \(name)?" }
+
+    /// "Remove <source> from <scene>?" (new Mac sentence, owner to read before merge).
+    static func sourceRemoveSentence(source: String, scene: String) -> String { "Remove \(source) from \(scene)?" }
 
     /// Pure: is this pending confirm no longer true of the show? (Its scene is gone, on air, or renamed.)
     static func isStale(_ pending: PendingConfirm, scenes: [(id: String, name: String)], programSceneId: String) -> Bool {
@@ -25,9 +33,19 @@ enum MenuConfirmCopy {
         return pending.sentence != sceneSentence(name: scene.name)
     }
 
+    /// The stable identity of what the action removes. Read after `sentence(for:)` (which seeds a preset's layers),
+    /// so the ids exist.
+    @MainActor
+    static func target(for action: MenuAction, model: AppModel) -> String? {
+        guard case .sourceRemoveFromScene(let sceneId, let index) = action else { return nil }
+        let layers = model.scenes.first { $0.id == sceneId }?.layers ?? []
+        return layers.indices.contains(index) ? layers[index].id : nil
+    }
+
     static func anchor(for action: MenuAction) -> String {
         switch action {
         case .sceneRemove(let id): return "scene:\(id)"
+        case .sourceRemoveFromScene(let sceneId, let index): return "layer:\(sceneId):\(index)"
         default: return ""
         }
     }
@@ -45,7 +63,8 @@ extension AppModel {
         guard item.enabled, !item.isSeparator, let action = item.action else { return }
         if item.confirm {
             requestConfirm(PendingConfirm(anchor: anchor ?? MenuConfirmCopy.anchor(for: action), window: window,
-                                          sentence: MenuConfirmCopy.sentence(for: action, model: self), action: action))
+                                          sentence: MenuConfirmCopy.sentence(for: action, model: self), action: action,
+                                          target: MenuConfirmCopy.target(for: action, model: self)))
         } else {
             dispatchMenu(action, window: window)
         }
@@ -65,6 +84,29 @@ extension AppModel {
         case .sceneRemove(let id):
             // Re-checked here, not trusted from when the menu opened.
             if let refusal = deleteScene(id) { studioCommandStatus = refusal }
+        case .sourcePreview(let slot):
+            // Exactly the tile click: cue that source one-up to Preview. Never a Take.
+            previewMultiviewSlot(slot)
+        case .sourceIso(let slot): toggleSlotIso(slot)
+        case .sourceRename(let slot):
+            sourceRenameRequest = slot
+            // The bubble is drawn in the console; a Rename asked in a pop-out brings the console forward.
+            if window != "main" { MainWindowTracker.openMain?() }
+        case .sourceGrade(let slot):
+            // No return point: the grade editor is its own window, not a place to come Back from.
+            // Never silent, and shown where the operator is: the notice this surface draws.
+            let refusal: String?
+            if let open = openSourceGradeWindow { refusal = openGradeWorkspace(slotId: slot, openWindow: open) }
+            else { refusal = SourceMenu.gradeNotReadyReason }
+            if let refusal {
+                switch SourceMenu.gradeNoticeSurface(window: window, tab: selectedTab) {
+                case .gradeNotice: gradeNotice = refusal
+                case .studioStatus, .none: studioCommandStatus = refusal
+                }
+            }
+        case .sourceRemoveFromScene(let sceneId, let index):
+            // Re-checked here, not trusted from when the menu opened.
+            if let refusal = removeSourceFromScene(sceneId: sceneId, layerIndex: index) { studioCommandStatus = refusal }
         default: break
         }
     }
@@ -98,5 +140,52 @@ extension AppModel {
         guard canTake else { return fail(Self.takeUnavailable) }
         if case .failed(let text) = await take() { return fail(text.isEmpty ? Self.takeNotConfirmed : text) }
         return nil
+    }
+
+    // ── source actions (C18a Lane 2) ─────────────────────────────────────────
+
+    /// The name a layer shows in a sentence. ONE function, the scene canvas's wording (SceneCanvas label(for:)):
+    /// a media layer its asset, a slot its name or "Input <n>", anything else "Active speaker". When PR #1302 merges
+    /// (role, screen-share and unsupported targets with their own labels) this is the one function to point at its label.
+    func layerSourceName(_ layer: SceneLayer) -> String {
+        if let asset = layer.mediaAssetId { return mediaAssets.first { $0.id == asset }?.name ?? asset }
+        guard let slotId = layer.slotId, let slot = slots.first(where: { $0.id == slotId }),
+              slot.kind != "unassigned" else { return "Active speaker" }
+        return slot.name.isEmpty ? "Input \(slotId)" : slot.name
+    }
+
+    /// Where a layer is now and what its Remove sentence says, or nil when the scene or the layer is gone. Pure read.
+    func layerRemoval(sceneId: String, layerId: String) -> (index: Int, sentence: String)? {
+        guard let scene = scenes.first(where: { $0.id == sceneId }),
+              let index = scene.layers.firstIndex(where: { $0.id == layerId }) else { return nil }
+        return (index, MenuConfirmCopy.sourceRemoveSentence(source: layerSourceName(scene.layers[index]), scene: scene.name))
+    }
+
+    func removeLayerSentence(sceneId: String, layerIndex: Int) -> String? {
+        guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.indices.contains(layerIndex) else { return nil }
+        return layerRemoval(sceneId: sceneId, layerId: scene.layers[layerIndex].id)?.sentence
+    }
+
+    /// Removes one layer from a scene and binds nothing in its place (a route with no source renders blank).
+    /// Returns the refusal, nil when it went through or there was nothing at that index.
+    @discardableResult
+    func removeSourceFromScene(sceneId: String, layerIndex: Int) -> String? {
+        if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
+        guard sceneExists(sceneId) else { return nil }
+        ensureLayers(for: sceneId)
+        guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.indices.contains(layerIndex) else { return nil }
+        removeLayer(sceneId: sceneId, layerId: scene.layers[layerIndex].id)
+        return nil
+    }
+
+    /// Applies the rename bubble. Only to the source the bubble was opened for: if the slot was reassigned or
+    /// unassigned meanwhile, nothing is renamed. The request is cleared either way.
+    @discardableResult
+    func applySourceRename(slot: Int, expectedKey: String?, name: String) -> Bool {
+        defer { if sourceRenameRequest == slot { sourceRenameRequest = nil } }
+        guard let held = slots.first(where: { $0.id == slot }), held.kind != "unassigned",
+              let key = held.sourceKey, key == expectedKey else { return false }
+        ShowInputWriteScope.run("operator-rename") { setSlotName(slotId: slot, name) }
+        return true
     }
 }

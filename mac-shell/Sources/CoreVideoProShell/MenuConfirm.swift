@@ -12,6 +12,8 @@ struct PendingConfirm: Equatable {
     let window: String      // "main" or a PopoutWindow id
     let sentence: String
     let action: MenuAction
+    /// What the action targets by identity (a layer's id), so a shifted list position can never retarget it.
+    var target: String? = nil
 }
 
 private struct ConfirmAnchorKey: PreferenceKey {

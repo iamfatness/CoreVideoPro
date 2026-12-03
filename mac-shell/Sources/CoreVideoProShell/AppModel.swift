@@ -615,7 +615,7 @@ final class AppModel: ObservableObject {
     @Published var removedStarterSceneIds: [String] = []
     @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId); dropStaleConfirm() } }
     @Published var previewSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != previewSceneId) } }
-    @Published var mediaAssets: [MediaAsset] = []
+    @Published var mediaAssets: [MediaAsset] = [] { didSet { dropStaleConfirm() } }
     @Published var selectedAssetId = ""
     /// The Media tab's one status line (Windows CommandStatus for media).
     @Published var mediaStatus = ""
@@ -2940,6 +2940,7 @@ final class AppModel: ObservableObject {
             slotWriteObserverForTesting?(line)
         }
         persistPrefsNow()
+        dropStaleConfirm()   // a renamed or reassigned slot changes a pending Remove sentence
     }
 
     // assignedIds stays the wire-facing derivation (spine/scenes/multiview all
@@ -4124,7 +4125,7 @@ final class AppModel: ObservableObject {
         ensureLayers(for: sceneId)
         let count = scenes[index].layers.count
         scenes[index].layers.append(SceneLayer(
-            id: "\(sceneId)-layer-\(count)-\(Int(Date().timeIntervalSince1970))",
+            id: "\(sceneId)-layer-\(count)-\(UUID().uuidString.lowercased())",
             slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4))
         syncScenes()
     }
@@ -4194,6 +4195,10 @@ final class AppModel: ObservableObject {
     var menuDispatchForTesting: ((MenuAction) -> Void)?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
+    /// Set by the source Rename item (slot id); the in-window rename bubble opens from it and clears it.
+    @Published var sourceRenameRequest: Int?
+    /// Opens the grade editor window for a frame key; registered by a view that has `openWindow`.
+    var openSourceGradeWindow: ((String) -> Void)?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
 
     /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
@@ -4222,17 +4227,32 @@ final class AppModel: ObservableObject {
 
     /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
     func dropStaleConfirm() {
-        guard let pending = pendingConfirm,
-              MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId)
-        else { return }
-        pendingConfirm = nil
+        guard let pending = pendingConfirm else { return }
+        if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
+            pendingConfirm = nil
+        } else if case .sourceRemoveFromScene(let sceneId, _) = pending.action {
+            // Followed by the layer's id, never its position: gone (or its scene on air) drops the confirm; a
+            // moved or renamed layer keeps it, with the position and the sentence brought up to date.
+            guard sceneId != programSceneId, let layerId = pending.target,
+                  let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
+                                           sentence: now.sentence, action: action, target: layerId)
+            if refreshed != pending { pendingConfirm = refreshed }
+        }
     }
     func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
     /// Clears the pending value first, then dispatches it once.
     func confirmPending() {
         guard let pending = pendingConfirm else { return }
         pendingConfirm = nil
-        if let seam = menuDispatchForTesting { seam(pending.action) } else { dispatchMenu(pending.action, window: pending.window) }
+        // A layer removal goes by the id the confirm was asked for, at the position it holds now.
+        var action = pending.action
+        if case .sourceRemoveFromScene(let sceneId, _) = action {
+            guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
+            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+        }
+        if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window) }
     }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused
@@ -4297,7 +4317,7 @@ final class AppModel: ObservableObject {
             name = source.name + " copy \(suffix)"
             suffix += 1
         }
-        let newId = source.id + "-copy-\(Int(Date().timeIntervalSince1970))"
+        let newId = source.id + "-copy-\(UUID().uuidString.lowercased())"
         // Every field is carried (background included); only identity and
         // the per-layer ids change.
         let copy = SceneDef(id: newId, name: name, layout: source.layout,

@@ -1,0 +1,202 @@
+// C18a Lane 2: the source row and multiview tile right-click menus, a port of Windows
+// SourceMenuBuilder.cs and MultiviewTileMenuBuilder.cs (titles and dimmed reasons verbatim).
+// Pure builders over a context; the context is read from the model each time a menu opens.
+// A menu never invents a source: an unassigned slot or a rule layer is dimmed with its reason.
+// No item here cues or Takes on its own: "Send to Preview" cues a one-up to Preview and says so.
+
+import SwiftUI
+
+struct SourceMenuContext: Equatable {
+    var sourceId: String?
+    var name: String
+    var slot: Int?
+    var assigned: Bool
+    var isoAvailable: Bool
+    var isoOn: Bool
+    var audioChannel: String?
+    var sceneId: String?
+    var layerIndex: Int?
+    var sceneOnProgram = false
+    var noSourceReason: String?
+    /// Why Grade… cannot open a window right now (nil: it can).
+    var gradeBlockedReason: String?
+}
+
+enum SourceMenu {
+    // Windows SourceMenuBuilder.cs reasons, verbatim.
+    static let noSourceReason = "No source assigned"
+    static let ruleLayerReason = "Follows a role or live rule"
+    static let notOnShowInputReason = "Not on a Show Input"
+    static let assignFirstReason = "Assign a source first"
+    static let noAudioReason = "Audio for this source isn't on the mixer yet"
+    static let noIsoReason = "This source has no ISO"
+    static let gradePopoutReason = "Grade from the console window"
+    enum NoticeSurface: Equatable { case gradeNotice, studioStatus, none }
+    /// Which notice the invoking surface can show: the Sources tab draws `gradeNotice`, the Studio tab of the console
+    /// draws the status line, and the pop-out draws neither (its Grade… is dimmed instead of offered).
+    static func gradeNoticeSurface(window: String, tab: StudioTab) -> NoticeSurface {
+        guard window == "main" else { return .none }
+        return tab == .sources ? .gradeNotice : .studioStatus
+    }
+
+    @MainActor
+    static func gradeBlockedReason(_ model: AppModel, window: String) -> String? {
+        if model.openSourceGradeWindow == nil { return gradeNotReadyReason }
+        return gradeNoticeSurface(window: window, tab: model.selectedTab) == .none ? gradePopoutReason : nil
+    }
+    static let gradeNotReadyReason = "Grade window not ready"
+    static let sceneOnProgramReason = "On air: the scene is on Program"
+
+    private static func edit(_ c: SourceMenuContext) -> MenuItemModel {
+        guard let id = c.sourceId else { return .off("Edit source…", nil, c.noSourceReason ?? noSourceReason) }
+        return .on("Edit source…", .edit(EditLink(kind: .source, id: id)))
+    }
+
+    private static func preview(_ title: String, _ c: SourceMenuContext) -> MenuItemModel {
+        if c.sourceId == nil { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
+        guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
+        return .on(title, .sourcePreview(slot: slot))
+    }
+
+    private static func slotItem(_ title: String, _ c: SourceMenuContext, needsAssigned: Bool,
+                                 _ make: (Int) -> MenuAction) -> MenuItemModel {
+        guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
+        if needsAssigned, !c.assigned { return .off(title, make(slot), assignFirstReason) }
+        return .on(title, make(slot))
+    }
+
+    private static func grade(_ c: SourceMenuContext) -> MenuItemModel {
+        var item = slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) }
+        if item.enabled, let reason = c.gradeBlockedReason { item.enabled = false; item.reason = reason }
+        return item
+    }
+
+    private static func audio(_ c: SourceMenuContext) -> MenuItemModel {
+        guard let channel = c.audioChannel else { return .off("Audio…", nil, noAudioReason) }
+        return .on("Audio…", .edit(EditLink(kind: .audio, id: channel)))
+    }
+
+    private static func iso(_ c: SourceMenuContext) -> MenuItemModel {
+        // Checked before the slot rule, as Windows does.
+        if !c.isoAvailable { return .off("ISO record", nil, noIsoReason) }
+        guard let slot = c.slot else { return .off("ISO record", nil, notOnShowInputReason) }
+        var item = MenuItemModel.on("ISO record", .sourceIso(slot: slot))
+        item.checked = c.isoOn
+        return item
+    }
+
+    static func items(_ c: SourceMenuContext) -> [MenuItemModel] {
+        var out = [edit(c), preview("Send to Preview", c),
+                   slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
+                   grade(c), audio(c), iso(c)]
+        if let sceneId = c.sceneId, let index = c.layerIndex {
+            out.append(.separator)
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index)
+            var remove: MenuItemModel = c.sceneOnProgram ? .off("Remove from scene…", action, sceneOnProgramReason)
+                                                         : .on("Remove from scene…", action)
+            remove.confirm = true
+            out.append(remove)
+        }
+        return out
+    }
+
+    static func tileItems(_ c: SourceMenuContext) -> [MenuItemModel] {
+        [preview("Send to Preview (one-up)", c), edit(c), audio(c), .separator,
+         slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
+         grade(c), iso(c)]
+    }
+
+    /// The strip that carries this source's audio, only when the mixer has it.
+    @MainActor
+    private static func channel(_ model: AppModel, kind: String, sourceId: String) -> String? {
+        let id: String
+        switch kind {
+        case "zoom": id = sourceId
+        case "capture": id = "capture:" + sourceId
+        case "media": id = AudioConsolePolicy.mediaId
+        default: return nil
+        }
+        return model.strips.contains { $0.id == id } ? id : nil
+    }
+
+    @MainActor
+    static func context(_ model: AppModel, slot: ShowInputSlot, sceneId: String? = nil, layerIndex: Int? = nil,
+                        window: String = "main") -> SourceMenuContext {
+        let key = slot.sourceKey
+        return SourceMenuContext(
+            sourceId: key, name: slot.name.isEmpty ? "Input \(slot.id)" : slot.name, slot: slot.id,
+            assigned: slot.kind != "unassigned",
+            // Recording ISO only takes Zoom and capture sources (AppModel.isoResolve's eligible set).
+            isoAvailable: slot.kind == "zoom" || slot.kind == "capture",
+            isoOn: key.map(model.isoSelectedSourceIds.contains) ?? false,
+            audioChannel: channel(model, kind: slot.kind, sourceId: slot.sourceId),
+            sceneId: sceneId, layerIndex: layerIndex,
+            sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false,
+            gradeBlockedReason: gradeBlockedReason(model, window: window))
+    }
+
+    @MainActor
+    static func context(_ model: AppModel, tile: MultiviewTile, window: String = "main") -> SourceMenuContext {
+        if let slotId = model.slotForSourceId(tile.id), let slot = model.slots.first(where: { $0.id == slotId }) {
+            return context(model, slot: slot, window: window)
+        }
+        // A tile no slot holds: it is shown as it is, never matched to a guessed slot.
+        let canonical = tile.id.hasPrefix("zoom:") || tile.id.hasPrefix("capture:")
+        return SourceMenuContext(sourceId: tile.id, name: tile.label, slot: nil, assigned: true,
+                                 isoAvailable: canonical, isoOn: model.isoSelectedSourceIds.contains(tile.id), audioChannel: nil,
+                                 gradeBlockedReason: gradeBlockedReason(model, window: window))
+    }
+}
+
+/// The in-window rename bubble (same idea as the Remove confirm: drawn inside the console, never a popover,
+/// sheet or alert). Return applies, Esc cancels; it is a text field, so no Take or Return-confirm key acts under it.
+struct SourceRenameBubble: View {
+    @ObservedObject var model: AppModel
+    let slot: Int
+    @State private var text = ""
+    @State private var expectedKey: String?
+    @FocusState private var focused: Bool
+
+    private var currentKey: String? { model.slots.first { $0.id == slot }?.sourceKey }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Rename input \(slot)").font(.grotesk(13, .semibold)).foregroundStyle(Studio.textPrimary)
+            TextField("Name", text: $text)
+                .textFieldStyle(StudioFieldStyle())
+                .focused($focused)
+                .onSubmit(apply)
+                .onExitCommand(perform: cancel)
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                Button("Cancel", action: cancel).buttonStyle(GhostButtonStyle(tint: Studio.secondary))
+                Button("Rename", action: apply).buttonStyle(AccentButtonStyle())
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Studio.panel))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Studio.border, lineWidth: 1))
+        .onAppear {
+            expectedKey = currentKey
+            text = model.slots.first { $0.id == slot }?.name ?? ""
+            focused = true
+        }
+        // The slot now holds another source (or none): the bubble goes rather than rename the wrong one.
+        .onChange(of: currentKey) { key in if key != expectedKey { cancel() } }
+    }
+
+    private func apply() { model.applySourceRename(slot: slot, expectedKey: expectedKey, name: text) }
+    private func cancel() { model.sourceRenameRequest = nil }
+}
+
+extension View {
+    /// Draws the source rename bubble inside this window; attach only where the window gets the model explicitly.
+    func sourceRenameHost(model: AppModel) -> some View {
+        overlay(alignment: .top) {
+            if let slot = model.sourceRenameRequest {
+                SourceRenameBubble(model: model, slot: slot).padding(.top, 56).id(slot)
+            }
+        }
+    }
+}
