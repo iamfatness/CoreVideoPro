@@ -4,6 +4,8 @@
 // Task 3: the display export (the shell's Program monitor surface follows
 // DELIVERED slots under a Display lease) and the anti-goal test (no enabled
 // output reads the live render target while buffered).
+// Task 4: no GPU wait on the render thread while buffered; the monitor passes
+// encode on their own queue, bounded and skipped (never waited) when full.
 //
 // Expected cell sets are derived here from the documented bit rule (cells 0 and
 // 35 light, cells 1 and 34 dark, cell c in 2..33 is bit c-2 of the tick), never
@@ -18,10 +20,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <atomic>
 #include <set>
+#include <thread>
 #include <vector>
 
+#include "compositor/CompositorFaultInjection.h"
 #include "compositor/MetalCompositorTestHooks.h"
+
+#include <array>
 
 #include "MetalProgramBufferTestSupport.h"
 
@@ -156,6 +163,45 @@ std::uint64_t exportedOf(ICompositor& c) {
   c->prepareProgramBuffer(1920, 1080);        \
   ASSERT_NE(clockScope.clock, nullptr);       \
   ASSERT_NE(MetalProgramBufferTestAccess::of(*c), nullptr)
+
+// ── Task 4 helpers ───────────────────────────────────────────────────────────
+
+namespace cc = corevideo::compositor;
+
+CompositorRenderPlan monitorPlan(const std::string& id, std::uint32_t argb) {
+  return solidPlan(id, argb, 1280, 720);
+}
+
+// A CPU BGRA source (64x36, one colour), so every pass samples the upload ring.
+VideoFrame bgraSource(const std::string& id, std::array<std::uint8_t, 3> bgr, std::int64_t frameId) {
+  VideoFrame frame;
+  frame.participantId = id;
+  frame.width = 64;
+  frame.height = 36;
+  frame.frameId = frameId;
+  auto pixels = std::make_shared<std::vector<std::uint8_t>>(64u * 36u * 4u);
+  for (std::size_t i = 0; i < pixels->size(); i += 4) {
+    (*pixels)[i] = bgr[0];
+    (*pixels)[i + 1] = bgr[1];
+    (*pixels)[i + 2] = bgr[2];
+    (*pixels)[i + 3] = 0xff;
+  }
+  frame.pixels = std::move(pixels);
+  frame.pixelWidth = 64;
+  frame.pixelHeight = 36;
+  frame.pixelStride = 64 * 4;
+  return frame;
+}
+
+CompositorRenderPlan sourcePlan(const std::string& id, const std::string& participant, int width, int height) {
+  CompositorRenderPlan plan;
+  plan.renderPlanId = id;
+  plan.width = width;
+  plan.height = height;
+  plan.skipCpuReadback = true;
+  plan.layers.push_back(solidLayer(participant));
+  return plan;
+}
 
 }  // namespace
 
@@ -454,6 +500,222 @@ TEST(MetalProgramBufferOutputs, NoEnabledOutputReadsTheLiveTargetWhenBuffered) {
   const auto reads = corevideo::compositor::bufferedLiveReadsForTest(*c);
   EXPECT_EQ(reads.preview, 0u);
   EXPECT_EQ(reads.fullRes, 0u);
+}
+
+// ── Task 4: no GPU wait on the render thread when buffered ──────────────────
+
+// Production path: ICompositor::render / renderMultiview / renderPreview, in the
+// order MediaCore::renderSyntheticTick calls them, from one (helper) thread.
+// The monitor queue is held: a pass that waited would never return.
+TEST(MetalProgramBufferOutputs, MonitorPassesNeverWaitOnTheGpuWhenBuffered) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto& clock = *clockScope.clock;
+  GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
+  ASSERT_TRUE(static_cast<bool>(monitors.release));
+  std::atomic<bool> done{false}, paced{true};
+  std::thread tick([&] {
+    for (int i = 0; i < 10; ++i) {
+      // Paced like the render loop (capacity 9 at depth 3): slot i renders at its
+      // production time, which is slot i-3's deadline. Program is on its own queue.
+      if (i >= 3) {
+        paced = paced && gpuDone(*c, static_cast<std::uint64_t>(i));
+        paced = paced && advanceAndDeliver(*c, clock, kAnchor + periodsNs(i), static_cast<std::uint64_t>(i) - 2);
+      }
+      renderTimed(*c, solidPlan("program", kRed), i, kAnchor);
+      c->renderMultiview(monitorPlan("multiview", kGreen), {});
+      c->renderPreview(monitorPlan("preview", kBlue), {});
+    }
+    done = true;
+  });
+  const bool returned = eventually([&] { return done.load(); }, std::chrono::milliseconds(5000));
+  if (!returned) monitors.release();  // unblock a waiting tick before the join
+  tick.join();
+  ASSERT_TRUE(returned) << "a monitor pass waited on the held monitor queue";
+  ASSERT_TRUE(paced.load());
+  EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), 0u);
+  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 20u - static_cast<std::uint64_t>(cc::kMetalMonitorInflight))
+      << "20 passes issued, kMetalMonitorInflight admitted, none completes";
+  EXPECT_EQ(c->programBufferDiagnostics().produced, 10u) << "every Program render was admitted";
+  monitors.release();
+  monitors.release = nullptr;
+  EXPECT_TRUE(gpuDone(*c, 10)) << "every Program slot completed (Program is on the other queue)";
+  EXPECT_TRUE(cc::waitForMonitorPassesForTest(*c, static_cast<std::uint64_t>(cc::kMetalMonitorInflight), kGpuTimeoutMs));
+}
+
+// G3: with every ring slot still being read (Program GPU held, monitor queue
+// held), an upload takes the scratch fallback instead of waiting, and the
+// delivered slot of the last tick still shows that tick's source pixels.
+// Production path: render + renderMultiview with a CPU source, then delivery.
+TEST(MetalProgramBufferOutputs, AFullSourceRingFallsBackToAScratchUploadNotAWait) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
+  GateGuard program{MetalProgramBufferTestAccess::holdGpu(*buffer)};
+  const auto colour = [](int k) { return std::array<std::uint8_t, 3>{std::uint8_t(30 + 20 * k), std::uint8_t(200 - 10 * k), 90}; };
+  const auto scratchBefore = c->sourceTexStats().scratchUploads;
+  for (int k = 0; k < 6; ++k) {
+    const std::vector<VideoFrame> frames{bgraSource("ring", colour(k), k + 1)};
+    c->setProgramProductionTiming(k, kAnchor);
+    c->render(sourcePlan("program", "ring", 1920, 1080), frames);
+    c->renderMultiview(sourcePlan("multiview", "ring", 1280, 720), frames);
+  }
+  EXPECT_EQ(cc::metalSourceRingForTest(*c, "ring").ringWaits, 0u) << "an upload waited for the GPU";
+  EXPECT_GE(c->sourceTexStats().scratchUploads, scratchBefore + 1) << "the full ring took the scratch fallback";
+  EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), 0u);
+  program.release();
+  program.release = nullptr;
+  monitors.release();
+  monitors.release = nullptr;
+  ASSERT_TRUE(gpuDone(*c, 6));
+  for (int s = 0; s < 6; ++s)
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1)) << s;
+  const auto last = colour(5);
+  const std::uint32_t expected = 0xFF000000u | (std::uint32_t{last[2]} << 16) | (std::uint32_t{last[1]} << 8) | last[0];
+  EXPECT_EQ(MetalProgramBufferTestAccess::centerPixel(*buffer, 5), expected) << "the last tick's own source pixels";
+}
+
+// G3, the other source-ring wait: a slot whose reader fence is full (eight
+// command buffers still sampling the same held frame) is not waited on either;
+// the pass takes the scratch fallback. Every Program pass is held on the GPU.
+// Production path: render with a CPU source whose frame does not advance.
+TEST(MetalProgramBufferOutputs, AFullReaderFenceFallsBackToAScratchUploadNotAWait) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  std::vector<std::function<void()>> holds;
+  struct ReleaseAll {
+    std::vector<std::function<void()>>& holds;
+    ~ReleaseAll() {
+      for (auto& h : holds) h();
+    }
+  } releaseOnExit{holds};
+  const std::vector<VideoFrame> frames{bgraSource("held", {10, 120, 230}, 1)};  // one frame, never advancing
+  const auto scratchBefore = c->sourceTexStats().scratchUploads;
+  for (int k = 0; k < 9; ++k) {  // capacity 9 at depth 3: every render is admitted
+    holds.push_back(MetalProgramBufferTestAccess::holdGpu(*buffer));
+    c->setProgramProductionTiming(k, kAnchor);
+    c->render(sourcePlan("program", "held", 1920, 1080), frames);
+  }
+  EXPECT_EQ(c->programBufferDiagnostics().produced, 9u);
+  EXPECT_EQ(cc::metalSourceRingForTest(*c, "held").ringWaits, 0u) << "a full reader fence waited for the GPU";
+  EXPECT_GE(c->sourceTexStats().scratchUploads, scratchBefore + 1) << "the ninth reader took the scratch fallback";
+  EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), 0u);
+  for (auto& h : holds) h();
+  holds.clear();
+  ASSERT_TRUE(gpuDone(*c, 9));
+  EXPECT_EQ(MetalProgramBufferTestAccess::centerPixel(*buffer, 8), 0xFFE6780Au) << "the scratch-drawn slot shows the source";
+}
+
+// Gate off: today's behaviour exactly. The multiview pass waits for the GPU on
+// the render queue. Production path: renderMultiview, gate unset.
+TEST(MetalProgramBufferOutputs, GateOffKeepsTheMonitorWaits) {
+  GateEnvGuard env;
+  COMPOSITOR_OR_SKIP(c);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  // MediaCore's order: the Program render first (it latches the monitor mode),
+  // then the monitor passes. Rendered before the stall, so only the pass waits.
+  ASSERT_TRUE(renderTimed(*c, plainPlan("program"), 0, steadyNowNs()).gpuComposed);
+  GateGuard queue{cc::stallMetalCompositorQueueForTest(*c)};
+  ASSERT_TRUE(static_cast<bool>(queue.release));
+  std::atomic<bool> done{false};
+  std::thread pass([&] {
+    c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    done = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const bool returnedWhileHeld = done.load();
+  queue.release();
+  queue.release = nullptr;
+  const bool returnedAfter = eventually([&] { return done.load(); });
+  pass.join();
+  EXPECT_FALSE(returnedWhileHeld) << "gate off, the multiview pass must still wait for the GPU";
+  EXPECT_TRUE(returnedAfter);
+  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 0u);
+  EXPECT_GE(cc::metalRenderThreadGpuWaitsForTest(*c), 1u) << "the wait is counted";
+}
+
+// Failed keeps today's behaviour too: once the buffer has failed, the monitor
+// passes wait for the GPU again exactly as gate off. Production path: render
+// (latches the mode after the failure), then renderMultiview.
+TEST(MetalProgramBufferOutputs, AFailedBufferKeepsTheMonitorWaits) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  MetalProgramBufferTestAccess::failNextCompletion(*MetalProgramBufferTestAccess::of(*c));
+  renderTimed(*c, plainPlan("fails"), 0, kAnchor);
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().status == "failed"; }));
+  ASSERT_TRUE(renderTimed(*c, plainPlan("program"), 1, kAnchor).gpuComposed);  // into program_, degraded
+  GateGuard queue{cc::stallMetalCompositorQueueForTest(*c)};
+  std::atomic<bool> done{false};
+  std::thread pass([&] {
+    c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    done = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const bool returnedWhileHeld = done.load();
+  queue.release();
+  queue.release = nullptr;
+  const bool returnedAfter = eventually([&] { return done.load(); });
+  pass.join();
+  EXPECT_FALSE(returnedWhileHeld) << "a failed buffer must restore the monitor waits";
+  EXPECT_TRUE(returnedAfter);
+  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 0u);
+}
+
+// MEASUREMENT ONLY (Stage 2 Task 6 runs it on a quiet Mac; never in ctest):
+// 2 s on the REAL clock and the production Mach waiter at 60 Hz, depth 2 then
+// 3, with the monitor fault seam stalling every Preview pass by 25 ms. The
+// render loop renders the CURRENT slot each tick (skipped slots stay
+// NeverProduced), then Multiview and Preview, as MediaCore does. Prints
+// produced, delivered, underruns by reason and monitor passes skipped.
+namespace {
+void stallPreview25ms(cc::MonitorPass pass) {
+  if (pass == cc::MonitorPass::Preview) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+}
+}  // namespace
+TEST(MetalProgramBufferOutputs, DISABLED_MonitorStallReport) {
+  for (const int depth : {2, 3}) {
+    GateEnvGuard env;
+    COMPOSITOR_OR_SKIP(c);
+    setenv(kGate, "1", 1);
+    c->configureProgramBuffer(depth);
+    c->prepareProgramBuffer(1920, 1080);
+    ASSERT_NE(MetalProgramBufferTestAccess::of(*c), nullptr);
+    struct Disarm {
+      ~Disarm() { cc::setMonitorRenderStallForTest(nullptr); }
+    } disarm;
+    cc::setMonitorRenderStallForTest(&stallPreview25ms);
+    const std::int64_t anchor = steadyNowNs() + 20'000'000;
+    const std::int64_t end = anchor + 2'000'000'000;
+    std::int64_t slot = -1;
+    for (;;) {
+      std::int64_t now = steadyNowNs();
+      if (now >= end) break;
+      const std::int64_t due = now < anchor ? 0 : ((now - anchor) * 60) / 1'000'000'000;
+      slot = std::max(slot + 1, due);
+      while ((now = steadyNowNs()) < anchor + periodsNs(slot))
+        std::this_thread::sleep_for(std::chrono::nanoseconds(std::max<std::int64_t>((anchor + periodsNs(slot) - now) / 2, 1000)));
+      renderTimed(*c, plainPlan("program"), slot, anchor);
+      c->renderMultiview(monitorPlan("multiview", kGreen), {});
+      c->renderPreview(monitorPlan("preview", kBlue), {});
+    }
+    cc::setMonitorRenderStallForTest(nullptr);
+    c->stopProgramDelivery();
+    const auto d = c->programBufferDiagnostics();
+    std::fprintf(stderr,
+                 "[monitor-stall-report] depth=%d window=2s preview_stall=25ms produced=%llu delivered=%llu "
+                 "underruns=%llu neverProduced=%llu gpuLate=%llu completionPending=%llu preparationLate=%llu "
+                 "publicationLate=%llu noCapacity=%llu generationChange=%llu hostSleep=%llu failed=%llu "
+                 "deadlineMisses=%llu displayBusy=%llu monitorPassesSkipped=%llu renderThreadGpuWaits=%llu\n",
+                 depth, static_cast<unsigned long long>(d.produced), static_cast<unsigned long long>(d.delivered),
+                 static_cast<unsigned long long>(d.underruns), static_cast<unsigned long long>(d.missNeverProduced),
+                 static_cast<unsigned long long>(d.missGpuLate), static_cast<unsigned long long>(d.missCompletionPending),
+                 static_cast<unsigned long long>(d.missPreparationLate),
+                 static_cast<unsigned long long>(d.missPublicationLate), static_cast<unsigned long long>(d.missNoCapacity),
+                 static_cast<unsigned long long>(d.missGenerationChange), static_cast<unsigned long long>(d.missHostSleep),
+                 static_cast<unsigned long long>(d.missFailed), static_cast<unsigned long long>(d.deadlineMisses),
+                 static_cast<unsigned long long>(d.displayBusy),
+                 static_cast<unsigned long long>(cc::metalMonitorPassesSkippedForTest(*c)),
+                 static_cast<unsigned long long>(cc::metalRenderThreadGpuWaitsForTest(*c)));
+  }
 }
 
 #endif

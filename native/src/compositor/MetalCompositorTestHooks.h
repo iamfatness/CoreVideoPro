@@ -49,6 +49,23 @@ struct BufferedLiveReads {
 };
 BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor& compositor);
 
+// Stage 2 Task 4: monitor passes (multiview, preview, source sheet) while the
+// Program buffer is enabled and not failed. They encode on their own queue and
+// never wait on the render thread; at most this many are in flight, and a pass
+// that finds none free is SKIPPED (counted) and republishes its surface.
+constexpr long kMetalMonitorInflight = 2;
+// Commits a command buffer that blocks the MONITOR queue until the returned
+// function is called (as stallMetalCompositorQueueForTest does for the render queue).
+std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor);
+// Every waitUntilCompleted and every blocking semaphore wait executed inside
+// render, renderMultiview, renderPreview and renderSourceSheet.
+std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor& compositor);
+// Monitor passes skipped because kMetalMonitorInflight passes were in flight.
+std::uint64_t metalMonitorPassesSkippedForTest(modules::ICompositor& compositor);
+// Waits (real time as a ceiling only) until `completed` monitor passes have
+// completed on the GPU. False on timeout.
+bool waitForMonitorPassesForTest(modules::ICompositor& compositor, std::uint64_t completed, int timeoutMs);
+
 // Process-wide count of Metal compositor pipeline builds (the one-time device +
 // shader library + pipeline-state work in ensurePipeline). The compositor bumps
 // it once per build; a test reads it to prove warmUp() did the build and the

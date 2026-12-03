@@ -374,6 +374,11 @@ class MetalCompositor final : public ICompositor {
     // recovered. Program keeps rendering into program_, degraded.
     const bool programBufferDown = bufferEnabled_ && (!activeBuffer || activeBuffer->failed());
     if (programBufferDown && activeBuffer) activeBuffer->flushFailureLog();  // once; no lock held
+    // Stage 2 Task 4: the monitor passes that follow this render (MediaCore calls
+    // them on this thread, after render) never wait on the GPU while the buffer
+    // is enabled and not failed. Gate off and failed keep today's waits exactly.
+    // Latched here (render already read failed()), so a monitor pass takes no lock.
+    monitorsUnwaited_ = bufferEnabled_ && !programBufferDown;
     BufferedProgramPass buffered(activeBuffer);
     if (bufferEnabled_ && activeBuffer && timed && !resizePending_ && !programBufferDown &&
         activeBuffer->matches(program_.width, program_.height, requestedDepth_)) {
@@ -398,6 +403,11 @@ class MetalCompositor final : public ICompositor {
     // P9 glass scratch is reserved with the Program target (reuses what it
     // has; allocates only on a size change), never by a glass graphic on air.
     if (backdropBlur_.ready()) backdropBlur_.reserve(device_, targetWidth_, targetHeight_);
+    // Stage 2 Task 4: the monitor queue's own glass scratch, reserved here too
+    // (never by a glass graphic in a monitor pass), only while the monitors
+    // encode on their own queue.
+    if (monitorsUnwaited_ && monitorBackdropBlur_.ready())
+      monitorBackdropBlur_.reserve(device_, targetWidth_, targetHeight_);
     backdropFailedThisFrame_ = false;
     // The LIGHT display tick (skipCpuReadback) does NO readbacks and NO GPU
     // wait — an 8MB full-res readback under coreMutex at 60fps held the lock
@@ -1070,6 +1080,9 @@ class MetalCompositor final : public ICompositor {
       return fail("no Metal device");
     }
     queue_ = [device_ newCommandQueue];
+    // Stage 2 Task 4: the monitor passes' own queue, used only while the Program
+    // buffer is enabled and not failed (monitorsUnwaited_). Gate off, nothing encodes on it.
+    monitorQueue_ = [device_ newCommandQueue];
     pixelBufferTextures_ = std::make_unique<compositor::MetalPixelBufferTextures>(device_);
     std::string libraryError;
     id<MTLLibrary> library = compileMetalCompositorLibrary(device_, kMetalCompositorShaderSource,
@@ -1099,6 +1112,13 @@ class MetalCompositor final : public ICompositor {
     std::string backdropError;
     if (!backdropBlur_.initialize(device_, backdropError))
       ::corevideo::core::nativeLogf("[backdrop] glass pass unavailable: %s\n", backdropError.c_str());
+    // Stage 2 Task 4: a second instance (its own scratch planes) for monitor
+    // passes encoded on monitorQueue_. Metal's automatic hazard tracking does
+    // not order work across command queues, so Program (queue_) and a monitor
+    // glass plate must never share the blur scratch.
+    std::string monitorBackdropError;
+    if (!monitorBackdropBlur_.initialize(device_, monitorBackdropError))
+      ::corevideo::core::nativeLogf("[backdrop] monitor glass pass unavailable: %s\n", monitorBackdropError.c_str());
     // Published LAST (release): a render that sees ready sees every object above.
     pipelineReady_.store(true, std::memory_order_release);
     return true;
@@ -1231,6 +1251,7 @@ class MetalCompositor final : public ICompositor {
       [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
       [encoder endEncoding];
       [commandBuffer commit];
+      ++renderThreadGpuWaits_;
       [commandBuffer waitUntilCompleted];
     }
     preview.width = previewScaleWidth_;
@@ -1737,11 +1758,22 @@ class MetalCompositor final : public ICompositor {
   // UNCOMMITTED, with the GPU-timing handler added, and takes no in-flight
   // slot: slot availability is its back-pressure (spec 6.4). The caller
   // commits it once the frame is built. Otherwise returns nil (committed).
+  // monitor (Stage 2 Task 4, buffered monitor passes only): encode on the
+  // monitor queue, take no blocking in-flight wait (the caller already holds one
+  // of kMetalMonitorInflight, released by the completion handler), never wait
+  // for completion, and stamp the target's completed frame number on completion.
+  struct MonitorEncode {
+    id<MTLCommandQueue> queue = nil;
+    dispatch_semaphore_t acquired = nullptr;
+    std::shared_ptr<std::atomic<int64_t>> completedFrame;
+    int64_t frameNumber = 0;
+  };
   id<MTLCommandBuffer> renderPassInto(PassTarget& target,
                                       const CompositorRenderPlan& deterministicPlan,
                                       const std::vector<VideoFrame>& frames,
                                       bool waitForCompletion,
-                                      bool deferCommit = false) {
+                                      bool deferCommit = false,
+                                      const MonitorEncode* monitor = nullptr) {
     id<MTLCommandBuffer> deferred = nil;
     // Task 9 instrumentation: upload / inflight-wait / gpu-wait / encode for
     // this pass, charged to the render thread's installed tick. Off that
@@ -1753,7 +1785,7 @@ class MetalCompositor final : public ICompositor {
     std::int64_t gpuWaitNs = 0;
     const MonitorPass passKind = currentPass_;
     @autoreleasepool {
-      id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
+      id<MTLCommandBuffer> commandBuffer = [(monitor ? monitor->queue : queue_) commandBuffer];
       // Leases every zero-copy surface this pass samples until the GPU is done.
       if (pixelBufferTextures_) pixelBufferTextures_->beginPass(commandBuffer);
       MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1786,15 +1818,24 @@ class MetalCompositor final : public ICompositor {
       // ones starved). Acquire one of 3 in-flight slots before commit; the
       // completion handler releases it.
       const auto inflightStart = timed ? std::chrono::steady_clock::now() : passStart;
-      if (!deferCommit) dispatch_semaphore_wait(inflight_, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+      if (!deferCommit && !monitor) {
+        ++renderThreadGpuWaits_;
+        dispatch_semaphore_wait(inflight_, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+      }
       if (timed) inflightWaitNs = nanosSince(inflightStart);
-      dispatch_semaphore_t inflight = deferCommit ? nullptr : inflight_;
+      dispatch_semaphore_t inflight = monitor ? monitor->acquired : (deferCommit ? nullptr : inflight_);
+      std::shared_ptr<std::atomic<int64_t>> completedFrame = monitor ? monitor->completedFrame : nullptr;
+      const int64_t encodedFrame = monitor ? monitor->frameNumber : 0;
+      std::shared_ptr<std::atomic<uint64_t>> monitorCompletions =
+          passKind == MonitorPass::Program ? nullptr : monitorPassesCompleted_;
       // GPU truth for the Program and multiview buffers (Task 9): the GPU's
       // own start/end stamps, summed for the [render] stages window average.
       std::shared_ptr<GpuPassTimes> gpuTimes =
           (passKind == MonitorPass::Program || passKind == MonitorPass::Multiview) ? gpuPassTimes_ : nullptr;
       const bool multiviewPass = passKind == MonitorPass::Multiview;
       [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (completedFrame) completedFrame->store(encodedFrame, std::memory_order_release);  // G2: identity on completion
+        if (monitorCompletions) monitorCompletions->fetch_add(1, std::memory_order_release);
         if (inflight) dispatch_semaphore_signal(inflight);
         if (gpuTimes) {
           const double seconds = completed.GPUEndTime - completed.GPUStartTime;
@@ -1811,8 +1852,9 @@ class MetalCompositor final : public ICompositor {
       }
       // Block fully only when the caller needs completed pixels (CPU
       // readbacks / secondary-surface consumers).
-      if (waitForCompletion && !deferCommit) {
+      if (waitForCompletion && !deferCommit && !monitor) {
         const auto gpuWaitStart = timed ? std::chrono::steady_clock::now() : passStart;
+        ++renderThreadGpuWaits_;
         [commandBuffer waitUntilCompleted];
         if (timed) gpuWaitNs = nanosSince(gpuWaitStart);
       }
@@ -1833,20 +1875,49 @@ class MetalCompositor final : public ICompositor {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
   }
 
+  // Stage 2 Task 4: what a buffered monitor pass publishes for its target. The
+  // surface id is stable; frameNumber is the frame of the LAST pass that
+  // COMPLETED on it (G2), stored by that pass's completion handler.
+  struct MonitorSurface {
+    std::shared_ptr<std::atomic<int64_t>> completedFrame = std::make_shared<std::atomic<int64_t>>(0);
+    ProgramFrameSharedTexture published;  // render thread: the last surface returned
+  };
+  MonitorSurface& monitorSurfaceFor(MonitorPass pass) {
+    return pass == MonitorPass::Multiview ? multiviewSurface_ : pass == MonitorPass::Preview ? previewSurface_ : sheetSurface_;
+  }
+
   ProgramFrameSharedTexture renderSecondaryPass(PassTarget& target,
                                                 const CompositorRenderPlan& renderPlan,
                                                 const std::vector<VideoFrame>& frames,
                                                 bool waitForCompletion,
                                                 MonitorPass pass) {
+    // The monitor fault seam (test-only, inert in a shipped build: see
+    // compositor/CompositorFaultInjection.h), D3D11 parity. Gate on or off.
+    if (pass != MonitorPass::Sheet && compositor::monitorRenderStallArmed()) {
+      compositor::invokeMonitorRenderStall(pass == MonitorPass::Multiview ? compositor::MonitorPass::Multiview
+                                                                          : compositor::MonitorPass::Preview);
+    }
     ProgramFrameSharedTexture out;
     if (!ensurePipeline()) {
       return out;
     }
-    const auto deterministicPlan = sortCompositorRenderPlan(renderPlan);
-    if (deterministicPlan.width <= 0 || deterministicPlan.height <= 0) {
+    // Buffered (Stage 2 Task 4): bounded and never waited. With no in-flight
+    // slot free the pass is SKIPPED: nothing is encoded, it is counted, and the
+    // target's last surface is republished (the shell keeps sampling it).
+    const bool unwaited = monitorsUnwaited_ && monitorQueue_ != nil;
+    MonitorSurface& surface = monitorSurfaceFor(pass);
+    if (unwaited && dispatch_semaphore_wait(monitorInflight_, DISPATCH_TIME_NOW) != 0) {
+      ++monitorPassesSkipped_;
+      out = surface.published;
+      out.frameNumber = surface.completedFrame->load(std::memory_order_acquire);
       return out;
     }
-    if (!ensureTarget(target, deterministicPlan.width, deterministicPlan.height)) {
+    // From here an unwaited pass holds one in-flight slot: every early return
+    // gives it back; an encoded pass gives it back from its completion handler.
+    const auto deterministicPlan = sortCompositorRenderPlan(renderPlan);
+    if (deterministicPlan.width <= 0 || deterministicPlan.height <= 0 ||
+        !ensureTarget(target, deterministicPlan.width, deterministicPlan.height)) {
+      if (unwaited) dispatch_semaphore_signal(monitorInflight_);
       return out;
     }
     const int savedWidth = targetWidth_;
@@ -1856,7 +1927,17 @@ class MetalCompositor final : public ICompositor {
     // Monitor passes share the raster (and its cache) but report nothing.
     overlayRaster_.beginFrame();
     currentPass_ = pass;
-    renderPassInto(target, deterministicPlan, frames, waitForCompletion);
+    if (unwaited) {
+      const MonitorEncode monitor{monitorQueue_, monitorInflight_, surface.completedFrame, frameNumber_};
+      struct OnMonitorQueue {  // reset however the pass exits, a throw included
+        bool& flag;
+        explicit OnMonitorQueue(bool& f) : flag(f) { flag = true; }
+        ~OnMonitorQueue() { flag = false; }
+      } onMonitorQueue{encodingOnMonitorQueue_};
+      renderPassInto(target, deterministicPlan, frames, /*waitForCompletion=*/false, /*deferCommit=*/false, &monitor);
+    } else {
+      renderPassInto(target, deterministicPlan, frames, waitForCompletion);
+    }
     currentPass_ = MonitorPass::Program;
     overlayRaster_.beginFrame();
     targetWidth_ = savedWidth;
@@ -1864,7 +1945,8 @@ class MetalCompositor final : public ICompositor {
     out.iosurfaceId = target.iosurfaceId;
     out.width = target.width;
     out.height = target.height;
-    out.frameNumber = frameNumber_;
+    out.frameNumber = unwaited ? surface.completedFrame->load(std::memory_order_acquire) : frameNumber_;
+    surface.published = out;
     return out;
   }
 
@@ -2268,6 +2350,9 @@ class MetalCompositor final : public ICompositor {
     if (passCommandBuffer_ == nil) return true;  // not inside a pass: nothing samples it
     auto& fence = tex.fences[static_cast<size_t>(tex.current)];
     if (fence.addReader(passCommandBuffer_, commandBufferDone)) return true;
+    // Buffered (Stage 2 Task 4, G3): never wait on the render thread. The caller
+    // takes the scratch-upload fallback (drawLayer) for this pass instead.
+    if (monitorsUnwaited_) return false;
     // Eight passes still pending on one slot: wait for the oldest one that is
     // not this (uncommitted) pass, then record.
     // DEADLOCK HAZARD (Program buffer, Task 4 review): a buffered Program pass
@@ -2279,6 +2364,7 @@ class MetalCompositor final : public ICompositor {
     // command buffer here and in acquireUploadSlot.
     for (size_t i = 0; i < fence.count; ++i) {
       if (fence.readers[i] != passCommandBuffer_) {
+        ++renderThreadGpuWaits_;
         [fence.readers[i] waitUntilCompleted];
         ++sourceRingWaits_;
         break;
@@ -2311,6 +2397,10 @@ class MetalCompositor final : public ICompositor {
         for (size_t i = 0; i < fence.count; ++i) {
           if (fence.readers[i] == passCommandBuffer_) return -1;
         }
+        // Buffered (Stage 2 Task 4, G3): never wait on the render thread; this
+        // frame's pixels take the scratch-upload fallback in drawLayer.
+        if (monitorsUnwaited_) return -1;
+        ++renderThreadGpuWaits_;
         for (size_t i = 0; i < fence.count; ++i) [fence.readers[i] waitUntilCompleted];
         fence.prune(commandBufferDone);
         ++sourceRingWaits_;
@@ -2444,6 +2534,26 @@ class MetalCompositor final : public ICompositor {
   }
 
   compositor::BufferedLiveReads bufferedLiveReadsSnapshotForTest() const { return bufferedLiveReads_; }
+
+  // Stage 2 Task 4 (test seams).
+  std::function<void()> stallMonitorQueueForTest() {
+    if (!ensurePipeline() || !monitorQueue_) return {};
+    id<MTLSharedEvent> event = [device_ newSharedEvent];
+    id<MTLCommandBuffer> commandBuffer = [monitorQueue_ commandBuffer];
+    [commandBuffer encodeWaitForEvent:event value:1];
+    [commandBuffer commit];
+    return [event]() { event.signaledValue = 1; };
+  }
+  std::uint64_t renderThreadGpuWaitsForTest() const { return renderThreadGpuWaits_; }
+  std::uint64_t monitorPassesSkippedForTest() const { return monitorPassesSkipped_; }
+  bool waitForMonitorPassesForTest(std::uint64_t completed, int timeoutMs) const {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (monitorPassesCompleted_->load(std::memory_order_acquire) < completed) {
+      if (std::chrono::steady_clock::now() >= until) return false;
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return true;
+  }
 
  private:
 
@@ -2812,8 +2922,10 @@ class MetalCompositor final : public ICompositor {
         continue;
       if (!split) { [encoder endEncoding]; encoder = nil; split = true; }
       // Grows only for a secondary target larger than Program (once).
-      const bool ok = backdropBlur_.ready() && backdropBlur_.reserve(device_, targetWidth_, targetHeight_) &&
-          backdropBlur_.apply(passCommandBuffer_, passTarget_, draw);
+      // A pass on the monitor queue uses the monitor queue's scratch (Task 4).
+      MetalBackdropBlur& blur = encodingOnMonitorQueue_ ? monitorBackdropBlur_ : backdropBlur_;
+      const bool ok = blur.ready() && blur.reserve(device_, targetWidth_, targetHeight_) &&
+          blur.apply(passCommandBuffer_, passTarget_, draw);
       if (!ok) backdropFailedThisFrame_ = true;
     }
     if (!split) return;
@@ -2964,6 +3076,14 @@ class MetalCompositor final : public ICompositor {
   id<MTLRenderPipelineState> overlayPipeline_ = nil;
   id<MTLSamplerState> sampler_ = nil;
   dispatch_semaphore_t inflight_ = dispatch_semaphore_create(3);
+  // Stage 2 Task 4 (render thread unless noted): the buffered monitor passes.
+  id<MTLCommandQueue> monitorQueue_ = nil;
+  dispatch_semaphore_t monitorInflight_ = dispatch_semaphore_create(compositor::kMetalMonitorInflight);
+  bool monitorsUnwaited_ = false;              // latched by render(): buffer enabled and not failed
+  std::uint64_t monitorPassesSkipped_ = 0;     // no in-flight slot free: nothing encoded
+  std::uint64_t renderThreadGpuWaits_ = 0;     // waitUntilCompleted + blocking semaphore waits (test observation)
+  // Completion handlers (any thread): monitor passes completed (test observation).
+  std::shared_ptr<std::atomic<uint64_t>> monitorPassesCompleted_ = std::make_shared<std::atomic<uint64_t>>(0);
   PassTarget program_;
   // macOS Program buffer (S3). Gate and depth latched by configureProgramBuffer.
   // programBuffer_ is written by prepareProgramBuffer (startup) and by the
@@ -3011,6 +3131,7 @@ class MetalCompositor final : public ICompositor {
   PassTarget multiview_;
   PassTarget preview_;
   PassTarget sourceSheet_;  // Sources Phase 2 (S6)
+  MonitorSurface multiviewSurface_, previewSurface_, sheetSurface_;  // Stage 2 Task 4
   // Canvas dims the draw helpers are currently pointed at (the program pass's
   // dims except inside a secondary pass, which saves/restores them).
   int targetWidth_ = 0;
@@ -3104,6 +3225,8 @@ class MetalCompositor final : public ICompositor {
   // its own strong device reference per request, so device_ order is moot.
   CoreTextOverlayRaster overlayRaster_;
   MetalBackdropBlur backdropBlur_;
+  MetalBackdropBlur monitorBackdropBlur_;  // Stage 2 Task 4: scratch for passes on monitorQueue_
+  bool encodingOnMonitorQueue_ = false;    // render thread: a monitor pass is encoding on monitorQueue_
   bool backdropFailedThisFrame_ = false;
   id<MTLCommandBuffer> passCommandBuffer_ = nil;  // set only inside renderPassInto
   id<MTLTexture> passTarget_ = nil;
@@ -3127,6 +3250,26 @@ MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor& composit
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& compositor) {
   auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
   return metal ? metal->stallQueueForTest() : std::function<void()>{};
+}
+
+std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->stallMonitorQueueForTest() : std::function<void()>{};
+}
+
+std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->renderThreadGpuWaitsForTest() : 0;
+}
+
+std::uint64_t metalMonitorPassesSkippedForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->monitorPassesSkippedForTest() : 0;
+}
+
+bool waitForMonitorPassesForTest(modules::ICompositor& compositor, std::uint64_t completed, int timeoutMs) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal && metal->waitForMonitorPassesForTest(completed, timeoutMs);
 }
 
 BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor& compositor) {
@@ -3216,6 +3359,10 @@ void setMetalTiledSourceUploadsForTest(bool) {}
 MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor&, const std::string&) { return {}; }
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor&) { return {}; }
 BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor&) { return {}; }
+std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor&) { return {}; }
+std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor&) { return 0; }
+std::uint64_t metalMonitorPassesSkippedForTest(modules::ICompositor&) { return 0; }
+bool waitForMonitorPassesForTest(modules::ICompositor&, std::uint64_t, int) { return false; }
 }  // namespace corevideo::compositor
 
 #endif  // !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_METAL
