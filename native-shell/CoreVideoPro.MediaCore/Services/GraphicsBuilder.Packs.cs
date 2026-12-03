@@ -18,8 +18,8 @@ public static partial class GraphicsBuilder
 {
     /// <summary>The style id for looks that are not in a pack (curated, imported, compatibility).</summary>
     public const string ClassicStyleId = "classic";
-    /// <summary>Spec 6.3 launch order; any other genre follows, by name.</summary>
-    public static IReadOnlyList<string> PackGenreOrder { get; } = ["news", "sports", "worship", "corporate", "esports", "talk", "minimal"];
+    /// <summary>Spec 6.3 launch order, then Studio Hour (Task 8.2, genre "studio"); any other genre follows, by name.</summary>
+    public static IReadOnlyList<string> PackGenreOrder { get; } = ["news", "sports", "worship", "corporate", "esports", "talk", "minimal", "studio"];
 
     /// <summary>Installed packs with at least one look for <paramref name="kind"/>, in launch order. Each pack's
     /// templates are its newest versions for that family, one-line before two-line before tagged, then by name.</summary>

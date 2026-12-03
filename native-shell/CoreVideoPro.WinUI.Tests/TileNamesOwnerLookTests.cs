@@ -71,7 +71,8 @@ public sealed class TileNamesOwnerLookTests
     }
 
     /// <summary>Which packs' compact plates fit the owner's wall (273.8 x 486.7 px tiles at the 1080 reference) above the 16 px name floor
-    /// once shrunk to fit (scale 154/256): the shell's view of the native rule, from the shipped templates.</summary>
+    /// once shrunk to fit (scale 154/256 for the 400 px plates; a plate that fits with its insets is drawn as designed, never upscaled):
+    /// the shell's view of the native rule, from the shipped templates.</summary>
     [Fact]
     public void OnTheOwnersWallEveryPackButCorporateClarityClearsTheNameFloor()
     {
@@ -81,12 +82,37 @@ public sealed class TileNamesOwnerLookTests
         {
             var compact = TemplateNode(Path.GetFileName(dir), "tile-name-compact");
             var width = (double)compact["bounds"]!["width"]!;
-            var scale = Math.Floor((tileWidth - 2 * inset) / width * 256) / 256;
+            var scale = Math.Min(1, Math.Floor((tileWidth - 2 * inset) / width * 256) / 256);
             var namePx = (double)compact["layers"]!.AsArray().First(l => (string?)l!["type"] == "text" && (string?)l["text"]?["field"] == "name")!["fontSize"]! * scale;
             verdicts[Path.GetFileName(dir)] = namePx;
         }
         Assert.Equal(["corporate-clarity"], verdicts.Where(v => v.Value < floor).Select(v => v.Key).ToArray());
         Assert.True(verdicts["talk-studio"] >= floor, $"talk-studio {verdicts["talk-studio"]} px");
         Assert.Equal(16.84, verdicts["talk-studio"], 2);
+        // Task 8.2: Studio Hour's 240 px compact plate fits this wall at its designed size, a 34 px name.
+        Assert.Equal(34, verdicts["studio-hour"], 2);
+    }
+
+    /// <summary>Task 8.2: a show whose guest and lower third rows use Studio Hour gets Studio Hour tile name plates (the show's look,
+    /// <see cref="GraphicsTileNames.ShowPack"/>), on the shipped catalog; both plates draw the name on a band.</summary>
+    [Fact]
+    public void AShowOnStudioHourLowerThirdsGetsStudioHourTilePlates()
+    {
+        var show = OwnerShow();
+        var playlist = show.Playlist.Select(r => r.Kind == GraphicsPlaylistRow.Guest ? r with { TemplateId = "studio-hour-lower-third-2-line", TemplateVersion = 1 } : r).ToArray();
+        var row = playlist.Single(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        var catalog = ShippedCatalog();
+        var pair = GraphicsTileNames.Templates(row, catalog, playlist);
+        Assert.Equal(("studio-hour-tile-name", "studio-hour-tile-name-compact", "studio-hour", GraphicsTileNames.LookShow), (pair.Full, pair.Compact, pair.Pack, pair.Look));
+        Assert.Equal("Following the show's look: Studio Hour", GraphicsTileNames.LookText(pair.Look, catalog.First(t => t.Pack?.Id == pair.Pack).Pack!.Name));
+        foreach (var file in new[] { "tile-name", "tile-name-compact" })
+        {
+            var layers = TemplateNode("studio-hour", file)["layers"]!.AsArray();
+            var nameIndex = layers.ToList().FindIndex(l => (string?)l!["type"] == "text" && (string?)l["text"]?["field"] == "name");
+            var name = layers[nameIndex]!;
+            Assert.Contains(layers.Take(nameIndex), l => (string?)l!["type"] == "rect" && (string?)l["fill"]?["token"] == GraphicsPalette.Surface &&
+                (double)l["x"]! <= (double)name["x"]! && (double)l["x"]! + (double)l["width"]! >= (double)name["x"]! + (double)name["width"]! &&
+                (double)l["y"]! <= (double)name["y"]! && (double)l["y"]! + (double)l["height"]! >= (double)name["y"]! + (double)name["height"]!);
+        }
     }
 }

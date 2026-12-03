@@ -81,7 +81,12 @@ been qualified again.
 
 ### Added
 
-- 
+- **Studio Hour, an eighth built-in look.** The look of the approved graphics rail mockup (owner ruling 2026-12-03), pickable like the
+  other seven packs: a two-line lower third (name on a paper bar with a blue edge, title in sky caps on ink), a headline, a centered
+  title, a logo, a LIVE bug, a sponsor card, a countdown, a Q&A question card, a crawl with a gold tag, and Tile names plates. Its compact
+  Tile names plate is 240 px wide, so on a narrow eight-person wall (273.8 px tiles) names draw at full size (34 px) instead of shrunk.
+  Three palettes (Blue, Gold, Red). Fonts: Barlow Condensed and Barlow (SIL Open Font License). A show whose lower thirds use Studio
+  Hour gets Studio Hour tile names.
 
 ### Changed
 

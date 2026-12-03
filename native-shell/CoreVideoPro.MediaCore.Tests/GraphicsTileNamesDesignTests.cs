@@ -7,7 +7,7 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class GraphicsTileNamesDesignTests
 {
-    private static readonly string[] Packs = ["corporate-clarity", "esports-neon", "minimal-line", "news-signal", "sports-kinetic", "talk-studio", "worship-grace"];
+    private static readonly string[] Packs = ["corporate-clarity", "esports-neon", "minimal-line", "news-signal", "sports-kinetic", "studio-hour", "talk-studio", "worship-grace"];
     private const string MinimalFull = "news-signal/tile-name";
     private const string MinimalCompact = "news-signal/tile-name-compact";
 

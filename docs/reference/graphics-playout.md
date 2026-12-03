@@ -1441,7 +1441,7 @@ it to a non-tile-name template (`GraphicsTileNamesEdits.SaveRefusal`), whatever 
 names row (rail EDIT, row menu "Edit design…", Manage, an `edit://` jump, or its chip under YOUR GRAPHICS) opens the Builder's
 **Tile names editor** (`GraphicsBuilder.TileNamesKind`, title "Edit tile names"; its kind tile is shown only then, never offered for a
 new graphic). Pure decisions are `GraphicsTileNamesLook`:
-- **Looks:** only the catalog's full tile name templates, one per pack, all seven at once (`GraphicsTileNamesLook.Looks`, via
+- **Looks:** only the catalog's full tile name templates, one per pack, all eight at once (Studio Hour last) (`GraphicsTileNamesLook.Looks`, via
   `TemplatesFor(TileNamesKind)`); ordinary Lower third / Title shelves no longer list tile name plates. Picking another pack keeps the
   plate's place, size and colour overrides. Nothing is refused after the fact (`TemplateRefusal`/`SaveRefusal` stay as backstops).
 - **Controls a plate honours:** colours by role (row `BrandOverrides` over the show palette; the core copies the palette to the compact);

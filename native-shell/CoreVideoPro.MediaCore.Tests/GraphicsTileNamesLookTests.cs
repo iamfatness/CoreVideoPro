@@ -10,8 +10,8 @@ namespace CoreVideoPro.MediaCore.Tests;
 /// role, position inside the tile, size, and motion. Nothing is refused after the fact.</summary>
 public sealed class GraphicsTileNamesLookTests
 {
-    private static readonly string[] Packs = ["news-signal", "sports-arena", "worship-grace", "corporate-clarity", "esports-neon", "talk-studio", "minimal-line"];
-    private static readonly string[] Genres = ["news", "sports", "worship", "corporate", "esports", "talk", "minimal"];
+    private static readonly string[] Packs = ["news-signal", "sports-arena", "worship-grace", "corporate-clarity", "esports-neon", "talk-studio", "minimal-line", "studio-hour"];
+    private static readonly string[] Genres = ["news", "sports", "worship", "corporate", "esports", "talk", "minimal", "studio"];
 
     private static NativeGraphicsTemplate Template(string id, string pack, string genre, string tileName = "", params string[] fields) => new() {
         TemplateId = id, TemplateVersion = 1, Name = id, Family = "lower-third", Runtime = "declarative", TileName = tileName,
@@ -49,14 +49,14 @@ public sealed class GraphicsTileNamesLookTests
         Assert.Same(kind, GraphicsBuilder.Kind(kind.Id));
 
         var looks = GraphicsBuilder.TemplatesFor(kind, state);
-        Assert.Equal(7, looks.Count);
+        Assert.Equal(8, looks.Count); // seven launch packs and Studio Hour (Task 8.2)
         Assert.All(looks, t => Assert.Equal("full", t.TileName));
         var packs = GraphicsBuilder.PacksFor(kind, state);
         Assert.Equal(Packs.Length, packs.Count);
         Assert.All(packs, p => Assert.Equal(p.Id + "-tile-name", Assert.Single(p.Templates).TemplateId));
         Assert.Empty(GraphicsBuilder.ClassicTemplatesFor(kind, state));
         Assert.Equal("news-signal-tile-name", GraphicsBuilder.DefaultLookFor(kind, state)!.TemplateId);
-        // The editor's own list (all seven cards at once, in launch order).
+        // The editor's own list (all eight cards at once, in launch order; Studio Hour last).
         Assert.Equal(Packs.Select(p => p + "-tile-name"), GraphicsTileNamesLook.Looks(state).Select(t => t.TemplateId));
     }
 

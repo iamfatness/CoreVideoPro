@@ -449,7 +449,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         }
     }
 
-    /// <summary>The seven packs' tile name plates (P4 Task 5): a full look and its compact pair each, shaped like the shipped ones.</summary>
+    /// <summary>The eight packs' tile name plates (P4 Task 5; Studio Hour, Task 8.2): a full look and its compact pair each, shaped like the shipped ones.</summary>
     private static NativeGraphicsTemplate[] TileNameFixture()
     {
         static NativeGraphicsTemplateField Text(string id, string value) => new() { Id = id, Type = "string", MaxLength = 128, Default = System.Text.Json.JsonSerializer.SerializeToElement(value) };
@@ -457,7 +457,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             new { id = "plate", type = "rect", fill = new { token = "brand.primary" } }, new { id = "accent", type = "rect", fill = new { token = "brand.accent" } },
             new { id = "name-label", type = "text", color = new { token = "brand.onPrimary" } }, new { id = "title-label", type = "text", color = new { token = "brand.onPrimaryMuted" } } });
         (string Id, string Name, string Genre)[] packs = [("news-signal", "News: Signal", "news"), ("sports-arena", "Sports: Arena", "sports"), ("worship-grace", "Worship: Grace", "worship"),
-            ("corporate-clarity", "Corporate: Clarity", "corporate"), ("esports-neon", "Esports: Neon", "esports"), ("talk-studio", "Talk: Studio", "talk"), ("minimal-line", "Minimal: Line", "minimal")];
+            ("corporate-clarity", "Corporate: Clarity", "corporate"), ("esports-neon", "Esports: Neon", "esports"), ("talk-studio", "Talk: Studio", "talk"), ("minimal-line", "Minimal: Line", "minimal"),
+            ("studio-hour", "Studio Hour", "studio")];
         return [.. packs.SelectMany(p => {
             var pack = new NativeGraphicsTemplatePack { Id = p.Id, Name = p.Name, Genre = p.Genre };
             var anchor = p.Genre == "worship" ? "lower-center" : "lower-left";
@@ -467,13 +468,13 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 Animations = new() { In = new() { Type = "fade", DurationMs = 200, Easing = "ease-out" }, Out = new() { Type = "fade", DurationMs = 140, Easing = "ease-in" } },
                 Fields = [Text("name", "Ada Otieno"), Text("title", "Head of Engineering")] };
             return new[] { full, full with { TemplateId = p.Id + "-tile-name-compact", Name = p.Name.Split(':')[0] + " tile name (compact)", TileName = "compact",
-                Bounds = System.Text.Json.JsonSerializer.SerializeToElement(new { width = 400, height = 52 }), Fields = [Text("name", "Ada Otieno")] } };
+                Bounds = System.Text.Json.JsonSerializer.SerializeToElement(p.Id == "studio-hour" ? new { width = 240, height = 50 } : new { width = 400, height = 52 }), Fields = [Text("name", "Ada Otieno")] } };
         })];
     }
 
     /// <summary>Owner requirement 2026-11-30 ("edit tile names and the look of those"): Edit on the Tile names row opens the Tile names editor
     /// through the same path as the rail's EDIT, the row menu's Edit design… and Manage (<see cref="StudioViewModel.OpenGraphicInDesign"/>). It lists
-    /// only the seven packs' tile name looks, offers colours, place in the tile, size and motion (no font, names list, Second line or Hides
+    /// only the eight packs' tile name looks, offers colours, place in the tile, size and motion (no font, names list, Second line or Hides
     /// after), and saving another pack's look keeps the row a Tile names row whose plates resolve that pack's full and compact templates.</summary>
     private static async Task CheckTileNamesEditorAsync(OverlaysPage page, StudioViewModel studio, List<string> checks, string directory)
     {
@@ -490,8 +491,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
             studio.OpenGraphicInDesign(tileRow.Id);
             await Eventually(() => Descendants(builder).OfType<TextBlock>().Any(t => t.Text == "Edit tile names" && t.ActualHeight > 0), "Edit on the Tile names row did not open the Tile names editor");
-            await Eventually(() => Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown) == 7, () =>
-                $"The Tile names editor shows {Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown)} looks, expected the 7 packs' tile name looks.");
+            await Eventually(() => Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown) == 8, () =>
+                $"The Tile names editor shows {Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown)} looks, expected the 8 packs' tile name looks.");
             var cards = Descendants(builder).OfType<GraphicsTemplateCard>().Where(Shown).ToArray();
             Require(cards.All(c => c.Template.TileName == "full"), "The Tile names editor lists a look that is not a tile name look: " + string.Join(", ", cards.Where(c => c.Template.TileName != "full").Select(c => c.Template.TemplateId)));
             Require(cards.Select(c => c.Template.Pack?.Id).Distinct().Count() == 7, "The Tile names editor does not list one look per pack");
@@ -541,7 +542,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(Descendants(builder).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.SavedNote), "The editor does not say how the saved look reaches the plates");
             Require(studio.GraphicsWorkspace.State?.Instances.Count == 0, "The Tile names editor created native instances.");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-tile-names-editor-saved.png"));
-            checks.Add("tile-names-editor: Edit on the Tile names row opens 'Edit tile names' with only the 7 packs' tile name looks, colours, place in the tile (6), size S/M/L and motion, and no names list, font, Second line, Safe area, Hides after or Save & Cue; picking News + Top right + L and saving keeps kind tileNames, id, slot, ties and hidden people, and the plates resolve news-signal-tile-name / news-signal-tile-name-compact");
+            checks.Add("tile-names-editor: Edit on the Tile names row opens 'Edit tile names' with only the 8 packs' tile name looks, colours, place in the tile (6), size S/M/L and motion, and no names list, font, Second line, Safe area, Hides after or Save & Cue; picking News + Top right + L and saving keeps kind tileNames, id, slot, ties and hidden people, and the plates resolve news-signal-tile-name / news-signal-tile-name-compact");
         } finally {
             await studio.GraphicsLibrary.SavePlaylistAsync(before);
             if (Descendants(page).OfType<GraphicsBuilderControl>().Single() is var b && Descendants(b).OfType<Button>().FirstOrDefault(x => x.Content?.ToString() == "New graphic") is { } fresh) Invoke(fresh);
