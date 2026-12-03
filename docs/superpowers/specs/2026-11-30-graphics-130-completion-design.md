@@ -57,6 +57,7 @@ A person alone or dominant on Program gets the full plate at the frame's lower-t
 
 - "Design tile names..." on the Tile names row (rail, Manage, look editor) opens the Designer on the plate. The full and compact versions are two linked designs, switched by a tab, both seeded from the current pack look.
 - The design must carry the tile-name contract: a `name` text variable (required), a `title` variable (optional), and a compact version that fits 90..180 px tall tiles. Saving refuses with a reason if the contract or the 64 MiB budget would break.
+- Size rule (owner defect 2026-12-02, round 2: shrink to fit): full when the tile is 180 px or taller and the full plate fits its width; else compact when the tile is 90 px or taller and the compact plate fits; else the compact plate scaled down uniformly to fit the width (its own raster, prepared once at that size), while the scaled name text stays at least 16 px at the 1080 reference (plate height at least 24 px for a design with no name text layer); else none ("too small"). Never upscaled. Details in `docs/reference/graphics-playout.md`, "Shrink to fit".
 - The row pins both designs. Every person's plate renders the pinned design with their name and title. The look editor's pack picker stays as "Start from a look".
 - On air, a design change follows the existing rule: Show again for a new design; colours and text follow Update.
 - Export/import (.cvpgraphics) carries the pinned designs.

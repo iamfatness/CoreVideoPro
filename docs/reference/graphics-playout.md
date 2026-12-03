@@ -2453,7 +2453,8 @@ system: every person on Program gets a plate, solo or multi-up, in one look with
 - **Everyone else (S13).** Each other person of 90 px or more is named inside their own picture, compact or full by its size, whether
   the plan is multi-up or not. So a full-frame host with one guest picture-in-picture names both: the host in the frame's lower
   third, the guest in their picture. A picture-in-picture over a full-frame share or clip is named inside it when the compact plate
-  fits. Under 90 px, or too narrow for the compact plate: none (`too-small`). Tile state `one-up` is gone.
+  fits, or shrunk to fit (see "Compact and too small"). Under 90 px, or too narrow even for the shrunk compact plate: none
+  (`too-small`). Tile state `one-up` is gone.
 - **Where (`placeSoloName`, `GraphicsInstances::placeSoloPlate`).** The full plate goes in the frame (the compact plate only if the
   full plate is wider than the safe width, which no shipped size is). It sits at the row's anchor (Top/Bottom x Left/Centre/Right) and
   Size, inset by the 5 % action-safe margin (`kTileNameSafeShare`: 96 x 54 px at 1080 lines, the default spot of an ordinary lower
@@ -2546,7 +2547,20 @@ in the row's `HiddenSourceIds` (bounded to the 64 most recent).
 so it never appears with a stale name.
 
 **Compact and too small.** In a multi-up tile the core picks the compact plate when the tile is under 180 px tall or the full plate does not fit the tile
-width (so a 12-up and 16-up are compact, a 9-up is full) and draws none under 90 px. A solo plate is the full plate. Placement is per frame in the core, so a swap of
+width (so a 12-up and 16-up are compact, a 9-up is full) and draws none under 90 px. A solo plate is the full plate.
+**Shrink to fit (round 2, owner defect 2026-12-02).** When neither the full nor the compact plate fits the tile's width at its designed size
+(`placeTileName`), the compact plate is scaled uniformly, width and height together, so its width plus 2 x inset fits; it is drawn at that
+scale, anchored as before. The scale is quantized down to 1/256 (`kTileNameScaleStep`), so one wall geometry is one raster. It is allowed only
+while the tile is at least 90 px tall and the scaled name text stays at least 16 px at the 1080 reference (`kTileNameScaledMinTextPx`: the
+compact design's name text layer font size, `Revision::nameTextPx`, times the row's Size and the scale); a design with no text layer bound to
+`name` needs the scaled plate height at least 24 px (`kTileNameScaledMinPlatePx`). Below that it stays `too-small`. Never stretched or
+upscaled; full and compact keep priority when they fit as they are. The variant is `compact-scaled` and the snapshot's `tile.scale` says by
+how much (absent for full and compact). The scaled copy (`GraphicsInstances::scaledCompact`) has its own content identity, so the compositor
+prepares its raster once at the scaled size and keeps it in its cache; the instance adopts that resource from the compositor's fact without
+publishing, and every later frame draws the same resource (no per-frame allocation; two cached copies per plate, for Program and Preview).
+Clip, step-aside, hold and fade rules are unchanged. The rail reads a scaled plate as "name on the tile". Example, the owner's CoreVideo
+Tiles 2 (8 people, 9:16, gutter 1.23 %, margin 4.32 %, 1920x1080): the Tiles grid is two rows of four, tiles 273.8 x 486.7 px; the
+minimal-line compact plate (400 x 52, 32 px name) fits at 154/256 = 0.6016, a 240.6 x 31.3 px plate with a 19.25 px name. Placement is per frame in the core, so a swap of
 two guests' tiles moves their plates. Names leave with the picture on any scene change; the 200 ms fade is only for joins and leaves
 inside one scene (a coordinator ruling, owner to confirm).
 
