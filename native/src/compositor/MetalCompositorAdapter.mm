@@ -219,6 +219,7 @@ class MetalCompositor final : public ICompositor {
       config.height = height;
       config.generation = generation;
       made = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
+      if (made) made->shareLogKeys(logKeys_);  // one host-sleep line per sleep, not per generation
     }
     {
       ProgramBufferLock guard(bufferMutex_);
@@ -295,7 +296,19 @@ class MetalCompositor final : public ICompositor {
       addCounters(d, (*it)->diagnosticsQuiet(), Generation::Older);
     addCounters(d, retiredTotals_, Generation::Older);
     if (!programBuffer_) d.telemetryMeasured = true;  // the counts above are measured; no slots exist
+    // Task 5: wake lateness is cumulative across generations like the counts
+    // (a resize never forgets a late wake). realtimePolicyApplied stays the
+    // current generation's: it describes the delivery thread running now.
+    compositor::MetalProgramBuffer::applyWakeLateness(d, wakeLatenessLocked());
     return d;
+  }
+
+  // bufferMutex_ held: every generation's wake lateness merged.
+  core::WakeLatenessStats wakeLatenessLocked() const {
+    core::WakeLatenessStats all = retiredWake_;
+    if (programBuffer_) all.merge(programBuffer_->wakeLateness());
+    for (const auto& retiring : retiring_) all.merge(retiring->wakeLateness());
+    return all;
   }
 
   // Terminal barrier, called after the render producer joined (never on the
@@ -796,6 +809,7 @@ class MetalCompositor final : public ICompositor {
       std::lock_guard<std::mutex> createGuard(createMutex_);
       if (shutdownBegun_) return;  // never create a generation nobody will use
       made = compositor::MetalProgramBuffer::create(device_, config, std::move(waiter), error);
+      if (made) made->shareLogKeys(logKeys_);
     }
     {
       std::lock_guard<std::mutex> guard(preparedMutex_);
@@ -835,8 +849,12 @@ class MetalCompositor final : public ICompositor {
       const std::size_t lostCount = old->lostAtStop(lost.data(), lost.size());
       const auto undecided = old->nextUndecidedSlot();
       const std::int64_t firstSlot = undecided ? *undecided : (lostCount > 0 ? lost[0].slot : -1);
+      // A host sleep the old generation observed (beginStop observes one it had
+      // not yet woken for) travels with the hand-over: its slots are HostSleep.
+      std::int64_t sleepFrom = 0, sleepTo = -1;
+      if (!old->hostSleepWindow(sleepFrom, sleepTo)) sleepTo = -1;
       next->inheritFromPredecessor(firstSlot, timed ? productionAnchorNs_ : lastTimedAnchorNs_, lost.data(),
-                                   lostCount, old->deliverySequenceEnd());
+                                   lostCount, old->deliverySequenceEnd(), sleepFrom, sleepTo);
     } else {
       ::corevideo::core::nativeLogf("[program-buffer-failure] stage=prepare generation=%llu slot=%lld error=%s\n",
                                     static_cast<unsigned long long>(programBufferGeneration_),
@@ -908,6 +926,7 @@ class MetalCompositor final : public ICompositor {
       addCounters(retiredTotals_, mine->diagnosticsQuiet(), Generation::Newer);  // final: its thread is joined
       const auto counters = mine->scheduleCounters();
       for (std::size_t i = 0; i < retiredMisses_.size(); ++i) retiredMisses_[i] += counters.misses[i];
+      retiredWake_.merge(mine->wakeLateness());  // final too
       for (auto it = retiring_.begin(); it != retiring_.end(); ++it) {
         if (it->get() == raw) {
           retiring_.erase(it);
@@ -925,8 +944,10 @@ class MetalCompositor final : public ICompositor {
 
   // Which generation `from` is relative to `into`. Counts simply add; the miss
   // records keep the OLDEST generation's first miss and the NEWEST one's latest
-  // miss (production slots run on across generations). realtimePolicyApplied,
-  // slotBytes and wake lateness stay `into`'s: they describe the current generation.
+  // miss (production slots run on across generations). realtimePolicyApplied
+  // and slotBytes stay `into`'s: they describe the current generation. Wake
+  // lateness is merged separately from the raw stats (wakeLatenessLocked), since
+  // a p99 cannot be added.
   enum class Generation { Older, Newer };
   static void addCounters(ProgramBufferDiagnostics& into, const ProgramBufferDiagnostics& from, Generation which) {
     into.produced += from.produced;
@@ -2895,6 +2916,10 @@ class MetalCompositor final : public ICompositor {
   ProgramBufferDiagnostics retiredTotals_;  // bufferMutex_: final counters of every retired generation
   // bufferMutex_: the retired generations' miss reasons (Task 7 reports them).
   std::array<std::uint64_t, static_cast<std::size_t>(core::ProgramMissReason::Count)> retiredMisses_{};
+  core::WakeLatenessStats retiredWake_;  // bufferMutex_: wake lateness of every retired generation
+  // Shared by every generation (set at creation, before its thread logs): one
+  // host-sleep line per sleep and one refused-policy line per process.
+  const std::shared_ptr<compositor::MetalProgramBuffer::LogKeys> logKeys_ = compositor::MetalProgramBuffer::makeLogKeys();
   std::vector<std::shared_ptr<compositor::MetalProgramBuffer>> retiredProgramBuffers_;  // startup re-prepare only
   // Resize (render thread unless noted).
   bool resizePending_ = false;
@@ -3061,6 +3086,20 @@ std::uint64_t MetalProgramBufferTestAccess::missesOf(modules::ICompositor& compo
   if (metal->programBuffer_) total += metal->programBuffer_->scheduleCounters().misses[index];
   for (const auto& retiring : metal->retiring_) total += retiring->scheduleCounters().misses[index];
   return total;
+}
+
+core::WakeLatenessStats MetalProgramBufferTestAccess::wakeLatenessOf(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  if (!metal) return {};
+  modules::ProgramBufferLock guard(metal->bufferMutex_);
+  return metal->wakeLatenessLocked();
+}
+
+core::WakeLatenessStats MetalProgramBufferTestAccess::retiredWakeLatenessOf(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  if (!metal) return {};
+  modules::ProgramBufferLock guard(metal->bufferMutex_);
+  return metal->retiredWake_;
 }
 
 void MetalProgramBufferTestAccess::addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,

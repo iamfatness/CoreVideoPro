@@ -252,7 +252,12 @@ enum DestinationStatusProjection {
         case "interrupted":
             var detail = progressAgeMs >= 0 ? "No media accepted for \(seconds(progressAgeMs)) s" : "Media stopped moving"
             if !retrying.isEmpty { detail += "; \(retrying)" }
-            return DestinationStatus(label: "Interrupted", tone: .warn, detail: detail + ".")
+            detail += "."
+            // The cause, when the core gave one: the supervisor's reason, else the
+            // sender's own last error (both already redacted by the core).
+            let cause = reason.isEmpty ? ((sender["lastError"] as? String) ?? "") : reason
+            if !cause.isEmpty { detail += " " + cause }
+            return DestinationStatus(label: "Interrupted", tone: .warn, detail: detail)
         case "failed":
             let error = (lifecycle?["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? (sender["lastError"] as? String) ?? reason

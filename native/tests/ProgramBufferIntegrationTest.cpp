@@ -465,8 +465,8 @@ TEST(ProgramBufferIntegration, DiagnosticsPublishMissReasonsAdditively) {
   ASSERT_NE(buffer->get("realtimePolicyApplied"), nullptr);
   EXPECT_TRUE(buffer->get("realtimePolicyApplied")->isBool());
   EXPECT_FALSE(buffer->get("realtimePolicyApplied")->asBool(true));
-  // Wake lateness is not measured yet (Task 5): published as null, never as a
-  // healthy-looking 0.
+  // Wake lateness not measured (no deadline wake yet, or no buffer since a
+  // failed preparation): published as null, never as a healthy-looking 0.
   const auto* wake = buffer->get("wakeLateness");
   ASSERT_NE(wake, nullptr);
   ASSERT_TRUE(wake->isObject());

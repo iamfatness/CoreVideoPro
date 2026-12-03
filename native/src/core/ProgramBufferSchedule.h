@@ -204,6 +204,14 @@ class ProgramBufferSchedule {
   // Outcome B (steady_clock stops in sleep): counts `slots` HostSleep underruns
   // now, without touching the timeline.
   void countUnskippedHostSleep(std::int64_t slots);
+  // The relabel window not yet passed by a decide (valid after stop() too, so
+  // a resize can hand it to the successor). False when none is pending.
+  bool pendingHostSleep(std::int64_t& fromNs, std::int64_t& toNs) const {
+    if (!hostSleepPending_) return false;
+    fromNs = hostSleepFromNs_;
+    toNs = hostSleepToNs_;
+    return true;
+  }
   // Resize (Task 6). After stop(), the slots this schedule will now never
   // decide although it had a stake in them, sorted by slot: every live ticket
   // still undecided at stop() (a frame lost to the stop: GenerationChange) and
