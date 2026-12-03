@@ -35,6 +35,13 @@ enum CoreCommands {
         ["type": "set-capture-audio-sync-offset", "payload": ["deviceId": deviceId, "offsetMs": offsetMs]]
     }
 
+    /// AUD-22. The core's guard text is "requires a bare Zoom participantId", so this
+    /// type is deliberately NOT in `payloadWrappedTypes` (the contract test matches
+    /// "requires a payload."). Positive delays the guest's audio, negative its video.
+    static func setZoomGuestAvSyncOffset(participantId: String, offsetMs: Int) -> JSONObject {
+        ["type": "set-zoom-guest-av-sync-offset", "payload": ["participantId": participantId, "offsetMs": offsetMs]]
+    }
+
     /// zoom-join is payload-wrapped. The duplicated keys are deliberate and
     /// match what the shell has always sent: the core and the engine have read
     /// different spellings over time, so both are supplied. `userZak` is added

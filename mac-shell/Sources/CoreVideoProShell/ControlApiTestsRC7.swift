@@ -32,7 +32,7 @@ extension ShellTests {
             ("control/rc7-scene-route-parse", testRC7SceneRouteParse),
             ("control/rc7-scene-routes", testRC7SceneRoutes),
             ("control/rc7-restore-starters", testRC7RestoreStarters),
-        ]
+        ] + controlRC7NdiCases
     }
 
     /// A JSON scalar as the control binder sees it (CFBoolean is a Bool, never 0/1).
@@ -288,7 +288,7 @@ extension ShellTests {
     }
 
     /// The Task 4 fixture: takeModel (Program s2, Preview s1) plus scene "two-up" whose
-    /// preset layers are two-up-layer-0 and two-up-layer-1; slots 1-10.
+    /// preset layers are two-up-layer-0 and two-up-layer-1; slots 1-16.
     @MainActor
     static func sceneRoutesModel() -> AppModel {
         let model = takeModel(FakeTakeCore())
@@ -309,10 +309,10 @@ extension ShellTests {
         expect(!refuse.isEmpty, "refuse vectors present")
         expectEqual(model.sceneLayerCandidates("two-up")?.map { $0.id }, ["two-up-layer-0", "two-up-layer-1"],
                     "fixture: two-up's route ids are its two layer ids")
-        expectEqual(model.slots.map(\.id), Array(1...10), "fixture: slots 1-10, slot 11 does not exist")
+        expectEqual(model.slots.map(\.id), Array(1...16), "fixture: slots 1-16, slot 17 does not exist")
         for vector in refuse {
             expectEqual(vector.given["routeIds"] as? [String], ["two-up-layer-0", "two-up-layer-1"], "\(vector.name): routeIds match the fixture")
-            expectEqual(vector.given["slots"] as? [Int], Array(1...10), "\(vector.name): slots match the fixture")
+            expectEqual(vector.given["slots"] as? [Int], Array(1...16), "\(vector.name): slots match the fixture")
         }
         func layers() -> [SceneLayer] { model.scenes.first { $0.id == "two-up" }?.layers ?? [] }
 
@@ -339,8 +339,8 @@ extension ShellTests {
         expectEqual(layers().map(\.slotId), [1, 4], "route.set writes only its layer")
         expectEqual(invoke(surface, "scene.cueWithRoutes", ["two-up", #"{"two-up-layer-1":null}"#]), .appliedPreview("two-up"), "null route")
         expectEqual(layers().map(\.slotId), [1, nil], "null clears the layer to the active speaker")
-        expectEqual(invoke(surface, "scene.route.set", ["two-up", "two-up-layer-0", 11]),
-                    .fail("Unknown Show Input slot 11 for route 'two-up-layer-0'."), "route.set: unknown slot (same Refuse)")
+        expectEqual(invoke(surface, "scene.route.set", ["two-up", "two-up-layer-0", 17]),
+                    .fail("Unknown Show Input slot 17 for route 'two-up-layer-0'."), "route.set: unknown slot (same Refuse)")
         expectEqual(layers().map(\.slotId), [1, nil], "a refused route.set changes nothing")
 
         // A parse refusal changes nothing either.

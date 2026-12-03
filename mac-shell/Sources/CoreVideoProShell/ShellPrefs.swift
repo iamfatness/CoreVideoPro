@@ -111,7 +111,11 @@ struct PersistedSlotPolicy: Codable, Equatable {
 }
 
 struct ShellPrefs: Codable, Equatable {
-    var version = 1
+    /// v2 (owner ruling 2026-11-13, Windows preferences v18): Show Inputs hold 16. A saved
+    /// multiview tile count of exactly 10 (the old "every input on the wall") moves once to
+    /// 16 (ProductionSettings.restoreProductionSettings). A file with no `version` reads as 1.
+    static let currentVersion = 2
+    var version = ShellPrefs.currentVersion
     var joinMeetingId = ""
     var displayName = "CoreVideo Pro (mac)"
     var monitorEnabled = false
