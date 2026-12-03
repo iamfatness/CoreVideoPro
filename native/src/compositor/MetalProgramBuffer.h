@@ -15,7 +15,34 @@
 //   destructor (displaced frames go to a fixed graveyard ring that the render
 //   thread and take() drain).
 // - consumer: take / latest.
-// - Metal completion handlers: gpuCompleted + ready.
+// - Metal completion handlers: gpuCompleted + ready. They hold
+//   shared_ptr<Shared>, never the buffer, so a handler that runs after the
+//   buffer is destroyed touches no freed memory.
+//
+// Resize (Task 6): the Metal compositor replaces a buffer whose slot size no
+// longer matches with a new generation prepared off the render thread. The new
+// generation inherits the old one's undecided slots (lostAtStop /
+// inheritFromPredecessor), the consumer still receives every frame the old one
+// delivered (drainDeliveredRefs), and a failure in the old generation fails the new
+// one. If the PREPARATION fails, there is no new generation: the Program
+// buffer is failed, and the slots lost in the preparation window (refused as
+// GenerationChange but not yet decided) are never counted as misses, because
+// after a failure nothing is counted (spec 6.11). Their refusals stay counted.
+//
+// Failure (Task 6): a command buffer whose status is not Completed, or the 2 s
+// watchdog, fails the buffer for good: activeFrames 0, status "failed", every
+// admission refused, no automatic rebuild. One line names it,
+// `[program-buffer-failure] stage=gpu-error|gpu-timeout generation=N slot=S`,
+// emitted by the first non-delivery thread that observes the failure (a
+// completion handler, beginFrame, take, diagnostics or finishStop), never by
+// the delivery thread.
+//
+// Telemetry (Task 7): diagnostics() also carries the schedule's per-reason miss
+// counts, the first / latest miss (slot + camelCase reason), and slotBytes
+// (width x height x 4 x slot count). realtimePolicyApplied is false: the
+// delivery thread asks only for QoS user-interactive. Wake lateness is not
+// measured (wakeLatenessMeasured false) until Task 5's waiter measures it. The
+// adapter adds these across generations (MetalCompositor::addCounters).
 //
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
@@ -31,6 +58,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/ProgramBufferSchedule.h"
 #include "core/ProgramDeliveryClock.h"
@@ -69,9 +97,10 @@ class MetalProgramBuffer {
                                                     std::unique_ptr<core::IProgramDeliveryWaiter> waiter,
                                                     std::string& error);
   // BLOCKS: runs stop(), which joins the delivery thread (up to one 20 ms
-  // waiter cap, and from Task 6 up to 2 s for in-flight command buffers).
-  // Never drop the last reference on the render thread or under coreMutex
-  // (Task 4): call beginStop() there and release the buffer elsewhere.
+  // waiter cap) and waits up to 2 s for in-flight command buffers. Never drop
+  // the last reference on the render thread or under coreMutex (Task 4): call
+  // beginStop() there and release the buffer elsewhere. Once finishStop() has
+  // returned, the destructor no longer blocks.
   ~MetalProgramBuffer();
   MetalProgramBuffer(const MetalProgramBuffer&) = delete;
   MetalProgramBuffer& operator=(const MetalProgramBuffer&) = delete;
@@ -82,6 +111,60 @@ class MetalProgramBuffer {
   // The buffer never edits the frame's content afterwards.
   void commitFrame(const Slot& slot, id<MTLCommandBuffer> commandBuffer, modules::ProgramFrame frame);
   void abandonFrame(const Slot& slot);
+  // Resize (Task 6), render thread, never blocks: the render for this slot went
+  // to program_ because a new generation is being prepared. Counted as a
+  // GenerationChange refusal (and, at its deadline, a GenerationChange miss).
+  void refuseSlot(std::int64_t productionSlot);
+  // Resize, on the REPLACEMENT before its first admission: it takes over the
+  // slots its stopped predecessor will never decide (the predecessor's
+  // lostAtStop(), see ProgramBufferSchedule::inheritLostSlots), starting its
+  // timeline at firstSlot, and continues its delivery sequence, so
+  // deliverySequence never restarts across generations.
+  void inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs, const core::ProgramLostSlot* lost,
+                              std::size_t lostCount, std::uint64_t deliverySequenceBase);
+  // After beginStop(): the slots this buffer will never decide but had a stake in.
+  std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
+  // After finishStop(): the command buffers it gave up waiting for (0 if none).
+  int quarantinedAtStop() const;
+  // A delivered frame BY REFERENCE, with its delivery stamps. Moving one never
+  // copies or destroys a frame, so it may be moved under any lock; stamp()
+  // (the copy) and the reference's destruction belong outside every lock.
+  struct DeliveredRef {
+    std::shared_ptr<const modules::ProgramFrame> frame;
+    std::shared_ptr<const void> owner;  // becomes gpuOwner: keeps the slots alive
+    std::uint64_t deliverySequence = 0;
+    std::int64_t deliveredAt100ns = 0;
+    std::int64_t timelineTimestamp100ns = 0;
+    std::int64_t productionSlot = -1;
+    std::int64_t productionAnchorNs = 0;
+    bool valid() const { return frame != nullptr; }
+  };
+  // The copy take()/latest() hand out: the frame's content plus its stamps.
+  static void stamp(modules::ProgramFrame& out, const DeliveredRef& ref);
+  // Non-blocking FIFO pop by reference (moves only; destroys no frame). False if empty.
+  bool takeRef(DeliveredRef& out);
+  // After finishStop(): appends every frame still in the delivered FIFO
+  // (delivered and counted, never taken), oldest first, by reference (moves
+  // only; reserve deliveredFifoCapacity(depth) first and nothing allocates).
+  // Lets a resize hand them to the consumer instead of discarding them.
+  std::size_t drainDeliveredRefs(std::vector<DeliveredRef>& out);
+  // diagnostics() without emitting a pending failure line (safe under a caller's lock).
+  modules::ProgramBufferDiagnostics diagnosticsQuiet() const;
+  // Emits a pending failure line now (any thread but the delivery thread).
+  void flushFailureLog();
+  // The first slot this buffer has not decided (nullopt before its timeline
+  // exists). Final once beginStop() has returned.
+  std::optional<std::int64_t> nextUndecidedSlot() const;
+  // The base plus every delivery decided so far. Final once beginStop() has returned.
+  std::uint64_t deliverySequenceEnd() const;
+  core::ProgramScheduleCounters scheduleCounters() const;
+  bool failed() const;
+  core::ProgramFailure failure() const;
+  // Resize: a retired generation of this Program failed after the swap (a GPU
+  // error in a frame still in flight). The failure carries over to this one,
+  // so a resize never recovers from it silently. Not from the delivery thread.
+  void failFromPredecessor(core::ProgramFailure reason);
+  std::uint64_t generation() const { return config_.generation; }
 
   // Newest delivered frame, stamped like take(). False before the first delivery.
   bool latest(modules::ProgramFrame& out) const;
@@ -91,8 +174,11 @@ class MetalProgramBuffer {
 
   // Non-blocking; safe on the render thread under coreMutex.
   void beginStop();
-  // Blocking: joins the delivery thread. Never call it on the render thread.
-  // Safe to call from several threads; later callers return once joined.
+  // Blocking: joins the delivery thread, then waits up to 2 s (real time) for
+  // command buffers still in flight. Any left after that are quarantined
+  // (their slots are never reused; this buffer is stopped anyway) and logged
+  // once as `[program-buffer] stop quarantined=K`. Never call it on the render
+  // thread. Safe to call from several threads; later callers return once done.
   void finishStop();
   // beginStop(); finishStop(). Idempotent.
   void stop();

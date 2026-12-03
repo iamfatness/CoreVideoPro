@@ -1,11 +1,28 @@
 #include "core/ProgramBufferSchedule.h"
 
+#include <algorithm>
 #include <cassert>
 #include <stdexcept>
 
 namespace corevideo::core {
 
 int normalizeProgramBufferDepth(int requested) { return requested == 2 ? 2 : 3; }
+
+const char* programMissReasonName(ProgramMissReason reason) {
+  switch (reason) {
+    case ProgramMissReason::NeverProduced: return "neverProduced";
+    case ProgramMissReason::GpuLate: return "gpuLate";
+    case ProgramMissReason::CompletionPending: return "completionPending";
+    case ProgramMissReason::PreparationLate: return "preparationLate";
+    case ProgramMissReason::PublicationLate: return "publicationLate";
+    case ProgramMissReason::NoCapacity: return "noCapacity";
+    case ProgramMissReason::GenerationChange: return "generationChange";
+    case ProgramMissReason::HostSleep: return "hostSleep";
+    case ProgramMissReason::Failed: return "failed";
+    case ProgramMissReason::Count: break;
+  }
+  return "unknown";
+}
 
 namespace {
 constexpr int kMaxCapacity = 64;
@@ -23,6 +40,7 @@ ProgramBufferSchedule::ProgramBufferSchedule(int depth, int capacity)
     throw std::invalid_argument("ProgramBufferSchedule: capacity out of range");
   tickets_.resize(static_cast<std::size_t>(capacity));
   refused_.resize(static_cast<std::size_t>(capacity));
+  undecidedAtStop_.reserve(static_cast<std::size_t>(capacity));
 }
 
 ProgramBufferSchedule::Ticket* ProgramBufferSchedule::lookup(const ProgramTicket& t) {
@@ -256,11 +274,21 @@ void ProgramBufferSchedule::failTicket(Ticket* ticket, ProgramFailure reason, st
     noteMissRecords(record, record);
   }
   failure_ = reason;
+  failureSlot_ = ticket ? ticket->slot : -1;
   retireUndecided();
 }
 
 void ProgramBufferSchedule::stop() {
   if (stopped_) return;
+  // Resize hand-over (lostAtStop): the frames this stop abandons.
+  if (counting()) {
+    for (const auto& ticket : tickets_) {
+      if (ticket.slotDecided) continue;
+      if (ticket.state == State::Admitted || ticket.state == State::Submitted ||
+          ticket.state == State::GpuComplete || ticket.state == State::Ready)
+        undecidedAtStop_.push_back(ticket.slot);
+    }
+  }
   stopped_ = true;
   retireUndecided();
 }
@@ -291,6 +319,28 @@ void ProgramBufferSchedule::refuse(std::int64_t productionSlot, ProgramAdmitRefu
   if (reason != ProgramAdmitRefusal::GenerationChange || !counting()) return;
   refuseAdmission(reason, true);
   rememberRefusedSlot(productionSlot, ProgramMissReason::GenerationChange);
+}
+
+std::size_t ProgramBufferSchedule::lostAtStop(ProgramLostSlot* out, std::size_t max) const {
+  if (!stopped_ || !out) return 0;
+  std::size_t n = 0;
+  const auto ahead = [&](std::int64_t slot) { return slot >= 0 && (!timeline_ || !timeline_->isExpired(slot)); };
+  for (const auto slot : undecidedAtStop_)
+    if (ahead(slot) && n < max) out[n++] = ProgramLostSlot{slot, ProgramMissReason::GenerationChange};
+  for (const auto& entry : refused_)
+    if (ahead(entry.slot) && n < max) out[n++] = ProgramLostSlot{entry.slot, entry.reason};
+  std::sort(out, out + n, [](const ProgramLostSlot& a, const ProgramLostSlot& b) { return a.slot < b.slot; });
+  return n;
+}
+
+void ProgramBufferSchedule::inheritLostSlots(std::int64_t firstSlot, std::int64_t anchorNs,
+                                             const ProgramLostSlot* slots, std::size_t count) {
+  if (firstSlot < 0 || anchorNs <= 0 || !counting()) return;
+  if (!timeline_) timeline_.emplace(depth_, anchorNs, firstSlot);
+  const std::size_t from = count > static_cast<std::size_t>(capacity_) ? count - static_cast<std::size_t>(capacity_) : 0;
+  for (std::size_t i = from; i < count; ++i)
+    if (slots[i].slot >= firstSlot && !timeline_->isExpired(slots[i].slot))
+      rememberRefusedSlot(slots[i].slot, slots[i].reason);
 }
 
 void ProgramBufferSchedule::relabelHostSleep(std::int64_t fromNs, std::int64_t toNs) {
@@ -517,6 +567,11 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
 std::optional<std::int64_t> ProgramBufferSchedule::nextDeadlineNs() const {
   if (!timeline_) return std::nullopt;
   return timeline_->nextDeadlineNs();
+}
+
+std::optional<std::int64_t> ProgramBufferSchedule::nextUndecidedSlot() const {
+  if (!timeline_) return std::nullopt;
+  return timeline_->nextSlot();
 }
 
 std::int64_t ProgramBufferSchedule::slotDeadlineNs(std::int64_t slot) const {

@@ -89,6 +89,81 @@ enum MonitorOutputDevices {
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// The UID of the system default output device (what an empty monitor
+    /// device id opens). nil when CoreAudio cannot say. Read-only.
+    static func defaultOutputUID() -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
+                                         &address, 0, nil, &size, &id) == noErr,
+              id != 0, let uid = stringProperty(id, kAudioDevicePropertyDeviceUID), !uid.isEmpty
+        else { return nil }
+        return uid
+    }
+
+    /// Calls `onChange` on the main queue whenever the system default output changes.
+    /// Installed once per process.
+    static func watchDefaultOutput(_ onChange: @escaping () -> Void) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                            &address, DispatchQueue.main) { _, _ in onChange() }
+    }
+
+    /// Whether the device with this UID is a loopback (virtual) device, read
+    /// from its Core Audio transport type; an aggregate / multi-output device
+    /// is judged by its sub-devices. `.unknown` when it cannot be read.
+    static func auditionDeviceKind(uid: String) -> AuditionDeviceKind {
+        kind(ofUID: uid, depth: 0)
+    }
+
+    private static func kind(ofUID uid: String, depth: Int) -> AuditionDeviceKind {
+        guard depth < 3, let id = deviceID(forUID: uid) else { return .unknown }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var transport = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let transportType: UInt32? = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr
+            ? transport : nil
+        var subs: [AuditionDeviceKind] = []
+        if transportType == kAudioDeviceTransportTypeAggregate || transportType == kAudioDeviceTransportTypeAutoAggregate {
+            var listAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioAggregateDevicePropertyFullSubDeviceList,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            var list: Unmanaged<CFArray>?
+            var listSize = UInt32(MemoryLayout<Unmanaged<CFArray>?>.size)
+            if AudioObjectGetPropertyData(id, &listAddress, 0, nil, &listSize, &list) == noErr, let list {
+                let uids = (list.takeRetainedValue() as? [String]) ?? []
+                subs = uids.map { kind(ofUID: $0, depth: depth + 1) }
+            }
+        }
+        return AuditionDeviceKind.classify(transportType: transportType, subDevices: subs)
+    }
+
+    private static func deviceID(forUID uid: String) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var cfUID = uid as CFString
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafePointer(to: &cfUID) { qualifier in
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                       UInt32(MemoryLayout<CFString>.size), qualifier, &size, &id)
+        }
+        return status == noErr && id != 0 ? id : nil
+    }
+
     /// Calls `onChange` on the main queue whenever a device is added or
     /// removed (an interface unplugged mid-show). Installed once per process.
     static func watch(_ onChange: @escaping () -> Void) {
@@ -174,6 +249,8 @@ extension AppModel {
         }
         let after = monitorDeviceTarget()
         if after.deviceId != before.deviceId { setMonitor(enabled: monitorEnabled, volume: monitorVolume) }
+        invalidateAuditionDeviceCache()
+        refreshAudition()   // the fallback output may be the local audio source's device
     }
 
     func refreshMonitorOutputDevices() {

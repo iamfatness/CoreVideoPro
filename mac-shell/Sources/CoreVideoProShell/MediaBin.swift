@@ -26,6 +26,11 @@ struct MediaAsset: Identifiable, Equatable {
         return ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"].contains(ext)
     }
 
+    /// The file extension is one of `MediaBin.audioExtensions` (an audio bed: sound, no picture).
+    var isAudioOnly: Bool {
+        MediaBin.audioExtensions.contains((filePath as NSString).pathExtension.lowercased())
+    }
+
     /// Windows MediaAsset.SupportsPlayback (ProductionModels.cs): anything that is not a still.
     var supportsPlayback: Bool { !isStillImage }
 

@@ -85,6 +85,16 @@ bool isStillImagePath(const std::string& path);
 // PNG logos under "lower-third" groups, so kind alone is not trustworthy.
 bool isStillImageMediaAsset(const std::string& mediaAssetKind, const std::string& mediaAssetPath);
 
+// A media asset is AUDIO-ONLY (an audio bed: sound, no picture) when its kind is
+// "audio-bed" OR its path carries one of the audio extensions both shells' bins
+// classify as a bed (.wav/.mp3/.aac/.m4a: Mac MediaBin.audioExtensions, Windows
+// MediaBinClassifier.AudioExtensions). Decided from the wire alone, so it holds
+// before the decoder has opened the file and when the file cannot be opened at
+// all. MediaCore's plan build turns such a layer into a transparent sourceless
+// fill: an audio bed never draws on Program in any state (no warming slate, no
+// failed slate); a failure is reported through the decoder's warnings.
+bool isAudioOnlyMediaAsset(const std::string& mediaAssetKind, const std::string& mediaAssetPath);
+
 class StillMediaFrameCache {
  public:
   // Decoded stills larger than program max are downscaled during decode (a

@@ -764,3 +764,109 @@ TEST(ProgramBufferSchedule, AnEarlyReadyAfterTheDeadlineKeepsItsTimeThroughSubmi
   ASSERT_EQ(d.kind, K::Miss);
   EXPECT_EQ(d.reason, ProgramMissReason::PreparationLate);
 }
+
+// Task 6 (resize): a replacement buffer takes over the slots its stopped
+// predecessor never decided. Each is counted once, by the replacement, under
+// the reason it was lost for; the refusals were already counted by the old buffer.
+TEST(ProgramBufferSchedule, InheritedSlotsKeepTheReasonTheyWereLostFor) {
+  ProgramBufferSchedule s(3, 8);
+  const ProgramLostSlot lost[] = {{2, ProgramMissReason::GenerationChange}, {4, ProgramMissReason::NoCapacity}};
+  s.inheritLostSlots(2, 1000, lost, 2);
+  ASSERT_TRUE(s.nextUndecidedSlot().has_value());
+  EXPECT_EQ(*s.nextUndecidedSlot(), 2);
+  readyAt(s, 5, 1);
+  auto d = s.decide(83'334'334, 1);  // deadline of slot 2
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::GenerationChange);
+  d = s.decide(100'001'000, 1);  // slot 3: never offered (a render overrun)
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::NeverProduced);
+  d = s.decide(116'667'667, 1);  // slot 4
+  ASSERT_EQ(d.kind, K::Miss);
+  EXPECT_EQ(d.reason, ProgramMissReason::NoCapacity);
+  d = s.decide(133'334'334, 1);  // slot 5
+  ASSERT_EQ(d.kind, K::Deliver);
+  const auto c = s.counters();
+  EXPECT_EQ(c.misses[r(ProgramMissReason::GenerationChange)], 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NeverProduced)], 1u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NoCapacity)], 1u);
+  EXPECT_EQ(c.underruns, 3u);
+  EXPECT_EQ(c.refusals[a(ProgramAdmitRefusal::GenerationChange)], 0u) << "the old buffer counted the refusals";
+  EXPECT_EQ(c.overflows, 0u);
+}
+TEST(ProgramBufferSchedule, LostAtStopListsUndecidedFramesAndRefusalsAheadButNotSkippedSlots) {
+  ProgramBufferSchedule s(3, 8);
+  readyAt(s, 0, 1);
+  ASSERT_EQ(s.decide(50'001'000, 1).kind, K::Deliver);   // slot 0 delivered: not lost
+  const auto t1 = s.admit(1, 1000).ticket;                // admitted, undecided: lost to the stop
+  s.submitted(t1, 2, 0);
+  s.refuse(2, ProgramAdmitRefusal::GenerationChange);     // refused, ahead: lost
+  // slot 3 never offered: not listed
+  s.refuse(4, ProgramAdmitRefusal::GenerationChange);
+  ProgramLostSlot out[16];
+  EXPECT_EQ(s.lostAtStop(out, 16), 0u) << "nothing is lost before stop()";
+  s.stop();
+  const auto n = s.lostAtStop(out, 16);
+  ASSERT_EQ(n, 3u);
+  EXPECT_EQ(out[0].slot, 1); EXPECT_EQ(out[0].reason, ProgramMissReason::GenerationChange);
+  EXPECT_EQ(out[1].slot, 2); EXPECT_EQ(out[1].reason, ProgramMissReason::GenerationChange);
+  EXPECT_EQ(out[2].slot, 4); EXPECT_EQ(out[2].reason, ProgramMissReason::GenerationChange);
+}
+TEST(ProgramBufferSchedule, InheritingFromNoSlotLeavesTheTimelineToTheFirstAdmission) {
+  ProgramBufferSchedule s(3, 8);
+  s.inheritLostSlots(-1, 1000, nullptr, 0);
+  EXPECT_FALSE(s.nextUndecidedSlot().has_value());
+  readyAt(s, 5, 1);
+  EXPECT_EQ(*s.nextUndecidedSlot(), 5);
+}
+TEST(ProgramBufferSchedule, NextUndecidedSlotFollowsTheTimeline) {
+  ProgramBufferSchedule s(3, 8);
+  EXPECT_FALSE(s.nextUndecidedSlot().has_value());
+  readyAt(s, 0, 1);
+  EXPECT_EQ(*s.nextUndecidedSlot(), 0);
+  const auto d = s.decide(50'001'000, 1);
+  ASSERT_EQ(d.kind, K::Deliver);
+  EXPECT_EQ(*s.nextUndecidedSlot(), 1);
+}
+TEST(ProgramBufferSchedule, FailureSlotNamesTheTicketThatFailedFirst) {
+  {
+    ProgramBufferSchedule s(3, 8);
+    EXPECT_EQ(s.failureSlot(), -1);
+    const auto t0 = s.admit(0, 1000).ticket;
+    const auto t1 = s.admit(1, 1000).ticket;
+    s.submitted(t0, 1, 0);
+    s.submitted(t1, 2, 0);
+    s.gpuCompleted(t1, 10, false);
+    s.gpuCompleted(t0, 11, false);  // the first failure wins
+    EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+    EXPECT_EQ(s.failureSlot(), 1);
+  }
+  {
+    ProgramBufferSchedule s(3, 8);
+    const auto t = s.admit(0, 1000).ticket;
+    s.submitted(t, 1, 5);
+    EXPECT_TRUE(s.checkWatchdog(5 + kProgramGpuWatchdogNs));
+    EXPECT_EQ(s.failure(), ProgramFailure::GpuTimeout);
+    EXPECT_EQ(s.failureSlot(), 0);
+  }
+  {
+    ProgramBufferSchedule s(3, 8);
+    s.fail(ProgramFailure::Internal, 0);
+    EXPECT_EQ(s.failureSlot(), -1);
+  }
+}
+
+// Task 7: the snapshot's reason strings are exactly these camelCase names, one
+// per reason (literals, not read back from the code under test).
+TEST(ProgramBufferSchedule, MissReasonNamesAreTheSnapshotsCamelCaseNames) {
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::NeverProduced), "neverProduced");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::GpuLate), "gpuLate");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::CompletionPending), "completionPending");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::PreparationLate), "preparationLate");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::PublicationLate), "publicationLate");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::NoCapacity), "noCapacity");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::GenerationChange), "generationChange");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::HostSleep), "hostSleep");
+  EXPECT_STREQ(programMissReasonName(ProgramMissReason::Failed), "failed");
+  EXPECT_EQ(static_cast<int>(ProgramMissReason::Count), 9) << "a new reason needs a name and a snapshot key";
+}

@@ -588,6 +588,7 @@ final class AppModel: ObservableObject {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
             if selectedTab != oldValue { updateSourcePreviewDemand() }
+            if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
             if oldValue == .comms, selectedTab != .comms { releaseCommsKeys() }
@@ -627,6 +628,33 @@ final class AppModel: ObservableObject {
     /// The selection's play flag: the core's row when the clip is on Program, the
     /// local audition otherwise.
     @Published private(set) var selectedMediaPlaying = false
+    /// Audition sound (C16a IO-7): on by default, session state, never persisted.
+    @Published var auditionSoundOn = true
+    /// The one local player. Under the harness it is a silent stand-in: a test must
+    /// never play sound on the operator's speakers.
+    let audition = MediaAuditionEngine(makeOutput: ShellHarness.isActive
+        ? { _ in NullAuditionOutput() } : MediaAuditionEngine.avPlayerOutput)
+    /// Test seams for what Core Audio would say.
+    var defaultOutputUIDForTesting: (() -> String?)? { didSet { invalidateAuditionDeviceCache() } }
+    var deviceKindForTesting: ((String) -> AuditionDeviceKind)? { didSet { invalidateAuditionDeviceCache() } }
+    /// What Core Audio said, until a device change invalidates it (the HAL is not read per snapshot).
+    private var auditionDefaultUIDCache: String??
+    private var auditionKindCache: [String: AuditionDeviceKind] = [:]
+    /// Computed by refreshAudition only; views read this, never the HAL.
+    @Published private(set) var auditionAudibility = AuditionAudibility(
+        audible: false, deviceUID: nil, volume: 0, reason: nil, routeLabel: "")
+    /// Space on the Media tab (installed only while that tab is selected).
+    let mediaKeys = TransportHotkeyMonitor()
+
+    init() {
+        audition.onEnded = { [weak self] in self?.auditionEnded() }
+        // The player is pinned to a resolved UID, so the system default moving must re-run the policy NOW.
+        if !ShellHarness.isActive {
+            MonitorOutputDevices.watchDefaultOutput { [weak self] in
+                MainActor.assumeIsolated { self?.defaultOutputDeviceChanged() }
+            }
+        }
+    }
     /// The live set, the only bin-wide play-state scalar (rows read it).
     @Published private(set) var mediaLiveSignature = ""
     private var lastSelectedTransportState: String?
@@ -2548,6 +2576,7 @@ final class AppModel: ObservableObject {
             }
             masteringRideDb = (mix["masteringRideDb"] as? NSNumber)?.doubleValue ?? 0
         }
+        refreshAudition()   // after the media read model and the monitorFeedbackRisk read
         if let matrix = snapshot["audioRoutingMatrix"] as? JSONObject {
             applyRoutingSnapshot(matrix)
         }
@@ -4489,7 +4518,10 @@ final class AppModel: ObservableObject {
             programSceneId = taken
         }
         let attemptedProgramRoutes = buildRoutes(for: taken, isProgram: true)
-        if !keepProgram { promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attemptedProgramRoutes) }
+        if !keepProgram {
+            promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attemptedProgramRoutes)
+            refreshAudition()   // a clip that just entered Program is muted before the sync is sent
+        }
         let mediaAfterTake = captureMediaSelection()
         let expectedPreview = keepProgram ? previousPreview : previousProgram
         // The #286 rollback, whole: false (nothing restored) when newer edits landed.
@@ -5964,6 +5996,7 @@ final class AppModel: ObservableObject {
         let mediaSlotsBefore = slots.filter { $0.kind == "media" }
         refreshSlotHealth()
         if slots.filter({ $0.kind == "media" }) != mediaSlotsBefore { recomputeFromSlots() }
+        refreshAudition()
         mediaDurationProbeGeneration += 1
         let generation = mediaDurationProbeGeneration
         let unprobed = mediaAssets.filter { $0.supportsPlayback && $0.durationMs == nil }
@@ -6003,6 +6036,7 @@ final class AppModel: ObservableObject {
         mediaStatus = result.imported.count == 1
             ? "\(first.name) imported and selected"
             : "\(result.imported.count) media assets imported"
+        refreshAudition()
     }
 
     /// Windows SelectMediaAsset: a selection only. It never pauses or plays anything.
@@ -6014,6 +6048,7 @@ final class AppModel: ObservableObject {
         selectedMediaPlaying = asset.supportsPlayback && MediaRoutePlayback.isPlayingOnAir(asset.id, rows: mediaSources)
         mediaStatus = "\(asset.name) ready to cue or audition"
         syncScenes()   // the selection rides the batch as set-media-playback
+        refreshAudition()
     }
 
     // ── the media selection across a Take ────────────────────────────────────
@@ -6051,6 +6086,7 @@ final class AppModel: ObservableObject {
         selectedAssetId = state.assetId ?? ""
         selectedMediaPlaying = state.playing
         mediaStatus = state.status
+        refreshAudition()
     }
 
     // ── Play / Pause (Windows PlayMediaAsset / ToggleSelectedMediaPlayback) ──
@@ -6061,6 +6097,133 @@ final class AppModel: ObservableObject {
 
     var mediaPlaybackButtonLabel: String {
         MediaRoutePlayback.actionLabel(isOnProgram: mediaAssetIsOnProgram(selectedAssetId), playing: selectedMediaPlaying)
+    }
+
+    // ── audible audition (C16a IO-7) ─────────────────────────────────────────
+
+    /// On Program for audition purposes: a routed layer, or the Program scene's background.
+    private func auditionAssetIsOnProgram(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        if mediaAssetIsOnProgram(id) { return true }
+        return scenes.first { $0.id == programSceneId }?.backgroundAssetId == id
+    }
+
+    func invalidateAuditionDeviceCache() {
+        auditionDefaultUIDCache = nil
+        auditionKindCache = [:]
+    }
+
+    private func cachedDefaultOutputUID() -> String? {
+        if let cached = auditionDefaultUIDCache { return cached }
+        let uid = (defaultOutputUIDForTesting ?? MonitorOutputDevices.defaultOutputUID)()
+        auditionDefaultUIDCache = .some(uid)
+        return uid
+    }
+
+    private func cachedDeviceKind(_ uid: String) -> AuditionDeviceKind {
+        if let cached = auditionKindCache[uid] { return cached }
+        let kind = (deviceKindForTesting ?? MonitorOutputDevices.auditionDeviceKind(uid:))(uid)
+        auditionKindCache[uid] = kind
+        return kind
+    }
+
+    /// Devices the app captures as Program inputs: the local audio source and any
+    /// capture source's paired audio device.
+    private var auditionProgramInputUIDs: Set<String> {
+        var uids = Set<String>()
+        if localAudio.enabled, !localAudio.deviceId.isEmpty { uids.insert(localAudio.deviceId) }
+        for row in LocalAudioPolicy.captureAudioRows(lastSnapshot) {
+            if let id = row["audioDeviceId"] as? String, !id.isEmpty { uids.insert(id) }
+        }
+        return uids
+    }
+
+    private func computeAuditionAudibility() -> AuditionAudibility {
+        let monitor = monitorDeviceTarget()
+        let defaultUID = cachedDefaultOutputUID()
+        let effective = monitor.deviceId.isEmpty ? defaultUID : monitor.deviceId
+        let kind = effective.map(cachedDeviceKind) ?? .unknown
+        return AuditionPolicy.resolve(
+            soundOn: auditionSoundOn, assetName: selectedMediaAsset?.name ?? "",
+            assetOnProgram: auditionAssetIsOnProgram(selectedAssetId),
+            monitor: monitor, defaultOutputUID: defaultUID, monitorDeviceKind: kind,
+            monitorVolume: monitorVolume, monitorFeedbackRisk: monitorFeedbackRisk,
+            programInputDeviceUIDs: auditionProgramInputUIDs)
+    }
+
+    private var auditionURL: URL? {
+        guard let asset = selectedMediaAsset, asset.supportsPlayback else { return nil }
+        let ext = (asset.filePath as NSString).pathExtension.lowercased()
+        guard MediaBin.audioExtensions.contains(ext) || MediaBin.avFoundationVideoExtensions.contains(ext)
+        else { return nil }
+        return URL(fileURLWithPath: asset.filePath)
+    }
+
+    /// Drives the local player from the model. Sends NOTHING to the core.
+    func refreshAudition() {
+        let audibility = computeAuditionAudibility()
+        if audibility != auditionAudibility { auditionAudibility = audibility }
+        guard let url = auditionURL else {
+            audition.update(url: nil, playing: false, audibility: audibility)
+            return
+        }
+        audition.update(url: url, playing: selectedMediaPlaying, audibility: audibility)
+    }
+
+    func setAuditionSound(_ on: Bool) {
+        auditionSoundOn = on
+        refreshAudition()
+    }
+
+    /// Leaving the Media tab ends an off-Program audition (an on-air clip keeps rolling).
+    private func stopAuditionWhenLeavingMedia() {
+        guard selectedMediaPlaying, let asset = selectedMediaAsset, !auditionAssetIsOnProgram(asset.id) else { return }
+        selectedMediaPlaying = false
+        mediaStatus = "\(asset.name) audition paused"
+        refreshAudition()
+    }
+
+    /// The end of the file: off Program only (a Program clip's end is the core's business).
+    private func auditionEnded() {
+        guard selectedMediaPlaying, let asset = selectedMediaAsset, !auditionAssetIsOnProgram(asset.id) else { return }
+        selectedMediaPlaying = false
+        audition.output?.seekToStart()
+        mediaStatus = "\(asset.name) audition ended"
+        refreshAudition()
+    }
+
+    /// Space on the Media tab toggles the selection's playback / audition.
+    func syncMediaKeys() {
+        mediaKeys.setActive(selectedTab == .media) { [weak self] nsEvent in
+            guard let self else { return false }
+            let key = TransportKeys.event(from: nsEvent, isStudioTab: false,
+                                          firstResponder: nsEvent.window?.firstResponder)
+            return self.handleMediaKey(key)
+        }
+    }
+
+    /// Returns whether the key was consumed.
+    func handleMediaKey(_ key: TransportKeyEvent) -> Bool {
+        guard !quitPromptVisible, !quitFinishing else { return false }
+        switch MediaKeys.decide(key, isMediaTab: selectedTab == .media,
+                                hasSelection: selectedMediaAsset?.supportsPlayback == true) {
+        case .ignore: return false
+        case .swallow: return true
+        case .toggleAudition:
+            // AUDITION NEVER TOUCHES THE ON-AIR TRANSPORT (controller ruling): with the selection on
+            // Program, Space is swallowed and sends nothing; pause/resume Program is the Play button's job.
+            // The Play button is disabled without clip playback; Space matches it.
+            if mediaClipPlaybackAvailable, !auditionAssetIsOnProgram(selectedAssetId) {
+                toggleSelectedMediaPlayback()
+            }
+            return true
+        }
+    }
+
+    /// The system default output changed (Core Audio listener).
+    func defaultOutputDeviceChanged() {
+        invalidateAuditionDeviceCache()
+        refreshAudition()
     }
 
     func toggleSelectedMediaPlayback() {
@@ -6095,6 +6258,7 @@ final class AppModel: ObservableObject {
             ? (selectedMediaPlaying ? "Playing \(asset.name) on Program" : "\(asset.name) paused on Program")
             : (selectedMediaPlaying ? "Auditioning \(asset.name)" : "\(asset.name) audition paused")
         syncScenes()   // the selection rides the batch; the gesture never does
+        refreshAudition()
     }
 
     private func mediaAssetLabel(_ id: String) -> String {
@@ -6157,12 +6321,6 @@ final class AppModel: ObservableObject {
         // The solo check comes BEFORE the scene lookup: a solo scene is not in `scenes`.
         guard !Self.isSoloScene(previewSceneId), scenes.contains(where: { $0.id == previewSceneId }) else {
             return "Cue in Preview needs an operator scene in Preview."            // Mac
-        }
-        let fileExtension = (asset.filePath as NSString).pathExtension.lowercased()
-        if MediaBin.audioExtensions.contains(fileExtension) {
-            // Mac: the decoder has no picture for an audio-only file, so the layer
-            // would sit on Program with no frame (audio-only assets on air are N3).
-            return "\(asset.name) is audio only; audio-only assets cannot be cued on Mac yet."
         }
         if asset.supportsPlayback {
             guard mediaClipPlaybackAvailable else { return "Clip playback is unavailable in this build" }   // Mac
@@ -7019,6 +7177,7 @@ final class AppModel: ObservableObject {
 
     func setMonitor(enabled: Bool, volume: Double) {
         guard bridge != nil || quitRequestForTesting != nil else { return }
+        defer { refreshAudition() }
         monitorEnabled = enabled
         monitorVolume = volume
         let device = monitorDeviceTarget()

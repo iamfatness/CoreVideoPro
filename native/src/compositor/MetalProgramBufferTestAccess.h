@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "compositor/MetalProgramBuffer.h"
 
@@ -39,9 +41,45 @@ class MetalProgramBufferTestAccess {
   // (null restores the steady waiter). Used to put the compositor's buffer on a
   // controlled test clock.
   static void setDeliveryWaiterFactoryForTest(std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory);
+  // Fault seam (spec 6.15): the next completion handler to run treats its
+  // command buffer as failed (status other than Completed).
+  static void failNextCompletion(MetalProgramBuffer&);
+  // Process-wide: completion handlers that ran after their buffer's stop() returned.
+  static std::uint64_t lateHandlerRuns();
+  // The lines this buffer logged (failure, stop quarantine), in order, and the
+  // thread that logged the last one.
+  // The delivery thread pauses after its next Deliver decision, before it
+  // publishes the frame, until the returned function runs. publishHeld() is
+  // true while it is paused there.
+  static std::function<void()> holdNextPublish(MetalProgramBuffer&);
+  static bool publishHeld(MetalProgramBuffer&);
+  // Process-wide observers (null to clear): onStamp runs on every frame copy
+  // handed out, onFrameDestroy on every stored frame's destruction, on the
+  // thread that does it.
+  static void setFrameObserversForTest(void (*onStamp)(), void (*onFrameDestroy)());
+  // True while the calling thread holds the Metal compositor's Program-buffer
+  // lock (bufferMutex_); implemented in MetalCompositorAdapter.mm.
+  static bool holdingAdapterBufferLock();
+  // The compositor's carry-over bound (frames); 0 restores the default.
+  static void setCarryoverCapForTest(modules::ICompositor&, std::size_t cap);
+  // Process-wide: successful MetalProgramBuffer::create calls.
+  static std::uint64_t buffersCreated();
+  static std::vector<std::string> logLines(MetalProgramBuffer&);
+  static std::thread::id lastLogThread(MetalProgramBuffer&);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
   // null for another compositor, with the gate off, or after a failed prepare.
   static std::shared_ptr<MetalProgramBuffer> of(modules::ICompositor&);
+  // Resize (Task 6), implemented in MetalCompositorAdapter.mm:
+  // true while a prepared generation waits for the render thread to swap it in;
+  static bool resizePrepared(modules::ICompositor&);
+  // the next preparation job fails instead of creating a buffer;
+  static void failNextPreparation(modules::ICompositor&);
+  // misses of `reason` summed over every generation (retired, retiring, current).
+  static std::uint64_t missesOf(modules::ICompositor&, core::ProgramMissReason reason);
+  // Task 7: the adapter's cross-generation merge of two diagnostics, `from`
+  // being the older (true) or newer (false) generation of the two.
+  static void addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,
+                                       const modules::ProgramBufferDiagnostics& from, bool fromIsOlder);
 };
 
 }  // namespace corevideo::compositor
