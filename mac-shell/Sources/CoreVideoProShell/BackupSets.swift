@@ -116,7 +116,7 @@ enum BackupSets {
                     }
                 }
             }
-            if fm.fileExists(atPath: original + ".bak") {
+            if isRegularFile(original + ".bak") {
                 lastGood.append(BackupFile(original: original, backup: original + ".bak"))
                 let m = (try? fm.attributesOfItem(atPath: original + ".bak"))?[.modificationDate] as? Date
                 if let m, m > lastGoodDate { lastGoodDate = m }

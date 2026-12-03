@@ -34,8 +34,8 @@ enum SafeJSONFile {
             primaryFailure = .missing
         }
         let backupPath = path + ".bak"
-        let backupExists = fm.fileExists(atPath: backupPath)
-        if let backup = fm.contents(atPath: backupPath), isUsable(backup) {
+        let backupExists = fm.fileExists(atPath: backupPath) || isSymlink(backupPath)
+        if BackupSets.isRegularFile(backupPath), let backup = fm.contents(atPath: backupPath), isUsable(backup) {
             return SafeFileLoad(status: .recovered, data: backup, primaryFailure: primaryFailure)
         }
         if !primaryExists && !backupExists {
@@ -55,33 +55,73 @@ enum SafeJSONFile {
         do {
             try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
                                    withIntermediateDirectories: true)
+            let backup = path + ".bak"
+            // A .bak that is not a usable plain file (damaged, or a symlink that must never
+            // be followed) is evidence: move it aside before anything would replace it.
+            if fm.fileExists(atPath: backup) || isSymlink(backup) {
+                let usable = BackupSets.isRegularFile(backup) && (fm.contents(atPath: backup).map(isUsable) ?? false)
+                if !usable { try moveAside(backup, besides: path, now: now) }
+            }
             if fm.fileExists(atPath: path) {
-                if let current = fm.contents(atPath: path), isUsable(current) {
+                if BackupSets.isRegularFile(path), let current = fm.contents(atPath: path), isUsable(current) {
                     let tmp = path + ".bak.tmp"
                     try? fm.removeItem(atPath: tmp)
-                    try fm.copyItem(atPath: path, toPath: tmp)
-                    let backup = path + ".bak"
-                    if fm.fileExists(atPath: backup) { try fm.removeItem(atPath: backup) }
-                    try fm.moveItem(atPath: tmp, toPath: backup)
+                    try writeSynced(current, to: tmp)
+                    try rename(tmp, backup)
                 } else {
                     // Damaged or unreadable: keep it aside, leave the good .bak alone.
-                    var target = damagedPath(for: path, at: now)
-                    var n = 2
-                    let ext = (path as NSString).pathExtension
-                    while fm.fileExists(atPath: target) {
-                        let base = damagedPath(for: path, at: now)
-                        let stem = ext.isEmpty ? base : String(base.dropLast(ext.count + 1))
-                        target = stem + "-\(n)" + (ext.isEmpty ? "" : "." + ext)
-                        n += 1
-                    }
-                    try fm.moveItem(atPath: path, toPath: target)
+                    try moveAside(path, besides: path, now: now)
                 }
             }
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            let tmp = path + ".save.tmp"
+            try? fm.removeItem(atPath: tmp)
+            try writeSynced(data, to: tmp)
+            try rename(tmp, path)
             return true
         } catch {
             return false
         }
+    }
+
+    /// Write + fsync (F_FULLFSYNC via FileHandle.synchronize), like GraphicsDocumentStore.
+    static func writeSynced(_ data: Data, to path: String) throws {
+        guard FileManager.default.createFile(atPath: path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(atPath: path)
+            throw error
+        }
+    }
+
+    static func rename(_ from: String, _ to: String) throws {
+        guard Darwin.rename(from, to) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    static func isSymlink(_ path: String) -> Bool {
+        ((try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType) == .typeSymbolicLink
+    }
+
+    /// Moves `file` to a free `<stem>.damaged-<stamp>[-n].<ext>` name derived from `path`.
+    /// Never replaces an earlier kept-aside file; the app never deletes one.
+    @discardableResult
+    static func moveAside(_ file: String, besides path: String, now: Date) throws -> String {
+        let fm = FileManager.default
+        let base = damagedPath(for: path, at: now)
+        let ext = (path as NSString).pathExtension
+        let stem = ext.isEmpty ? base : String(base.dropLast(ext.count + 1))
+        var target = base
+        var n = 2
+        while fm.fileExists(atPath: target) || isSymlink(target) {
+            target = stem + "-\(n)" + (ext.isEmpty ? "" : "." + ext)
+            n += 1
+        }
+        try fm.moveItem(atPath: file, toPath: target)
+        return target
     }
 
     static func stamp(_ date: Date) -> String {
