@@ -565,6 +565,9 @@ Check 'isolation support: an install whose shell lacks an override is refused' {
   [IO.File]::WriteAllBytes($dll, [Text.Encoding]::ASCII.GetBytes($all))
   Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq $script:DrillIsolationVariables.Count) 'ASCII names were accepted'
   Assert (@(Test-DrillIsolationSupport -ShellDll (Join-Path $dir 'nope.dll')).Count -eq 1) 'a missing shell was accepted'
+  # A real assembly can hold a UTF-16LE literal at an odd byte offset (the installed 8a460df build did): it must still count.
+  [IO.File]::WriteAllBytes($dll, [byte[]](@(0x4D) + [Text.Encoding]::Unicode.GetBytes(" $all")))
+  Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq 0) 'a name at an odd byte offset was refused'
 }
 Check 'fix round 2: the shell''s whole app folder is redirected, and the guard asserts it' {
   $out = Join-Path $temp 'drill-appdata'

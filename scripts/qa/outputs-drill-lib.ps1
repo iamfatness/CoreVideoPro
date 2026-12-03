@@ -903,9 +903,11 @@ function Test-DrillIsolationSupport {
   param([Parameter(Mandatory)][string]$ShellDll, [switch]$MediaBin, [switch]$ZoomToken)
   if (-not (Test-Path -LiteralPath $ShellDll)) { return @("shell assembly not found: $ShellDll") }
   # The shell and its MediaCore assembly (beside it) between them hold every override.
-  $text = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($ShellDll))
+  # A UTF-16LE literal can start at an odd byte offset, so each assembly is decoded at both alignments.
+  $decode = { param([byte[]]$b) [Text.Encoding]::Unicode.GetString($b) + "`n" + $(if ($b.Length -gt 1) { [Text.Encoding]::Unicode.GetString($b, 1, $b.Length - 1) } else { '' }) }
+  $text = & $decode ([IO.File]::ReadAllBytes($ShellDll))
   $media = Join-Path (Split-Path -Parent $ShellDll) 'CoreVideoPro.MediaCore.dll'
-  if (Test-Path -LiteralPath $media) { $text += [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($media)) }
+  if (Test-Path -LiteralPath $media) { $text += "`n" + (& $decode ([IO.File]::ReadAllBytes($media))) }
   $names = @($script:DrillIsolationVariables) + $(if ($MediaBin) { @($script:DrillMediaBinVariable) } else { @() }) + $(if ($ZoomToken) { $script:DrillZoomTokenVariables } else { @() })
   return @($names | Where-Object { $text.IndexOf($_, [StringComparison]::Ordinal) -lt 0 })   # callers wrap in @()
 }
