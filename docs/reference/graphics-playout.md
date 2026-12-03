@@ -57,7 +57,7 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
     person row is one keyboard stop: Enter or Space presses its button, and UI Automation Invoke does the same. Fold ruling (fix round
     0b): a person is one line of about 32 px (initial badge, name, a state word or the action button; title and full state in the
     tooltip), at most three show and "+N more" expands the rest; the switch, its label and Show / Hide names share one line and the
-    "changes apply from the next cut" note is their tooltip. The section's summary ("Name people on screen is off for this scene.",
+    "Changes apply to <scene> on Program at once." note is their tooltip (owner defect 2026-12-02: the switch is live for the Program scene). The section's summary ("Name people on screen is off for this scene.",
     "Nobody on screen to name.") is the switch row's tooltip and help text, not a line of its own (round 0c).
   - **SHOW**: one `GraphicsRailTile` per SHOW row (`GraphicsRailSections.SectionOf`: not Tile names, branding or data), in
     `GraphicsRailLayout.TileColumns` columns (two at 300 and 380 px, three from about 560). A tile is the core-rendered thumbnail
@@ -1925,7 +1925,7 @@ guest entry is `Bindings` of those variables to a source (today `name` and
 | `graphics.layout.remove` | `layoutId` |
 | `graphics.layout.cue` | `layoutId` (scene to Preview + rows to Preview; refused whole when a scene or row is missing) |
 | `graphics.layout.take` | `layoutId` (cue, then Take) |
-| `graphics.playlist.ties.set` | `rowId`, `mode` (`only` / `except`, blank = untie), `sceneIds` (comma-separated, 1 to 16); saves the row's ties and arms them; Program unchanged, ties apply from the next cut. Replies "Saved, but not armed (name)" when the core could not arm |
+| `graphics.playlist.ties.set` | `rowId`, `mode` (`only` / `except`, blank = untie), `sceneIds` (comma-separated, 1 to 16); saves the row's ties and arms them; Program unchanged, ties apply from the next cut, except a Tile names change that alters whether the scene on Program is named, which Program follows at once (owner defect 2026-12-02; a refused follow is the reply's error). Replies "Saved, but not armed (name)" when the core could not arm |
 | `graphics.cut.ties` | `sceneId`, `suppressEntries` (what a layout sends before its Take; blank scene clears) |
 | `graphics.show.export` | `fileName` (plain name, optional; `.cvpgraphics` added; written to `<graphics folder>\exports`, never overwrites), `showName` (1 to 80, default "Show graphics"), `rowIds` (comma-separated; blank = whole show), `withoutFonts` (bool); replies the path and item count; Program unchanged |
 | `graphics.show.import` | `path` (a file name in `exports\`), `apply` (bool; default dry run), `packageSha256` (required with `apply`, from the preview), `choicesJson` (`{"items":{key:add\|replace\|skip},"palette":replace\|keep,"slotSettings":replace\|keep,"scenes":{packageSceneId:targetSceneId\|drop}}`); a dry run returns the plan and `packageSha256`; apply backs up first and never changes Program |
@@ -2491,18 +2491,49 @@ system: every person on Program gets a plate, solo or multi-up, in one look with
   [sceneId, on]`, `StudioViewModel.SetSceneNames`): on takes the scene out of the exceptions and off adds it. With no row, on adds one
   "All except" nothing. `scene.tiles.names.set` keeps its id, is titled "Name people on screen", and acts on any Preview scene.
   `previewTilesNamesOn` reads the tie for any scene.
+- **Live for the Program scene (owner defect 2026-12-02, coordinator ruling 2).** A change to the Tile names row's ties that alters
+  whether the scene **on Program** is named takes effect at once, with no cut: the rail's Name people switch, the Scene menu, the
+  Sources switch, `scene.tiles.names.set` (when Preview is the Program scene), Manage's tie picker and `graphics.playlist.ties.set` all
+  end in `StudioViewModel.AfterTileNamesTiesEditAsync` -> `GraphicsPlayoutService.ApplyTileNamesTiesToProgramAsync`
+  (`GraphicsSceneTieRules.EntersOn` before vs after). It arms the new ties first (every plate gets them; a new row gets its plates),
+  then sends ONE `graphics.group.trigger {slotGroup, action:"follow"}`. The core (`GraphicsInstances::applyGroupFollow`) judges every
+  member against the scene on Program by the cut's own rules: a member that now follows the scene and is not up enters as a scene
+  entry (slot arbitration and step-aside as for any Show), unless the operator's Hide holds it (`tieHiddenUntilEntry` or the group
+  hold, reported in `heldDown`), which it keeps; a member that no longer follows and is up plays its own exit and its hold ends; a
+  member already up is left alone (no replayed entrance). With no scene loaded it refuses `graphics-group-no-program-scene`. Every
+  other scene keeps "enter at cut", and the solo names upgrade and repair never send it (they are not operator changes). A refused
+  follow is an error on the switch ("... Program did not follow the change at once (...); it applies at the next cut."), never silent.
+- **Operator log (ruling 3).** launch.log gets one line per graphics press (`graphics: press show|hide|toggle-<dir>|hide-all|step row=
+  kind= source= scene=<Program> -> ok|refused: <reason>`, written by `StudioControlSurface.LogGraphicsPress` for every caller of the
+  surface) and per Tile names tie change (`graphics: Tile names ties (<via>): <old> -> <new>; Program <scene>: <what Program did>`,
+  `GraphicsOperatorLog`). The upgrade and repair log `graphics: solo names: decision: ...`. No per-frame lines.
 - **Upgrade (S12, S11, S17, S18).** `SoloNames.RunAsync` runs once per show, new shows included (flag `SoloNamesMigrated2`, so a show
   that ran the first build's step under `SoloNamesMigrated` runs it once more, idempotently), after the Name each tile
   migration and the Tile names repair. It backs up first (`<doc>.pre-solo-names-<stamp>.bak`), logs `graphics: solo names: ...` and
   posts a Manage notice:
   - no Tile names row: one is added, "All except" nothing;
-  - an "Only in" row becomes "All except" the Tiles walls it did not list (their switch read off);
-  - an untied row becomes "All except" every Tiles wall;
+  - an "Only in" row becomes "All except" the Tiles walls it did not list (their switch read off: the row's own meaning);
+  - an untied row becomes "All except" nothing: names on in every scene, Tiles walls included (owner defect 2026-12-02: the first
+    1.3.0 build made it "All except" every Tiles wall and said so only in launch.log, so the owner's custom wall lost its names);
   - an "All except" row is kept.
 
-  At most 16 exceptions are kept, and the rest are named in the notice. A stored "Lower third hides tile names" that is on is turned
-  off. The notice always ends "To hide every name under any lower third again, check 'Lower third hides tile names' in Graphics >
-  Manage." A tie edit never changes Program before the next cut, and a row the operator deletes later is not recreated.
+  At most 16 exceptions are kept, and the rest are named in the notice. Any scene the upgrade leaves with names off is named in the
+  Manage notice ("Name people on screen stays off in: ..."), never only in launch.log, and the decision is logged (`decision: Tile
+  names <old> -> <new>`). A stored "Lower third hides tile names" that is on is turned off. The notice always ends "To hide every name
+  under any lower third again, check 'Lower third hides tile names' in Graphics > Manage." The upgrade itself never changes Program
+  before the next cut (an operator's own tie change for the Program scene does: see "Live for the Program scene"), and a row the
+  operator deletes later is not recreated. The upgrade sets `SoloNamesUntiedRepaired` with `SoloNamesMigrated2`.
+- **Repair (owner defect 2026-12-02).** `SoloNames.RepairAsync` runs once for a show that ran the first upgrade (`SoloNamesMigrated2`
+  set, `SoloNamesUntiedRepaired` not), after the upgrade task. It reads the earliest `<doc>.pre-solo-names-*.bak` (read only):
+  - the backup's Tile names row was untied: every listed exception that is a Tiles wall goes back on; a listed solo or route scene was
+    turned off by hand later and is kept;
+  - the backup's row was tied, or there was no row: nothing changes (the upgrade made no wrong exception);
+  - the backup is missing or unreadable: the conservative rule, said in the notice: names go back on only when every listed scene is
+    a Tiles wall with Name each tile off (exactly what the upgrade did); a mixed list is left alone.
+
+  A wall turned off by hand after the upgrade cannot be told apart from one the upgrade turned off, so the notice names every scene it
+  turned back on ("Name people on screen is back on in: ..."). Backed up first (`<doc>.pre-names-on-repair-<stamp>.bak`; neither tag
+  is a prefix of the other), one write of rows and the flag, decision logged. Program is unchanged until the next cut.
 
 **Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
 such as "Host" are never titles), and a person with no title gets the compact plate so there is no empty band. Junk flags

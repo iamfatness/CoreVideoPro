@@ -51,7 +51,7 @@ The owner ran the first 1.3.0 test build (`6ca6099`) on 2026-11-30 and missed th
 
 ### W2 Solo-shot names
 
-A person alone or dominant on Program gets the full plate at the frame's lower-third position (safe area, the row's anchor and size). Multi-up unchanged. Screen share and media never get a plate. Active-speaker changes hand over with the 200 ms fade; cuts take names with the picture. The per-scene switch is renamed "Name people on screen" and governs solo scenes too. No double names: if a lower third in the lower-third slot is on air for that person, Tile names does not plate them.
+A person alone or dominant on Program gets the full plate at the frame's lower-third position (safe area, the row's anchor and size). Multi-up unchanged. Screen share and media never get a plate. Active-speaker changes hand over with the 200 ms fade; cuts take names with the picture. The per-scene switch is renamed "Name people on screen" and governs solo scenes too. Owner defect 2026-12-02 (coordinator rulings): the switch is live for the scene on Program (no cut needed; other scenes change at their next cut); the one-time upgrade turns an untied Tile names row into names on in every scene (never a silent "off" for Tiles walls), shows any exception it makes in Manage, and repairs shows the first upgrade already changed; every graphics press and Tile names tie change is one launch.log line (design note S19-S21, `.superpowers/sdd/programme-final/solo-names-design.md`). No double names: if a lower third in the lower-third slot is on air for that person, Tile names does not plate them.
 
 ### W3 Designer-backed Tile names
 
