@@ -79,6 +79,7 @@ public sealed class CoreObservationModel
     public JsonElement? SceneId => Get("sceneId");
     public JsonElement? Sources => Get("sources");
     public JsonElement? TakeRecords => Get("takeRecords");
+    public JsonElement? ScreenShare => Get("screenShare");
     public JsonElement? TakeTransition => Get("takeTransition");
     public JsonElement? Tiles => Get("tiles");
     public JsonElement? TransformCount => Get("transformCount");
@@ -182,6 +183,7 @@ public sealed class CoreObservationModel
         "sceneId" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "sources" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "takeRecords" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "screenShare" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "takeTransition" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "tiles" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "transformCount" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

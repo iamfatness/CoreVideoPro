@@ -92,6 +92,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -1513,7 +1514,13 @@ static std::mutex g_share_mtx;
 // test this flag first and never touch the mutex.
 static thread_local bool t_share_lock_held = false;
 struct ShareLockGuard {
-    ShareLockGuard() { g_share_mtx.lock(); t_share_lock_held = true; }
+    ShareLockGuard()
+    {
+        // Not recursive: a second guard on the owning thread would deadlock.
+        assert(!t_share_lock_held);
+        g_share_mtx.lock();
+        t_share_lock_held = true;
+    }
     ~ShareLockGuard() { t_share_lock_held = false; g_share_mtx.unlock(); }
     ShareLockGuard(const ShareLockGuard &) = delete;
     ShareLockGuard &operator=(const ShareLockGuard &) = delete;
