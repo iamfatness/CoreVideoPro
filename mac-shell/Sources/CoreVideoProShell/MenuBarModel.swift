@@ -28,8 +28,11 @@ struct MenuEventInfo: Equatable {
     var characters: String
     var command = false, shift = false, option = false, control = false
 
-    @MainActor static func live() -> MenuEventInfo? {
-        guard let event = NSApp?.currentEvent else { return nil }
+    @MainActor static func live() -> MenuEventInfo? { from(NSApp?.currentEvent) }
+
+    /// The translation, over any event (testable with synthesized NSEvents).
+    static func from(_ event: NSEvent?) -> MenuEventInfo? {
+        guard let event else { return nil }
         guard event.type == .keyDown else { return MenuEventInfo(isKeyDown: false, characters: "") }
         let flags = event.modifierFlags
         return MenuEventInfo(isKeyDown: true, characters: event.charactersIgnoringModifiers?.lowercased() ?? "",
@@ -41,16 +44,18 @@ struct MenuEventInfo: Equatable {
 enum MenuInvocationClass: Equatable { case keyEquivalent, selection, unknown }
 
 enum MenuInvocationClassifier {
-    /// A key equivalent ONLY when the current event is a key-down of THIS item's own shortcut. Any other event
-    /// (a mouse-up, or Return during keyboard menu navigation / VoiceOver, or a stale key-down of another key)
-    /// is a deliberate menu selection. No event at all cannot be classified.
+    /// Any key-down with Command held is a key equivalent: keyboard menu navigation never uses Command, and on
+    /// Russian, Greek, Hebrew or Dvorak-QWERTY-Cmd layouts macOS still matches the Latin shortcut while the
+    /// event's characters are not that Latin key, so characters cannot decide it. A key-down without Command
+    /// (Return or Space during menu navigation, VoiceOver) is a deliberate selection, unless the item's own
+    /// shortcut has no Command and matches exactly. A mouse event is a selection. No event is unknown.
     static func classify(event: MenuEventInfo?, shortcut: MenuShortcut?) -> MenuInvocationClass {
         guard let event else { return .unknown }
-        guard event.isKeyDown, let shortcut else { return .selection }
-        let wanted = shortcut.key == "\r" ? ["\r", "\u{3}"] : [shortcut.key.lowercased()]
-        guard wanted.contains(event.characters), event.command == shortcut.command, event.shift == shortcut.shift,
-              !event.option, !event.control else { return .selection }
-        return .keyEquivalent
+        guard event.isKeyDown else { return .selection }
+        if event.command { return .keyEquivalent }
+        if let shortcut, !shortcut.command, shortcut.key.lowercased() == event.characters, event.shift == shortcut.shift,
+           !event.option, !event.control { return .keyEquivalent }
+        return .selection
     }
 
     /// The invocation the gate is asked about. Take and Fade to black fail CLOSED: an unclassifiable

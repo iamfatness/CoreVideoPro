@@ -21,6 +21,9 @@ extension ShellTests {
             ("menu-bar/ftb-dims-and-never-queues", testMenuBarFtb),
             ("menu-bar/typing-blocks-tab-keys", testMenuBarTypingBlocksTabKeys),
             ("menu-bar/classifier", testMenuInvocationClassifier),
+            ("menu-bar/non-latin-layouts", testMenuBarNonLatinLayouts),
+            ("menu-bar/refusal-notice", testMenuBarRefusalNotice),
+            ("menu-bar/event-translation", testMenuEventTranslation),
             ("menu-bar/dispatch-uses-live-event", testMenuBarDispatchUsesEvent),
             ("menu-bar/wiring", testMenuBarWiring),
         ]
@@ -334,18 +337,95 @@ extension ShellTests {
         expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true), shortcut: take), .keyEquivalent, "Cmd+Return is Take's key")
         expectEqual(MenuInvocationClassifier.classify(event: key("\u{3}", cmd: true), shortcut: take), .keyEquivalent, "Cmd+Enter too")
         expectEqual(MenuInvocationClassifier.classify(event: key("\r"), shortcut: take), .selection, "bare Return in keyboard menu navigation")
-        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true, shift: true), shortcut: take), .selection, "Cmd+Shift+Return is not it")
-        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true, option: true), shortcut: take), .selection, "Cmd+Option+Return is not it")
-        expectEqual(MenuInvocationClassifier.classify(event: key("b", cmd: true, shift: true), shortcut: take), .selection, "a stale key-down of another key")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true, shift: true), shortcut: take), .keyEquivalent, "any Command key-down is a key equivalent (the stricter rule)")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true, option: true), shortcut: take), .keyEquivalent, "Cmd+Option+Return likewise")
+        expectEqual(MenuInvocationClassifier.classify(event: key("b", cmd: false), shortcut: take), .selection, "a stale key-down of another key without Command")
         expectEqual(MenuInvocationClassifier.classify(event: MenuEventInfo(isKeyDown: false, characters: ""), shortcut: take), .selection, "a mouse-up")
         expectEqual(MenuInvocationClassifier.classify(event: nil, shortcut: take), .unknown, "no current event")
-        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true), shortcut: nil), .selection, "an item with no shortcut has no key equivalent")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true), shortcut: nil), .keyEquivalent, "Command decides, not the item")
         expectEqual(MenuInvocationClassifier.classify(event: key("b", cmd: true, shift: true),
                                                       shortcut: MenuShortcut(key: "b", command: true, shift: true)), .keyEquivalent, "Cmd+Shift+B")
         expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .take), .keyEquivalent, "Take fails closed")
         expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .fadeToBlack), .keyEquivalent, "FTB fails closed")
         expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .selectTab(.audio)), .pointer, "other items follow the click rule")
         expectEqual(MenuInvocationClassifier.invocation(.selection, action: .take), .pointer, "a selection follows the click rules")
+    }
+
+    /// A key-down with Command held is a key equivalent whatever its characters are: on Russian, Greek, Hebrew or
+    /// Dvorak-QWERTY-Cmd layouts macOS still matches the Latin shortcut but the event's characters differ.
+    @MainActor
+    private static func testMenuBarNonLatinLayouts() {
+        let all = flat(barItems(sceneEditModel(), comms: true)).filter { $0.action != nil }
+        for item in all {
+            for chars in ["и", "α", "ב", "&", "7"] {
+                let event = MenuEventInfo(isKeyDown: true, characters: chars, command: true, shift: item.shortcut?.shift ?? false)
+                expectEqual(MenuInvocationClassifier.classify(event: event, shortcut: item.shortcut), .keyEquivalent,
+                            "\(item.title) with Command and \(chars)")
+            }
+        }
+        expectEqual(MenuInvocationClassifier.classify(event: MenuEventInfo(isKeyDown: true, characters: " "), shortcut: nil), .selection, "bare Space in menu navigation")
+
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        var takes = 0
+        model.takeForTesting = { takes += 1 }
+        let ftb = MenuBarModel.transport(model).first { $0.action == .fadeToBlack }!
+        let take = MenuBarModel.transport(model).first { $0.action == .take }!
+        let russianB = MenuEventInfo(isKeyDown: true, characters: "и", command: true, shift: true)
+        func fade(tab: StudioTab, console: Bool = true, typing: Bool = false) -> Int {
+            model.selectedTab = tab
+            model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: console, textEntryFocus: typing)
+            model.currentMenuEventForTesting = { russianB }
+            let before = core.bodies.count
+            model.performMenuBar(ftb)
+            spin(until: { core.bodies.count > before }, limit: 0.3)
+            return core.bodies.count - before
+        }
+        expectEqual(fade(tab: .sources), 0, "Cmd+Shift+(non-Latin B) on Sources does not fade")
+        expectEqual(fade(tab: .studio, console: false), 0, "nor from a pop-out")
+        expectEqual(fade(tab: .studio, typing: true), 0, "nor while a field has focus")
+        expectEqual(fade(tab: .studio), 1, "on Studio in the console it fades once through the menu path (the key monitor matches by character and passes it on)")
+        model.selectedTab = .sources
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: true, characters: "\r") }
+        model.performMenuBar(take)
+        expectEqual(takes, 1, "bare Return on Sources still runs a selected Take")
+    }
+
+    /// A refused menu choice is shown where the operator is (the footer status every tab carries) and never left stale.
+    @MainActor
+    private static func testMenuBarRefusalNotice() {
+        let model = takeModel(FakeTakeCore())
+        model.takeForTesting = {}
+        let ftb = MenuBarModel.transport(model).first { $0.action == .fadeToBlack }!
+        model.selectedTab = .sources
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        model.currentMenuEventForTesting = { nil }
+        model.performMenuBar(ftb)
+        expectEqual(model.takeStatus, "Fade to black was not run. Press it again from the Studio tab.", "uses the action's own name")
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: false, characters: "") }
+        model.performMenuBar(MenuBarModel.view(model, commsEnabled: false).first { $0.action == .selectTab(.audio) }!)
+        expectEqual(model.takeStatus, "", "the next successful menu action clears it")
+        let source = sourceFile("StudioFooter.swift") ?? ""
+        expect(source.contains("model.takeStatus"), "the footer shows takeStatus on every tab")
+    }
+
+    @MainActor
+    private static func testMenuEventTranslation() {
+        func keyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 11)
+        }
+        let cmdShiftB = MenuEventInfo.from(keyEvent("B", [.command, .shift]))
+        expectEqual(cmdShiftB, MenuEventInfo(isKeyDown: true, characters: "b", command: true, shift: true), "key-down: lowercased, flags mapped")
+        expectEqual(MenuEventInfo.from(keyEvent("\r", [.command])),
+                    MenuEventInfo(isKeyDown: true, characters: "\r", command: true), "Cmd+Return")
+        expectEqual(MenuEventInfo.from(keyEvent("x", [.option, .control]))?.option, true, "option mapped")
+        expectEqual(MenuEventInfo.from(keyEvent("x", [.option, .control]))?.control, true, "control mapped")
+        let up = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
+                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+        expectEqual(MenuEventInfo.from(up), MenuEventInfo(isKeyDown: false, characters: ""), "a mouse-up reads no characters")
+        expect(MenuEventInfo.from(nil) == nil, "no event")
     }
 
     /// Drives the real entry point with injected current events; no explicit invocation anywhere.
@@ -362,7 +442,6 @@ extension ShellTests {
             model.selectedTab = tab
             model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: console, textEntryFocus: typing)
             model.currentMenuEventForTesting = { event }
-            model.studioCommandStatus = ""
             let before = takes
             model.performMenuBar(item)
             return takes - before
@@ -377,7 +456,9 @@ extension ShellTests {
         expectEqual(fire(mouseUp, tab: .studio, console: false), 1, "a click from the Window menu of a pop-out")
         expectEqual(fire(nil, tab: .studio), 1, "unknown event on Studio, console, not typing: the strict rule allows it")
         expectEqual(fire(nil, tab: .sources), 0, "unknown event fails closed off Studio")
-        expectEqual(model.studioCommandStatus, AppModel.menuSelectionRefused, "and says so on the status line")
+        expectEqual(model.takeStatus, AppModel.menuSelectionRefused("Take"), "and says so on the footer status line every tab shows")
+        model.selectedTab = .studio
+        expectEqual(model.takeStatus, "", "a tab change clears it")
         expectEqual(fire(nil, tab: .studio, typing: true), 0, "unknown event while typing fails closed")
         expectEqual(fire(nil, tab: .studio, console: false), 0, "unknown event outside the console fails closed")
         let tab = MenuBarModel.view(model, commsEnabled: false).first { $0.action == .selectTab(.audio) }!

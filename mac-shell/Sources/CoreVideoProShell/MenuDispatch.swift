@@ -86,7 +86,15 @@ extension AppModel {
         }
     }
 
-    static let menuSelectionRefused = "That menu choice was not run because it could not be confirmed as a click. Choose it again."
+    /// "<name> was not run. Press it again from the Studio tab." (new Mac sentence, owner to read.)
+    static func menuSelectionRefused(_ name: String) -> String { "\(name) was not run. Press it again from the Studio tab." }
+
+    /// Shown on the status line that every tab's footer carries (`takeStatus`), where Take and Fade to black
+    /// already report; cleared on the next successful menu action or tab change so it is never stale.
+    func clearMenuRefusal() {
+        if let text = menuRefusalText, takeStatus == text { takeStatus = "" }
+        menuRefusalText = nil
+    }
 
     /// A menu-bar item. What fired it is decided by `MenuInvocationClassifier` from the current event and THIS
     /// item's own shortcut: only that key stroke is a key equivalent and passes the one gate (`MenuKeyGate`) as
@@ -100,9 +108,14 @@ extension AppModel {
         let key = menuKeyStateForTesting ?? MenuKeyState.live()
         guard MenuKeyGate.allows(action, invocation: how, tab: selectedTab, consoleIsKeyWindow: key.consoleIsKeyWindow,
                                  textEntryFocus: key.textEntryFocus, quitPromptVisible: quitPromptVisible || quitFinishing) else {
-            if invocation == nil, cls == .unknown { studioCommandStatus = Self.menuSelectionRefused }
+            if invocation == nil, cls == .unknown {
+                let text = Self.menuSelectionRefused(action == .take ? "Take" : "Fade to black")
+                takeStatus = text
+                menuRefusalText = text
+            }
             return
         }
+        clearMenuRefusal()
         performMenu(item, window: "main")
     }
 

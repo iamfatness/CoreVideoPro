@@ -587,7 +587,7 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab) }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab); clearMenuRefusal() }
             if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
@@ -4196,6 +4196,8 @@ final class AppModel: ObservableObject {
     var takeForTesting: (() -> Void)?
     var openWindowById: ((String) -> Void)?
     var menuKeyStateForTesting: MenuKeyState?
+    /// The refusal sentence this model last put on the status line for a menu choice, so it can be cleared (never left stale).
+    var menuRefusalText: String?
     /// Seam for the event a menu item fired from; nil means the live `NSApp.currentEvent`.
     var currentMenuEventForTesting: (() -> MenuEventInfo?)?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
