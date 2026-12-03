@@ -25,6 +25,7 @@
 #include "compositor/CompositorFaultInjection.h"
 #include "compositor/CompositorLayout.h"
 #include "compositor/CompositorShaderParams.h"
+#include "compositor/MetalCompositorTestHooks.h"
 #include "modules/Interfaces.h"
 #include "core/ProgramBlackout.h"
 #include "core/SourceSheetPlan.h"
@@ -1223,6 +1224,37 @@ size_t renderUntilDelivered(ICompositor& compositor, const CompositorRenderPlan&
   return capture.count();
 }
 
+// A hang backstop for the helpers below, never a latency budget: nothing they
+// serve asserts how fast the tap is. The per-frame delivery-rate claim is
+// VcamTapDeliversEveryRenderedFrame (ctest label `realtime`); on the macOS CI
+// runner's paravirtual GPU a cold kernel compile alone has taken seconds.
+constexpr auto kTapHangBackstop = std::chrono::seconds(30);
+
+// Renders at ~60 Hz until the tap delivers a frame rendered by THIS call (its
+// programSequence is at or after the first frame rendered here), and returns
+// the earliest such delivery (nv12 empty if none arrived before the backstop).
+// Frame identity, not a delivery count inside a time window, picks the result,
+// so a delivery of a frame rendered before the caller's change (e.g. a mirror
+// toggle) can never be mistaken for one rendered after it, however slow the GPU.
+VcamDelivery renderUntilAFrameRenderedHereIsDelivered(ICompositor& compositor, const CompositorRenderPlan& plan,
+                                                      const std::vector<VideoFrame>& frames,
+                                                      VcamCapture& capture) {
+  int64_t firstRendered = -1;
+  const auto backstop = std::chrono::steady_clock::now() + kTapHangBackstop;
+  while (std::chrono::steady_clock::now() < backstop) {
+    const auto rendered = compositor.render(plan, frames).frameNumber;
+    if (firstRendered < 0) firstRendered = rendered;
+    {
+      std::lock_guard<std::mutex> lock(capture.mutex);
+      for (const auto& delivery : capture.deliveries) {
+        if (delivery.programSequence >= firstRendered) return delivery;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  return {};
+}
+
 int nv12Y(const std::vector<uint8_t>& nv12, int x, int y) {
   return nv12[static_cast<size_t>(y) * kVcamW + x];
 }
@@ -1420,6 +1452,13 @@ TEST(MetalCompositor, VcamTapMatchesTheCpuOracleBitForBitAt1080p) {
   compositor->setIdentifiedVcamFrameSink({});
 }
 
+// The mirror flag is read when a frame's tap dispatch is encoded, so EVERY frame
+// rendered after setVcamMirror carries it. Each half judges the first delivered
+// frame rendered after its toggle (frame identity), not "the last of 4
+// deliveries inside 2 s": that window failed on the CI runner's paravirtual GPU
+// (#1291 at the first toggle, #1298-era sixteen-slots at the second) without the
+// tap losing or mis-mirroring a single frame, and a count never proved which
+// side of the toggle the judged frame was rendered on anyway.
 TEST(MetalCompositor, VcamTapMirrorsOnTheGpu) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   auto capture = installVcamCapture(*compositor);
@@ -1428,18 +1467,15 @@ TEST(MetalCompositor, VcamTapMirrorsOnTheGpu) {
   const std::vector<VideoFrame> frames{splitFrame("cam", kVcamW, kVcamH, {0, 0, 255}, {255, 0, 0})};
 
   compositor->setVcamMirror(true);
-  capture->clear();
-  ASSERT_GE(renderUntilDelivered(*compositor, plan, frames, *capture, 4), 4u);
-  auto mirrored = capture->last();
-  ASSERT_TRUE(mirrored.nv12);
+  const auto mirrored = renderUntilAFrameRenderedHereIsDelivered(*compositor, plan, frames, *capture);
+  ASSERT_TRUE(mirrored.nv12) << "no frame rendered after the mirror-on toggle was delivered";
   EXPECT_NEAR(nv12Y(*mirrored.nv12, 100, 540), 41, 1) << "mirror on: the left edge shows the blue right half";
   EXPECT_NEAR(nv12Y(*mirrored.nv12, 1819, 540), 82, 1);
 
   compositor->setVcamMirror(false);
-  capture->clear();
-  ASSERT_GE(renderUntilDelivered(*compositor, plan, frames, *capture, 4), 4u);
-  auto plain = capture->last();
-  ASSERT_TRUE(plain.nv12);
+  const auto plain = renderUntilAFrameRenderedHereIsDelivered(*compositor, plan, frames, *capture);
+  ASSERT_TRUE(plain.nv12) << "no frame rendered after the mirror-off toggle was delivered";
+  EXPECT_GT(plain.programSequence, mirrored.programSequence);
   EXPECT_NEAR(nv12Y(*plain.nv12, 100, 540), 82, 1) << "mirror off: the left edge is red";
   EXPECT_NEAR(nv12Y(*plain.nv12, 1819, 540), 41, 1);
   compositor->setIdentifiedVcamFrameSink({});
@@ -1579,9 +1615,105 @@ TEST(MetalCompositor, VcamTapCountsASkipWhenEveryBufferIsBusy) {
 }
 
 // Fix round 1 (review Minor, coordinator-mandated): the kernel compile and the
-// 4 x 3 MB buffer allocation never run on the render thread. Every tick from
-// the camera's enable to its first delivery stays near the ordinary
-// light-tick cost.
+// 4 x 3 MB buffer allocation never run on the render thread.
+//
+// Two tests, two claims. The PROPERTY (preparation runs once, off the render
+// thread, and no tick waits for it) is proven deterministically by
+// VcamTapPreparationRunsOffTheRenderThread below, with the preparation held
+// open by a hook: no clock is read. The PERFORMANCE claim (every tick from
+// enable to first delivery stays within 4 ms of the light-tick baseline, i.e.
+// the thread spawns and first encode are cheap) is a wall-clock measurement and
+// carries the ctest label `realtime` (native/CMakeLists.txt): it compares the
+// max of 2-4 ticks against the max of 30 idle ticks, and one scheduler hiccup on
+// a shared VM (7.3 ms, PR #1291; :1615 on main 1aded61a) fails it while a
+// 522 ms idle outlier passes it vacuously. The release ctest on the owner's Mac
+// still runs it.
+std::atomic<int> gVcamPrepares{0};
+std::atomic<bool> gVcamPrepareHeld{false};
+std::atomic<bool> gVcamPrepareTimedOut{false};
+std::mutex gVcamPrepareMutex;
+std::condition_variable gVcamPrepareCv;
+std::thread::id gVcamPrepareThread;  // guarded by gVcamPrepareMutex
+
+void vcamPrepareHook() {
+  std::unique_lock<std::mutex> lock(gVcamPrepareMutex);
+  gVcamPrepares.fetch_add(1);
+  gVcamPrepareThread = std::this_thread::get_id();
+  gVcamPrepareCv.notify_all();
+  // The hook's own hard cap (CompositorFaultInjection.h rule). Generous on
+  // purpose: it is reached only if a render tick waits for the preparation,
+  // and then the test fails on gVcamPrepareTimedOut, not on a duration.
+  if (!gVcamPrepareCv.wait_for(lock, std::chrono::seconds(60), [] { return !gVcamPrepareHeld.load(); })) {
+    gVcamPrepareTimedOut = true;
+  }
+}
+
+// Declare AFTER the compositor: destroyed first, so a held preparation is
+// released before the compositor joins its preparation thread.
+struct VcamPrepareHookScope {
+  explicit VcamPrepareHookScope(bool hold) {
+    gVcamPrepares = 0;
+    gVcamPrepareTimedOut = false;
+    {
+      std::lock_guard<std::mutex> lock(gVcamPrepareMutex);
+      gVcamPrepareThread = {};
+    }
+    gVcamPrepareHeld = hold;
+    corevideo::compositor::setVcamTapPrepareHookForTest(&vcamPrepareHook);
+  }
+  void release() {
+    {
+      std::lock_guard<std::mutex> lock(gVcamPrepareMutex);
+      gVcamPrepareHeld = false;
+    }
+    gVcamPrepareCv.notify_all();
+  }
+  bool waitUntilEntered() {
+    std::unique_lock<std::mutex> lock(gVcamPrepareMutex);
+    return gVcamPrepareCv.wait_for(lock, kTapHangBackstop, [] { return gVcamPrepares.load() > 0; });
+  }
+  std::thread::id preparedOn() {
+    std::lock_guard<std::mutex> lock(gVcamPrepareMutex);
+    return gVcamPrepareThread;
+  }
+  ~VcamPrepareHookScope() {
+    release();
+    corevideo::compositor::setVcamTapPrepareHookForTest(nullptr);
+  }
+};
+
+TEST(MetalCompositor, VcamTapPreparationRunsOffTheRenderThread) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  VcamPrepareHookScope hook(/*hold=*/true);
+  auto plan = vcamPlan("vcam-prep-held", kVcamW, kVcamH);
+  plan.skipCpuReadback = true;
+  const std::vector<VideoFrame> frames{bgraFrame("cam", 320, 180, 0, 0, 255)};
+  auto capture = installVcamCapture(*compositor);
+  const auto renderThread = std::this_thread::get_id();
+  // Twenty camera ticks with the preparation held mid-way. A render thread that
+  // compiled or allocated the tap itself would run the hook (and block) here;
+  // one that waited for the preparation could not finish these ticks before the
+  // release below, so the hook would hit its cap. Neither involves a duration.
+  int64_t lastHeldFrame = 0;
+  for (int i = 0; i < 20; ++i) {
+    lastHeldFrame = compositor->render(plan, frames).frameNumber;
+    ASSERT_EQ(capture->count(), 0u) << "tick " << i << " delivered before the held preparation finished";
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  ASSERT_TRUE(hook.waitUntilEntered()) << "the tap preparation never started";
+  EXPECT_FALSE(gVcamPrepareTimedOut.load()) << "a render tick waited for the tap preparation";
+  EXPECT_EQ(gVcamPrepares.load(), 1) << "twenty tap ticks start ONE preparation";
+  EXPECT_NE(hook.preparedOn(), renderThread) << "the kernel compile / buffer allocation ran on the render thread";
+  EXPECT_EQ(compositor->vcamDispatchSkipped(), 0u) << "ticks before the tap is prepared are not lost frames";
+  hook.release();
+  const auto first = renderUntilAFrameRenderedHereIsDelivered(*compositor, plan, frames, *capture);
+  ASSERT_TRUE(first.nv12) << "the tap never started after its preparation finished";
+  EXPECT_GT(first.programSequence, lastHeldFrame) << "a tick rendered during preparation was dispatched";
+  compositor->setIdentifiedVcamFrameSink({});
+  EXPECT_EQ(gVcamPrepares.load(), 1);
+  EXPECT_FALSE(gVcamPrepareTimedOut.load());
+}
+
 TEST(MetalCompositor, VcamTapPreparationNeverStallsTheRenderTick) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   auto plan = vcamPlan("vcam-prep", kVcamW, kVcamH);
@@ -1652,6 +1784,52 @@ TEST(MetalCompositor, AHealthyVcamTapReportsNoWarning) {
   EXPECT_EQ(compositor->vcamTapWarning(), "");
 }
 #endif  // COREVIDEO_WITH_MAC_VIRTUALCAM
+
+// mac-show-drill (cb1989fd, 1e1f0f4b, #1289/#1293/#1298): the pipeline build
+// (device + runtime shader compile + pipeline states + glass pass) ran inside the
+// first render, under coreMutex, for 1.6-4.2 s on the CI runner's cold shader
+// cache. The render thread now calls warmUp() before its clock, outside the lock
+// (JsonRpcServer.CompositorWarmUpRunsBeforeTheRenderClockWithoutHoldingTheCoreLock).
+// Here: the warm-up IS the build, and the first render after it builds nothing.
+CompositorRenderPlan warmUpPlan(const char* id) {
+  CompositorRenderPlan plan;
+  plan.renderPlanId = id;
+  plan.width = 320;
+  plan.height = 180;
+  plan.layers.push_back(solidLayer("cam", 0.f, 0.f, 1.f, 1.f));
+  return plan;
+}
+
+TEST(MetalCompositor, WarmUpBuildsThePipelineAndTheFirstRenderBuildsNothing) {
+  MAKE_COMPOSITOR_OR_SKIP(probe);  // a usable Metal device exists
+  auto compositor = createMetalCompositor();
+  ASSERT_TRUE(compositor);
+  const auto before = corevideo::compositor::metalPipelineBuildsForTest();
+  compositor->warmUp();
+  EXPECT_EQ(corevideo::compositor::metalPipelineBuildsForTest(), before + 1) << "warmUp did not build the pipeline";
+  compositor->warmUp();
+  const auto plan = warmUpPlan("warm-first-render");
+  const auto frame = compositor->render(plan, {bgraFrame("cam", 64, 36, 0, 0, 255)});
+  EXPECT_TRUE(frame.gpuComposed);
+  EXPECT_EQ(corevideo::compositor::metalPipelineBuildsForTest(), before + 1)
+      << "the first render (or a second warm-up) rebuilt the pipeline";
+}
+
+// ...and a compositor nobody warmed up still builds lazily, exactly once, even
+// when a warm-up races its first render.
+TEST(MetalCompositor, AWarmUpRacingTheFirstRenderBuildsThePipelineOnce) {
+  MAKE_COMPOSITOR_OR_SKIP(probe);
+  auto compositor = createMetalCompositor();
+  ASSERT_TRUE(compositor);
+  const auto before = corevideo::compositor::metalPipelineBuildsForTest();
+  const auto plan = warmUpPlan("warm-race");
+  const std::vector<VideoFrame> frames{bgraFrame("cam", 64, 36, 0, 0, 255)};
+  std::thread warm([&] { compositor->warmUp(); });
+  const auto frame = compositor->render(plan, frames);
+  warm.join();
+  EXPECT_TRUE(frame.gpuComposed);
+  EXPECT_EQ(corevideo::compositor::metalPipelineBuildsForTest(), before + 1);
+}
 
 }  // namespace
 

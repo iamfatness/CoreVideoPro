@@ -99,6 +99,32 @@ inline void setVcamTapPrepFailureForTest(bool fail) noexcept {
   vcamTapPrepFailureFlag().store(fail, std::memory_order_release);
 }
 
+// ── macOS virtual camera: GPU tap preparation hook ────────────────────────────
+// Same guarding as above: a plain function pointer, null when disarmed, armed only
+// by an in-process call from native/tests/. Invoked ONCE at the start of each tap
+// preparation (the kernel compile + NV12 buffer allocation), on whichever thread
+// runs that preparation, never per frame. Tests use it to hold the preparation and
+// to record the thread it ran on, which is how
+// `MetalCompositor.VcamTapPreparationRunsOffTheRenderThread` proves the render tick
+// never compiles, allocates or waits for the tap without timing anything. A
+// blocking hook must carry its own hard timeout (see the overlay hook below).
+using VcamTapPrepareHookFn = void (*)();
+
+inline std::atomic<VcamTapPrepareHookFn>& vcamTapPrepareHookSlot() noexcept {
+  static std::atomic<VcamTapPrepareHookFn> slot{nullptr};
+  return slot;
+}
+
+inline void invokeVcamTapPrepareHook() noexcept {
+  if (auto* fn = vcamTapPrepareHookSlot().load(std::memory_order_acquire)) {
+    fn();
+  }
+}
+
+inline void setVcamTapPrepareHookForTest(VcamTapPrepareHookFn fn) noexcept {
+  vcamTapPrepareHookSlot().store(fn, std::memory_order_release);
+}
+
 // ── Overlay raster preparation hook (Metal graphics backend G1) ────────────────
 // Same guarding as above: a plain function pointer, null when disarmed, armed only
 // by an in-process call from native/tests/. Invoked ONCE at the start of every

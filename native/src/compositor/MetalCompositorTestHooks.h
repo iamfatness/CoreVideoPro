@@ -4,6 +4,7 @@
 // macOS only; nothing in the product calls these. Same posture as
 // CompositorFaultInjection.h: no env var, command or config reaches them.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -35,5 +36,20 @@ MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor& composit
 // Commits a command buffer that blocks the compositor's queue until the
 // returned function is called. Empty function if unavailable.
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& compositor);
+
+// Process-wide count of Metal compositor pipeline builds (the one-time device +
+// shader library + pipeline-state work in ensurePipeline). The compositor bumps
+// it once per build; a test reads it to prove warmUp() did the build and the
+// first render did not. A relaxed counter: no product code reads it.
+inline std::atomic<uint64_t>& metalPipelineBuildCounter() noexcept {
+  static std::atomic<uint64_t> builds{0};
+  return builds;
+}
+inline void noteMetalPipelineBuildForTest() noexcept {
+  metalPipelineBuildCounter().fetch_add(1, std::memory_order_relaxed);
+}
+inline uint64_t metalPipelineBuildsForTest() noexcept {
+  return metalPipelineBuildCounter().load(std::memory_order_relaxed);
+}
 
 }  // namespace corevideo::compositor

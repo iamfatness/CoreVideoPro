@@ -1490,6 +1490,12 @@ class ICompositor {
   // Allocate startup resources before the render clock starts. No frames or
   // delivery timestamps may be produced by this call. Resize stays on render.
   virtual void prepareProgramBuffer(int /*width*/, int /*height*/) {}
+  // Build the GPU pipeline (device, shader compile, pipeline states) ahead of
+  // the first render. Called ONCE by the render thread before its clock starts
+  // and OUTSIDE coreMutex, so a cold shader compile never becomes a lock hold
+  // every command waits behind. Produces no frame. render() must still work
+  // (building lazily) when this was never called. Default: nothing to warm.
+  virtual void warmUp() {}
   virtual void setProgramProductionTiming(int64_t /*slot*/, int64_t /*anchorNs*/) {}
   virtual void beginMonitorTick(bool /*multiviewActive*/) {}
   [[nodiscard]] virtual int programBufferFrames() const { return 0; }

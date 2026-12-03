@@ -348,6 +348,11 @@ class MediaCore {
   // after a worker completes an iteration, so a blocking GPU/DSP/output call
   // leaves an increasing progress age instead of a stale "live" boolean.
   void reportRenderWorkerStarted();
+  // Render thread, ONCE, before its clock starts and WITHOUT coreMutex: builds
+  // the compositor's GPU pipeline (ICompositor::warmUp) so its cold-start shader
+  // compile is never a coreMutex hold. Touches only the compositor, whose
+  // pipeline build is internally synchronized, and nothing else in MediaCore.
+  void warmUpRenderUnlocked();
   void reportRenderWorkerProgress(int64_t completedSlots, int64_t skippedSlots,
                                   int64_t deadlineMisses, int64_t maximumLatenessNs,
                                   int64_t lockWaitNs, int64_t workNs, int64_t drainNs);
