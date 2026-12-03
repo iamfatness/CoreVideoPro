@@ -157,9 +157,12 @@ extension PersistedLayer {
         slotId = try c.decodeIfPresent(Int.self, forKey: .slotId)
         // The layer target (role / screen share): strict like slotId. Missing or null =
         // nil, which with slotId reproduces the old meaning (slot, else active speaker);
-        // a present key with the wrong type throws (damage). An unknown STRING value is
-        // read as written and resolved by LayerTarget (unknown follow = active speaker,
-        // unknown role keeps the slot), so a newer file's new kind is not damage.
+        // a present key with the wrong type throws (damage). A STRING value this version
+        // does not know (a newer version's role or target kind) is NOT damage and is kept
+        // verbatim, like an unknown layout or fit string: LayerTarget makes an unknown
+        // roleId a `.role` (blank as an unheld role) and an unknown follow `.unsupported`
+        // (blank, warning naming it), and the next save writes the same string back. It
+        // never falls back to the slot or the active speaker.
         follow = try c.decodeIfPresent(String.self, forKey: .follow)
         roleId = try c.decodeIfPresent(String.self, forKey: .roleId)
         x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
@@ -553,7 +556,9 @@ struct ShellPrefs: Codable, Equatable {
     //   - scenes: id, layout, background; layers: id, slot, target (roleId, follow), media
     //     asset, x/y/width/height, fit, opacity; the whole Tiles object (wall, overrides,
     //     membership, look). A missing roleId / follow means the old target (slot, else
-    //     active speaker), so files that carry only slotId load unchanged.
+    //     active speaker), so files that carry only slotId load unchanged. An unknown
+    //     roleId / follow STRING (a newer version's) is kept verbatim, renders blank with
+    //     a warning and is saved back unchanged: never damage, never a different source.
     //   - showInputSlots: slot number, kind, source, inShow
     //   - capturePairings, chromaKeys, slotDropoutPolicies (all but the device display name)
     //   - streamDestinations (every value)
@@ -575,7 +580,9 @@ struct ShellPrefs: Codable, Equatable {
     // old one. `populatedForSelfCheck` + the round-trip case
     // (file-safety/review6/everything-the-app-writes-loads-back-equal) fail if a file this
     // build writes is ever rejected by these rules: extend the populated instance whenever a
-    // field or a nested kind is added.
+    // field or a nested kind is added. layer-target/hand-written-decoders-read-every-field
+    // fails when any stored property of a type with a hand-written init(from:) is left at
+    // its default in the populated instance, or does not survive encode -> decode.
 
     /// Usable = a JSON object that is recognisably a settings file AND whose key fields
     /// survive decoding intact. The field-by-field decoder falls back to a default for a

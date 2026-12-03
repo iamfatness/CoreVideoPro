@@ -31,6 +31,10 @@ extension ShellTests {
             ("layer-target/wrong-typed-target-is-damage", testAWrongTypedTargetIsDamage),
             ("layer-target/missing-target-keeps-old-default", testAMissingTargetKeepsTheOldDefault),
             ("layer-target/every-kind-file-reloads-equal", testAFileWithEveryTargetKindReloadsLoadedAndEqual),
+            // Coordinator review of 390954e4f.
+            ("layer-target/unknown-role-kept-blank-and-resaved", testAnUnknownRoleIdIsKeptRendersBlankAndResaves),
+            ("layer-target/unknown-follow-kept-blank-and-resaved", testAnUnknownFollowIsKeptRendersBlankAndResaves),
+            ("layer-target/hand-written-decoders-read-every-field", testEveryHandWrittenDecoderReadsEveryStoredField),
         ]
     }
 
@@ -48,10 +52,14 @@ extension ShellTests {
         expectEqual(LayerTarget.screenShare.persisted.follow, "screen-share", "share stores the follow kind")
         expectEqual(LayerTarget.role("host").persisted.roleId, "host", "role stores the role id")
     }
+    // Rule changed by the coordinator review of 390954e4f: an unknown follow or role is kept
+    // verbatim and renders blank; it never falls back to the slot or the active speaker.
     static func testAnUnknownFollowOrRoleFallsBackWithoutInventing() {
-        expectEqual(LayerTarget(slotId: nil, follow: "spotlight", roleId: nil), .activeSpeaker, "unknown follow")
-        expectEqual(LayerTarget(slotId: 4, follow: nil, roleId: "not-a-role"), .slot(4), "unknown role keeps the slot")
-        expectEqual(LayerTarget(slotId: nil, follow: nil, roleId: "not-a-role"), .activeSpeaker, "unknown role, no slot")
+        expectEqual(LayerTarget(slotId: nil, follow: "spotlight", roleId: nil), .unsupported("spotlight"), "unknown follow is kept")
+        expectEqual(LayerTarget(slotId: 4, follow: "spotlight", roleId: nil), .unsupported("spotlight"), "unknown follow never becomes the slot")
+        expectEqual(LayerTarget(slotId: 4, follow: nil, roleId: "not-a-role"), .role("not-a-role"), "unknown role is a role, not the slot")
+        expectEqual(LayerTarget(slotId: nil, follow: nil, roleId: "not-a-role"), .role("not-a-role"), "unknown role, no slot")
+        expectEqual(LayerTarget(slotId: nil, follow: nil, roleId: "HOST"), .role("host"), "a known role is still canonical")
     }
     static func testSlotIdStillReadsAndWritesTheTarget() {
         var layer = SceneLayer(id: "x", slotId: 2)
@@ -294,6 +302,95 @@ extension ShellTests {
         expect(layers.contains { $0.roleId != nil }, "the populated instance has a role layer")
         expect(layers.contains { $0.follow == "screen-share" }, "the populated instance has a screen-share layer")
         expect(ShellPrefs.roundTripSelfCheck() == nil, "the self-check passes with them")
+    }
+
+    // MARK: Coordinator review of 390954e4f: unknown targets are kept, blank, re-saved
+
+    /// Loads a one-layer scene "s1" file into a fresh model (the real load + restore path).
+    @MainActor private static func modelFromLayerFile(_ layerJSON: String) -> (AppModel, SafeFileLoadStatus) {
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite(#"{"version":1,"scenes":[{"id":"s1","name":"S1","layout":"single","layers":[\#(layerJSON)]}]}"#, path)
+        let load = ShellPrefs.loadWithResult(path: path)
+        let model = AppModel()
+        model.applyRestoredPrefs(load.prefs)
+        return (model, load.status)
+    }
+
+    @MainActor static func testAnUnknownRoleIdIsKeptRendersBlankAndResaves() {
+        let (model, status) = modelFromLayerFile(#"{"id":"s1-layer-0","roleId":"director-2","slotId":3}"#)
+        expectEqual(status, .loaded, "an unknown role id is not damage")
+        let layer = model.scenes.first { $0.id == "s1" }?.layers.first
+        expectEqual(layer?.target, .role("director-2"), "reloads as the role, never the slot")
+        let res = LayerTarget.resolve(layer?.target ?? .activeSpeaker, slotNumber: 1, slots: model.slots,
+                                      roster: model.roster, roles: [:])
+        expect(res.participantId == nil, "nobody is bound")
+        expectEqual(res.warning, "Slot 1: director-2 is not assigned.", "the warning names the role")
+        let route = model.buildRoutes(for: "s1").first
+        expectEqual(route?["mode"] as? String, "fixed", "a fixed route")
+        expect(route?["participantId"] == nil && route?["captureDeviceId"] == nil, "with no source: blank")
+        let saved = model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first
+        expectEqual(saved?.roleId, "director-2", "the next save keeps the role id")
+    }
+
+    @MainActor static func testAnUnknownFollowIsKeptRendersBlankAndResaves() {
+        let (model, status) = modelFromLayerFile(#"{"id":"s1-layer-0","follow":"spotlight","slotId":3}"#)
+        expectEqual(status, .loaded, "a newer version's target kind is not damage")
+        let layer = model.scenes.first { $0.id == "s1" }?.layers.first
+        expectEqual(layer?.target, .unsupported("spotlight"), "kept verbatim, never the slot or active speaker")
+        let res = LayerTarget.resolve(layer?.target ?? .activeSpeaker, slotNumber: 1, slots: model.slots,
+                                      roster: model.roster, roles: [:])
+        expect(res.participantId == nil, "nobody is bound")
+        expectEqual(res.label, "Unsupported target · spotlight", "the label names it")
+        expectEqual(res.warning, "Slot 1: target \"spotlight\" is not supported by this version.", "the warning names it")
+        let route = model.buildRoutes(for: "s1").first
+        expectEqual(route?["mode"] as? String, "fixed", "a fixed route, not active speaker")
+        expect(route?["participantId"] == nil && route?["captureDeviceId"] == nil, "with no source: blank")
+        let saved = model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first
+        expectEqual(saved?.follow, "spotlight", "the next save keeps the follow string")
+        expect(saved?.slotId == nil && saved?.roleId == nil, "and invents nothing beside it")
+    }
+
+    // MARK: Guard: every hand-written init(from:) reads every stored property
+
+    /// For one Codable type: across `instances` (taken from the populated self-check
+    /// instance) every stored property is set away from `blank`'s value at least once,
+    /// and every instance survives encode -> decode equal. A stored property the
+    /// hand-written decoder does not read either stays at its default in every instance
+    /// (caught by the first rule, which forces the populated instance to set it) or comes
+    /// back as the default (caught by the second).
+    static func decoderReadsEveryField<T: Codable & Equatable>(_ name: String, _ instances: [T], blank: T,
+                                                               exempt: Set<String> = []) {
+        expect(!instances.isEmpty, "\(name): the populated instance carries at least one")
+        let blankValues = Dictionary(Mirror(reflecting: blank).children.compactMap { c in
+            c.label.map { ($0, String(describing: c.value)) } }, uniquingKeysWith: { a, _ in a })
+        for label in blankValues.keys.sorted() where !exempt.contains(label) {
+            let set = instances.contains { inst in
+                Mirror(reflecting: inst).children.contains { $0.label == label && String(describing: $0.value) != blankValues[label] }
+            }
+            expect(set, "\(name).\(label) is never set away from its default in the populated instance")
+        }
+        for (i, inst) in instances.enumerated() {
+            guard let data = try? JSONEncoder().encode(inst) else { expect(false, "\(name)[\(i)] encodes"); continue }
+            let back = try? JSONDecoder().decode(T.self, from: data)
+            expect(back == inst, "\(name)[\(i)] survives encode -> decode equal (a field missing from init(from:)?)")
+        }
+    }
+
+    static func testEveryHandWrittenDecoderReadsEveryStoredField() {
+        let p = ShellPrefs.populatedForSelfCheck()
+        let tiles = p.scenes.compactMap(\.tiles)
+        let overrides = tiles.flatMap { $0.overrides.values }
+        // autoTakeEnabled: retired; its decoder pins it false on purpose, so it cannot be set.
+        decoderReadsEveryField("ShellPrefs", [p], blank: ShellPrefs(), exempt: ["autoTakeEnabled"])
+        decoderReadsEveryField("PersistedScene", p.scenes, blank: PersistedScene())
+        decoderReadsEveryField("PersistedLayer", p.scenes.flatMap(\.layers), blank: PersistedLayer())
+        decoderReadsEveryField("PersistedSlot", p.showInputSlots ?? [], blank: PersistedSlot())
+        decoderReadsEveryField("CapturePairing", p.capturePairings ?? [], blank: CapturePairing())
+        decoderReadsEveryField("PersistedChromaKey", p.chromaKeys ?? [], blank: PersistedChromaKey())
+        decoderReadsEveryField("PersistedSlotPolicy", p.slotDropoutPolicies ?? [], blank: PersistedSlotPolicy())
+        decoderReadsEveryField("PersistedTilesSettings", tiles, blank: PersistedTilesSettings())
+        decoderReadsEveryField("TilesRect", tiles.map(\.wallRect) + overrides.compactMap(\.rect), blank: TilesRect())
+        decoderReadsEveryField("TilesMemberOverride", overrides, blank: TilesMemberOverride())
     }
 }
 

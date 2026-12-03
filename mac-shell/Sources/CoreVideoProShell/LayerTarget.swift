@@ -8,17 +8,21 @@ enum LayerTarget: Equatable {
     case slot(Int)
     case screenShare
     case role(String)
+    /// A target kind this version does not know (a `follow` string a newer version
+    /// wrote): kept verbatim, re-saved unchanged, rendered BLANK with a warning naming it.
+    case unsupported(String)
 
-    /// Precedence: `follow == "screen-share"`, then a `roleId` that names a known
-    /// role (case-insensitive), then `slotId`, else active speaker. An unknown
-    /// follow or role never invents a source.
+    /// Precedence: a present `follow` (`"screen-share"`, else kept as `.unsupported`),
+    /// then a present `roleId` (always a role: a known id is canonicalised, an unknown
+    /// one is kept verbatim and renders blank as an unheld role), then `slotId`, else
+    /// active speaker. An unknown follow or role never falls back to the slot or the
+    /// active speaker: that would invent a source.
     init(slotId: Int?, follow: String?, roleId: String?) {
-        if follow == "screen-share" {
-            self = .screenShare
-        } else if let roleId,
-                  let role = ProductionRoles.roles.first(where: {
-                      $0.value.caseInsensitiveCompare(roleId) == .orderedSame }) {
-            self = .role(role.value)
+        if let follow {
+            self = follow == "screen-share" ? .screenShare : .unsupported(follow)
+        } else if let roleId {
+            let known = ProductionRoles.roles.first { $0.value.caseInsensitiveCompare(roleId) == .orderedSame }
+            self = .role(known?.value ?? roleId)
         } else if let slotId {
             self = .slot(slotId)
         } else {
@@ -32,6 +36,7 @@ enum LayerTarget: Equatable {
         case .slot(let n): return (n, nil, nil)
         case .screenShare: return (nil, "screen-share", nil)
         case .role(let id): return (nil, nil, id)
+        case .unsupported(let kind): return (nil, kind, nil)
         }
     }
 }
@@ -74,6 +79,10 @@ extension LayerTarget {
                                        participantId: nil)
             }
             return LayerResolution(label: "Input \(id) · \(slot.name)", warning: nil, participantId: nil)
+        case .unsupported(let kind):
+            return LayerResolution(label: "Unsupported target · \(kind)",
+                                   warning: "Slot \(slotNumber): target \"\(kind)\" is not supported by this version.",
+                                   participantId: nil)
         case .activeSpeaker:
             return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
         }

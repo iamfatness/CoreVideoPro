@@ -4094,6 +4094,10 @@ final class AppModel: ObservableObject {
                        let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
                         route.chromaKey = chromaKeyNode(for: slot)
                     }
+                } else if case .unsupported = layer.target {
+                    // A target kind a newer version wrote: blank (fixed, no source), never the
+                    // active speaker. The layer row shows the warning naming it.
+                    route.mode = "fixed"
                 } else if let slotId = layer.slotId {
                     if let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" {
                         bindSlot(slot, to: &route)
