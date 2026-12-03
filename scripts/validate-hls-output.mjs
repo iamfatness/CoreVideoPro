@@ -119,7 +119,14 @@ child.stdout.on("data", (chunk) => {
     }
   }
 });
-child.stderr.on("data", (chunk) => { stderrTail = (stderrTail + chunk.toString()).slice(-4096); });
+let stderrCarry = "";
+const certificateRefusalLogLines = [];  // the core's "[hls] certificate refused" log lines
+child.stderr.on("data", (chunk) => {
+  stderrTail = (stderrTail + chunk.toString()).slice(-4096);
+  const lines = (stderrCarry + chunk.toString()).split("\n");
+  stderrCarry = lines.pop();
+  for (const line of lines) if (line.includes("[hls] certificate refused")) certificateRefusalLogLines.push(line);
+});
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 function send(type, payload = {}) {
   const id = `hls-${nextId++}`;
@@ -136,6 +143,8 @@ function send(type, payload = {}) {
 const failures = [];
 let sender;
 let lastUntrustedSender;
+let refusalSender;            // the snapshot that carried the refusal code
+const untrustedCodesSeen = new Set();
 let peakFrames = 0;
 try {
   for (let i = 0; i < 200 && !handshake; i++) await sleep(50);
@@ -179,7 +188,12 @@ try {
     sender = (snapshot?.outputSenders?.senders || snapshot?.outputSenderSession?.senders || [])
       .find((item) => item.destination === "hls");
     peakFrames = Math.max(peakFrames, Number(sender?.framesSent || 0));
-    if (httpsUntrusted && sender) lastUntrustedSender = sender;
+    if (httpsUntrusted && sender) {
+      lastUntrustedSender = sender;
+      if (sender.lastResultCode) untrustedCodesSeen.add(sender.lastResultCode);
+      if (sender.lastResultCode === "hls-tls-verification-failed" ||
+          /certificate could not be verified/.test(String(sender.lastError || ""))) refusalSender = sender;
+    }
     console.log(`hls sender: ${sender?.status || "absent"}, frames=${sender?.framesSent || 0}, ` +
                 (httpsUntrusted ? `tlsVerification=${sender?.tlsVerification ?? "absent"}, ` : "") +
                 `playlist PUT=${received.has("/live/program.m3u8")}, segments=${[...received.keys()].filter((key) => key.endsWith(".ts")).length}`);
@@ -199,14 +213,24 @@ try {
 await sleep(1500);
 if (httpsUntrusted) {
   // The refusal. Judged on the origin's own record, not on sender counters.
-  const s = lastUntrustedSender || sender;
+  const s = refusalSender || lastUntrustedSender || sender;
   const lastError = String(s?.lastError || "");
+  console.log(`sender result codes seen: ${[...untrustedCodesSeen].join(", ") || "(none)"}`);
   console.log(`origin requests received: ${requestsSeen.length}; TLS handshakes it saw refused: ${tlsHandshakeFailures.length}`);
   console.log(`sender tlsVerification: ${s?.tlsVerification ?? "absent"}`);
   console.log(`sender lastError: ${lastError.slice(0, 400) || "(none)"}`);
   if (requestsSeen.length !== 0) failures.push(`The untrusted origin received ${requestsSeen.length} requests: ${requestsSeen.slice(0, 3).join(", ")}`);
   if (s?.tlsVerification !== "verified") failures.push(`Sender tlsVerification is ${s?.tlsVerification ?? "absent"}, expected "verified" (is --ffmpeg-bin-dir the patched build?)`);
   if (!/certificate/i.test(lastError)) failures.push("Sender lastError does not name a certificate failure");
+  // Security review item 1: its own (retryable) code and a plain sentence,
+  // never OpenSSL's raw words or the URL.
+  // The named code is set at the failure and the sender's retry ladder replaces
+  // it with ffmpeg-retry-backoff within a tick (as for every retryable code), so
+  // the evidence is the core's own log line plus the sentence in lastError.
+  console.log(`core log "[hls] certificate refused" lines: ${certificateRefusalLogLines.length}`);
+  if (certificateRefusalLogLines.length === 0) failures.push("The core never logged a certificate refusal");
+  if (!refusalSender) failures.push("No snapshot carried the certificate-refusal sentence (hls-tls-verification-failed)");
+  if (/SSL routines|error:0A|https?:\/\//i.test(lastError)) failures.push("The operator sentence carries raw OpenSSL text or a URL");
   origin.close();
   console.log(`artifacts: ${artifactDir}`);
   if (failures.length) {

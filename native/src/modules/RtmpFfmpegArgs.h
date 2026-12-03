@@ -194,6 +194,12 @@ inline void appendFfmpegMuxerOutput(std::ostringstream& args, const RtmpFfmpegAr
     return;
   }
   if (config.container == "hls") {
+    // NEVER add -http_persistent (or anything that sets it). hlsenc's "retry with
+    // a new http session" path (hlsenc.c:2598, :2808 in the pinned 8.1.3)
+    // reopens with an options dict the first connection already consumed, so
+    // that retry would connect WITHOUT tls_verify/ca_file: an unverified upload
+    // behind a "verified" sender. Pinned by
+    // HlsTlsPolicy.HlsArgumentsNeverAskForPersistentHttp.
     args << " -hls_time 2 -hls_list_size 6"
          << " -hls_flags delete_segments+omit_endlist"
          << " -hls_start_number_source epoch_us"

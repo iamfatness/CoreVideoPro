@@ -826,7 +826,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const bool ffmpegBinDirectoryChanged = configuredFfmpegBinDirectory_ != settings->ffmpegBinDirectory;
     const std::string requestedEndpoint = protocol_.isSrt
                                               ? buildSrtUrl(srtEndpointConfigFrom(*settings)).url
-                                              : protocol_.isHls ? settings->url : buildRtmpEndpoint(*settings);
+                                              : protocol_.isHls ? normalizeHlsPlaylistUrl(settings->url)
+                                                                : buildRtmpEndpoint(*settings);
     // THE ONE RE-EVALUATION TRIGGER for a latched configuration refusal. This
     // block re-applies desired state on EVERY tick (the repeating sync channel),
     // so the latch is cleared only when an input the verdict actually depends on
@@ -1038,7 +1039,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       } else if (sender_.lastResultCode != "ffmpeg-exited") {
         sender_.lastResultCode = "ffmpeg-write-failed";
       }
-      const auto proofStatus = sender_.lastResultCode;
       // #597: climb the ladder. This is the site the incident hammered — a
       // queue overflow, a 1 s wait, a rebuild, one accepted frame, and round
       // again at 2.5–3.5 s. The streak now survives that one frame.
@@ -1054,10 +1054,22 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       stopFfmpegProcess();
       // Carry FFmpeg's own reason. Without it this sentence is undiagnosable and
       // reads to an operator as a credential problem (2026-09-12).
-      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, ffmpegStderrTail());
+      const auto stderrTail = ffmpegStderrTail();
+      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, stderrTail);
       sender_.warning = detailedFailure;
+      // A refused https certificate (security review item 1): its own code and
+      // a plain sentence; ffmpeg's raw (redacted) words go to the log only. The
+      // code is NOT terminal, so this rides the same retry ladder as above.
+      if (protocol_.isHls && hlsTlsVerification_ != HlsTlsVerification::NotApplicable) {
+        const auto tlsFailure = classifyHlsTlsFailure(stderrTail);
+        if (tlsFailure != HlsTlsFailure::None) {
+          ::corevideo::core::nativeLogf("[hls] certificate refused: %s\n", detailedFailure.c_str());
+          sender_.lastResultCode = kHlsTlsVerificationFailedCode;
+          sender_.warning = hlsTlsFailureSentence(tlsFailure);
+        }
+      }
       sender_.lastError = sender_.warning;
-      appendSendProof(frame, proofStatus);
+      appendSendProof(frame, sender_.lastResultCode);
       return snapshot();
     }
 
@@ -1719,7 +1731,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
 #endif
     hlsTlsVerification_ = hlsTlsVerification(configuredEndpoint_, bundle, muxerForwards);
-    sender_.tlsVerification = hlsTlsVerificationId(hlsTlsVerification_);
+    // Published only once ffmpeg launched with these arguments (both launch
+    // sites call publishHlsTlsVerification), never for a refused start.
+  }
+
+  void publishHlsTlsVerification() {
+    sender_.tlsVerification = publishedHlsTlsVerification(hlsTlsVerification_, ffmpegRunning_);
   }
 
   bool startFfmpegProcess(int width, int height, const std::string& videoInputPixelFormat) {
@@ -1994,6 +2011,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     CloseHandle(processInfo.hThread);
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -2126,6 +2144,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ffmpegPid_ = pid;
     }
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +

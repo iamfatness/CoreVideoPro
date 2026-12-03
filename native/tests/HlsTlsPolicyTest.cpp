@@ -2,7 +2,9 @@
 // and only when, the bundled ffmpeg's hls muxer can forward the TLS options, and
 // the sender says which. Platform-neutral on purpose: Windows CI runs these too,
 // and UnsetIsByteIdenticalToToday is the Windows guarantee.
+#include "modules/HlsOutputPolicy.h"
 #include "modules/HlsTlsPolicy.h"
+#include "modules/OutputDestinationSupervisorPolicy.h"
 #include "modules/RtmpFfmpegArgs.h"
 
 #include <gtest/gtest.h>
@@ -96,6 +98,103 @@ TEST(HlsTlsPolicy, UnsetIsByteIdenticalToToday) {
   config.tlsCaFile.clear();
   config.hlsTlsVerify = true;
   EXPECT_EQ(buildRtmpFfmpegArguments(config), today);
+}
+
+// Review item 1: a refused certificate gets its own code and a plain sentence.
+// The stderr lines are the real ones from the Lane D proof (patched 8.1.3,
+// static OpenSSL 3.5.9, sender loglevel warning): this build prints no reason.
+TEST(HlsTlsPolicy, ClassifiesTheRealCertificateRefusal) {
+  const std::string tlsLine = "[tls @ 0x7ab100a700] error:0A000086:SSL routines::certificate verify failed";
+  // The sender's flattened, redacted tail from the through-the-core proof run.
+  const std::string senderTail =
+      "frame=   67 fps= 67 q=-1.0 size=N/A time=00:00:01.10 bitrate=N/A speed= 1.1x elapsed=0:00:01.00     | "
+      "[tls @ 0x7ab100a700] error:0A000086:SSL routines::certificate verify failed | "
+      "[hls @ 0x7ab0c1aa80] Failed to open file 'https://127.0.0.1:58845<passphrase>_segment_00001796329963755818.ts'";
+  EXPECT_EQ(classifyHlsTlsFailure(tlsLine), HlsTlsFailure::Unspecified);
+  EXPECT_EQ(classifyHlsTlsFailure(senderTail), HlsTlsFailure::Unspecified);
+  // OpenSSL's verify-result words, when a build or log level carries them.
+  EXPECT_EQ(classifyHlsTlsFailure(tlsLine + " (unable to get local issuer certificate)"), HlsTlsFailure::Untrusted);
+  EXPECT_EQ(classifyHlsTlsFailure("certificate verify failed: self-signed certificate"), HlsTlsFailure::Untrusted);
+  EXPECT_EQ(classifyHlsTlsFailure("certificate verify failed: self signed certificate in certificate chain"),
+            HlsTlsFailure::Untrusted);
+  EXPECT_EQ(classifyHlsTlsFailure("certificate verify failed: Hostname mismatch"), HlsTlsFailure::WrongName);
+  EXPECT_EQ(classifyHlsTlsFailure("verify error: IP address mismatch"), HlsTlsFailure::WrongName);
+  EXPECT_EQ(classifyHlsTlsFailure("certificate verify failed: certificate has expired"), HlsTlsFailure::Expired);
+  EXPECT_EQ(classifyHlsTlsFailure("certificate verify failed: certificate is not yet valid"), HlsTlsFailure::Expired);
+  // Not certificate failures: a refused or unreachable origin keeps its own words.
+  EXPECT_EQ(classifyHlsTlsFailure(""), HlsTlsFailure::None);
+  EXPECT_EQ(classifyHlsTlsFailure("[tcp @ 0x1] Connection to tcp://127.0.0.1:9 failed: Connection refused"),
+            HlsTlsFailure::None);
+  EXPECT_EQ(classifyHlsTlsFailure("[hls @ 0x1] Failed to open file 'https://o/p_segment_1.ts' | I/O error"),
+            HlsTlsFailure::None);
+}
+
+TEST(HlsTlsPolicy, TheRefusalSentenceIsPlainAndNamesTheReasonWhenKnown) {
+  for (const auto failure : {HlsTlsFailure::Untrusted, HlsTlsFailure::WrongName, HlsTlsFailure::Expired,
+                             HlsTlsFailure::Unspecified}) {
+    const std::string sentence = hlsTlsFailureSentence(failure);
+    EXPECT_NE(sentence.find("The HLS server's certificate could not be verified, so nothing was uploaded."),
+              std::string::npos) << sentence;
+    EXPECT_NE(sentence.find("Check the playlist URL and the server's certificate."), std::string::npos) << sentence;
+    EXPECT_NE(sentence.find("A private or company certificate authority is not supported."), std::string::npos)
+        << sentence;
+    for (const char* raw : {"error:", "SSL", "0A000086", "://", "openssl", "OpenSSL"}) {
+      EXPECT_EQ(sentence.find(raw), std::string::npos) << raw << " in " << sentence;
+    }
+  }
+  EXPECT_NE(std::string(hlsTlsFailureSentence(HlsTlsFailure::Untrusted)).find("not issued by a certificate authority"),
+            std::string::npos);
+  EXPECT_NE(std::string(hlsTlsFailureSentence(HlsTlsFailure::WrongName)).find("different name"), std::string::npos);
+  EXPECT_NE(std::string(hlsTlsFailureSentence(HlsTlsFailure::Expired)).find("expired"), std::string::npos);
+  EXPECT_EQ(std::string(hlsTlsFailureSentence(HlsTlsFailure::None)), "");
+}
+
+TEST(HlsTlsPolicy, ACertificateRefusalIsRetryableNeverTerminal) {
+  EXPECT_STREQ(kHlsTlsVerificationFailedCode, "hls-tls-verification-failed");
+  EXPECT_FALSE(isTerminalResultCode(kHlsTlsVerificationFailedCode));
+}
+
+// Review item 2: hlsenc's "retry with a new http session" path reuses an
+// options dict the first connection consumed, so -http_persistent would make
+// the retry connect without tls_verify/ca_file.
+TEST(HlsTlsPolicy, HlsArgumentsNeverAskForPersistentHttp) {
+  auto verified = httpsHlsConfig();
+  verified.hlsTlsVerify = true;
+  auto plain = httpsHlsConfig();
+  plain.endpoint = "http://o.example/live/p.m3u8";
+  for (const auto& config : {verified, httpsHlsConfig(), plain}) {
+    const auto args = buildRtmpFfmpegArguments(config);
+    EXPECT_EQ(args.find("http_persistent"), std::string::npos) << args;
+    EXPECT_EQ(args.find("multiple_requests"), std::string::npos) << args;
+  }
+}
+
+// Review item 4: the validator accepts any scheme case, ffmpeg and the policy
+// do not; the sender stores and sends the scheme lower-cased.
+TEST(HlsTlsPolicy, AMixedCaseHttpsSchemeIsNormalisedAndVerified) {
+  const std::string typed = "HTTPS://O.Example/Live/p.m3u8";
+  EXPECT_EQ(validateHlsPlaylistUrl(typed), "");
+  const auto url = normalizeHlsPlaylistUrl(typed);
+  EXPECT_EQ(url, "https://O.Example/Live/p.m3u8");
+  EXPECT_EQ(normalizeHlsPlaylistUrl("Http://o/live/p.m3u8"), "http://o/live/p.m3u8");
+  EXPECT_EQ(normalizeHlsPlaylistUrl("https://o/live/p.m3u8"), "https://o/live/p.m3u8");
+  EXPECT_EQ(normalizeHlsPlaylistUrl("no-scheme"), "no-scheme");
+  EXPECT_EQ(hlsTlsVerification(url, "/etc/ssl/cert.pem", true), HlsTlsVerification::Verified);
+  auto config = httpsHlsConfig();
+  config.endpoint = url;
+  config.hlsTlsVerify = true;
+  const auto args = buildRtmpFfmpegArguments(config);
+  EXPECT_NE(args.find("-f hls \"https://O.Example/Live/p.m3u8\""), std::string::npos) << args;
+  EXPECT_NE(args.find("-hls_segment_filename \"https://O.Example/Live/p_segment_"), std::string::npos) << args;
+}
+
+// Review item 5: the published word follows the launch, never the intent.
+TEST(HlsTlsPolicy, VerifiedIsPublishedOnlyOnceFfmpegLaunched) {
+  EXPECT_STREQ(publishedHlsTlsVerification(HlsTlsVerification::Verified, false), "");
+  EXPECT_STREQ(publishedHlsTlsVerification(HlsTlsVerification::Unverified, false), "");
+  EXPECT_STREQ(publishedHlsTlsVerification(HlsTlsVerification::Verified, true), "verified");
+  EXPECT_STREQ(publishedHlsTlsVerification(HlsTlsVerification::Unverified, true), "unverified");
+  EXPECT_STREQ(publishedHlsTlsVerification(HlsTlsVerification::NotApplicable, true), "");
 }
 
 }  // namespace

@@ -9,6 +9,9 @@
 #       GitHub release publishes (owner decision 2026-11-21), which the
 #       app's notices/ffmpeg/SOURCE.txt points at.
 #                                            licence + capability audit only (exit 1 on any gap)
+#   scripts/build-macos-ffmpeg.sh --apply-patch <ffmpeg-source-dir>
+#       apply the pinned patch to an unpacked ffmpeg tree exactly as the build
+#       does (the same checks); used by the build and by the bundle test
 #
 # Output dir (printed as the LAST line of stdout):
 #   <cache>/<key>/bin/ffmpeg          one arm64 executable; OpenSSL and libsrt linked in statically
@@ -112,6 +115,11 @@ if [ "${1:-}" = "--audit" ]; then
     exit $?
 fi
 SOURCE_BUNDLE=""
+APPLY_DIR=""
+if [ "${1:-}" = "--apply-patch" ]; then
+    APPLY_DIR="${2:?--apply-patch needs an ffmpeg source directory}"
+    shift 2
+fi
 if [ "${1:-}" = "--source-bundle" ]; then
     SOURCE_BUNDLE="${2:?--source-bundle needs a directory}"
     shift 2
@@ -127,11 +135,38 @@ done
 PATCH="$ROOT/$FFMPEG_PATCH"
 check_patch() {  # the patch must be exactly the pinned file, every time it is used
     local got
+    # Tied to the pinned version by name: a version bump must bring a patch
+    # written against that version, never reuse this one at an offset.
+    case "$(basename "$FFMPEG_PATCH")" in
+        "ffmpeg-$FFMPEG_VERSION-"*.patch) ;;
+        *) die "ffmpeg patch $FFMPEG_PATCH is not named for ffmpeg $FFMPEG_VERSION (ffmpeg-$FFMPEG_VERSION-*.patch)" ;;
+    esac
     [ -f "$PATCH" ] || die "missing ffmpeg patch $FFMPEG_PATCH"
     got="$(shasum -a 256 "$PATCH" | cut -d' ' -f1)"
     [ "$got" = "$FFMPEG_PATCH_SHA256" ] || die "SHA-256 mismatch for $FFMPEG_PATCH: got $got, pinned $FFMPEG_PATCH_SHA256"
 }
 check_patch
+apply_patch() {  # apply_patch <ffmpeg-source-dir>
+    # Exactly, or not at all. Apple's patch 2.0 applies a hunk at an OFFSET even
+    # with --fuzz=0 and says so only under --verbose, so read its report and
+    # refuse any offset or fuzz: the patch was written against these exact lines.
+    # --forward refuses an already-applied tree; --dry-run first, so a refused
+    # patch leaves the tree untouched.
+    local dir="$1" report
+    check_patch
+    report="$(cd "$dir" && patch --verbose --dry-run -p1 --forward --batch --fuzz=0 <"$PATCH" 2>&1)" \
+        || { printf '%s\n' "$report" >&2; die "$(basename "$PATCH") does not apply cleanly to ffmpeg $FFMPEG_VERSION"; }
+    if grep -qiE 'offset|fuzz|reject|ignor|fail' <<<"$report"; then
+        printf '%s\n' "$report" >&2
+        die "$(basename "$PATCH") applies only at an offset or with fuzz; it was written for other lines"
+    fi
+    ( cd "$dir" && patch -p1 --forward --batch --fuzz=0 <"$PATCH" >&2 ) \
+        || die "$(basename "$PATCH") does not apply cleanly to ffmpeg $FFMPEG_VERSION"
+}
+if [ -n "$APPLY_DIR" ]; then
+    apply_patch "$APPLY_DIR"
+    exit 0
+fi
 
 CACHE="${COREVIDEO_FFMPEG_CACHE:-$HOME/Library/Caches/CoreVideoPro/ffmpeg-lgpl}"
 KEY="$(cat "$LOCK" "$SELF" | shasum -a 256 | cut -c1-16)"
@@ -244,12 +279,10 @@ chmod +x "$SHIM"
 
 log "ffmpeg $FFMPEG_VERSION (LGPL, static, ffmpeg CLI only)"
 unpack "ffmpeg-$FFMPEG_VERSION.tar.xz" ffmpeg
-# Apply the pinned patch. A patch that does not apply exactly (no fuzz, not
-# already applied) stops the build: set -e, and patch exits non-zero.
-check_patch
+# Apply the pinned patch: exactly (no offset, no fuzz, not already applied) or
+# the build stops (apply_patch).
 log "apply $(basename "$PATCH")"
-( cd "$WORK/ffmpeg" && patch -p1 --forward --batch --fuzz=0 <"$PATCH" >&2 ) \
-    || die "$(basename "$PATCH") does not apply cleanly to ffmpeg $FFMPEG_VERSION"
+apply_patch "$WORK/ffmpeg"
 FFMPEG_CONFIGURE=("--prefix=$STAGE" --arch=arm64 --cc=clang
     --enable-static --disable-shared --disable-autodetect
     --disable-ffplay --disable-ffprobe --disable-doc --disable-debug
