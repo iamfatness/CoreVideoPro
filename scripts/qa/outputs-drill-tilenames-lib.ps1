@@ -437,6 +437,34 @@ function Test-TnLoopbackPortFree {
   try { $listener.Start(); return $true } catch { return $false } finally { try { $listener.Stop() } catch { } }
 }
 
+$script:TnNoZoomPersonSentence = 'no Zoom participant was on camera; the Zoom-person naming path was not exercised live'
+
+function Get-TnParticipantWaitSeconds {
+  # Coordinator ruling 2026-12-03 (only bots may join the test meeting): with test patterns, Zoom people on camera are optional and
+  # the wait is 60 s; without them it stays 180 s. An explicit -ParticipantWaitSeconds always wins.
+  param([int]$Requested = 0, [bool]$Explicit = $false, [int]$PatternCount = 0)
+  if ($Explicit) { return $Requested }
+  if ($PatternCount -gt 0) { return 60 }
+  return 180
+}
+
+function Get-TnParticipantsOutcome {
+  # The participants step after the wait. Without test patterns: PASS with enough camera-on Zoom people, else NOT JUDGED (nobody
+  # to name). With test patterns (ruling 2026-12-03): Zoom people are optional. With some, the step PASSes as before. With none
+  # there is no participants step: the run goes on, the names steps are judged on the test-pattern tiles, and summary.md states
+  # $script:TnNoZoomPersonSentence. Returns { Step = $null | { Result; Detail }; ZoomPathExercised }.
+  param([object[]]$Eligible = @(), [int]$MinimumEligible = 1, [int]$PatternCount = 0, [int]$WaitSeconds = 0, [int]$InMeeting = 0)
+  $names = (@($Eligible) | ForEach-Object { $_.name }) -join ', '
+  if (@($Eligible).Count -ge $MinimumEligible -and @($Eligible).Count -gt 0) {
+    return [pscustomobject]@{ Step = [pscustomobject]@{ Result = 'PASS'; Detail = "$(@($Eligible).Count) camera-on Zoom participant(s) besides the drill: $names" }; ZoomPathExercised = $true }
+  }
+  if ($PatternCount -gt 0) {
+    if (@($Eligible).Count -gt 0) { return [pscustomobject]@{ Step = [pscustomobject]@{ Result = 'PASS'; Detail = "$(@($Eligible).Count) camera-on Zoom participant(s) besides the drill: $names (fewer than $MinimumEligible; test patterns fill the rest)" }; ZoomPathExercised = $true } }
+    return [pscustomobject]@{ Step = $null; ZoomPathExercised = $false }
+  }
+  return [pscustomobject]@{ Step = [pscustomobject]@{ Result = 'NOT JUDGED'; Detail = "only $(@($Eligible).Count) camera-on participant(s) besides the drill after $WaitSeconds s ($InMeeting in the meeting). The wall fills only from people with video on in in-show slots, and the drill's own video never gets a plate: someone must join the meeting with a camera on (for narrow tiles, three or more)." }; ZoomPathExercised = $false }
+}
+
 function Add-TnPlateKinds {
   # Marks each plate 'test pattern' (its source is one of the drill's patterns) or 'Zoom person' (zoom:...); anything else 'other'.
   param([object[]]$Plates = @(), [string[]]$PatternSourceIds = @())
@@ -527,6 +555,9 @@ function New-TnSummaryMarkdown {
   $nl = "`r`n"
   $md = "# Tile names on the owner's show$nl$nl"
   $md += "**Overall: $Overall**$nl$nl"
+  if ($Context.Contains('zoomPathExercised') -and $Context.zoomPathExercised -eq $false) {
+    $md += "**Note: $($script:TnNoZoomPersonSentence).** The names steps were judged on the test-pattern tiles only.$nl$nl"
+  }
   $q = [string][char]96   # a Markdown code quote
   $hashes = if ($Context.shellSha256) { " (shell SHA-256 $($Context.shellSha256), core $($Context.nativeSha256))" } else { '' }
   $md += "- Mode: $($Context.mode)$nl- Started: $($Context.startedUtc) (UTC)$nl- Build: " + $q + $Context.installRoot + $q + $hashes + $nl

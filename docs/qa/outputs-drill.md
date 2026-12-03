@@ -560,8 +560,13 @@ Zoom and local slots are never taken. The owner's roster has 7 free slots (9-15)
 plans 7 and says so; one camera-on person then makes 8 tiles. The wall seats Zoom people before local inputs.
 
 Every plate is marked `[Zoom person]` or `[test pattern]`, and `summary.md` lists the test-pattern tiles as not
-people. A names step is judged on every drawn tile; its detail counts the Zoom-person tiles separately. The
-participants step still counts Zoom people only.
+people. A names step is judged on every drawn tile; its detail counts the Zoom-person tiles separately.
+
+With test patterns, Zoom people on camera are optional (ruling 2026-12-03: only bots may join the test meeting). The
+people wait is 60 s instead of 180 s. A camera-on participant who is already there, such as a bot, still takes a slot
+first and is labelled a Zoom participant. With none, there is no participants step: the names steps are judged on the
+test-pattern tiles, PASS or FAIL as before, and `summary.md` says "no Zoom participant was on camera; the Zoom-person
+naming path was not exercised live".
 
 The snapshot's `participants[]` carry `userId` (or `sdkUserId`), `displayName`, `videoOn` and `isMe`. The core reads
 `isMe` from the engine's `is_me`.

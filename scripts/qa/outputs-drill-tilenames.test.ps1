@@ -399,6 +399,25 @@ Check 'test patterns: summary.md lists the test-pattern tiles as not people' {
   $md = New-TnSummaryMarkdown -Context $ctx -Steps @() -Overall 'NOT JUDGED'
   Assert ($md.Contains('## Test-pattern tiles (not people)') -and $md.Contains('| Tile Test 2 | 10 | capture:rtmp-ingest-02 (127.0.0.1:19352) | yes |') -and $md.Contains('never Zoom participants')) $md
 }
+Check 'test patterns: Zoom people on camera are optional; with none the run goes on and says so plainly (ruling 2026-12-03)' {
+  Assert ((Get-TnParticipantWaitSeconds -PatternCount 7) -eq 60) 'pattern wait is not 60 s'
+  Assert ((Get-TnParticipantWaitSeconds -PatternCount 0) -eq 180) 'plain wait is not 180 s'
+  Assert ((Get-TnParticipantWaitSeconds -Requested 30 -Explicit $true -PatternCount 7) -eq 30) 'an explicit wait was overridden'
+  $none = Get-TnParticipantsOutcome -Eligible @() -PatternCount 7 -WaitSeconds 60
+  Assert ($null -eq $none.Step -and $none.ZoomPathExercised -eq $false) 'with patterns and nobody, a participants step was recorded'
+  $bot = Get-TnParticipantsOutcome -Eligible @([pscustomobject]@{ name = 'Bot A'; videoOn = $true; isMe = $false }) -PatternCount 7
+  Assert ($bot.Step.Result -eq 'PASS' -and $bot.ZoomPathExercised -and $bot.Step.Detail -match 'Bot A') 'a camera-on bot did not count as a Zoom participant'
+  $plain = Get-TnParticipantsOutcome -Eligible @() -PatternCount 0 -WaitSeconds 180
+  Assert ($plain.Step.Result -eq 'NOT JUDGED') 'without patterns nobody on camera is no longer NOT JUDGED'
+  # summary.md says it plainly, and the names steps alone still decide the overall result (no softer check).
+  $ctx = [ordered]@{ mode = 'live'; startedUtc = 'now'; out = 'D:\e'; installRoot = 'x'; graphicsSource = 'g'; sceneId = 's'; sceneName = 'n'; meeting = 'm'; ownerFilesChecked = 1; zoomPathExercised = $false; notes = @() }
+  $md = New-TnSummaryMarkdown -Context $ctx -Steps @([pscustomobject]@{ name = 'cut'; result = 'PASS'; detail = 'd'; screenshot = $null }) -Overall 'PASS'
+  Assert ($md.Contains('no Zoom participant was on camera; the Zoom-person naming path was not exercised live')) 'the plain sentence is missing'
+  $ctx.zoomPathExercised = $true
+  Assert (-not (New-TnSummaryMarkdown -Context $ctx -Steps @() -Overall 'PASS').Contains('not exercised live')) 'the sentence shows when a Zoom person was on camera'
+  $patternTile = @(Add-TnPlateKinds -Plates @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'too-small' '' $null $false))) 'tile-names') -PatternSourceIds @())
+  Assert ((Get-TnPlatesVerdict -Plates $patternTile -Expect 'shown' -EligibleCount 7).Result -eq 'FAIL') 'pattern-only names step is softer'
+}
 Check 'test patterns: the script stops only the publisher PIDs it started, in the finally block, before the app closes' {
   $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill-tilenames.ps1'))
   $finally = $text.IndexOf('} finally {'); $stop = $text.IndexOf('  Stop-TnPatternProcesses', $finally); $close = $text.IndexOf('CloseMainWindow', $finally)

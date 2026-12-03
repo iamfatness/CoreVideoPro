@@ -309,7 +309,8 @@ try {
     if (-not (Wait-TnUntil 120 { (Get-TnEnvelope).snapshot.meetingState -eq 'in_meeting' })) { Add-TnStep 'join' 'FAIL' 'not in the meeting within 120 s'; throw 'Meeting join timed out.' }
     Add-TnStep 'join' 'PASS' 'in the CVP Soak test meeting with the drill''s own Zoom sign-in'
     $null = Invoke-TnAction 'transport.engine.set' @($true)
-    Write-TnLog "Waiting up to $ParticipantWaitSeconds s for $MinimumEligible camera-on participant(s) other than the drill"
+    $ParticipantWaitSeconds = Get-TnParticipantWaitSeconds -Requested $ParticipantWaitSeconds -Explicit $PSBoundParameters.ContainsKey('ParticipantWaitSeconds') -PatternCount $patterns.Count
+    Write-TnLog "Waiting up to $ParticipantWaitSeconds s for $MinimumEligible camera-on participant(s) other than the drill$(if ($patterns.Count) { ' (optional: test patterns fill the wall)' })"
     $people = @(); $lastLog = [DateTime]::MinValue
     $null = Wait-TnUntil $ParticipantWaitSeconds {
       $script:people = @(Get-TnPeople (Get-TnEnvelope).snapshot)
@@ -320,8 +321,10 @@ try {
     $script:context.people = $script:people
     Write-DrillJsonFile -Path (Join-Path $Out 'people.json') -Value @($script:people)
     $eligible = @(Get-TnEligiblePeople $script:people)
-    if ($eligible.Count -ge $MinimumEligible) { Add-TnStep 'participants' 'PASS' "$($eligible.Count) camera-on participant(s) besides the drill: $(($eligible | ForEach-Object { $_.name }) -join ', ')" }
-    else { Add-TnStep 'participants' 'NOT JUDGED' "only $($eligible.Count) camera-on participant(s) besides the drill after $ParticipantWaitSeconds s ($($script:people.Count) in the meeting). The wall fills only from people with video on in in-show slots, and the drill's own video never gets a plate: someone must join the meeting with a camera on (for narrow tiles, three or more)." }
+    $participants = Get-TnParticipantsOutcome -Eligible $eligible -MinimumEligible $MinimumEligible -PatternCount $patterns.Count -WaitSeconds $ParticipantWaitSeconds -InMeeting $script:people.Count
+    $script:context.zoomPathExercised = $participants.ZoomPathExercised
+    if ($participants.Step) { Add-TnStep 'participants' $participants.Step.Result $participants.Step.Detail }
+    else { Write-TnLog "Participants: $($script:TnNoZoomPersonSentence) ($($script:people.Count) in the meeting after $ParticipantWaitSeconds s); the names steps are judged on the test-pattern tiles" }
 
     # ------------------------------------------------------------ NDI Program, for the screenshots
     $null = Invoke-TnAction 'transport.ndi.set' @($true)
