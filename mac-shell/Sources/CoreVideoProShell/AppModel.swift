@@ -1077,6 +1077,7 @@ final class AppModel: ObservableObject {
         let load = ShellPrefs.loadWithResult()
         applyRestoredPrefs(load.prefs)
         noteStartupFileLoad(settings: load, grades: sourceGrades.loadStatus)
+        noteHalfDoneRestoreAtStartup()
         if case .blocked(let notice) = preUpgradeOutcome {
             startupFileNotices.append(notice)
             ShellLog.write("prefs: pre-upgrade copy blocked")
@@ -1111,7 +1112,45 @@ final class AppModel: ObservableObject {
         startupFileNotices = notices
     }
 
-    func dismissStartupFileNotices() { startupFileNotices = [] }
+    /// Dismiss on the bar. The half-done-restore notice is not cleared this way: it stays
+    /// until the operator restores a set or chooses to keep the current files.
+    func dismissStartupFileNotices() {
+        startupFileNotices = startupFileNotices.filter { sentence in
+            halfDoneRestore.map { Self.restoreHalfDoneAtStartup($0) } == sentence
+        }
+    }
+
+    /// The last restore stopped part way and the app has been reopened since: the "Before
+    /// restore" set that holds the files from before it. Nil once the operator restores a
+    /// set or keeps the current files.
+    @Published private(set) var halfDoneRestore: HalfDoneRestore?
+
+    /// Launch: a restore record still on disk means the last restore never finished (its
+    /// rollback failed, or the app died mid-swap) and the files loaded may be a mix. Say so
+    /// on every launch until the operator restores or keeps the files knowingly. The named
+    /// set is never pruned while the record stands.
+    func noteHalfDoneRestoreAtStartup() {
+        guard let entry = RestoreJournal.read() else { return }
+        guard RestoreJournal.stillMixed(entry, tracked: ShowFilePaths.tracked) else {
+            RestoreJournal.clear()
+            ShellLog.write("prefs: a restore record was found but no file had changed; cleared")
+            return
+        }
+        BackupSets.madeThisSession.insert(entry.setId)
+        halfDoneRestore = entry
+        let sentence = Self.restoreHalfDoneAtStartup(entry)
+        if !startupFileNotices.contains(sentence) { startupFileNotices.append(sentence) }
+        ShellLog.write("prefs: the last restore did not finish; before-restore set \(entry.setId)")
+    }
+
+    /// "Keep Current Files": the operator has read that the files are a mix and keeps them.
+    func keepFilesAfterHalfDoneRestore() {
+        guard let entry = halfDoneRestore else { return }
+        RestoreJournal.clear()
+        halfDoneRestore = nil
+        startupFileNotices.removeAll { $0 == Self.restoreHalfDoneAtStartup(entry) }
+        ShellLog.write("prefs: operator kept the files left by an unfinished restore")
+    }
 
     /// Selects the Settings tab, where the Show files card lives.
     func showFilesCard() {
@@ -1616,7 +1655,22 @@ final class AppModel: ObservableObject {
         ShellLog.write("prefs: restore done but the app did not quit; saves held")
     }
 
-    static let restoreHalfDone = "The restore did not finish and could not be undone. Saving is paused so nothing more is overwritten. Restore \"Before restore\", or quit and reopen CoreVideo Pro."
+    /// Names the set by its date: after a second attempt there are two "Before restore" rows,
+    /// and only this one holds the files from before anything went wrong.
+    static func restoreHalfDone(_ entry: HalfDoneRestore) -> String {
+        "The restore did not finish and could not be undone. Saving is paused so nothing more is overwritten. Restore \"Before restore\" (\(BackupSets.displayDate(entry.date))), or quit and reopen CoreVideo Pro."
+    }
+    static func restoreHalfDoneAtStartup(_ entry: HalfDoneRestore) -> String {
+        "The last restore of show files did not finish. CoreVideo Pro opened with a mix of restored and earlier files. To go back, open Show Files and restore \"Before restore\" (\(BackupSets.displayDate(entry.date)))."
+    }
+    static let restoreHalfDonePrefix = "The restore did not finish and could not be undone."
+    static func keepFilesMessage(_ entry: HalfDoneRestore?) -> String {
+        let when = entry.map { " (\(BackupSets.displayDate($0.date)))" } ?? ""
+        return "The last restore did not finish, so these files are a mix of restored and earlier files. \"Before restore\"\(when) stays in Show Files."
+    }
+    static let restoreStillPaused = "Saving is still paused."
+    /// The file swap of a restore (tests make it fail part way).
+    var restorePlaceForTesting: ((String, String) throws -> Void)?
     static let restoreFlushFailed = "The current show files could not be saved, so nothing was restored. Free some disk space or check file access, then try again."
     static let restoreUnusable = "This backup is damaged or missing and cannot be restored. Nothing was changed."
 
@@ -1639,26 +1693,48 @@ final class AppModel: ObservableObject {
             BackupSets.discard(staged)
             return false
         }
-        // The unsaved work must reach disk first, so it lands in "Before restore". If it
-        // cannot be saved, refuse: restoring now would lose it.
-        let gradesSaved = sourceGrades.flush()
-        persistPrefsNow()
-        let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
         defer { BackupSets.discard(staged) }
-        if prefsUnsaved || !gradesSaved {
-            showFilesStatus = Self.restoreFlushFailed
-            return false
+        // Saving is paused when an earlier restore finished without the app reopening, or
+        // stopped half way. What is in memory then belongs to neither the files on disk nor
+        // the set being restored and must not be written: there is nothing to flush, and a
+        // flush would only be refused. (Requiring it made the recovery the operator is told
+        // to use, restoring "Before restore", impossible.)
+        let alreadyPaused = SafeJSONFile.writesSuspended
+        if !alreadyPaused {
+            // The unsaved work must reach disk first, so it lands in "Before restore". If it
+            // cannot be saved, refuse: restoring now would lose it.
+            let gradesSaved = sourceGrades.flush()
+            persistPrefsNow()
+            let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+            if prefsUnsaved || !gradesSaved {
+                showFilesStatus = Self.restoreFlushFailed
+                return false
+            }
         }
         do {
-            _ = try BackupSets.restore(staged.staged)
-        } catch RestoreError.halfRestored {
-            showFilesStatus = Self.restoreHalfDone
-            if !startupFileNotices.contains(Self.restoreHalfDone) { startupFileNotices.append(Self.restoreHalfDone) }
+            _ = try BackupSets.restore(staged.staged, journalPath: RestoreJournal.path,
+                                       place: restorePlaceForTesting ?? BackupSets.place)
+        } catch RestoreError.halfRestored(let undo) {
+            // The record on disk names the set to go back to (an earlier half-done restore's
+            // set if there was one; otherwise the one this attempt made).
+            let entry = RestoreJournal.read() ?? HalfDoneRestore(setId: undo.id, date: undo.date)
+            let sentence = Self.restoreHalfDone(entry)
+            showFilesStatus = sentence
+            startupFileNotices.removeAll { $0.hasPrefix(Self.restoreHalfDonePrefix) }
+            startupFileNotices.append(sentence)
+            ShellLog.write("prefs: restore half done; saving paused; before-restore set \(entry.setId)")
             return false
         } catch {
-            showFilesStatus = "The restore did not finish: \(error.localizedDescription). Nothing was changed."
+            var sentence = "The restore did not finish: \(error.localizedDescription). Nothing was changed."
+            if SafeJSONFile.writesSuspended { sentence += " " + Self.restoreStillPaused }
+            showFilesStatus = sentence
             return false
         }
+        // Every file is now the restored one: an earlier half-done restore is over.
+        startupFileNotices.removeAll { sentence in
+            sentence.hasPrefix(Self.restoreHalfDonePrefix) || halfDoneRestore.map { Self.restoreHalfDoneAtStartup($0) } == sentence
+        }
+        halfDoneRestore = nil
         BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked)
         if let relaunch {
             relaunch()

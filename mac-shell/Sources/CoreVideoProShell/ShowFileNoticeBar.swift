@@ -5,6 +5,7 @@ import SwiftUI
 
 struct StartupFileNoticeBar: View {
     @EnvironmentObject var model: AppModel
+    @State private var askKeepFiles = false
 
     var body: some View {
         if !model.startupFileNotices.isEmpty {
@@ -21,14 +22,25 @@ struct StartupFileNoticeBar: View {
                 Spacer()
                 Button("Show Files…") { model.showFilesCard() }
                     .buttonStyle(GhostButtonStyle())
-                Button("Dismiss") { model.dismissStartupFileNotices() }
-                    .buttonStyle(GhostButtonStyle())
+                // The other sentences go at once. The unfinished-restore sentence goes only
+                // when the operator says, having read it, that the current files are kept.
+                Button("Dismiss") {
+                    model.dismissStartupFileNotices()
+                    if model.halfDoneRestore != nil { askKeepFiles = true }
+                }
+                .buttonStyle(GhostButtonStyle())
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(Studio.amber.opacity(0.14))
             .overlay(Rectangle().frame(height: 1).foregroundStyle(Studio.amber.opacity(0.5)),
                      alignment: .bottom)
+            .confirmationDialog("Keep the current show files?", isPresented: $askKeepFiles, titleVisibility: .visible) {
+                Button("Keep Current Files") { model.keepFilesAfterHalfDoneRestore() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(AppModel.keepFilesMessage(model.halfDoneRestore))
+            }
         }
     }
 }

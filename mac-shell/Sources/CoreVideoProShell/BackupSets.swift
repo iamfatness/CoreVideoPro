@@ -24,7 +24,66 @@ struct BackupSet: Equatable, Identifiable {
     var sequence: Int? = nil
 }
 
-enum RestoreError: Error { case halfRestored }
+enum RestoreError: Error {
+    /// Some files were swapped and could not be put back. `undo` holds the files as they
+    /// were before the restore began.
+    case halfRestored(undo: BackupSet)
+}
+
+/// A restore that began swapping files and has not been seen to finish: the "Before
+/// restore" set that holds the files as they were.
+struct HalfDoneRestore: Equatable {
+    var setId: String
+    var date: Date
+}
+
+/// The durable record of a restore in progress. Written (and fsynced) after the "Before
+/// restore" copy exists and BEFORE the first file is swapped; removed when every file is
+/// swapped, or every swapped file is put back. If it is still there at launch, the last
+/// restore stopped part way (a failed rollback, a crash, a power cut) and the files may be
+/// a mix. It is not a show file: it is written while saving is paused.
+enum RestoreJournal {
+    static var path: String { ShowFilePaths.supportDirectory + "/show-files-restore.json" }
+
+    static func read(_ path: String = RestoreJournal.path) -> HalfDoneRestore? {
+        guard let data = FileManager.default.contents(atPath: path),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
+              let id = obj["beforeRestoreId"] as? String, !id.isEmpty,
+              let date = obj["date"] as? Double else { return nil }
+        return HalfDoneRestore(setId: id, date: Date(timeIntervalSince1970: date))
+    }
+
+    static func write(_ entry: HalfDoneRestore, _ path: String = RestoreJournal.path) throws {
+        let obj: JSONObject = ["beforeRestoreId": entry.setId, "date": entry.date.timeIntervalSince1970]
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
+                                                withIntermediateDirectories: true)
+        let tmp = path + ".tmp"
+        try? FileManager.default.removeItem(atPath: tmp)
+        try SafeJSONFile.writeSynced(data, to: tmp)
+        do { try SafeJSONFile.rename(tmp, path) } catch {
+            try? FileManager.default.removeItem(atPath: tmp)
+            throw error
+        }
+    }
+
+    static func clear(_ path: String = RestoreJournal.path) {
+        try? FileManager.default.removeItem(atPath: path)
+    }
+
+    /// False when every file of the named "Before restore" set is byte-identical to the
+    /// live file it was copied from: the restore stopped before it changed anything (or
+    /// was undone), so there is nothing to tell the operator. A set that is gone cannot
+    /// prove that, so it counts as still mixed.
+    static func stillMixed(_ entry: HalfDoneRestore, tracked: [String]) -> Bool {
+        guard let set = BackupSets.list(tracked: tracked).first(where: { $0.id == entry.setId }) else { return true }
+        let fm = FileManager.default
+        return !set.files.allSatisfy { file in
+            guard let saved = fm.contents(atPath: file.backup), let live = fm.contents(atPath: file.original) else { return false }
+            return saved == live
+        }
+    }
+}
 
 /// A backup set whose bytes were copied aside the moment the operator picked it.
 struct StagedRestore: Equatable {
@@ -41,7 +100,7 @@ enum BackupSets {
     static func stage(_ set: BackupSet) throws -> StagedRestore {
         let fm = FileManager.default
         let dir = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("corevideo-restore-" + UUID().uuidString.lowercased())
+            .appendingPathComponent(stagingPrefix + "p\(getpid())-" + UUID().uuidString.lowercased())
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         var staged = set
         do {
@@ -59,6 +118,9 @@ enum BackupSets {
         }
         return StagedRestore(picked: set, staged: staged, directory: dir)
     }
+
+    /// `corevideo-restore-p<pid>-<uuid>`: the pid says which process owns the folder.
+    static let stagingPrefix = "corevideo-restore-"
 
     static func discard(_ staged: StagedRestore) {
         guard !staged.directory.isEmpty else { return }
@@ -293,10 +355,6 @@ enum BackupSets {
         remove(surplus(list(tracked: tracked)))
     }
 
-    /// Returns the before-restore set it made. Writes stay suspended afterwards (the
-    /// pending autosave and grade save must not overwrite the restored files); the
-    /// caller relaunches. On a thrown error writes resume and the error is rethrown;
-    /// files already swapped stay swapped and the before-restore set names them.
     /// Puts `source`'s bytes at `original` (temp copy, then an atomic replace or a move).
     static func place(_ source: String, at original: String) throws {
         let fm = FileManager.default
@@ -313,15 +371,51 @@ enum BackupSets {
     }
 
     /// Removes `corevideo-restore-*` staging folders a crash left in the temp folder. Called
-    /// at launch, when this process has staged nothing yet.
-    static func sweepStagingFolders(root: String = NSTemporaryDirectory()) {
+    /// at launch. A folder is removed only when nothing can still be using it: it is this
+    /// process's own (nothing is staged yet at launch, so the pid was reused), its owner
+    /// has exited, or it is older than a week. A folder with no owner in its name (written
+    /// before the pid was) goes once it is an hour old. A second copy of the app starting
+    /// while the first has a restore dialog open therefore leaves the first one's copy alone.
+    static func sweepStagingFolders(root: String = NSTemporaryDirectory(), ownPid: Int32 = getpid(),
+                                    isAlive: (Int32) -> Bool = BackupSets.processIsAlive, now: Date = Date()) {
         let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where name.hasPrefix("corevideo-restore-") {
-            try? fm.removeItem(atPath: (root as NSString).appendingPathComponent(name))
+        for name in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where name.hasPrefix(stagingPrefix) {
+            let path = (root as NSString).appendingPathComponent(name)
+            let modified = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            let age = modified.map { now.timeIntervalSince($0) } ?? 0
+            let rest = name.dropFirst(stagingPrefix.count)
+            let remove: Bool
+            if rest.first == "p", let pid = Int32(rest.dropFirst().prefix { $0.isASCII && $0.isNumber }) {
+                remove = pid == ownPid || !isAlive(pid) || age > 7 * 24 * 3600
+            } else {
+                remove = age > 3600
+            }
+            if remove { try? fm.removeItem(atPath: path) }
         }
     }
 
-    static func restore(_ set: BackupSet, now: Date = Date(),
+    static func processIsAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// The date as the Show files card and the notices print it.
+    static func displayDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "d MMM yyyy HH:mm"
+        return f.string(from: date)
+    }
+
+    /// Checks every file, pauses saving, copies the current files to a "Before restore"
+    /// set, records the restore in `journalPath`, then swaps. Returns the set it made.
+    /// - Success: saving stays paused (the pending autosave and grade save must not
+    ///   overwrite the restored files); the journal is removed; the caller relaunches.
+    /// - A failure before any file is swapped, or a swap failure that was fully put back:
+    ///   saving goes back to what it was BEFORE this call (still paused if an earlier
+    ///   restore left it paused) and the error is rethrown.
+    /// - A swap failure that could not be put back: saving stays paused, the journal stays,
+    ///   `RestoreError.halfRestored` is thrown.
+    static func restore(_ set: BackupSet, now: Date = Date(), journalPath: String? = nil,
                         place: (String, String) throws -> Void = BackupSets.place) throws -> BackupSet {
         // Every file is checked before any is swapped: an unusable backup changes nothing.
         for file in set.files {
@@ -329,9 +423,20 @@ enum BackupSets {
                   ShowFilePaths.isUsable(original: file.original, data: data)
             else { throw CocoaError(.fileReadCorruptFile) }
         }
+        // An earlier restore may have left saving paused (half done, or done and not yet
+        // reopened). A failure here must never resume it: what is in memory then does not
+        // match the files on disk.
+        let wasSuspended = SafeJSONFile.writesSuspended
         SafeJSONFile.writesSuspended = true
+        var wroteJournal = false
         do {
             let undo = try create(.beforeRestore, files: set.files.map(\.original), now: now)
+            // An earlier half-done restore's record is kept: its set holds the files from
+            // before anything went wrong; this call's set would hold the mix.
+            if let journalPath, RestoreJournal.read(journalPath) == nil {
+                try RestoreJournal.write(HalfDoneRestore(setId: undo.id, date: undo.date), journalPath)
+                wroteJournal = true
+            }
             var swapped: [BackupFile] = []
             do {
                 for file in set.files {
@@ -340,8 +445,8 @@ enum BackupSets {
                 }
             } catch {
                 // Put back every file already swapped (from the undo set, or remove one that
-                // did not exist before). Only a clean rollback lets saving resume; otherwise
-                // writes stay held so the autosave cannot complete a half-restore.
+                // did not exist before). Only a clean rollback lets saving go back to what it
+                // was; otherwise writes stay held so the autosave cannot complete a half-restore.
                 var rolledBack = true
                 for file in swapped {
                     if let saved = undo.files.first(where: { $0.original == file.original }) {
@@ -350,14 +455,21 @@ enum BackupSets {
                         do { try FileManager.default.removeItem(atPath: file.original) } catch { rolledBack = false }
                     }
                 }
-                if rolledBack { SafeJSONFile.writesSuspended = false }
-                throw rolledBack ? error : RestoreError.halfRestored
+                if rolledBack {
+                    SafeJSONFile.writesSuspended = wasSuspended
+                    if wroteJournal, let journalPath { RestoreJournal.clear(journalPath) }
+                    throw error
+                }
+                throw RestoreError.halfRestored(undo: undo)
             }
+            // Every file is the restored one: whatever an earlier restore left half done is over.
+            if let journalPath { RestoreJournal.clear(journalPath) }
             return undo
         } catch let error as RestoreError {
             throw error
         } catch {
-            SafeJSONFile.writesSuspended = false
+            SafeJSONFile.writesSuspended = wasSuspended
+            if wroteJournal, let journalPath { RestoreJournal.clear(journalPath) }
             throw error
         }
     }

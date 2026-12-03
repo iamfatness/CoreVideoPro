@@ -192,7 +192,7 @@ extension ShellTests {
 
     static func testStaleStagingFoldersAreSwept() {
         let root = graphicsTempDir()
-        let stale = root + "/corevideo-restore-" + UUID().uuidString.lowercased()
+        let stale = root + "/corevideo-restore-p\(getpid())-" + UUID().uuidString.lowercased()
         let other = root + "/something-else"
         try? FileManager.default.createDirectory(atPath: stale, withIntermediateDirectories: true)
         graphicsWrite("x", stale + "/0-f.json.bak")

@@ -22,12 +22,14 @@ struct NdiOutputSettings: Codable, Equatable {
 
     init() {}
     init(from decoder: Decoder) throws {
-        // Additive prefs: a missing key keeps its default.
+        // Field by field: a key that is missing, or holds a value this version cannot read,
+        // keeps its default. One bad value inside ndiOutput must not mark the whole settings
+        // file damaged.
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = NdiOutputSettings()
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
-        programName = try c.decodeIfPresent(String.self, forKey: .programName) ?? defaults.programName
-        groupName = try c.decodeIfPresent(String.self, forKey: .groupName) ?? defaults.groupName
+        enabled = c.lenient(.enabled, defaults.enabled)
+        programName = c.lenient(.programName, defaults.programName)
+        groupName = c.lenient(.groupName, defaults.groupName)
     }
 }
 

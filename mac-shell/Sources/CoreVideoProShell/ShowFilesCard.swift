@@ -13,11 +13,6 @@ struct ShowFilesCard: View {
     @State private var damaged: [String] = []
     @State private var pendingRemoval: [BackupSet]?
 
-    private static let when: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "d MMM yyyy HH:mm"
-        return f
-    }()
     private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
@@ -53,7 +48,7 @@ struct ShowFilesCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("Backups").font(.grotesk(12)).foregroundStyle(Studio.secondary)
                         .frame(width: 130, alignment: .leading)
-                    Text("\(set.label) · \(Self.when.string(from: set.date)) · \(set.files.count) \(set.files.count == 1 ? "file" : "files")")
+                    Text("\(set.label) · \(BackupSets.displayDate(set.date)) · \(set.files.count) \(set.files.count == 1 ? "file" : "files")")
                         .font(.grotesk(12)).foregroundStyle(Studio.textPrimary)
                     Spacer()
                     Button("Restore…") { pendingRestore = model.prepareShowFileRestore(set) }
@@ -94,7 +89,10 @@ struct ShowFilesCard: View {
         }
         .onAppear { refresh() }
         .confirmationDialog("Restore \(pendingRestore?.picked.label ?? "")?",
-                            isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
+                            isPresented: Binding(get: { pendingRestore != nil }, set: { shown in
+                                // Closed without a button (Escape, a click outside): the staged copy goes too.
+                                if !shown, let staged = pendingRestore { model.cancelShowFileRestore(staged); pendingRestore = nil }
+                            }),
                             titleVisibility: .visible) {
             Button("Restore") {
                 let staged = pendingRestore

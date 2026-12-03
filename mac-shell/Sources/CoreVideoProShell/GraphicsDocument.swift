@@ -434,6 +434,7 @@ struct GraphicsDocumentLoad {
 final class GraphicsDocumentStore: @unchecked Sendable {
     static let byteLimit = 2 * 1024 * 1024
     static let maxDepth = 32
+    static let savingPaused = "Saving is paused. Quit and reopen CoreVideo Pro."
 
     let path: String
     private(set) var loaded = false
@@ -505,6 +506,9 @@ final class GraphicsDocumentStore: @unchecked Sendable {
     func save(_ document: GraphicsDocument) throws {
         if !loaded { _ = load() }
         if readOnly { throw GraphicsDocumentError(message: "Graphics document is read-only; original retained.") }
+        // The graphics document is a show file too: while a restore holds saving, it must not
+        // be written over the restored (or half-restored) files either.
+        if SafeJSONFile.writesSuspended { throw GraphicsDocumentError(message: Self.savingPaused) }
         try GraphicsDocument.validate(document.json)
         guard JSONSerialization.isValidJSONObject(document.json),
               let bytes = try? JSONSerialization.data(withJSONObject: document.json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])

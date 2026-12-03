@@ -425,7 +425,11 @@ final class SourceGradeStore: ObservableObject {
     func flush() -> Bool {
         saveWork?.cancel()
         saveWork = nil
-        return writeNow()
+        let ok = writeNow()
+        // A failed write is still retried (the notice says "It keeps trying"): without this
+        // a flush that failed at a cancelled quit or a refused restore ended the retries.
+        if !ok && !SafeJSONFile.writesSuspended { scheduleSave(after: saveRetryDelay) }
+        return ok
     }
 
     /// Told after every write attempt (the model shows or clears the notice).
