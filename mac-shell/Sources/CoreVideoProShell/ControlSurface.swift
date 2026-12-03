@@ -113,6 +113,12 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
                              // toggleStreaming flips intent only: with intent off it would START.
                              canInvert: { target in target || !model.streamingObservedLive || model.streamingDesired },
                              model.toggleStreaming)
+        // RC7 Task 6 (NdiOutput.swift; Windows StudioControlSurface.cs:274-277): both are
+        // NdiSetResult(SetNdiOutput(...)). Only turning ON is validated; the refusal is the reply.
+        case "transport.ndi.set":
+            return ndiSetResult(model.setNdiOutput(bool(0)))
+        case "transport.ndi.toggle":
+            return ndiSetResult(model.setNdiOutput(!model.ndiOutput.enabled))
         case "transport.virtualcam.toggle":
             // Windows: always Success. The model setters persist and send the one sync.
             model.setVirtualCamera(enabled: !model.virtualCamera.enabled)
@@ -267,7 +273,13 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         "transport.stream.srt.configure",
         "multiview.showLabels.set", "multiview.showTally.set", "multiview.showMeters.set", "multiview.showClock.set",
         "scene.cueWithRoutes", "scene.route.set", "scene.restoreStarters",
+        "transport.ndi.set", "transport.ndi.toggle",
     ]
+
+    /// Windows `NdiSetResult`: the refusal reason (NDI left as it was) or success.
+    static func ndiSetResult(_ refusal: String?) -> ControlInvokeResult {
+        refusal.map { .fail($0) } ?? .success
+    }
 
     /// Windows RunTake: refuse when CanTake is false, else the one Take path.
     @MainActor
@@ -373,6 +385,10 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
             "inputs": ControlStateProjection.inputs(model.slots, devices: model.captureDevices),
             "zoomParticipantIds": model.roster.map(\.id),
             "virtualCameraOn": model.virtualCamera.enabled,
+            // RC7 Task 6: Windows NdiOutputOn = NdiOutputEnabled (the selection; OSC `ndi`
+            // reads it) and NdiOutputStatus = NdiOutputStatusLabel (the observed truth).
+            "ndiOutputOn": model.ndiOutput.enabled,
+            "ndiOutputStatus": model.ndiOutputStatus,
             // RC3
             "lowerThirdOnAir": model.lowerThirdVisible,   // the core's observed `visible`
             "multiviewTileCount": model.multiviewTileCount,
