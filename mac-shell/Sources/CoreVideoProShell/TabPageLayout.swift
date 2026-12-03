@@ -293,6 +293,20 @@ enum TabSnapshotHarness {
                         "onProgram": true, "onPreview": false, "positionMs": 3200.0, "durationMs": 12400.0]]])
                 }
             }
+        case "audio", "silent":
+            // Audition states: an audio file selected / a silent reason showing (loopback monitor).
+            model.applySnapshotForTesting(
+                ["profile": ["capabilityStates": ["media-clip-playback": ["state": "available"]]]])
+            model.defaultOutputUIDForTesting = { "snapshot-default" }
+            if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_MEDIA_SNAPSHOT"] == "audio" {
+                model.deviceKindForTesting = { _ in .hardware }
+                model.selectedAssetId = "snap-bed"
+            } else {
+                model.deviceKindForTesting = { _ in .loopback }
+                model.monitorDeviceChoice = "snap-blackhole"; model.monitorDeviceChoiceName = "BlackHole 2ch"
+                model.monitorOutputDevices = [MonitorOutputDevice(id: "snap-blackhole", name: "BlackHole 2ch")]
+            }
+            model.refreshAudition()
         default: break
         }
     }

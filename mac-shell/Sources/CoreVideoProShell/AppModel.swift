@@ -356,21 +356,21 @@ struct MasteringParams: Equatable, Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
-            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
-        }
+        // Missing = the default; present with the wrong type throws (what the show sounds
+        // like is never guessed; ShellPrefs.isUsable reports the file as damaged).
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T { try c.strict(key, fallback) }
         let d = MasteringParams()
-        enabled = v(.enabled, d.enabled); targetLufs = v(.targetLufs, d.targetLufs)
-        ceilingDbfs = v(.ceilingDbfs, d.ceilingDbfs); glueAmount = v(.glueAmount, d.glueAmount)
-        maxRideDb = v(.maxRideDb, d.maxRideDb); inputGainDb = v(.inputGainDb, d.inputGainDb)
-        highPassHz = v(.highPassHz, d.highPassHz); lowShelfDb = v(.lowShelfDb, d.lowShelfDb)
-        presenceDb = v(.presenceDb, d.presenceDb); highShelfDb = v(.highShelfDb, d.highShelfDb)
-        stereoWidth = v(.stereoWidth, d.stereoWidth); lowPassHz = v(.lowPassHz, d.lowPassHz)
-        limiterEnabled = v(.limiterEnabled, d.limiterEnabled); glueRatio = v(.glueRatio, d.glueRatio)
-        glueAttackMs = v(.glueAttackMs, d.glueAttackMs); glueReleaseMs = v(.glueReleaseMs, d.glueReleaseMs)
-        glueMakeupDb = v(.glueMakeupDb, d.glueMakeupDb); glueMultiband = v(.glueMultiband, d.glueMultiband)
-        glueBandLowDb = v(.glueBandLowDb, d.glueBandLowDb); glueBandMidDb = v(.glueBandMidDb, d.glueBandMidDb)
-        glueBandHighDb = v(.glueBandHighDb, d.glueBandHighDb)
+        enabled = try v(.enabled, d.enabled); targetLufs = try v(.targetLufs, d.targetLufs)
+        ceilingDbfs = try v(.ceilingDbfs, d.ceilingDbfs); glueAmount = try v(.glueAmount, d.glueAmount)
+        maxRideDb = try v(.maxRideDb, d.maxRideDb); inputGainDb = try v(.inputGainDb, d.inputGainDb)
+        highPassHz = try v(.highPassHz, d.highPassHz); lowShelfDb = try v(.lowShelfDb, d.lowShelfDb)
+        presenceDb = try v(.presenceDb, d.presenceDb); highShelfDb = try v(.highShelfDb, d.highShelfDb)
+        stereoWidth = try v(.stereoWidth, d.stereoWidth); lowPassHz = try v(.lowPassHz, d.lowPassHz)
+        limiterEnabled = try v(.limiterEnabled, d.limiterEnabled); glueRatio = try v(.glueRatio, d.glueRatio)
+        glueAttackMs = try v(.glueAttackMs, d.glueAttackMs); glueReleaseMs = try v(.glueReleaseMs, d.glueReleaseMs)
+        glueMakeupDb = try v(.glueMakeupDb, d.glueMakeupDb); glueMultiband = try v(.glueMultiband, d.glueMultiband)
+        glueBandLowDb = try v(.glueBandLowDb, d.glueBandLowDb); glueBandMidDb = try v(.glueBandMidDb, d.glueBandMidDb)
+        glueBandHighDb = try v(.glueBandHighDb, d.glueBandHighDb)
     }
 
     /// The `mastering` object, the 20 keys Windows sends (MediaCoreCommandBuilder.cs:519-545).
@@ -575,6 +575,8 @@ final class AppModel: ObservableObject {
     @Published var rosterRecoveryNotice = ""
     private var rosterProjection = ZoomRosterProjection()
     @Published var warnings: [String] = []
+    /// Startup file-safety sentences (recovered/damaged settings or grades, blocked pre-upgrade copy).
+    @Published var startupFileNotices: [String] = []
     @Published var programSurfaceId: UInt32 = 0
     @Published var programFrameNumber: Int64 = 0
     @Published var previewSurfaceId: UInt32 = 0
@@ -586,6 +588,7 @@ final class AppModel: ObservableObject {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
             if selectedTab != oldValue { updateSourcePreviewDemand() }
+            if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
             if oldValue == .comms, selectedTab != .comms { releaseCommsKeys() }
@@ -625,6 +628,33 @@ final class AppModel: ObservableObject {
     /// The selection's play flag: the core's row when the clip is on Program, the
     /// local audition otherwise.
     @Published private(set) var selectedMediaPlaying = false
+    /// Audition sound (C16a IO-7): on by default, session state, never persisted.
+    @Published var auditionSoundOn = true
+    /// The one local player. Under the harness it is a silent stand-in: a test must
+    /// never play sound on the operator's speakers.
+    let audition = MediaAuditionEngine(makeOutput: ShellHarness.isActive
+        ? { _ in NullAuditionOutput() } : MediaAuditionEngine.avPlayerOutput)
+    /// Test seams for what Core Audio would say.
+    var defaultOutputUIDForTesting: (() -> String?)? { didSet { invalidateAuditionDeviceCache() } }
+    var deviceKindForTesting: ((String) -> AuditionDeviceKind)? { didSet { invalidateAuditionDeviceCache() } }
+    /// What Core Audio said, until a device change invalidates it (the HAL is not read per snapshot).
+    private var auditionDefaultUIDCache: String??
+    private var auditionKindCache: [String: AuditionDeviceKind] = [:]
+    /// Computed by refreshAudition only; views read this, never the HAL.
+    @Published private(set) var auditionAudibility = AuditionAudibility(
+        audible: false, deviceUID: nil, volume: 0, reason: nil, routeLabel: "")
+    /// Space on the Media tab (installed only while that tab is selected).
+    let mediaKeys = TransportHotkeyMonitor()
+
+    init() {
+        audition.onEnded = { [weak self] in self?.auditionEnded() }
+        // The player is pinned to a resolved UID, so the system default moving must re-run the policy NOW.
+        if !ShellHarness.isActive {
+            MonitorOutputDevices.watchDefaultOutput { [weak self] in
+                MainActor.assumeIsolated { self?.defaultOutputDeviceChanged() }
+            }
+        }
+    }
     /// The live set, the only bin-wide play-state scalar (rows read it).
     @Published private(set) var mediaLiveSignature = ""
     private var lastSelectedTransportState: String?
@@ -803,8 +833,7 @@ final class AppModel: ObservableObject {
     /// replace it so the harness never writes the operator's Keychain.
     var srtDestinationSaver: (ShellPrefs?, String) -> Bool = { prefs, passphrase in
         StreamKeychain.save(passphrase, account: StreamKeychain.srtPassphraseAccount)
-        prefs?.save()
-        return true
+        return prefs?.save() ?? true
     }
     /// Per-source grades (grading plan Task 5): the only sender of set-source-grade.
     /// Harness-only: the saved-grade file the NEXT AppModel() uses (nil → SourceGradeFile.path),
@@ -819,7 +848,10 @@ final class AppModel: ObservableObject {
     private let gradeFilePath = AppModel.gradeFilePathForTesting ?? SourceGradeFile.path
     /// The ONE graphics sub-model (graphics G1, spec 5.1): decode, gateway,
     /// playout and the On Air strip. No graphics behaviour lives on AppModel.
+    /// True once `graphics` exists (reading the lazy property would create it).
+    private(set) var graphicsCreated = false
     private(set) lazy var graphics: GraphicsModel = {
+        graphicsCreated = true
         let model = GraphicsModel(coreRunning: { [weak self] in
             if case .connected = self?.status { return true }
             return false
@@ -867,6 +899,9 @@ final class AppModel: ObservableObject {
             return try await self.gradeRequest(body)
         }, filePath: gradeFilePath)
         store.identityProvider = { [weak self] in self?.gradeIdentity(for: $0) }
+        store.onSaveResult = { [weak self] ok in
+            self?.noteSaveResult(ok, notice: AppModel.gradesSaveFailedNotice, file: "source-grades.json")
+        }
         return store
     }()
     /// Test seams for where the quit prompt is presented (production: nil).
@@ -882,6 +917,13 @@ final class AppModel: ObservableObject {
     private var joinInFlight = false
 
     private(set) var lastSavedPrefs = ShellPrefs()
+    /// Where prefs are written (tests replace it to simulate a full disk). False = not saved.
+    var prefsSaver: (ShellPrefs) -> Bool = { $0.save() }
+    /// Test seam for the "quit with unsaved changes?" question (production: an alert).
+    var quitUnsavedConfirmForTesting: (() -> Bool)?
+    static let prefsSaveFailedNotice = "CoreVideo Pro could not save the scenes and output settings. It keeps trying. Free some disk space or check file access."
+    static let gradesSaveFailedNotice = "CoreVideo Pro could not save the source grades. It keeps trying. Free some disk space or check file access."
+    static let sceneSaveFailed = "Not saved. Free some disk space or check file access, then save again."
     /// True once restorePrefs() ran; persistPrefsNow() refuses before that.
     private var prefsRestored = false
 
@@ -1059,10 +1101,107 @@ final class AppModel: ObservableObject {
         return saved.layout == "dynamic-gallery" ? TilesSettings() : nil
     }
 
+    /// Launch: remove the temp files a crash left beside the show files.
+    func cleanShowFileLeftoversAtLaunch() {
+        // Another running copy in the middle of a restore owns its `.restore.tmp` files.
+        guard !BackupSets.restoreRunningElsewhere() else {
+            ShellLog.write("prefs: another running copy is restoring show files; leftovers left alone")
+            return
+        }
+        BackupSets.cleanLeftovers(tracked: ShowFilePaths.tracked)
+    }
+
     private func restorePrefs() {
-        applyRestoredPrefs(ShellPrefs.load())
+        cleanShowFileLeftoversAtLaunch()
+        BackupSets.sweepStagingFolders()
+        preUpgradeOutcome = PreUpgradeBackup.run(
+            runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+            files: ShowFilePaths.tracked, statePath: ShowFilePaths.statePath)
+        if case .copied = preUpgradeOutcome { BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked) }
+        let load = ShellPrefs.loadWithResult()
+        applyRestoredPrefs(load.prefs)
+        noteStartupFileLoad(settings: load, grades: sourceGrades.loadStatus)
+        noteHalfDoneRestoreAtStartup()
+        if case .blocked(let notice) = preUpgradeOutcome {
+            startupFileNotices.append(notice)
+            ShellLog.write("prefs: pre-upgrade copy blocked")
+        }
         streamKey = StreamKeychain.load()
         srtPassphrase = StreamKeychain.load(account: StreamKeychain.srtPassphraseAccount)
+    }
+
+    private(set) var preUpgradeOutcome: PreUpgradeOutcome = .notNeeded
+    /// False only when the pre-upgrade copy failed: a migration must wait (none exists yet;
+    /// the first reader is C8's legacy-keyer migration).
+    var migrationsAllowed: Bool {
+        if case .blocked = preUpgradeOutcome { return false }
+        return true
+    }
+
+    /// Fills `startupFileNotices` for the one or two files that did not load cleanly
+    /// and writes the launch-log lines the support bundle carries.
+    func noteStartupFileLoad(settings: ShellPrefsLoad, grades: SafeFileLoadStatus) {
+        var notices: [String] = []
+        let settingsSentence = ShowFileNotice.settings(settings.status)
+        if !settingsSentence.isEmpty { notices.append(settingsSentence) }
+        let gradesSentence = ShowFileNotice.grades(grades)
+        if !gradesSentence.isEmpty { notices.append(gradesSentence) }
+        if settings.status != .loaded && settings.status != .missing {
+            ShellLog.write(ShowFileNotice.logLine(file: "shell-preferences.json", status: settings.status,
+                                                  primaryFailure: settings.primaryFailure))
+        }
+        if grades != .loaded && grades != .missing {
+            ShellLog.write(ShowFileNotice.logLine(file: "source-grades.json", status: grades, primaryFailure: nil))
+        }
+        startupFileNotices = notices
+    }
+
+    /// Dismiss on the bar. The half-done-restore notice is not cleared this way: it stays
+    /// until the operator restores a set or chooses to keep the current files.
+    func dismissStartupFileNotices() {
+        startupFileNotices = startupFileNotices.filter { sentence in
+            halfDoneRestore.map { Self.restoreHalfDoneAtStartup($0) } == sentence
+        }
+    }
+
+    /// The last restore stopped part way and the app has been reopened since: the "Before
+    /// restore" set that holds the files from before it. Nil once the operator restores a
+    /// set or keeps the current files.
+    @Published private(set) var halfDoneRestore: HalfDoneRestore?
+
+    /// Launch: a restore record still on disk means the last restore never finished (its
+    /// rollback failed, or the app died mid-swap) and the files loaded may be a mix. Say so
+    /// on every launch until the operator restores or keeps the files knowingly. The named
+    /// set is never pruned while the record stands.
+    func noteHalfDoneRestoreAtStartup() {
+        guard let entry = RestoreJournal.read() else { return }
+        guard RestoreJournal.stillMixed(entry, tracked: ShowFilePaths.tracked) else {
+            // Nothing has changed YET if another running copy is about to swap: its record stays.
+            if BackupSets.liveInstanceProbe(entry.ownerPid) { return }
+            RestoreJournal.clear()
+            ShellLog.write("prefs: a restore record was found but no file had changed; cleared")
+            return
+        }
+        BackupSets.madeThisSession.insert(entry.setId)
+        halfDoneRestore = entry
+        let sentence = Self.restoreHalfDoneAtStartup(entry)
+        if !startupFileNotices.contains(sentence) { startupFileNotices.append(sentence) }
+        ShellLog.write("prefs: the last restore did not finish; before-restore set \(entry.setId)")
+    }
+
+    /// "Keep Current Files": the operator has read that the files are a mix and keeps them.
+    func keepFilesAfterHalfDoneRestore() {
+        guard let entry = halfDoneRestore else { return }
+        RestoreJournal.clear()
+        halfDoneRestore = nil
+        startupFileNotices.removeAll { $0 == Self.restoreHalfDoneAtStartup(entry) }
+        ShellLog.write("prefs: operator kept the files left by an unfinished restore")
+    }
+
+    /// Selects the Settings tab, where the Show files card lives.
+    func showFilesCard() {
+        selectedTab = .settings
+        settingsScrollTarget = "show-files"
     }
 
     /// Everything a relaunch restores from the prefs file, minus the file read
@@ -1292,13 +1431,7 @@ final class AppModel: ObservableObject {
         // code" (an error under strict concurrency). The guard makes it a `let`.
         Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in
-                let prefs = self.currentPrefs()
-                if prefs != self.lastSavedPrefs {
-                    prefs.save()
-                    self.lastSavedPrefs = prefs
-                }
-            }
+            Task { @MainActor in self.autosaveTick() }
         }
         let paths = ShellPaths.resolveForLaunch()
         guard let corePath = paths.corePath else {
@@ -1523,14 +1656,201 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // ── show files: restore ──────────────────────────────────────────────────
+
+    static let restoreRefusal = "Stop recording, streaming, NDI output and the virtual camera, and leave the meeting, before restoring show files."
+    static let restoreNeedsReopen = "Show files restored. Quit and reopen CoreVideo Pro to load them."
+    static let restoreNotReopened = "Show files were restored, but CoreVideo Pro did not quit. Changes made now are not saved. Quit CoreVideo Pro to open the restored files."
+    @Published var showFilesStatus = ""
+    /// The Settings pane scrolls to this id when set ("show-files").
+    @Published var settingsScrollTarget: String?
+
+    /// Non-nil when a restore must not run: recording, streaming, NDI output, the virtual
+    /// camera, or in a meeting (the restore quits and reopens the app).
+    func showFileRestoreRefusal() -> String? {
+        if QuitGuardPolicy.shouldAsk(quitOutputs) { return Self.restoreRefusal }
+        if ndiOutput.enabled || virtualCamera.enabled { return Self.restoreRefusal }
+        if meetingState != "idle" && !Self.meetingHasEnded(meetingState) { return Self.restoreRefusal }
+        return nil
+    }
+
+    /// Called the moment the operator picks a set (before the confirm dialog): its bytes are
+    /// copied aside so nothing that runs while the dialog is open can change what comes back.
+    func prepareShowFileRestore(_ set: BackupSet) -> StagedRestore? {
+        do {
+            return try BackupSets.stage(set)
+        } catch {
+            showFilesStatus = Self.restoreUnusable
+            return nil
+        }
+    }
+
+    /// The operator cancelled the confirm dialog.
+    func cancelShowFileRestore(_ staged: StagedRestore) { BackupSets.discard(staged) }
+
+    /// How long after asking to quit a restore waits before saying the quit did not happen.
+    var restoreQuitWatchdog: TimeInterval = 10
+
+    /// The quit after a restore did not happen (cancelled or stalled), or there is no app to
+    /// reopen (swift run). Saves stay held (the restored files must not be overwritten by
+    /// this session's state); the bar says so until the operator quits.
+    func restoreRelaunchWatchdogFired() {
+        guard SafeJSONFile.writesSuspended else { return }
+        showFilesStatus = Self.restoreNotReopened
+        if !startupFileNotices.contains(Self.restoreNotReopened) { startupFileNotices.append(Self.restoreNotReopened) }
+        ShellLog.write("prefs: restore done but the app did not quit; saves held")
+    }
+
+    /// Names the set by its date: after a second attempt there are two "Before restore" rows,
+    /// and only this one holds the files from before anything went wrong.
+    static func restoreHalfDone(_ entry: HalfDoneRestore) -> String {
+        "The restore did not finish and could not be undone. Saving is paused so nothing more is overwritten. Restore \"Before restore\" (\(BackupSets.displayDate(entry.date))), or quit and reopen CoreVideo Pro."
+    }
+    static func restoreHalfDoneAtStartup(_ entry: HalfDoneRestore) -> String {
+        "The last restore of show files did not finish. CoreVideo Pro opened with a mix of restored and earlier files. To go back, open Show Files and restore \"Before restore\" (\(BackupSets.displayDate(entry.date)))."
+    }
+    static let restoreHalfDonePrefix = "The restore did not finish and could not be undone."
+    static func keepFilesMessage(_ entry: HalfDoneRestore?) -> String {
+        let when = entry.map { " (\(BackupSets.displayDate($0.date)))" } ?? ""
+        return "The last restore did not finish, so these files are a mix of restored and earlier files. \"Before restore\"\(when) stays in Show Files."
+    }
+    static let restoreStillPaused = "Saving is still paused."
+    /// The graphics flush before a restore (tests replace it).
+    var restoreGraphicsFlushForTesting: (() -> Bool)?
+    /// The file swap of a restore (tests make it fail part way).
+    var restorePlaceForTesting: ((String, String) throws -> Void)?
+    static let restoreFlushFailed = "The current show files could not be saved, so nothing was restored. Free some disk space or check file access, then try again."
+    static let restoreUnusable = "This backup is damaged or missing and cannot be restored. Nothing was changed."
+
+    /// Picks and restores in one step (control/test path).
+    func restoreShowFiles(_ set: BackupSet, relaunch: (() -> Void)? = nil) -> Bool {
+        if let refusal = showFileRestoreRefusal() {
+            showFilesStatus = refusal
+            return false
+        }
+        guard let staged = prepareShowFileRestore(set) else { return false }
+        return restoreShowFiles(staged, relaunch: relaunch)
+    }
+
+    /// Refuses while live; otherwise flushes the pending saves (they land in "Before restore"),
+    /// swaps in the bytes staged when the set was picked (writes stay suspended so nothing
+    /// overwrites them) and relaunches. `relaunch` nil = the default.
+    func restoreShowFiles(_ staged: StagedRestore, relaunch: (() -> Void)? = nil) -> Bool {
+        if let refusal = showFileRestoreRefusal() {
+            showFilesStatus = refusal
+            BackupSets.discard(staged)
+            return false
+        }
+        defer { BackupSets.discard(staged) }
+        // Saving is paused when an earlier restore finished without the app reopening, or
+        // stopped half way. What is in memory then belongs to neither the files on disk nor
+        // the set being restored and must not be written: there is nothing to flush, and a
+        // flush would only be refused. (Requiring it made the recovery the operator is told
+        // to use, restoring "Before restore", impossible.)
+        let alreadyPaused = SafeJSONFile.writesSuspended
+        if !alreadyPaused {
+            // The unsaved work must reach disk first, so it lands in "Before restore". If it
+            // cannot be saved, refuse: restoring now would lose it.
+            let gradesSaved = sourceGrades.flush()
+            persistPrefsNow()
+            let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+            // The graphics document too: an edit not yet written (or whose write failed)
+            // must be on disk before the files are copied. Never creates the graphics model.
+            let graphicsSaved = restoreGraphicsFlushForTesting?() ?? (graphicsCreated ? graphics.flushDocumentForRestore() : true)
+            if prefsUnsaved || !gradesSaved || !graphicsSaved {
+                showFilesStatus = Self.restoreFlushFailed
+                return false
+            }
+        }
+        do {
+            _ = try BackupSets.restore(staged.staged, journalPath: RestoreJournal.path,
+                                       place: restorePlaceForTesting ?? BackupSets.place)
+        } catch RestoreError.halfRestored(let undo) {
+            // The record on disk names the set to go back to (an earlier half-done restore's
+            // set if there was one; otherwise the one this attempt made).
+            let entry = RestoreJournal.read() ?? HalfDoneRestore(setId: undo.id, date: undo.date)
+            let sentence = Self.restoreHalfDone(entry)
+            showFilesStatus = sentence
+            startupFileNotices.removeAll { $0.hasPrefix(Self.restoreHalfDonePrefix) }
+            startupFileNotices.append(sentence)
+            ShellLog.write("prefs: restore half done; saving paused; before-restore set \(entry.setId)")
+            return false
+        } catch {
+            var sentence = "The restore did not finish: \(error.localizedDescription). Nothing was changed."
+            if SafeJSONFile.writesSuspended { sentence += " " + Self.restoreStillPaused }
+            showFilesStatus = sentence
+            return false
+        }
+        // Every file is now the restored one: an earlier half-done restore is over.
+        startupFileNotices.removeAll { sentence in
+            sentence.hasPrefix(Self.restoreHalfDonePrefix) || halfDoneRestore.map { Self.restoreHalfDoneAtStartup($0) } == sentence
+        }
+        halfDoneRestore = nil
+        BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked)
+        if let relaunch {
+            relaunch()
+        } else if Bundle.main.bundlePath.hasSuffix(".app") {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/sh")
+            task.arguments = RestoreRelaunch.arguments(bundlePath: Bundle.main.bundlePath,
+                                                       pid: ProcessInfo.processInfo.processIdentifier)
+            try? task.run()
+            NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + restoreQuitWatchdog) { [weak self] in
+                self?.restoreRelaunchWatchdogFired()
+            }
+        } else {
+            showFilesStatus = Self.restoreNeedsReopen
+            if !startupFileNotices.contains(Self.restoreNeedsReopen) { startupFileNotices.append(Self.restoreNeedsReopen) }
+        }
+        return true
+    }
+
     /// Saves now instead of waiting for the 5 s autosave, but never before the
     /// operator's file has been restored (that would write defaults over it).
     func persistPrefsNow() {
         guard prefsRestored else { return }
         let prefs = currentPrefs()
         guard prefs != lastSavedPrefs else { return }
-        prefs.save()
-        lastSavedPrefs = prefs
+        savePrefs(prefs)
+    }
+
+    /// The 5 s autosave. A failed save is not recorded as saved, so the next tick retries.
+    func autosaveTick() {
+        let prefs = currentPrefs()
+        if prefs != lastSavedPrefs { savePrefs(prefs) }
+    }
+
+    /// The one place prefs are written. Only a save that succeeded becomes `lastSavedPrefs`;
+    /// a failure (disk full, no access) is told to the operator on the notice bar and retried
+    /// by the autosave. A refusal while a restore holds writes is by design and not reported.
+    @discardableResult
+    func savePrefs(_ prefs: ShellPrefs) -> Bool {
+        let ok = prefsSaver(prefs)
+        if ok { lastSavedPrefs = prefs }
+        noteSaveResult(ok, notice: Self.prefsSaveFailedNotice, file: "shell-preferences.json")
+        return ok
+    }
+
+    func noteSaveResult(_ ok: Bool, notice: String, file: String) {
+        if ok {
+            startupFileNotices.removeAll { $0 == notice }
+        } else if !SafeJSONFile.writesSuspended, !startupFileNotices.contains(notice) {
+            startupFileNotices.append(notice)
+            ShellLog.write("prefs: \(file) save FAILED; retrying")
+        }
+    }
+
+    /// Unsaved work at quit: true = quit anyway. Production asks with an alert.
+    private func confirmQuitWithUnsavedChanges() -> Bool {
+        if let seam = quitUnsavedConfirmForTesting { return seam() }
+        if ShellHarness.isActive { return true }
+        let alert = NSAlert()
+        alert.messageText = "Settings were not saved"
+        alert.informativeText = "Recent changes to scenes, output settings or source grades could not be written to disk. If you quit now, they are lost. Free some disk space or check file access, then quit again."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Launch: after an opt-in, ask macOS what is installed first. Our exact
@@ -2256,6 +2576,7 @@ final class AppModel: ObservableObject {
             }
             masteringRideDb = (mix["masteringRideDb"] as? NSNumber)?.doubleValue ?? 0
         }
+        refreshAudition()   // after the media read model and the monitorFeedbackRisk read
         if let matrix = snapshot["audioRoutingMatrix"] as? JSONObject {
             applyRoutingSnapshot(matrix)
         }
@@ -3829,9 +4150,10 @@ final class AppModel: ObservableObject {
     @Published var sceneSaveStatus = ""
 
     func saveScenes() {
-        let prefs = currentPrefs()
-        prefs.save()
-        lastSavedPrefs = prefs
+        guard savePrefs(currentPrefs()) else {
+            sceneSaveStatus = Self.sceneSaveFailed
+            return
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         sceneSaveStatus = "Saved \(formatter.string(from: Date()))"
@@ -4196,7 +4518,10 @@ final class AppModel: ObservableObject {
             programSceneId = taken
         }
         let attemptedProgramRoutes = buildRoutes(for: taken, isProgram: true)
-        if !keepProgram { promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attemptedProgramRoutes) }
+        if !keepProgram {
+            promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attemptedProgramRoutes)
+            refreshAudition()   // a clip that just entered Program is muted before the sync is sent
+        }
         let mediaAfterTake = captureMediaSelection()
         let expectedPreview = keepProgram ? previousPreview : previousProgram
         // The #286 rollback, whole: false (nothing restored) when newer edits landed.
@@ -5671,6 +5996,7 @@ final class AppModel: ObservableObject {
         let mediaSlotsBefore = slots.filter { $0.kind == "media" }
         refreshSlotHealth()
         if slots.filter({ $0.kind == "media" }) != mediaSlotsBefore { recomputeFromSlots() }
+        refreshAudition()
         mediaDurationProbeGeneration += 1
         let generation = mediaDurationProbeGeneration
         let unprobed = mediaAssets.filter { $0.supportsPlayback && $0.durationMs == nil }
@@ -5710,6 +6036,7 @@ final class AppModel: ObservableObject {
         mediaStatus = result.imported.count == 1
             ? "\(first.name) imported and selected"
             : "\(result.imported.count) media assets imported"
+        refreshAudition()
     }
 
     /// Windows SelectMediaAsset: a selection only. It never pauses or plays anything.
@@ -5721,6 +6048,7 @@ final class AppModel: ObservableObject {
         selectedMediaPlaying = asset.supportsPlayback && MediaRoutePlayback.isPlayingOnAir(asset.id, rows: mediaSources)
         mediaStatus = "\(asset.name) ready to cue or audition"
         syncScenes()   // the selection rides the batch as set-media-playback
+        refreshAudition()
     }
 
     // ── the media selection across a Take ────────────────────────────────────
@@ -5758,6 +6086,7 @@ final class AppModel: ObservableObject {
         selectedAssetId = state.assetId ?? ""
         selectedMediaPlaying = state.playing
         mediaStatus = state.status
+        refreshAudition()
     }
 
     // ── Play / Pause (Windows PlayMediaAsset / ToggleSelectedMediaPlayback) ──
@@ -5768,6 +6097,133 @@ final class AppModel: ObservableObject {
 
     var mediaPlaybackButtonLabel: String {
         MediaRoutePlayback.actionLabel(isOnProgram: mediaAssetIsOnProgram(selectedAssetId), playing: selectedMediaPlaying)
+    }
+
+    // ── audible audition (C16a IO-7) ─────────────────────────────────────────
+
+    /// On Program for audition purposes: a routed layer, or the Program scene's background.
+    private func auditionAssetIsOnProgram(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        if mediaAssetIsOnProgram(id) { return true }
+        return scenes.first { $0.id == programSceneId }?.backgroundAssetId == id
+    }
+
+    func invalidateAuditionDeviceCache() {
+        auditionDefaultUIDCache = nil
+        auditionKindCache = [:]
+    }
+
+    private func cachedDefaultOutputUID() -> String? {
+        if let cached = auditionDefaultUIDCache { return cached }
+        let uid = (defaultOutputUIDForTesting ?? MonitorOutputDevices.defaultOutputUID)()
+        auditionDefaultUIDCache = .some(uid)
+        return uid
+    }
+
+    private func cachedDeviceKind(_ uid: String) -> AuditionDeviceKind {
+        if let cached = auditionKindCache[uid] { return cached }
+        let kind = (deviceKindForTesting ?? MonitorOutputDevices.auditionDeviceKind(uid:))(uid)
+        auditionKindCache[uid] = kind
+        return kind
+    }
+
+    /// Devices the app captures as Program inputs: the local audio source and any
+    /// capture source's paired audio device.
+    private var auditionProgramInputUIDs: Set<String> {
+        var uids = Set<String>()
+        if localAudio.enabled, !localAudio.deviceId.isEmpty { uids.insert(localAudio.deviceId) }
+        for row in LocalAudioPolicy.captureAudioRows(lastSnapshot) {
+            if let id = row["audioDeviceId"] as? String, !id.isEmpty { uids.insert(id) }
+        }
+        return uids
+    }
+
+    private func computeAuditionAudibility() -> AuditionAudibility {
+        let monitor = monitorDeviceTarget()
+        let defaultUID = cachedDefaultOutputUID()
+        let effective = monitor.deviceId.isEmpty ? defaultUID : monitor.deviceId
+        let kind = effective.map(cachedDeviceKind) ?? .unknown
+        return AuditionPolicy.resolve(
+            soundOn: auditionSoundOn, assetName: selectedMediaAsset?.name ?? "",
+            assetOnProgram: auditionAssetIsOnProgram(selectedAssetId),
+            monitor: monitor, defaultOutputUID: defaultUID, monitorDeviceKind: kind,
+            monitorVolume: monitorVolume, monitorFeedbackRisk: monitorFeedbackRisk,
+            programInputDeviceUIDs: auditionProgramInputUIDs)
+    }
+
+    private var auditionURL: URL? {
+        guard let asset = selectedMediaAsset, asset.supportsPlayback else { return nil }
+        let ext = (asset.filePath as NSString).pathExtension.lowercased()
+        guard MediaBin.audioExtensions.contains(ext) || MediaBin.avFoundationVideoExtensions.contains(ext)
+        else { return nil }
+        return URL(fileURLWithPath: asset.filePath)
+    }
+
+    /// Drives the local player from the model. Sends NOTHING to the core.
+    func refreshAudition() {
+        let audibility = computeAuditionAudibility()
+        if audibility != auditionAudibility { auditionAudibility = audibility }
+        guard let url = auditionURL else {
+            audition.update(url: nil, playing: false, audibility: audibility)
+            return
+        }
+        audition.update(url: url, playing: selectedMediaPlaying, audibility: audibility)
+    }
+
+    func setAuditionSound(_ on: Bool) {
+        auditionSoundOn = on
+        refreshAudition()
+    }
+
+    /// Leaving the Media tab ends an off-Program audition (an on-air clip keeps rolling).
+    private func stopAuditionWhenLeavingMedia() {
+        guard selectedMediaPlaying, let asset = selectedMediaAsset, !auditionAssetIsOnProgram(asset.id) else { return }
+        selectedMediaPlaying = false
+        mediaStatus = "\(asset.name) audition paused"
+        refreshAudition()
+    }
+
+    /// The end of the file: off Program only (a Program clip's end is the core's business).
+    private func auditionEnded() {
+        guard selectedMediaPlaying, let asset = selectedMediaAsset, !auditionAssetIsOnProgram(asset.id) else { return }
+        selectedMediaPlaying = false
+        audition.output?.seekToStart()
+        mediaStatus = "\(asset.name) audition ended"
+        refreshAudition()
+    }
+
+    /// Space on the Media tab toggles the selection's playback / audition.
+    func syncMediaKeys() {
+        mediaKeys.setActive(selectedTab == .media) { [weak self] nsEvent in
+            guard let self else { return false }
+            let key = TransportKeys.event(from: nsEvent, isStudioTab: false,
+                                          firstResponder: nsEvent.window?.firstResponder)
+            return self.handleMediaKey(key)
+        }
+    }
+
+    /// Returns whether the key was consumed.
+    func handleMediaKey(_ key: TransportKeyEvent) -> Bool {
+        guard !quitPromptVisible, !quitFinishing else { return false }
+        switch MediaKeys.decide(key, isMediaTab: selectedTab == .media,
+                                hasSelection: selectedMediaAsset?.supportsPlayback == true) {
+        case .ignore: return false
+        case .swallow: return true
+        case .toggleAudition:
+            // AUDITION NEVER TOUCHES THE ON-AIR TRANSPORT (controller ruling): with the selection on
+            // Program, Space is swallowed and sends nothing; pause/resume Program is the Play button's job.
+            // The Play button is disabled without clip playback; Space matches it.
+            if mediaClipPlaybackAvailable, !auditionAssetIsOnProgram(selectedAssetId) {
+                toggleSelectedMediaPlayback()
+            }
+            return true
+        }
+    }
+
+    /// The system default output changed (Core Audio listener).
+    func defaultOutputDeviceChanged() {
+        invalidateAuditionDeviceCache()
+        refreshAudition()
     }
 
     func toggleSelectedMediaPlayback() {
@@ -5802,6 +6258,7 @@ final class AppModel: ObservableObject {
             ? (selectedMediaPlaying ? "Playing \(asset.name) on Program" : "\(asset.name) paused on Program")
             : (selectedMediaPlaying ? "Auditioning \(asset.name)" : "\(asset.name) audition paused")
         syncScenes()   // the selection rides the batch; the gesture never does
+        refreshAudition()
     }
 
     private func mediaAssetLabel(_ id: String) -> String {
@@ -6372,12 +6829,21 @@ final class AppModel: ObservableObject {
     /// NSApplicationDelegate.applicationShouldTerminate. Idle quits at once;
     /// live outputs defer the quit behind the in-app confirmation.
     func handleQuitRequest() -> NSApplication.TerminateReply {
-        sourceGrades.flush()
+        let gradesSaved = sourceGrades.flush()
         // The 5 s autosave would lose anything changed just before quit (a
         // mastering slider, an A/B pick): write the operator's prefs now.
         persistPrefsNow()
         switch quitGate.request(quitOutputs) {
         case .quitNow:
+            // A save that failed (disk full) is lost on quit: ask, but only here, where the
+            // app would really quit now — after the quit gate (live outputs are protected by
+            // their own prompt first) and never while a quit is finishing (that path answers
+            // .ignore above). A restore's suspended writes are deliberate and never asked about.
+            let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+            if (prefsUnsaved || !gradesSaved) && !SafeJSONFile.writesSuspended && !quitFinishing
+                && !confirmQuitWithUnsavedChanges() {
+                return .terminateCancel
+            }
             // Two things may hold an idle quit, and they run side by side; the reply comes once,
             // when both are done:
             // - in a meeting (or with a connected social review), the Comms release-all
@@ -6711,6 +7177,7 @@ final class AppModel: ObservableObject {
 
     func setMonitor(enabled: Bool, volume: Double) {
         guard bridge != nil || quitRequestForTesting != nil else { return }
+        defer { refreshAudition() }
         monitorEnabled = enabled
         monitorVolume = volume
         let device = monitorDeviceTarget()
