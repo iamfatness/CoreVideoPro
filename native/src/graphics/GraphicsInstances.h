@@ -219,10 +219,14 @@ class GraphicsInstances {
     // the plate is still undrawn when it is ready (acceptPreparedUpdate).
     bool updateWhileUndrawn = false;
     std::shared_ptr<const GraphicsPreparedResource> draftCompactResource, cueCompactResource, programCompactResource;
-    // Round 2: the scaled compact copies this plate draws (Program and Preview may want different ones), built only when the
-    // base copy or the scale changes; append() is const, so they are a cache. Two slots, replaced in turn.
+    // Round 2: the scaled compact copies this plate draws, one slot per pass (0 = Program, 1 = Preview; round 3: a Preview
+    // change never evicts Program's copy), built only when that pass's base copy or scale changes. append() is const, so they
+    // are a cache; every append() and observe() caller holds the core's exclusive lock (round 3 audit), so it is never shared.
     mutable std::array<ScaledCompact, 2> scaledCompacts;
-    mutable size_t scaledNext = 0;
+    // Round 3 (review M5): the identities of the last copies replaced, so a raster that finishes after its copy left the cache is
+    // ignored instead of reaching the draft's readiness.
+    mutable std::array<std::array<uint8_t, 32>, 4> retiredScaled{};
+    mutable size_t retiredCount = 0, retiredNext = 0;
     std::shared_ptr<const GraphicsPreparedResource> pendingCueResource, pendingCueCompactResource;
     std::string cuePreparation = "unprepared", cueWarning;
     bool cued = false, showPending = false, updatePending = false;
@@ -314,7 +318,7 @@ class GraphicsInstances {
   // Solo names (2026-11-30): the plate at the frame's lower-third spot (placeSoloName), at the full revision's anchor and size.
   static PlatePlacement placeSoloPlate(const Revision&, int width, int height);
   // Round 2: the cached scaled copy of `compact` at `scale` for this plate (built once per base and scale).
-  static const ScaledCompact& scaledCompact(const Instance& instance, const Revision& compact, double scale);
+  static const ScaledCompact& scaledCompact(const Instance& instance, const Revision& compact, double scale, bool preview);
   // Solo names rulings S7/S10 (no double names): the id of a Lower third-slot graphic on Program (shown, not suspended) that this plate
   // steps aside for: one bound to the plate's person (any placement), or, for a solo plate in the frame's lower third, any one whose
   // rect overlaps it (a Headline, a Q&A, a topic strap). Empty when none. Only asked while lowerThirdSuspendsTileNames is off (the

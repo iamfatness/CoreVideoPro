@@ -2557,7 +2557,12 @@ compact design's name text layer font size, `Revision::nameTextPx`, times the ro
 upscaled; full and compact keep priority when they fit as they are. The variant is `compact-scaled` and the snapshot's `tile.scale` says by
 how much (absent for full and compact). The scaled copy (`GraphicsInstances::scaledCompact`) has its own content identity, so the compositor
 prepares its raster once at the scaled size and keeps it in its cache; the instance adopts that resource from the compositor's fact without
-publishing, and every later frame draws the same resource (no per-frame allocation; two cached copies per plate, for Program and Preview).
+publishing, and every later frame draws the same resource (no per-frame allocation; one cached copy per pass per plate, Program and
+Preview, so a Preview change never evicts Program's copy, round 3). A ready fact for a copy that already left the cache (its geometry
+changed before its raster finished) is ignored, never read as the draft failing: the last four replaced identities are remembered. A
+tile -> solo move fades out at the scale it is leaving, from the first frame of the move. The cache is mutated from the const
+`append()`; every caller (render tick, Preview and multiview plans, isolated monitors, Take record, status capture) holds the core's
+exclusive `coreMutex`, as does `observe()`, so it is never shared between threads (round 3 audit).
 Clip, step-aside, hold and fade rules are unchanged. The rail reads a scaled plate as "name on the tile". Example, the owner's CoreVideo
 Tiles 2 (8 people, 9:16, gutter 1.23 %, margin 4.32 %, 1920x1080): the Tiles grid is two rows of four, tiles 273.8 x 486.7 px; the
 minimal-line compact plate (400 x 52, 32 px name) fits at 154/256 = 0.6016, a 240.6 x 31.3 px plate with a 19.25 px name. Placement is per frame in the core, so a swap of

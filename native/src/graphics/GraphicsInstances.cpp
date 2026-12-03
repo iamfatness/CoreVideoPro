@@ -1294,6 +1294,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     double moveAlpha = 1.0;
     modules::CompositorLayerRect moveRect{}, moveTileRect{}, moveClip{};
     TileVariant moveVariant = TileVariant::None;
+    double moveScale = 1.0;  // round 3 (review I1): the scale the move is leaving
     if (revision->binding) {
       if (!sources_->contains(*revision->binding)) continue;
       const auto raw = GraphicsSourceCatalog::frameId(revision->sourceId);
@@ -1368,6 +1369,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
                   moveAlpha = 1.0 - t / half;
                   moveRect = changing ? presence.lastRect : presence.moveFromRect;
                   moveVariant = changing ? presence.lastVariant : presence.moveFromVariant;
+                  moveScale = changing ? presence.lastScale : presence.moveFromScale;
                   moveFromSolo = changing ? presence.lastSolo : presence.moveFromSolo;
                   moveTileRect = changing ? presence.lastTileRect : presence.moveFromTileRect;
                   moveHasClip = changing ? presence.lastHasClip : presence.moveFromHasClip;
@@ -1403,8 +1405,8 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         drawnResource = compactResource;
       } else if (variant == TileVariant::CompactScaled && revision->compact) {
         // Round 2: the compact shrunk to fit, drawn from its own raster prepared at the scaled size (never a resize per frame).
-        const double scale = moving ? instance.tileState.moveFromScale : tile ? plate.placement.scale : instance.tileState.lastScale;
-        const auto& scaled = scaledCompact(instance, *revision->compact, scale);
+        const double scale = moving ? moveScale : tile ? plate.placement.scale : instance.tileState.lastScale;
+        const auto& scaled = scaledCompact(instance, *revision->compact, scale, preview);
         drawn = scaled.revision.get();
         drawnResource = &scaled.resource;
       }
@@ -1572,6 +1574,10 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
         scaledFact = true;
         break;
       }
+      // A copy that already left the cache (its geometry changed before its raster finished): ignored (review M5).
+      if (!scaledFact && fact.preparedResource && fact.preparedResource->hasContentHash)
+        for (size_t i = 0; i < instance.retiredCount && !scaledFact; ++i)
+          scaledFact = instance.retiredScaled[i] == fact.preparedResource->contentHash;
       if (scaledFact) continue;
     }
     // Tile plates (P4): a compact copy's fact is told apart by its content

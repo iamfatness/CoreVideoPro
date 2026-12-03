@@ -63,9 +63,11 @@ GraphicsInstances::PlatePlacement GraphicsInstances::placePlate(const Revision& 
   return out;
 }
 
-const GraphicsInstances::ScaledCompact& GraphicsInstances::scaledCompact(const Instance& instance, const Revision& compact, double scale) {
-  for (const auto& entry : instance.scaledCompacts)
-    if (entry.revision && entry.scale == scale && entry.base == compact.contentHash) return entry;
+const GraphicsInstances::ScaledCompact& GraphicsInstances::scaledCompact(const Instance& instance, const Revision& compact, double scale,
+                                                                         bool preview) {
+  // One slot per pass (round 3, review M3): Preview's copies never evict Program's, and the reverse.
+  auto& slot = instance.scaledCompacts[preview ? 1 : 0];
+  if (slot.revision && slot.scale == scale && slot.base == compact.contentHash) return slot;
   // Built only when the base copy or the scale changes (a new wall geometry, an edit): the copy with its placement scaled and
   // its own content identity, so the compositor prepares one raster at the scaled size and the cache keeps it.
   auto copy = std::make_shared<Revision>(compact);
@@ -84,8 +86,12 @@ const GraphicsInstances::ScaledCompact& GraphicsInstances::scaledCompact(const I
   std::copy(compact.contentHash.begin(), compact.contentHash.end(), identity.begin());
   std::copy(suffix, suffix + std::max(length, 0), identity.begin() + 32);
   copy->contentHash = modules::hashing::sha256(identity.data(), 32 + size_t(std::max(length, 0)));
-  auto& slot = instance.scaledCompacts[instance.scaledNext];
-  instance.scaledNext = (instance.scaledNext + 1) % instance.scaledCompacts.size();
+  if (slot.revision) {
+    // Remembered (bounded) so a late ready fact for it is recognised and ignored (review M5).
+    instance.retiredScaled[instance.retiredNext] = slot.revision->contentHash;
+    instance.retiredNext = (instance.retiredNext + 1) % instance.retiredScaled.size();
+    instance.retiredCount = std::min(instance.retiredCount + 1, instance.retiredScaled.size());
+  }
   slot = ScaledCompact{compact.contentHash, scale, std::move(copy), nullptr};
   return slot;
 }
