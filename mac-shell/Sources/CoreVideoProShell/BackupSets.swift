@@ -215,14 +215,27 @@ enum BackupSets {
         }
     }
 
-    /// Sets beyond the keep counts (3 pre-upgrade, 10 before-import, 3 before-restore), oldest.
+    /// Newest first by the sequence stored in the set's names, never by the wall clock (a
+    /// clock that was wrong would make the set just made look oldest). Sets written before
+    /// the sequence existed sort below every sequenced set, by date among themselves.
+    static func newestFirst(_ a: BackupSet, _ b: BackupSet) -> Bool {
+        let x = a.sequence ?? -1, y = b.sequence ?? -1
+        if x != y { return x > y }
+        return a.date != b.date ? a.date > b.date : a.id > b.id
+    }
+
+    /// Sets beyond the keep counts (3 pre-upgrade, 10 before-import, 3 before-restore), by
+    /// sequence. Never the newest set of a kind, and never a before-restore set made in this
+    /// session (it may hold the only copy of the work a restore replaced).
     static func surplus(_ sets: [BackupSet]) -> [BackupSet] {
         func beyond(_ kind: BackupSet.Kind, _ keep: Int) -> [BackupSet] {
-            let ofKind = sets.filter { $0.kind == kind }.sorted { $0.date != $1.date ? $0.date > $1.date : $0.id > $1.id }
-            return Array(ofKind.dropFirst(keep))
+            let ofKind = sets.filter { $0.kind == kind }.sorted(by: newestFirst)
+            return Array(ofKind.dropFirst(max(keep, 1)))
         }
         return (beyond(.preUpgrade, keepPreUpgrade) + beyond(.beforeImport, keepBeforeImport)
-                + beyond(.beforeRestore, keepBeforeRestore)).sorted { $0.date < $1.date }
+                + beyond(.beforeRestore, keepBeforeRestore))
+            .filter { !($0.kind == .beforeRestore && madeThisSession.contains($0.id)) }
+            .sorted { newestFirst($1, $0) }
     }
 
     /// Never removes the last good save.

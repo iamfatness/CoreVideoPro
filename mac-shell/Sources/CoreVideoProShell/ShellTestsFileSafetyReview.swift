@@ -18,6 +18,8 @@ extension ShellTests {
             ("file-safety/review/re-upgrade-copies-the-new-work", testReUpgradeCopiesTheNewWork),
             ("file-safety/review/half-written-pre-upgrade-copy-is-not-accepted", testHalfWrittenPreUpgradeCopyIsNotAccepted),
             ("file-safety/review/restore-refuses-an-unusable-backup", testRestoreRefusesAnUnusableBackup),
+            ("file-safety/review/prune-ignores-a-wrong-clock", testPruneIgnoresAWrongClock),
+            ("file-safety/review/prune-keeps-this-sessions-before-restore-sets", testPruneKeepsThisSessionsBeforeRestoreSets),
         ]
     }
 
@@ -192,5 +194,41 @@ extension ShellTests {
         let model = AppModel()
         expect(model.prepareShowFileRestore(set) == nil, "the card refuses it when picked")
         expectEqual(model.showFilesStatus, AppModel.restoreUnusable, "and says why")
+    }
+
+    // I7: pruning by wall-clock date deleted the set just made when the clock was wrong.
+    static func testPruneIgnoresAWrongClock() {
+        let f = fsUpgradeFiles()
+        let today = Date(timeIntervalSince1970: 1_800_000_000)
+        for i in 0..<10 { _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: today.addingTimeInterval(Double(i) * 60)) }
+        graphicsWrite(fsShowFile(0, "the newest work"), f.files[0])
+        guard let newest = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))   // clock reset to 1970
+        else { expect(false, "set made"); return }
+        let surplus = BackupSets.surplus(BackupSets.list(tracked: f.files))
+        expect(!surplus.contains { $0.id == newest.id }, "the set just made is never surplus, whatever its date")
+        expectEqual(surplus.count, 1, "one set beyond the last 10")
+        expect(surplus.first?.date == today, "the first one made goes")
+        BackupSets.pruneAutomatically(tracked: f.files)
+        expect(BackupSets.list(tracked: f.files).contains { $0.id == newest.id }, "and it survives a prune")
+    }
+
+    // I7: three quick restores pruned the first "Before restore" set, which may be the only
+    // copy of the work the first restore replaced.
+    static func testPruneKeepsThisSessionsBeforeRestoreSets() {
+        let f = fsUpgradeFiles()
+        defer { SafeJSONFile.writesSuspended = false }
+        // One from an earlier session (not made by this process).
+        if let old = try? BackupSets.create(.beforeRestore, files: f.files, now: Date(timeIntervalSince1970: 0)) {
+            BackupSets.madeThisSession.remove(old.id)
+        }
+        var made: [String] = []
+        for i in 1...4 {
+            graphicsWrite(fsShowFile(0, "work \(i)"), f.files[0])
+            if let set = try? BackupSets.create(.beforeRestore, files: f.files, now: Date(timeIntervalSince1970: Double(i) * 60)) { made.append(set.id) }
+        }
+        BackupSets.pruneAutomatically(tracked: f.files)
+        let left = BackupSets.list(tracked: f.files).filter { $0.kind == .beforeRestore }.map(\.id)
+        for id in made { expect(left.contains(id), "\(id), made this session, is kept") }
+        expectEqual(left.count, 4, "only the earlier session's set beyond the last 3 went")
     }
 }
