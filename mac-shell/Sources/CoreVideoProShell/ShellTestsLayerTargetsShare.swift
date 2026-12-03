@@ -49,6 +49,10 @@ extension ShellTests {
             ("share/add-overlay-offers-share-and-fits", testAddOverlayOffersTheShareAndItFits),
             ("share/scene-menu-offers-share-cue", testTheSceneMenuOffersTheShareCue),
             ("share/strip-renders-prompt-and-only-cues", testTheStripRendersThePromptAndCuesOnly),
+            // Task 11
+            ("share/route-set-slot-replaces-share-or-role", testRouteSetWithASlotReplacesAShareOrRoleTarget),
+            ("share/unnamed-share-layer-left-alone", testAnUnnamedShareLayerIsLeftAlone),
+            ("share/remote-control-gains-no-share-action", testRemoteControlGainsNoShareActionOrFeedback),
         ]
     }
 
@@ -515,6 +519,40 @@ extension ShellTests {
         expect(body.contains("model.cueScreenShareScene(promisedSceneId: prompt.sceneId)"), "the button cues the promised scene")
         expect(body.contains(".accessibilityLabel(prompt.buttonTitle)"), "named for VoiceOver")
         expect(!body.contains("take("), "the strip never Takes")
+    }
+
+    // MARK: Task 11: remote control stays as it is (characterization, no product change expected)
+
+    @MainActor static func testRouteSetWithASlotReplacesAShareOrRoleTarget() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .screenShare),
+                              SceneLayer(id: "s-layer-1", target: .role("host"))])
+        _ = model.applyPreviewRoutes(sceneId: "s", routes: SceneRouteMap([("s-layer-0", 2), ("s-layer-1", nil)]))
+        let layers = model.scenes.first { $0.id == "s" }!.layers
+        expectEqual(layers[0].target, .slot(2), "a slot replaces the share target")
+        expectEqual(layers[1].target, .activeSpeaker, "null still means active speaker")
+    }
+    @MainActor static func testAnUnnamedShareLayerIsLeftAlone() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .screenShare), SceneLayer(id: "s-layer-1", slotId: 1)])
+        _ = model.applyPreviewRoutes(sceneId: "s", routes: SceneRouteMap([("s-layer-1", 3)]))
+        let layers = model.scenes.first { $0.id == "s" }!.layers
+        expectEqual(layers[0].target, .screenShare, "untouched")
+        expectEqual(layers[0].fitMode, "fill", "and nothing else about it changed")
+        expectEqual(layers[1].target, .slot(3), "the named layer moved")
+        expectEqual(model.buildRoutes(for: "s")[0]["mode"] as? String, "screen-share", "it still goes out as the share route")
+    }
+    /// No control action, feedback field or manifest entry for the share or role targeting:
+    /// Windows has none, and ControlManifest.generated.swift is byte-identical after C03.
+    static func testRemoteControlGainsNoShareActionOrFeedback() {
+        let ids = ControlManifestGenerated.entries.map(\.action.id)
+        expect(!ids.contains { $0.localizedCaseInsensitiveContains("share") }, "no share action: \(ids.filter { $0.contains("hare") })")
+        let fields = ControlManifestGenerated.feedbackFields.map(\.field)
+        expect(!fields.contains { $0.localizedCaseInsensitiveContains("share") }, "no share feedback field")
+        let routeSet = ControlManifestGenerated.entries.first { $0.action.id == "scene.route.set" }
+        expect(routeSet != nil, "scene.route.set still exists")
+        expectEqual(routeSet.map { $0.action.params.map(\.name).sorted() } ?? [], ["routeId", "sceneId", "slot"],
+                    "with the same three parameters")
     }
 }
 
