@@ -1573,6 +1573,7 @@ final class AppModel: ObservableObject {
 
     static let restoreRefusal = "Stop recording and streaming and leave the meeting before restoring show files."
     static let restoreNeedsReopen = "Show files restored. Quit and reopen CoreVideo Pro to load them."
+    static let restoreNotReopened = "Show files were restored, but CoreVideo Pro did not quit. Changes made now are not saved. Quit CoreVideo Pro to open the restored files."
     @Published var showFilesStatus = ""
     /// The Settings pane scrolls to this id when set ("show-files").
     @Published var settingsScrollTarget: String?
@@ -1597,6 +1598,19 @@ final class AppModel: ObservableObject {
 
     /// The operator cancelled the confirm dialog.
     func cancelShowFileRestore(_ staged: StagedRestore) { BackupSets.discard(staged) }
+
+    /// How long after asking to quit a restore waits before saying the quit did not happen.
+    var restoreQuitWatchdog: TimeInterval = 10
+
+    /// The quit after a restore did not happen (cancelled or stalled), or there is no app to
+    /// reopen (swift run). Saves stay held (the restored files must not be overwritten by
+    /// this session's state); the bar says so until the operator quits.
+    func restoreRelaunchWatchdogFired() {
+        guard SafeJSONFile.writesSuspended else { return }
+        showFilesStatus = Self.restoreNotReopened
+        if !startupFileNotices.contains(Self.restoreNotReopened) { startupFileNotices.append(Self.restoreNotReopened) }
+        ShellLog.write("prefs: restore done but the app did not quit; saves held")
+    }
 
     static let restoreUnusable = "This backup is damaged or missing and cannot be restored. Nothing was changed."
 
@@ -1634,11 +1648,16 @@ final class AppModel: ObservableObject {
         } else if Bundle.main.bundlePath.hasSuffix(".app") {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/bin/sh")
-            task.arguments = ["-c", "sleep 1; open \"$0\"", Bundle.main.bundlePath]
+            task.arguments = RestoreRelaunch.arguments(bundlePath: Bundle.main.bundlePath,
+                                                       pid: ProcessInfo.processInfo.processIdentifier)
             try? task.run()
             NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + restoreQuitWatchdog) { [weak self] in
+                self?.restoreRelaunchWatchdogFired()
+            }
         } else {
             showFilesStatus = Self.restoreNeedsReopen
+            if !startupFileNotices.contains(Self.restoreNeedsReopen) { startupFileNotices.append(Self.restoreNeedsReopen) }
         }
         return true
     }

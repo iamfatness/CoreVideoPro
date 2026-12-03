@@ -23,6 +23,8 @@ extension ShellTests {
             ("file-safety/review/failed-save-is-not-marked-saved", testFailedSaveIsNotMarkedSaved),
             ("file-safety/review/failed-save-asks-at-quit", testFailedSaveAsksAtQuit),
             ("file-safety/review/failed-grade-save-is-reported", testFailedGradeSaveIsReported),
+            ("file-safety/review/relaunch-waits-for-the-old-process", testRelaunchWaitsForTheOldProcess),
+            ("file-safety/review/restore-without-quit-is-not-silent", testRestoreWithoutQuitIsNotSilent),
         ]
     }
 
@@ -290,5 +292,39 @@ extension ShellTests {
         let model = AppModel()
         model.noteSaveResult(false, notice: AppModel.gradesSaveFailedNotice, file: "source-grades.json")
         expect(model.startupFileNotices.contains(AppModel.gradesSaveFailedNotice), "the grades notice reaches the bar")
+    }
+
+    // I6: `sleep 1; open` reopened the app while the old one could still be running (a slow
+    // quit) and the new one then lost to the single-instance rule. It must wait for the pid.
+    static func testRelaunchWaitsForTheOldProcess() {
+        let marker = graphicsTempDir() + "/reopened"
+        let old = Process()
+        old.executableURL = URL(fileURLWithPath: "/bin/sleep"); old.arguments = ["2.5"]
+        guard (try? old.run()) != nil else { expect(false, "stand-in process starts"); return }
+        let waiter = Process()
+        waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
+        waiter.arguments = RestoreRelaunch.arguments(bundlePath: marker, pid: old.processIdentifier, opener: "/usr/bin/touch")
+        guard (try? waiter.run()) != nil else { expect(false, "waiter starts"); return }
+        Thread.sleep(forTimeInterval: 1.6)
+        expect(fsText(marker) == nil, "nothing is reopened while the old process still runs")
+        old.waitUntilExit()
+        waiter.waitUntilExit()
+        expect(fsText(marker) != nil, "it is reopened once the old process has exited")
+    }
+
+    // I6: if the quit after a restore is cancelled, the app kept running with every save
+    // refused and nothing on screen said so.
+    @MainActor static func testRestoreWithoutQuitIsNotSilent() {
+        let f = fsUpgradeFiles()
+        _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
+        graphicsWrite(fsShowFile(0, "after"), f.files[0])
+        let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
+        defer { SafeJSONFile.writesSuspended = false }
+        let model = AppModel()
+        expect(model.restoreShowFiles(set, relaunch: {}), "restore runs; the quit never comes")
+        model.restoreRelaunchWatchdogFired()
+        expect(model.startupFileNotices.contains(AppModel.restoreNotReopened), "the bar says the app must be reopened")
+        expect(SafeJSONFile.writesSuspended, "saves stay held, so the restored files are not overwritten")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "n0"), "the restored file is intact")
     }
 }

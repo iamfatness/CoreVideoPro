@@ -287,3 +287,14 @@ enum BackupSets {
         }
     }
 }
+
+/// Reopens the app after a restore once the old process has EXITED (not after a fixed
+/// sleep: a slow quit would let the new copy start while the old one still runs). Paths
+/// are passed as arguments, never spliced into the script. If the quit never happens the
+/// waiter keeps waiting and reopens the app whenever the operator does quit.
+enum RestoreRelaunch {
+    static func arguments(bundlePath: String, pid: Int32, opener: String = "/usr/bin/open") -> [String] {
+        ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; exec \"$2\" \"$0\"",
+         bundlePath, String(pid), opener]
+    }
+}
