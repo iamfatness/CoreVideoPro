@@ -55,6 +55,10 @@ struct PersistedScene: Codable, Equatable {
 struct PersistedLayer: Codable, Equatable {
     var id = ""
     var slotId: Int?
+    /// `"screen-share"` or absent; absent with no slot means active speaker.
+    var follow: String?
+    /// A production role id; absent in every older file.
+    var roleId: String?
     var x = 0.0
     var y = 0.0
     var width = 1.0

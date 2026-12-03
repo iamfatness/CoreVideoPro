@@ -116,7 +116,8 @@ struct SceneDef: Identifiable {
 // the SceneCanvasLayerViewModel fields the core actually parses.
 struct SceneLayer: Identifiable, Equatable {
     let id: String
-    var slotId: Int?          // nil = follow the active speaker
+    /// What this layer follows; `.activeSpeaker` is the old "nil slot".
+    var target: LayerTarget = .activeSpeaker
     var x = 0.0
     var y = 0.0
     var width = 1.0
@@ -125,6 +126,22 @@ struct SceneLayer: Identifiable, Equatable {
     var opacity = 1.0         // [0, 1]
     // Add overlay (Tier 0.14): a still from the media bin instead of a slot.
     var mediaAssetId: String? = nil
+
+    /// The slot this layer binds, or nil (setting nil means follow the active speaker).
+    var slotId: Int? {
+        get { if case .slot(let n) = target { return n } else { return nil } }
+        set { target = newValue.map { .slot($0) } ?? .activeSpeaker }
+    }
+
+    init(id: String, slotId: Int? = nil, target: LayerTarget? = nil,
+         x: Double = 0, y: Double = 0, width: Double = 1, height: Double = 1,
+         fitMode: String = "fill", opacity: Double = 1, mediaAssetId: String? = nil) {
+        self.id = id
+        self.target = target ?? slotId.map { .slot($0) } ?? .activeSpeaker
+        self.x = x; self.y = y; self.width = width; self.height = height
+        self.fitMode = fitMode; self.opacity = opacity
+        self.mediaAssetId = mediaAssetId
+    }
 }
 
 struct CaptureDeviceRow: Identifiable, Equatable {
@@ -1036,7 +1053,9 @@ final class AppModel: ObservableObject {
             PersistedScene(id: scene.id, name: scene.name, layout: scene.layout,
                            backgroundAssetId: scene.backgroundAssetId,
                            layers: scene.layers.map { layer in
-                               PersistedLayer(id: layer.id, slotId: layer.slotId,
+                               PersistedLayer(id: layer.id, slotId: layer.target.persisted.slotId,
+                                              follow: layer.target.persisted.follow,
+                                              roleId: layer.target.persisted.roleId,
                                               x: layer.x, y: layer.y,
                                               width: layer.width, height: layer.height,
                                               fitMode: layer.fitMode,
@@ -1157,7 +1176,9 @@ final class AppModel: ObservableObject {
             scenes = prefs.scenes.filter { !Self.isSoloScene($0.id) }.map { saved in
                 SceneDef(id: saved.id, name: saved.name, layout: saved.layout,
                          layers: saved.layers.map { layer in
-                             SceneLayer(id: layer.id, slotId: layer.slotId,
+                             SceneLayer(id: layer.id,
+                                        target: LayerTarget(slotId: layer.slotId, follow: layer.follow,
+                                                            roleId: layer.roleId),
                                         x: layer.x, y: layer.y,
                                         width: layer.width, height: layer.height,
                                         fitMode: layer.fitMode, opacity: layer.opacity,
@@ -4044,7 +4065,9 @@ final class AppModel: ObservableObject {
         var sceneModel: JSONObject = [:]
         if let scene {
             sceneModel = ["id": scene.id, "name": scene.name, "layout": scene.layout, "backgroundAssetId": scene.backgroundAssetId,
-                          "layers": scene.layers.map { ["id": $0.id, "slotId": $0.slotId as Any? ?? NSNull(), "x": $0.x, "y": $0.y,
+                          "layers": scene.layers.map { ["id": $0.id, "slotId": $0.slotId as Any? ?? NSNull(),
+                                                        "follow": $0.target.persisted.follow as Any? ?? NSNull(),
+                                                        "roleId": $0.target.persisted.roleId as Any? ?? NSNull(), "x": $0.x, "y": $0.y,
                                                         "width": $0.width, "height": $0.height, "fitMode": $0.fitMode,
                                                         "opacity": $0.opacity, "mediaAssetId": $0.mediaAssetId as Any? ?? NSNull()] as JSONObject }]
             if let background = backgroundPayload(for: scene.id) { sceneModel["background"] = background }
