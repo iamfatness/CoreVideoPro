@@ -26,6 +26,11 @@ extension ShellTests {
             ("layer-target/unassigned-slot-renders-blank", testALayerWhoseSlotWasUnassignedRendersBlankWithAWarning),
             ("layer-target/role-route-matches-slot-route", testARoleRouteCarriesTheHoldersKeyExactlyLikeASlotRoute),
             ("layer-target/role-layer-save-restore", testARoleLayerSurvivesSaveAndRestore),
+            // Post-merge (#1307 strict settings decoding meets the target fields).
+            ("layer-target/decoder-reads-follow-and-role", testTheLayerDecoderReadsFollowAndRole),
+            ("layer-target/wrong-typed-target-is-damage", testAWrongTypedTargetIsDamage),
+            ("layer-target/missing-target-keeps-old-default", testAMissingTargetKeepsTheOldDefault),
+            ("layer-target/every-kind-file-reloads-equal", testAFileWithEveryTargetKindReloadsLoadedAndEqual),
         ]
     }
 
@@ -232,6 +237,63 @@ extension ShellTests {
         fresh.applyRestoredPrefs(decoded)
         let layers = fresh.scenes.first { $0.id == "s" }?.layers ?? []
         expectEqual(layers.map(\.target), [.role("reader"), .slot(2), .screenShare], "targets survive a save and restore")
+    }
+
+    // MARK: Post-merge: #1307's hand-written PersistedLayer decoder and the target fields
+
+    static func testTheLayerDecoderReadsFollowAndRole() {
+        let role = #"{"id":"l","roleId":"reader"}"#, share = #"{"id":"l","follow":"screen-share"}"#
+        let r = try? JSONDecoder().decode(PersistedLayer.self, from: Data(role.utf8))
+        let s = try? JSONDecoder().decode(PersistedLayer.self, from: Data(share.utf8))
+        expectEqual(r?.roleId, "reader", "the role id is decoded")
+        expectEqual(s?.follow, "screen-share", "the follow kind is decoded")
+    }
+
+    static func testAWrongTypedTargetIsDamage() {
+        func layer(_ field: String) -> String { #"{"version":1,"scenes":[{"id":"s1","layers":[{"id":"l1",\#(field)}]}]}"# }
+        let rows: [(String, String)] = [
+            (layer(#""roleId":5"#), "a layer's role"),
+            (layer(#""roleId":["host"]"#), "a layer's role as a list"),
+            (layer(#""follow":true"#), "a layer's target kind"),
+            (layer(#""follow":{"kind":"screen-share"}"#), "a layer's target kind as an object"),
+        ]
+        for (text, what) in rows {
+            let path = graphicsTempDir() + "/shell-preferences.json"
+            graphicsWrite(text, path)
+            expect(!ShellPrefs.isUsable(Data(text.utf8)), "\(what) with the wrong type is not usable")
+            expectEqual(ShellPrefs.loadWithResult(path: path).status, .damaged, "\(what) with the wrong type is damage")
+        }
+    }
+
+    static func testAMissingTargetKeepsTheOldDefault() {
+        // An older file: slotId only, no follow / roleId keys (and one with explicit nulls).
+        let text = #"{"version":1,"scenes":[{"id":"s1","layers":[{"id":"l1","slotId":3},{"id":"l2"},{"id":"l3","follow":null,"roleId":null}]}]}"#
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite(text, path)
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .loaded, "an old file without target keys loads")
+        let targets = load.prefs.scenes.first?.layers.map { LayerTarget(slotId: $0.slotId, follow: $0.follow, roleId: $0.roleId) }
+        expectEqual(targets ?? [], [.slot(3), .activeSpeaker, .activeSpeaker], "missing or null targets keep the old meaning")
+    }
+
+    @MainActor static func testAFileWithEveryTargetKindReloadsLoadedAndEqual() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("reader")),
+                              SceneLayer(id: "s-layer-1", slotId: 2),
+                              SceneLayer(id: "s-layer-2", target: .screenShare),
+                              SceneLayer(id: "s-layer-3", target: .activeSpeaker)])
+        let written = model.currentPrefs()
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        expect(written.save(to: path), "the real save writes it")
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .loaded, "a file this version wrote with every target kind is loaded, not damaged")
+        expect(load.prefs == written, "and comes back equal")
+        // The self-check instance must carry a role and a screen-share layer, so the
+        // "strict never rejects what the app wrote" guard covers them.
+        let layers = ShellPrefs.populatedForSelfCheck().scenes.flatMap(\.layers)
+        expect(layers.contains { $0.roleId != nil }, "the populated instance has a role layer")
+        expect(layers.contains { $0.follow == "screen-share" }, "the populated instance has a screen-share layer")
+        expect(ShellPrefs.roundTripSelfCheck() == nil, "the self-check passes with them")
     }
 }
 

@@ -131,7 +131,7 @@ struct PersistedSlotPolicy: Codable, Equatable {
 // (controller ruling, review round 4): anything that decides WHAT goes on air or WHERE is
 // not lenient. A MISSING key (or null) takes its default, so older and newer files load.
 // A key that is PRESENT with the wrong type throws for ids, source bindings (a layer's
-// slot or media asset, a slot's kind and source), geometry, fit, opacity, layout,
+// slot, role, follow kind or media asset, a slot's kind and source), geometry, fit, opacity, layout,
 // background and inShow: the scenes or slots list then fails and ShellPrefs.isUsable
 // reports the file as damaged (backup tried, original kept aside, operator told). A
 // default there would silently put a different picture on air, and the next autosave
@@ -155,6 +155,13 @@ extension PersistedLayer {
         let d = PersistedLayer()
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
         slotId = try c.decodeIfPresent(Int.self, forKey: .slotId)
+        // The layer target (role / screen share): strict like slotId. Missing or null =
+        // nil, which with slotId reproduces the old meaning (slot, else active speaker);
+        // a present key with the wrong type throws (damage). An unknown STRING value is
+        // read as written and resolved by LayerTarget (unknown follow = active speaker,
+        // unknown role keeps the slot), so a newer file's new kind is not damage.
+        follow = try c.decodeIfPresent(String.self, forKey: .follow)
+        roleId = try c.decodeIfPresent(String.self, forKey: .roleId)
         x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
         y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? d.width
@@ -432,6 +439,11 @@ struct ShellPrefs: Codable, Equatable {
                 PersistedLayer(id: "l1", slotId: 2, x: 0.1, y: 0.2, width: 0.4, height: 0.5, fitMode: "fit", opacity: 0.9),
                 PersistedLayer(id: "l2", slotId: nil, x: 0.6, y: 0.7, width: 0.25, height: 0.2, fitMode: "fill", opacity: 1,
                                mediaAssetId: "still-1"),
+                // Every layer target kind this build writes (role, screen share).
+                PersistedLayer(id: "l3", slotId: nil, roleId: "reader", x: 0.05, y: 0.05, width: 0.3, height: 0.3,
+                               fitMode: "fit", opacity: 0.8),
+                PersistedLayer(id: "l4", slotId: nil, follow: "screen-share", x: 0.5, y: 0.5, width: 0.5, height: 0.5,
+                               fitMode: "fill", opacity: 1),
             ]),
             PersistedScene(id: "wall", name: "Wall", layout: "dynamic-gallery", layers: [], tiles: tiles),
         ]
@@ -538,8 +550,10 @@ struct ShellPrefs: Codable, Equatable {
     //
     // Strict (wrong type = damage):
     //   - version, joinMeetingId, displayName, streamUrl
-    //   - scenes: id, layout, background; layers: id, slot, media asset, x/y/width/height,
-    //     fit, opacity; the whole Tiles object (wall, overrides, membership, look)
+    //   - scenes: id, layout, background; layers: id, slot, target (roleId, follow), media
+    //     asset, x/y/width/height, fit, opacity; the whole Tiles object (wall, overrides,
+    //     membership, look). A missing roleId / follow means the old target (slot, else
+    //     active speaker), so files that carry only slotId load unchanged.
     //   - showInputSlots: slot number, kind, source, inShow
     //   - capturePairings, chromaKeys, slotDropoutPolicies (all but the device display name)
     //   - streamDestinations (every value)
@@ -581,7 +595,10 @@ struct ShellPrefs: Codable, Equatable {
         for key in ["joinMeetingId", "displayName", "streamUrl", "lowerThirdPosition", "logoBugAssetId"] {
             if let v = present(key), !(v is String) { return false }
         }
-        // Arrays: present means an array, and every element came back.
+        // Arrays: present means an array, and every element came back. "scenes" carries the
+        // per-layer strict fields (slot, target roleId / follow, media asset, geometry): a
+        // wrong-typed one throws in PersistedLayer.init(from:), the scenes list decodes to
+        // its empty fallback, and the count check below reports the file as damaged.
         let arrays: [(String, Int?)] = [
             ("scenes", prefs.scenes.count), ("recentMeetings", prefs.recentMeetings.count),
             ("isoSelectedSourceIds", prefs.isoSelectedSourceIds.count),
