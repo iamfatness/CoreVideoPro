@@ -16,6 +16,8 @@ int main(int argc, char** argv) {
     const std::string_view option = argv[index];
     if (option == "--gtest_list_tests") {
       listTests = true;
+    } else if (option == "--gtest_also_run_disabled_tests") {
+      // upstream gtest flag: DISABLED_* tests run too (still subject to the filter)
     } else if (!option.starts_with("--gtest_filter=")) {
       std::fprintf(stderr, "Unsupported native test argument: %s\n", argv[index]);
       return 2;

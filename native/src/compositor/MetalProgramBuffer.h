@@ -39,10 +39,42 @@
 //
 // Telemetry (Task 7): diagnostics() also carries the schedule's per-reason miss
 // counts, the first / latest miss (slot + camelCase reason), and slotBytes
-// (width x height x 4 x slot count). realtimePolicyApplied is false: the
-// delivery thread asks only for QoS user-interactive. Wake lateness is not
-// measured (wakeLatenessMeasured false) until Task 5's waiter measures it. The
-// adapter adds these across generations (MetalCompositor::addCounters).
+// (width x height x 4 x slot count). The adapter adds these across generations
+// (MetalCompositor::addCounters).
+//
+// Delivery clock (Task 5): on Apple the waiter is the Mach waiter
+// (core/MachDeliveryWaiter.h): time-constraint policy on the delivery thread,
+// mach_wait_until on host ticks. realtimePolicyApplied is the waiter's real
+// result. After every wait that reached its deadline, or should have (the
+// deadline was within one 20 ms waiter cap when it began), the delivery thread
+// records now - deadline into a WakeLatenessStats (wakeLateness()); a capped
+// wait with its deadline still ahead is not a deadline wake. diagnostics()
+// publishes p99 / max once there is at least one sample (wakeLatenessMeasured).
+//
+// Host sleep (Task 5; owner decision 2026-12-02, review B1): slept slots are
+// underruns with reason HostSleep; the anchor is unchanged and nothing
+// restarts. Each loop, BEFORE the stop check and decide, the delivery thread
+// takes a host-clock sample and now() that agree (the host clocks are read
+// before and after now(), and the triple is retaken if a sleep landed in
+// between: otherwise that pass would decide the slept slots under ordinary
+// reasons and the next pass's window would land on awake slots; with the
+// retake, a sleep is either wholly before the sample or caught next pass with
+// a window that covers it), and feeds it to the buffer's
+// SleepDiscontinuityDetector. When it fires it calls exactly one of
+// schedule.relabelHostSleep(now - slept, now) (Outcome A) or
+// countUnskippedHostSleep(...) (Outcome B), fixed by
+// core::kSteadyClockAdvancesDuringSleep; that wake is not recorded as wake
+// lateness. beginStop() observes too, before stopping, so a resize swap on the
+// first tick after a wake hands the window to the successor
+// (hostSleepWindow() -> inheritFromPredecessor), which names those slots
+// HostSleep even though it never saw the sleep; the stopped generation counts
+// nothing, so the sleep is counted once. The line `[program-buffer] host-sleep
+// slept_ns=N slots=S outcome=A|B` is emitted once per sleep (generations
+// sharing a log key dedupe on the post-sleep continuous-absolute gap) by the
+// next non-delivery thread that calls diagnostics(), beginFrame() or take()
+// (slots: slept time at 60 Hz; misses.hostSleep is the exact count). A refused
+// time-constraint policy is logged once the same way:
+// `[program-buffer] realtime-policy refused kern_return=N`.
 //
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
@@ -50,9 +82,11 @@
 
 #import <Metal/Metal.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -67,8 +101,8 @@
 namespace corevideo::compositor {
 
 // The waiter the Metal compositor hands to MetalProgramBuffer::create: the
-// steady waiter, unless a test installed a factory through
-// MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
+// Mach waiter (core::makeMachDeliveryWaiter), unless a test installed a factory
+// through MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
 std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter();
 
 struct MetalProgramBufferConfig {
@@ -120,8 +154,28 @@ class MetalProgramBuffer {
   // lostAtStop(), see ProgramBufferSchedule::inheritLostSlots), starting its
   // timeline at firstSlot, and continues its delivery sequence, so
   // deliverySequence never restarts across generations.
+  // Host sleep across the hand-over (review fix 2): [hostSleepFromNs,
+  // hostSleepToNs] is the predecessor's pending host-sleep window
+  // (hostSleepWindow()), relabelled here in the same leaf-lock section, so the
+  // successor names those slots HostSleep even if it never saw the sleep.
+  // to < from means none.
   void inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs, const core::ProgramLostSlot* lost,
-                              std::size_t lostCount, std::uint64_t deliverySequenceBase);
+                              std::size_t lostCount, std::uint64_t deliverySequenceBase,
+                              std::int64_t hostSleepFromNs = 0, std::int64_t hostSleepToNs = -1);
+  // The host-sleep window this buffer's schedule still has pending (not yet
+  // reached by a decide), e.g. one observed by beginStop(). False if none.
+  bool hostSleepWindow(std::int64_t& fromNs, std::int64_t& toNs) const;
+  // One set of log keys per Program: the adapter (one per core process)
+  // shares one across all its generations, so a sleep two generations both
+  // observe is logged once, an older sleep flushed after a newer one is not
+  // logged at all, and a refused policy is logged once. A standalone buffer
+  // has its own. Set before the buffer is used.
+  struct LogKeys {
+    std::atomic<std::int64_t> lastSleepGapNs{std::numeric_limits<std::int64_t>::min()};  // monotonic
+    std::atomic<bool> policyRefusalLogged{false};
+  };
+  static std::shared_ptr<LogKeys> makeLogKeys();
+  void shareLogKeys(std::shared_ptr<LogKeys> keys);
   // After beginStop(): the slots this buffer will never decide but had a stake in.
   std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
   // After finishStop(): the command buffers it gave up waiting for (0 if none).
@@ -171,6 +225,16 @@ class MetalProgramBuffer {
   // FIFO pop; waits up to timeoutMs in every state, stopped and failed included.
   bool take(modules::ProgramFrame& out, int timeoutMs);
   modules::ProgramBufferDiagnostics diagnostics() const;
+  // Task 5. The delivery waiter's time-constraint policy result.
+  bool realtimePolicyApplied() const;
+  // Task 5. A copy of the delivery thread's wake-lateness record (any thread).
+  core::WakeLatenessStats wakeLateness() const;
+  // Emits a pending host-sleep line now (any thread but the delivery thread).
+  void flushHostSleepLog();
+  // Publishes `stats` into `d`: wakeLatenessMeasured once there is a sample,
+  // p99 (bucket upper bound) and exact max in ms. The adapter calls it with the
+  // stats of every generation merged.
+  static void applyWakeLateness(modules::ProgramBufferDiagnostics& d, const core::WakeLatenessStats& stats);
 
   // Non-blocking; safe on the render thread under coreMutex.
   void beginStop();
