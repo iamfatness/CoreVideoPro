@@ -92,24 +92,72 @@ export PATH="$HOME/Library/Python/3.9/bin:$PATH"   # pip-installed cmake/ninja
 log() { printf '\n==> %s\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
+# ── Apple tools, by absolute path: the one table ────────────────────────────
+# Every signing, packaging and verification tool this release runs, its own
+# checks included (spctl's "is it really notarized" above all), comes from
+# here, never from whatever is first on PATH. The same paths are put first on
+# PATH (a private directory of links) so the scripts this one drives use them
+# too. Name|absolute path; XCRUN is how notarytool and stapler are reached.
+TOOL_TABLE="codesign|/usr/bin/codesign
+spctl|/usr/sbin/spctl
+pkgutil|/usr/sbin/pkgutil
+pkgbuild|/usr/bin/pkgbuild
+productbuild|/usr/bin/productbuild
+security|/usr/bin/security
+ditto|/usr/bin/ditto
+lipo|/usr/bin/lipo
+lsbom|/usr/bin/lsbom
+vtool|/usr/bin/vtool
+hdiutil|/usr/bin/hdiutil
+stapler|/usr/bin/stapler
+xcrun|/usr/bin/xcrun"
+# The release script's own test (scripts/tests/test-macos-notarize-lib.sh)
+# may swap in fake tools, and only together with a test output directory: a
+# test run writes there and NEVER to dist/, and its manifest says testRun.
+TEST_TOOLS="${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}"
+TEST_OUTPUT="${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}"
+TEST_RUN=0
+if [ -n "$TEST_TOOLS" ] || [ -n "$TEST_OUTPUT" ]; then
+    [ -n "$TEST_TOOLS" ] && [ -n "$TEST_OUTPUT" ] \
+        || die "COREVIDEO_RELEASE_TEST_TOOLS_DIR and COREVIDEO_RELEASE_TEST_OUTPUT_DIR are only for scripts/tests/test-macos-notarize-lib.sh, and only together; unset them for a real release"
+    case "$TEST_OUTPUT" in /*) ;; *) die "COREVIDEO_RELEASE_TEST_OUTPUT_DIR must be an absolute path" ;; esac
+    case "$TEST_OUTPUT/" in "$ROOT/dist/"*) die "COREVIDEO_RELEASE_TEST_OUTPUT_DIR must not be inside dist/" ;; esac
+    TEST_RUN=1
+fi
+TOOL_SHIM="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release-tools.XXXXXX")"
+trap 'rm -rf "$TOOL_SHIM"' EXIT
+while IFS='|' read -r tname tpath; do
+    [ -n "$tname" ] || continue
+    if [ "$TEST_RUN" = 1 ] && [ -e "$TEST_TOOLS/$tname" ]; then tpath="$TEST_TOOLS/$tname"; fi
+    [ -x "$tpath" ] || die "missing tool: $tname (expected at $tpath)"
+    ln -s "$tpath" "$TOOL_SHIM/$tname"
+    case "$tname" in
+        codesign) CODESIGN="$tpath" ;;   spctl) SPCTL="$tpath" ;;
+        pkgutil) PKGUTIL="$tpath" ;;     security) SECURITY="$tpath" ;;
+        ditto) DITTO="$tpath" ;;         lipo) LIPO="$tpath" ;;
+        hdiutil) HDIUTIL="$tpath" ;;     xcrun) XCRUN="$tpath" ;;
+    esac
+done <<<"$TOOL_TABLE"
+export PATH="$TOOL_SHIM:$PATH"
+if [ "$TEST_RUN" = 1 ]; then
+    echo "==== TEST RUN: fake Apple tools from $TEST_TOOLS; output goes to $TEST_OUTPUT, never dist/; nothing this run makes is signed or notarized ====" >&2
+fi
+
 # ── Preflight: everything knowable before a 20-minute build ─────────────────
 [ "$(uname -m)" = "arm64" ] || die "Apple Silicon only (policy); this host is $(uname -m)"
-for tool in cmake ninja swift node xcrun hdiutil codesign ditto shasum perl curl make vtool; do
+for tool in cmake ninja swift node shasum perl curl make; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 # Never `cmd | grep -q` under pipefail: grep -q exits on the first match and
 # the producer's SIGPIPE turns a hit into a failure. Capture, then match.
-IDENTITIES="$(security find-identity -v -p codesigning)"
+IDENTITIES="$("$SECURITY" find-identity -v -p codesigning)"
 grep -qF "\"$SIGN_ID\"" <<<"$IDENTITIES" || die "signing identity not in keychain: $SIGN_ID"
 case "$PKG_SIGN_ID" in *"Developer ID Installer"*) ;; *) die "COREVIDEO_PKG_SIGN_IDENTITY must be a \"Developer ID Installer\" identity, got: $PKG_SIGN_ID" ;; esac
 # -p basic: installer certs are not code-signing identities, so the
 # `-p codesigning` list above never shows them.
-PKG_IDENTITIES="$(security find-identity -v)"
+PKG_IDENTITIES="$("$SECURITY" find-identity -v)"
 grep -qF "\"$PKG_SIGN_ID\"" <<<"$PKG_IDENTITIES" \
     || die "installer signing identity not in keychain: $PKG_SIGN_ID (the .pkg needs the Developer ID Installer certificate, not the Application one)"
-for tool in pkgbuild productbuild pkgutil spctl; do
-    command -v "$tool" >/dev/null || die "missing tool: $tool"
-done
 # Provisioning profiles + certificate lifetime, before a 20-minute build (a
 # mismatched profile does not fail codesign; it fails activation silently).
 # verify_profile checks the profile's app id, team, expiry, the signing
@@ -131,18 +179,8 @@ done
 # Accepted with a submission id; everything else stops the release with a
 # sentence saying what to do (scripts/macos-notarize-lib.sh, tested by
 # scripts/tests/test-macos-notarize-lib.sh with a fake xcrun).
-# The xcrun that talks to Apple is pinned, never taken from the environment
-# (XCRUN, or a PATH entry, could otherwise answer "Accepted" for anything).
-# Only the release script's own test may substitute a fake, and only with
-# its marker; even then spctl's "Notarized Developer ID" check below would
-# refuse a real artifact the fake had "accepted".
-XCRUN=/usr/bin/xcrun
-if [ -n "${COREVIDEO_RELEASE_TEST_FAKE_XCRUN:-}" ]; then
-    [ "${COREVIDEO_RELEASE_TEST_MARKER:-}" = "publish-nothing" ] \
-        || die "COREVIDEO_RELEASE_TEST_FAKE_XCRUN is only for scripts/tests/test-macos-notarize-lib.sh (it also needs that test's marker); unset it for a real release"
-    XCRUN="$COREVIDEO_RELEASE_TEST_FAKE_XCRUN"
-    echo "TEST MODE: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized" >&2
-fi
+# XCRUN (notarytool, stapler) comes from the tool table above, never from the
+# environment: a fake could otherwise answer "Accepted" for anything.
 . scripts/macos-notarize-lib.sh
 if [ "$NOTARIZE" = "1" ]; then
     # Cheap auth probe before a 20-minute build: a missing profile, a locked
@@ -172,11 +210,14 @@ echo "CoreVideo Pro $VERSION (build $BUILD_NUMBER, $GIT_SHA, dirty=$DIRTY)"
 CORE_BUILD="native/build-release-core"
 ENGINE_BUILD="native/build-release-engine"
 SHELL_SCRATCH="mac-shell/.build-release"
+# A test run never writes to dist/: everything goes under its own directory.
+DIST="dist"
+[ "$TEST_RUN" = 0 ] || DIST="$TEST_OUTPUT"
 if [ "$NOTARIZE" = "1" ]; then
-    OUT="dist/macos/$VERSION"
+    OUT="$DIST/macos/$VERSION"
     PKG_NAME="CoreVideoPro-$VERSION-arm64.pkg"
 else
-    OUT="dist/macos/$VERSION-UNNOTARIZED"
+    OUT="$DIST/macos/$VERSION-UNNOTARIZED"
     PKG_NAME="CoreVideoPro-$VERSION-arm64-UNNOTARIZED.pkg"
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release.XXXXXX")"
@@ -185,8 +226,8 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release.XXXXXX")"
 APP="$WORK/app/CoreVideo Pro.app"
 MOUNT=""
 cleanup() {
-    [ -z "$MOUNT" ] || hdiutil detach "$MOUNT" -quiet -force 2>/dev/null || true
-    rm -rf "$WORK"
+    [ -z "$MOUNT" ] || "$HDIUTIL" detach "$MOUNT" -quiet -force 2>/dev/null || true
+    rm -rf "$WORK" "$TOOL_SHIM"
     # A leftover moved-aside previous release is removed only once the new one is
     # in place; if the publish failed and the restore did too, it is the only copy.
     [ -z "${OUT:-}" ] || [ ! -e "$OUT" ] || rm -rf "$OUT.previous.$$"
@@ -275,7 +316,7 @@ while IFS= read -r f; do
     magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
     case "$magic" in feedfacf|cffaedfe|cafebabe|bebafeca|feedface|cefaedfe) ;; *) continue ;; esac
     MACHO_COUNT=$((MACHO_COUNT + 1))
-    archs="$(lipo -archs "$f" 2>/dev/null || true)"
+    archs="$("$LIPO" -archs "$f" 2>/dev/null || true)"
     if ! grep -qw arm64 <<<"$archs"; then
         # Zoom ships a few Intel-only libraries (e.g. libmkldnn, MKL-DNN) that
         # it loads only on x86_64. Vendor SDK files are not ours to strip;
@@ -287,7 +328,7 @@ while IFS= read -r f; do
             *) die "not arm64: $f" ;;
         esac
     fi
-    info="$(codesign -dvv "$f" 2>&1)" || die "unsigned: $f"
+    info="$("$CODESIGN" -dvv "$f" 2>&1)" || die "unsigned: $f"
     grep -qF "Authority=$SIGN_ID" <<<"$info" || die "not signed by $SIGN_ID: $f"
     grep -q "flags=.*runtime" <<<"$info" || die "no hardened runtime: $f"
     grep -q "^Timestamp=" <<<"$info" || die "no secure timestamp: $f"
@@ -310,9 +351,9 @@ log "audit the bundled ffmpeg + child guard"
 scripts/build-macos-ffmpeg.sh --audit "$APP/Contents/Resources/ffmpeg" || die "bundled ffmpeg failed the LGPL/capability audit"
 for pair in "ffmpeg|us.iamfatness.corevideopro.ffmpeg" "corevideo-child-guard|us.iamfatness.corevideopro.child-guard"; do
     IFS='|' read -r helper ident <<<"$pair"
-    info="$(codesign -dvv "$APP/Contents/Resources/$helper" 2>&1)" || die "unsigned: $helper"
+    info="$("$CODESIGN" -dvv "$APP/Contents/Resources/$helper" 2>&1)" || die "unsigned: $helper"
     grep -qF "Identifier=$ident" <<<"$info" || die "$helper is not signed as $ident"
-    ents="$(codesign -d --entitlements - --xml "$APP/Contents/Resources/$helper" 2>/dev/null || true)"
+    ents="$("$CODESIGN" -d --entitlements - --xml "$APP/Contents/Resources/$helper" 2>/dev/null || true)"
     if grep -q "<key>" <<<"$ents"; then die "$helper carries entitlements; it must carry none"; fi
 done
 [ -s "$APP/Contents/Resources/notices/ffmpeg/PROVENANCE.txt" ] || die "ffmpeg notices missing from the app"
@@ -337,9 +378,9 @@ scripts/camera-extension-version.sh check --profile "$EXT_DIR/Contents/embedded.
 EXT_SOURCE_HASH="$(sed -n 's/^sourceHash=//p' scripts/camera-extension-version.record)"
 EXT_PROFILE_UUID="$(sed -n 's/^cameraProfileUUID=//p' scripts/camera-extension-version.record)"
 CAM_PROFILE_PLIST="$WORK/camera-profile.plist"
-security cms -D -i "$CAMERA_PROFILE" >"$CAM_PROFILE_PLIST" 2>/dev/null || die "cannot decode $CAMERA_PROFILE"
+"$SECURITY" cms -D -i "$CAMERA_PROFILE" >"$CAM_PROFILE_PLIST" 2>/dev/null || die "cannot decode $CAMERA_PROFILE"
 CAM_PROFILE_EXPIRES="$(plutil -extract ExpirationDate raw -o - "$CAM_PROFILE_PLIST")"
-( cd "$WORK" && codesign -d --extract-certificates=leaf "$EXT_DIR" >/dev/null 2>&1 ) \
+( cd "$WORK" && "$CODESIGN" -d --extract-certificates=leaf "$EXT_DIR" >/dev/null 2>&1 ) \
     && openssl x509 -inform DER -in "$WORK/leaf0" -noout -enddate >"$WORK/cert-end.txt" 2>/dev/null \
     || die "cannot read the camera extension's signing certificate"
 CERT_END="$(sed 's/^notAfter=//' "$WORK/cert-end.txt")"
@@ -351,13 +392,14 @@ echo "camera extension: version $EXT_BUNDLE_VERSION, profile expires $CAM_PROFIL
 # $WORK is deleted on exit, so a refused submission's log (that one file, no
 # credentials in it) is kept in dist/macos/notary-logs/<version>/ instead.
 NOTARY_LOG_DIR="$WORK"
-NOTARY_KEEP_DIR="$ROOT/dist/macos/notary-logs/$VERSION"
+NOTARY_KEEP_DIR="$DIST/macos/notary-logs/$VERSION"
+case "$NOTARY_KEEP_DIR" in /*) ;; *) NOTARY_KEEP_DIR="$ROOT/$NOTARY_KEEP_DIR" ;; esac
 
 APP_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
     log "notarize app"
     # ditto --keepParent, never plain zip: keeps framework symlinks intact.
-    ditto -c -k --keepParent "$APP" "$WORK/CoreVideoPro.zip"
+    "$DITTO" -c -k --keepParent "$APP" "$WORK/CoreVideoPro.zip"
     APP_SUBMISSION="$(notarize_submit "$WORK/CoreVideoPro.zip" app)" \
         || die "app notarization failed; no package was written to dist/"
     notarize_staple "$APP" || die "stapling the app failed; no package was written to dist/"
@@ -389,20 +431,20 @@ fi
 
 # ── Verify (the questions a user's Mac asks) ────────────────────────────────
 log "verify"
-codesign --verify --deep --strict --verbose=2 "$APP"
+"$CODESIGN" --verify --deep --strict --verbose=2 "$APP"
 if [ "$NOTARIZE" = "1" ]; then
-    assess="$(spctl --assess --type execute -vv "$APP" 2>&1 || true)"
+    assess="$("$SPCTL" --assess --type execute -vv "$APP" 2>&1 || true)"
     echo "$assess"
     grep -q "source=Notarized Developer ID" <<<"$assess" \
         || die "app is not assessed as Notarized Developer ID"
 fi
 
 # Capture first: `cmd | grep -q` under pipefail can fail on SIGPIPE.
-pkgsig="$(pkgutil --check-signature "$PKG" 2>&1 || true)"
+pkgsig="$("$PKGUTIL" --check-signature "$PKG" 2>&1 || true)"
 grep -q "Developer ID Installer" <<<"$pkgsig" \
     || die "pkg is not signed by a Developer ID Installer identity"
 if [ "$NOTARIZE" = "1" ]; then
-    assess="$(spctl -a -vv -t install "$PKG" 2>&1 || true)"
+    assess="$("$SPCTL" -a -vv -t install "$PKG" 2>&1 || true)"
     echo "$assess"
     grep -q "source=Notarized Developer ID" <<<"$assess" \
         || die "pkg is not assessed as Notarized Developer ID"
@@ -437,19 +479,20 @@ manifest = {
     "gitSha": "$GIT_SHA",
     "gitDirty": $( [ "$DIRTY" = true ] && echo True || echo False ),
     "signingIdentity": "$SIGN_ID",
-    "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
+    "testRun": $( [ "$TEST_RUN" = 1 ] && echo True || echo False ),
+    "notarized": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
     "notarization": {
         "keychainProfile": "$PROFILE",
         "appSubmissionId": "$APP_SUBMISSION",
         "pkgSubmissionId": "$PKG_SUBMISSION",
-        "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
+        "stapled": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
     },
     "pkg": {"file": "$PKG_NAME", "sha256": "$PKG_SHA256",
             "identifier": "us.iamfatness.corevideopro.pkg",
             "signingIdentity": "$PKG_SIGN_ID",
             "submissionId": "$PKG_SUBMISSION",
-            "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
-            "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False )},
+            "notarized": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
+            "stapled": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False )},
     "cameraExtension": {"bundleVersion": "$EXT_BUNDLE_VERSION",
                         "sourceHash": "$EXT_SOURCE_HASH",
                         "profileUUID": "$EXT_PROFILE_UUID",
@@ -487,5 +530,6 @@ fi
 rm -rf "$OLD"
 cat "$OUT/manifest.json"
 [ "$NOTARIZE" = "1" ] || echo "NOTE: --skip-notarize build; NOT distributable"
+[ "$TEST_RUN" = 0 ] || echo "==== TEST RUN: fake Apple tools; written to $OUT (not dist/); NOT signed, NOT notarized, NOT a release ===="
 echo "release: $OUT/$PKG_NAME"
 echo "ffmpeg source assets (upload every file to the same GitHub release): $OUT/ffmpeg-source/"

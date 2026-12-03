@@ -230,8 +230,18 @@ make_profile "$T/profiles/camera.provisionprofile" 42394L3353.us.iamfatness.core
 # Stub tools. Each one that would sign, package, assess or touch the keychain
 # only answers; none of them does it.
 S2="$T/stubs"; mkdir -p "$S2"
-cp "$T/fakebin/xcrun" "$S2/xcrun"
-cat >"$S2/security" <<SEC
+# The Apple tools the release pins (its tool table) are faked in TOOLS and
+# handed over only through COREVIDEO_RELEASE_TEST_TOOLS_DIR (with the test
+# output dir). PF holds same-named fakes that only log: release runs put PF on
+# PATH, and nothing may ever call them.
+TOOLS="$T/tools"; PF="$T/pathfakes"; TOUT="$T/relout"; mkdir -p "$TOOLS" "$PF"
+cp "$T/fakebin/xcrun" "$TOOLS/xcrun"
+for tool in codesign spctl pkgutil pkgbuild productbuild security ditto lipo lsbom vtool hdiutil stapler xcrun; do
+    printf '#!/bin/sh\necho "PATH-FAKE %s $*" >>"%s"\necho "accepted"; echo "source=Notarized Developer ID"\nexit 0\n' \
+        "$tool" "$T/pathfake.log" >"$PF/$tool"
+done
+chmod +x "$PF"/*
+cat >"$TOOLS/security" <<SEC
 #!/bin/bash
 case "\$1" in
     cms) shift; while [ \$# -gt 0 ]; do [ "\$1" = -i ] && { cat "\$2"; exit 0; }; shift; done; exit 1 ;;
@@ -240,7 +250,7 @@ case "\$1" in
     *) echo "stub security: unexpected \$*" >&2; exit 1 ;;
 esac
 SEC
-cat >"$S2/codesign" <<CS
+cat >"$TOOLS/codesign" <<CS
 #!/bin/bash
 # Never signs. Answers -dvv / -d --entitlements / --extract-certificates like a
 # Developer ID signature would, so the scripts' own audits run.
@@ -260,11 +270,11 @@ esac
 echo "stub codesign \$*" >>"$T/codesign.log"
 exit 0
 CS
-cat >"$S2/spctl" <<'SP'
+cat >"$TOOLS/spctl" <<'SP'
 #!/bin/bash
 echo "accepted"; echo "source=Notarized Developer ID"
 SP
-cat >"$S2/pkgutil" <<'PU'
+cat >"$TOOLS/pkgutil" <<'PU'
 #!/bin/bash
 echo "Package \"x.pkg\":"; echo "   Status: signed by a developer certificate issued by Apple for distribution"
 echo "   Certificate Chain:"; echo "    1. Developer ID Installer: Test Signer (42394L3353)"
@@ -276,15 +286,15 @@ CT
 for tool in cmake ninja swift node hdiutil perl curl make pkgbuild productbuild; do
     printf '#!/bin/bash\nexit 0\n' >"$S2/$tool"
 done
-chmod +x "$S2"/*
+chmod +x "$S2"/* "$TOOLS"/*
 printf 'int main(void){return 0;}\n' >"$T/m.c"
 clang -arch arm64 -mmacosx-version-min=14.2 -o "$T/macho" "$T/m.c" || fail "clang could not build the test binary"
 
 # ── 2a: make-macos-shell-bundle.sh --notarize ────────────────────────────────
 bundle_case() {  # bundle_case <mode> [stapler rc] -> RC, ALL
     rm -rf "$T/bundle" "$T/xcrun.log"; mkdir -p "$T/bundle/core"
-    ALL="$(cd "$REPO" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
-        XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" COREVIDEO_RELEASE_TEST_MARKER=publish-nothing \
+    ALL="$(cd "$REPO" && env -i PATH="$S2:$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
+        XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
         FAKE_NOTARY_MODE="$1" FAKE_STAPLER_RC="${2:-0}" FAKE_XCRUN_LOG="$T/xcrun.log" \
         NOTARY_HARD_TIMEOUT_SECONDS=3 \
         COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
@@ -326,8 +336,8 @@ if [ "$RC" = 0 ] && grep -q "stapler validate" "$T/xcrun.log" && [ "$(tail -1 <<
 else fail "bundle --notarize (accepted): rc=$RC out=<<$ALL>>"; fi
 # The preflight runs before anything is assembled or signed.
 rm -rf "$T/bundle"; mkdir -p "$T/bundle/core"
-ALL="$(cd "$REPO" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
-    XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" COREVIDEO_RELEASE_TEST_MARKER=publish-nothing \
+ALL="$(cd "$REPO" && env -i PATH="$S2:$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
+    XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
     FAKE_HISTORY_MODE=agreement FAKE_XCRUN_LOG="$T/xcrun.log" COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
     COREVIDEO_APP_PROFILE="$T/profiles/app.provisionprofile" COREVIDEO_CAMERA_PROFILE="$T/profiles/camera.provisionprofile" \
     COREVIDEO_SHELL_BIN="$T/macho" COREVIDEO_CAMERA_EXT_BIN="$T/macho" COREVIDEO_CORE_BUILD_DIR="$T/bundle/core" \
@@ -399,9 +409,9 @@ chmod +x "$R/scripts/"*.sh
     || fail "could not make the temp git checkout"
 
 release_case() {  # release_case <app mode> [pkg mode] [stapler rc] [history mode] -> RC, ALL
-    rm -rf "$R/dist" "$T/xcrun.log"
-    ALL="$(cd "$R" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
-        XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" COREVIDEO_RELEASE_TEST_MARKER=publish-nothing \
+    rm -rf "$R/dist" "$TOUT" "$T/xcrun.log"
+    ALL="$(cd "$R" && env -i PATH="$S2:$PF:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
+        XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
         FAKE_NOTARY_MODE="$1" FAKE_NOTARY_MODE_PKG="${2:-$1}" FAKE_STAPLER_RC="${3:-0}" \
         FAKE_HISTORY_MODE="${4:-ok}" FAKE_XCRUN_LOG="$T/xcrun.log" NOTARY_HARD_TIMEOUT_SECONDS=3 \
         COREVIDEO_SIGN_IDENTITY="$SIGN_ID" COREVIDEO_PKG_SIGN_IDENTITY="$PKG_SIGN_ID" \
@@ -410,14 +420,14 @@ release_case() {  # release_case <app mode> [pkg mode] [stapler rc] [history mod
         ZOOM_SDK_DIR="$T/zoom/ZoomSDK" COREVIDEO_RELEASE_VERSION=9.9.9 COREVIDEO_BUILD_NUMBER=1 \
         bash scripts/release-macos.sh 2>&1)"; RC=$?
 }
-no_pkg() { [ -z "$(find "$R/dist" -name '*.pkg' 2>/dev/null)" ]; }
+no_pkg() { [ -z "$(find "$TOUT" "$R/dist" -name '*.pkg' 2>/dev/null)" ]; }
 release_expect_fail() {  # release_expect_fail <name> <substring> <release_case args...>
     local name="$1" want="$2"; shift 2
     release_case "$@"
     if [ "$RC" != 0 ] && grep -qF -- "$want" <<<"$ALL" && no_pkg && ! grep -q '^release: ' <<<"$ALL"; then
         pass "release ($name): exit $RC, says why, no .pkg in dist/"
     else
-        fail "release ($name): rc=$RC pkgs=$(find "$R/dist" -name '*.pkg' 2>/dev/null) out=<<$(tail -25 <<<"$ALL")>>"
+        fail "release ($name): rc=$RC pkgs=$(find "$TOUT" "$R/dist" -name '*.pkg' 2>/dev/null) out=<<$(tail -25 <<<"$ALL")>>"
     fi
 }
 release_expect_fail "app Invalid"            "notarization Invalid"     invalid
@@ -443,31 +453,31 @@ grep -qF "no package was written to dist/" <<<"$(release_case invalid; echo "$AL
 release_case invalid
 kept="$(sed -n "s/^Apple's log, which names every problem, is at \(.*\):\$/\1/p" <<<"$ALL" | head -1)"
 if [ -n "$kept" ] && [ -f "$kept" ] && grep -qF "not signed with a valid Developer ID" "$kept" \
-   && case "$kept" in "$R/dist/"*) true ;; *) false ;; esac; then
+   && case "$kept" in "$TOUT/"*) true ;; *) false ;; esac; then
     pass "release (Invalid): Apple's log is kept at $kept"
 else
     fail "release (Invalid): kept log '$kept' missing; out=<<$(tail -15 <<<"$ALL")>>"
 fi
-[ -z "$(find "$R/dist" \( -name '*.err' -o -name 'notary-submit-*' -o -name '*.pkg' \) 2>/dev/null)" ] \
-    && pass "release (Invalid): only Apple's log is kept" || fail "release (Invalid): extra files kept: $(find "$R/dist" -type f)"
+[ -z "$(find "$TOUT" \( -name '*.err' -o -name 'notary-submit-*' -o -name '*.pkg' \) 2>/dev/null)" ] \
+    && pass "release (Invalid): only Apple's log is kept" || fail "release (Invalid): extra files kept: $(find "$TOUT" -type f)"
 # The release refuses the test-only xcrun unless the test marker is set.
-rm -rf "$R/dist" "$T/xcrun.log"
-ALL="$(cd "$R" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" \
-    COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" FAKE_XCRUN_LOG="$T/xcrun.log" \
+rm -rf "$R/dist" "$TOUT" "$T/xcrun.log"
+ALL="$(cd "$R" && env -i PATH="$S2:$PF:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" \
+    COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" FAKE_XCRUN_LOG="$T/xcrun.log" \
     COREVIDEO_SIGN_IDENTITY="$SIGN_ID" COREVIDEO_PKG_SIGN_IDENTITY="$PKG_SIGN_ID" \
     COREVIDEO_APP_PROFILE="$T/profiles/app.provisionprofile" COREVIDEO_CAMERA_PROFILE="$T/profiles/camera.provisionprofile" \
     ZOOM_SDK_DIR="$T/zoom/ZoomSDK" COREVIDEO_RELEASE_VERSION=9.9.9 COREVIDEO_BUILD_NUMBER=1 \
     bash scripts/release-macos.sh 2>&1)"; RC=$?
-if [ "$RC" != 0 ] && grep -qF "COREVIDEO_RELEASE_TEST_FAKE_XCRUN is only for" <<<"$ALL" && [ ! -s "$T/xcrun.log" ]; then
-    pass "release: a test xcrun without the test marker is refused before any notary call"
+if [ "$RC" != 0 ] && grep -qF "COREVIDEO_RELEASE_TEST_TOOLS_DIR and COREVIDEO_RELEASE_TEST_OUTPUT_DIR are only for" <<<"$ALL" && [ ! -s "$T/xcrun.log" ]; then
+    pass "release: the test tools without the test output dir are refused before any notary call"
 else fail "release: test xcrun without marker: rc=$RC calls=$(cat "$T/xcrun.log" 2>/dev/null) out=<<$(tail -5 <<<"$ALL")>>"; fi
 release_case accepted
-M="$R/dist/macos/9.9.9/manifest.json"
-published="$(cd "$R/dist/macos/9.9.9" 2>/dev/null && ls notary-* 2>/dev/null | tr '\n' ' ')"
+M="$TOUT/macos/9.9.9/manifest.json"
+published="$(cd "$TOUT/macos/9.9.9" 2>/dev/null && ls notary-* 2>/dev/null | tr '\n' ' ')"
 [ "$published" = "notary-app.json notary-pkg.json " ] \
     && pass "release (accepted): publishes exactly notary-app.json and notary-pkg.json" \
     || fail "release (accepted): published notary files: '$published'"
-if [ "$RC" = 0 ] && [ -f "$R/dist/macos/9.9.9/CoreVideoPro-9.9.9-arm64.pkg" ] \
+if [ "$RC" = 0 ] && [ -f "$TOUT/macos/9.9.9/CoreVideoPro-9.9.9-arm64.pkg" ] \
    && grep -qF "\"appSubmissionId\": \"$ID\"" "$M" && grep -qF "\"pkgSubmissionId\": \"$ID\"" "$M" \
    && grep -qF '"minimumMacOS": "14.2"' "$M"; then
     pass "release (accepted): exit 0, .pkg published, both submission ids in the manifest"
@@ -475,5 +485,25 @@ else
     fail "release (accepted): rc=$RC out=<<$(tail -30 <<<"$ALL")>>"
 fi
 fi
+
+if [ "$(uname -s)" = Darwin ] && [ -d "$R" ]; then
+    # A test run is labelled as one, loudly, in the log and the manifest.
+    grep -q '^==== TEST RUN: ' <<<"$ALL" && pass "release test run: one loud TEST RUN line" || fail "release test run: no TEST RUN line"
+    grep -qF '"testRun": true' "$M" 2>/dev/null && grep -qF '"notarized": false' "$M" \
+        && pass "release test run: the manifest says testRun and not notarized" \
+        || fail "release test run: manifest: $(cat "$M" 2>/dev/null | head -20)"
+    # ... and never writes to the checkout's dist/.
+    [ ! -e "$R/dist" ] && pass "release test runs: nothing ever appeared under the repository's dist/" \
+        || fail "release test runs wrote to dist/: $(find "$R/dist" | head)"
+    # None of the PATH fakes for the pinned tools was ever run (spctl included).
+    [ ! -s "$T/pathfake.log" ] && pass "release: no pinned Apple tool was taken from PATH" \
+        || fail "release used PATH tools: $(sort -u "$T/pathfake.log" | head)"
+fi
+# The release script calls every pinned tool through its table, never by bare
+# name (static check; a real run cannot happen here). Quoted text and comments
+# are ignored; the table lines themselves are the only place the paths appear.
+bare="$(sed -e 's/#.*$//' -e 's/"[^"]*"//g' scripts/release-macos.sh \
+    | grep -nE '(^|[;&|(`]|\$\(|^[[:space:]]+|then |do |else )[[:space:]]*(codesign|spctl|pkgutil|pkgbuild|productbuild|security|ditto|lipo|lsbom|vtool|hdiutil|stapler|xcrun)[[:space:]]' || true)"
+[ -z "$bare" ] && pass "release-macos.sh: no pinned tool is called by bare name" || fail "release-macos.sh bare tool calls: $bare"
 
 if [ "$fails" = 0 ]; then echo "test-macos-notarize-lib: PASS"; else echo "test-macos-notarize-lib: FAIL ($fails)"; exit 1; fi

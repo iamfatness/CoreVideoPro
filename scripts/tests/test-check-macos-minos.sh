@@ -67,6 +67,24 @@ run "$T/ok" "$T/vn"; expect "a vendor binary newer than the floor is refused" 1 
 run "$T/ok" "$T/ve"; expect "a vendor binary at the floor is allowed" 0 "vendor 14.2 $T/ve/corevideo-zoom-engine.app/Contents/Frameworks/libequal"
 run "$T/ok" "$T/v";  expect "a vendor binary older than the floor is allowed" 0 "vendor 13.0"
 run --expect 15.0 "$T/new" "$T/vn"; expect "the vendor rule follows --expect" 0 "vendor 15.0"
+# A vendor file whose minimum cannot be read is a failure, as for ours: the
+# gate cannot vouch for it. One with Mach-O magic but no readable load
+# commands, and one with its build version removed.
+mkdir -p "$T/vu/corevideo-zoom-engine.app/Contents/Frameworks" "$T/vb/corevideo-zoom-engine.app/Contents/Frameworks"
+{ printf '\xcf\xfa\xed\xfe'; head -c 64 /dev/zero; } >"$T/vu/corevideo-zoom-engine.app/Contents/Frameworks/libbroken"
+run "$T/ok" "$T/vu"; expect "a vendor Mach-O whose minos is unreadable fails" 1 "FAIL vendor unreadable $T/vu/corevideo-zoom-engine.app/Contents/Frameworks/libbroken"
+if vtool -remove-build-version macos -output "$T/vb/corevideo-zoom-engine.app/Contents/Frameworks/libnobuild" "$T/old" 2>/dev/null; then
+    run "$T/ok" "$T/vb"; expect "a vendor Mach-O with no build version fails" 1 "FAIL vendor none $T/vb/corevideo-zoom-engine.app/Contents/Frameworks/libnobuild"
+fi
+# Apple Silicon only: an x86_64-only file in the bundle is suspicious. Zoom's
+# Intel-only MKL-DNN library is the one named exception; any other fails.
+if [ -f "$T/x86" ]; then
+    mkdir -p "$T/vx/corevideo-zoom-engine.app/Contents/Frameworks/a" "$T/vm/corevideo-zoom-engine.app/Contents/Frameworks/a"
+    cp "$T/x86" "$T/vx/corevideo-zoom-engine.app/Contents/Frameworks/a/libintelonly.dylib"
+    cp "$T/x86" "$T/vm/corevideo-zoom-engine.app/Contents/Frameworks/a/libmkldnn.0.dylib"
+    run "$T/ok" "$T/vx"; expect "an x86_64-only vendor file not on the allow-list fails" 1 "FAIL vendor no-arm64 $T/vx/corevideo-zoom-engine.app/Contents/Frameworks/a/libintelonly.dylib"
+    run "$T/ok" "$T/vm"; expect "Zoom's Intel-only libmkldnn.0.dylib is allowed, with its reason" 0 "vendor no-arm64 $T/vm/corevideo-zoom-engine.app/Contents/Frameworks/a/libmkldnn.0.dylib (allowed:"
+fi
 run "$T/missing";     expect "a missing path fails"                 1 "no such file"
 run;                  expect "no path is a usage error"             2 "usage"
 # No vtool: exit 2 (a gate that cannot read anything must not pass).

@@ -17,7 +17,10 @@
 #                           Zoom's binaries. Not ours to rebuild, so an OLDER
 #                           (or equal) minos is fine, but
 #   FAIL vendor <minos> <path>  a vendor binary that needs a NEWER macOS than
-#                           we promise: the app would crash on a supported Mac
+#                           we promise (the app would crash on a supported Mac),
+#                           whose minos cannot be read ("unreadable"/"none"), or
+#                           that has no arm64 slice and is not on the named
+#                           allow-list below (VENDOR_X86_ALLOWED)
 # Exit 1 on any FAIL, on a missing path, or when none of OUR Mach-O files was checked
 # ("checked 0 Mach-O files": a run that looked at nothing proves nothing).
 # Exit 2 when vtool is missing or on a usage error.
@@ -50,10 +53,35 @@ version_gt() {
     }'
 }
 
+# Classify by magic number before anything reads the file: only Mach-O files
+# are checked; every other file is skipped, never fed to vtool.
+# 0xcafebabe is also a Java class file's magic: a universal Mach-O follows it
+# with a small architecture count, a class file with its version (>= 45).
 is_macho() {
-    local magic
-    magic="$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
-    case "$magic" in feedface|feedfacf|cefaedfe|cffaedfe|cafebabe|bebafeca) return 0 ;; esac
+    local head8 magic nfat
+    head8="$(head -c 8 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    magic="${head8:0:8}"
+    case "$magic" in
+        feedface|feedfacf|cefaedfe|cffaedfe) return 0 ;;
+        cafebabe|bebafeca)
+            nfat=$(( 16#${head8:8:8} )) 2>/dev/null || return 1
+            [ "$magic" = bebafeca ] && nfat=$(( 16#${head8:14:2}${head8:12:2}${head8:10:2}${head8:8:2} ))
+            [ "$nfat" -ge 1 ] && [ "$nfat" -le 20 ] && return 0 ;;
+    esac
+    return 1
+}
+
+# Zoom SDK files with no arm64 slice that may ship anyway: basename, then the
+# reason. This product is Apple Silicon only, so any other x86_64-only file in
+# the bundle fails. Keep this list short and give every entry a reason.
+VENDOR_X86_ALLOWED="libmkldnn.0.dylib|Zoom SDK 7.1.5 MKL-DNN (aomhost.app libcmlFramework); Intel-only, loaded by Zoom only on x86_64"
+vendor_x86_reason() {  # vendor_x86_reason <path> -> the reason, or nothing
+    local name entry
+    name="$(basename "$1")"
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        [ "${entry%%|*}" = "$name" ] && { echo "${entry#*|}"; return 0; }
+    done <<<"$VENDOR_X86_ALLOWED"
     return 1
 }
 
@@ -61,7 +89,15 @@ is_macho() {
 minos_of() {
     local out
     if ! out="$(vtool -arch arm64 -show-build "$1" 2>/dev/null)"; then
-        if vtool -show-build "$1" >/dev/null 2>&1; then echo "no-arm64"; else echo "unreadable"; fi
+        # "no-arm64" only when lipo names the architectures and every one is
+        # Intel; anything else (lipo says "unknown", or reads nothing) is
+        # "unreadable".
+        local archs a intel=0
+        archs="$(lipo -archs "$1" 2>/dev/null)" || archs=""
+        for a in $archs; do
+            case "$a" in x86_64|x86_64h|i386) intel=1 ;; *) intel=0; break ;; esac
+        done
+        if [ "$intel" = 1 ]; then echo "no-arm64"; else echo "unreadable"; fi
         return
     fi
     awk '
@@ -83,17 +119,29 @@ check_file() {
     v="$(minos_of "$f")"
     case "$f" in
         */corevideo-zoom-engine.app/Contents/Frameworks/*)
-            # no-arm64 (Intel-only SDK files Zoom loads only on x86_64) and an
-            # unreadable/absent minos are reported; a number above the floor fails.
+            # Zoom's binaries: an older or equal minos is fine; a newer one, an
+            # unreadable one, or no arm64 slice (unless allow-listed) fails.
+            local reason
             case "$v" in
                 [0-9]*)
                     if version_gt "$v" "$EXPECT"; then
-                        echo "FAIL vendor $v $f"
+                        echo "FAIL vendor $v $f (needs a newer macOS than $EXPECT: it would not load on a supported Mac)"
                         failed=$((failed + 1))
-                        return 0
+                    else
+                        echo "vendor $v $f"
                     fi ;;
+                no-arm64)
+                    if reason="$(vendor_x86_reason "$f")"; then
+                        echo "vendor no-arm64 $f (allowed: $reason)"
+                    else
+                        echo "FAIL vendor no-arm64 $f (x86_64 only, in an Apple Silicon only app, and not on the allow-list in scripts/check-macos-minos.sh)"
+                        failed=$((failed + 1))
+                    fi ;;
+                *)
+                    echo "FAIL vendor $v $f (its minimum macOS cannot be read: vtool found $( [ "$v" = none ] && echo 'no build version' || echo 'no readable load commands'))"
+                    failed=$((failed + 1)) ;;
             esac
-            echo "vendor $v $f"; return 0 ;;
+            return 0 ;;
     esac
     checked=$((checked + 1))
     if [ "$v" = "$EXPECT" ]; then

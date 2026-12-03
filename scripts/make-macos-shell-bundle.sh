@@ -62,14 +62,16 @@ if [ -n "$NOTARIZE_PROFILE" ] && [ "$SIGN_ID" = "-" ]; then
     exit 2
 fi
 . scripts/macos-sign-lib.sh
-# Pinned, never taken from the environment (see release-macos.sh).
+# notarytool and stapler: pinned, never taken from the environment (see the
+# tool table in release-macos.sh). Only the release scripts' own test may
+# swap in a fake, with the same pair of variables release-macos.sh accepts.
 XCRUN=/usr/bin/xcrun
-if [ -n "${COREVIDEO_RELEASE_TEST_FAKE_XCRUN:-}" ]; then
-    [ "${COREVIDEO_RELEASE_TEST_MARKER:-}" = "publish-nothing" ] || {
-        echo "error: COREVIDEO_RELEASE_TEST_FAKE_XCRUN is only for scripts/tests/test-macos-notarize-lib.sh (it also needs that test's marker); unset it" >&2
+if [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] || [ -n "${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}" ]; then
+    [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] && [ -n "${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}" ] || {
+        echo "error: COREVIDEO_RELEASE_TEST_TOOLS_DIR and COREVIDEO_RELEASE_TEST_OUTPUT_DIR are only for scripts/tests/test-macos-notarize-lib.sh, and only together; unset them" >&2
         exit 2; }
-    XCRUN="$COREVIDEO_RELEASE_TEST_FAKE_XCRUN"
-    echo "TEST MODE: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized" >&2
+    [ ! -e "$COREVIDEO_RELEASE_TEST_TOOLS_DIR/xcrun" ] || XCRUN="$COREVIDEO_RELEASE_TEST_TOOLS_DIR/xcrun"
+    echo "==== TEST RUN: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized ====" >&2
 fi
 . scripts/macos-notarize-lib.sh
 if [ -n "$NOTARIZE_PROFILE" ]; then
