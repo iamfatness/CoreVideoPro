@@ -23,7 +23,7 @@
 // longer matches with a new generation prepared off the render thread. The new
 // generation inherits the old one's undecided slots (lostAtStop /
 // inheritFromPredecessor), the consumer still receives every frame the old one
-// delivered (drainDelivered), and a failure in the old generation fails the new
+// delivered (drainDeliveredRefs), and a failure in the old generation fails the new
 // one. If the PREPARATION fails, there is no new generation: the Program
 // buffer is failed, and the slots lost in the preparation window (refused as
 // GenerationChange but not yet decided) are never counted as misses, because
@@ -119,10 +119,32 @@ class MetalProgramBuffer {
   std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
   // After finishStop(): the command buffers it gave up waiting for (0 if none).
   int quarantinedAtStop() const;
-  // After finishStop(): moves every frame still in the delivered FIFO (delivered
-  // and counted, never taken) into `out`, oldest first, stamped like take().
+  // A delivered frame BY REFERENCE, with its delivery stamps. Moving one never
+  // copies or destroys a frame, so it may be moved under any lock; stamp()
+  // (the copy) and the reference's destruction belong outside every lock.
+  struct DeliveredRef {
+    std::shared_ptr<const modules::ProgramFrame> frame;
+    std::shared_ptr<const void> owner;  // becomes gpuOwner: keeps the slots alive
+    std::uint64_t deliverySequence = 0;
+    std::int64_t deliveredAt100ns = 0;
+    std::int64_t timelineTimestamp100ns = 0;
+    std::int64_t productionSlot = -1;
+    std::int64_t productionAnchorNs = 0;
+    bool valid() const { return frame != nullptr; }
+  };
+  // The copy take()/latest() hand out: the frame's content plus its stamps.
+  static void stamp(modules::ProgramFrame& out, const DeliveredRef& ref);
+  // Non-blocking FIFO pop by reference (moves only; destroys no frame). False if empty.
+  bool takeRef(DeliveredRef& out);
+  // After finishStop(): appends every frame still in the delivered FIFO
+  // (delivered and counted, never taken), oldest first, by reference (moves
+  // only; reserve deliveredFifoCapacity(depth) first and nothing allocates).
   // Lets a resize hand them to the consumer instead of discarding them.
-  std::size_t drainDelivered(std::vector<modules::ProgramFrame>& out);
+  std::size_t drainDeliveredRefs(std::vector<DeliveredRef>& out);
+  // diagnostics() without emitting a pending failure line (safe under a caller's lock).
+  modules::ProgramBufferDiagnostics diagnosticsQuiet() const;
+  // Emits a pending failure line now (any thread but the delivery thread).
+  void flushFailureLog();
   // The first slot this buffer has not decided (nullopt before its timeline
   // exists). Final once beginStop() has returned.
   std::optional<std::int64_t> nextUndecidedSlot() const;

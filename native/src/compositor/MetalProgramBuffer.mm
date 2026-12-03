@@ -46,6 +46,11 @@ constexpr auto kStopGpuWait = std::chrono::seconds(2);
 std::atomic<std::uint64_t> g_lateHandlerRuns{0};
 // Test observation: successful create() calls (MetalProgramBufferTestAccess::buffersCreated).
 std::atomic<std::uint64_t> g_buffersCreated{0};
+// Test observers (MetalProgramBufferTestAccess::setFrameObserversForTest):
+// called on every frame copy handed out (stamp) and every stored frame's
+// destruction. Null outside native/tests.
+std::atomic<void (*)()> g_onStamp{nullptr};
+std::atomic<void (*)()> g_onFrameDestroy{nullptr};
 
 struct UnfairLockGuard {
   explicit UnfairLockGuard(os_unfair_lock& l) : lock(l) { os_unfair_lock_lock(&lock); }
@@ -201,14 +206,16 @@ struct MetalProgramBuffer::Shared {
     // `local` destroys the frames here, outside every lock.
   }
 
-  void stamp(modules::ProgramFrame& out, const Delivered& entry, const std::shared_ptr<Shared>& self) const {
-    out = *entry.frame;
-    out.deliverySequence = static_cast<std::int64_t>(entry.deliverySequence);
-    out.deliveredAt100ns = entry.deliveredAt100ns;
-    out.timelineTimestamp100ns = entry.timelineTimestamp100ns;
-    out.productionSlot = entry.productionSlot;
-    out.productionAnchorNs = entry.productionAnchorNs;
-    out.gpuOwner = self;
+  static MetalProgramBuffer::DeliveredRef toRef(Delivered&& entry, const std::shared_ptr<Shared>& self) {
+    MetalProgramBuffer::DeliveredRef ref;
+    ref.frame = std::move(entry.frame);
+    ref.owner = self;
+    ref.deliverySequence = entry.deliverySequence;
+    ref.deliveredAt100ns = entry.deliveredAt100ns;
+    ref.timelineTimestamp100ns = entry.timelineTimestamp100ns;
+    ref.productionSlot = entry.productionSlot;
+    ref.productionAnchorNs = entry.productionAnchorNs;
+    return ref;
   }
 };
 
@@ -359,7 +366,11 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
   frame.preview = {};
   frame.gpuOwner.reset();  // take()/latest() set it on the copy they hand out
   frame.productionSlot = slot.ticket.slot;
-  auto stored = std::make_shared<const modules::ProgramFrame>(std::move(frame));
+  // A plain deleter plus the test observer (null in production).
+  FramePtr stored(new modules::ProgramFrame(std::move(frame)), [](const modules::ProgramFrame* p) {
+    if (auto observe = g_onFrameDestroy.load(std::memory_order_acquire)) observe();
+    delete p;
+  });
 
   std::uint64_t signal = 0;
   id<MTLSharedEvent> hold = nil;
@@ -462,24 +473,47 @@ int MetalProgramBuffer::quarantinedAtStop() const {
   return shared_->quarantined;
 }
 
-std::size_t MetalProgramBuffer::drainDelivered(std::vector<modules::ProgramFrame>& out) {
+void MetalProgramBuffer::stamp(modules::ProgramFrame& out, const DeliveredRef& ref) {
+  out = *ref.frame;
+  out.deliverySequence = static_cast<std::int64_t>(ref.deliverySequence);
+  out.deliveredAt100ns = ref.deliveredAt100ns;
+  out.timelineTimestamp100ns = ref.timelineTimestamp100ns;
+  out.productionSlot = ref.productionSlot;
+  out.productionAnchorNs = ref.productionAnchorNs;
+  out.gpuOwner = ref.owner;
+  if (auto observe = g_onStamp.load(std::memory_order_acquire)) observe();
+}
+
+bool MetalProgramBuffer::takeRef(DeliveredRef& out) {
   auto& s = *shared_;
-  std::vector<Shared::Delivered> entries;
+  Shared::Delivered entry;
   {
     std::lock_guard<std::mutex> guard(s.takeMutex);
+    if (s.fifoCount == 0) return false;
     const int cap = static_cast<int>(s.fifo.size());
-    while (s.fifoCount > 0) {
-      entries.push_back(std::move(s.fifo[static_cast<std::size_t>(s.fifoHead)]));
-      s.fifoHead = (s.fifoHead + 1) % cap;
-      --s.fifoCount;
-    }
+    entry = std::move(s.fifo[static_cast<std::size_t>(s.fifoHead)]);
+    s.fifoHead = (s.fifoHead + 1) % cap;
+    --s.fifoCount;
   }
-  for (const auto& entry : entries) {
-    out.emplace_back();
-    s.stamp(out.back(), entry, shared_);
-  }
-  return entries.size();
+  out = Shared::toRef(std::move(entry), shared_);
+  return true;
 }
+
+std::size_t MetalProgramBuffer::drainDeliveredRefs(std::vector<DeliveredRef>& out) {
+  auto& s = *shared_;
+  std::size_t n = 0;
+  std::lock_guard<std::mutex> guard(s.takeMutex);
+  const int cap = static_cast<int>(s.fifo.size());
+  while (s.fifoCount > 0) {
+    out.push_back(Shared::toRef(std::move(s.fifo[static_cast<std::size_t>(s.fifoHead)]), shared_));
+    s.fifoHead = (s.fifoHead + 1) % cap;
+    --s.fifoCount;
+    ++n;
+  }
+  return n;
+}
+
+void MetalProgramBuffer::flushFailureLog() { shared_->flushFailureLog(); }
 
 std::optional<std::int64_t> MetalProgramBuffer::nextUndecidedSlot() const {
   UnfairLockGuard guard(shared_->lock);
@@ -611,7 +645,7 @@ bool MetalProgramBuffer::latest(modules::ProgramFrame& out) const {
     entry = shared_->latest;
   }
   if (!entry.frame) return false;
-  shared_->stamp(out, entry, shared_);
+  stamp(out, Shared::toRef(std::move(entry), shared_));
   return true;
 }
 
@@ -630,13 +664,17 @@ bool MetalProgramBuffer::take(modules::ProgramFrame& out, int timeoutMs) {
     s.fifoHead = (s.fifoHead + 1) % cap;
     --s.fifoCount;
   }
-  s.stamp(out, entry, shared_);  // the copy happens unlocked
+  stamp(out, Shared::toRef(std::move(entry), shared_));  // the copy happens unlocked
   return true;
 }
 
 modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
+  shared_->flushFailureLog();
+  return diagnosticsQuiet();
+}
+
+modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   auto& s = *shared_;
-  s.flushFailureLog();
   core::ProgramScheduleCounters c;
   std::uint64_t delivered = 0;
   bool failed = false, stopRequested = false, stopFinished = false, anyDecided = false;
@@ -748,6 +786,11 @@ std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter() {
 
 void MetalProgramBufferTestAccess::failNextCompletion(MetalProgramBuffer& buffer) {
   buffer.shared_->failNextCompletion.store(true, std::memory_order_release);
+}
+
+void MetalProgramBufferTestAccess::setFrameObserversForTest(void (*onStamp)(), void (*onFrameDestroy)()) {
+  g_onStamp.store(onStamp, std::memory_order_release);
+  g_onFrameDestroy.store(onFrameDestroy, std::memory_order_release);
 }
 
 std::uint64_t MetalProgramBufferTestAccess::buffersCreated() {

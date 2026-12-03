@@ -53,6 +53,15 @@ class MetalProgramBufferTestAccess {
   // true while it is paused there.
   static std::function<void()> holdNextPublish(MetalProgramBuffer&);
   static bool publishHeld(MetalProgramBuffer&);
+  // Process-wide observers (null to clear): onStamp runs on every frame copy
+  // handed out, onFrameDestroy on every stored frame's destruction, on the
+  // thread that does it.
+  static void setFrameObserversForTest(void (*onStamp)(), void (*onFrameDestroy)());
+  // True while the calling thread holds the Metal compositor's Program-buffer
+  // lock (bufferMutex_); implemented in MetalCompositorAdapter.mm.
+  static bool holdingAdapterBufferLock();
+  // The compositor's carry-over bound (frames); 0 restores the default.
+  static void setCarryoverCapForTest(modules::ICompositor&, std::size_t cap);
   // Process-wide: successful MetalProgramBuffer::create calls.
   static std::uint64_t buffersCreated();
   static std::vector<std::string> logLines(MetalProgramBuffer&);

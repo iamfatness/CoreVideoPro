@@ -1101,4 +1101,128 @@ TEST(MetalProgramBufferAdapter, ShutdownNeverCreatesAPendingPreparation) {
   EXPECT_EQ(c->programBufferDiagnostics().status, "stopped");
 }
 
+// ── Re-review: the carry-over moves references under bufferMutex_ only ──────
+namespace {
+std::atomic<int> gCopiesUnderLock{0}, gDestroysUnderLock{0}, gCopies{0}, gDestroys{0};
+void countCopy() {
+  ++gCopies;
+  if (MetalProgramBufferTestAccess::holdingAdapterBufferLock()) ++gCopiesUnderLock;
+}
+void countDestroy() {
+  ++gDestroys;
+  if (MetalProgramBufferTestAccess::holdingAdapterBufferLock()) ++gDestroysUnderLock;
+}
+struct FrameObserverScope {
+  FrameObserverScope(void (*onStamp)(), void (*onDestroy)()) {
+    MetalProgramBufferTestAccess::setFrameObserversForTest(onStamp, onDestroy);
+  }
+  ~FrameObserverScope() { MetalProgramBufferTestAccess::setFrameObserversForTest(nullptr, nullptr); }
+};
+
+// Renders gen-1 slots 0..4 (delivered, never taken: the FIFO is full), then a
+// held resize (slots 5..7 refused) and the swap at slot 8. Fails the test (with
+// a failed assertion) if any step does not happen.
+void runUntakenSwap(ICompositor& c, GenerationClockScope& clocks, std::int64_t anchor) {
+  auto pace = [&](int s) {
+    if (s < 3) clocks.advanceAll(anchor + periodsNs(s));
+    else ASSERT_TRUE(advanceAndDecide(c, clocks, anchor + periodsNs(s), static_cast<std::uint64_t>(s) - 2)) << s;
+  };
+  for (int s = 0; s < 5; ++s) {
+    pace(s);
+    renderTimed(c, plainPlan("gen-1"), s, anchor);
+    ASSERT_TRUE(gpuDone(c, static_cast<std::uint64_t>(s) + 1));
+  }
+  for (int s = 5; s < 8; ++s) {
+    pace(s);
+    renderTimed(c, sizedPlan("gen-2", 1280, 720), s, anchor);
+  }
+  clocks.release();
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(c); }));
+  pace(8);
+  renderTimed(c, sizedPlan("gen-2", 1280, 720), 8, anchor);
+  ASSERT_EQ(c.programBufferDiagnostics().generation, 2u);
+}
+}  // namespace
+
+// No frame is copied or destroyed while bufferMutex_ is held: the carry-over
+// drain, its overflow, take() from a retired generation and the diagnostics
+// move references only.
+TEST(MetalProgramBufferAdapter, NoFrameIsCopiedOrDestroyedUnderTheProgramBufferLock) {
+  GateEnvGuard env;
+  GenerationClockScope clocks(/*holdCreationFrom*/ 1);
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  MetalProgramBufferTestAccess::setCarryoverCapForTest(*c, 2);  // 5 untaken frames: 3 dropped
+  gCopiesUnderLock = gDestroysUnderLock = gCopies = gDestroys = 0;
+  FrameObserverScope observers(&countCopy, &countDestroy);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  std::weak_ptr<corevideo::compositor::MetalProgramBuffer> oldBuffer = MetalProgramBufferTestAccess::of(*c);
+  runUntakenSwap(*c, clocks, anchor);
+  ASSERT_TRUE(eventually([&] { return oldBuffer.expired(); }));
+  ProgramFrame f;
+  int taken = 0;
+  while (c->takeDeliveredProgramFrame(f, 0)) ++taken;
+  EXPECT_EQ(taken, 2) << "the carry-over keeps its bound";
+  EXPECT_GE(c->programBufferDiagnostics().overflows, 3u) << "the dropped frames are counted";
+  c->stopProgramDelivery();
+  EXPECT_GT(gCopies.load(), 0) << "the copy observer never ran";
+  EXPECT_GT(gDestroys.load(), 0) << "the destroy observer never ran";
+  EXPECT_EQ(gCopiesUnderLock.load(), 0) << "a frame was copied under bufferMutex_";
+  EXPECT_EQ(gDestroysUnderLock.load(), 0) << "a frame was destroyed under bufferMutex_";
+}
+
+namespace {
+std::atomic<bool> gSlowCopyArmed{false};
+std::atomic<bool> gInSlowCopy{false};
+std::thread::id gSlowCopyThread;
+void slowCopy() {
+  if (!gSlowCopyArmed.load() || std::this_thread::get_id() != gSlowCopyThread) return;
+  gInSlowCopy = true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  gInSlowCopy = false;
+}
+}  // namespace
+
+// The render tick (its peek at the latest frame, render() and the snapshot's
+// diagnostics) never waits while a carry-over frame is being copied for the
+// consumer, however long that copy takes.
+TEST(MetalProgramBufferAdapter, ARenderTickIsNotDelayedByACarryOverCopy) {
+  GateEnvGuard env;
+  GenerationClockScope clocks(/*holdCreationFrom*/ 1);
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  std::weak_ptr<corevideo::compositor::MetalProgramBuffer> oldBuffer = MetalProgramBufferTestAccess::of(*c);
+  runUntakenSwap(*c, clocks, anchor);
+  ASSERT_TRUE(eventually([&] { return oldBuffer.expired(); }));  // its 5 frames are in the carry-over
+  FrameObserverScope observers(&slowCopy, nullptr);
+  gSlowCopyArmed = false;
+  auto consumer = std::async(std::launch::async, [&] {
+    gSlowCopyThread = std::this_thread::get_id();
+    gSlowCopyArmed = true;
+    ProgramFrame f;
+    return c->takeDeliveredProgramFrame(f, 0);
+  });
+  ASSERT_TRUE(eventually([] { return gInSlowCopy.load(); }));
+  const auto bound = timingBound("RenderTickNotDelayedByCarryOver", std::chrono::milliseconds(10),
+                                 std::chrono::milliseconds(150));  // the copy holds for 300 ms
+  ProgramFrame peek;
+  auto start = std::chrono::steady_clock::now();
+  c->latestDeliveredProgramFrame(peek);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, bound) << "the latest-frame peek waited";
+  start = std::chrono::steady_clock::now();
+  renderTimed(*c, sizedPlan("gen-2", 1280, 720), 9, anchor);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, bound) << "render() waited";
+  start = std::chrono::steady_clock::now();
+  (void)c->programBufferDiagnostics();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, bound) << "the diagnostics waited";
+  EXPECT_TRUE(gInSlowCopy.load()) << "the copy ended before the checks: they proved nothing";
+  EXPECT_TRUE(consumer.get());
+  gSlowCopyArmed = false;
+}
+
 #endif
