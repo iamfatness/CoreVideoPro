@@ -682,7 +682,10 @@ final class AppModel: ObservableObject {
         SceneDef(id: "pip", name: "Picture in picture", layout: "pip"),
         // C03: a real two-layer scene: the screen share full-frame (fit), the active speaker
         // inset. Not operator-authored. An existing install gains it only via Restore starters.
-        SceneDef(id: "speaker-slides", name: "Speaker + Slides", layout: "speaker-slides", layers: [
+        // Layout "pip" (identical rects), never a new layout string: an older build keeps an unknown
+        // layout verbatim and sent NO routes for it, and an empty plan makes the core improvise a
+        // grid of decoded sources on Program (review round 1).
+        SceneDef(id: "speaker-slides", name: "Speaker + Slides", layout: "pip", layers: [
             SceneLayer(id: "speaker-slides-layer-0", target: .screenShare, x: 0, y: 0, width: 1, height: 1,
                        fitMode: "fit"),
             SceneLayer(id: "speaker-slides-layer-1", target: .activeSpeaker, x: 0.68, y: 0.68,
@@ -2598,10 +2601,7 @@ final class AppModel: ObservableObject {
             observeAudioObservation(snapshot)
         }
         if !snapshot.isEmpty { applyProgramBlackout(snapshot) }
-        if !snapshot.isEmpty {
-            let hold = ScreenShareHoldObservation.parse(snapshot)
-            if hold != screenShareHold { screenShareHold = hold }
-        }
+        if let hold = ScreenShareHoldObservation.parse(snapshot), hold != screenShareHold { screenShareHold = hold }
         if let revision = (snapshot["zoomGuestAvSyncRevision"] as? NSNumber)?.int64Value,
            requestSeq.map({ $0 > guestSyncSeqFloor }) ?? true {
             let rows = (snapshot["zoomGuestAvSync"] as? [JSONObject]) ?? []
@@ -2825,7 +2825,8 @@ final class AppModel: ObservableObject {
             let sharerAfter = currentSharer?.id
             if sharerAfter != sharerBefore {
                 ShellLog.write("share: sharer \(sharerBefore ?? "none") -> \(sharerAfter ?? "none")")
-                syncScenes()
+                if Self.sharerChangeNeedsSceneSync(sharerBefore ?? "", sharerAfter ?? "", scenes,
+                                                   programSceneId, previewSceneId) { syncScenes() }
             }
             if (cameraOnAfter != cameraOnBefore || presentAfter != presentBefore) && !lawChanged {
                 syncSpine()
@@ -4272,9 +4273,6 @@ final class AppModel: ObservableObject {
         "single": [(0, 0, 1, 1)],
         "two-up": [(0, 0, 0.49, 1), (0.51, 0, 0.49, 1)],
         "pip": [(0, 0, 1, 1), (0.68, 0.68, 0.28, 0.28)],
-        // C03: the Speaker + Slides starter's rects (its own layers carry them; this entry lets
-        // buildRoutes accept the layout).
-        "speaker-slides": [(0, 0, 1, 1), (0.68, 0.68, 0.28, 0.28)],
     ]
 
     // `isProgram` so only the PROGRAM bus honors a cut — preview keeps showing
@@ -4353,8 +4351,7 @@ final class AppModel: ObservableObject {
         // wall owns the scene, and a route beside it (the logo bug included)
         // shares its order namespace and composites between tiles.
         if isTilesScene(sceneId) { return [] }
-        guard let scene = scenes.first(where: { $0.id == sceneId }),
-              let rects = Self.layoutRects[scene.layout] else { return [] }
+        guard let scene = scenes.first(where: { $0.id == sceneId }) else { return [] }
         let inShow = slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
         // An edited canvas OWNS its scene: layers carry their own rects, fit
         // and opacity, and bind to a slot (nil = active speaker).
@@ -4462,6 +4459,14 @@ final class AppModel: ObservableObject {
         // Otherwise slots fill the layout preset in slot order (zoom AND
         // capture); empty cells follow the active speaker so a scene is never
         // a black hole.
+        // A layout this build does not know (a newer file): ONE blank fixed route, never zero.
+        // An empty route list is an empty plan, and the core improvises a grid of whatever it
+        // decodes on Program (CLAUDE.md empty-plan rule). Nobody is invented. (Builds before
+        // this one returned [] here; that cannot be fixed retroactively.)
+        guard let rects = Self.layoutRects[scene.layout] else {
+            return [SceneRoute(routeId: "\(sceneId)-0", mode: "fixed", participantId: nil, captureDeviceId: nil,
+                               rect: (0, 0, 1, 1), zIndex: 0).json]
+        }
         var routes: [JSONObject] = rects.enumerated().map { index, rect in
             var route = SceneRoute(
                 routeId: "\(sceneId)-\(index)", mode: "active-speaker",
@@ -4920,15 +4925,39 @@ final class AppModel: ObservableObject {
                            scenes: railScenes, programSceneId: programSceneId, previewSceneId: previewSceneId)
     }
 
-    /// The strip button: cue the scene the prompt promised to PREVIEW. Owner rule: never a Take.
-    /// Re-checked at the click: someone still shares, the scene still exists and still shows a
-    /// share, and it is not already on a bus. Otherwise nothing happens.
-    func cueScreenShareScene(promisedSceneId: String?) {
-        guard let sceneId = promisedSceneId, currentSharer != nil,
-              let scene = railScenes.first(where: { $0.id == sceneId }), SharePrompt.showsShare(scene),
-              sceneId != programSceneId, sceneId != previewSceneId else { return }
+    /// The strip button AND the Scene menu item: cue the scene the prompt promised to PREVIEW.
+    /// Owner rule: never a Take. Re-checked at the click (SharePrompt.refusal): someone still
+    /// shares, the scene still exists and still shows a share, and it is not already on a bus.
+    /// A refusal cues nothing and is shown where the operator is (showMenuRefusal).
+    @discardableResult
+    func cueScreenShareScene(promisedSceneId: String?, origin: MenuOrigin = .contextMenu) -> String? {
+        if let refusal = SharePrompt.refusal(promisedSceneId: promisedSceneId, sharing: currentSharer != nil,
+                                             scenes: railScenes, programSceneId: programSceneId,
+                                             previewSceneId: previewSceneId) {
+            showMenuRefusal(refusal, for: .sceneCue(promisedSceneId ?? ""), origin: origin, window: "main")
+            return refusal
+        }
+        let sceneId = promisedSceneId ?? ""
         ShellLog.write("share: cued scene=\(sceneId) to Preview by=share-prompt")
         selectPreviewScene(sceneId)
+        return nil
+    }
+
+    /// Scene > Cue Screen Share Scene: the menu bar's key gate (performMenuBar), then the same
+    /// re-check as the strip button, never the bare `.sceneCue` dispatch.
+    func performScreenShareCue(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
+        performMenuBar(item, invocation: invocation) { [weak self] item in
+            guard case .sceneCue(let id)? = item.action else { return }
+            self?.cueScreenShareScene(promisedSceneId: id, origin: .menuBar)
+        }
+    }
+
+    /// Pure: a sharer change needs a scene sync (the hint, and after it the spine's share
+    /// subscription) only when a scene on Program or Preview shows a share (review round 1).
+    nonisolated static func sharerChangeNeedsSceneSync(_ before: String, _ after: String, _ scenes: [SceneDef],
+                                                       _ programSceneId: String, _ previewSceneId: String) -> Bool {
+        guard before != after else { return false }
+        return scenes.contains { ($0.id == programSceneId || $0.id == previewSceneId) && SharePrompt.showsShare($0) }
     }
 
     /// Session-only like Windows (`_takeTransitionMode`, not persisted).

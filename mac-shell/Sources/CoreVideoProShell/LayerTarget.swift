@@ -128,14 +128,15 @@ extension LayerTarget {
 
 /// The core's share hold as published in sessionState.screenShare
 /// (native/src/core/CoreStateCapture.cpp:820-826: holding, heldSceneId). Pure parse. An absent
-/// node (an older core) or a wrong-typed field is no hold: the shell never claims one the core
-/// did not report.
+/// node is unknown (the last reading stands); a wrong-typed field is no hold: the shell never
+/// claims one the core did not report.
 struct ScreenShareHoldObservation: Equatable {
     var holding = false
     var heldSceneId = ""
 
-    static func parse(_ snapshot: JSONObject) -> ScreenShareHoldObservation {
-        guard let node = snapshot["screenShare"] as? JSONObject else { return ScreenShareHoldObservation() }
+    /// nil when the node is absent: UNKNOWN, so the caller keeps its last reading (review round 1).
+    static func parse(_ snapshot: JSONObject) -> ScreenShareHoldObservation? {
+        guard let node = snapshot["screenShare"] as? JSONObject else { return nil }
         return ScreenShareHoldObservation(holding: node["holding"] as? Bool ?? false,
                                           heldSceneId: node["heldSceneId"] as? String ?? "")
     }
@@ -175,14 +176,27 @@ struct LayerSourceMenu {
 /// render it. The button cues the share scene to PREVIEW; nothing here ever Takes.
 struct SharePrompt: Equatable {
     let text: String
+    /// "Cue <the share scene's name>" (review round 1: never promise a scene it does not cue),
+    /// or the guidance when no scene shows a share.
     let buttonTitle: String
     /// The first rail scene with a screen-share layer, nil when there is none.
     let sceneId: String?
     /// False when there is no share scene, or it is already on Preview or Program.
     let canCue: Bool
+    /// Why the button is dimmed while a share scene exists ("Already on Preview" / "Already on
+    /// Program", the rail's words); nil when it can cue or when the title is itself the guidance.
+    var reason: String? = nil
 
-    static let cueTitle = "Cue Speaker + Slides"
     static let addLayerTitle = "Add a screen share layer in Scenes"
+    static let nobodySharing = "Nobody is sharing a screen."
+    static let sceneNoLongerShares = "That scene no longer shows a screen share."
+    static let onPreview = "Already on Preview"
+    static let onProgram = "Already on Program"
+
+    static func cueTitle(_ sceneName: String) -> String {
+        let name = sceneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Cue the screen share scene" : "Cue \(name)"
+    }
 
     /// A scene whose routes carry a screen share: a non-Tiles scene (a Tiles scene sends no
     /// routes) with a screen-share layer that is not a media layer.
@@ -198,7 +212,20 @@ struct SharePrompt: Equatable {
         guard let scene = scenes.first(where: showsShare) else {
             return SharePrompt(text: text, buttonTitle: addLayerTitle, sceneId: nil, canCue: false)
         }
-        return SharePrompt(text: text, buttonTitle: cueTitle, sceneId: scene.id,
-                           canCue: scene.id != programSceneId && scene.id != previewSceneId)
+        let reason = scene.id == previewSceneId ? onPreview : scene.id == programSceneId ? onProgram : nil
+        return SharePrompt(text: text, buttonTitle: cueTitle(scene.name), sceneId: scene.id,
+                           canCue: reason == nil, reason: reason)
+    }
+
+    /// Pure click re-check (strip button and menu item alike): the refusal, or nil to cue.
+    static func refusal(promisedSceneId: String?, sharing: Bool, scenes: [SceneDef],
+                        programSceneId: String, previewSceneId: String) -> String? {
+        guard sharing else { return nobodySharing }
+        guard let id = promisedSceneId, let scene = scenes.first(where: { $0.id == id }), showsShare(scene) else {
+            return sceneNoLongerShares
+        }
+        if id == previewSceneId { return onPreview }
+        if id == programSceneId { return onProgram }
+        return nil
     }
 }

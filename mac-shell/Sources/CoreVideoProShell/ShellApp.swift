@@ -756,6 +756,9 @@ struct ReadinessStrip: View {
                 .controlSize(.small)
                 .disabled(!prompt.canCue)
                 .accessibilityLabel(prompt.buttonTitle)
+                if let reason = prompt.reason {
+                    Text(reason).font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                }
             }
             Spacer()
             Text("\(model.liveInputCount) assigned · "

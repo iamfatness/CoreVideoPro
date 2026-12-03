@@ -53,6 +53,17 @@ extension ShellTests {
             ("share/route-set-slot-replaces-share-or-role", testRouteSetWithASlotReplacesAShareOrRoleTarget),
             ("share/unnamed-share-layer-left-alone", testAnUnnamedShareLayerIsLeftAlone),
             ("share/remote-control-gains-no-share-action", testRemoteControlGainsNoShareActionOrFeedback),
+            // Review round 1
+            ("share/r1-menu-cue-rechecked-at-click", testR1TheMenuCueIsReCheckedAtTheClick),
+            ("share/r1-strip-cue-refusal-is-shown", testR1AStripCueRefusalIsShown),
+            ("share/r1-starter-uses-a-known-layout", testR1TheStarterUsesALayoutOlderBuildsKnow),
+            ("share/r1-unknown-layout-never-sends-zero-routes", testR1AnUnknownLayoutNeverSendsAnEmptyRouteList),
+            ("share/r1-button-names-the-share-scene", testR1TheButtonNamesTheSceneItCues),
+            ("share/r1-strip-shows-why-disabled", testR1TheStripSaysWhyTheButtonIsDimmed),
+            ("share/r1-remove-sentence-names-the-layer", testR1TheRemoveSentenceNamesTheLayerNotAPerson),
+            ("share/r1-absent-node-keeps-last-hold", testR1AnAbsentScreenShareNodeKeepsTheLastReading),
+            ("share/r1-sharer-change-syncs-only-when-shown", testR1ASharerChangeSyncsScenesOnlyWhenAShareIsOnABus),
+            ("share/r1-sharer-camera-and-share-subscriptions", testR1TheSharersCameraAndShareAreIndependent),
         ]
     }
 
@@ -169,7 +180,7 @@ extension ShellTests {
         expectEqual(shares().first?["participantId"] as? String, "7", "a new sharer")
         expect(!model.resolveSpineSubscriptions().contains {
             $0["kind"] as? String == "participant-video" && $0["participantId"] as? String == "7"
-        }, "the sharer's camera is not subscribed because they share")
+        }, "the sharer's camera is not subscribed: no route names them (sharing adds only the share)")
     }
 
     /// A speaker change re-subscribes nothing: the share depends only on the sharer and the buses.
@@ -357,9 +368,9 @@ extension ShellTests {
         expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · nobody sharing",
                     "released after the scene change")
         model.applySnapshotForTesting(["screenShare": coreShareHeld])
-        model.applySnapshotForTesting(["captureDevices": [JSONObject]()])   // a snapshot without the node (older core)
-        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · nobody sharing",
-                    "an absent node is not a hold")
+        model.applySnapshotForTesting(["captureDevices": [JSONObject]()])   // a snapshot without the node
+        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · held picture",
+                    "an absent node is unknown: the last reading stands (review round 1)")
     }
 
     @MainActor static func testTheFakeEnginesRosterNamesTheSharer() {
@@ -380,7 +391,7 @@ extension ShellTests {
                       SceneDef.forTests(id: "c", layers: [SceneLayer(id: "c-0", target: .screenShare)])]
         let prompt = SharePrompt.decide(sharerName: "Jordan", scenes: scenes)
         expectEqual(prompt?.text, "Jordan is sharing", "names the sharer")
-        expectEqual(prompt?.buttonTitle, "Cue Speaker + Slides", "button copy")
+        expectEqual(prompt?.buttonTitle, "Cue Scene b", "button names the scene it cues (review round 1)")
         expectEqual(prompt?.sceneId, "b", "first share scene in rail order")
         expectEqual(prompt?.canCue, true, "cueable")
         expect(SharePrompt.decide(sharerName: nil, scenes: scenes) == nil, "no sharer, no prompt")
@@ -438,7 +449,7 @@ extension ShellTests {
     @MainActor static func testTheSpeakerSlidesStarterIsARealTwoLayerScene() {
         let starter = AppModel.starterScenes.first { $0.id == "speaker-slides" }
         expectEqual(starter?.name, "Speaker + Slides", "name")
-        expectEqual(starter?.layout, "speaker-slides", "layout")
+        expectEqual(starter?.layout, "pip", "layout (review round 1: a layout older builds know)")
         expectEqual(starter?.layers.map(\.target), [.screenShare, .activeSpeaker], "share full-frame, speaker inset")
         expectEqual(starter?.layers.first?.fitMode, "fit", "share fits")
         expectEqual(starter?.layers.last?.fitMode, "fill", "speaker fills")
@@ -553,6 +564,175 @@ extension ShellTests {
         expect(routeSet != nil, "scene.route.set still exists")
         expectEqual(routeSet.map { $0.action.params.map(\.name).sorted() } ?? [], ["routeId", "sceneId", "slot"],
                     "with the same three parameters")
+    }
+
+    // MARK: Review round 1
+
+    /// A model with no starters: a camera scene "a" on both buses and a share scene "s".
+    @MainActor private static func r1Model(sharing: String? = "8") -> AppModel {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: sharing)
+        model.scenes = []
+        model.setLayers("a", [SceneLayer(id: "a-0", target: .activeSpeaker)])
+        model.setLayers("s", [SceneLayer(id: "s-0", target: .screenShare)])
+        model.scenes[1].name = "Slides"
+        model.programSceneId = "a"; model.previewSceneId = "a"
+        model.selectedTab = .studio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        return model
+    }
+
+    /// The menu item is built before the click; the click goes through cueScreenShareScene's re-check.
+    @MainActor static func testR1TheMenuCueIsReCheckedAtTheClick() {
+        var model = r1Model()
+        var item = MenuBarModel.screenShareCue(model).first { !$0.isSeparator }!
+        expect(item.enabled, "precondition: the item is live")
+        model.setSharingForTests(nil)   // the share stops before the menu rebuilds
+        model.performScreenShareCue(item, invocation: .pointer)
+        expectEqual(model.previewSceneId, "a", "nobody sharing at the click: nothing is cued")
+        expectEqual(model.takeStatus, "Nobody is sharing a screen.", "and the refusal is shown on the footer (MenuNotice: menu bar)")
+        model = r1Model()
+        item = MenuBarModel.screenShareCue(model).first { !$0.isSeparator }!
+        model.setLayers("s", [SceneLayer(id: "s-0", target: .activeSpeaker)])   // the share layer goes
+        model.performScreenShareCue(item, invocation: .pointer)
+        expectEqual(model.previewSceneId, "a", "a scene that no longer shows a share is not cued")
+        expectEqual(model.takeStatus, "That scene no longer shows a screen share.", "refusal on the footer")
+        model = r1Model()
+        item = MenuBarModel.screenShareCue(model).first { !$0.isSeparator }!
+        model.performScreenShareCue(item, invocation: .pointer)
+        expectEqual(model.previewSceneId, "s", "still valid: cued to Preview")
+        expectEqual(model.programSceneId, "a", "never a Take")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("MenuBarCommands.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(text.contains("MenuItemsView(items: MenuBarModel.screenShareCue(model)) { model.performScreenShareCue($0) }"),
+               "the Scene menu sends the click through the re-check")
+    }
+
+    @MainActor static func testR1AStripCueRefusalIsShown() {
+        let model = r1Model()
+        let promised = model.sharePrompt?.sceneId
+        model.setSharingForTests(nil)
+        expectEqual(model.cueScreenShareScene(promisedSceneId: promised), "Nobody is sharing a screen.", "returned")
+        expectEqual(model.studioCommandStatus, "Nobody is sharing a screen.", "and shown where the operator is")
+        model.setSharingForTests("8")
+        expectEqual(model.cueScreenShareScene(promisedSceneId: "gone"), "That scene no longer shows a screen share.", "gone")
+        expect(model.cueScreenShareScene(promisedSceneId: promised) == nil, "valid: no refusal")
+        expectEqual(model.cueScreenShareScene(promisedSceneId: promised), "Already on Preview", "a second click")
+    }
+
+    /// An older build keeps an unknown layout verbatim and its buildRoutes sent [] for it, so the
+    /// core's empty-plan fallback painted a grid of decoded sources: the starter must use a layout
+    /// every build knows ("pip": identical rects).
+    @MainActor static func testR1TheStarterUsesALayoutOlderBuildsKnow() {
+        let starter = AppModel.starterScenes.first { $0.id == "speaker-slides" }
+        expectEqual(starter?.layout, "pip", "a known layout")
+        expectEqual(starter?.name, "Speaker + Slides", "the name stays")
+        expect(AppModel.layoutRects["speaker-slides"] == nil, "no new layout string")
+        expectEqual(Set(AppModel.layoutRects.keys), ["single", "two-up", "pip"], "the layouts every build knows")
+    }
+
+    @MainActor static func testR1AnUnknownLayoutNeverSendsAnEmptyRouteList() {
+        let model = AppModel.forShareTests(roster: [("7", "Dana")], sharing: nil)
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.scenes.append(SceneDef(id: "future", name: "Future", layout: "hologram"))
+        let bare = model.buildRoutes(for: "future")
+        expectEqual(bare.count, 1, "never zero routes (the core would improvise a grid)")
+        expectEqual(bare.first?["mode"] as? String, "fixed", "one blank fixed route")
+        expect(bare.first?["participantId"] == nil && bare.first?["captureDeviceId"] == nil && bare.first?["mediaAssetId"] == nil,
+               "with no source: nobody is invented, not even the in-show slot")
+        model.scenes.append(SceneDef(id: "future2", name: "Future 2", layout: "hologram",
+                                     layers: [SceneLayer(id: "future2-layer-0", target: .screenShare)]))
+        expectEqual(model.buildRoutes(for: "future2").map { $0["mode"] as? String ?? "" }, ["screen-share"],
+                    "an unknown layout with layers sends its layers' routes")
+    }
+
+    static func testR1TheButtonNamesTheSceneItCues() {
+        var b = SceneDef.forTests(id: "b", layers: [SceneLayer(id: "b-0", target: .screenShare)])
+        b.name = "Slides only"
+        let prompt = SharePrompt.decide(sharerName: "Jordan", scenes: [SceneDef.forTests(id: "a", layers: []), b])
+        expectEqual(prompt?.buttonTitle, "Cue Slides only", "names the scene it cues, never a different one")
+        b.name = "  "
+        expectEqual(SharePrompt.decide(sharerName: "Jordan", scenes: [b])?.buttonTitle, "Cue the screen share scene",
+                    "a blank name never makes an empty title")
+    }
+
+    @MainActor static func testR1TheStripSaysWhyTheButtonIsDimmed() {
+        let model = r1Model()
+        expect(model.sharePrompt?.reason == nil, "cueable: no reason")
+        model.previewSceneId = "s"
+        expectEqual(model.sharePrompt?.reason, "Already on Preview", "on Preview")
+        model.programSceneId = "s"; model.previewSceneId = "a"
+        expectEqual(model.sharePrompt?.reason, "Already on Program", "on Program")
+        let item = MenuBarModel.screenShareCue(model).first { !$0.isSeparator }
+        expectEqual(item?.reason, model.sharePrompt?.reason, "the menu and the strip say the same thing")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(text.contains("if let reason = prompt.reason"), "the strip renders the reason")
+    }
+
+    @MainActor static func testR1TheRemoveSentenceNamesTheLayerNotAPerson() {
+        let model = sceneEditModel()
+        model.roster = [RosterParticipant.forTests(id: "7", name: "Dana", sharingScreen: true)]
+        model.assignSlot(2, kind: "zoom", sourceId: "7", name: "Dana")
+        model.setParticipantRole("7", role: "host")
+        model.mediaAssets = [MediaAsset(id: "bug", name: "Bug", kind: "media-video", relativePath: "b.mov",
+                                        filePath: "/tmp/b.mov", naturalWidth: 1, naturalHeight: 1)]
+        model.scenes[0].layers = [
+            SceneLayer(id: "share", target: .screenShare), SceneLayer(id: "role", target: .role("host")),
+            SceneLayer(id: "slot", slotId: 2), SceneLayer(id: "speaker", target: .activeSpeaker),
+            SceneLayer(id: "odd", target: .unsupported("hologram")), SceneLayer(id: "m", mediaAssetId: "bug"),
+        ]
+        let expected = [("share", "Remove the screen share layer from Intro?"), ("role", "Remove the Host layer from Intro?"),
+                        ("slot", "Remove the Input 2 layer from Intro?"), ("speaker", "Remove the active speaker layer from Intro?"),
+                        ("odd", "Remove the unsupported layer from Intro?"), ("m", "Remove Bug from Intro?")]
+        for (id, sentence) in expected {
+            let got = model.layerRemoval(sceneId: "s1", layerId: id)?.sentence ?? ""
+            expectEqual(got, sentence, "\(id)")
+            expect(!got.contains("Dana"), "\(id): never reads as removing a guest")
+        }
+    }
+
+    @MainActor static func testR1AnAbsentScreenShareNodeKeepsTheLastReading() {
+        let model = AppModel.forShareTests(roster: [("101", "mv1")], sharing: nil)
+        model.setLayers("share-scene", [SceneLayer(id: "share-scene-layer-0", target: .screenShare)])
+        model.programSceneId = "share-scene"
+        model.applySnapshotForTesting(["screenShare": coreShareHeld])
+        model.applySnapshotForTesting(["captureDevices": [JSONObject]()])   // no node: unknown, not "nothing held"
+        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · held picture",
+                    "the last known hold stands")
+        model.applySnapshotForTesting(["screenShare": coreShareReleased])
+        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · nobody sharing",
+                    "a node that says released releases it")
+        expect(ScreenShareHoldObservation.parse(["captureDevices": [JSONObject]()]) == nil, "absent parses as unknown")
+    }
+
+    static func testR1ASharerChangeSyncsScenesOnlyWhenAShareIsOnABus() {
+        let share = SceneDef.forTests(id: "s", layers: [SceneLayer(id: "s-0", target: .screenShare)])
+        let cam = SceneDef.forTests(id: "c", layers: [SceneLayer(id: "c-0", target: .activeSpeaker)])
+        let rule = AppModel.sharerChangeNeedsSceneSync
+        expect(!rule("", "8", [share, cam], "c", "c"), "no share layer on Program or Preview: no scene sync")
+        expect(rule("", "8", [share, cam], "c", "s"), "a share on Preview: sync")
+        expect(rule("8", "", [share, cam], "s", "c"), "a share on Program: sync (the clear and the dropped subscription)")
+        expect(!rule("8", "8", [share, cam], "s", "s"), "no change: nothing")
+    }
+
+    @MainActor static func testR1TheSharersCameraAndShareAreIndependent() {
+        let model = AppModel.forShareTests(roster: [("7", "Dana"), ("8", "Jordan")], sharing: "8")
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "8"; slot.name = "Jordan"; slot.inShow = false
+        model.slots[0] = slot
+        model.setLayers("p", [SceneLayer(id: "p-0", target: .screenShare), SceneLayer(id: "p-1", slotId: 1)])
+        model.programSceneId = "p"; model.previewSceneId = "p"
+        func kinds(_ pid: String) -> [String] {
+            model.resolveSpineSubscriptions().filter { $0["participantId"] as? String == pid }.compactMap { $0["kind"] as? String }
+        }
+        expect(kinds("8").contains("participant-video"), "the sharer's CAMERA on a route stays camera-subscribed")
+        expect(kinds("8").contains("screen-share"), "and the share is subscribed beside it")
+        model.setLayers("p", [SceneLayer(id: "p-0", target: .screenShare)])
+        expect(!kinds("8").contains("participant-video"), "a sharer on no route gets no camera subscription")
+        expectEqual(kinds("8").filter { $0 == "screen-share" || $0 == "participant-video" }, ["screen-share"],
+                    "only the share")
     }
 }
 

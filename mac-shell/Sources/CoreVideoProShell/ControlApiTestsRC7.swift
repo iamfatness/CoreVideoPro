@@ -415,7 +415,7 @@ extension ShellTests {
             model.programSceneId = custom
             model.previewSceneId = custom
             for id in AppModel.starterSceneIds { expect(model.deleteScene(id) == nil, "\(id) removable") }
-            expectEqual(model.removedStarterSceneIds, AppModel.starterSceneIds, "three recorded, in delete order")
+            expectEqual(model.removedStarterSceneIds, AppModel.starterSceneIds, "every starter recorded, in delete order")
             expectEqual(invoke(surface, "scene.restoreStarters"), .success, "restore three")
             expectEqual(model.studioCommandStatus, AppModel.restoreStatus(["a", "b", "c", "d"]),
                         "every starter restored: counted (four since C03 added Speaker + Slides)")

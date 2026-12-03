@@ -227,25 +227,21 @@ enum MenuBarModel {
                 .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
     }
 
-    static let nobodySharing = "Nobody is sharing a screen."
-
-    /// C03: Scene > Cue Screen Share Scene, below the scene items. It cues the share scene the strip prompt names
-    /// to PREVIEW (`.sceneCue`, the rail's own cue, which re-checks the scene exists at the click). Never a Take.
-    /// No keyboard shortcut (C18 owns the key map). Built from the model on every change, like every menu item.
+    /// C03: Scene > Cue Screen Share Scene, below the scene items. Installed with `performScreenShareCue`, so the
+    /// click goes through the same re-check as the strip button (cueScreenShareScene), never the bare `.sceneCue`
+    /// dispatch. Cues to PREVIEW, never a Take. No keyboard shortcut (C18 owns the key map).
     @MainActor
     static func screenShareCue(_ model: AppModel) -> [MenuItemModel] {
         let title = "Cue Screen Share Scene"
         let item: MenuItemModel
         if let prompt = model.sharePrompt {
             if let sceneId = prompt.sceneId {
-                if prompt.canCue { item = .on(title, .sceneCue(sceneId)) }
-                else if sceneId == model.previewSceneId { item = .off(title, .sceneCue(sceneId), "Already on Preview") }
-                else { item = .off(title, .sceneCue(sceneId), "Already on Program") }
+                item = prompt.canCue ? .on(title, .sceneCue(sceneId)) : .off(title, .sceneCue(sceneId), prompt.reason ?? "")
             } else {
                 item = .off(title, nil, SharePrompt.addLayerTitle)
             }
         } else {
-            item = .off(title, nil, nobodySharing)
+            item = .off(title, nil, SharePrompt.nobodySharing)
         }
         return [.separator, item]
     }
