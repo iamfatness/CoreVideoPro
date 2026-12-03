@@ -13,6 +13,8 @@ extension ShellTests {
             ("c19-system/diagnose-rows", testSystemDiagnoseRows),
             ("c19-system/unknown-is-never-zero", testSystemUnknownIsNeverZero),
             ("c19-system/default-interval-and-harness", testSystemDefaultIntervalAndHarness),
+            ("c19-system/disk-target-is-where-recordings-go", testSystemDiskTarget),
+            ("c19-system/unchanged-samples-are-not-republished", testSystemUnchangedSamplesAreNotRepublished),
         ]
     }
 
@@ -88,7 +90,7 @@ extension ShellTests {
         let feed = TickFeed(), out = Published()
         let probe = SystemProbe(cpuTicks: { feed.next() }, pressure: { .ok },
                                 volume: { _ in (212_400_000_000, "Macintosh HD") }, thermal: { .nominal })
-        let sampler = SystemResourceSampler(interval: 0.02, probe: probe, recordingFolder: { "/fake/folder" }, publish: { out.add($0) })
+        let sampler = SystemResourceSampler(interval: 0.02, probe: probe, recordingFolder: { SystemDiskFolder(path: "/fake/folder", isFallback: false) }, publish: { out.add($0) })
         sampler.start()
         spin(until: { out.all.contains { $0.cpuPercent == 41 } }, limit: 3)
         sampler.stop()
@@ -129,5 +131,43 @@ extension ShellTests {
         expectEqual(sampler.interval, 2, "init default is the plan's 2 s")
         expect(!AppModel.shouldStartSystemSampler(harness: true), "never under the harness")
         expect(AppModel.shouldStartSystemSampler(harness: false), "otherwise yes")
+    }
+
+    private static func testSystemDiskTarget() {
+        let exists: (String) -> Bool = { $0 == "/Volumes/Show" || $0 == "/Users/o/Movies/CoreVideoPro" }
+        // Recording: the core's own target folder, fallback included.
+        var t = SystemDiskTarget.resolve(recording: true, coreTargetFolder: "/Users/o/Movies/CoreVideoPro", chosen: "/Volumes/Show",
+                                         defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t, SystemDiskFolder(path: "/Users/o/Movies/CoreVideoPro", isFallback: true), "while recording, where the core really writes (a fallback is flagged)")
+        t = SystemDiskTarget.resolve(recording: true, coreTargetFolder: "/Volumes/Show", chosen: "/Volumes/Show",
+                                     defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t, SystemDiskFolder(path: "/Volumes/Show", isFallback: false), "the chosen folder when the core uses it")
+        // Idle: the chosen folder if it is there, else the default, flagged.
+        t = SystemDiskTarget.resolve(recording: false, coreTargetFolder: nil, chosen: "/Volumes/Show",
+                                     defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t, SystemDiskFolder(path: "/Volumes/Show", isFallback: false), "idle with the chosen folder present")
+        t = SystemDiskTarget.resolve(recording: false, coreTargetFolder: nil, chosen: "/Volumes/Gone",
+                                     defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t, SystemDiskFolder(path: "/Users/o/Movies/CoreVideoPro", isFallback: true), "idle with the chosen drive missing: the default, flagged")
+        t = SystemDiskTarget.resolve(recording: false, coreTargetFolder: nil, chosen: "", defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t, SystemDiskFolder(path: "/Users/o/Movies/CoreVideoPro", isFallback: false), "no choice is not a fallback")
+        var s = c19Sample; s.diskFolderIsFallback = true
+        expect(SystemReadout.diagnoseItems(s)[2].value?.contains("default recording folder") == true, "Diagnose says it is the default folder")
+        expect(SystemReadout.hover(s).contains("default recording folder"), "and so does the hover")
+        expect(SystemReadout.diagnoseItems(c19Sample)[2].value == "212 GB free on Macintosh HD", "no note when it is the chosen folder")
+        let out = Published()
+        let probe = SystemProbe(cpuTicks: { nil }, pressure: { nil }, volume: { _ in (1_000_000_000, "V") }, thermal: { nil })
+        let sampler = SystemResourceSampler(interval: 0.02, probe: probe,
+                                            recordingFolder: { SystemDiskFolder(path: "/x", isFallback: true) }, publish: { out.add($0) })
+        sampler.start(); spin(until: { !out.all.isEmpty }, limit: 3); sampler.stop()
+        expect(out.all.first?.diskFolderIsFallback == true, "the sampler passes the fallback flag through")
+    }
+
+    private static func testSystemUnchangedSamplesAreNotRepublished() {
+        let a = c19Sample
+        var b = c19Sample; b.cpuPercent = 42
+        expect(!AppModel.shouldPublishSystemSample(previous: a, new: a), "an identical sample does not refresh the views")
+        expect(AppModel.shouldPublishSystemSample(previous: a, new: b), "a changed sample does")
+        expect(AppModel.shouldPublishSystemSample(previous: nil, new: a), "the first sample does")
     }
 }

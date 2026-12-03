@@ -15,6 +15,28 @@ struct SystemSample: Equatable {
     var diskFreeBytes: Int64?
     var diskVolumeName: String?
     var thermal: Thermal?
+    /// True when the disk figure is for the default recording folder because the chosen one is unavailable.
+    var diskFolderIsFallback = false
+}
+
+/// Where recordings will actually be written, and whether that is a fallback.
+struct SystemDiskFolder: Equatable {
+    var path: String
+    var isFallback: Bool
+}
+
+enum SystemDiskTarget {
+    /// While recording: the core's own target folder (fallback included). Idle: the chosen folder if it
+    /// exists, else the default folder the next Record falls back to. Pure; `folderExists` is the seam.
+    static func resolve(recording: Bool, coreTargetFolder: String?, chosen: String, defaultFolder: String,
+                        folderExists: (String) -> Bool) -> SystemDiskFolder {
+        if recording, let core = coreTargetFolder, !core.isEmpty {
+            return SystemDiskFolder(path: core, isFallback: !chosen.isEmpty && (chosen as NSString).standardizingPath != core)
+        }
+        guard !chosen.isEmpty else { return SystemDiskFolder(path: defaultFolder, isFallback: false) }
+        return folderExists(chosen) ? SystemDiskFolder(path: chosen, isFallback: false)
+                                    : SystemDiskFolder(path: defaultFolder, isFallback: true)
+    }
 }
 
 enum SystemReadout {
@@ -76,7 +98,8 @@ enum SystemReadout {
         }
         var disk = "Free space not measured."
         if let free = s.diskFreeBytes {
-            disk = gb(free) + " free" + (s.diskVolumeName.map { " on \($0)." } ?? ".")
+            disk = gb(free) + " free" + (s.diskVolumeName.map { " on \($0)" } ?? "")
+                + (s.diskFolderIsFallback ? " (the default recording folder; the chosen folder is unavailable)." : ".")
         }
         var parts = [cpu, mem, disk]
         if let t = s.thermal, t != .nominal { parts.append("Thermal state is \(t.rawValue).") }
@@ -90,7 +113,10 @@ enum SystemReadout {
             DiagItem(label: "CPU", value: s?.cpuPercent.map { "\($0)%" }),
             DiagItem(label: "Memory pressure", value: s?.pressure.map { pressureWord($0) }, tone: pressureTone),
             DiagItem(label: "Recording disk",
-                     value: s?.diskFreeBytes.map { gb($0) + " free" + (s?.diskVolumeName.map { " on \($0)" } ?? "") }, wrap: true),
+                     value: s?.diskFreeBytes.map {
+                         gb($0) + " free" + (s?.diskVolumeName.map { " on \($0)" } ?? "")
+                             + (s?.diskFolderIsFallback == true ? " (the default recording folder; the chosen folder is unavailable)" : "")
+                     }, wrap: true),
             DiagItem(label: "Thermal state", value: s?.thermal?.rawValue, tone: thermalTone),
         ]
     }
@@ -148,7 +174,7 @@ final class SystemResourceSampler {
 
     let interval: TimeInterval
     private let probe: SystemProbe
-    private let recordingFolder: () -> String?
+    private let recordingFolder: () -> SystemDiskFolder?
     private let publish: (SystemSample) -> Void
     private let queue = DispatchQueue(label: "us.iamfatness.corevideopro.system-sampler", qos: .utility)
     private let lock = NSLock()
@@ -157,7 +183,7 @@ final class SystemResourceSampler {
     private var previous: (busy: UInt64, total: UInt64)?
 
     init(interval: TimeInterval = SystemResourceSampler.defaultInterval, probe: SystemProbe = .real,
-         recordingFolder: @escaping () -> String?, publish: @escaping (SystemSample) -> Void) {
+         recordingFolder: @escaping () -> SystemDiskFolder?, publish: @escaping (SystemSample) -> Void) {
         self.interval = interval
         self.probe = probe
         self.recordingFolder = recordingFolder
@@ -193,9 +219,11 @@ final class SystemResourceSampler {
             previous = nil
         }
         sample.pressure = probe.pressure()
-        if let vol = probe.volume(recordingFolder() ?? NSHomeDirectory()) {
+        let folder = recordingFolder()
+        if let vol = probe.volume(folder?.path ?? NSHomeDirectory()) {
             sample.diskFreeBytes = vol.free
             sample.diskVolumeName = vol.name.isEmpty ? nil : vol.name
+            sample.diskFolderIsFallback = folder?.isFallback ?? false
         }
         sample.thermal = probe.thermal()
         lock.lock(); let live = !stopped; lock.unlock()
@@ -203,10 +231,17 @@ final class SystemResourceSampler {
     }
 }
 
-/// A folder path the sampler queue can read while the model (main actor) writes it.
+/// What the sampler queue needs to decide the disk folder, written by the model (main actor) and read
+/// on the sampler queue, where the existence check (a stat that may hang on a dropped drive) runs.
 final class SystemSamplerFolderBox: @unchecked Sendable {
+    struct Inputs { var recording = false; var coreTargetFolder: String?; var chosen = ""; var defaultFolder = "" }
     private let lock = NSLock()
-    private var path: String?
-    func set(_ value: String?) { lock.lock(); path = value; lock.unlock() }
-    func get() -> String? { lock.lock(); defer { lock.unlock() }; return path }
+    private var inputs = Inputs()
+    func set(_ value: Inputs) { lock.lock(); inputs = value; lock.unlock() }
+    func resolve() -> SystemDiskFolder? {
+        lock.lock(); let i = inputs; lock.unlock()
+        guard !i.defaultFolder.isEmpty else { return nil }
+        return SystemDiskTarget.resolve(recording: i.recording, coreTargetFolder: i.coreTargetFolder, chosen: i.chosen,
+                                        defaultFolder: i.defaultFolder, folderExists: { FileManager.default.fileExists(atPath: $0) })
+    }
 }
