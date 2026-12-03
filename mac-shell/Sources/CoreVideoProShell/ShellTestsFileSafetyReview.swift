@@ -14,6 +14,10 @@ extension ShellTests {
             ("file-safety/review/prefs-shape-is-validated", testPrefsShapeIsValidated),
             ("file-safety/review/prefs-wrong-file-survives-two-autosaves", testPrefsWrongFileSurvivesTwoAutosaves),
             ("file-safety/review/prefs-older-scene-shapes-still-load", testPrefsOlderSceneShapesStillLoad),
+            ("file-safety/review/downgrade-copies-before-anything-is-rewritten", testDowngradeCopiesFirst),
+            ("file-safety/review/re-upgrade-copies-the-new-work", testReUpgradeCopiesTheNewWork),
+            ("file-safety/review/half-written-pre-upgrade-copy-is-not-accepted", testHalfWrittenPreUpgradeCopyIsNotAccepted),
+            ("file-safety/review/restore-refuses-an-unusable-backup", testRestoreRefusesAnUnusableBackup),
         ]
     }
 
@@ -126,5 +130,67 @@ extension ShellTests {
         expectEqual(load.prefs.scenes.map(\.name), ["Old", "T"], "every scene comes back")
         expectEqual(load.prefs.scenes.last?.layers.first?.x, 0.5, "layer values kept")
         expectEqual(load.prefs.showInputSlots?.first?.slotId, 2, "slot kept")
+    }
+
+    /// The newest pre-upgrade copy of `file` for `version` (by its sequence), as text.
+    static func fsNewestPreCopy(_ file: String, _ version: String) -> String? {
+        let set = BackupSets.list(tracked: [file]).filter { $0.kind == .preUpgrade && $0.label == "Before \(version)" }
+            .max { ($0.sequence ?? -1) < ($1.sequence ?? -1) }
+        return set.flatMap { $0.files.first }.flatMap { fsText($0.backup) }
+    }
+
+    // I2 (downgrade): an older version is about to rewrite files a newer one wrote.
+    static func testDowngradeCopiesFirst() {
+        let f = fsUpgradeFiles()
+        _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
+        graphicsWrite(fsShowFile(0, "made in 1.2.0"), f.files[0])
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 60)),
+                    .copied(version: "1.1.0", files: 3), "a downgrade takes a copy first")
+        expectEqual(fsNewestPreCopy(f.files[0], "1.1.0"), fsShowFile(0, "made in 1.2.0"), "holding what the newer version wrote")
+    }
+
+    // I4: 1.2.0 -> 1.1.0 -> 1.2.0 found the first 1.2.0 copy and copied nothing, so the
+    // work done under 1.1.0 had no copy before 1.2.0 migrated it.
+    static func testReUpgradeCopiesTheNewWork() {
+        let f = fsUpgradeFiles()
+        _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
+        _ = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 60))
+        graphicsWrite(fsShowFile(0, "done in 1.1.0"), f.files[0])
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 120)),
+                    .copied(version: "1.2.0", files: 3), "returning to 1.2.0 copies again")
+        expectEqual(fsNewestPreCopy(f.files[0], "1.2.0"), fsShowFile(0, "done in 1.1.0"), "the new work is in the newest copy")
+        expectEqual(BackupSets.list(tracked: f.files).filter { $0.label == "Before 1.2.0" }.count, 2, "the first copy is kept too")
+    }
+
+    // I5: a copy that died half way was accepted forever (its name existed).
+    static func testHalfWrittenPreUpgradeCopyIsNotAccepted() {
+        let f = fsUpgradeFiles()
+        let half: (String, String) throws -> Void = { from, to in
+            let data = FileManager.default.contents(atPath: from) ?? Data()
+            try data.prefix(data.count / 2).write(to: URL(fileURLWithPath: to))
+        }
+        guard case .blocked = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, copy: half)
+        else { expect(false, "a copy that does not match its file blocks"); return }
+        expect(BackupSets.list(tracked: f.files).isEmpty, "no half copy is left under a backup name")
+        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: f.dir)) ?? []).filter { $0.hasSuffix(".tmp") }
+        expectEqual(leftovers, [], "and no temp file is left behind")
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state), .copied(version: "1.1.0", files: 3),
+                    "the next launch makes every copy")
+        for (i, file) in f.files.enumerated() { expectEqual(fsNewestPreCopy(file, "1.1.0"), fsShowFile(i, "n\(i)"), "copy \(i) is whole") }
+    }
+
+    // I5: restore swapped in whatever the backup held, damaged or not.
+    @MainActor static func testRestoreRefusesAnUnusableBackup() {
+        let f = fsUpgradeFiles()
+        _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
+        let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
+        graphicsWrite("{\"trunc", set.files[0].backup)
+        defer { SafeJSONFile.writesSuspended = false }
+        expect((try? BackupSets.restore(set)) == nil, "restore refuses an unusable backup")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "n0"), "nothing was swapped")
+        expect(!SafeJSONFile.writesSuspended, "and saving goes on")
+        let model = AppModel()
+        expect(model.prepareShowFileRestore(set) == nil, "the card refuses it when picked")
+        expectEqual(model.showFilesStatus, AppModel.restoreUnusable, "and says why")
     }
 }

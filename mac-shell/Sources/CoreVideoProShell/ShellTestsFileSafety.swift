@@ -196,19 +196,37 @@ extension ShellTests {
     static func fsUpgradeFiles() -> (dir: String, files: [String], state: String) {
         let dir = graphicsTempDir()
         let files = [dir + "/shell-preferences.json", dir + "/source-grades.json", dir + "/graphics/default.json"]
-        for (i, f) in files.enumerated() { graphicsWrite("{\"n\":\(i)}", f) }
+        for (i, f) in files.enumerated() { graphicsWrite(fsShowFile(i, "n\(i)"), f) }
         return (dir, files, dir + "/show-files-state.json")
+    }
+
+    /// Realistic contents for fsUpgradeFiles' three files (settings, grades, graphics), each
+    /// passing its own usable check, tagged so a test can tell versions apart. (A bare
+    /// `{"n":0}` in shell-preferences.json is not a settings file and is refused on restore.)
+    static func fsShowFile(_ index: Int, _ tag: String) -> String {
+        switch index {
+        case 0: return "{\"joinMeetingId\":\"\(tag)\",\"version\":1}"
+        case 1: return "{\"grades\":{},\"tag\":\"\(tag)\"}"
+        default: return "{\"schemaVersion\":3,\"tag\":\"\(tag)\"}"
+        }
+    }
+
+    /// The single backup of `file` whose name starts with `file.<prefix>`.
+    static func fsCopy(_ file: String, _ prefix: String) -> String? {
+        let dir = (file as NSString).deletingLastPathComponent, base = (file as NSString).lastPathComponent
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasPrefix(base + "." + prefix) && $0.hasSuffix(".bak") }
+        return names.count == 1 ? fsText(dir + "/" + names[0]) : nil
     }
 
     static func testPreUpgradeCopiesOnce() {
         let f = fsUpgradeFiles(); let t0 = Date(timeIntervalSince1970: 0)
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: t0), .copied(version: "1.1.0", files: 3), "first launch of 1.1.0")
         for (i, file) in f.files.enumerated() {
-            expectEqual(fsText(file + ".pre-1.1.0-19700101000000.bak"), "{\"n\":\(i)}", "copy beside file \(i)")
+            expectEqual(fsCopy(file, "pre-1.1.0-19700101000000."), fsShowFile(i, "n\(i)"), "copy beside file \(i)")
         }
         graphicsWrite("{\"changed\":true}", f.files[0])
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: t0.addingTimeInterval(60)), .notNeeded, "second launch copies nothing")
-        expectEqual(fsText(f.files[0] + ".pre-1.1.0-19700101000000.bak"), "{\"n\":0}", "the earlier copy is never replaced")
+        expectEqual(fsCopy(f.files[0], "pre-1.1.0-19700101000000."), fsShowFile(0, "n0"), "the earlier copy is never replaced")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: f.dir)) ?? []
         expectEqual(names.filter { $0.contains(".pre-") }.count, 2, "no second copy of the two files in this folder")
     }
@@ -222,9 +240,9 @@ extension ShellTests {
         }
         guard case .blocked = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, copy: failing)
         else { expect(false, "a failed copy blocks"); return }
-        expect(fsText(f.state) == nil, "the version is not recorded, so the next launch retries")
+        expect(fsText(f.state)?.contains("lastRunVersion") != true, "the version is not recorded, so the next launch retries")
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 60)), .copied(version: "1.1.0", files: 2), "the retry copies only what is missing")
-        expectEqual(fsText(f.files[0] + ".pre-1.1.0-19700101000100.bak"), nil, "the file copied on the first try is not copied again")
+        expectEqual(fsCopy(f.files[0], "pre-1.1.0-19700101000100."), nil, "the file copied on the first try is not copied again")
     }
 
     static func testPreUpgradeVersionRules() {
@@ -235,9 +253,11 @@ extension ShellTests {
         expectEqual(PreUpgradeBackup.run(runningVersion: "dev", files: f.files, statePath: f.state), .skippedNoVersion, "not X.Y.Z")
         expect(fsText(f.state) == nil, "nothing recorded for a dev build")
         _ = PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state)
-        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state), .notNeeded, "a downgrade copies nothing")
-        expect(fsText(f.state)?.contains("1.1.0") == true, "but records the version now running")
-        expectEqual(PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 120)), .notNeeded, "returning to 1.2.0: its copies already exist and are kept")
+        // Review round 1 (I2, I4): a downgrade and a re-upgrade each copy first (this case
+        // used to pin "copies nothing", which left the work done in between uncopied).
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state), .copied(version: "1.1.0", files: 3), "a downgrade copies first")
+        expect(fsText(f.state)?.contains("1.1.0") == true, "and records the version now running")
+        expectEqual(PreUpgradeBackup.run(runningVersion: "1.2.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 120)), .copied(version: "1.2.0", files: 3), "returning to 1.2.0 copies again")
         let empty = graphicsTempDir()
         expectEqual(PreUpgradeBackup.run(runningVersion: "1.1.0", files: [empty + "/shell-preferences.json"], statePath: empty + "/s.json"), .notNeeded, "a first install has nothing to copy")
         expect(fsText(empty + "/s.json")?.contains("1.1.0") == true, "and records the version")
@@ -268,7 +288,7 @@ extension ShellTests {
         let sets = BackupSets.list(tracked: f.files)
         expectEqual(sets.map(\.label), ["Last good save (.bak)", "Before import", "Before 1.1.0"], "newest first")
         expectEqual(sets.map { $0.files.count }, [1, 1, 3], "files per set")
-        expectEqual(sets[1].id, "before-import-19700101010000", "id carries the timestamp")
+        expect(sets[1].id.hasPrefix("before-import-19700101010000-n"), "id carries the timestamp and the sequence")
     }
 
     static func testBackupSetsSurplus() {
@@ -280,7 +300,7 @@ extension ShellTests {
         let before = BackupSets.list(tracked: f.files)
         expectEqual(before.count, 16, "nothing is removed automatically")
         let surplus = BackupSets.surplus(before)
-        expectEqual(surplus.map(\.id).sorted(), ["before-import-19700101000000", "before-import-19700101000100", "pre-1.0.1"], "beyond the last 10 imports and the last 3 upgrades")
+        expectEqual(surplus.map { $0.id.replacingOccurrences(of: "-n[0-9]+$", with: "", options: .regularExpression) }.sorted(), ["before-import-19700101000000", "before-import-19700101000100", "pre-1.0.1"], "beyond the last 10 imports and the last 3 upgrades")
         BackupSets.remove(surplus)
         expectEqual(BackupSets.list(tracked: f.files).count, 13, "removed only when asked")
     }
@@ -288,30 +308,30 @@ extension ShellTests {
     static func testRestoreRoundTrip() {
         let f = fsUpgradeFiles()
         _ = PreUpgradeBackup.run(runningVersion: "1.1.0", files: f.files, statePath: f.state, now: Date(timeIntervalSince1970: 0))
-        for file in f.files { graphicsWrite("{\"after\":true}", file) }
+        for (i, file) in f.files.enumerated() { graphicsWrite(fsShowFile(i, "after"), file) }
         defer { SafeJSONFile.writesSuspended = false }
         guard let set = BackupSets.list(tracked: f.files).first(where: { $0.kind == .preUpgrade }),
               let undo = try? BackupSets.restore(set, now: Date(timeIntervalSince1970: 7200))
         else { expect(false, "restore runs"); return }
-        for (i, file) in f.files.enumerated() { expectEqual(fsText(file), "{\"n\":\(i)}", "file \(i) is byte-identical to its copy") }
+        for (i, file) in f.files.enumerated() { expectEqual(fsText(file), fsShowFile(i, "n\(i)"), "file \(i) is byte-identical to its copy") }
         expectEqual(undo.kind, .beforeRestore, "the files that were replaced are kept as a set")
         expectEqual(undo.files.count, 3, "all three")
         SafeJSONFile.writesSuspended = false
         _ = try? BackupSets.restore(undo, now: Date(timeIntervalSince1970: 7260))
-        for file in f.files { expectEqual(fsText(file), "{\"after\":true}", "restoring the Before restore set undoes it") }
+        for (i, file) in f.files.enumerated() { expectEqual(fsText(file), fsShowFile(i, "after"), "restoring the Before restore set undoes it") }
     }
 
     static func testRestoreSuspendsWrites() {                    // Review Focus 2
         let f = fsUpgradeFiles()
         _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
-        graphicsWrite("{\"after\":true}", f.files[0])
+        graphicsWrite(fsShowFile(0, "after"), f.files[0])
         defer { SafeJSONFile.writesSuspended = false }
         let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
         _ = try? BackupSets.restore(set)
         expect(SafeJSONFile.writesSuspended, "writes stay suspended until the relaunch")
         var late = ShellPrefs(); late.joinMeetingId = "autosave"
         expect(!late.save(to: f.files[0]), "the pending autosave is refused")
-        expectEqual(fsText(f.files[0]), "{\"n\":0}", "the restored file is still the restored file")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "n0"), "the restored file is still the restored file")
     }
 
     static func testBackupSetsPruneAutomatically() {     // owner decision: 3 pre-upgrade, 10 before-import
@@ -324,8 +344,8 @@ extension ShellTests {
         BackupSets.pruneAutomatically(tracked: f.files)
         let after = BackupSets.list(tracked: f.files)
         expectEqual(after.filter { $0.kind == .beforeImport }.count, 10, "the last 10 imports stay")
-        expectEqual(after.filter { $0.kind == .preUpgrade }.map(\.id).sorted(), ["pre-1.0.2", "pre-1.0.3", "pre-1.0.4"], "the last 3 upgrades stay")
-        expect(!after.contains { $0.id == "before-import-19700101000000" }, "the oldest import went")
+        expectEqual(after.filter { $0.kind == .preUpgrade }.map(\.label).sorted(), ["Before 1.0.2", "Before 1.0.3", "Before 1.0.4"], "the last 3 upgrades stay")
+        expect(!after.contains { $0.id.hasPrefix("before-import-19700101000000-") }, "the oldest import went")
         expect(fsText(f.dir + "/shell-preferences.damaged-19700101000000.json") == "damaged bytes", "a damaged file is never pruned")
         expect(fsText(f.files[0]) != nil, "the live file is untouched")
     }
@@ -346,17 +366,17 @@ extension ShellTests {
     @MainActor static func testRestoreFlow() {
         let f = fsUpgradeFiles()
         _ = try? BackupSets.create(.beforeImport, files: [f.files[0]], now: Date(timeIntervalSince1970: 0))
-        graphicsWrite("{\"after\":true}", f.files[0])
+        graphicsWrite(fsShowFile(0, "after"), f.files[0])
         let set = BackupSets.list(tracked: f.files).first { $0.kind == .beforeImport }!
         defer { SafeJSONFile.writesSuspended = false }
         let model = AppModel(); var relaunched = 0
         model.streamingDesired = true
         expect(!model.restoreShowFiles(set, relaunch: { relaunched += 1 }), "refused while streaming")
-        expectEqual(fsText(f.files[0]), "{\"after\":true}", "nothing was swapped")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "after"), "nothing was swapped")
         expectEqual(model.showFilesStatus, AppModel.restoreRefusal, "and the operator is told why")
         model.streamingDesired = false
         expect(model.restoreShowFiles(set, relaunch: { relaunched += 1 }), "restore runs when idle")
-        expectEqual(fsText(f.files[0]), "{\"n\":0}", "the file is restored")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "n0"), "the file is restored")
         expectEqual(relaunched, 1, "then the app relaunches, once")
     }
 }

@@ -1,7 +1,8 @@
 // PreUpgradeBackup — a rollback copy of the show files before the first launch of
-// a newer version. `<name>.pre-<version>-<yyyyMMddHHmmss>.bak` beside each tracked
-// file. A copy is never replaced. A failed copy blocks (the version is not
-// recorded, so the next launch retries). A build with no X.Y.Z version (swift run)
+// a different version (upgrade, downgrade or re-upgrade).
+// `<name>.pre-<version>-<yyyyMMddHHmmss>.n<seq>.bak` beside each tracked file. A copy
+// is never replaced. A failed copy blocks (the version is not recorded, so the next
+// launch retries and completes the same set). A build with no X.Y.Z version (swift run)
 // skips it. The last-run version lives in its own file so a damaged settings file
 // cannot hide an upgrade.
 
@@ -26,6 +27,22 @@ enum ShowFilePaths {
     }
 
     static let realDirectory = NSHomeDirectory() + "/Library/Application Support/CoreVideoPro"
+
+    /// Whether `data` is a usable copy of the tracked file `original` (restore checks every
+    /// file with this before it swaps anything). Settings and grades use their loaders' own
+    /// rules; the graphics document needs a JSON object with a numeric schemaVersion.
+    static func isUsable(original: String, data: Data) -> Bool {
+        switch (original as NSString).lastPathComponent {
+        case (ShellPrefs.path as NSString).lastPathComponent: return ShellPrefs.isUsable(data)
+        case (SourceGradeFile.path as NSString).lastPathComponent: return SourceGradeFile.isUsable(data)
+        default:
+            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return false }
+            if (original as NSString).lastPathComponent == (graphicsDocument as NSString).lastPathComponent {
+                return root["schemaVersion"] is NSNumber
+            }
+            return true
+        }
+    }
 }
 
 enum PreUpgradeOutcome: Equatable {
@@ -51,50 +68,75 @@ enum PreUpgradeBackup {
         return x.lexicographicallyPrecedes(y) ? false : x != y
     }
 
-    static func backupName(for path: String, version: String, at date: Date) -> String {
-        "\(path).pre-\(version)-\(SafeJSONFile.stamp(date)).bak"
+    static func backupName(for path: String, version: String, at date: Date, sequence: Int) -> String {
+        "\(path).pre-\(version)-\(SafeJSONFile.stamp(date)).n\(sequence).bak"
     }
 
-    private static func readState(_ statePath: String) -> String? {
+    private struct State { var lastRunVersion: String?; var pendingVersion: String?; var pendingSequence: Int? }
+
+    private static func readState(_ statePath: String) -> State {
         guard let data = FileManager.default.contents(atPath: statePath),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
-              let v = obj["lastRunVersion"] as? String, isValidVersion(v) else { return nil }
-        return v
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return State() }
+        let last = (obj["lastRunVersion"] as? String).flatMap { isValidVersion($0) ? $0 : nil }
+        let pending = (obj["pendingCopyVersion"] as? String).flatMap { isValidVersion($0) ? $0 : nil }
+        return State(lastRunVersion: last, pendingVersion: pending, pendingSequence: obj["pendingCopySequence"] as? Int)
     }
 
-    private static func writeState(_ version: String, _ statePath: String) {
+    @discardableResult
+    private static func writeState(_ state: State, _ statePath: String) -> Bool {
         try? FileManager.default.createDirectory(atPath: (statePath as NSString).deletingLastPathComponent,
                                                  withIntermediateDirectories: true)
-        let data = (try? JSONSerialization.data(withJSONObject: ["lastRunVersion": version],
-                                                options: [.sortedKeys])) ?? Data()
-        try? data.write(to: URL(fileURLWithPath: statePath), options: .atomic)
+        var obj: JSONObject = [:]
+        if let v = state.lastRunVersion { obj["lastRunVersion"] = v }
+        if let v = state.pendingVersion, let n = state.pendingSequence {
+            obj["pendingCopyVersion"] = v; obj["pendingCopySequence"] = n
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else { return false }
+        return (try? data.write(to: URL(fileURLWithPath: statePath), options: .atomic)) != nil
     }
 
-    private static func hasCopy(for path: String, version: String) -> Bool {
+    private static func hasCopy(for path: String, version: String, sequence: Int) -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
         let prefix = (path as NSString).lastPathComponent + ".pre-\(version)-"
+        let suffix = ".n\(sequence).bak"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-        return names.contains { $0.hasPrefix(prefix) && $0.hasSuffix(".bak") }
+        return names.contains { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }
     }
 
+    /// Any change of version (upgrade, downgrade, re-upgrade) copies the show files before
+    /// this version can rewrite them. The copy is keyed by a sequence number recorded as
+    /// pending in the state file, so a retry after a failed copy completes the SAME set and
+    /// a later version change always makes a NEW one (a re-upgrade copies the work done in
+    /// between). Each copy is written to a temp name, verified against its file, then renamed.
     static func run(runningVersion: String?, files: [String], statePath: String, now: Date = Date(),
                     copy: (String, String) throws -> Void = { try FileManager.default.copyItem(atPath: $0, toPath: $1) }) -> PreUpgradeOutcome {
         guard let running = runningVersion, isValidVersion(running) else { return .skippedNoVersion }
-        let recorded = readState(statePath)
-        if let recorded, !isNewer(running, than: recorded) {
-            if recorded != running { writeState(running, statePath) }
+        var state = readState(statePath)
+        if state.lastRunVersion == running { return .notNeeded }
+        let existing = files.filter { FileManager.default.fileExists(atPath: $0) }
+        if existing.isEmpty {
+            state = State(lastRunVersion: running)
+            writeState(state, statePath)
             return .notNeeded
         }
+        let sequence: Int
+        if state.pendingVersion == running, let n = state.pendingSequence {
+            sequence = n
+        } else {
+            sequence = BackupSets.nextSequence(files: files)
+            state.pendingVersion = running; state.pendingSequence = sequence
+            guard writeState(state, statePath) else { return .blocked(blockedNotice) }
+        }
         var copied = 0
-        for file in files where FileManager.default.fileExists(atPath: file) && !hasCopy(for: file, version: running) {
+        for file in existing where !hasCopy(for: file, version: running, sequence: sequence) {
             do {
-                try copy(file, backupName(for: file, version: running, at: now))
+                try BackupSets.copyVerified(file, to: backupName(for: file, version: running, at: now, sequence: sequence), copy: copy)
                 copied += 1
             } catch {
                 return .blocked(blockedNotice)
             }
         }
-        writeState(running, statePath)
+        writeState(State(lastRunVersion: running), statePath)
         return copied > 0 ? .copied(version: running, files: copied) : .notNeeded
     }
 }

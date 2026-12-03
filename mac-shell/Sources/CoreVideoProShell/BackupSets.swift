@@ -1,8 +1,10 @@
 // BackupSets — list, create, prune and restore the rollback copies that sit beside
 // the tracked show files. Plain file copies; the name grammar is the only index:
-//   <name>.pre-<version>-<stamp>.bak       a pre-upgrade set (grouped by version)
-//   <name>.before-import-<stamp>.bak       a before-import set
-//   <name>.before-restore-<stamp>.bak      a before-restore set (the undo of a restore)
+//   <name>.pre-<version>-<stamp>.n<seq>.bak   a pre-upgrade set (grouped by seq)
+//   <name>.before-import-<stamp>.n<seq>.bak   a before-import set
+//   <name>.before-restore-<stamp>.n<seq>.bak  a before-restore set (the undo of a restore)
+// <seq> is a monotonic sequence (max found + 1): sets are ordered by it, never by the
+// wall clock. Names without `.n<seq>` (written before it existed) still parse.
 //   <name>.bak                             the last good save (never removed here)
 // Damaged files (<stem>.damaged-<stamp>.<ext>) are not in this grammar: they are
 // never listed for removal and never deleted by the app.
@@ -18,6 +20,8 @@ struct BackupSet: Equatable, Identifiable {
     var label: String
     var date: Date
     var files: [BackupFile]
+    /// Monotonic order of creation, stored in the file names (`.n<seq>`); nil = written before it existed.
+    var sequence: Int? = nil
 }
 
 /// A backup set whose bytes were copied aside the moment the operator picked it.
@@ -43,6 +47,8 @@ enum BackupSets {
                 guard isRegularFile(file.backup) else { throw CocoaError(.fileReadNoSuchFile) }
                 let target = dir + "/\(i)-" + (file.backup as NSString).lastPathComponent
                 try fm.copyItem(atPath: file.backup, toPath: target)
+                guard let data = fm.contents(atPath: target), ShowFilePaths.isUsable(original: file.original, data: data)
+                else { throw CocoaError(.fileReadCorruptFile) }
                 staged.files[i].backup = target
             }
         } catch {
@@ -74,6 +80,27 @@ enum BackupSets {
         return f.date(from: s)
     }
 
+    /// "pre-1.1.0-19700101000000.n3" -> ("pre-1.1.0-19700101000000", 3).
+    static func splitSequence(_ middle: String) -> (String, Int?) {
+        guard let dot = middle.lastIndex(of: "."), middle[middle.index(after: dot)...].first == "n" else { return (middle, nil) }
+        let digits = middle[middle.index(dot, offsetBy: 2)...]
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(digits) else { return (middle, nil) }
+        return (String(middle[..<dot]), n)
+    }
+
+    /// One more than the highest sequence in any backup name beside `files` (and the
+    /// tracked show files), so a new set always sorts newest whatever the clock says.
+    static func nextSequence(files: [String]) -> Int {
+        let dirs = Set((files + ShowFilePaths.tracked).map { ($0 as NSString).deletingLastPathComponent })
+        var highest = 0
+        for dir in dirs {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasSuffix(".bak") {
+                if let n = splitSequence(String(name.dropLast(4))).1 { highest = max(highest, n) }
+            }
+        }
+        return highest + 1
+    }
+
     static func list(tracked: [String]) -> [BackupSet] {
         let fm = FileManager.default
         var pre: [String: BackupSet] = [:]
@@ -86,9 +113,11 @@ enum BackupSets {
             let names = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
             for name in names where name.hasPrefix(base + ".") && name.hasSuffix(".bak") {
                 let backup = dir + "/" + name
-                let middle = String(name.dropFirst(base.count + 1).dropLast(4))
+                guard isRegularFile(backup) else { continue }
+                let (middle, seq) = splitSequence(String(name.dropFirst(base.count + 1).dropLast(4)))
                 let file = BackupFile(original: original, backup: backup)
-                if middle == "" || middle.isEmpty { continue }
+                if middle.isEmpty { continue }
+                let seqTag = seq.map { "-n\($0)" } ?? ""
                 if middle.hasPrefix("pre-") {
                     // pre-<version>-<stamp>
                     let rest = middle.dropFirst(4)
@@ -96,23 +125,25 @@ enum BackupSets {
                     let version = String(rest[rest.startIndex..<dash])
                     guard let date = parseStamp(String(rest[rest.index(after: dash)...])),
                           PreUpgradeBackup.isValidVersion(version) else { continue }
-                    let id = "pre-" + version
+                    let id = "pre-" + version + seqTag
                     if var set = pre[id] {
                         set.files.append(file); set.date = min(set.date, date); pre[id] = set
                     } else {
-                        pre[id] = BackupSet(id: id, kind: .preUpgrade, label: "Before \(version)", date: date, files: [file])
+                        pre[id] = BackupSet(id: id, kind: .preUpgrade, label: "Before \(version)", date: date,
+                                            files: [file], sequence: seq)
                     }
                 } else if middle.hasPrefix("before-import-") || middle.hasPrefix("before-restore-") {
                     let isImport = middle.hasPrefix("before-import-")
                     let prefix = isImport ? "before-import-" : "before-restore-"
                     let stamp = String(middle.dropFirst(prefix.count))
                     guard let date = parseStamp(stamp) else { continue }
-                    let id = prefix + stamp
+                    let id = prefix + stamp + seqTag
                     if var set = single[id] {
                         set.files.append(file); single[id] = set
                     } else {
                         single[id] = BackupSet(id: id, kind: isImport ? .beforeImport : .beforeRestore,
-                                               label: isImport ? "Before import" : "Before restore", date: date, files: [file])
+                                               label: isImport ? "Before import" : "Before restore", date: date,
+                                               files: [file], sequence: seq)
                     }
                 }
             }
@@ -143,18 +174,45 @@ enum BackupSets {
         let fm = FileManager.default
         let existing = files.filter { fm.fileExists(atPath: $0) }
         var date = now
-        func target(_ f: String) -> String { "\(f).\(word)-\(SafeJSONFile.stamp(date)).bak" }
+        let seq = nextSequence(files: files)
+        func target(_ f: String) -> String { "\(f).\(word)-\(SafeJSONFile.stamp(date)).n\(seq).bak" }
         while existing.contains(where: { fm.fileExists(atPath: target($0)) }) {
             date = date.addingTimeInterval(1)
         }
         var made: [BackupFile] = []
         for f in existing {
             let t = target(f)
-            try fm.copyItem(atPath: f, toPath: t)
+            try copyVerified(f, to: t)
             made.append(BackupFile(original: f, backup: t))
         }
-        return BackupSet(id: "\(word)-\(SafeJSONFile.stamp(date))", kind: kind,
-                         label: kind == .beforeImport ? "Before import" : "Before restore", date: date, files: made)
+        let set = BackupSet(id: "\(word)-\(SafeJSONFile.stamp(date))-n\(seq)", kind: kind,
+                            label: kind == .beforeImport ? "Before import" : "Before restore", date: date,
+                            files: made, sequence: seq)
+        if kind == .beforeRestore { madeThisSession.insert(set.id) }
+        return set
+    }
+
+    /// Before-restore sets made by this process: never pruned automatically (they may hold
+    /// the only copy of the work a restore replaced).
+    static var madeThisSession: Set<String> = []
+
+    /// Copies to `<target>.tmp`, checks the bytes match the source, fsyncs, then renames into
+    /// place. A copy that died half way never appears under a backup name.
+    static func copyVerified(_ source: String, to target: String,
+                             copy: (String, String) throws -> Void = { try FileManager.default.copyItem(atPath: $0, toPath: $1) }) throws {
+        let fm = FileManager.default
+        let tmp = target + ".tmp"
+        try? fm.removeItem(atPath: tmp)
+        do {
+            try copy(source, tmp)
+            guard let original = fm.contents(atPath: source), let copied = fm.contents(atPath: tmp), original == copied
+            else { throw CocoaError(.fileWriteUnknown) }
+            if let handle = FileHandle(forUpdatingAtPath: tmp) { try? handle.synchronize(); try? handle.close() }
+            try SafeJSONFile.rename(tmp, target)
+        } catch {
+            try? fm.removeItem(atPath: tmp)
+            throw error
+        }
     }
 
     /// Sets beyond the keep counts (3 pre-upgrade, 10 before-import, 3 before-restore), oldest.
@@ -187,6 +245,12 @@ enum BackupSets {
     /// caller relaunches. On a thrown error writes resume and the error is rethrown;
     /// files already swapped stay swapped and the before-restore set names them.
     static func restore(_ set: BackupSet, now: Date = Date()) throws -> BackupSet {
+        // Every file is checked before any is swapped: an unusable backup changes nothing.
+        for file in set.files {
+            guard isRegularFile(file.backup), let data = FileManager.default.contents(atPath: file.backup),
+                  ShowFilePaths.isUsable(original: file.original, data: data)
+            else { throw CocoaError(.fileReadCorruptFile) }
+        }
         SafeJSONFile.writesSuspended = true
         do {
             let undo = try create(.beforeRestore, files: set.files.map(\.original), now: now)
