@@ -21,6 +21,27 @@ using rpc::Json;
 namespace {
 bool socialReviewId(std::string_view id) { return id.starts_with("social-review-"); }
 
+// Round 2 (owner defect 2026-12-02): the font size of the first text layer bound to the `name` field, searching groups'
+// children; 0 when there is none. Read once per compact revision.
+double tileNameTextPx(const Json& document) {
+  double found = 0;
+  const auto walk = [&](const auto& self, const Json* layers) -> void {
+    if (!layers || !layers->isArray() || found > 0) return;
+    for (const auto& layer : layers->asArray()) {
+      if (found > 0) return;
+      if (layer.getString("type") == "text") {
+        if (const auto* text = layer.get("text"); text && text->isObject() && text->getString("field") == "name") {
+          const double size = layer.getNumber("fontSize", 0);
+          if (std::isfinite(size) && size > 0) { found = size; return; }
+        }
+      }
+      self(self, layer.get("children"));
+    }
+  };
+  walk(walk, document.get("layers"));
+  return found;
+}
+
 bool resourceMatches(const std::shared_ptr<const GraphicsPreparedResource>& resource,
                      const std::array<uint8_t, 32>& contentHash) {
   if (!resource || !resource->native) return false;
@@ -224,6 +245,8 @@ std::string GraphicsInstances::buildCompactRevision(const Revision& full, const 
   compact.speed = full.speed; compact.entrance = full.entrance; compact.exit = full.exit; compact.layerMotion = full.layerMotion;
   compact.number = full.number;
   hashRevision(tile.compactTemplateId, compact);
+  // Round 2 (owner defect 2026-12-02): the name text layer's font size, the floor a scaled plate is judged by.
+  compact.nameTextPx = tileNameTextPx(compact.definition->document());
   out = std::move(compact);
   return {};
 }
@@ -1378,6 +1401,12 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       if (variant == TileVariant::Compact) {
         drawn = revision->compact.get();
         drawnResource = compactResource;
+      } else if (variant == TileVariant::CompactScaled && revision->compact) {
+        // Round 2: the compact shrunk to fit, drawn from its own raster prepared at the scaled size (never a resize per frame).
+        const double scale = moving ? instance.tileState.moveFromScale : tile ? plate.placement.scale : instance.tileState.lastScale;
+        const auto& scaled = scaledCompact(instance, *revision->compact, scale);
+        drawn = scaled.revision.get();
+        drawnResource = &scaled.resource;
       }
     }
     auto content = layer(instance, *drawn, plan.width, plan.height);
@@ -1528,6 +1557,22 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
         instance.firstDrawSubmittedFrame = frame.frameNumber;automation_.composed(instance.id,fact.revision,monotonicMs_()); changed = true;
       }
       continue;
+    }
+    // Round 2: a scaled compact copy's fact (its own content identity) only hands over the raster the compositor prepared for it.
+    // Internal: nothing is published, and it never reaches the draft's readiness below.
+    {
+      bool scaledFact = false;
+      for (auto& entry : instance.scaledCompacts) {
+        if (!entry.revision) continue;
+        const auto& hash = entry.revision->contentHash;
+        const bool mine = fact.hasRequestedContentHash ? fact.requestedContentHash == hash
+            : fact.preparedResource && fact.preparedResource->hasContentHash && fact.preparedResource->contentHash == hash;
+        if (!mine) continue;
+        if (fact.state == "ready" && fact.preparedResource) entry.resource = fact.preparedResource;
+        scaledFact = true;
+        break;
+      }
+      if (scaledFact) continue;
     }
     // Tile plates (P4): a compact copy's fact is told apart by its content
     // hash (the plate's own hash covers the compact's, so they never collide).
@@ -2412,10 +2457,15 @@ void GraphicsInstances::publish() {
       {"preparedResource", resourceState(instance.draftResource)}, {"programResource", resourceState(instance.programResource)},
       {"readyRevision", double(instance.readyRevision)},
       // Tile plates (P4): tile presence from observeTiles; drawn = visible or fading.
-      {"tile", instance.tile ? Json{Json::Object{{"compactTemplateId", instance.tile->compactTemplateId},
-          {"compactTemplateVersion", instance.tile->compactTemplateVersion}, {"state", instance.tileState.state},
-          {"variant", tileVariantName(instance.tileState.variant)}, {"drawn", tileDrawn(instance, now)},
-          {"asideFor", instance.tileState.asideFor}}} : Json{}},
+      {"tile", instance.tile ? [&] {
+          Json::Object tile{{"compactTemplateId", instance.tile->compactTemplateId},
+              {"compactTemplateVersion", instance.tile->compactTemplateVersion}, {"state", instance.tileState.state},
+              {"variant", tileVariantName(instance.tileState.variant)}, {"drawn", tileDrawn(instance, now)},
+              {"asideFor", instance.tileState.asideFor}};
+          // Round 2: a shrunk-to-fit plate says by how much (absent otherwise, so older readers and vectors are unchanged).
+          if (instance.tileState.variant == TileVariant::CompactScaled) tile["scale"] = instance.tileState.scale;
+          return Json{std::move(tile)};
+        }() : Json{}},
       {"visibility", !instance.program ? (instance.slotWaitFor.empty() ? "hidden" : "waiting-for-slot") :
           !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
           // An armed plate (on Program, its tile absent) is on air, not entering.

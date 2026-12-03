@@ -97,4 +97,25 @@ public sealed class GraphicsSoloNamesTests
         Assert.False(GraphicsSceneTieRules.Wire(title).FollowScene);
         Assert.False(GraphicsSceneTieRules.Follows(title));
     }
+
+    // ---- Round 2 (owner defect 2026-12-02): a plate shrunk to fit a narrow tile is a drawn name, never "too small" ----
+    [Fact]
+    public void AScaledPlateReadsAsANameOnTheTileNotTooSmall()
+    {
+        const string json = """
+            {"coreEpoch":"c","schemaVersion":1,"templates":[],"instances":[{"instanceId":"playlist-tile-names-1","revision":1,"programRevision":1,
+            "visibility":"on-air","tile":{"compactTemplateId":"minimal-line-tile-name-compact","compactTemplateVersion":1,"state":"shown","variant":"compact-scaled",
+            "drawn":true,"asideFor":"","scale":0.6015625}}]}
+            """;
+        var state = System.Text.Json.JsonSerializer.Deserialize<NativeGraphicsState>(json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        var tile = state.Instances.Single().Tile!;
+        Assert.Equal(("shown", "compact-scaled", true), (tile.State, tile.Variant, tile.Drawn));
+        Assert.Equal(0.6015625, tile.Scale);
+        Assert.Equal("", GraphicsTileNames.TileStateText(tile.State));
+        var person = new GraphicsShotPerson("zoom:ada", "Ada", "", "sources", tile.State, true, null, false, []);
+        Assert.Equal(GraphicsShotPeople.NameOnTile, GraphicsShotPeople.StateText(person));
+        Assert.NotEqual(GraphicsOperateWords.TileTooSmall, GraphicsShotPeople.StateText(person));
+        // A plate with no scale field (an older core, or full/compact) reads scale 1.
+        Assert.Equal(1, (tile with { Scale = 1 }).Scale);
+    }
 }

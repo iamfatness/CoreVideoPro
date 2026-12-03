@@ -397,6 +397,9 @@ public sealed record NativeGraphicsTile(string CompactTemplateId, int CompactTem
 {
     /// <summary>Solo names ruling S10: the instance id a "lower-third" plate steps aside for ("" otherwise).</summary>
     [System.Text.Json.Serialization.JsonPropertyName("asideFor")] public string AsideFor { get; init; } = "";
+    /// <summary>Round 2 (owner defect 2026-12-02): how much a "compact-scaled" plate was shrunk to fit a narrow tile (1 otherwise; the
+    /// core sends it only for a scaled plate).</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("scale")] public double Scale { get; init; } = 1;
 }
 
 public sealed record NativeGraphicsInstance

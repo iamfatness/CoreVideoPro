@@ -688,8 +688,8 @@ TEST(GraphicsTileNames, TileBelow90GetsNoPlate) {
   const auto placed = placeIn(px(0, 0, 300, 89));
   EXPECT_EQ(TileVariant::None, placed.variant);
   EXPECT_EQ("too-small", placed.state);
-  // Tall enough, but too narrow for the compact plate either.
-  EXPECT_EQ(TileVariant::None, placeIn(px(0, 0, 420, 300)).variant);
+  // Tall enough, but too narrow for the compact plate at its designed size: round 2 (owner defect 2026-12-02) shrinks it to fit.
+  EXPECT_EQ(TileVariant::CompactScaled, placeIn(px(0, 0, 420, 300)).variant);
 }
 
 TEST(GraphicsTileNames, PackAnchorLowerCenterCentresThePlate) {
@@ -808,13 +808,13 @@ TEST(GraphicsTileNames, ProgramDrawsTheCompactPlateInASixteenUpTileAndNothingInA
       video("tile:46", "46", px(0, 540, 960, 540))});
   EXPECT_TRUE(platesIn(plan).empty());
   // A one-up (a host plus a small picture-in-picture) is a solo shot since solo names (2026-11-30): one full plate in the
-  // frame's lower third, never inside the host's picture. Ada as a 300 x 160 picture-in-picture over a full-frame share: her
-  // tile is too narrow for even the compact plate (S13 names a picture-in-picture inside it when it fits), so nothing.
+  // frame's lower third, never inside the host's picture. Ada as a 120 x 160 picture-in-picture over a full-frame share: her
+  // tile is too narrow for even the compact plate shrunk to its 16 px name floor (round 2: 300 px wide now shrinks to fit), so nothing.
   plan = programWith(state, {video("route:44", "44", px(0, 0, 1280, 720)), video("route:45", "45", px(1600, 980, 300, 80))});
   ASSERT_EQ(1u, platesIn(plan).size());
   EXPECT_EQ("test-tile-full", templateOf(*platesIn(plan)[0]));
   EXPECT_TRUE(platesIn(plan)[0]->graphicsTileLayerId.empty());
-  plan = programWith(state, {video("route:share", "46", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1600, 900, 300, 160))});
+  plan = programWith(state, {video("route:share", "46", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1600, 900, 120, 160))});
   EXPECT_TRUE(platesIn(plan).empty());
   // A full-canvas layer of the person is a background, not a tile; behind two picture-in-picture guests it is the main picture,
   // so the host gets the solo plate in the frame's lower third (S13; P4 drew nothing).
@@ -1087,13 +1087,13 @@ CompositorRenderPlan appended(const GraphicsInstances& state, const CompositorRe
   return plan;
 }
 // Ada (44) beside 45: a multi-up. Without Ada: 45 beside 46. A one-up where Ada is not the main picture (solo names,
-// 2026-11-30: a host who fills the frame is a solo shot and gets a plate): Ada's 300 x 160 picture-in-picture over a full-frame
-// share, too narrow for the compact plate ("too-small").
+// 2026-11-30: a host who fills the frame is a solo shot and gets a plate): Ada's 120 x 160 picture-in-picture over a full-frame
+// share, too narrow for the compact plate even shrunk to its 16 px name floor (round 2) ("too-small").
 const auto kAdaTile = px(960, 0, 960, 540);
 CompositorRenderPlan withAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:44", "44", kAdaTile)}); }
 // Ada's old spot stays empty (another tile moving in would end her fade).
 CompositorRenderPlan withoutAda() { return planOf({video("tile:45", "45", px(0, 0, 960, 540)), video("tile:46", "46", px(0, 540, 960, 540))}); }
-CompositorRenderPlan oneUp() { return planOf({video("route:share", "45", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1600, 900, 300, 160))}); }
+CompositorRenderPlan oneUp() { return planOf({video("route:share", "45", {0, 0, 1, 1}, "screen-share"), video("route:44", "44", px(1600, 900, 120, 160))}); }
 const Json& tileOfRow(const GraphicsInstances& state, const std::string& id) { return *rowFor(state, id).get("tile"); }
 // The compositor's first composition of a plate: its entrance starts.
 void composed(GraphicsInstances& state, const std::string& id) {
@@ -2696,4 +2696,144 @@ TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
   std::printf("[catalog-summary-bench] rows=%zu summaryBytes=%zu summaryStringifyUs=%.1f snapshotBytes=%zu snapshotStringifyUs=%.1f fetchPageBytes=%zu fetchPageCopyUs=%.1f fetchPageStringifyUs=%.1f (mean of %d)\n",
       rows, templateBytes, templatesUs / runs, snapshotBytes, wholeUs / runs, fetchBytes, fetchCopyUs / runs, fetchStringifyUs / runs, runs);
   EXPECT_LT(templateBytes, 8u * 1024u) << "catalog contribution to every reply";
+}
+
+// ---- Round 2 (owner defect 2026-12-02): plates shrink to fit narrow tiles ----
+// Coordinator ruling: when neither full nor compact fits a tile's width at its designed size, the compact plate is scaled uniformly so
+// its width plus 2 x inset fits, while the scaled name text stays at least 16 px tall (the compact design's name font size x scale;
+// plate height x scale >= 24 px when no name layer is known) and the tile is at least 90 px tall. Never stretched or upscaled.
+namespace {
+// The owner's CoreVideo Tiles 2: 8 people, 9:16 tiles, gutter 1.23 %, margin 4.32 % on a 1920x1080 canvas. The same grid as
+// DynamicGalleryLayoutService.BuildRects (the shell's Tiles layout): the best of every column count by tile area.
+std::vector<CompositorLayerRect> ownerWall() {
+  const double canvas = 16.0 / 9.0, tileAspect = 9.0 / 16.0, gutterY = 0.0123, marginY = 0.0432;
+  const double gutterX = gutterY / canvas, marginX = marginY / canvas;
+  const int count = 8;
+  int bestColumns = 1, bestRows = count; double bestW = 0, bestH = 0;
+  for (int columns = 1; columns <= count; ++columns) {
+    const int rows = (count + columns - 1) / columns;
+    const double aw = 1 - 2 * marginX - (columns - 1) * gutterX, ah = 1 - 2 * marginY - (rows - 1) * gutterY;
+    const double w = std::min(aw / columns, (ah / rows) * tileAspect / canvas), h = w * canvas / tileAspect;
+    if (w * h > bestW * bestH + 1e-7) { bestColumns = columns; bestRows = rows; bestW = w; bestH = h; }
+  }
+  std::vector<CompositorLayerRect> rects;
+  const double gridH = bestRows * bestH + (bestRows - 1) * gutterY, top = (1 - gridH) / 2;
+  for (int row = 0; row < bestRows; ++row) {
+    const int inRow = std::min(bestColumns, count - row * bestColumns);
+    const double rowW = inRow * bestW + (inRow - 1) * gutterX, left = (1 - rowW) / 2;
+    for (int column = 0; column < inRow; ++column)
+      rects.push_back({float(left + column * (bestW + gutterX)), float(top + row * (bestH + gutterY)), float(bestW), float(bestH)});
+  }
+  return rects;
+}
+// The shipped minimal-line plates (the owner's pack: the fallback): full 560 x 84, compact 400 x 52 with a 32 px name.
+const TilePlateSize kPackFull{560, 84};
+const TilePlateSize kPackCompact{400, 52};
+constexpr double kPackCompactNamePx = 32;
+TilePlacement placePack(const CompositorLayerRect& tile, double namePx = kPackCompactNamePx) {
+  return corevideo::graphics::placeTileName(tile, kAspect, kPackFull, kPackCompact, anchorAt("lower-left", 16, -16), 0, namePx);
+}
+}  // namespace
+
+TEST(GraphicsTileNames, TheOwnersWallGetsEightScaledPlates) {
+  const auto wall = ownerWall();
+  ASSERT_EQ(8u, wall.size());
+  for (const auto& tile : wall) {
+    const double tileW = double(tile.width) * 1920.0;
+    EXPECT_NEAR(273.77, tileW, 0.05);  // 4 x 2 (the owner estimated 199 px for one row of 8; the grid picks two rows of 4)
+    const auto placed = placePack(tile);
+    ASSERT_EQ(TileVariant::CompactScaled, placed.variant) << "tile " << tileW << " px";
+    EXPECT_EQ("shown", placed.state);
+    EXPECT_LT(placed.scale, 1.0);
+    EXPECT_GE(placed.scale * kPackCompactNamePx, corevideo::graphics::kTileNameScaledMinTextPx);
+    // Uniform: width and height together, the width plus both insets inside the tile, anchored lower-left as today.
+    EXPECT_NEAR(placed.rect.width * 1920.0 / (400.0 * placed.scale), 1.0, 1e-4);
+    EXPECT_NEAR(placed.rect.height * 1080.0 / (52.0 * placed.scale), 1.0, 1e-4);
+    EXPECT_LE(placed.rect.width * 1920.0 + 32.0, tileW + 1e-3);
+    EXPECT_NEAR(tile.x + 16. / 1920., placed.rect.x, 1e-6);
+    EXPECT_NEAR(tile.y + tile.height - 16. / 1080., placed.rect.y + placed.rect.height, 1e-6);
+    EXPECT_TRUE(inside(placed.rect, tile));
+  }
+  // The scale is quantized down to 1/256 (one raster per wall geometry, never one per float wobble): 241.77 / 400 -> 154 / 256.
+  EXPECT_NEAR(154.0 / 256.0, placePack(wall[0]).scale, 1e-12);
+  EXPECT_STREQ("compact-scaled", corevideo::graphics::tileVariantName(TileVariant::CompactScaled));
+}
+
+TEST(GraphicsTileNames, BelowTheTextFloorOrTheHeightFloorItStaysTooSmall) {
+  // 120 px wide: (120 - 32) / 400 = 0.22, a 32 px name becomes 7 px: under the 16 px floor.
+  const auto narrow = placePack(px(0, 0, 120, 400));
+  EXPECT_EQ(TileVariant::None, narrow.variant);
+  EXPECT_EQ("too-small", narrow.state);
+  // 200 px wide: 0.42 x 32 = 13.4 px, still under the floor (a design with a 40 px name would pass).
+  EXPECT_EQ(TileVariant::None, placePack(px(0, 0, 200, 400)).variant);
+  EXPECT_EQ(TileVariant::CompactScaled, placePack(px(0, 0, 200, 400), 40).variant);
+  // Wide enough to scale, but under 90 px tall: none, as before.
+  EXPECT_EQ(TileVariant::None, placePack(px(0, 0, 300, 89)).variant);
+  // No identifiable name layer (0): the plate height x scale must reach 24 px. 300 px: 0.67 x 52 = 34.8 px passes; 150 px:
+  // 0.295 x 52 = 15.3 px does not.
+  EXPECT_EQ(TileVariant::CompactScaled, placePack(px(0, 0, 300, 400), 0).variant);
+  EXPECT_EQ(TileVariant::None, placePack(px(0, 0, 150, 400), 0).variant);
+}
+
+TEST(GraphicsTileNames, FullAndCompactKeepPriorityAndAreNeverUpscaled) {
+  const auto full = placePack(px(0, 0, 960, 540));
+  EXPECT_EQ(TileVariant::Full, full.variant);
+  EXPECT_NEAR(1.0, full.scale, 1e-12);
+  EXPECT_NEAR(560. / 1920., full.rect.width, 1e-6);
+  const auto compact = placePack(px(0, 0, 480, 270));
+  EXPECT_EQ(TileVariant::Compact, compact.variant);
+  EXPECT_NEAR(1.0, compact.scale, 1e-12);
+  EXPECT_NEAR(400. / 1920., compact.rect.width, 1e-6);
+  // Exactly fitting at the designed size is compact, not scaled (the boundary is on the larger side).
+  EXPECT_EQ(TileVariant::Compact, placePack(px(0, 0, 432, 170)).variant);
+}
+
+TEST(GraphicsTileNames, AScaledPlateDrawsItsOwnRasterPreparedOnceAndReused) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(plateOnProgram(state));
+  // Ada's camera in one tile of the owner's wall (the other seven are people without plates here).
+  const auto wall = ownerWall();
+  std::vector<CompositorRenderPlanLayer> layers;
+  for (size_t i = 0; i < wall.size(); ++i) layers.push_back(video("tile:" + std::to_string(44 + i), std::to_string(44 + i), wall[i]));
+  state.observeTiles(planOf(layers), nullptr);
+  EXPECT_EQ("shown", tileOfRow(state, "plate-a").getString("state"));
+  EXPECT_EQ("compact-scaled", tileOfRow(state, "plate-a").getString("variant"));
+  EXPECT_GT(tileOfRow(state, "plate-a").getNumber("scale"), 0.0);
+  auto plan = programWith(state, layers);
+  auto plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  const auto* plate = plates[0];
+  EXPECT_EQ("test-tile-compact", templateOf(*plate));
+  EXPECT_TRUE(inside(plate->rect, wall[0]));
+  // Drawn at the scaled size (the compact is 400 x 56 at the reference), with its own content identity, so its raster is its own.
+  EXPECT_LT(plate->rect.width * 1920.0, 400.0);
+  EXPECT_NEAR(plate->rect.width * 1920.0 / 400.0, plate->rect.height * 1080.0 / 56.0, 1e-3);
+  const auto scaledHash = plate->overlay.graphicsContentHash;
+  ASSERT_TRUE(plate->overlay.hasGraphicsContentHash);
+  EXPECT_EQ(nullptr, plate->graphicsPreparedResource) << "nothing prepared yet at this size";
+  // The compositor prepares it once and reports it ready (the draw path's fact): the instance keeps that resource.
+  ProgramFrame frame;
+  auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+  resource->native = std::make_shared<int>(1); resource->contentHash = scaledHash; resource->hasContentHash = true;
+  frame.graphicsFacts.push_back({"plate-a", uint64_t(rev(state, "plate-a")), "ready", "", resource});
+  const auto before = state.snapshot().stringify();
+  state.observe(frame);
+  // Adopting the scaled raster is internal: no preparation failure, no snapshot change.
+  EXPECT_EQ("ready", rowFor(state, "plate-a").getString("preparation"));
+  EXPECT_EQ(before, state.snapshot().stringify());
+  // Every later frame draws that same resource and the same content identity: one preparation, reused.
+  for (int i = 0; i < 5; ++i) {
+    plan = programWith(state, layers);
+    plates = platesIn(plan);
+    ASSERT_EQ(1u, plates.size());
+    EXPECT_EQ(resource, plates[0]->graphicsPreparedResource) << "frame " << i;
+    EXPECT_EQ(scaledHash, plates[0]->overlay.graphicsContentHash);
+    EXPECT_EQ(plate->rect.width, plates[0]->rect.width);
+  }
+  // A wide tile goes back to the designed copies and their resources.
+  plan = programWith(state, {video("tile:44", "44", px(0, 0, 960, 540)), video("tile:45", "45", px(960, 0, 960, 540))});
+  plates = platesIn(plan);
+  ASSERT_EQ(1u, plates.size());
+  EXPECT_EQ("test-tile-full", templateOf(*plates[0]));
+  EXPECT_NE(scaledHash, plates[0]->overlay.graphicsContentHash);
 }

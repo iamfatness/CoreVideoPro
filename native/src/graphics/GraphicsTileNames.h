@@ -78,12 +78,22 @@ inline constexpr double kTileNamePxEpsilon = 1e-3;
 
 // A plate's prepared size at the 1080-line reference.
 struct TilePlateSize { double widthPx = 0, heightPx = 0; };
-enum class TileVariant { None, Full, Compact };
+// CompactScaled (round 2, owner defect 2026-12-02): the compact plate shrunk uniformly to fit a narrow tile (TilePlacement::scale).
+enum class TileVariant { None, Full, Compact, CompactScaled };
 inline const char* tileVariantName(TileVariant variant) {
-  return variant == TileVariant::Full ? "full" : variant == TileVariant::Compact ? "compact" : "";
+  return variant == TileVariant::Full ? "full" : variant == TileVariant::Compact ? "compact"
+       : variant == TileVariant::CompactScaled ? "compact-scaled" : "";
 }
+// Round 2 floors for a scaled compact plate, at the 1080-line reference: the scaled name text (the compact design's name font
+// size x scale) at least kTileNameScaledMinTextPx, or, for a design with no identifiable name text layer, the scaled plate height
+// at least kTileNameScaledMinPlatePx.
+inline constexpr double kTileNameScaledMinTextPx = 16.0;
+inline constexpr double kTileNameScaledMinPlatePx = 24.0;
+// A scale is quantized down to this step, so one wall geometry is one raster (never one per float wobble).
+inline constexpr double kTileNameScaleStep = 256.0;
 struct TilePlacement {
   TileVariant variant = TileVariant::None;
+  double scale = 1.0;  // < 1 only for CompactScaled
   modules::CompositorLayerRect rect{0.f, 0.f, 0.f, 0.f};
   std::string state;  // "shown" or "too-small"
 };
@@ -277,6 +287,12 @@ inline bool tileNameAnchorLower(const std::string& anchor) { return anchor.find(
 // - Variant: full when the tile is at least 180 px tall and the full width
 //   plus 2 x inset fits the tile width; else compact when the tile is at
 //   least 90 px tall and the compact width plus 2 x inset fits (ruling 1);
+//   else (round 2, owner defect 2026-12-02) compact-scaled: the compact plate
+//   shrunk uniformly (scale quantized down to 1/kTileNameScaleStep) so its
+//   width plus 2 x inset fits, only while the tile is at least 90 px tall and
+//   the scaled name text (compactNameTextPx x scale) stays at least
+//   kTileNameScaledMinTextPx, or, with no known name text (0), the scaled
+//   plate height stays at least kTileNameScaledMinPlatePx; never upscaled;
 //   else none ("too-small").
 // - Inset per axis: max(16, |anchor.x| or |anchor.y|, decorationInsetPx).
 // - The rect is widthPx/(1080*aspect) by heightPx/1080, at anchor.anchor
@@ -285,7 +301,8 @@ inline bool tileNameAnchorLower(const std::string& anchor) { return anchor.find(
 // the caller (GraphicsInstances::append) as the plate's own hard clip, so the
 // prepared raster is never resized.
 inline TilePlacement placeTileName(const modules::CompositorLayerRect& tile, double canvasAspect, TilePlateSize full,
-                                   TilePlateSize compact, const GraphicsPlacement& anchor, double decorationInsetPx) {
+                                   TilePlateSize compact, const GraphicsPlacement& anchor, double decorationInsetPx,
+                                   double compactNameTextPx = 0.0) {
   TilePlacement out;
   out.state = "too-small";
   if (!std::isfinite(canvasAspect) || !(canvasAspect > 0.0) || !std::isfinite(tile.x) || !std::isfinite(tile.y) ||
@@ -307,6 +324,16 @@ inline TilePlacement placeTileName(const modules::CompositorLayerRect& tile, dou
   } else if (tileH + kTileNamePxEpsilon >= kTileNameHardMinimumPx && fits(compact)) {
     out.variant = TileVariant::Compact;
     size = compact;
+  } else if (tileH + kTileNamePxEpsilon >= kTileNameHardMinimumPx && std::isfinite(compact.widthPx) && std::isfinite(compact.heightPx) &&
+             compact.widthPx > 0.0 && compact.heightPx > 0.0) {
+    const double scale = std::floor((tileW - 2.0 * insetX) / compact.widthPx * kTileNameScaleStep) / kTileNameScaleStep;
+    const bool named = std::isfinite(compactNameTextPx) && compactNameTextPx > 0.0;
+    const double text = named ? compactNameTextPx * scale : compact.heightPx * scale;
+    const double floorPx = named ? kTileNameScaledMinTextPx : kTileNameScaledMinPlatePx;
+    if (!(scale > 0.0 && scale < 1.0) || text + kTileNamePxEpsilon < floorPx) return out;
+    out.variant = TileVariant::CompactScaled;
+    out.scale = scale;
+    size = {compact.widthPx * scale, compact.heightPx * scale};
   } else {
     return out;
   }

@@ -1,4 +1,8 @@
 #include "graphics/GraphicsInstances.h"
+#include "graphics/GraphicsTemplate.h"
+#include "modules/Sha256.h"
+
+#include <cstdio>
 
 #include <algorithm>
 #include <cmath>
@@ -46,10 +50,44 @@ GraphicsInstances::PlatePlacement GraphicsInstances::placePlate(const Revision& 
   const auto sizeOf = [&](const modules::CompositorLayerRect& r) {
     return TilePlateSize{double(r.width) * kTileNameReferenceLines * aspect, double(r.height) * kTileNameReferenceLines};
   };
+  // Round 2: the name text floor is judged at the plate's own Size (placement scale), like its width.
+  const double placementScale = revision.compact->placement ? revision.compact->placement->scale : 1.0;
   out.placement = placeTileName(tile.rect, aspect, sizeOf(fullRect), sizeOf(compactRect), *out.anchor,
-                                tileNameDecorationInsetPx(tile, height));
+                                tileNameDecorationInsetPx(tile, height), revision.compact->nameTextPx * placementScale);
   out.size = out.placement.variant == TileVariant::Compact ? compactRect : fullRect;
+  if (out.placement.variant == TileVariant::CompactScaled) {
+    out.size = compactRect;
+    out.size.width = float(double(compactRect.width) * out.placement.scale);
+    out.size.height = float(double(compactRect.height) * out.placement.scale);
+  }
   return out;
+}
+
+const GraphicsInstances::ScaledCompact& GraphicsInstances::scaledCompact(const Instance& instance, const Revision& compact, double scale) {
+  for (const auto& entry : instance.scaledCompacts)
+    if (entry.revision && entry.scale == scale && entry.base == compact.contentHash) return entry;
+  // Built only when the base copy or the scale changes (a new wall geometry, an edit): the copy with its placement scaled and
+  // its own content identity, so the compositor prepares one raster at the scaled size and the cache keeps it.
+  auto copy = std::make_shared<Revision>(compact);
+  GraphicsPlacement placement = compact.placement ? *compact.placement : fallbackPlacement();
+  placement.scale *= scale;
+  copy->placement = placement;
+  if (compact.templateInput) {
+    auto input = std::make_shared<GraphicsTemplateInput>(*compact.templateInput);
+    input->placement = placement;
+    input->resolvedDraft.reset();
+    copy->templateInput = std::move(input);
+  }
+  char suffix[48];
+  const int length = std::snprintf(suffix, sizeof(suffix), "scaled:%.6f", scale);
+  std::array<uint8_t, 32 + 48> identity{};
+  std::copy(compact.contentHash.begin(), compact.contentHash.end(), identity.begin());
+  std::copy(suffix, suffix + std::max(length, 0), identity.begin() + 32);
+  copy->contentHash = modules::hashing::sha256(identity.data(), 32 + size_t(std::max(length, 0)));
+  auto& slot = instance.scaledCompacts[instance.scaledNext];
+  instance.scaledNext = (instance.scaledNext + 1) % instance.scaledCompacts.size();
+  slot = ScaledCompact{compact.contentHash, scale, std::move(copy), nullptr};
+  return slot;
 }
 
 GraphicsInstances::PlatePlacement GraphicsInstances::placeSoloPlate(const Revision& revision, int width, int height) {
@@ -116,6 +154,7 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
         : instance.draft->compact ? instance.draft.get() : nullptr;
     std::string_view state = "not-bound";
     TileVariant variant = TileVariant::None;
+    double scale = 1.0;
     modules::CompositorLayerRect rect{};
     PersonTile person;
     bool solo = false;
@@ -138,10 +177,11 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
         else {
           state = "shown";
           variant = placed.placement.variant;
+          scale = placed.placement.scale;
           rect = {placed.placement.rect.x, placed.placement.rect.y, placed.size.width, placed.size.height};
           // No double names (S7, S10): a Lower third for this person, or one over a solo plate's spot.
           aside = stepsAsideFor(*revision, solo, rect, plan.width, plan.height, now);
-          if (!aside.empty()) { state = "lower-third"; variant = TileVariant::None; solo = false; }
+          if (!aside.empty()) { state = "lower-third"; variant = TileVariant::None; scale = 1.0; solo = false; }
         }
       }
     }
@@ -184,11 +224,13 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
     if (present && wasPresent && !cut && solo != tile.lastSolo && tile.lastVariant != TileVariant::None) {
       tile.moveMs = now;
       tile.moveFromRect = tile.lastRect; tile.moveFromVariant = tile.lastVariant; tile.moveFromSolo = tile.lastSolo;
+      tile.moveFromScale = tile.lastScale;
       tile.moveFromTileRect = tile.lastTileRect; tile.moveFromHasClip = tile.lastHasClip; tile.moveFromClip = tile.lastClip;
     }
     if (present) {
       tile.lastRect = rect;
       tile.lastVariant = variant;
+      tile.lastScale = scale;
       // Hidden by a stall: nothing on screen, so a leave has nothing to fade.
       tile.lastOpacity = stalled ? 0.0 : std::clamp(person.opacity, 0.0, 1.0);
       tile.lastTileRect = person.layer->rect;
@@ -198,7 +240,8 @@ void GraphicsInstances::observeTiles(const modules::CompositorRenderPlan& plan, 
     }
     tile.observedCut = cutSequence_;
     const bool drawn = tileDrawn(instance, now);
-    if (tile.state != state || tile.variant != variant || tile.drawn != drawn || tile.asideFor != aside) {
+    if (tile.state != state || tile.variant != variant || tile.scale != scale || tile.drawn != drawn || tile.asideFor != aside) {
+      tile.scale = scale;
       if (tile.state != state) tile.state.assign(state.data(), state.size());  // short words: no allocation
       if (tile.asideFor != aside) tile.asideFor.assign(aside.data(), aside.size());  // changes only when a Lower third comes or goes
       tile.variant = variant;

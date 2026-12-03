@@ -1632,10 +1632,23 @@ TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTile
     EXPECT_NEAR(box.top, kHeight - (54 + 84) * sy, 1.5);
   }
   // Ada as a small picture-in-picture over a full-frame share is not the main picture, and her 384 x 216 picture is too narrow
-  // for even the compact plate (S13 would name her inside a wider one): nothing.
+  // for the compact plate at its designed size (S13 names her inside it). Round 2 (owner defect 2026-12-02): the compact plate
+  // shrinks to fit: (384 - 32) / 396 -> 227/256, its 24 px name at 21.3 px. Drawn once its own raster is ready, inside her picture.
   auto share = layerFor("route:share", "46", {0, 0, 1, 1}); share.kind = "screen-share";
   const auto pip = planOf({share, layerFor("route:44", "44", {.75f, .75f, .2f, .2f})});
-  EXPECT_TRUE(render(pip).first == bare(pip)) << "a plate drew on a picture-in-picture over a share";
+  {
+    Box box;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (box.count == 0 && std::chrono::steady_clock::now() < until) {
+      box = changed(render(pip).first, bare(pip));
+      if (box.count == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_GT(box.count, 0) << "the shrunk compact plate never reached Program on the picture-in-picture";
+    const double scaledW = 396.0 * 227.0 / 256.0;
+    EXPECT_NEAR(box.left, .75 * kWidth + 16 * sx, 1.5);
+    EXPECT_NEAR(box.right + 1, .75 * kWidth + (16 + scaledW) * sx, 1.5);
+    EXPECT_NEAR(box.bottom + 1, .95 * kHeight - 16 * sy, 1.5);
+  }
   // The animating wall: Ada's member moves from x 0.0 to 0.5. The plan carries
   // the target, append() places against it, and the wall animation moves the
   // plate with the sampled tile at its prepared size (MediaCore's order).
@@ -1675,6 +1688,151 @@ TEST(GraphicsCompositionPixel, TilePlatesDrawFullCompactOrNothingInsideTheirTile
   ASSERT_GT(box.count, 0) << "the plate vanished while its tile moved";
   EXPECT_NEAR(box.left, tile->rect.x * kWidth + 16 * sx, 1.5);
   EXPECT_NEAR(box.right + 1, tile->rect.x * kWidth + (16 + 558) * sx, 1.5);
+}
+
+// Round 2 (owner defect 2026-12-02): the owner's CoreVideo Tiles 2 (8 people, 9:16, gutter 1.23 %, margin 4.32 %) on real
+// Program pixels. The grid is two rows of four 273.8 x 486.7 px tiles; neither the full (560 x 84) nor the compact (400 x 52, a
+// 32 px name, the minimal-line shape) plate fits a tile's width, so the compact plate is drawn shrunk to fit at 154/256: a
+// 240.6 x 31.3 px plate at 16 px from the tile's left and bottom edges, in every one of the eight tiles.
+TEST(GraphicsCompositionPixel, TheOwnersNarrowWallDrawsAShrunkPlateInEveryTile) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "owner-wall-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  const auto plateTemplate = [](const std::string& id, const std::string& tileName, int width, int height, int fontSize, bool title) {
+    std::string fields = R"([{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128})";
+    if (title) fields += R"(,{"id":"title","type":"string","default":"","bindable":true,"maxLength":128})";
+    fields += "]";
+    const auto w = std::to_string(width), h = std::to_string(height);
+    return R"({"schemaVersion":1,"templateId":")" + id + R"(","templateVersion":1,"name":")" + id +
+        R"(","family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":)" + w + R"(,"height":)" + h +
+        R"(},"metadata":{"tileName":")" + tileName + R"("},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],"fields":)" + fields +
+        R"(,"layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":)" + w + R"(,"height":)" + h + R"(,"fill":{"token":"brand.primary"}},)" +
+        R"({"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":4,"width":)" + std::to_string(width - 24) +
+        R"(,"height":44,"font":{"token":"brand.fontBody"},"fontWeight":600,"fontSize":)" + std::to_string(fontSize) +
+        R"(,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],)" +
+        R"("animations":{"in":{"type":"fade","durationMs":100,"easing":"ease-out"},"out":{"type":"fade","durationMs":100,"easing":"ease-in"}},"defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+  };
+  const auto installed = [&](const std::string& id) {
+    const auto& rows = graphics.snapshot().get("templates")->asArray();
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.getString("templateId") == id; });
+  };
+  for (const auto& [id, tileName, width, height, fontSize, title] :
+       {std::tuple{std::string("owner-tile-full"), std::string("full"), 560, 84, 28, true},
+        std::tuple{std::string("owner-tile-compact"), std::string("compact"), 400, 52, 32, false}}) {
+    ASSERT_TRUE(command("graphics-template-install", "installer", {{"manifest", plateTemplate(id, tileName, width, height, fontSize, title)}}))
+        << graphics.snapshot().get("lastResult")->stringify();
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!installed(id) && std::chrono::steady_clock::now() < limit) { graphics.observe({}); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    ASSERT_TRUE(installed(id)) << id;
+  }
+  constexpr int kWidth = 320, kHeight = 180;
+  // The shell's Tiles grid (DynamicGalleryLayoutService.BuildRects) for the owner's wall.
+  std::vector<CompositorLayerRect> wall;
+  {
+    const double canvas = 16.0 / 9.0, tileAspect = 9.0 / 16.0, gutterY = 0.0123, marginY = 0.0432;
+    const double gutterX = gutterY / canvas, marginX = marginY / canvas;
+    int bestColumns = 1, bestRows = 8; double bestW = 0, bestH = 0;
+    for (int columns = 1; columns <= 8; ++columns) {
+      const int rows = (8 + columns - 1) / columns;
+      const double aw = 1 - 2 * marginX - (columns - 1) * gutterX, ah = 1 - 2 * marginY - (rows - 1) * gutterY;
+      const double w = std::min(aw / columns, (ah / rows) * tileAspect / canvas), h = w * canvas / tileAspect;
+      if (w * h > bestW * bestH + 1e-7) { bestColumns = columns; bestRows = rows; bestW = w; bestH = h; }
+    }
+    const double gridH = bestRows * bestH + (bestRows - 1) * gutterY, top = (1 - gridH) / 2;
+    for (int row = 0; row < bestRows; ++row) {
+      const int inRow = std::min(bestColumns, 8 - row * bestColumns);
+      const double rowW = inRow * bestW + (inRow - 1) * gutterX, left = (1 - rowW) / 2;
+      for (int column = 0; column < inRow; ++column)
+        wall.push_back({float(left + column * (bestW + gutterX)), float(top + row * (bestH + gutterY)), float(bestW), float(bestH)});
+    }
+  }
+  ASSERT_EQ(8u, wall.size());
+  ASSERT_TRUE(std::abs(wall[0].width * 1920.0 - 273.77) < 0.05) << wall[0].width * 1920.0;
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none";
+    return layer;
+  };
+  // Ada in tile `at`; seven other people in the rest (no plates for them here).
+  const auto wallWithAdaAt = [&](size_t at) {
+    CompositorRenderPlan plan; plan.width = kWidth; plan.height = kHeight;
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    plan.layers.push_back(background);
+    int other = 45;
+    for (size_t i = 0; i < wall.size(); ++i)
+      plan.layers.push_back(i == at ? layerFor("tile:44", "44", wall[i]) : layerFor("tile:" + std::to_string(other), std::to_string(other++), wall[i]));
+    return plan;
+  };
+  const auto render = [&](const CompositorRenderPlan& base) {
+    auto plan = base; graphics.append(plan, false, {video});
+    auto frame = compositor->render(plan, {video}); graphics.observe(frame); graphics.observeTiles(plan, nullptr);
+    return frame.preview.bgra;
+  };
+  const auto bare = [&](const CompositorRenderPlan& plan) { return compositor->render(plan, {video}).preview.bgra; };
+  const auto row = [&]() -> const Json& { return graphics.snapshot().get("instances")->asArray().front(); };
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  ASSERT_TRUE(command("graphics-instance-create", "plate-a", {{"templateId", "owner-tile-full"}, {"templateVersion", 1}, {"scope", "global"},
+      {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding},
+      {"fields", Json::Object{{"name", "Ada"}, {"title", "Host"}}},
+      {"tile", Json::Object{{"compactTemplateId", "owner-tile-compact"}, {"compactTemplateVersion", 1}}}}))
+      << graphics.snapshot().get("lastResult")->stringify();
+  ASSERT_TRUE(command("graphics-instance-trigger", "plate-a", {{"action", "show"}}));
+  struct Box { int left = kWidth, top = kHeight, right = -1, bottom = -1, count = 0; };
+  const auto changed = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    Box box;
+    if (a.size() != b.size()) return box;
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+      const size_t i = (size_t(y) * kWidth + x) * 4;
+      if (std::abs(int(a[i]) - b[i]) + std::abs(int(a[i + 1]) - b[i + 1]) + std::abs(int(a[i + 2]) - b[i + 2]) <= 6) continue;
+      box.left = std::min(box.left, x); box.right = std::max(box.right, x);
+      box.top = std::min(box.top, y); box.bottom = std::max(box.bottom, y); ++box.count;
+    }
+    return box;
+  };
+  const double sx = kWidth / 1920.0, sy = kHeight / 1080.0, scale = 154.0 / 256.0;
+  for (size_t at = 0; at < wall.size(); ++at) {
+    const auto plan = wallWithAdaAt(at);
+    const auto& tile = wall[at];
+    Box box;
+    // Until the scaled raster is prepared (once) and the entrance has settled.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < until) {
+      box = changed(render(plan), bare(plan));
+      if (box.count > 0 && row().getNumber("firstDrawSubmittedFrame") > 0) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (std::chrono::steady_clock::now() < settleBy) { render(plan); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    box = changed(render(plan), bare(plan));
+    ASSERT_GT(box.count, 0) << "no plate pixels in tile " << at;
+    EXPECT_EQ("compact-scaled", row().get("tile")->getString("variant")) << at;
+    EXPECT_NEAR(scale, row().get("tile")->getNumber("scale"), 1e-9) << at;
+    // At this 320 x 180 readback the raster is sized by its rounded pixel height (5 px for 31.3 reference px), and its width
+    // follows the plate's aspect; at 1080 lines it is the exact 240.6 x 31.3.
+    const double plateH = std::round(52 * scale * sy), plateW = plateH * 400.0 / 52.0;
+    EXPECT_NEAR(box.left, tile.x * kWidth + 16 * sx, 1.5) << at << " left " << box.left;
+    EXPECT_NEAR(box.right + 1, tile.x * kWidth + 16 * sx + plateW, 1.5) << at << " right " << box.right;
+    EXPECT_NEAR(box.bottom + 1, (tile.y + tile.height) * kHeight - 16 * sy, 1.5) << at;
+    EXPECT_NEAR(box.top, (tile.y + tile.height) * kHeight - 16 * sy - plateH, 1.5) << at;
+  }
 }
 
 // P4 Task 3 fix round 1: Take transitions on real Program pixels. In a fade
