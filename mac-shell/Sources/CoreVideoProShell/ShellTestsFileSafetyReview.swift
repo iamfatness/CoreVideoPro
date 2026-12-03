@@ -20,6 +20,9 @@ extension ShellTests {
             ("file-safety/review/restore-refuses-an-unusable-backup", testRestoreRefusesAnUnusableBackup),
             ("file-safety/review/prune-ignores-a-wrong-clock", testPruneIgnoresAWrongClock),
             ("file-safety/review/prune-keeps-this-sessions-before-restore-sets", testPruneKeepsThisSessionsBeforeRestoreSets),
+            ("file-safety/review/failed-save-is-not-marked-saved", testFailedSaveIsNotMarkedSaved),
+            ("file-safety/review/failed-save-asks-at-quit", testFailedSaveAsksAtQuit),
+            ("file-safety/review/failed-grade-save-is-reported", testFailedGradeSaveIsReported),
         ]
     }
 
@@ -230,5 +233,62 @@ extension ShellTests {
         let left = BackupSets.list(tracked: f.files).filter { $0.kind == .beforeRestore }.map(\.id)
         for id in made { expect(left.contains(id), "\(id), made this session, is kept") }
         expectEqual(left.count, 4, "only the earlier session's set beyond the last 3 went")
+    }
+
+    // I3: a failed save (disk full) was recorded as saved, so it was never retried, the
+    // operator was never told, and Save scenes said "Saved HH:mm:ss".
+    @MainActor static func testFailedSaveIsNotMarkedSaved() {
+        let model = AppModel()
+        model.applyRestoredPrefs(ShellPrefs())
+        var diskFull = true
+        model.prefsSaver = { _ in !diskFull }
+        model.joinMeetingId = "unsaved"
+        model.persistPrefsNow()
+        expect(model.lastSavedPrefs.joinMeetingId != "unsaved", "a failed save is not recorded as saved")
+        expect(model.startupFileNotices.contains(AppModel.prefsSaveFailedNotice), "the operator is told")
+        model.saveScenes()
+        expectEqual(model.sceneSaveStatus, AppModel.sceneSaveFailed, "Save scenes says it did not save")
+        model.persistPrefsNow()
+        expectEqual(model.startupFileNotices.filter { $0 == AppModel.prefsSaveFailedNotice }.count, 1, "said once, not stacked")
+        diskFull = false
+        model.autosaveTick()
+        expectEqual(model.lastSavedPrefs.joinMeetingId, "unsaved", "the next autosave retries and succeeds")
+        expect(!model.startupFileNotices.contains(AppModel.prefsSaveFailedNotice), "and the notice goes")
+        // A refusal while a restore holds writes is by design, not a failure to report.
+        diskFull = true; SafeJSONFile.writesSuspended = true
+        defer { SafeJSONFile.writesSuspended = false }
+        model.joinMeetingId = "during restore"
+        model.persistPrefsNow()
+        expect(!model.startupFileNotices.contains(AppModel.prefsSaveFailedNotice), "no failure notice while a restore holds writes")
+    }
+
+    @MainActor static func testFailedSaveAsksAtQuit() {
+        let model = AppModel()
+        model.applyRestoredPrefs(ShellPrefs())
+        model.prefsSaver = { _ in false }
+        var asked = 0, answer = false
+        model.quitUnsavedConfirmForTesting = { asked += 1; return answer }
+        model.joinMeetingId = "unsaved at quit"
+        expect(model.handleQuitRequest() == .terminateCancel, "quitting with unsaved settings asks, and Cancel keeps the app open")
+        expectEqual(asked, 1, "asked once")
+        answer = true
+        expect(model.handleQuitRequest() == .terminateNow, "Quit Anyway quits")
+        model.prefsSaver = { _ in true }; asked = 0
+        expect(model.handleQuitRequest() == .terminateNow, "a quit that saves does not ask")
+        expectEqual(asked, 0, "not asked")
+    }
+
+    @MainActor static func testFailedGradeSaveIsReported() {
+        let blocker = graphicsTempDir() + "/not-a-folder"
+        graphicsWrite("x", blocker)                                    // the grades folder cannot be made
+        let store = SourceGradeStore(send: { _ in [:] }, filePath: blocker + "/source-grades.json", saveDelay: 0.01)
+        var results: [Bool] = []
+        store.onSaveResult = { results.append($0) }
+        expect(!store.flush(), "a grades write that fails says so")
+        expect(store.saveFailed, "and is remembered")
+        expectEqual(results, [false], "the model is told (it shows the notice)")
+        let model = AppModel()
+        model.noteSaveResult(false, notice: AppModel.gradesSaveFailedNotice, file: "source-grades.json")
+        expect(model.startupFileNotices.contains(AppModel.gradesSaveFailedNotice), "the grades notice reaches the bar")
     }
 }

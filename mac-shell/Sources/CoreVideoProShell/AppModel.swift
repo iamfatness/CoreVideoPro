@@ -802,8 +802,7 @@ final class AppModel: ObservableObject {
     /// replace it so the harness never writes the operator's Keychain.
     var srtDestinationSaver: (ShellPrefs?, String) -> Bool = { prefs, passphrase in
         StreamKeychain.save(passphrase, account: StreamKeychain.srtPassphraseAccount)
-        prefs?.save()
-        return true
+        return prefs?.save() ?? true
     }
     /// Per-source grades (grading plan Task 5): the only sender of set-source-grade.
     /// Harness-only: the saved-grade file the NEXT AppModel() uses (nil → SourceGradeFile.path),
@@ -866,6 +865,9 @@ final class AppModel: ObservableObject {
             return try await self.gradeRequest(body)
         }, filePath: gradeFilePath)
         store.identityProvider = { [weak self] in self?.gradeIdentity(for: $0) }
+        store.onSaveResult = { [weak self] ok in
+            self?.noteSaveResult(ok, notice: AppModel.gradesSaveFailedNotice, file: "source-grades.json")
+        }
         return store
     }()
     /// Test seams for where the quit prompt is presented (production: nil).
@@ -881,6 +883,13 @@ final class AppModel: ObservableObject {
     private var joinInFlight = false
 
     private(set) var lastSavedPrefs = ShellPrefs()
+    /// Where prefs are written (tests replace it to simulate a full disk). False = not saved.
+    var prefsSaver: (ShellPrefs) -> Bool = { $0.save() }
+    /// Test seam for the "quit with unsaved changes?" question (production: an alert).
+    var quitUnsavedConfirmForTesting: (() -> Bool)?
+    static let prefsSaveFailedNotice = "CoreVideo Pro could not save the scenes and output settings. It keeps trying. Free some disk space or check file access."
+    static let gradesSaveFailedNotice = "CoreVideo Pro could not save the source grades. It keeps trying. Free some disk space or check file access."
+    static let sceneSaveFailed = "Not saved. Free some disk space or check file access, then save again."
     /// True once restorePrefs() ran; persistPrefsNow() refuses before that.
     private var prefsRestored = false
 
@@ -1335,13 +1344,7 @@ final class AppModel: ObservableObject {
         // code" (an error under strict concurrency). The guard makes it a `let`.
         Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in
-                let prefs = self.currentPrefs()
-                if prefs != self.lastSavedPrefs {
-                    prefs.save()
-                    self.lastSavedPrefs = prefs
-                }
-            }
+            Task { @MainActor in self.autosaveTick() }
         }
         let paths = ShellPaths.resolveForLaunch()
         guard let corePath = paths.corePath else {
@@ -1646,8 +1649,45 @@ final class AppModel: ObservableObject {
         guard prefsRestored else { return }
         let prefs = currentPrefs()
         guard prefs != lastSavedPrefs else { return }
-        prefs.save()
-        lastSavedPrefs = prefs
+        savePrefs(prefs)
+    }
+
+    /// The 5 s autosave. A failed save is not recorded as saved, so the next tick retries.
+    func autosaveTick() {
+        let prefs = currentPrefs()
+        if prefs != lastSavedPrefs { savePrefs(prefs) }
+    }
+
+    /// The one place prefs are written. Only a save that succeeded becomes `lastSavedPrefs`;
+    /// a failure (disk full, no access) is told to the operator on the notice bar and retried
+    /// by the autosave. A refusal while a restore holds writes is by design and not reported.
+    @discardableResult
+    func savePrefs(_ prefs: ShellPrefs) -> Bool {
+        let ok = prefsSaver(prefs)
+        if ok { lastSavedPrefs = prefs }
+        noteSaveResult(ok, notice: Self.prefsSaveFailedNotice, file: "shell-preferences.json")
+        return ok
+    }
+
+    func noteSaveResult(_ ok: Bool, notice: String, file: String) {
+        if ok {
+            startupFileNotices.removeAll { $0 == notice }
+        } else if !SafeJSONFile.writesSuspended, !startupFileNotices.contains(notice) {
+            startupFileNotices.append(notice)
+            ShellLog.write("prefs: \(file) save FAILED; retrying")
+        }
+    }
+
+    /// Unsaved work at quit: true = quit anyway. Production asks with an alert.
+    private func confirmQuitWithUnsavedChanges() -> Bool {
+        if let seam = quitUnsavedConfirmForTesting { return seam() }
+        if ShellHarness.isActive { return true }
+        let alert = NSAlert()
+        alert.messageText = "Settings were not saved"
+        alert.informativeText = "Recent changes to scenes, output settings or source grades could not be written to disk. If you quit now, they are lost. Free some disk space or check file access, then quit again."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Launch: after an opt-in, ask macOS what is installed first. Our exact
@@ -3932,9 +3972,10 @@ final class AppModel: ObservableObject {
     @Published var sceneSaveStatus = ""
 
     func saveScenes() {
-        let prefs = currentPrefs()
-        prefs.save()
-        lastSavedPrefs = prefs
+        guard savePrefs(currentPrefs()) else {
+            sceneSaveStatus = Self.sceneSaveFailed
+            return
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         sceneSaveStatus = "Saved \(formatter.string(from: Date()))"
@@ -6480,10 +6521,16 @@ final class AppModel: ObservableObject {
     /// NSApplicationDelegate.applicationShouldTerminate. Idle quits at once;
     /// live outputs defer the quit behind the in-app confirmation.
     func handleQuitRequest() -> NSApplication.TerminateReply {
-        sourceGrades.flush()
+        let gradesSaved = sourceGrades.flush()
         // The 5 s autosave would lose anything changed just before quit (a
         // mastering slider, an A/B pick): write the operator's prefs now.
         persistPrefsNow()
+        // A save that failed (disk full) is lost on quit: ask first. A restore's
+        // suspended writes are deliberate and never asked about.
+        let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+        if (prefsUnsaved || !gradesSaved) && !SafeJSONFile.writesSuspended && !confirmQuitWithUnsavedChanges() {
+            return .terminateCancel
+        }
         switch quitGate.request(quitOutputs) {
         case .quitNow:
             // Two things may hold an idle quit, and they run side by side; the reply comes once,
