@@ -37,6 +37,13 @@
 // completion handler, beginFrame, take, diagnostics or finishStop), never by
 // the delivery thread.
 //
+// Telemetry (Task 7): diagnostics() also carries the schedule's per-reason miss
+// counts, the first / latest miss (slot + camelCase reason), and slotBytes
+// (width x height x 4 x slot count). realtimePolicyApplied is false: the
+// delivery thread asks only for QoS user-interactive. Wake lateness is not
+// measured (wakeLatenessMeasured false) until Task 5's waiter measures it. The
+// adapter adds these across generations (MetalCompositor::addCounters).
+//
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
 // thread holds only to move shared_ptrs and stamp integers.

@@ -289,8 +289,12 @@ class MetalCompositor final : public ICompositor {
       d.status = "failed";
       d.generation = bufferGeneration_;
     }
-    addCounters(d, retiredTotals_);
-    for (const auto& retiring : retiring_) addCounters(d, retiring->diagnosticsQuiet());
+    // Newest to oldest (retiring_ is in retirement order, retiredTotals_ is
+    // older than all of it), so the first miss ends up the oldest generation's.
+    for (auto it = retiring_.rbegin(); it != retiring_.rend(); ++it)
+      addCounters(d, (*it)->diagnosticsQuiet(), Generation::Older);
+    addCounters(d, retiredTotals_, Generation::Older);
+    if (!programBuffer_) d.telemetryMeasured = true;  // the counts above are measured; no slots exist
     return d;
   }
 
@@ -901,7 +905,7 @@ class MetalCompositor final : public ICompositor {
         carryover_.pop_front();
         ++retiredTotals_.overflows;
       }
-      addCounters(retiredTotals_, mine->diagnosticsQuiet());  // final: its thread is joined
+      addCounters(retiredTotals_, mine->diagnosticsQuiet(), Generation::Newer);  // final: its thread is joined
       const auto counters = mine->scheduleCounters();
       for (std::size_t i = 0; i < retiredMisses_.size(); ++i) retiredMisses_[i] += counters.misses[i];
       for (auto it = retiring_.begin(); it != retiring_.end(); ++it) {
@@ -919,7 +923,12 @@ class MetalCompositor final : public ICompositor {
     // `mine` is dropped here, on the retirer, after finishStop.
   }
 
-  static void addCounters(ProgramBufferDiagnostics& into, const ProgramBufferDiagnostics& from) {
+  // Which generation `from` is relative to `into`. Counts simply add; the miss
+  // records keep the OLDEST generation's first miss and the NEWEST one's latest
+  // miss (production slots run on across generations). realtimePolicyApplied,
+  // slotBytes and wake lateness stay `into`'s: they describe the current generation.
+  enum class Generation { Older, Newer };
+  static void addCounters(ProgramBufferDiagnostics& into, const ProgramBufferDiagnostics& from, Generation which) {
     into.produced += from.produced;
     into.delivered += from.delivered;
     into.underruns += from.underruns;
@@ -928,6 +937,25 @@ class MetalCompositor final : public ICompositor {
     into.deadlineMisses += from.deadlineMisses;
     into.displayUnconsumed += from.displayUnconsumed;
     into.displayBusy += from.displayBusy;
+    into.missNeverProduced += from.missNeverProduced;
+    into.missGpuLate += from.missGpuLate;
+    into.missCompletionPending += from.missCompletionPending;
+    into.missPreparationLate += from.missPreparationLate;
+    into.missPublicationLate += from.missPublicationLate;
+    into.missNoCapacity += from.missNoCapacity;
+    into.missGenerationChange += from.missGenerationChange;
+    into.missHostSleep += from.missHostSleep;
+    into.missFailed += from.missFailed;
+    const bool fromHasMiss = !from.firstMissReason.empty();
+    const bool intoHasMiss = !into.firstMissReason.empty();
+    if (fromHasMiss && (which == Generation::Older || !intoHasMiss)) {
+      into.firstMissSlot = from.firstMissSlot;
+      into.firstMissReason = from.firstMissReason;
+    }
+    if (fromHasMiss && (which == Generation::Newer || !intoHasMiss)) {
+      into.latestMissSlot = from.latestMissSlot;
+      into.latestMissReason = from.latestMissReason;
+    }
   }
 
   // Blocking (joins delivery threads and both workers): owner thread only,
@@ -3033,6 +3061,14 @@ std::uint64_t MetalProgramBufferTestAccess::missesOf(modules::ICompositor& compo
   if (metal->programBuffer_) total += metal->programBuffer_->scheduleCounters().misses[index];
   for (const auto& retiring : metal->retiring_) total += retiring->scheduleCounters().misses[index];
   return total;
+}
+
+void MetalProgramBufferTestAccess::addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,
+                                                            const modules::ProgramBufferDiagnostics& from,
+                                                            bool fromIsOlder) {
+  modules::MetalCompositor::addCounters(into, from,
+                                        fromIsOlder ? modules::MetalCompositor::Generation::Older
+                                                    : modules::MetalCompositor::Generation::Newer);
 }
 
 }  // namespace corevideo::compositor

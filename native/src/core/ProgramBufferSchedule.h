@@ -116,6 +116,9 @@ enum class ProgramMissReason : std::uint8_t {
   Failed, Count
 };
 
+// The camelCase name the snapshot publishes for a reason ("gpuLate", ...).
+const char* programMissReasonName(ProgramMissReason reason);
+
 enum class ProgramLeaseKind : std::uint8_t { Delivered, Display, Encoder, Monitor, Count };
 
 enum class ProgramFailure : std::uint8_t { None, GpuError, GpuTimeout, Internal };
