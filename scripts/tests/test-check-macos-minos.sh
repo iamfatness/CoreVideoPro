@@ -58,6 +58,15 @@ if clang -arch x86_64 -mmacosx-version-min=13.0 -o "$T/x86" "$T/m.c" 2>/dev/null
     run "$T/fat"; expect "a universal file is judged by its arm64 slice" 0 "ok 14.2 $T/fat"
     run "$T/x86"; expect "an x86_64-only file of ours is refused" 1 "FAIL no-arm64 $T/x86"
 fi
+# A vendor (Zoom SDK) binary that needs a NEWER macOS than we promise would
+# crash the app on a supported Mac: refused. Older or equal stays allowed.
+mkdir -p "$T/vn/corevideo-zoom-engine.app/Contents/Frameworks" "$T/ve/corevideo-zoom-engine.app/Contents/Frameworks"
+cp "$T/new" "$T/vn/corevideo-zoom-engine.app/Contents/Frameworks/libnewer"
+cp "$T/ok" "$T/ve/corevideo-zoom-engine.app/Contents/Frameworks/libequal"
+run "$T/ok" "$T/vn"; expect "a vendor binary newer than the floor is refused" 1 "FAIL vendor 15.0 $T/vn/corevideo-zoom-engine.app/Contents/Frameworks/libnewer"
+run "$T/ok" "$T/ve"; expect "a vendor binary at the floor is allowed" 0 "vendor 14.2 $T/ve/corevideo-zoom-engine.app/Contents/Frameworks/libequal"
+run "$T/ok" "$T/v";  expect "a vendor binary older than the floor is allowed" 0 "vendor 13.0"
+run --expect 15.0 "$T/new" "$T/vn"; expect "the vendor rule follows --expect" 0 "vendor 15.0"
 run "$T/missing";     expect "a missing path fails"                 1 "no such file"
 run;                  expect "no path is a usage error"             2 "usage"
 # No vtool: exit 2 (a gate that cannot read anything must not pass).

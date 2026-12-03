@@ -131,6 +131,18 @@ done
 # Accepted with a submission id; everything else stops the release with a
 # sentence saying what to do (scripts/macos-notarize-lib.sh, tested by
 # scripts/tests/test-macos-notarize-lib.sh with a fake xcrun).
+# The xcrun that talks to Apple is pinned, never taken from the environment
+# (XCRUN, or a PATH entry, could otherwise answer "Accepted" for anything).
+# Only the release script's own test may substitute a fake, and only with
+# its marker; even then spctl's "Notarized Developer ID" check below would
+# refuse a real artifact the fake had "accepted".
+XCRUN=/usr/bin/xcrun
+if [ -n "${COREVIDEO_RELEASE_TEST_FAKE_XCRUN:-}" ]; then
+    [ "${COREVIDEO_RELEASE_TEST_MARKER:-}" = "publish-nothing" ] \
+        || die "COREVIDEO_RELEASE_TEST_FAKE_XCRUN is only for scripts/tests/test-macos-notarize-lib.sh (it also needs that test's marker); unset it for a real release"
+    XCRUN="$COREVIDEO_RELEASE_TEST_FAKE_XCRUN"
+    echo "TEST MODE: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized" >&2
+fi
 . scripts/macos-notarize-lib.sh
 if [ "$NOTARIZE" = "1" ]; then
     # Cheap auth probe before a 20-minute build: a missing profile, a locked
@@ -336,7 +348,10 @@ CERT_EXPIRES="$(date -j -u -f '%b %e %T %Y %Z' "$CERT_END" '+%Y-%m-%dT%H:%M:%SZ'
 echo "camera extension: version $EXT_BUNDLE_VERSION, profile expires $CAM_PROFILE_EXPIRES, certificate expires $CERT_EXPIRES"
 
 # Apple's per-submission logs land here and are copied to dist/ on success.
+# $WORK is deleted on exit, so a refused submission's log (that one file, no
+# credentials in it) is kept in dist/macos/notary-logs/<version>/ instead.
 NOTARY_LOG_DIR="$WORK"
+NOTARY_KEEP_DIR="$ROOT/dist/macos/notary-logs/$VERSION"
 
 APP_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
@@ -344,8 +359,8 @@ if [ "$NOTARIZE" = "1" ]; then
     # ditto --keepParent, never plain zip: keeps framework symlinks intact.
     ditto -c -k --keepParent "$APP" "$WORK/CoreVideoPro.zip"
     APP_SUBMISSION="$(notarize_submit "$WORK/CoreVideoPro.zip" app)" \
-        || die "app notarization failed; nothing was written to dist/"
-    notarize_staple "$APP" || die "stapling the app failed; nothing was written to dist/"
+        || die "app notarization failed; no package was written to dist/"
+    notarize_staple "$APP" || die "stapling the app failed; no package was written to dist/"
 fi
 
 # Assembled in $WORK; published to $OUT only after verification.
@@ -364,9 +379,12 @@ PKG_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
     log "notarize .pkg"
     PKG_SUBMISSION="$(notarize_submit "$PKG" pkg)" \
-        || die "pkg notarization failed; nothing was written to dist/"
-    notarize_staple "$PKG" || die "stapling the pkg failed; nothing was written to dist/"
-    cp "$WORK"/notary-*.json "$PUB/" 2>/dev/null || true
+        || die "pkg notarization failed; no package was written to dist/"
+    notarize_staple "$PKG" || die "stapling the pkg failed; no package was written to dist/"
+    # Apple's two logs by exact name (not the raw submit answers beside them).
+    for f in notary-app.json notary-pkg.json; do
+        [ ! -f "$WORK/$f" ] || cp "$WORK/$f" "$PUB/$f"
+    done
 fi
 
 # ── Verify (the questions a user's Mac asks) ────────────────────────────────
@@ -394,7 +412,7 @@ fi
 # script, not a release: stop before anything reaches dist/.
 [ "$NOTARIZE" != 1 ] || { [ "$APP_SUBMISSION" != skipped ] && [ -n "$APP_SUBMISSION" ] \
     && [ "$PKG_SUBMISSION" != skipped ] && [ -n "$PKG_SUBMISSION" ]; } \
-    || die "internal: a notarized release has a skipped submission (app '$APP_SUBMISSION', pkg '$PKG_SUBMISSION'); nothing was written to dist/"
+    || die "internal: a notarized release has a skipped submission (app '$APP_SUBMISSION', pkg '$PKG_SUBMISSION'); no package was written to dist/"
 
 # ── Artifacts ───────────────────────────────────────────────────────────────
 log "write $OUT"

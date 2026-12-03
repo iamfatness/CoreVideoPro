@@ -14,8 +14,11 @@
 #                           claim to support; OLDER means the number we state is
 #                           not the number it was built for. Both are refused.
 #   vendor <minos> <path>   under */corevideo-zoom-engine.app/Contents/Frameworks/*:
-#                           Zoom's binaries, reported and never gated
-# Exit 1 on any FAIL, on a missing path, or when no gated Mach-O was checked
+#                           Zoom's binaries. Not ours to rebuild, so an OLDER
+#                           (or equal) minos is fine, but
+#   FAIL vendor <minos> <path>  a vendor binary that needs a NEWER macOS than
+#                           we promise: the app would crash on a supported Mac
+# Exit 1 on any FAIL, on a missing path, or when none of OUR Mach-O files was checked
 # ("checked 0 Mach-O files": a run that looked at nothing proves nothing).
 # Exit 2 when vtool is missing or on a usage error.
 set -uo pipefail
@@ -33,6 +36,19 @@ done
 [ "${#PATHS[@]}" -gt 0 ] || { echo "usage: scripts/check-macos-minos.sh <path>... [--expect X.Y]" >&2; exit 2; }
 command -v vtool >/dev/null 2>&1 || { echo "error: vtool not found (Xcode command line tools); cannot read any minos" >&2; exit 2; }
 [ -n "$EXPECT" ] || EXPECT="$(scripts/macos-min-version.sh)"
+
+# True when version $1 is greater than version $2 (dotted numbers).
+version_gt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        na = split(a, x, "."); nb = split(b, y, ".")
+        n = na > nb ? na : nb
+        for (i = 1; i <= n; i++) {
+            if ((x[i] + 0) > (y[i] + 0)) exit 0
+            if ((x[i] + 0) < (y[i] + 0)) exit 1
+        }
+        exit 1
+    }'
+}
 
 is_macho() {
     local magic
@@ -67,6 +83,16 @@ check_file() {
     v="$(minos_of "$f")"
     case "$f" in
         */corevideo-zoom-engine.app/Contents/Frameworks/*)
+            # no-arm64 (Intel-only SDK files Zoom loads only on x86_64) and an
+            # unreadable/absent minos are reported; a number above the floor fails.
+            case "$v" in
+                [0-9]*)
+                    if version_gt "$v" "$EXPECT"; then
+                        echo "FAIL vendor $v $f"
+                        failed=$((failed + 1))
+                        return 0
+                    fi ;;
+            esac
             echo "vendor $v $f"; return 0 ;;
     esac
     checked=$((checked + 1))
@@ -94,7 +120,7 @@ if [ "$checked" -eq 0 ]; then
     exit 1
 fi
 if [ "$failed" -gt 0 ]; then
-    echo "minimum-OS gate: $failed of $checked Mach-O files do not say macOS $EXPECT"
+    echo "minimum-OS gate: $failed file(s) failed (ours must say macOS $EXPECT exactly; Zoom's must not need a newer macOS); $checked of ours checked"
     exit 1
 fi
 echo "minimum-OS gate: all $checked Mach-O files say macOS $EXPECT"

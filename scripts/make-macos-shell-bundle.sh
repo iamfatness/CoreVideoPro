@@ -62,6 +62,15 @@ if [ -n "$NOTARIZE_PROFILE" ] && [ "$SIGN_ID" = "-" ]; then
     exit 2
 fi
 . scripts/macos-sign-lib.sh
+# Pinned, never taken from the environment (see release-macos.sh).
+XCRUN=/usr/bin/xcrun
+if [ -n "${COREVIDEO_RELEASE_TEST_FAKE_XCRUN:-}" ]; then
+    [ "${COREVIDEO_RELEASE_TEST_MARKER:-}" = "publish-nothing" ] || {
+        echo "error: COREVIDEO_RELEASE_TEST_FAKE_XCRUN is only for scripts/tests/test-macos-notarize-lib.sh (it also needs that test's marker); unset it" >&2
+        exit 2; }
+    XCRUN="$COREVIDEO_RELEASE_TEST_FAKE_XCRUN"
+    echo "TEST MODE: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized" >&2
+fi
 . scripts/macos-notarize-lib.sh
 if [ -n "$NOTARIZE_PROFILE" ]; then
     # Before anything is assembled or signed: a missing profile, a locked

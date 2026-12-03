@@ -37,7 +37,9 @@ HANG="the notary did not answer within"
 # FAKE_NOTARY_MODE        answer to `notarytool submit` (and `history`)
 # FAKE_NOTARY_MODE_PKG    answer when the submitted file is a .pkg (default: same)
 # FAKE_HISTORY_MODE       answer to `notarytool history` (default ok)
-# FAKE_STAPLER_RC         exit status of `stapler staple|validate` (default 0)
+# FAKE_STAPLER_RC         exit status of `stapler staple|validate` (default 0);
+#                         "v<N>": staple succeeds, validate exits N
+# FAKE_CHILD_PIDFILE      hang-child mode writes its child's pid here
 # FAKE_XCRUN_LOG          every call is appended here
 mkdir -p "$T/fakebin"
 cat >"$T/fakebin/xcrun" <<'FAKE'
@@ -60,6 +62,9 @@ answer() {  # answer <mode>
         garbage)     echo 'not json' ;;
         accepted-nonzero) echo '{"id":"11111111-2222-3333-4444-555555555555","status":"Accepted"}'; exit 3 ;;
         hang)        exec sleep 600 ;;
+        hang-child)  sleep 600 & echo $! >"${FAKE_CHILD_PIDFILE:-/dev/null}"; wait; exit 0 ;;
+        id401)       echo 'Error: upload of submission 4011aaaa-0401-4010-8401-401401401401 failed: the file is damaged.' >&2; exit 1 ;;
+        id403)       echo 'Error: submission 403f0000-4030-4403-a403-000000000403 could not be processed: the file is damaged.' >&2; exit 1 ;;
         ok)          echo 'Successfully received submission history.' ;;
         *)           echo "fake xcrun: unknown mode '$1'" >&2; exit 99 ;;
     esac
@@ -82,7 +87,9 @@ case "$tool $sub" in
         exit 0 ;;
     "stapler staple"|"stapler validate")
         echo "fake stapler $sub ${3:-}"
-        exit "${FAKE_STAPLER_RC:-0}" ;;
+        rc="${FAKE_STAPLER_RC:-0}"
+        case "$rc" in v*) [ "$sub" = validate ] && exit "${rc#v}"; exit 0 ;; esac
+        exit "$rc" ;;
 esac
 echo "fake xcrun: unexpected call: $*" >&2
 exit 98
@@ -125,6 +132,11 @@ lib_case network;     check "network failure: says to check the connection" 1 ""
 grep -qF "Check this Mac's internet connection, then run the release again." <<<"$ERR" \
     && pass "network failure: says what to do next" || fail "network failure next step: $ERR"
 lib_case unauthorized; check "401: says to store the credentials again"  1 "" "store-credentials"
+# A submission id that happens to contain 401 / 403 is not an HTTP status.
+lib_case id401;       check "an id containing 401 is not a credentials error" 1 "" "notarytool failed: Error: upload of submission"
+grep -qF "store-credentials" <<<"$ERR" && fail "id401: wrongly advised store-credentials" || pass "id401: no credentials advice"
+lib_case id403;       check "an id containing 403 is not an agreement error" 1 "" "notarytool failed: Error: submission 403f"
+grep -qF "developer agreement" <<<"$ERR" && fail "id403: wrongly advised the agreement" || pass "id403: no agreement advice"
 lib_case empty;       check "empty answer: no answer from the notary"    1 "" "$NO_ANSWER"
 lib_case no-id;       check "Accepted without an id: refused"            1 "" "gave no valid submission id"
 lib_case bad-id;      check "Accepted with a malformed id: refused"      1 "" "gave no valid submission id"
@@ -134,6 +146,17 @@ start=$(date +%s)
 lib_case hang;        check "a notarytool that never returns is stopped" 1 "" "$HANG 3 seconds"
 elapsed=$(( $(date +%s) - start ))
 [ "$elapsed" -lt 30 ] && pass "the hang was bounded (${elapsed}s)" || fail "the hang took ${elapsed}s"
+# The whole process group is stopped: a child notarytool left behind must not survive.
+rm -f "$T/child.pid"
+( export FAKE_CHILD_PIDFILE="$T/child.pid"; lib_case hang-child; echo "$RC" >"$T/hc.rc" )
+sleep 1
+child="$(cat "$T/child.pid" 2>/dev/null)"
+if [ "$(cat "$T/hc.rc")" = 1 ] && [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then
+    pass "a timed-out notarytool's children are stopped too"
+else
+    fail "hang-child: rc=$(cat "$T/hc.rc") child=$child alive=$(kill -0 "$child" 2>/dev/null && echo yes || echo no)"
+    [ -z "$child" ] || kill "$child" 2>/dev/null
+fi
 
 # notarize_staple and notary_preflight
 staple_case() {  # staple_case <stapler rc>
@@ -142,6 +165,7 @@ staple_case() {  # staple_case <stapler rc>
     RC=$?; OUT="$(cat "$T/out")"; ERR="$(cat "$T/err")"
 }
 staple_case 65; check "stapler failure: refused"  1 "" "stapler staple failed"
+staple_case v65; check "stapler validate fails after staple: refused" 1 "" "stapler validate failed"
 staple_case 0;  check "stapler success: rc 0"     0 ""
 pre_case() {  # pre_case <history mode>
     ( export FAKE_HISTORY_MODE="$1" XCRUN="$T/fakebin/xcrun" PROFILE="CoreVideo Pro" NOTARY_LOG_DIR="$T/logs" NOTARY_HARD_TIMEOUT_SECONDS=3
@@ -260,6 +284,7 @@ clang -arch arm64 -mmacosx-version-min=14.2 -o "$T/macho" "$T/m.c" || fail "clan
 bundle_case() {  # bundle_case <mode> [stapler rc] -> RC, ALL
     rm -rf "$T/bundle" "$T/xcrun.log"; mkdir -p "$T/bundle/core"
     ALL="$(cd "$REPO" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
+        XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" COREVIDEO_RELEASE_TEST_MARKER=publish-nothing \
         FAKE_NOTARY_MODE="$1" FAKE_STAPLER_RC="${2:-0}" FAKE_XCRUN_LOG="$T/xcrun.log" \
         NOTARY_HARD_TIMEOUT_SECONDS=3 \
         COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
@@ -289,6 +314,9 @@ bundle_expect_fail network     "$NETWORK"
 bundle_expect_fail empty       "$NO_ANSWER"
 bundle_expect_fail garbage     "could not be read"
 bundle_expect_fail hang        "$HANG 3 seconds"
+bundle_case accepted v65
+if [ "$RC" != 0 ] && grep -qF "stapler validate failed" <<<"$ALL"; then pass "bundle --notarize (accepted, stapler validate fails): exit $RC"
+else fail "bundle --notarize (accepted, stapler validate fails): rc=$RC out=<<$ALL>>"; fi
 bundle_case accepted 65
 if [ "$RC" != 0 ] && grep -qF "stapler staple failed" <<<"$ALL"; then pass "bundle --notarize (accepted, stapler fails): exit $RC"
 else fail "bundle --notarize (accepted, stapler fails): rc=$RC out=<<$ALL>>"; fi
@@ -299,6 +327,7 @@ else fail "bundle --notarize (accepted): rc=$RC out=<<$ALL>>"; fi
 # The preflight runs before anything is assembled or signed.
 rm -rf "$T/bundle"; mkdir -p "$T/bundle/core"
 ALL="$(cd "$REPO" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
+    XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" COREVIDEO_RELEASE_TEST_MARKER=publish-nothing \
     FAKE_HISTORY_MODE=agreement FAKE_XCRUN_LOG="$T/xcrun.log" COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
     COREVIDEO_APP_PROFILE="$T/profiles/app.provisionprofile" COREVIDEO_CAMERA_PROFILE="$T/profiles/camera.provisionprofile" \
     COREVIDEO_SHELL_BIN="$T/macho" COREVIDEO_CAMERA_EXT_BIN="$T/macho" COREVIDEO_CORE_BUILD_DIR="$T/bundle/core" \
@@ -372,6 +401,7 @@ chmod +x "$R/scripts/"*.sh
 release_case() {  # release_case <app mode> [pkg mode] [stapler rc] [history mode] -> RC, ALL
     rm -rf "$R/dist" "$T/xcrun.log"
     ALL="$(cd "$R" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
+        XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" COREVIDEO_RELEASE_TEST_MARKER=publish-nothing \
         FAKE_NOTARY_MODE="$1" FAKE_NOTARY_MODE_PKG="${2:-$1}" FAKE_STAPLER_RC="${3:-0}" \
         FAKE_HISTORY_MODE="${4:-ok}" FAKE_XCRUN_LOG="$T/xcrun.log" NOTARY_HARD_TIMEOUT_SECONDS=3 \
         COREVIDEO_SIGN_IDENTITY="$SIGN_ID" COREVIDEO_PKG_SIGN_IDENTITY="$PKG_SIGN_ID" \
@@ -404,11 +434,39 @@ release_expect_fail "pkg Invalid after app Accepted" "notarization Invalid" acce
 release_expect_fail "pkg 403 after app Accepted"     "$AGREEMENT"           accepted agreement
 release_expect_fail "pkg hang after app Accepted"    "$HANG 3 seconds"      accepted hang
 release_expect_fail "stapler fails"          "stapler staple failed"    accepted accepted 65
+release_expect_fail "stapler validate fails" "stapler validate failed"  accepted accepted v65
 release_expect_fail "preflight 403"          "$AGREEMENT"               accepted accepted 0 agreement
-grep -qF "nothing was written to dist/" <<<"$(release_case invalid; echo "$ALL")" \
-    && pass "release: the stop message says nothing was written to dist/" || fail "release: dist sentence missing"
+grep -qF "no package was written to dist/" <<<"$(release_case invalid; echo "$ALL")" \
+    && pass "release: the stop message says no package was written to dist/" || fail "release: dist sentence missing"
+# A rejected release keeps Apple's log where the operator can read it (the
+# work dir is deleted on exit), and says where.
+release_case invalid
+kept="$(sed -n "s/^Apple's log, which names every problem, is at \(.*\):\$/\1/p" <<<"$ALL" | head -1)"
+if [ -n "$kept" ] && [ -f "$kept" ] && grep -qF "not signed with a valid Developer ID" "$kept" \
+   && case "$kept" in "$R/dist/"*) true ;; *) false ;; esac; then
+    pass "release (Invalid): Apple's log is kept at $kept"
+else
+    fail "release (Invalid): kept log '$kept' missing; out=<<$(tail -15 <<<"$ALL")>>"
+fi
+[ -z "$(find "$R/dist" \( -name '*.err' -o -name 'notary-submit-*' -o -name '*.pkg' \) 2>/dev/null)" ] \
+    && pass "release (Invalid): only Apple's log is kept" || fail "release (Invalid): extra files kept: $(find "$R/dist" -type f)"
+# The release refuses the test-only xcrun unless the test marker is set.
+rm -rf "$R/dist" "$T/xcrun.log"
+ALL="$(cd "$R" && env -i PATH="$S2:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" \
+    COREVIDEO_RELEASE_TEST_FAKE_XCRUN="$S2/xcrun" FAKE_XCRUN_LOG="$T/xcrun.log" \
+    COREVIDEO_SIGN_IDENTITY="$SIGN_ID" COREVIDEO_PKG_SIGN_IDENTITY="$PKG_SIGN_ID" \
+    COREVIDEO_APP_PROFILE="$T/profiles/app.provisionprofile" COREVIDEO_CAMERA_PROFILE="$T/profiles/camera.provisionprofile" \
+    ZOOM_SDK_DIR="$T/zoom/ZoomSDK" COREVIDEO_RELEASE_VERSION=9.9.9 COREVIDEO_BUILD_NUMBER=1 \
+    bash scripts/release-macos.sh 2>&1)"; RC=$?
+if [ "$RC" != 0 ] && grep -qF "COREVIDEO_RELEASE_TEST_FAKE_XCRUN is only for" <<<"$ALL" && [ ! -s "$T/xcrun.log" ]; then
+    pass "release: a test xcrun without the test marker is refused before any notary call"
+else fail "release: test xcrun without marker: rc=$RC calls=$(cat "$T/xcrun.log" 2>/dev/null) out=<<$(tail -5 <<<"$ALL")>>"; fi
 release_case accepted
 M="$R/dist/macos/9.9.9/manifest.json"
+published="$(cd "$R/dist/macos/9.9.9" 2>/dev/null && ls notary-* 2>/dev/null | tr '\n' ' ')"
+[ "$published" = "notary-app.json notary-pkg.json " ] \
+    && pass "release (accepted): publishes exactly notary-app.json and notary-pkg.json" \
+    || fail "release (accepted): published notary files: '$published'"
 if [ "$RC" = 0 ] && [ -f "$R/dist/macos/9.9.9/CoreVideoPro-9.9.9-arm64.pkg" ] \
    && grep -qF "\"appSubmissionId\": \"$ID\"" "$M" && grep -qF "\"pkgSubmissionId\": \"$ID\"" "$M" \
    && grep -qF '"minimumMacOS": "14.2"' "$M"; then

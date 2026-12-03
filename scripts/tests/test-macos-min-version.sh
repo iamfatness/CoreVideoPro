@@ -71,13 +71,34 @@ CMAKE_MIN="$(sed -n 's/.*set(CMAKE_OSX_DEPLOYMENT_TARGET "\([^"]*\)".*/\1/p' nat
 # (and pkgbuild/productbuild) so nothing touches the keychain, signs or packages.
 if [ "$(uname -s)" = Darwin ] && [ -x /usr/libexec/PlistBuddy ]; then
     T="$(mktemp -d "${TMPDIR:-/tmp}/cvp-minos-pkg.XXXXXX")"
-    mkdir -p "$T/bin" "$T/app/CoreVideo Pro.app/Contents"
+    trap 'rm -rf "$T"' EXIT
+    mkdir -p "$T/bin" "$T/app/CoreVideo Pro.app/Contents/Resources"
+    printf '#!/bin/sh\nexit 0\n' >"$T/app/CoreVideo Pro.app/Contents/Resources/corevideo-native"
+    chmod +x "$T/app/CoreVideo Pro.app/Contents/Resources/corevideo-native"
     printf '#!/bin/sh\necho "  1) 0000 \\"Developer ID Installer: Test (TEST)\\""\n' >"$T/bin/security"
     printf '#!/bin/sh\nexit 0\n' >"$T/bin/codesign"
-    # A script that got past the check must still never build or sign anything here.
-    for tool in pkgbuild productbuild pkgutil; do
-        printf '#!/bin/sh\necho "stub %s: not run by this test" >&2\nexit 1\n' "$tool" >"$T/bin/$tool"
-    done
+    # pkgbuild only writes a placeholder component; pkgutil lists the payload
+    # the script checks for; productbuild keeps a copy of the Distribution file
+    # it was handed and then STOPS the run (exit 1): nothing is built or signed.
+    cat >"$T/bin/pkgbuild" <<'STUB'
+#!/bin/sh
+for a in "$@"; do out="$a"; done
+echo placeholder >"$out"
+STUB
+    cat >"$T/bin/pkgutil" <<'STUB'
+#!/bin/sh
+case "$2" in
+    *component.pkg) echo .; echo "./CoreVideo Pro.app/Contents/Library/SystemExtensions/us.iamfatness.corevideopro.shell.camera.systemextension/Contents/MacOS/CoreVideoProCamera" ;;
+    *core.pkg) echo .; echo ./corevideo-native ;;
+    *) echo "stub pkgutil: not run by this test" >&2; exit 1 ;;
+esac
+STUB
+    cat >"$T/bin/productbuild" <<STUB
+#!/bin/sh
+while [ \$# -gt 0 ]; do [ "\$1" = --distribution ] && cp "\$2" "$T/distribution.xml"; shift; done
+echo "stub productbuild: stops here" >&2
+exit 1
+STUB
     chmod +x "$T/bin/"*
     PLIST="$T/app/CoreVideo Pro.app/Contents/Info.plist"
     pkg_case() {  # pkg_case <LSMinimumSystemVersion or ""> -> stderr of make-macos-pkg.sh
@@ -96,8 +117,17 @@ if [ "$(uname -s)" = Darwin ] && [ -x /usr/libexec/PlistBuddy ]; then
     out="$(pkg_case "$EXPECT")"
     ! grep -qF 'LSMinimumSystemVersion' <<<"$out" \
         || fail "scripts/make-macos-pkg.sh (LSMinimumSystemVersion $EXPECT)" "accepted" "'$out'"
+    # The accepted run got as far as the Distribution file: Installer's own OS
+    # check must say the same minimum.
+    DIST_MIN="$(python3 -I -c '
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+v = root.findall("./volume-check/allowed-os-versions/os-version")
+print(v[0].get("min") if len(v) == 1 else "count=%d" % len(v))
+' "$T/distribution.xml" 2>/dev/null)"
+    [ "$DIST_MIN" = "$EXPECT" ] \
+        || fail "scripts/make-macos-pkg.sh (Distribution volume-check os-version min)" "$EXPECT" "'${DIST_MIN:-no Distribution file}'"
     [ ! -e "$T/out.pkg" ] || fail "scripts/make-macos-pkg.sh" "no package from a refused app" "$T/out.pkg"
-    rm -rf "$T"
 fi
 
 if [ "$fails" -eq 0 ]; then

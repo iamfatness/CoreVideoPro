@@ -34,7 +34,20 @@ extension ShellTests {
             ("quickwins/o1-recording-start-carries-the-profile", testO1RecordingStartCarriesTheProfile),
             ("quickwins/o1-destination-row-every-field", testO1DestinationRowCarriesEveryEncoderField),
             ("quickwins/o1-sanitize-prefs-and-recipe", testO1SanitizePrefsAndRecipe),
+            ("quickwins/audio-input-device-types-are-the-renamed-ones", testAudioInputDeviceTypesAreTheRenamedOnes),
         ]
+    }
+
+    /// The audio input list asks macOS for exactly the device types it always
+    /// did. The deprecated `.builtInMicrophone` / `.externalUnknown` (used
+    /// while the target was macOS 13) resolve to these raw values in the SDK;
+    /// a different type set (e.g. dropping `.external`, which carries capture
+    /// cards' embedded audio) would change which devices an operator can pick.
+    @MainActor
+    static func testAudioInputDeviceTypesAreTheRenamedOnes() {
+        expectEqual(AudioInputs.deviceTypes.map(\.rawValue),
+                    ["AVCaptureDeviceTypeMicrophone", "AVCaptureDeviceTypeExternal"],
+                    "the same two device types as the macOS 13 spellings")
     }
 
     // ── A1: Zoom audio mode ─────────────────────────────────────────────────

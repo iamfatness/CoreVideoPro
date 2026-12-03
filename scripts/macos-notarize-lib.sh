@@ -13,8 +13,14 @@
 # Caller sets:
 #   PROFILE         notarytool keychain profile (required)
 #   NOTARY_LOG_DIR  where Apple's per-submission log is saved (default: a temp dir)
+#   XCRUN           the xcrun to run. The release scripts pin it (/usr/bin/xcrun)
+#                   and never take it from the environment; the lib's own test
+#                   sets it to a fake.
 # Optional:
-#   XCRUN                        default "xcrun" (the test substitutes a fake)
+#   NOTARY_KEEP_DIR              on a refused submission, Apple's log (and only
+#                                that file) is copied here and that path is
+#                                printed: a caller that deletes NOTARY_LOG_DIR
+#                                on exit sets it
 #   NOTARY_WAIT_MINUTES          notarytool --wait --timeout, default 120
 #   NOTARY_HARD_TIMEOUT_SECONDS  wall clock after which a notarytool or stapler
 #                                call that has not returned is stopped and
@@ -30,24 +36,38 @@
 #
 # bash 3.2 (macOS /bin/bash): no associative arrays, no ${var,,}, no `timeout`.
 
-: "${XCRUN:=xcrun}"
+: "${XCRUN:=/usr/bin/xcrun}"
+# The system perl by absolute path (it starts notarytool in its own process
+# group); a perl earlier on PATH is not trusted to do that.
+_NOTARY_PERL=/usr/bin/perl
+[ -x "$_NOTARY_PERL" ] || _NOTARY_PERL="$(command -v perl)"
 : "${NOTARY_WAIT_MINUTES:=120}"
+
+# True when <text> reports HTTP status <code> as a status, not as digits that
+# happen to appear in, say, a submission id ("HTTP status code: 403",
+# "HTTP 403", "status code 401", "403 Forbidden", "401 Unauthorized").
+_notary_http_status() {  # _notary_http_status <code> <text>
+    printf '%s\n' "$2" | grep -Eiq "(status code|http( status)?( code)?)[:= ]+$1([^0-9a-z-]|\$)|(^|[^0-9a-z-])$1 (forbidden|unauthorized)"
+}
 
 # The operator sentence for a failed notarytool call, from what it printed.
 notary_reason() {  # notary_reason <captured output>
-    local text="$1" first
+    local text="$1" first kind=""
     first="$(printf '%s\n' "$text" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}')"
-    case "$text" in
-        *"status code: 403"*|*"HTTP 403"*|*"(403)"*|*" 403 "*|*[Aa]greement*)
+    if _notary_http_status 403 "$text"; then kind=agreement
+    elif _notary_http_status 401 "$text"; then kind=credentials
+    fi
+    case "$kind:$text" in
+        agreement:*|*"required agreement"*|*"agreement is missing"*|*"agreement has expired"*)
             echo "Apple refused the notarization request (403). Sign in at developer.apple.com, accept the updated developer agreement, wait a few minutes, and run the release again." ;;
         *"No Keychain password item found"*)
             echo "The notary credentials could not be read. Unlock this Mac's screen and run the release again."
             echo "If the screen was already unlocked, the keychain profile \"$PROFILE\" does not exist: create it once with xcrun notarytool store-credentials \"$PROFILE\"." ;;
-        *401*|*"Unable to authenticate"*|*"nvalid credentials"*)
+        credentials:*|*"Unable to authenticate"*|*"nvalid credentials"*)
             echo "Apple did not accept the notary credentials in keychain profile \"$PROFILE\" (401). Store them again with xcrun notarytool store-credentials \"$PROFILE\", then run the release again." ;;
         *NSURLErrorDomain*|*"offline"*|*"ould not connect"*|*"etwork"*|*"onnection"*|*"timed out"*|*"host"*)
             echo "Could not reach Apple's notary service (${first}). Check this Mac's internet connection, then run the release again." ;;
-        "")
+        :)
             echo "No answer from the notary." ;;
         *)
             echo "notarytool failed: ${first}. Fix that, then run the release again." ;;
@@ -66,7 +86,10 @@ _notary_run_bounded() {  # _notary_run_bounded <seconds> <stdout-file> <stderr-f
     shift 3
     marker="$err.timed-out"
     rm -f "$marker"
-    "$@" >"$out" 2>"$err" </dev/null &
+    # Its own process group (perl setpgrp, then exec: same pid), so a timeout
+    # stops notarytool AND anything it started, not just the top process.
+    "$_NOTARY_PERL" -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "cannot run $ARGV[0]: $!\n"' "$@" \
+        >"$out" 2>"$err" </dev/null &
     pid=$!
     # The watchdog's own output goes nowhere: a sleep left holding the
     # caller's stdout would keep a $(...) around this call open for hours.
@@ -76,16 +99,22 @@ _notary_run_bounded() {  # _notary_run_bounded <seconds> <stdout-file> <stderr-f
         sleep "$secs" & sp=$!
         wait "$sp"
         : >"$marker"
-        kill -TERM "$pid" 2>/dev/null
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
         sleep 5 & sp=$!
         wait "$sp"
-        kill -KILL "$pid" 2>/dev/null
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
     ) >/dev/null 2>&1 </dev/null &
     wd=$!
     wait "$pid" 2>/dev/null || rc=$?
     kill -TERM "$wd" 2>/dev/null
     wait "$wd" 2>/dev/null || true
-    if [ -e "$marker" ]; then rm -f "$marker"; return 124; fi
+    if [ -e "$marker" ]; then
+        rm -f "$marker"
+        # Whatever the group still holds goes too (the watchdog's grace may
+        # have been cut short when the leader exited on TERM).
+        kill -KILL -- "-$pid" 2>/dev/null || true
+        return 124
+    fi
     return "$rc"
 }
 
@@ -206,8 +235,13 @@ print((i if ok_id else "-") + "\t" + (s.replace(" ", "_") if ok_s else "-"))
     if [ "$status" != "-" ]; then
         echo "$label: Apple did not accept it: notarization $status (submission $id)." >&2
         if [ -s "$dir/notary-$label.json" ]; then
-            echo "Apple's log, which names every problem, is at $dir/notary-$label.json:" >&2
-            cat "$dir/notary-$label.json" >&2
+            log="$dir/notary-$label.json"
+            if [ -n "${NOTARY_KEEP_DIR:-}" ] && mkdir -p "$NOTARY_KEEP_DIR" \
+                    && cp "$log" "$NOTARY_KEEP_DIR/notary-$label-$id.json"; then
+                log="$NOTARY_KEEP_DIR/notary-$label-$id.json"
+            fi
+            echo "Apple's log, which names every problem, is at $log:" >&2
+            cat "$log" >&2
         else
             echo "Read Apple's log with xcrun notarytool log $id --keychain-profile \"$PROFILE\"." >&2
         fi
