@@ -409,6 +409,9 @@ struct Snap {
 
     var isEmpty: Bool { root.isEmpty }
 
+    /// True when the key is present and not null (an empty array still counts).
+    func has(_ path: String) -> Bool { value(path) != nil }
+
     func object(_ path: String) -> JSONObject? { value(path) as? JSONObject }
 
     func objects(_ path: String) -> [JSONObject] {
@@ -508,6 +511,8 @@ struct SupportBundleInput {
     /// means all. See Redactor.scrub.
     var floorSecretLiterals: [String]?
     var logSources: [LogSource] = LogSources.all()
+    /// The triage summary (TriageSummary.lines); redacted here before it is written.
+    var triageLines: [String] = []
     var crashReportDirectory = NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
     var destinationRoot = SupportBundle.defaultRoot
     var tailByteLimit = 2 * 1024 * 1024
@@ -569,13 +574,16 @@ enum SupportBundle {
             }
         }
 
-        func writeRedactedJson(_ data: Data, to file: String, label: String) {
+        // `extra` is added AFTER redaction: it is already redacted text, and running the
+        // value patterns over it again is not idempotent ("[redacted]" gains a bracket).
+        func writeRedactedJson(_ data: Data, to file: String, label: String, extra: JSONObject = [:]) {
             guard !data.isEmpty,
                   let decoded = try? JSONSerialization.jsonObject(with: data) else {
                 notes.append("[skipped] \(file): no \(label) captured this session")
                 return
             }
-            let redacted = Redactor.redact(decoded, literals: literals, floor: floor)
+            var redacted = Redactor.redact(decoded, literals: literals, floor: floor)
+            if !extra.isEmpty, var object = redacted as? JSONObject { object.merge(extra) { _, new in new }; redacted = object }
             guard let encoded = try? JSONSerialization.data(
                 withJSONObject: redacted,
                 options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]) else {
@@ -592,7 +600,11 @@ enum SupportBundle {
 
         writeRedactedJson(input.coreSnapshotJson, to: "core-snapshot.json", label: "core snapshot")
         writeRedactedJson(input.zoomSnapshotJson, to: "zoom-snapshot.json", label: "zoom snapshot")
-        writeRedactedJson(input.shellStateJson, to: "shell-state.json", label: "shell state")
+        let triage = Redactor.redactLines(input.triageLines.joined(separator: "\n"), literals: literals, floor: floor)
+            .components(separatedBy: "\n")
+        writeRedactedJson(input.shellStateJson, to: "shell-state.json", label: "shell state",
+                          extra: input.triageLines.isEmpty ? [:] : ["triageLines": triage])
+        if !input.triageLines.isEmpty { writeText(triage.joined(separator: "\n"), to: "summary.txt") }
 
         if input.warnings.isEmpty {
             writeText("No warnings recorded this session.\n", to: "warnings.txt")
@@ -1156,6 +1168,7 @@ struct DiagnosePane: View {
                 DiagNote(text: "No core snapshot received yet — every reading below stays "
                          + "blank until the media core answers a sync.")
             }
+            summarySection
             DiagSection(title: "Core") { DiagRows(items: coreItems) }
             DiagSection(title: "Program frame") { DiagRows(items: programItems) }
             DiagSection(title: "Encoder") { DiagRows(items: encoderItems) }
@@ -1600,6 +1613,19 @@ struct DiagnosePane: View {
     }
 
     // ── logs + export ────────────────────────────────────────────────────────
+
+    /// OPS-46: the triage summary, the same lines the support bundle opens with.
+    private var summarySection: some View {
+        let lines = model.triageLines()
+        return DiagSection(title: "Summary") {
+            DiagRows(items: lines.map { DiagItem(label: "", value: $0, wrap: true) })
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+            }
+            .buttonStyle(GhostButtonStyle())
+        }
+    }
 
     private var logItems: [DiagItem] {
         [

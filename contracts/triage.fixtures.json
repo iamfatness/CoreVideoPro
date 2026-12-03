@@ -1,0 +1,62 @@
+{
+  "note": "Generated from SupportBundleBuilder.BuildTriageLines by TriageFixtureExportTests; do not edit.",
+  "portedPrefixes": [
+    "Runtime: ",
+    "Media core restarts: ",
+    "Program scene: ",
+    "Video source: ",
+    "Output warnings: ",
+    "Audio capture: ",
+    "Audio capture fault",
+    "Audio stream fault",
+    "Audio monitor fault"
+  ],
+  "vectors": [
+    {
+      "name": "idle-no-snapshot",
+      "snapshotJson": null,
+      "runtime": {
+        "label": "Native media core",
+        "status": "running",
+        "restartCount": 0
+      },
+      "commonLines": [
+        "Runtime: Native media core (running)"
+      ]
+    },
+    {
+      "name": "program-live-two-sources",
+      "snapshotJson": "{\"sceneId\":\"scene-main\",\"programFrameCount\":4210,\"renderPlanId\":\"plan-7\",\n \"programFrame\":{\"sceneId\":\"scene-main\",\"renderPlanId\":\"plan-7\",\"frameNumber\":4210,\"health\":\"good\",\"warnings\":[]},\n \"sourceSnapshot\":{\"adapterId\":\"zoom-adapter-1\",\"kind\":\"zoom-sdk\",\"status\":\"subscribed\",\n   \"subscribedSourceCount\":2,\"liveFrameCount\":118,\"staleFrameCount\":1},\n \"warnings\":[\"feed p3 stale\"]}",
+      "runtime": {
+        "label": "Native media core",
+        "status": "running",
+        "restartCount": 0
+      },
+      "commonLines": [
+        "Runtime: Native media core (running)",
+        "Program scene: scene-main; render plan: plan-7",
+        "Video source: native-frame; subscribed 2; live frames 118; stale 1",
+        "Output warnings: 1"
+      ]
+    },
+    {
+      "name": "audio-capture-fault",
+      "snapshotJson": "{\"sceneId\":\"scene-main\",\"programFrame\":{\"sceneId\":\"scene-main\",\"renderPlanId\":\"plan-7\",\"health\":\"good\",\"warnings\":[]},\n \"sourceSnapshot\":{\"adapterId\":\"renderer-capture\",\"kind\":\"capture\",\"status\":\"subscribed\",\n   \"subscribedSourceCount\":1,\"liveFrameCount\":40,\"staleFrameCount\":0},\n \"warnings\":[],\n \"audioMixSession\":{\"status\":\"ready\",\"summary\":\"Mix ready.\",\"monitorEnabled\":true,\"monitorFramesPlayed\":0,\"limiterActive\":false,\"warnings\":[]},\n \"captureAudioSources\":{\"status\":\"ready\",\"sourceCount\":2,\"pairedCount\":2,\"streamingCount\":2,\n   \"captureFramesReceived\":5000,\"routedMasterFrames\":0,\"routedStreamFrames\":0,\n   \"routedMonitorFrames\":0,\"fallbackMonitorFrames\":0,\"monitorFramesPlayed\":0,\"sources\":[],\"warnings\":[],\"summary\":\"2 of 2 capture sources paired with audio input; 2 streaming, 5000 PCM frames received.\"}}",
+      "runtime": {
+        "label": "Native media core",
+        "status": "recovering",
+        "restartCount": 2
+      },
+      "commonLines": [
+        "Runtime: Native media core (recovering)",
+        "Media core restarts: 2",
+        "Program scene: scene-main; render plan: plan-7",
+        "Video source: fallback-simulated; subscribed 1; live frames 40; stale 0",
+        "Output warnings: 0",
+        "Audio capture: 2/2 streaming; PCM 5000; master 0; stream 0; MON 0; monitor played 0",
+        "Audio capture fault: source PCM is present but not reaching the master bus.",
+        "Audio stream fault: source PCM is present but not reaching the stream bus."
+      ]
+    }
+  ]
+}

@@ -1480,6 +1480,7 @@ final class AppModel: ObservableObject {
     /// (`.connected` after a launch or a respawn).
     func handleBridgeStatus(_ status: BridgeStatus) {
         self.status = status
+        if case .exited = status { coreExitCount += 1 }
         if case .connected(let renderer) = status {
             ShellLog.write("core connected renderer=\(renderer)")
             self.onConnected()
@@ -3201,6 +3202,8 @@ final class AppModel: ObservableObject {
 
     /// C19 OPS-49: CPU, memory pressure, recording-disk space, thermal state. Display only.
     @Published var systemSample: SystemSample?
+    /// Core process exits this session (the "Media core restarts" triage line).
+    private(set) var coreExitCount = 0
     private var systemSampler: SystemResourceSampler?
     private let systemSamplerFolder = SystemSamplerFolderBox()
     nonisolated static func shouldStartSystemSampler(harness: Bool) -> Bool { !harness }
@@ -7545,6 +7548,21 @@ final class AppModel: ObservableObject {
     // in the payload — only their presence is. Every held secret
     // (SupportBundleSecrets) is still passed as `knownSecretLiterals` so the writer can scrub them out of the LOG TAILS
     // by identity and then verify no copy survived anywhere in the bundle.
+    /// OPS-46: the summary lines. Counts and ids only (TriageSummary.swift).
+    func triageLines() -> [String] {
+        let runtimeStatus: String
+        switch status {
+        case .connected: runtimeStatus = "running"
+        case .launching, .exited: runtimeStatus = "recovering"
+        case .failed: runtimeStatus = "stopped"
+        }
+        let facts = TriageShellFacts(runtimeLabel: "Native media core", runtimeStatus: runtimeStatus,
+                                     coreRestarts: coreExitCount,
+                                     pendingCrashReports: 0,   // the crash-offer lane supplies this
+                                     system: systemSample)
+        return TriageSummary.lines(snapshot: Snap(lastSnapshot), shell: facts)
+    }
+
     func supportBundleInput() -> SupportBundleInput {
         let paths = ShellPaths.resolve()
         let shellState: JSONObject = [
@@ -7639,6 +7657,7 @@ final class AppModel: ObservableObject {
             (try? JSONSerialization.data(withJSONObject: lastZoomSnapshot)) ?? Data()
         input.shellStateJson = (try? JSONSerialization.data(withJSONObject: shellState)) ?? Data()
         input.warnings = warnings
+        input.triageLines = triageLines()
         input.knownSecretLiterals = liveSecretLiterals()
         // The floor: do not add to it, reorder it or trim it (Redactor.scrub).
         input.floorSecretLiterals = ([streamKey, joinPasscode] + SocialRedaction.secretLiterals()).filter { !$0.isEmpty }
