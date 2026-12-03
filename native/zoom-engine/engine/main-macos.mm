@@ -1506,6 +1506,26 @@ struct ShareTarget {
 };
 
 static std::mutex g_share_mtx;
+// True on a thread that holds g_share_mtx through ShareLockGuard. The SDK can
+// deliver a renderer callback SYNCHRONOUSLY from inside a call we make under
+// the lock (subscribe, unSubscribe, destroyRender): try_lock on a std::mutex
+// the calling thread already owns is undefined behaviour, so those callbacks
+// test this flag first and never touch the mutex.
+static thread_local bool t_share_lock_held = false;
+struct ShareLockGuard {
+    ShareLockGuard() { g_share_mtx.lock(); t_share_lock_held = true; }
+    ~ShareLockGuard() { t_share_lock_held = false; g_share_mtx.unlock(); }
+    ShareLockGuard(const ShareLockGuard &) = delete;
+    ShareLockGuard &operator=(const ShareLockGuard &) = delete;
+};
+// C03 review round 5: every share renderer gets an epoch that is never reused,
+// captured by its delegate at creation. g_share_renderer_epoch is the epoch of
+// the renderer currently subscribed (0 = none), guarded by g_share_mtx. A
+// frame callback is accepted only when its delegate's epoch is the current
+// one. (Comparing delegate ADDRESSES is not enough: the old delegate is
+// released and the next one is usually allocated at the same address.)
+static uint64_t g_share_renderer_epoch = 0;
+static uint64_t g_share_renderer_epoch_counter = 0;
 static std::unordered_map<std::string, ShareTarget> g_share_targets;
 static ZoomSDKRenderer *g_share_renderer = nil;
 static id g_share_renderer_delegate = nil;
@@ -1533,7 +1553,7 @@ static void share_publish_roster_if_dirty()
 {
     bool dirty = false;
     {
-        std::lock_guard<std::mutex> lock(g_share_mtx);
+        ShareLockGuard lock;
         dirty = g_share_roster_dirty;
         g_share_roster_dirty = false;
     }
@@ -1548,14 +1568,17 @@ static ZoomSDKASController *as_controller()
     return svc ? [svc getASController] : nil;
 }
 
-static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender);
+static void share_on_frame(ZoomSDKYUVRawDataI420 *data, uint64_t renderer_epoch);
 
-@interface CVShareRenderer : NSObject <ZoomSDKRendererDelegate>
+@interface CVShareRenderer : NSObject <ZoomSDKRendererDelegate> {
+@public
+    uint64_t rendererEpoch;  // set once before the delegate is attached
+}
 @end
 
 @implementation CVShareRenderer
 
-- (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data { share_on_frame(data, (const void *)self); }
+- (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data { share_on_frame(data, rendererEpoch); }
 
 - (void)onSubscribedUserDataOn
 {
@@ -1571,9 +1594,14 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender);
 
 - (void)onRendererBeDestroyed
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    // Synchronous from our own destroyRender under the lock: the caller has
+    // already cleared this state.
+    if (t_share_lock_held) return;
+    ShareLockGuard lock;
+    if (rendererEpoch != g_share_renderer_epoch) return;  // a replaced renderer
     g_share_renderer = nil;
     g_share_source_id = 0;
+    g_share_renderer_epoch = 0;
 }
 
 @end
@@ -1589,9 +1617,21 @@ static bool share_ensure_shm(ShareTarget &target, const std::string &source_uuid
     return shm_region_create(target.shm, region_name, total);
 }
 
-static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender)
+static void share_on_frame(ZoomSDKYUVRawDataI420 *data, uint64_t renderer_epoch)
 {
     if (!data) return;
+    // Delivered synchronously inside an SDK call this thread made while holding
+    // g_share_mtx (see t_share_lock_held): the mutex must not be touched, and
+    // the share state is mid-change, so the frame is dropped ON PURPOSE and
+    // said so. On a static slide this can be the only frame (open defect,
+    // lane report round 5).
+    if (t_share_lock_held) {
+        static uint64_t dropped = 0;  // only ever touched under g_share_mtx (this thread holds it)
+        if (++dropped == 1 || dropped % 100 == 0)
+            EngineIpc::write(R"({"cmd":"debug","stage":"share_frame_dropped_synchronous","count":)" +
+                             std::to_string(dropped) + "}");
+        return;
+    }
     const uint32_t src_w = [data getStreamWidth];
     const uint32_t src_h = [data getStreamHeight];
     uint32_t w = src_w, h = src_h;
@@ -1625,10 +1665,11 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender)
     // Windows engine, so an operator sees the share attributed to a person.
     // C03 review round 4: the sharer and its generation are read UNDER
     // g_share_mtx, the lock every sharer change holds, and only for a frame
-    // from the CURRENT renderer. A callback already in flight from a renderer
-    // that a stop or switch has since replaced must not write the old share's
-    // picture stamped as the new share (or after the roster said it stopped).
-    if (sender != (const void *)g_share_renderer_delegate) return;
+    // from the CURRENT renderer (by its never-reused epoch). A callback already
+    // in flight from a renderer that a stop or switch has since replaced must
+    // not write the old share's picture stamped as the new share (or after the
+    // roster said it stopped).
+    if (renderer_epoch == 0 || renderer_epoch != g_share_renderer_epoch) return;
     const uint32_t share_user_id = g_active_share_user.load(std::memory_order_acquire);
     const uint64_t share_generation = g_share_generation.load(std::memory_order_acquire);
     if (share_user_id == 0) return;
@@ -1651,7 +1692,7 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender)
         });
         if (!sharePrepared) return;
         // The lock was released for the expand: the share may have changed.
-        if (sender != (const void *)g_share_renderer_delegate ||
+        if (renderer_epoch != g_share_renderer_epoch ||
             share_generation != g_share_generation.load(std::memory_order_acquire))
             return;
     }
@@ -1730,6 +1771,7 @@ static void share_unsubscribe_renderer_locked()
     ZoomSDKRenderer *renderer = g_share_renderer;
     g_share_renderer = nil;
     g_share_source_id = 0;
+    g_share_renderer_epoch = 0;  // no frame of the outgoing renderer is accepted from here
     if (!renderer) return;
     // Same synchronous-callback deadlock as video_teardown_locked: detach the
     // delegate before destroyRender or onRendererBeDestroyed relocks
@@ -1763,6 +1805,7 @@ static bool share_subscribe_to_locked(uint32_t share_source_id, const char *reas
     }
 
     CVShareRenderer *delegate = [[CVShareRenderer alloc] init];
+    delegate->rendererEpoch = ++g_share_renderer_epoch_counter;
     renderer.delegate = delegate;
 
     const ZoomSDKError res_err = [renderer setResolution:ZoomSDKResolution_1080P];
@@ -1785,6 +1828,7 @@ static bool share_subscribe_to_locked(uint32_t share_source_id, const char *reas
 
     g_share_renderer = renderer;
     g_share_renderer_delegate = delegate;
+    g_share_renderer_epoch = delegate->rendererEpoch;
     g_share_source_id = share_source_id;
     return true;
 }
@@ -1824,7 +1868,7 @@ static void share_subscribe_locked(const std::string &source_uuid);
 static void share_subscribe(const std::string &source_uuid)
 {
     {
-        std::lock_guard<std::mutex> lock(g_share_mtx);
+        ShareLockGuard lock;
         share_subscribe_locked(source_uuid);
     }
     share_publish_roster_if_dirty();
@@ -1857,7 +1901,7 @@ static void share_subscribe_locked(const std::string &source_uuid)
 
 static void share_unsubscribe(const std::string &source_uuid)
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    ShareLockGuard lock;
     auto it = g_share_targets.find(source_uuid);
     if (it == g_share_targets.end()) return;
     shm_region_destroy(it->second.shm);
@@ -1869,7 +1913,7 @@ static void share_unsubscribe(const std::string &source_uuid)
 
 static void share_teardown()
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    ShareLockGuard lock;
     share_unsubscribe_renderer_locked();
     for (auto &entry : g_share_targets) shm_region_destroy(entry.second.shm);
     g_share_targets.clear();
@@ -1914,7 +1958,7 @@ static bool share_is_self(unsigned int user_id)
     // SDK calls must not run under g_share_mtx — the SDK's own callbacks take
     // that mutex from its threads.
     {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    ShareLockGuard lock;
     switch (shareInfo.status) {
     case ZoomSDKShareStatus_OtherBegin:
     case ZoomSDKShareStatus_ViewOther:
@@ -1966,7 +2010,7 @@ static bool share_is_self(unsigned int user_id)
         R"(,"self":)" + (self_share ? "true" : "false") + "}");
     if (self_share) return; // see share_is_self
     {
-        std::lock_guard<std::mutex> lock(g_share_mtx);
+        ShareLockGuard lock;
         if (shareInfo.userID != 0)
             share_set_active_user_locked(shareInfo.userID);
         if (shareInfo.shareSourceID != 0)
@@ -1996,7 +2040,7 @@ static void share_attach()
     if (!g_share_delegate) g_share_delegate = [[CVShareDelegate alloc] init];
     as.delegate = g_share_delegate;
     {
-        std::lock_guard<std::mutex> lock(g_share_mtx);
+        ShareLockGuard lock;
         if (g_raw_media_active) share_subscribe_active_locked("meeting_joined");
     }
     share_publish_roster_if_dirty();
@@ -2249,7 +2293,7 @@ static void resubscribe_raw_media(const char *reason)
     // Share targets bound before raw media started are deferred the same way
     // video subscriptions are; pick up whatever is being shared now.
     {
-        std::lock_guard<std::mutex> lock(g_share_mtx);
+        ShareLockGuard lock;
         if (!g_share_targets.empty())
             share_subscribe_active_locked(reason);
     }

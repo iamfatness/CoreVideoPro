@@ -32,6 +32,9 @@ With --restart the same sharer shares AGAIN 2 s after the stop (a new share
 generation): within 1.5 s liveFrameKey must be the sharer's key again and, with
 --static, still be 2 s later.
 
+With --old-engine the fake omits share_generation (an older engine binary). The
+roster-first modes (default, --static, --switch, --restart) must still pass.
+
 Exit 0 on pass, 1 with the failed assertion named.
 
 Usage:
@@ -138,6 +141,8 @@ def main():
     ap.add_argument("--frame-first", action="store_true",
                     help="every share start/restart/switch sends its frame 400 ms BEFORE the roster naming the sharer")
     ap.add_argument("--restart", action="store_true", help="the same sharer shares again 2 s after the stop")
+    ap.add_argument("--old-engine", action="store_true",
+                    help="the engine sends NO share_generation (an older engine); roster-first orders must still work")
     a = ap.parse_args()
     stop_ms = 6000 if a.static else 5000 if a.switch else 4000
     start_ms = 1500 if a.frame_first else 0
@@ -160,6 +165,12 @@ def main():
         env["COREVIDEO_FAKE_SHARE_ROSTER_DELAY_MS"] = "400"
     if a.restart:
         env["COREVIDEO_FAKE_SHARE_RESTART_MS"] = str(restart_ms)
+    if a.old_engine:
+        if a.frame_first:
+            ap.error("--old-engine cannot be combined with --frame-first: without a share generation a frame "
+                     "that beats its roster is lost (the round-4 defect)")
+        env["COREVIDEO_FAKE_SHARE_NO_GENERATION"] = "1"
+        print("OLD ENGINE: no share_generation on the wire")
     print(f"fake engine fps pinned at {env['COREVIDEO_FAKE_ENGINE_FPS']}; sharer {SHARER}; "
           f"share starts at {start_ms} ms, stops at {stop_ms} ms{'; STATIC slide' if a.static else ''}"
           f"{f'; switch to 102 at {switch_ms} ms' if a.switch else ''}"

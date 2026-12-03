@@ -69,6 +69,8 @@
 //                                        roster naming the sharer follows this many ms later — the
 //                                        Mac engine's real order. A stop is never delayed. Default 0
 //                                        (roster first, the Windows engine's order).
+//   COREVIDEO_FAKE_SHARE_NO_GENERATION   "1": an OLDER ENGINE - no share_generation on frames or
+//                                        rosters (the core must fall back to its roster rule)
 //   COREVIDEO_FAKE_SHARE_STATIC          "1": a STATIC SLIDE — the share writes ONE frame (and one
 //                                        frame beacon) and then nothing while it stays shared, the
 //                                        way Zoom sends few or no frames for unchanging content
@@ -319,6 +321,7 @@ static int64_t                    g_share_roster_delay_ms = 0; // frame-before-r
 static uint32_t                   g_roster_sharer = 0;
 static uint64_t                   g_roster_share_generation = 0;
 static bool                       g_share_roster_pending = false;
+static bool                       g_share_no_generation = false; // wire like an older engine
 static std::chrono::steady_clock::time_point g_share_roster_due;
 
 // Baseline roster: numeric ids, has_video=true, names per the mission spec.
@@ -382,8 +385,9 @@ static void retire_auto_targets_locked(uint32_t pid) {
 static void send_participants_locked() {
     std::string msg = R"({"cmd":"participants","meeting_generation":)" +
         std::to_string(g_meeting_generation) + R"(,"roster_revision":)" +
-        std::to_string(++g_roster_revision) + R"(,"share_generation":)" +
-        std::to_string(g_roster_share_generation) + R"(,"active_speaker_id":)" +
+        std::to_string(++g_roster_revision) +
+        (g_share_no_generation ? std::string() : R"(,"share_generation":)" + std::to_string(g_roster_share_generation)) +
+        R"(,"active_speaker_id":)" +
         std::to_string(g_active_speaker) + R"(,"participants":[)";
     for (size_t i = 0; i < g_roster.size(); ++i) {
         const auto& p = g_roster[i];
@@ -494,7 +498,7 @@ static void produce_share_frame_locked(Target& t) {
         EngineIpc::write(
             R"({"cmd":"frame","source_uuid":")" + t.source_uuid +
             R"(","participant_id":)" + std::to_string(g_current_sharer) +
-            R"(,"share_generation":)" + std::to_string(g_share_generation) +
+            (g_share_no_generation ? std::string() : R"(,"share_generation":)" + std::to_string(g_share_generation)) +
             R"(,"w":)" + std::to_string(w) + R"(,"h":)" + std::to_string(h) + "}");
     }
 }
@@ -1065,6 +1069,7 @@ int main(int argc, char** argv) {
         }
     }
     if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_STATIC")) g_share_static = v[0] == '1';
+    if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_NO_GENERATION")) g_share_no_generation = v[0] == '1';
     if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_RESTART_MS")) {
         try { g_share_restart_ms = (std::max)(0LL, std::stoll(v)); } catch (...) {}
     }

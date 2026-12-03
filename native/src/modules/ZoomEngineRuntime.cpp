@@ -1090,6 +1090,7 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
   // waits on.
   const auto generationBefore = state_.meetingGeneration();
   const auto revisionBefore = state_.rosterRevision();
+  const auto sharerBefore = rosterEvent ? state_.sharingParticipantId() : 0;
   state_.apply(event);
   if (rosterEvent) {
     // C03 SHARE GENERATIONS (review round 4). Share frames (shared memory +
@@ -1118,8 +1119,20 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
     //   3. publishVideoFrameLocked: content attributed to a generation older
     //      than the roster's for that sharer is not published at all.
     // A Program hold is unaffected: it keeps its own copy on the source bus.
-    // An engine that sends no generation (0) gets no stale-frame protection.
-    dropShareFramesOlderThanLocked(state_.sharingParticipantId(), state_.sharingGeneration());
+    const auto sharerAfter = state_.sharingParticipantId();
+    if (state_.sharingGeneration() != 0) {
+      dropShareFramesOlderThanLocked(sharerAfter, state_.sharingGeneration());
+    } else if (sharerAfter != 0 && sharerAfter != sharerBefore) {
+      // An OLDER ENGINE (no share_generation on the wire; a current engine's
+      // generation is >= 1 whenever anyone shares). Keep the round-3 rule for
+      // it: the roster reports a (re)start, so this person's retained share
+      // frame is dropped. That still loses a first frame that beat its roster
+      // (the round-4 defect, unfixable without the generation), but an old
+      // slide is never shown as the new share.
+      const auto key = std::string(kZoomShareKeyPrefix) + std::to_string(sharerAfter);
+      latestDecodedFrames_.erase(key);
+      frameSync_.erase(key);
+    }
   }
   if (rosterEvent && (state_.meetingGeneration() != generationBefore ||
                       state_.rosterRevision() != revisionBefore)) {
@@ -1704,7 +1717,10 @@ void ZoomEngineRuntime::enqueueFrameEventLocked(const ZoomEngineEvent& event) {
       }
     }
   }
-  if (shareStream && event.shareGeneration != ref.shareGeneration) {
+  // `>`: generations only move forward within one engine process (streams are
+  // dropped at leave, engine loss and join), so an out-of-order older event
+  // can never move the attribution backwards.
+  if (shareStream && event.shareGeneration > ref.shareGeneration) {
     // C03: frames of a NEW share (see applyEvent). Whatever this sharer's
     // slot still holds from an earlier share goes; a copy already in flight
     // is rejected by the epoch; and the region is re-read from scratch: the

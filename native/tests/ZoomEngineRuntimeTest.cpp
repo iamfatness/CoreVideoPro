@@ -3061,3 +3061,94 @@ TEST(ZoomShareOrdering, ANewMeetingNeverInheritsAShareLeftByAnEngineEndedMeeting
   unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
   unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
 }
+
+// Review round 5: on the Mac a stop and a restart can be handled in ONE turn
+// (the stop handler finds the sharer's next share already viewable), so the
+// generation moves twice and a single roster goes out at G+2 with no stop
+// roster before it. The old picture is not live from that roster on, and the
+// new one is live in either order.
+TEST(ZoomShareOrdering, ARestartWithNoStopRosterNeverShowsTheOldFrame) {
+  for (const bool frameFirst : {false, true}) {
+    for (const bool earlyRead : {false, true}) {
+      const std::string where = std::string(frameFirst ? " [frame first" : " [roster first") +
+                                (earlyRead ? ", early read]" : "]");
+      ShareOrderRig rig;
+      rig.roster(42, 1);
+      rig.frame(42, 1, 0xC0);
+      const auto newFrame = [&] {
+        rig.write(0xC1);
+        if (earlyRead) rig.ingest();
+        rig.frameEvent(42, 3);
+        rig.ingest();
+      };
+      if (frameFirst) {
+        newFrame();
+        EXPECT_EQ(rig.live(), 0xC1) << "the roster still names 42 (older generation): the newer picture shows" << where;
+        rig.roster(42, 3);
+      } else {
+        rig.roster(42, 3);
+        if (!earlyRead) EXPECT_EQ(rig.live(), -1) << "the previous share's frame is live at the restart roster" << where;
+        newFrame();
+      }
+      EXPECT_EQ(rig.live(), 0xC1) << where;
+      rig.roster(42, 3);
+      rig.ingest();
+      EXPECT_EQ(rig.live(), 0xC1) << where;
+    }
+  }
+}
+
+// Review round 5: an out-of-order OLDER Frame event never moves a stream's
+// generation backwards (which would make the current share's next picture
+// look stale and refuse it).
+TEST(ZoomShareOrdering, AnOlderFrameEventNeverMovesTheGenerationBackwards) {
+  ShareOrderRig rig;
+  rig.roster(42, 3);
+  rig.frame(42, 3, 0xC1);
+  ASSERT_EQ(rig.live(), 0xC1);
+  rig.frameEvent(42, 1);    // a straggler from an earlier share
+  rig.write(0xC2);          // the current share's next picture
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xC2) << "a late older event made the current share's picture look stale";
+}
+
+// Review round 5, listed item: on a switch A->B, B's first picture can be read
+// before B's Frame event and is then attributed to A. This pins what happens
+// to it in the engine's slots.
+TEST(ZoomShareOrdering, ASwitchedPictureReadBeforeItsEventDoesNotStayUnderTheOldSharer) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xA0);
+  rig.write(0xB0);          // B's picture is in shared memory...
+  rig.ingest();             // ...and is read while the stream still says A
+  EXPECT_EQ(rig.retained(42), 0xB0) << "the early read is attributed to the previous sharer";
+  rig.frameEvent(43, 2);    // B's event
+  EXPECT_EQ(rig.retained(42), -1) << "B's picture stayed in A's slot after B's event";
+  rig.ingest();
+  rig.roster(43, 2);
+  EXPECT_EQ(rig.live(), 0xB0);
+}
+
+// Review round 5: a NEW core with an OLD engine (no share_generation on the
+// wire). The round-3 protection stays: when the roster reports a (re)start the
+// person's retained share frame is dropped, so a same-sharer restart never
+// shows the old slide. (A first frame that beats its roster is still lost
+// with such an engine; only the generation fixes that.)
+TEST(ZoomShareOrdering, AnEngineWithoutGenerationsStillNeverShowsTheOldFrameOnARestart) {
+  ShareOrderRig rig;
+  rig.roster(42, 0);
+  rig.frame(42, 0, 0xC0);
+  ASSERT_EQ(rig.live(), 0xC0);
+  rig.roster(42, 0);        // roster traffic: no change, nothing dropped
+  EXPECT_EQ(rig.live(), 0xC0);
+  rig.roster(0, 0);         // stop: the slot stays until the shell unsubscribes
+  EXPECT_EQ(rig.retained(42), 0xC0);
+  rig.roster(42, 0);        // the same person shares again
+  EXPECT_EQ(rig.live(), -1) << "an old engine's restart showed the previous share's slide";
+  rig.frame(42, 0, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+  // A switch with an old engine: the new sharer's older retained share goes too.
+  rig.roster(43, 0);
+  rig.frame(43, 0, 0xB0);
+  EXPECT_EQ(rig.live(), 0xB0);
+}
