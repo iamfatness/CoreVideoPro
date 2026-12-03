@@ -276,6 +276,8 @@ struct ShellPrefs: Codable, Equatable {
     // O1: the recording render profile and the stream encoder settings.
     var recordingProfile: RecordingProfile?
     var streamEncoder: StreamEncoderSettings?
+    // C15: codec, fps, Enhanced RTMP, preset. A missing key = today's behaviour.
+    var streamOptions: StreamOptions?
     // Phase 4 N1b: NDI output on/off, program name and group (Windows persists all three).
     var ndiOutput: NdiOutputSettings?
 
@@ -367,6 +369,8 @@ struct ShellPrefs: Codable, Equatable {
         commsPrivate = ((try? c.decodeIfPresent(Bool.self, forKey: .commsPrivate)) ?? nil)
         recordingProfile = ((try? c.decodeIfPresent(RecordingProfile.self, forKey: .recordingProfile)) ?? nil)
         streamEncoder = ((try? c.decodeIfPresent(StreamEncoderSettings.self, forKey: .streamEncoder)) ?? nil)
+        // Strict inside (StreamOptions.init): a damaged object makes this nil and isUsable rejects the file.
+        streamOptions = ((try? c.decodeIfPresent(StreamOptions.self, forKey: .streamOptions)) ?? nil)
         ndiOutput = ((try? c.decodeIfPresent(NdiOutputSettings.self, forKey: .ndiOutput)) ?? nil)
     }
 
@@ -495,6 +499,7 @@ struct ShellPrefs: Codable, Equatable {
                                               targetBitrateMbps: 9, audioBitrateKbps: 192)
         p.streamEncoder = StreamEncoderSettings(audioBitrateKbps: 128, keyframeIntervalSeconds: 4,
                                                 rateControl: "vbr", h264Profile: "main", bFrames: 0)
+        p.streamOptions = StreamOptions(codec: "h265", fps: 60, allowEnhancedRtmp: true, presetId: "custom")
         var ndi = NdiOutputSettings()
         ndi.enabled = true
         ndi.programName = "Round Trip"
@@ -539,6 +544,7 @@ struct ShellPrefs: Codable, Equatable {
     //   - showInputSlots: slot number, kind, source, inShow
     //   - capturePairings, chromaKeys, slotDropoutPolicies (all but the device display name)
     //   - streamDestinations (every value)
+    //   - streamOptions: codec, fps, allowEnhancedRtmp (the preset id is a label, lenient)
     //   - lowerThirdPosition, logoBugAssetId; overlays: captionsEnabled, defaultOverlayBehavior
     //   - colorGrade (the Program grade), canvasWidth / canvasHeight / canvasFps
     //   - masteringCurrent / CompareA / CompareB and a user preset's id and settings
@@ -602,6 +608,7 @@ struct ShellPrefs: Codable, Equatable {
             ("virtualCamera", prefs.virtualCamera != nil), ("ndiOutput", prefs.ndiOutput != nil),
             ("automation", prefs.automation != nil),
             ("recordingProfile", prefs.recordingProfile != nil), ("streamEncoder", prefs.streamEncoder != nil),
+            ("streamOptions", prefs.streamOptions != nil),
             ("masteringCurrent", prefs.masteringCurrent != nil), ("masteringCompareA", prefs.masteringCompareA != nil),
             ("masteringCompareB", prefs.masteringCompareB != nil), ("multiviewOverlays", prefs.multiviewOverlays != nil),
         ]

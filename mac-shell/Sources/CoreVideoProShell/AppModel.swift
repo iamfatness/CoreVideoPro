@@ -731,16 +731,29 @@ final class AppModel: ObservableObject {
             // silently restarted the destination with half-typed settings.
             if streamingDesired {
                 liveStreamDestinations = (streamConfig, streamSecrets)
+                liveStreamValues = currentStreamValues
                 if !streamedDestinations.contains(where: { $0.config == streamConfig && $0.secrets == streamSecrets }) {
                     streamedDestinations.append((streamConfig, streamSecrets))
                 }
             } else {
                 liveStreamDestinations = nil
+                liveStreamValues = nil
             }
         }
     }
     /// The config + secrets captured when streaming started (nil when off).
     private(set) var liveStreamDestinations: (config: StreamDestinationsConfig, secrets: StreamDestinationSecrets)?
+    /// C15: the stream's codec, rate, bitrate and encoder settings as the operator has them now.
+    var currentStreamValues: StreamValues {
+        StreamValues(options: streamOptions, encoder: streamEncoder, bitrateMbps: streamBitrateMbps)
+    }
+    /// The values frozen at stream start (nil when off), set and cleared with
+    /// `liveStreamDestinations`. A Record toggle mid-stream re-sends the full state; it must carry
+    /// THESE, or a changed bitrate or rate would restart the stream encoder on air.
+    private(set) var liveStreamValues: StreamValues?
+    var activeStreamValues: StreamValues { liveStreamValues ?? currentStreamValues }
+    /// Streaming, and the operator has changed a stream value since Start.
+    var streamChangesPending: Bool { liveStreamValues != nil && liveStreamValues != currentStreamValues }
     /// Every distinct copy frozen this session, in memory only: the logs still
     /// quote them after Stop, so the support bundle scrubs them (SupportBundleSecrets).
     private var streamedDestinations: [(config: StreamDestinationsConfig, secrets: StreamDestinationSecrets)] = []
@@ -3163,7 +3176,13 @@ final class AppModel: ObservableObject {
         lowerThirdVisible && (lowerThirdPhase == "on-air" || lowerThirdPhase == "building-in") ? 1 : 0
     }
 
-    @Published var streamCodec = "h264"
+    /// C15: the operator's codec, frame rate, Enhanced RTMP and preset.
+    @Published var streamOptions = StreamOptions()
+    var streamCodec: String { streamOptions.codec }
+    /// Sentences about what a preset or a canvas change lowered ("Applies when..." is separate).
+    @Published var streamPresetNotes: [String] = []
+    /// profile.capabilityStates["gpu-direct-stream-encode"] == available; nil before a core answered.
+    @Published private(set) var coreHasGpuDirectStreamEncode: Bool?
     /// O1 (OutputProfiles.swift): the recording render profile and the stream
     /// encoder settings, persisted and sent on every start.
     @Published var recordingProfile = RecordingProfile()
@@ -3177,14 +3196,6 @@ final class AppModel: ObservableObject {
     /// profile.capabilityStates["ndi-output"] == available; nil before a core answered.
     @Published var coreHasNdiOutput: Bool?
 
-    /// Codecs this build can actually ENCODE, per the core's EncoderPolicy:
-    /// HEVC encode is not shipped on any platform, and AV1 is non-Apple only, so
-    /// macOS is H.264 via VideoToolbox and nothing else. Offering an unsupported
-    /// codec is a control that silently does nothing — the operator picks it,
-    /// the core refuses it, and the stream is not what the UI claims.
-    static let supportedStreamCodecs: [(id: String, label: String)] = [
-        ("h264", "H.264 (VideoToolbox)"),
-    ]
     @Published var recordFormat = "mp4"
     /// The operator's recording folder ("" = default). See RecordingFolder.swift.
     @Published var recordingFolderChoice = ""
@@ -3250,10 +3261,10 @@ final class AppModel: ObservableObject {
     }
 
     func applyOutputProfile() {
-        guard let bridge else { return }
         let command = outputProfileCommand()
         Task {
-            _ = try? await bridge.request([
+            // outputRequest = the bridge, or the test seam; with neither it throws and nothing is sent.
+            _ = try? await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": [command],
             ])
@@ -5172,7 +5183,10 @@ final class AppModel: ObservableObject {
     }
 
     /// Why Start streaming cannot start (Windows ValidateSelectedDestinations), or nil.
-    var streamStartRefusal: String? { StreamDestinationPolicy.validateSelected(streamConfig, streamSecrets) }
+    var streamStartRefusal: String? {
+        StreamDestinationPolicy.validateSelected(streamConfig, streamSecrets)
+            ?? StreamDestinationPolicy.optionsRefusal(streamOptions, gpuDirect: coreHasGpuDirectStreamEncode)
+    }
 
     /// One row per destination from the core's sender records. The labels are
     /// decided from lifecycle + supervisor (never `status`). `streamStatus` /
@@ -5251,15 +5265,18 @@ final class AppModel: ObservableObject {
                 .map { String($0.dropFirst(5)) },
         ]
         if streaming {
-            command["streamOutputProfile"] = streamOutputProfile()
+            let values = activeStreamValues
+            var profile = streamOutputProfile()          // width, height, fps stay the canvas
+            profile["targetBitrateMbps"] = ProductionSettingsPolicy.normalizedStreamBitrate(values.bitrateMbps)
+            profile["codec"] = values.options.codec
+            command["streamOutputProfile"] = profile
             // An explicit destination bitrate WINS over streamOutputProfile in the
             // core (#606), so every row carries the operator's value.
             // O1 (plan D6): the operator's advanced encoder settings overwrite the
             // RTMP and HLS rows' fields; Windows sends none of them on the SRT row
             // (StudioViewModel.StreamDestinations.cs), so neither does the Mac.
             command["destinationSettings"] = StreamDestinationPolicy.destinationSettings(
-                activeStreamConfig, activeStreamSecrets, bitrateMbps: streamBitrateMbps)
-                .map { ($0["id"] as? String) == "srt" ? $0 : streamEncoder.apply(to: $0) }
+                activeStreamConfig, activeStreamSecrets, values: values)
         }
         if !ndiRows.isEmpty {
             command["destinationSettings"] = ((command["destinationSettings"] as? [JSONObject]) ?? []) + ndiRows
@@ -6444,6 +6461,8 @@ final class AppModel: ObservableObject {
         if let states = (snapshot["profile"] as? JSONObject)?["capabilityStates"] as? JSONObject {
             let available = (states["media-clip-playback"] as? JSONObject)?["state"] as? String == "available"
             if available != mediaClipPlaybackAvailable { mediaClipPlaybackAvailable = available }
+            let gpuDirect = (states["gpu-direct-stream-encode"] as? JSONObject)?["state"] as? String == "available"
+            if coreHasGpuDirectStreamEncode != gpuDirect { coreHasGpuDirectStreamEncode = gpuDirect }
         }
         if let playback = MediaPlaybackReadModel.parse(snapshot), playback != mediaPlayback { mediaPlayback = playback }
         // The core's rows own the selected flag while the clip is on Program.
