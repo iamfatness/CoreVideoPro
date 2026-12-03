@@ -23,6 +23,11 @@ extension ShellTests {
             ("menu-monitor/stale-promise-does-nothing", testMonitorStalePromises),
             ("menu-monitor/pop-out-never-asks-the-confirm", testMonitorPopoutNeverConfirms),
             ("menu-monitor/host-wiring", testPointerHostWiring),
+            ("menu-monitor/menu-bar-source-audio", testMenuBarSourceAudio),
+            ("menu-monitor/menu-bar-source-audio-installed", testMenuBarSourceAudioInstalled),
+            ("menu-monitor/safety-every-surface", testSafetyEverySurface),
+            ("menu-monitor/every-action-is-dispatched", testEveryActionDispatched),
+            ("menu-monitor/sweep-fix-edit-refusal-shows-where-the-operator-is", testEditRefusalWhereOperatorIs),
         ]
     }
 
@@ -463,5 +468,347 @@ extension ShellTests {
                "no per-frame work, no layer of its own")
         expect(view.contains("setAccessibilityLabel") || view.contains("accessibilityLabel"), "an accessibility name")
         expect(host.contains("accessibilityPerformShowMenu"), "VoiceOver can open it (VO-Shift-M)")
+    }
+
+    // ── Task 16 ──────────────────────────────────────────────────────────────
+
+    @MainActor
+    private static func testMenuBarSourceAudio() {
+        let model = monitorModel()
+        model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
+        expectEqual(MenuBarModel.source(model).map(\.shownTitle), ["Select a source first."], "no source selected")
+        expect(MenuBarModel.source(model).allSatisfy { !$0.enabled && $0.action == nil }, "a dimmed sentence, no action")
+        expectEqual(MenuBarModel.audio(model).map(\.shownTitle), ["Select an audio channel first."], "no channel selected")
+        expect(MenuBarModel.audio(model).allSatisfy { !$0.enabled && $0.action == nil }, "a dimmed sentence, no action")
+        // Never the first-strip fallback: the menu acts only on a strip the operator chose.
+        expect(model.effectiveAudioStrip != nil, "precondition: the console's fallback strip exists")
+        expectEqual(MenuBarModel.audio(model).count, 1, "the fallback strip is not the menu's")
+
+        model.sourcesWorkspace.selectedSlotId = 1
+        model.selectAudioStrip("101")
+        expectEqual(MenuBarModel.source(model), SourceMenu.items(SourceMenu.context(model, slot: model.slots[0])),
+                    "Source menu: the source row's menu for the selected input")
+        guard let strip = AudioStripMenu.context(model, stripId: "101") else { return expect(false, "strip context") }
+        expectEqual(MenuBarModel.audio(model), AudioStripMenu.items(strip), "Audio menu: the strip menu for the selected channel")
+        model.strips = []
+        expectEqual(MenuBarModel.audio(model).map(\.shownTitle), ["Select an audio channel first."], "a strip that went away")
+        model.sourcesWorkspace.selectedSlotId = 99
+        expectEqual(MenuBarModel.source(model).map(\.shownTitle), ["Select a source first."], "a slot that does not exist")
+        let all = MenuBarModel.all(model)
+        expectEqual(all.count, 6, "View, Transport, Scene, Source, Audio, Window")
+        guard all.count == 6 else { return }
+        expectEqual(all[3], MenuBarModel.source(model), "Source is the fourth"); expectEqual(all[4], MenuBarModel.audio(model), "Audio the fifth")
+    }
+
+    private static func testMenuBarSourceAudioInstalled() {
+        let commands = sourceFile("MenuBarCommands.swift") ?? ""
+        expect(commands.contains("CommandMenu(\"Source\")") && commands.contains("MenuBarModel.source(model)"), "Source menu installed")
+        expect(commands.contains("CommandMenu(\"Audio\")") && commands.contains("MenuBarModel.audio(model)"), "Audio menu installed")
+        expectEqual(commands.components(separatedBy: "model.performMenuBar($0)").count - 1, 5,
+                    "every installed menu goes through performMenuBar (the one key gate)")
+    }
+
+    /// One row of the every-surface table: a menu item as a surface offers it, with the rules it is held to.
+    struct SweepRow {
+        let surface: String
+        let window: String
+        let tab: StudioTab
+        let origin: MenuOrigin
+        let item: MenuItemModel
+    }
+
+    @MainActor
+    static func sweepModel() -> AppModel {
+        let model = monitorModel()                     // Program s2, Preview s1, idle s3; Dana on 1, Camera A on 2
+        model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: ""),
+                        AudioStrip(id: "capture:cam-a", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
+        model.selectOrRouteSend(source: "101", bus: "master")
+        model.multiviewTiles = [
+            MultiviewTile(id: "pgm", label: "PROGRAM", role: "pgm", tally: "pgm", activeSpeaker: false, x: 0, y: 0, w: 0.5, h: 0.5),
+            MultiviewTile(id: "pvw", label: "PREVIEW", role: "pvw", tally: "pvw", activeSpeaker: false, x: 0.5, y: 0, w: 0.5, h: 0.5),
+            MultiviewTile(id: "zoom:101", label: "Dana", role: "source", tally: "none", activeSpeaker: false, x: 0, y: 0.5, w: 0.25, h: 0.25),
+            MultiviewTile(id: "capture:cam-a", label: "Camera A", role: "source", tally: "none", activeSpeaker: false,
+                          x: 0.25, y: 0.5, w: 0.25, h: 0.25),
+        ]
+        model.sourcesWorkspace.selectedSlotId = 1
+        model.selectAudioStrip("101")
+        return model
+    }
+
+    /// Every menu on the Mac, built from the model the way each surface builds it (the window and tab it is in).
+    @MainActor
+    static func sweepRows(_ model: AppModel) -> [SweepRow] {
+        var rows: [SweepRow] = []
+        func add(_ surface: String, _ window: String, _ tab: StudioTab, _ origin: MenuOrigin, _ items: [MenuItemModel]) {
+            func walk(_ items: [MenuItemModel]) {
+                for item in items where !item.isSeparator {
+                    if let children = item.children { walk(children) } else { rows.append(SweepRow(surface: surface, window: window, tab: tab, origin: origin, item: item)) }
+                }
+            }
+            walk(items)
+        }
+        for scene in model.railScenes {
+            add("Scene rail row", "main", .studio, .contextMenu, SceneMenu.items(SceneMenu.context(model, sceneId: scene.id)))
+        }
+        for slot in model.slots {
+            add("Sources row", "main", .sources, .contextMenu, SourceMenu.items(SourceMenu.context(model, slot: slot)))
+        }
+        for tile in model.multiviewTiles where tile.role == "source" {
+            add("Multiview source tile", "main", .studio, .contextMenu, SourceMenu.tileItems(SourceMenu.context(model, tile: tile)))
+            add("Multiview pop-out source tile", PopoutWindow.multiview, .studio, .contextMenu,
+                SourceMenu.tileItems(SourceMenu.context(model, tile: tile, window: PopoutWindow.multiview)))
+        }
+        // The monitors, with the pointer on a layer (s1's only layer for Preview; s2's first cell for Program).
+        for (surface, window) in [("PGM / PVW cell", "main"), ("Multiview pop-out PGM / PVW cell", PopoutWindow.multiview),
+                                  ("Program / Preview pop-out", PopoutWindow.busMonitor)] {
+            add(surface + " (Program)", window, .studio, .contextMenu,
+                MonitorMenu.items(MonitorMenu.context(model, isProgram: true, point: (x: 0.2, y: 0.5), viewAspect: 16.0 / 9.0, window: window)))
+            add(surface + " (Preview)", window, .studio, .contextMenu,
+                MonitorMenu.items(MonitorMenu.context(model, isProgram: false, point: (x: 0.35, y: 0.5), viewAspect: 16.0 / 9.0, window: window)))
+        }
+        for strip in model.strips {
+            guard let context = AudioStripMenu.context(model, stripId: strip.id) else { continue }
+            add("Audio chip / strip", "main", .audio, .contextMenu, AudioStripMenu.items(context))
+            add("Audio Mixer pop-out strip", PopoutWindow.audioMixer, .audio, .contextMenu, AudioStripMenu.items(context))
+        }
+        let bar = MenuBarModel.all(model)
+        for (index, name) in ["View", "Transport", "Scene", "Source", "Audio", "Window (model only)"].enumerated() {
+            add("Menu bar > " + name, "main", .sources, .menuBar, bar.indices.contains(index) ? bar[index] : [])
+        }
+        return rows
+    }
+
+    static func sweepCaseName(_ action: MenuAction) -> String {
+        String(String(describing: action).prefix { $0 != "(" })
+    }
+
+    private static func refusalLineName(_ line: MenuNoticeLine) -> String {
+        switch line {
+        case .footer: return "console footer"
+        case .studioStatus: return "Studio status line"
+        case .gradeNotice: return "grade notice (Sources)"
+        case .sceneEditMessage: return "scene message (rail / Scenes)"
+        }
+    }
+
+    /// The table for the report: one line per surface and action, deduplicated.
+    @MainActor
+    static func sweepTable(_ rows: [SweepRow]) -> String {
+        var seen = Set<String>()
+        var lines = ["| Surface | Item | Action | Enabled in the fixture | Confirm | Changes on air | Key rule | Refusal shows on |",
+                     "|---|---|---|---|---|---|---|---|"]
+        for row in rows {
+            guard let action = row.item.action else {
+                let line = "| \(row.surface) | \(row.item.shownTitle) | none (sentence) | no | no | no | n/a | n/a |"
+                if seen.insert(line).inserted { lines.append(line) }
+                continue
+            }
+            let rule = MenuActionRules.rule(action)
+            let enabled = row.item.enabled ? "yes" : "no: " + (row.item.reason ?? "")
+            let key: String
+            switch rule.key {
+            case .studioConsole: key = "Studio tab, console window, not typing"
+            case .console: key = "console window, not typing"
+            case .notWhileTyping: key = "not while typing"
+            case .open: key = "none"
+            }
+            let refusal = refusalLineName(MenuNotice.line(action: action, origin: row.origin, window: row.window, tab: row.tab))
+            let confirm = row.item.confirm ? (row.window == "main" ? "yes (in-window)" : "dimmed: no host") : "no"
+            let line = "| \(row.surface) | \(row.item.title) | \(sweepCaseName(action)) | \(enabled) | \(confirm) | "
+                + "\(rule.changesOnAir ? (rule.changesProgram ? "Program" : (rule.changesProgramAudio ? "Program audio" : "yes")) : "no") | "
+                + "\(key)\(rule.refusesRepeat ? "; held key never repeats" : "") | \(refusal) |"
+            if seen.insert(line).inserted { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @MainActor
+    private static func testSafetyEverySurface() {
+        let model = sweepModel()
+        let rows = sweepRows(model)
+        expect(rows.count > 150, "every surface contributed (\(rows.count) items)")
+        let surfaces = Set(rows.map(\.surface))
+        for name in ["Scene rail row", "Sources row", "Multiview source tile", "Multiview pop-out source tile",
+                     "PGM / PVW cell (Program)", "PGM / PVW cell (Preview)", "Program / Preview pop-out (Program)",
+                     "Audio chip / strip", "Audio Mixer pop-out strip", "Menu bar > Source", "Menu bar > Audio"] {
+            expect(surfaces.contains(name), "surface \(name)")
+        }
+        expectEqual(MenuSafety.violations(rows.map(\.item)), [], "no item changes Program or Program audio without saying so")
+        for row in rows {
+            guard let action = row.item.action else { continue }
+            let rule = MenuActionRules.rule(action)
+            expectEqual(row.item.confirm, rule.confirms, "\(row.surface) / \(row.item.title): confirm follows the one classification")
+            if row.item.confirm {
+                switch action {
+                case .sceneRemove, .sourceRemoveFromScene: break
+                default: expect(false, "\(row.surface) / \(row.item.title): only removals confirm")
+                }
+            }
+            if row.window != "main", row.item.confirm {
+                // Dimmed there: with the console-only reason, or with a more specific one it already had (on air).
+                expect(!row.item.enabled, "\(row.surface) / \(row.item.title): a pop-out never offers what needs the confirm")
+            }
+            if !row.item.enabled { expect(!(row.item.reason ?? "").isEmpty, "\(row.surface) / \(row.item.title): dimmed with a reason") }
+            // Remove from scene… names its layer by id and what it showed, never by position alone.
+            if case .sourceRemoveFromScene = action, row.surface.contains("PGM") || row.surface.contains("pop-out") {
+                if case .layer? = row.item.promise {} else { expect(false, "\(row.surface): Remove from scene… promises its layer") }
+            }
+            // A monitor's Take, Fade to black and Edit layout here promise what they showed.
+            if row.surface.contains("PGM") || row.surface.contains("Program / Preview pop-out") {
+                switch action {
+                case .take, .fadeToBlack, .editLayoutHere: expect(row.item.promise != nil, "\(row.surface) / \(row.item.title): promise")
+                default: break
+                }
+            }
+        }
+        // Nothing a menu shows cues or Takes unless its title says so.
+        for row in rows {
+            guard let action = row.item.action else { continue }
+            switch action {
+            case .take, .sceneTake: expect(row.item.title == "Take", "\(row.surface): only an item titled Take takes")
+            case .sceneCue: expect(row.item.title == "Cue to Preview", "\(row.surface): only Cue to Preview cues a scene")
+            case .sourcePreview: expect(row.item.title.hasPrefix("Send to Preview"), "\(row.surface): only Send to Preview cues a source")
+            default: break
+            }
+        }
+        // Shortcuts: only on the menu bar, and no two alike.
+        let shortcuts = rows.compactMap { row in row.item.shortcut.map { (row.surface, $0) } }
+        expect(shortcuts.allSatisfy { $0.0.hasPrefix("Menu bar") }, "no right-click menu declares a key")
+        var keys = Set<String>()
+        for (_, shortcut) in shortcuts {
+            let key = "\(shortcut.key)|\(shortcut.command)|\(shortcut.shift)"
+            expect(keys.insert(key).inserted, "shortcut \(shortcut.key) is used once")
+        }
+        // Where each refusal is shown: a surface the operator can see, never a line its window does not draw.
+        for row in rows {
+            guard let action = row.item.action else { continue }
+            let line = MenuNotice.line(action: action, origin: row.origin, window: row.window, tab: row.tab)
+            if row.window != "main" { expectEqual(line, .footer, "\(row.surface): a pop-out's refusal goes to the console footer") }
+            if row.origin == .menuBar, case .sceneRemove = action {} else if row.origin == .menuBar {
+                expectEqual(line, .footer, "\(row.surface): the menu bar's refusals go to the footer every tab draws")
+            }
+        }
+        let table = sweepTable(rows)
+        if let out = ProcessInfo.processInfo.environment["COREVIDEO_MENU_SWEEP_OUT"] {
+            try? table.write(toFile: out, atomically: true, encoding: .utf8)
+        }
+        expect(table.contains("| Program / Preview pop-out (Preview) | Remove from scene… | sourceRemoveFromScene | no: Do this from the console window"),
+               "the table shows the pop-out rule")
+    }
+
+    @MainActor
+    private static func testEveryActionDispatched() {
+        // Every distinct action the menus offer, driven once through the dispatcher on a live model.
+        let offered = Set(sweepRows(sweepModel()).compactMap { $0.item.action.map(sweepCaseName) })
+        var driven = Set<String>()
+        func drive(_ name: String, _ check: () -> Bool) {
+            driven.insert(name)
+            expect(check(), "\(name): the dispatcher did what the item says")
+        }
+        func fresh() -> (AppModel, FakeTakeCore) {
+            let core = FakeTakeCore()
+            let model = takeModel(core)
+            model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+            model.assignSlot(2, kind: "capture", sourceId: "cam-a", name: "Camera A")
+            model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
+            model.selectedTab = .studio
+            return (model, core)
+        }
+        var (m, core) = fresh()
+        drive("edit") { m.dispatchMenu(.edit(EditLink(kind: .source, id: "zoom:101")), window: "main"); return m.selectedTab == .sources }
+        drive("back") { m.dispatchMenu(.back, window: "main"); return m.selectedTab == .studio }
+        drive("sceneCue") { m.dispatchMenu(.sceneCue("s3"), window: "main"); return m.previewSceneId == "s3" }
+        drive("sceneRename") { m.dispatchMenu(.sceneRename("s3"), window: "main"); return m.sceneRenameRequest == "s3" }
+        drive("sceneDuplicate") { let n = m.scenes.count; m.dispatchMenu(.sceneDuplicate("s3"), window: "main"); return m.scenes.count == n + 1 }
+        drive("sceneRemove") {
+            m.previewSceneId = "s1"
+            m.dispatchMenu(.sceneRemove("s3"), window: "main"); return !m.scenes.contains { $0.id == "s3" }
+        }
+        drive("sourceRemoveFromScene") {
+            let n = m.scenes[0].layers.count
+            m.dispatchMenu(.sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), window: "main"); return m.scenes[0].layers.count == n - 1
+        }
+        drive("sourcePreview") { m.dispatchMenu(.sourcePreview(slot: 1, sourceKey: "zoom:101"), window: "main")
+            return AppModel.isSoloScene(m.previewSceneId) && m.soloCueByScene[m.previewSceneId]?.id == 1 }
+        drive("sourceRename") { m.dispatchMenu(.sourceRename(slot: 2), window: "main"); return m.sourceRenameRequest == 2 }
+        var graded: String?
+        m.openSourceGradeWindow = { graded = $0 }
+        drive("sourceGrade") { m.dispatchMenu(.sourceGrade(slot: 1), window: "main"); return graded != nil }
+        drive("sourceIso") { m.dispatchMenu(.sourceIso(slot: 1, sourceKey: "zoom:101", on: true), window: "main")
+            return m.isoSelectedSourceIds.contains("zoom:101") }
+        // (The scene syncs above rebuild the strips from the core's answer: put the one strip back.)
+        m.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
+        func strip() -> AudioStrip? { m.strips.first { $0.id == "101" } }
+        drive("audioMute") { m.dispatchMenu(.audioMute("101", on: true), window: "main"); return strip()?.muted == true }
+        drive("audioSolo") { m.dispatchMenu(.audioSolo("101", on: true), window: "main"); return strip()?.solo == true }
+        drive("audioRoute") { m.dispatchMenu(.audioRoute(channel: "101", bus: "aux-1", on: true), window: "main")
+            return m.sendGain(source: "101", bus: "aux-1") != nil }
+        drive("audioLipSync") {
+            m.selectedAudioStripId = nil
+            m.studioCommandStatus = ""
+            m.dispatchMenu(.audioLipSync("101"), window: "main")
+            // Either the popover opened on that strip, or its own refusal is shown where the operator is.
+            return m.selectedAudioStripId == "101" || !m.studioCommandStatus.isEmpty
+        }
+        drive("multiviewLayout") { m.dispatchMenu(.multiviewLayout("grid"), window: "main"); return m.multiviewLayoutMode == "grid" }
+        drive("selectTab") { m.dispatchMenu(.selectTab(.audio), window: "main"); return m.selectedTab == .audio }
+        var opened: String?
+        m.openWindowById = { opened = $0 }
+        drive("openWindow") { m.dispatchMenu(.openWindow(PopoutWindow.audioMixer), window: "main"); return opened == PopoutWindow.audioMixer }
+        drive("recording") { m.dispatchMenu(.recording(on: true), window: "main"); return m.recordingDesired }
+
+        (m, core) = fresh()
+        drive("sceneTake") {
+            let sent = core.bodies.count
+            m.dispatchMenu(.sceneTake("s3"), window: "main")
+            spin(until: { m.programSceneId == "s3" }, limit: 3)
+            return m.programSceneId == "s3" && core.bodies.count > sent
+        }
+        drive("streaming") {
+            let sent = core.bodies.count
+            m.dispatchMenu(.streaming(on: true), window: "main")
+            spin(until: { core.bodies.count > sent || m.streamingDesired }, limit: 1)
+            // With no destination set up, the one start path refuses with its own warning; either way it ran.
+            return m.streamingDesired || core.bodies.count > sent || m.warnings.first?.hasPrefix("stream:") == true
+        }
+
+        (m, core) = fresh()
+        var takes = 0
+        m.takeForTesting = { takes += 1 }
+        drive("take") { m.dispatchMenu(.take, window: "main"); return takes == 1 }
+        drive("editLayoutHere") { m.dispatchMenu(.editLayoutHere, window: "main"); return m.studioLayoutEditing }
+        drive("fadeToBlack") { m.dispatchMenu(.fadeToBlack, window: "main")
+            spin(until: { m.takeStatus == AppModel.ftbUnsupported }, limit: 3); return m.takeStatus == AppModel.ftbUnsupported }
+        for name in offered { expect(driven.contains(name), "\(name) is offered by a menu and was driven through the dispatcher") }
+        let dispatch = functionBody(named: "func dispatchMenu(", in: "MenuDispatch.swift") ?? ""
+        expect(!dispatch.contains("default:"), "the dispatcher has no default arm")
+        expect(!dispatch.contains("no menu builds it yet"), "Edit layout here is no longer inert")
+    }
+
+    /// Found by the sweep: Edit…'s refusal was written only to the Studio status line (the navigator's host status),
+    /// which no other tab and no pop-out draws, so Edit source… refused on the Sources tab said nothing visible.
+    @MainActor
+    private static func testEditRefusalWhereOperatorIs() {
+        let model = monitorModel()
+        model.selectedTab = .sources
+        model.dispatchMenu(.edit(EditLink(kind: .source, id: "zoom:999")), window: "main")
+        expectEqual(model.takeStatus, "No Show Input holds 'zoom:999'.", "Sources tab: on the footer the tab draws")
+        expectEqual(model.selectedTab, .sources, "and nothing moved")
+
+        model.takeStatus = ""
+        model.selectedTab = .audio
+        model.dispatchMenu(.edit(EditLink(kind: .scene, id: "s2")), window: "main", origin: .menuBar)
+        expectEqual(model.takeStatus, "Panel is on Program. Program is never edited directly.", "menu bar: on the footer")
+
+        model.takeStatus = ""
+        model.selectedTab = .studio
+        model.dispatchMenu(.edit(EditLink(kind: .scene, id: "s2")), window: PopoutWindow.busMonitor)
+        expectEqual(model.takeStatus, "Panel is on Program. Program is never edited directly.", "a pop-out: on the console footer")
+
+        model.takeStatus = ""
+        model.studioCommandStatus = ""
+        model.dispatchMenu(.edit(EditLink(kind: .scene, id: "s2")), window: "main")
+        expectEqual(model.studioCommandStatus, "Panel is on Program. Program is never edited directly.", "Studio: its status line")
+        expectEqual(model.takeStatus, "", "said once")
     }
 }

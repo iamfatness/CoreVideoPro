@@ -1,6 +1,6 @@
 // C18a Lane 4: the menu bar as pure values (View, Transport, Scene, Window) and the one decision
 // about whether a key stroke may act. Nothing here sends a command; `AppModel.performMenuBar`
-// (MenuDispatch.swift) asks the gate, then the one dispatcher. Lane 5 adds the Source and Audio menus here.
+// (MenuDispatch.swift) asks the gate, then the one dispatcher. Lane 5 added the Source and Audio menus.
 
 import AppKit
 import Foundation
@@ -232,6 +232,35 @@ enum MenuBarModel {
         }
         return SceneMenu.items(SceneMenu.context(model, sceneId: model.previewSceneId))
             .filter { if case .sceneCue? = $0.action { return false } else { return true } }
+    }
+
+    /// New Mac sentences (owner to read): the Source and Audio menus with nothing chosen.
+    static let selectSourceFirst = "Select a source first."
+    static let selectAudioChannelFirst = "Select an audio channel first."
+
+    /// The Sources table's row menu for the input selected there (never one the operator did not choose).
+    @MainActor
+    static func source(_ model: AppModel) -> [MenuItemModel] {
+        guard let id = model.sourcesWorkspace.selectedSlotId, let slot = model.slots.first(where: { $0.id == id }) else {
+            return [MenuItemModel(title: selectSourceFirst, enabled: false)]
+        }
+        return SourceMenu.items(SourceMenu.context(model, slot: slot))
+    }
+
+    /// The strip menu for the channel the operator selected. Not the console's first-strip fallback
+    /// (`effectiveAudioStrip`): the menu bar never acts on a strip nobody chose.
+    @MainActor
+    static func audio(_ model: AppModel) -> [MenuItemModel] {
+        guard let id = model.selectedAudioStripId, let context = AudioStripMenu.context(model, stripId: id) else {
+            return [MenuItemModel(title: selectAudioChannelFirst, enabled: false)]
+        }
+        return AudioStripMenu.items(context)
+    }
+
+    /// Every menu-bar menu as a value: View, Transport, Scene, Source, Audio, Window (the last is not installed).
+    @MainActor
+    static func all(_ model: AppModel) -> [[MenuItemModel]] {
+        [view(model), transport(model), scene(model), source(model), audio(model), window()]
     }
 
     /// Not installed while SwiftUI lists the single-instance pop-out `Window` scenes itself (see MenuBarCommands).

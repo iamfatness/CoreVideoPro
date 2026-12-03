@@ -150,7 +150,12 @@ extension AppModel {
     func dispatchMenu(_ action: MenuAction, window: String, origin: MenuOrigin = .contextMenu) {
         func refuse(_ text: String) { showMenuRefusal(text, for: action, origin: origin, window: window) }
         switch action {
-        case .edit(let link): openEdit(link, window: window)
+        case .edit(let link):
+            // The navigator writes its refusal to the Studio line only; elsewhere it must also show where the menu was.
+            if let refusal = openEdit(link, window: window),
+               MenuNotice.line(action: action, origin: origin, window: window, tab: selectedTab) != .studioStatus {
+                refuse(refusal)
+            }
         case .back: goBack()
         case .sceneCue(let id):
             guard sceneExists(id) else { return }
