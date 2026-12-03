@@ -21,14 +21,61 @@ struct MenuKeyState: Equatable {
     }
 }
 
+/// What the current event looked like when a menu item fired (a value, so the classifier is pure and testable).
+struct MenuEventInfo: Equatable {
+    var isKeyDown: Bool
+    /// `charactersIgnoringModifiers`, lowercased; only read for a key-down.
+    var characters: String
+    var command = false, shift = false, option = false, control = false
+
+    @MainActor static func live() -> MenuEventInfo? {
+        guard let event = NSApp?.currentEvent else { return nil }
+        guard event.type == .keyDown else { return MenuEventInfo(isKeyDown: false, characters: "") }
+        let flags = event.modifierFlags
+        return MenuEventInfo(isKeyDown: true, characters: event.charactersIgnoringModifiers?.lowercased() ?? "",
+                             command: flags.contains(.command), shift: flags.contains(.shift),
+                             option: flags.contains(.option), control: flags.contains(.control))
+    }
+}
+
+enum MenuInvocationClass: Equatable { case keyEquivalent, selection, unknown }
+
+enum MenuInvocationClassifier {
+    /// A key equivalent ONLY when the current event is a key-down of THIS item's own shortcut. Any other event
+    /// (a mouse-up, or Return during keyboard menu navigation / VoiceOver, or a stale key-down of another key)
+    /// is a deliberate menu selection. No event at all cannot be classified.
+    static func classify(event: MenuEventInfo?, shortcut: MenuShortcut?) -> MenuInvocationClass {
+        guard let event else { return .unknown }
+        guard event.isKeyDown, let shortcut else { return .selection }
+        let wanted = shortcut.key == "\r" ? ["\r", "\u{3}"] : [shortcut.key.lowercased()]
+        guard wanted.contains(event.characters), event.command == shortcut.command, event.shift == shortcut.shift,
+              !event.option, !event.control else { return .selection }
+        return .keyEquivalent
+    }
+
+    /// The invocation the gate is asked about. Take and Fade to black fail CLOSED: an unclassifiable
+    /// invocation is judged by the stricter key rule, never the click rule.
+    static func invocation(_ cls: MenuInvocationClass, action: MenuAction) -> MenuInvocation {
+        switch cls {
+        case .keyEquivalent: return .keyEquivalent
+        case .selection: return .pointer
+        case .unknown:
+            switch action {
+            case .take, .fadeToBlack: return .keyEquivalent
+            default: return .pointer
+            }
+        }
+    }
+}
+
 enum MenuKeyGate {
     /// The single gate. A click always passes. A key equivalent for Take or Fade to black keeps today's key
     /// monitor rule (Studio tab, console window, nobody typing, no quit prompt), so showing the key on the
     /// Transport menu never makes it fire twice or from another tab or window; Cmd+1-9 and Cmd+[ also wait for
-    /// the console window and never fire while typing. A pending Remove confirm does not block any key: it is
-    /// non-blocking and Space still Takes while it shows.
+    /// the console window and never fire while typing. A pending Remove confirm is deliberately not an input:
+    /// it is non-blocking and Space still Takes while it shows.
     static func allows(_ action: MenuAction, invocation: MenuInvocation, tab: StudioTab, consoleIsKeyWindow: Bool,
-                       textEntryFocus: Bool, quitPromptVisible: Bool, confirmPending: Bool = false) -> Bool {
+                       textEntryFocus: Bool, quitPromptVisible: Bool) -> Bool {
         guard invocation == .keyEquivalent else { return true }
         guard !quitPromptVisible else { return false }
         switch action {

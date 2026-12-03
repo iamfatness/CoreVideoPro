@@ -86,15 +86,23 @@ extension AppModel {
         }
     }
 
-    /// A menu-bar item. A key equivalent passes the one gate (`MenuKeyGate`) first; a click always does.
-    /// `invocation` defaults to what the current event says.
+    static let menuSelectionRefused = "That menu choice was not run because it could not be confirmed as a click. Choose it again."
+
+    /// A menu-bar item. What fired it is decided by `MenuInvocationClassifier` from the current event and THIS
+    /// item's own shortcut: only that key stroke is a key equivalent and passes the one gate (`MenuKeyGate`) as
+    /// such; anything else is a deliberate selection (click, keyboard menu navigation). Take and Fade to black
+    /// fail closed when the event is unknown, and say so on the status line. An explicit `invocation` overrides.
     func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
         guard item.enabled, !item.isSeparator, let action = item.action else { return }
-        let how = invocation ?? (NSApp?.currentEvent?.type == .keyDown ? .keyEquivalent : .pointer)
+        let cls = MenuInvocationClassifier.classify(event: (currentMenuEventForTesting ?? MenuEventInfo.live)(),
+                                                    shortcut: item.shortcut)
+        let how = invocation ?? MenuInvocationClassifier.invocation(cls, action: action)
         let key = menuKeyStateForTesting ?? MenuKeyState.live()
         guard MenuKeyGate.allows(action, invocation: how, tab: selectedTab, consoleIsKeyWindow: key.consoleIsKeyWindow,
-                                 textEntryFocus: key.textEntryFocus, quitPromptVisible: quitPromptVisible || quitFinishing,
-                                 confirmPending: pendingConfirm != nil) else { return }
+                                 textEntryFocus: key.textEntryFocus, quitPromptVisible: quitPromptVisible || quitFinishing) else {
+            if invocation == nil, cls == .unknown { studioCommandStatus = Self.menuSelectionRefused }
+            return
+        }
         performMenu(item, window: "main")
     }
 

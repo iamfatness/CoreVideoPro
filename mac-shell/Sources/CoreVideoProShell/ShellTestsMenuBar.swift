@@ -20,6 +20,8 @@ extension ShellTests {
             ("menu-bar/actions", testMenuBarActions),
             ("menu-bar/ftb-dims-and-never-queues", testMenuBarFtb),
             ("menu-bar/typing-blocks-tab-keys", testMenuBarTypingBlocksTabKeys),
+            ("menu-bar/classifier", testMenuInvocationClassifier),
+            ("menu-bar/dispatch-uses-live-event", testMenuBarDispatchUsesEvent),
             ("menu-bar/wiring", testMenuBarWiring),
         ]
     }
@@ -142,7 +144,7 @@ extension ShellTests {
         var rows = 0
         for action in actions { for inv in [MenuInvocation.pointer, .keyEquivalent] {
             for tab in [StudioTab.studio, .sources, .overlays, .comms] { for console in [true, false] {
-                for typing in [true, false] { for quit in [true, false] { for confirm in [true, false] {
+                for typing in [true, false] { for quit in [true, false] {
                     var want: Bool
                     if inv == .pointer { want = true }
                     else if quit { want = false }
@@ -154,13 +156,13 @@ extension ShellTests {
                         }
                     }
                     let got = MenuKeyGate.allows(action, invocation: inv, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing,
-                                                 quitPromptVisible: quit, confirmPending: confirm)
-                    if got != want { expect(false, "gate \(action) \(inv) \(tab) console=\(console) typing=\(typing) quit=\(quit) confirm=\(confirm): got \(got)") }
+                                                 quitPromptVisible: quit)
+                    if got != want { expect(false, "gate \(action) \(inv) \(tab) console=\(console) typing=\(typing) quit=\(quit): got \(got)") }
                     rows += 1
-                }}}
+                }}
             }}
         }}
-        expectEqual(rows, 8 * 2 * 4 * 2 * 2 * 2 * 2, "every combination was checked")
+        expectEqual(rows, 8 * 2 * 4 * 2 * 2 * 2, "every combination was checked")
 
         // Modifier rows: the monitor decides which stroke is a Take, and only the exact chord.
         func decide(_ kind: TransportKeyEvent.Kind, _ mods: TransportKeyEvent.Modifiers) -> TransportKeyDecision {
@@ -324,6 +326,71 @@ extension ShellTests {
         expectEqual(model.selectedTab, .sources, "a pop-out's Cmd+7 does not move the console")
     }
 
+    private static func testMenuInvocationClassifier() {
+        let take = MenuShortcut(key: "\r", command: true, shift: false)
+        func key(_ chars: String, cmd: Bool = false, shift: Bool = false, option: Bool = false) -> MenuEventInfo {
+            MenuEventInfo(isKeyDown: true, characters: chars, command: cmd, shift: shift, option: option)
+        }
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true), shortcut: take), .keyEquivalent, "Cmd+Return is Take's key")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\u{3}", cmd: true), shortcut: take), .keyEquivalent, "Cmd+Enter too")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r"), shortcut: take), .selection, "bare Return in keyboard menu navigation")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true, shift: true), shortcut: take), .selection, "Cmd+Shift+Return is not it")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true, option: true), shortcut: take), .selection, "Cmd+Option+Return is not it")
+        expectEqual(MenuInvocationClassifier.classify(event: key("b", cmd: true, shift: true), shortcut: take), .selection, "a stale key-down of another key")
+        expectEqual(MenuInvocationClassifier.classify(event: MenuEventInfo(isKeyDown: false, characters: ""), shortcut: take), .selection, "a mouse-up")
+        expectEqual(MenuInvocationClassifier.classify(event: nil, shortcut: take), .unknown, "no current event")
+        expectEqual(MenuInvocationClassifier.classify(event: key("\r", cmd: true), shortcut: nil), .selection, "an item with no shortcut has no key equivalent")
+        expectEqual(MenuInvocationClassifier.classify(event: key("b", cmd: true, shift: true),
+                                                      shortcut: MenuShortcut(key: "b", command: true, shift: true)), .keyEquivalent, "Cmd+Shift+B")
+        expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .take), .keyEquivalent, "Take fails closed")
+        expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .fadeToBlack), .keyEquivalent, "FTB fails closed")
+        expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .selectTab(.audio)), .pointer, "other items follow the click rule")
+        expectEqual(MenuInvocationClassifier.invocation(.selection, action: .take), .pointer, "a selection follows the click rules")
+    }
+
+    /// Drives the real entry point with injected current events; no explicit invocation anywhere.
+    @MainActor
+    private static func testMenuBarDispatchUsesEvent() {
+        let model = takeModel(FakeTakeCore())
+        var takes = 0
+        model.takeForTesting = { takes += 1 }
+        let item = MenuBarModel.transport(model).first { $0.action == .take }!
+        let cmdReturn = MenuEventInfo(isKeyDown: true, characters: "\r", command: true)
+        let bareReturn = MenuEventInfo(isKeyDown: true, characters: "\r")
+        let mouseUp = MenuEventInfo(isKeyDown: false, characters: "")
+        func fire(_ event: MenuEventInfo?, tab: StudioTab, console: Bool = true, typing: Bool = false) -> Int {
+            model.selectedTab = tab
+            model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: console, textEntryFocus: typing)
+            model.currentMenuEventForTesting = { event }
+            model.studioCommandStatus = ""
+            let before = takes
+            model.performMenuBar(item)
+            return takes - before
+        }
+        expectEqual(fire(cmdReturn, tab: .studio), 1, "Cmd+Return on Studio Takes")
+        expectEqual(fire(cmdReturn, tab: .sources), 0, "Cmd+Return on Sources is refused")
+        expectEqual(fire(cmdReturn, tab: .studio, typing: true), 0, "Cmd+Return while typing is refused")
+        expectEqual(fire(cmdReturn, tab: .studio, console: false), 0, "Cmd+Return from a pop-out is refused")
+        expectEqual(fire(bareReturn, tab: .sources), 1, "Return in keyboard menu navigation on Sources Takes (a deliberate selection)")
+        expectEqual(fire(bareReturn, tab: .studio, typing: true), 1, "and while a field has focus")
+        expectEqual(fire(mouseUp, tab: .sources), 1, "a click Takes from any tab")
+        expectEqual(fire(mouseUp, tab: .studio, console: false), 1, "a click from the Window menu of a pop-out")
+        expectEqual(fire(nil, tab: .studio), 1, "unknown event on Studio, console, not typing: the strict rule allows it")
+        expectEqual(fire(nil, tab: .sources), 0, "unknown event fails closed off Studio")
+        expectEqual(model.studioCommandStatus, AppModel.menuSelectionRefused, "and says so on the status line")
+        expectEqual(fire(nil, tab: .studio, typing: true), 0, "unknown event while typing fails closed")
+        expectEqual(fire(nil, tab: .studio, console: false), 0, "unknown event outside the console fails closed")
+        let tab = MenuBarModel.view(model, commsEnabled: false).first { $0.action == .selectTab(.audio) }!
+        model.selectedTab = .studio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: true)
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: true, characters: "7", command: true) }
+        model.performMenuBar(tab)
+        expectEqual(model.selectedTab, .studio, "Cmd+7 while typing is refused")
+        model.currentMenuEventForTesting = { bareReturn }
+        model.performMenuBar(tab)
+        expectEqual(model.selectedTab, .audio, "choosing Audio by keyboard navigation while a field has focus works")
+    }
+
     /// NSApp is nil in the headless harness: the install is pinned at the source.
     @MainActor
     private static func testMenuBarWiring() {
@@ -343,6 +410,8 @@ extension ShellTests {
             expect(dispatch.contains(name), "dispatch has \(name)")
         }
         expect(dispatch.contains("MenuKeyGate.allows("), "performMenuBar asks the gate")
+        expect(dispatch.contains("MenuInvocationClassifier.classify("), "and classifies the invocation from the event and the item's shortcut")
+        expect(!dispatch.contains("type == .keyDown"), "no bare key-down test decides the gate")
         expect(!app.contains("CommandMenu(\"View\")"), "ShellApp adds no menus of its own")
     }
 }

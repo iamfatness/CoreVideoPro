@@ -4196,6 +4196,8 @@ final class AppModel: ObservableObject {
     var takeForTesting: (() -> Void)?
     var openWindowById: ((String) -> Void)?
     var menuKeyStateForTesting: MenuKeyState?
+    /// Seam for the event a menu item fired from; nil means the live `NSApp.currentEvent`.
+    var currentMenuEventForTesting: (() -> MenuEventInfo?)?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
