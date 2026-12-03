@@ -1068,6 +1068,7 @@ final class AppModel: ObservableObject {
     }
 
     private func restorePrefs() {
+        BackupSets.cleanLeftovers(tracked: ShowFilePaths.tracked)
         preUpgradeOutcome = PreUpgradeBackup.run(
             runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
             files: ShowFilePaths.tracked, statePath: ShowFilePaths.statePath)
@@ -1571,16 +1572,18 @@ final class AppModel: ObservableObject {
 
     // ── show files: restore ──────────────────────────────────────────────────
 
-    static let restoreRefusal = "Stop recording and streaming and leave the meeting before restoring show files."
+    static let restoreRefusal = "Stop recording, streaming, NDI output and the virtual camera, and leave the meeting, before restoring show files."
     static let restoreNeedsReopen = "Show files restored. Quit and reopen CoreVideo Pro to load them."
     static let restoreNotReopened = "Show files were restored, but CoreVideo Pro did not quit. Changes made now are not saved. Quit CoreVideo Pro to open the restored files."
     @Published var showFilesStatus = ""
     /// The Settings pane scrolls to this id when set ("show-files").
     @Published var settingsScrollTarget: String?
 
-    /// Non-nil when a restore must not run: recording, streaming or in a meeting.
+    /// Non-nil when a restore must not run: recording, streaming, NDI output, the virtual
+    /// camera, or in a meeting (the restore quits and reopens the app).
     func showFileRestoreRefusal() -> String? {
         if QuitGuardPolicy.shouldAsk(quitOutputs) { return Self.restoreRefusal }
+        if ndiOutput.enabled || virtualCamera.enabled { return Self.restoreRefusal }
         if meetingState != "idle" && !Self.meetingHasEnded(meetingState) { return Self.restoreRefusal }
         return nil
     }

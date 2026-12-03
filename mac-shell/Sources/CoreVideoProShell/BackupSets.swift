@@ -69,6 +69,37 @@ enum BackupSets {
         return type == .typeRegular
     }
 
+    /// Kept-aside damaged files (`<stem>.damaged-<stamp>[-n].<ext>`) beside each tracked
+    /// file, oldest first. Listed on the Show files card; never removed by the app.
+    static func damagedFiles(tracked: [String]) -> [String] {
+        var found: [String] = []
+        for original in tracked {
+            let dir = (original as NSString).deletingLastPathComponent
+            let stem = ((original as NSString).lastPathComponent as NSString).deletingPathExtension
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            where name.hasPrefix(stem + ".damaged-") {
+                found.append(dir + "/" + name)
+            }
+        }
+        return Array(Set(found)).sorted { ($0 as NSString).lastPathComponent < ($1 as NSString).lastPathComponent }
+    }
+
+    /// Removes temp files a crash mid-save, mid-copy or mid-restore left beside the tracked
+    /// files (`<name>.restore.tmp`, `.bak.tmp`, `.save.tmp`, `<name>.<backup>.bak.tmp`).
+    /// Each is a partial copy of a file that still exists whole. Called at launch, before any
+    /// save. Never touches a live file, a backup, or a damaged file.
+    static func cleanLeftovers(tracked: [String]) {
+        let fm = FileManager.default
+        for original in tracked {
+            let dir = (original as NSString).deletingLastPathComponent
+            let base = (original as NSString).lastPathComponent
+            for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+            where name.hasPrefix(base + ".") && name.hasSuffix(".tmp") {
+                try? fm.removeItem(atPath: dir + "/" + name)
+            }
+        }
+    }
+
     static let keepPreUpgrade = 3, keepBeforeImport = 10, keepBeforeRestore = 3
 
     private static func parseStamp(_ s: String) -> Date? {

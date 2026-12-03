@@ -25,6 +25,9 @@ extension ShellTests {
             ("file-safety/review/failed-grade-save-is-reported", testFailedGradeSaveIsReported),
             ("file-safety/review/relaunch-waits-for-the-old-process", testRelaunchWaitsForTheOldProcess),
             ("file-safety/review/restore-without-quit-is-not-silent", testRestoreWithoutQuitIsNotSilent),
+            ("file-safety/review/damaged-files-are-listed", testDamagedFilesAreListed),
+            ("file-safety/review/leftover-temp-files-are-cleaned", testLeftoverTempFilesAreCleaned),
+            ("file-safety/review/restore-refused-while-ndi-or-vcam-is-on", testRestoreRefusedWhileNdiOrVcamIsOn),
         ]
     }
 
@@ -326,5 +329,44 @@ extension ShellTests {
         expect(model.startupFileNotices.contains(AppModel.restoreNotReopened), "the bar says the app must be reopened")
         expect(SafeJSONFile.writesSuspended, "saves stay held, so the restored files are not overwritten")
         expectEqual(fsText(f.files[0]), fsShowFile(0, "n0"), "the restored file is intact")
+    }
+
+    // Minor: kept-aside damaged files are shown on the Show files card.
+    static func testDamagedFilesAreListed() {
+        let f = fsUpgradeFiles()
+        graphicsWrite("{\"v\":", f.files[0])
+        _ = SafeJSONFile.save(Data(fsShowFile(0, "new").utf8), path: f.files[0], isUsable: ShellPrefs.isUsable)
+        graphicsWrite("x", f.dir + "/graphics/default.damaged-19700101000000.json")
+        graphicsWrite("x", f.dir + "/unrelated.damaged-19700101000000.json")
+        let listed = BackupSets.damagedFiles(tracked: f.files).map { ($0 as NSString).lastPathComponent }
+        expectEqual(listed.count, 2, "one per tracked file that was kept aside, nothing unrelated")
+        expect(listed.contains { $0.hasPrefix("shell-preferences.damaged-") }, "the settings file kept aside")
+        expect(listed.contains("default.damaged-19700101000000.json"), "the graphics file kept aside")
+    }
+
+    // Minor: a crash mid-save or mid-restore left .restore.tmp / .bak.tmp / copy temps forever.
+    static func testLeftoverTempFilesAreCleaned() {
+        let f = fsUpgradeFiles()
+        let leftovers = [f.files[0] + ".restore.tmp", f.files[0] + ".bak.tmp", f.files[0] + ".save.tmp",
+                         f.files[1] + ".pre-1.1.0-19700101000000.n3.bak.tmp"]
+        for l in leftovers { graphicsWrite("partial", l) }
+        graphicsWrite("{\"v\":", f.dir + "/shell-preferences.damaged-19700101000000.json")
+        BackupSets.cleanLeftovers(tracked: f.files)
+        for l in leftovers { expect(fsText(l) == nil, "\((l as NSString).lastPathComponent) is cleaned") }
+        for (i, file) in f.files.enumerated() { expectEqual(fsText(file), fsShowFile(i, "n\(i)"), "live file \(i) untouched") }
+        expect(fsText(f.dir + "/shell-preferences.damaged-19700101000000.json") != nil, "a damaged file is never cleaned")
+    }
+
+    // Minor: NDI output and the virtual camera carry Program too; a restore relaunches.
+    @MainActor static func testRestoreRefusedWhileNdiOrVcamIsOn() {
+        let model = AppModel()
+        expect(model.showFileRestoreRefusal() == nil, "idle allows a restore")
+        model.ndiOutput.enabled = true
+        expectEqual(model.showFileRestoreRefusal(), AppModel.restoreRefusal, "NDI output on")
+        model.ndiOutput.enabled = false
+        model.virtualCamera.enabled = true
+        expectEqual(model.showFileRestoreRefusal(), AppModel.restoreRefusal, "virtual camera on")
+        model.virtualCamera.enabled = false
+        expect(model.showFileRestoreRefusal() == nil, "idle again")
     }
 }

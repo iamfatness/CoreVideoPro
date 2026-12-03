@@ -1,6 +1,7 @@
 // The Show files card (Settings): the current settings file, the backup sets
-// (pre-upgrade, before-import, before-restore, last good) with Restore, and the
-// manual "Remove older backups". Restore asks first and is refused while live.
+// (pre-upgrade, before-import, before-restore, last good) with Restore, damaged files
+// kept aside, and the manual "Remove older backups". Restore and Remove ask first;
+// restore is refused while live.
 
 import AppKit
 import SwiftUI
@@ -9,6 +10,8 @@ struct ShowFilesCard: View {
     @EnvironmentObject var model: AppModel
     @State private var sets: [BackupSet] = []
     @State private var pendingRestore: StagedRestore?
+    @State private var damaged: [String] = []
+    @State private var pendingRemoval: [BackupSet]?
 
     private static let when: DateFormatter = {
         let f = DateFormatter()
@@ -27,7 +30,10 @@ struct ShowFilesCard: View {
         return "shell-preferences.json" + saved
     }
 
-    private func refresh() { sets = BackupSets.list(tracked: ShowFilePaths.tracked) }
+    private func refresh() {
+        sets = BackupSets.list(tracked: ShowFilePaths.tracked)
+        damaged = BackupSets.damagedFiles(tracked: ShowFilePaths.tracked)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -58,15 +64,26 @@ struct ShowFilesCard: View {
                 Text("No backups yet. A copy is made before the first launch of each new version.")
                     .font(.grotesk(11)).foregroundStyle(Studio.textDim)
             }
+            // Damaged files kept aside at load or save: shown so the operator knows they exist.
+            ForEach(damaged, id: \.self) { path in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Kept aside").font(.grotesk(12)).foregroundStyle(Studio.secondary)
+                        .frame(width: 130, alignment: .leading)
+                    Text("Damaged · \((path as NSString).lastPathComponent)")
+                        .font(.grotesk(12)).foregroundStyle(Studio.textPrimary)
+                    Spacer()
+                    Button("Reveal in Finder") {
+                        NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: (path as NSString).deletingLastPathComponent)
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                }
+            }
             let surplus = BackupSets.surplus(sets)
             if !surplus.isEmpty {
                 HStack {
                     Spacer().frame(width: 138)
-                    Button("Remove older backups (\(surplus.count))") {
-                        BackupSets.remove(surplus)
-                        refresh()
-                    }
-                    .buttonStyle(GhostButtonStyle())
+                    Button("Remove older backups (\(surplus.count))") { pendingRemoval = surplus }
+                        .buttonStyle(GhostButtonStyle())
                     Spacer()
                 }
             }
@@ -91,6 +108,18 @@ struct ShowFilesCard: View {
             }
         } message: {
             Text("The current files are kept as \"Before restore\". CoreVideo Pro reopens with the restored files.")
+        }
+        .confirmationDialog("Remove \(pendingRemoval?.count ?? 0) older \(pendingRemoval?.count == 1 ? "backup" : "backups")?",
+                            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                if let sets = pendingRemoval { BackupSets.remove(sets) }
+                pendingRemoval = nil
+                refresh()
+            }
+            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        } message: {
+            Text("These copies are deleted for good. The newest copies, the last good save and damaged files are kept.")
         }
     }
 }
