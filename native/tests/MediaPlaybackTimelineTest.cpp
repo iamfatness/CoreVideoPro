@@ -441,10 +441,12 @@ TEST(MediaTransports, AudioPrefetchIsBoundedAndDecoderStopsOnDestruction) {
     ASSERT_EQ(changes.size(), 1u);
     if (changes.empty()) return;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (gate->audioReads.load() < 2 && std::chrono::steady_clock::now() < deadline)
+    // Bounded at the owner's audio queue depth (kAudioQueueWindows) with no consumer pulling.
+    const int bound = static_cast<int>(MediaTransports::kAudioQueueWindows);
+    while (gate->audioReads.load() < bound && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    EXPECT_EQ(gate->audioReads.load(), 2);
+    EXPECT_EQ(gate->audioReads.load(), bound);
     std::vector<AudioFrame> frames;
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (frames.empty() && std::chrono::steady_clock::now() < until) {
@@ -1009,38 +1011,153 @@ class EndFakeReaders final : public IClipReaderFactory {
 };
 }  // namespace
 
-TEST(MediaTransports, ANonLoopingClipEndsOnItsLastFrameWithItsWholeAudio) {
-  MediaTransports t([] {
-    return std::make_unique<MediaClipDecoder>(std::make_shared<EndFakeReaders>());
-  });
-  auto desired = testDesired(true, false);
-  desired.path = "/fixture/end.mp4";
-  auto opened = t.apply({desired}, 0);
-  ASSERT_EQ(opened.size(), 1u);
-  if (opened.empty()) return;
-  auto e = opened.front().entry;
+namespace {
+// THE CLIP-END TESTS RUN IN LOCKSTEP ON A VIRTUAL CLOCK, WITH THE PRODUCT'S
+// AUDIO CONSUMER (audio-tail investigation, 2026-12-03). They used to call
+// popAudio(steadyNowMs()) from the test thread every ~2 ms on the real clock:
+// a consumer the product does NOT have. The production audio worker keeps a
+// fixed 20 ms grid and, after a stall, runs the missed ticks back to back
+// (bounded catch-up, up to 500 ms: rpc/JsonRpcServer.cpp audio pacer), and
+// media demand is taken from that SCHEDULED time, not wall time
+// (core/SourceAudioIngress.h, #968). So the product asks for every slot.
+// The old wall-time consumer instead jumped over the slots a host pause
+// covered, and MediaAudioDemandClock (correctly, for the slot it was asked
+// for) dropped the windows queued for them: a ~60 ms pause of the test
+// process landing on the clip's last 40 ms skipped exactly the windows these
+// tests judge — "the clip's audio tail was cut" on a shared macOS runner, a
+// failure the product's consumer cannot produce. Reproduced 30/100 (clip) and
+// 10/30 (bed) by SIGSTOPping the test process for 60 ms at random intervals;
+// 0/300 under 48-64 CPU spinners, which never pause a process.
+//
+// Here the worker reads the virtual clock; each step() advances it, presents
+// video, runs every audio grid tick that is due (back to back, on its
+// scheduled time, exactly like the production pacer), then waits until the
+// decoder worker has completed one whole iteration that STARTED after the
+// consumers ran. hold()/release() park the worker at its next clock read so a
+// test can run catch-up ticks before the worker gets a turn. The real-time
+// bounds are hang guards, not measurements.
+struct LockstepTransport {
+  std::atomic<int64_t> virtualMs{1'000'000};
+  std::atomic<int> clockReads{0};  // one per decoder-worker iteration
+  std::atomic<bool> holdWorker{false};
+  std::atomic<int> parked{0};
+  MediaTransports t;
+  std::shared_ptr<MediaTransports::Entry> e;
+  int lastColour = -1, lastHeardMs = -1;
+  bool sawTransparent = false;
+  int64_t demandMs = -1;            // the audio pacer's grid: first tick anchors it, then +20 ms
+  std::vector<bool> heard = std::vector<bool>(16000, false);  // media ms heard, from the timecode
+  std::vector<int> windowFirstMs;   // per popped window: first media ms heard, -1 = silent
 
-  // Render + audio consumers at their production cadence, on the real clock,
-  // until the clip has been Ended for a while (an ended clip holds).
-  int lastColour = -1, colourWhenEnded = -1, lastHeardMs = -1;
-  int64_t endedAtMs = -1;
-  const auto deadline = steadyNowMs() + 4000;
-  while (steadyNowMs() < deadline) {
-    const auto now = steadyNowMs();
-    if (const auto frame = MediaTransports::selectVideo(*e, now * 10000)) lastColour = (*frame->pixels)[0];
-    for (const auto& window : t.popAudio(now)) {
-      for (size_t i = 0; i < window.pcm.size(); i += 2) {
-        if (window.pcm[i] != 0.f) lastHeardMs = (std::max)(lastHeardMs, static_cast<int>(std::lround(window.pcm[i] * 4096.f)) - 1);
+  explicit LockstepTransport(MediaTransports::DecoderFactory factory) : t(std::move(factory)) {}
+  ~LockstepTransport() { holdWorker.store(false); }
+  bool open(const std::string& path) {
+    t.setWorkerClockForTesting([this] {
+      clockReads.fetch_add(1);
+      if (holdWorker.load()) {
+        parked.fetch_add(1);
+        while (holdWorker.load()) std::this_thread::yield();
+      }
+      return virtualMs.load();
+    });
+    auto desired = testDesired(true, false);
+    desired.path = path;
+    auto opened = t.apply({desired}, 0);
+    if (opened.size() != 1u) return false;
+    e = opened.front().entry;
+    return true;
+  }
+  int64_t nowMs() const { return virtualMs.load(); }
+  std::optional<MediaTransportState> state() const {
+    const auto status = statusOf(t, "media:test");
+    return status ? std::optional<MediaTransportState>(status->state) : std::nullopt;
+  }
+  bool ended() const { const auto s = state(); return s && *s == MediaTransportState::Ended; }
+  bool waitFor(const std::function<bool()>& done) {
+    for (const auto deadline = steadyNowMs() + 20000; !done();) {
+      if (steadyNowMs() > deadline) return false;
+      std::this_thread::yield();
+    }
+    return true;
+  }
+  bool waitForClockReads(int count) { return waitFor([&] { return clockReads.load() >= count; }); }
+  // selectVideo() also wakes the worker, which is what keeps the lockstep moving.
+  void present(int64_t now) {
+    if (const auto frame = MediaTransports::selectVideo(*e, now * 10000)) {
+      if (frame->hasPixels()) {
+        lastColour = (*frame->pixels)[0];
+        sawTransparent = sawTransparent || (*frame->pixels)[3] == 0;
       }
     }
-    const auto status = statusOf(t, "media:test");
-    if (endedAtMs < 0 && status && status->state == MediaTransportState::Ended) {
-      endedAtMs = now;
-      colourWhenEnded = lastColour;
-    }
-    if (endedAtMs >= 0 && now - endedAtMs > 300) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
+  void popTick(int64_t scheduledMs) {
+    for (const auto& window : t.popAudio(scheduledMs)) {
+      int first = -1;
+      for (size_t i = 0; i < window.pcm.size(); i += 2) {
+        if (window.pcm[i] == 0.f) continue;
+        const int ms = static_cast<int>(std::lround(window.pcm[i] * 4096.f)) - 1;
+        if (first < 0) first = ms;
+        lastHeardMs = (std::max)(lastHeardMs, ms);
+        if (ms >= 0 && ms < static_cast<int>(heard.size())) heard[static_cast<size_t>(ms)] = true;
+      }
+      windowFirstMs.push_back(first);
+    }
+  }
+  // Every grid tick due at `now`, back to back, each on its scheduled time.
+  void runAudioTicks(int64_t now) {
+    if (demandMs < 0) { demandMs = now; popTick(demandMs); }
+    while (demandMs + 20 <= now) { demandMs += 20; popTick(demandMs); }
+  }
+  // `ms` is the render cadence; the audio grid is independent of it.
+  bool step(int64_t ms = 1) {
+    const auto now = virtualMs.fetch_add(ms) + ms;
+    present(now);
+    runAudioTicks(now);
+    // Any clock read counted after `reads` starts an iteration that began after
+    // the consumers above; the read after THAT one proves it finished.
+    const int reads = clockReads.load();
+    if (!waitForClockReads(reads + 1)) return false;
+    present(now);
+    return waitForClockReads(reads + 2);
+  }
+  // Parks the decoder worker at its next clock read (nothing held, no lock).
+  bool hold() {
+    const int before = parked.load();
+    holdWorker.store(true);
+    present(nowMs());  // wake it so it reaches the clock read
+    return waitFor([&] { return parked.load() > before; });
+  }
+  void release() { holdWorker.store(false); }
+  int firstHeardMs() const {
+    for (size_t ms = 0; ms < heard.size(); ++ms) if (heard[ms]) return static_cast<int>(ms);
+    return -1;
+  }
+  // Every media ms in [from, to] heard? Returns the first one missing, or -1.
+  int firstGap(int from, int to) const {
+    for (int ms = from; ms <= to; ++ms) if (!heard[static_cast<size_t>(ms)]) return ms;
+    return -1;
+  }
+};
+}  // namespace
+
+TEST(MediaTransports, ANonLoopingClipEndsOnItsLastFrameWithItsWholeAudio) {
+  LockstepTransport rig([] { return std::make_unique<MediaClipDecoder>(std::make_shared<EndFakeReaders>()); });
+  ASSERT_TRUE(rig.open("/fixture/end.mp4"));
+
+  // Render + audio consumers once per virtual millisecond, until the clip has
+  // been Ended for a while (an ended clip holds).
+  int colourWhenEnded = -1;
+  int64_t endedAtMs = -1;
+  const auto start = rig.nowMs();
+  while (rig.nowMs() - start < 4000) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+    if (endedAtMs < 0 && rig.ended()) {
+      endedAtMs = rig.nowMs();
+      colourWhenEnded = rig.lastColour;
+    }
+    if (endedAtMs >= 0 && rig.nowMs() - endedAtMs > 300) break;
+  }
+  const int lastColour = rig.lastColour, lastHeardMs = rig.lastHeardMs;
   std::fprintf(stderr, "[clip-end] on air when Ended: 0x%02X, held after: 0x%02X (last = 0x%02X); "
                "last audio ms heard %d of %d\n", colourWhenEnded, lastColour, kEndClipFrames, lastHeardMs,
                kEndClipAudioMs);
@@ -1049,6 +1166,166 @@ TEST(MediaTransports, ANonLoopingClipEndsOnItsLastFrameWithItsWholeAudio) {
   EXPECT_EQ(colourWhenEnded, kEndClipFrames) << "Ended was entered before the last frame went on air";
   // Within one 20 ms window of the end of the media.
   EXPECT_GE(lastHeardMs, kEndClipAudioMs - 1 - 20) << "the clip's audio tail was cut";
+}
+
+// A CLIP WHOSE AUDIO DECODE IS MOMENTARILY BEHIND AT ITS TAIL IS NOT ENDED
+// EARLY, AND ITS LAST WINDOW IS HEARD. (What the reader could not decode in
+// time is an underrun, as anywhere in a clip; this pins only that the stall
+// does not END the clip.) The owner ended a clip on "the decoder's video is at EOS, every
+// frame is on air, and an audio poll came back EMPTY with nothing queued". An
+// empty poll is not the end of the audio: a real reader decodes on its own
+// queue (AvfClipAudioReader hands back one buffer and decodes the next
+// asynchronously) and says Pending while it is behind, which on a loaded
+// machine is ordinary. Mid-clip that is a brief underrun the clip recovers
+// from; in the last few hundred milliseconds it ENDED the clip and silenced
+// everything the reader had not yet decoded. Fixture invariants: the video is
+// the 1 s, 30-frame clip above; the audio runs 1200 ms (inside the owner's
+// 500 ms post-EOS drain cap, so a healthy owner waits for it) with the same
+// (ms + 1) / 4096 timecode, and its reader says Pending while `pending` is set.
+namespace {
+constexpr int kLongTailAudioMs = 1200;
+struct AudioDecodeGate { std::atomic<bool> pending{false}; };
+class PendableAudioReader final : public IClipAudioReader {
+ public:
+  PendableAudioReader(int64_t start100ns, std::shared_ptr<AudioDecodeGate> gate)
+      : frame_(start100ns * 48000 / 10'000'000), gate_(std::move(gate)) {}
+  ClipReadStatus take(ClipAudioSample& out, std::string&) override {
+    if (gate_->pending.load()) return ClipReadStatus::Pending;
+    const int64_t total = int64_t{kLongTailAudioMs} * 48;
+    if (frame_ >= total) return ClipReadStatus::EndOfStream;
+    const int64_t count = (std::min)(int64_t{480}, total - frame_);
+    out.pcm.resize(static_cast<size_t>(count) * 2u);
+    for (int64_t i = 0; i < count; ++i) {
+      const float value = static_cast<float>((frame_ + i) / 48 + 1) / 4096.f;
+      out.pcm[static_cast<size_t>(i) * 2u] = value;
+      out.pcm[static_cast<size_t>(i) * 2u + 1u] = value;
+    }
+    out.pts100ns = frame_ * 10'000'000 / 48000;
+    frame_ += count;
+    return ClipReadStatus::Ready;
+  }
+ private:
+  int64_t frame_ = 0;
+  std::shared_ptr<AudioDecodeGate> gate_;
+};
+class PendableAudioReaders final : public IClipReaderFactory {
+ public:
+  explicit PendableAudioReaders(std::shared_ptr<AudioDecodeGate> gate) : gate_(std::move(gate)) {}
+  std::unique_ptr<IClipVideoReader> openVideo(const std::string&, std::function<void()>, std::string&) override {
+    return std::make_unique<EndFakeVideoReader>();
+  }
+  std::unique_ptr<IClipAudioReader> openAudio(const std::string&, int64_t start100ns, std::function<void()>,
+                                              std::string& error) override {
+    error.clear();
+    return std::make_unique<PendableAudioReader>(start100ns, gate_);
+  }
+  bool decodeStill(const std::string&, VideoFrame&, std::string&) override { return false; }
+ private:
+  std::shared_ptr<AudioDecodeGate> gate_;
+};
+}  // namespace
+
+TEST(MediaTransports, AClipWhoseAudioDecodeFallsBehindAtItsTailIsNotEndedEarlyAndItsLastWindowIsHeard) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/long-tail.mp4"));
+
+  // Play until the last frame is on air: the video reader is at EOS and the
+  // presentation queue is empty, so only the audio half keeps the clip Live.
+  const auto start = rig.nowMs();
+  while (rig.lastColour != kEndClipFrames && rig.nowMs() - start < 3000) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  }
+  ASSERT_EQ(rig.lastColour, kEndClipFrames) << "fixture: the last frame never went on air";
+  ASSERT_FALSE(rig.ended()) << "fixture: the clip ended before its audio tail was reached";
+  ASSERT_LT(rig.lastHeardMs, kLongTailAudioMs - 100) << "fixture: the audio tail was already heard";
+
+  // The audio reader falls behind for 60 ms: the consumer drains the queue and
+  // the worker's polls come back empty. Mid-clip this is an underrun.
+  gate->pending.store(true);
+  for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  const bool endedDuringTheStall = rig.ended();
+  gate->pending.store(false);
+
+  while (!rig.ended() && rig.nowMs() - start < 4000) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  std::fprintf(stderr, "[clip-tail-stall] ended during the decode stall: %s; last audio ms heard %d of %d\n",
+               endedDuringTheStall ? "yes" : "no", rig.lastHeardMs, kLongTailAudioMs);
+  EXPECT_FALSE(endedDuringTheStall) << "an empty audio poll ended the clip while its reader still had audio";
+  ASSERT_TRUE(rig.ended()) << "the clip never reached Ended after its audio ran out";
+  EXPECT_GE(rig.lastHeardMs, kLongTailAudioMs - 1 - 20) << "the clip's audio tail was cut";
+}
+
+// A STALL THAT COSTS THE AUDIO WORKER CATCH-UP TICKS LOSES NO CLIP AUDIO.
+// After a stall the production pacer runs the missed 20 ms ticks back to back,
+// each on its scheduled time. A host pause stops the decoder worker too, so
+// those ticks can run before it gets a turn: every window they ask for must
+// already be queued, or it becomes silence and the window arriving later is
+// discarded as expired. Modelled exactly: the worker is parked, the clock
+// jumps 60 ms, three ticks run, then the worker is released. Fixture: the
+// 1 s video / 1.2 s timecoded-audio clip above, never pending.
+TEST(MediaTransports, AStallThatCostsTheAudioWorkerCatchUpTicksLosesNoClipAudio) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/stall.mp4"));
+  const auto start = rig.nowMs();
+  while (rig.nowMs() - start < 400) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  ASSERT_GT(rig.lastHeardMs, 200) << "fixture: the clip is not playing audibly";
+
+  ASSERT_TRUE(rig.hold()) << "fixture: the worker never parked";
+  const size_t before = rig.windowFirstMs.size();
+  rig.virtualMs.fetch_add(60);
+  rig.runAudioTicks(rig.nowMs());  // three catch-up ticks, back to back, worker still parked
+  const std::vector<int> catchUp(rig.windowFirstMs.begin() + static_cast<std::ptrdiff_t>(before), rig.windowFirstMs.end());
+  rig.release();
+  while (!rig.ended() && rig.nowMs() - start < 4000) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+
+  std::string ticks;
+  for (const auto first : catchUp) ticks += std::to_string(first) + " ";
+  // From the first window heard: what a cold open does before its first
+  // window is not this test's question.
+  const int firstHeard = rig.firstHeardMs();
+  const int gap = rig.firstGap((std::max)(firstHeard, 0), kLongTailAudioMs - 1);
+  std::fprintf(stderr, "[catch-up] tick windows (first media ms, -1 = silent): %s; heard from %d, first unheard ms %d; "
+               "last heard %d\n", ticks.c_str(), firstHeard, gap, rig.lastHeardMs);
+  ASSERT_GE(firstHeard, 0);
+  ASSERT_LT(firstHeard, 100) << "fixture: the clip's audio started late";
+  ASSERT_EQ(catchUp.size(), 3u) << "fixture: a 60 ms stall is three grid ticks";
+  for (const auto first : catchUp) EXPECT_GE(first, 0) << "a catch-up tick found no window queued and played silence";
+  EXPECT_EQ(gap, -1) << "media ms " << gap << " was never heard: the stall cost the clip audio";
+  EXPECT_GE(rig.lastHeardMs, kLongTailAudioMs - 1 - 20) << "the clip's audio tail was cut";
+}
+
+// THE POST-EOS DRAIN CAP COUNTS PLAYING TIME ONLY. Pause is a clock state: a
+// clip paused after its video ended but before its audio finished must, on
+// resume, play the rest of its audio, however long the pause. Fixture: the
+// same 1 s video / 1.2 s audio clip, paused 600 ms (> kEndedAudioDrainCapMs).
+TEST(MediaTransports, AClipPausedBetweenItsVideoEndAndItsAudioEndPlaysItsAudioTailOnResume) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/pause-tail.mp4"));
+  const auto start = rig.nowMs();
+  while (rig.lastColour != kEndClipFrames && rig.nowMs() - start < 3000) ASSERT_TRUE(rig.step());
+  ASSERT_EQ(rig.lastColour, kEndClipFrames) << "fixture: the last frame never went on air";
+  ASSERT_FALSE(rig.ended()) << "fixture: the clip ended before its audio tail";
+  ASSERT_LT(rig.lastHeardMs, kLongTailAudioMs - 100) << "fixture: the audio tail was already heard";
+
+  std::string reason;
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Pause, reason)) << reason;
+  for (int i = 0; i < 600; ++i) ASSERT_TRUE(rig.step());
+  ASSERT_FALSE(rig.ended()) << "a paused clip ended";
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
+  while (!rig.ended() && rig.nowMs() - start < 5000) ASSERT_TRUE(rig.step());
+  // Pause is a clock state, and the windows prepared ahead (dropped by the
+  // Pause) must be inside the decoder's replay history: nothing goes missing.
+  // This checks GAPS only, not repeats: a resume can replay ~20-40 ms already
+  // heard (phase-dependent, pre-existing), which `heard` cannot see.
+  const int firstHeard = rig.firstHeardMs();
+  const int gap = rig.firstGap((std::max)(firstHeard, 0), (std::min)(rig.lastHeardMs, kLongTailAudioMs - 1));
+  std::fprintf(stderr, "[pause-tail] heard from %d, first unheard ms %d, last audio ms heard %d of %d\n", firstHeard,
+               gap, rig.lastHeardMs, kLongTailAudioMs);
+  ASSERT_TRUE(rig.ended()) << "the clip never reached Ended after its audio ran out";
+  EXPECT_GE(rig.lastHeardMs, kLongTailAudioMs - 1 - 20) << "the time spent paused counted against the drain cap";
+  EXPECT_EQ(gap, -1) << "media ms " << gap << " was skipped across the pause";
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,42 +1382,31 @@ class BedReaders final : public IClipReaderFactory {
 }  // namespace
 
 TEST(MediaTransports, AnAudioOnlyBedOutlivesTheNoNewFrameBackstop) {
-  MediaTransports t([] { return std::make_unique<MediaClipDecoder>(std::make_shared<BedReaders>()); });
-  auto desired = testDesired(true, false);
-  desired.path = "/fixture/bed.m4a";
-  auto opened = t.apply({desired}, 0);
-  ASSERT_EQ(opened.size(), 1u);
-  if (opened.empty()) return;
-  auto e = opened.front().entry;
-  const auto start = steadyNowMs();
-  int lastHeardMs = -1;
-  bool liveAt6600 = false, judged6600 = false, sawTransparent = false;
+  // Lockstep on a virtual clock (see LockstepTransport): the 6.6 s judgement
+  // is taken AT 6.6 s, and the tail is not exposed to a host pause.
+  LockstepTransport rig([] { return std::make_unique<MediaClipDecoder>(std::make_shared<BedReaders>()); });
+  ASSERT_TRUE(rig.open("/fixture/bed.m4a"));
+  const auto start = rig.nowMs();
+  bool liveAt6600 = false, judged6600 = false;
   int64_t judgedAtMs = -1;
   int64_t endedAtMs = -1;
-  while (steadyNowMs() - start < 11000) {
-    const auto now = steadyNowMs();
-    if (const auto frame = MediaTransports::selectVideo(*e, now * 10000)) {
-      sawTransparent = sawTransparent || (frame->hasPixels() && (*frame->pixels)[3] == 0);
-    }
-    for (const auto& window : t.popAudio(now)) {
-      for (size_t i = 0; i < window.pcm.size(); i += 2) {
-        if (window.pcm[i] != 0.f) lastHeardMs = (std::max)(lastHeardMs, static_cast<int>(std::lround(window.pcm[i] * 4096.f)) - 1);
-      }
-    }
-    const auto status = statusOf(t, "media:test");
-    if (status && !judged6600 && now - start >= 6600) {
+  while (rig.nowMs() - start < 11000) {
+    ASSERT_TRUE(rig.step(4)) << "the decoder worker stopped running";
+    const auto now = rig.nowMs();
+    const auto state = rig.state();
+    if (state && !judged6600 && now - start >= 6600) {
       judged6600 = true;
       judgedAtMs = now - start;
-      liveAt6600 = status->state == MediaTransportState::Live;
+      liveAt6600 = *state == MediaTransportState::Live;
     }
-    if (endedAtMs < 0 && status && status->state == MediaTransportState::Ended) endedAtMs = now - start;
+    if (endedAtMs < 0 && state && *state == MediaTransportState::Ended) endedAtMs = now - start;
     if (endedAtMs >= 0 && !judged6600) { judged6600 = true; judgedAtMs = endedAtMs; liveAt6600 = false; }  // ended early
     if (endedAtMs >= 0) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
+  const int lastHeardMs = rig.lastHeardMs;
   std::fprintf(stderr, "[audio-bed] ended at %lld ms, last audio ms heard %d of %d\n",
                static_cast<long long>(endedAtMs), lastHeardMs, kBedAudioMs);
-  EXPECT_TRUE(sawTransparent) << "the bed's picture is transparent";
+  EXPECT_TRUE(rig.sawTransparent) << "the bed's picture is transparent";
   ASSERT_TRUE(judged6600 && judgedAtMs < kBedAudioMs - 500)
       << "harness starved: first observation after 6.6 s came at " << judgedAtMs << " ms, too late to judge";
   EXPECT_TRUE(liveAt6600) << "the bed was ended by the no-new-frame backstop while still playing (observed at "
@@ -1293,7 +1559,7 @@ TEST(MediaTransports, AnAudioBedEndedWithAFullAudioQueueRecoversWhenItsAudioCome
   StalledBedRig rig;
   ASSERT_TRUE(rig.open(false));
   ASSERT_TRUE(rig.playAudibly()) << "the bed never went Live with audible audio";
-  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == 2; })) << "fixture: the queue never filled";
+  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == MediaTransports::kAudioQueueWindows; })) << "fixture: the queue never filled";
 
   rig.stall->stalled.store(true);
   rig.virtualMs.fetch_add(kPastBedBackstopMs);
@@ -1310,7 +1576,7 @@ TEST(MediaTransports, AnAudioBedWhoseConsumerStalledPastTheBackstopRecoversWhenP
   StalledBedRig rig;
   ASSERT_TRUE(rig.open(false));
   ASSERT_TRUE(rig.playAudibly()) << "the bed never went Live with audible audio";
-  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == 2; })) << "fixture: the queue never filled";
+  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == MediaTransports::kAudioQueueWindows; })) << "fixture: the queue never filled";
 
   ASSERT_TRUE(rig.jumpAndLetTheWorkerRunFirst(kPastBedBackstopMs)) << "fixture: the worker never ran";
 
@@ -1323,7 +1589,7 @@ TEST(MediaTransports, AMediaClipDecoderBedWhoseConsumerStalledRecoversWhenPullin
   StalledBedRig rig([] { return std::make_unique<MediaClipDecoder>(std::make_shared<BedReaders>()); });
   ASSERT_TRUE(rig.open(false));
   ASSERT_TRUE(rig.playAudibly()) << "the bed never went Live with audible audio";
-  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == 2; })) << "fixture: the queue never filled";
+  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == MediaTransports::kAudioQueueWindows; })) << "fixture: the queue never filled";
 
   ASSERT_TRUE(rig.jumpAndLetTheWorkerRunFirst(kPastBedBackstopMs)) << "fixture: the worker never ran";
 
@@ -1335,7 +1601,7 @@ TEST(MediaTransports, ALoopingAudioBedStaysLiveThroughAStallOfEverything) {
   StalledBedRig rig;
   ASSERT_TRUE(rig.open(true));
   ASSERT_TRUE(rig.playAudibly()) << "the bed never went Live with audible audio";
-  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == 2; })) << "fixture: the queue never filled";
+  ASSERT_TRUE(StalledBedRig::waitFor([&] { return rig.queued() == MediaTransports::kAudioQueueWindows; })) << "fixture: the queue never filled";
 
   rig.stall->stalled.store(true);
   ASSERT_TRUE(rig.jumpAndLetTheWorkerRunFirst(kPastBedBackstopMs)) << "fixture: the worker never ran";

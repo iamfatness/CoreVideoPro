@@ -21,8 +21,9 @@ std::string writeFlatColourClip(const std::string& path, int width, int height, 
 std::string writeBt709BarsClip(const std::string& path, int frames, int fps);
 
 // H.264 + AAC MP4: `seconds` of video (flat grey 64x64 @30) and a sine at `toneHz`, 48 kHz stereo,
-// amplitude 0.5.
-std::string writeToneClip(const std::string& path, int seconds, double toneHz);
+// amplitude 0.5. `audioMillis` > 0 makes the audio track that long instead (it may outlast the video;
+// the session then ends with the audio).
+std::string writeToneClip(const std::string& path, int seconds, double toneHz, int audioMillis = 0);
 
 // H.264 MP4 whose STORAGE is `width`x`height` with four quadrants (storage orientation):
 // TL RED BGR(0x20,0x20,0xE0), TR GREEN BGR(0x20,0xE0,0x20), BL BLUE BGR(0xE0,0x20,0x20),
