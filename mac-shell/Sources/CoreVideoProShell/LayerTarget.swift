@@ -77,3 +77,30 @@ extension LayerTarget {
         }
     }
 }
+
+/// The layer row's source menu: Follow, Roles, Show inputs. Pure.
+struct LayerSourceMenu {
+    struct Item: Equatable { let title: String; let target: LayerTarget }
+    struct Section: Equatable { let title: String; let items: [Item] }
+
+    static func roleItems(roster: [RosterParticipant], roles: [String: String]) -> [Item] {
+        ProductionRoles.roles.map { role in
+            Item(title: LayerTarget.resolve(.role(role.value), slotNumber: 0, slots: [], roster: roster,
+                                            roles: roles).label,
+                 target: .role(role.value))
+        }
+    }
+
+    static func sections(slots: [ShowInputSlot], roster: [RosterParticipant], roles: [String: String],
+                         includeScreenShare: Bool) -> [Section] {
+        var follow = [Item(title: "Active speaker", target: .activeSpeaker)]
+        if includeScreenShare { follow.append(Item(title: "Screen share", target: .screenShare)) }
+        return [
+            Section(title: "Follow", items: follow),
+            Section(title: "Roles", items: roleItems(roster: roster, roles: roles)),
+            Section(title: "Show inputs", items: slots.filter { $0.kind != "unassigned" }.map {
+                Item(title: "Input \($0.id) · \($0.name)", target: .slot($0.id))
+            }),
+        ]
+    }
+}

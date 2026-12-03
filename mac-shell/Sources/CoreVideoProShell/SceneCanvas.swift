@@ -258,11 +258,9 @@ struct LayerCard: View {
     let selected: Bool
     let select: () -> Void
 
-    var slotLabel: String {
-        guard let slotId = layer.slotId,
-              let slot = model.slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
-        return "Input \(slotId) · \(slot.name)"
+    var resolution: LayerResolution {
+        LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots,
+                            roster: model.roster, roles: model.productionRoles.byParticipant)
     }
 
     var body: some View {
@@ -271,22 +269,31 @@ struct LayerCard: View {
                 Text("\(index + 1)").font(.plexMono(10, .semibold))
                     .foregroundStyle(Studio.secondary)
                 Menu {
-                    Button("Active speaker") {
-                        model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                            $0.slotId = nil
-                        }
-                    }
-                    ForEach(model.slots.filter { $0.kind != "unassigned" }) { slot in
-                        Button("Input \(slot.id) · \(slot.name)") {
-                            model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                                $0.slotId = slot.id
+                    ForEach(LayerSourceMenu.sections(
+                        slots: model.slots, roster: model.roster,
+                        roles: model.productionRoles.byParticipant,
+                        includeScreenShare: false), id: \.title) { section in
+                        Section(section.title) {
+                            ForEach(section.items, id: \.title) { item in
+                                Button(item.title) {
+                                    model.updateLayer(sceneId: sceneId, layerId: layer.id) {
+                                        $0.target = item.target
+                                    }
+                                }
                             }
                         }
                     }
                 } label: {
-                    Text(slotLabel).font(.grotesk(11)).lineLimit(1)
+                    Text(resolution.label).font(.grotesk(11)).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton)
+                if let warning = resolution.warning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))  // design-lint: allow
+                        .foregroundStyle(Studio.amber)
+                        .help(warning)
+                        .accessibilityLabel(warning)
+                }
                 Spacer()
                 Button {
                     model.moveLayer(sceneId: sceneId, layerId: layer.id, forward: false)

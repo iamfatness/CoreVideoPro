@@ -2397,10 +2397,17 @@ final class AppModel: ObservableObject {
     /// The Sources table's UI state (selection, filter, columns). Never writes slots;
     /// the column choices are saved under ShellPrefs.sourcesWorkspace.
     @Published var sourcesWorkspace = SourcesWorkspaceState()
-    /// D4: the Role control is built and stored but hidden until role-targeted routes exist.
-    static let roleControlAvailable = false
+    /// D4: the Role control was hidden until role-targeted routes existed; they do now (C03 PR A).
+    static let roleControlAvailable = true
     /// Meeting-scoped production roles (one holder per role); cleared on an empty roster.
     private(set) var productionRoles = ProductionRoles()
+
+    /// Names of the rail scenes with a layer that targets `roleId`, in rail order.
+    func scenesUsingRole(_ roleId: String) -> [String] {
+        railScenes.filter { scene in
+            scene.layers.contains { $0.target == .role(roleId) }
+        }.map(\.name)
+    }
 
     func setParticipantRole(_ participantId: String, role: String?) {
         if let line = productionRoles.set(participantId, role: role, present: roster) {

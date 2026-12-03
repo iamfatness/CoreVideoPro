@@ -208,6 +208,13 @@ struct SourceInspector: View {
             ForEach(ProductionRoles.roles, id: \.value) { Text($0.label).tag($0.value) }
         }
         .labelsHidden().disabled(!present)
+        if let role = model.productionRoles.byParticipant[slot.sourceId] {
+            let used = model.scenesUsingRole(role)
+            if !used.isEmpty {
+                Text("Used by: \(used.joined(separator: ", "))")
+                    .font(.grotesk(10)).foregroundStyle(Studio.secondary)
+            }
+        }
         if !present {
             Text("Guest is unavailable. Role can be changed when they return; dropout policy is saved.")
                 .font(.grotesk(10)).foregroundStyle(Studio.secondary)

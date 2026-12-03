@@ -19,6 +19,8 @@ extension ShellTests {
             ("layer-target/holder-who-left-not-sent", testAHolderWhoLeftIsNotSent),
             ("layer-target/role-holder-enters-budget", testARoleHolderEntersTheBudgetAsAFixedRoute),
             ("layer-target/label-and-warning-table", testTheLabelAndWarningTable),
+            ("layer-target/menu-sectioned-share-hidden", testTheMenuIsSectionedAndHidesShareUntilTheCoreLands),
+            ("layer-target/used-by-lists-scenes", testUsedByListsTheScenesThatTargetARole),
         ]
     }
 
@@ -91,6 +93,29 @@ extension ShellTests {
         let none = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: [roster[0]], roles: [:])
         expectEqual(none.label, "Screen share · nobody sharing", "no sharer")
         expectEqual(none.warning, "Slot 1 screen share is unavailable.", "Windows text")
+    }
+
+    // MARK: Task 3: source menu and "Used by"
+
+    static func testTheMenuIsSectionedAndHidesShareUntilTheCoreLands() {
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.name = "Dana"
+        let sections = LayerSourceMenu.sections(slots: [slot],
+            roster: [.forTests(id: "7", name: "Dana")], roles: ["7": "host"], includeScreenShare: false)
+        expectEqual(sections.map(\.title), ["Follow", "Roles", "Show inputs"], "section order")
+        expectEqual(sections[0].items.map(\.title), ["Active speaker"], "no share entry yet")
+        expectEqual(sections[1].items.count, 8, "all eight roles")
+        expectEqual(sections[1].items[0].title, "Host · Dana", "held role names its holder")
+        expectEqual(sections[1].items[2].title, "Reader · not assigned", "free role says so")
+        expectEqual(sections[2].items[0].target, .slot(1), "inputs bind slots")
+        let withShare = LayerSourceMenu.sections(slots: [], roster: [], roles: [:], includeScreenShare: true)
+        expectEqual(withShare[0].items.map(\.title), ["Active speaker", "Screen share"], "share entry when on")
+    }
+    @MainActor static func testUsedByListsTheScenesThatTargetARole() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("reader"))])
+        expectEqual(model.scenesUsingRole("reader"), [model.scenes.first { $0.id == "s" }!.name], "one scene")
+        expectEqual(model.scenesUsingRole("host"), [], "unused role")
     }
 }
 
