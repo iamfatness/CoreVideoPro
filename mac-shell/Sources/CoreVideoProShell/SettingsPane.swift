@@ -235,6 +235,13 @@ struct SettingsPane: View {
                     Text("Applies when the stream next starts.")
                         .font(.grotesk(11)).foregroundStyle(Studio.textDim)
                 }
+                if let advisory = model.streamAdvisory {
+                    Label(advisory, systemImage: "exclamationmark.triangle.fill")
+                        .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Performance advisory")
+                        .accessibilityValue(advisory)
+                }
             }
 
             card("Recording") {

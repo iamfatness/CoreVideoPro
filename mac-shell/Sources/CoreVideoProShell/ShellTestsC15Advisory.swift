@@ -11,6 +11,7 @@ extension ShellTests {
             ("c15-advisory/constrained", testC15AdvisoryConstrained),
             ("c15-advisory/sentences", testC15AdvisorySentences),
             ("c15-advisory/order", testC15AdvisoryOrder),
+            ("c15-advisory/model", testC15AdvisoryModel),
         ]
     }
 
@@ -54,5 +55,30 @@ extension ShellTests {
         let m2 = advisoryMachine("Apple M2", "apple-m2", 8)
         expectEqual(StreamAdvisoryPolicy.advisory(m2, StreamWorkload(canvasHeight: 2160, streamFps: 60, streaming: true, recordingIsos: true)),
                     "This Mac (Apple M2, 8 GB): a 4K canvas may drop frames.", "first match wins")
+    }
+
+    @MainActor private static func testC15AdvisoryModel() {
+        let model = AppModel()
+        model.applySnapshotForTesting(["profile": ["capabilityStates": ["gpu-direct-stream-encode": ["state": "available", "detail": "videotoolbox"]]]])
+        var probes = 0
+        let base = advisoryMachine("Apple M2", "apple-m2", 8)
+        model.machineForAdvisoryProvider = { probes += 1; return base }
+        let fpsBefore = StreamOptionsPolicy.fpsChoices(canvasFps: model.canvasFps, gpuDirect: model.coreHasGpuDirectStreamEncode)
+        model.canvasHeight = 2160
+        expectEqual(model.streamAdvisory, "This Mac (Apple M2, 8 GB): a 4K canvas may drop frames.", "4K canvas")
+        model.canvasHeight = 1080; model.streamOptions.fps = 60
+        expectEqual(model.streamAdvisory, nil, "1080p60 is not warned")
+        model.streamingDesired = true; model.recordingDesired = true; model.isoRecordingEnabled = true
+        expectEqual(model.streamAdvisory, "This Mac (Apple M2, 8 GB): streaming while recording ISOs may drop frames.", "ISOs")
+        model.recordingDesired = false
+        expectEqual(model.streamAdvisory, nil, "ISO tracks without a recording are not a workload")
+        expectEqual(probes, 1, "the machine is probed once and cached")
+        model.machineForAdvisoryProvider = { advisoryMachine("Apple M3 Pro", "apple-m3-pro", 36) }
+        model.recordingDesired = true; model.canvasHeight = 2160
+        expectEqual(model.streamAdvisory, nil, "an M3 Pro with 36 GB is not warned")
+        model.machineForAdvisoryProvider = { base }
+        expectEqual(StreamOptionsPolicy.fpsChoices(canvasFps: model.canvasFps, gpuDirect: model.coreHasGpuDirectStreamEncode).map(\.available),
+                    fpsBefore.map(\.available), "the pickers stay as they were")
+        model.streamingDesired = false
     }
 }
