@@ -1,7 +1,8 @@
 #pragma once
 // The SOURCE SHEET (Sources Phase 2 plan, Task 9; Sources spec §4.5, slice S6).
 //
-// One fixed 5 x 2 grid of 640 x 360 cells. Cell N is Show Input slot N+1, ALWAYS: the
+// One fixed 4 x 4 grid of 640 x 360 cells, one per Show Input (16, owner ruling 2026-11-13;
+// it was 5 x 2 for 10). Cell N is Show Input slot N+1, ALWAYS: the
 // geometry depends on nothing but the slot number, never on the wall's layout mode, tile
 // count or list order. So a Sources row's thumbnail is identity-safe by construction, the
 // Windows rule ("a wall reflow can never supply or move an identity-bound thumbnail",
@@ -20,7 +21,7 @@
 
 namespace corevideo::core {
 
-inline constexpr int kSourceSheetColumns = 5, kSourceSheetRows = 2;
+inline constexpr int kSourceSheetColumns = 4, kSourceSheetRows = 4;
 inline constexpr int kSourceSheetCellWidth = 640, kSourceSheetCellHeight = 360;
 inline constexpr int kSourceSheetCells = kSourceSheetColumns * kSourceSheetRows;
 
@@ -74,7 +75,7 @@ inline modules::CompositorRenderPlan buildSourceSheetRenderPlan(const std::vecto
   return plan;
 }
 
-// All ten cells, in slot order. live: this tick has a picture for the cell's source and its
+// All sixteen cells, in slot order. live: this tick has a picture for the cell's source and its
 // health is producing; held: a picture, but the source stalled (the cell holds its last
 // frame, as the multiview does); empty: no picture, or no source.
 inline std::vector<SourceSheetCell> sourceSheetCells(const modules::CompositorRenderPlan& plan,

@@ -318,6 +318,9 @@ jobs:
       # `realtime` (native/CMakeLists.txt COREVIDEO_REALTIME_TEST_FILTER) and are
       # excluded here exactly as the ctest step below excludes them: this direct
       # run used to bypass the label and gate on them anyway.
+      # KEEP IN SYNC: this exclusion list must name every MetalCompositor.* entry
+      # of COREVIDEO_REALTIME_TEST_FILTER in native/CMakeLists.txt. A realtime case
+      # added there and not here still gates CI through this step.
       - name: Metal compositor tests
         run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalCompositor.*-MetalCompositor.VcamTapDeliversEveryRenderedFrame:MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick'
       # P9 glass parity is judged against the shared CPU reference; its own step

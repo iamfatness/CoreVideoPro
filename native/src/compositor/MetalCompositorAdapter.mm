@@ -66,6 +66,14 @@
 #include "compositor/MetalBackdropBlur.h"  // P9 true backdrop blur ("glass")
 #include "compositor/MetalCompositorTestHooks.h"
 #include "compositor/SourceUploadRing.h"
+#include "compositor/MetalProgramBuffer.h"
+#include "compositor/MetalProgramBufferTestAccess.h"
+#include "core/ProgramBufferSchedule.h"
+#include "core/ProgramDeliveryClock.h"
+
+#include <cstdlib>
+#include <optional>
+#include <string_view>
 
 // Tiles N1 seam (MetalTilesPixels.ABrokenEffectStillCompilesACleanLibrary):
 // the library compile + clean-shader fallback, callable from a test.
@@ -133,6 +141,10 @@ class MetalCompositor final : public ICompositor {
 
  public:
   ~MetalCompositor() override {
+    // The Program buffer's stop joins its delivery thread. The compositor is
+    // destroyed by its owner (never on the render thread, never under
+    // coreMutex), so this is where the blocking half runs (review carry c).
+    stopProgramBuffers();
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
     stopVcamTap();
 #endif
@@ -159,7 +171,75 @@ class MetalCompositor final : public ICompositor {
   // core's graphics-* gate and the graphics-instances capability open.
   bool supportsGraphicsInstances() const override { return true; }
 
-  void setProgramProductionTiming(int64_t slot, int64_t /*anchorNs*/) override { productionSlot_ = slot; }
+  // ── macOS Program buffer (S3), gated by COREVIDEO_MAC_PROGRAM_BUFFER=1 ─────
+  // Startup only. The gate is latched here, compared as a string (exactly
+  // "1"); a later env change has no effect.
+  void configureProgramBuffer(int frames) override {
+    const char* gate = std::getenv("COREVIDEO_MAC_PROGRAM_BUFFER");
+    bufferEnabled_ = gate != nullptr && std::string_view(gate) == "1";
+    requestedDepth_ = core::normalizeProgramBufferDepth(frames);
+  }
+
+  // Startup only, before the render clock starts (Interfaces.h): programBuffer_
+  // is written here and only read afterwards. Produces no frame.
+  void prepareProgramBuffer(int width, int height) override {
+    if (!bufferEnabled_) return;
+    if (programBuffer_ && programBuffer_->matches(width, height, requestedDepth_)) return;
+    if (programBuffer_) {
+      // Never dropped here (carry c): parked, stopped and released off the
+      // render thread by stopProgramDelivery() or the destructor.
+      programBuffer_->beginStop();
+      retiredProgramBuffers_.push_back(std::move(programBuffer_));
+    }
+    std::string error;
+    // With the gate on, THIS is where the pipeline is built (outside coreMutex,
+    // but on the RPC thread before the command loop starts), and the render
+    // thread's warmUp() finds it built.
+    if (!ensurePipeline("program buffer preparation, on the RPC thread before the command loop")) {
+      error = "Metal pipeline unavailable: " + pipelineError_;
+    } else {
+      compositor::MetalProgramBufferConfig config;
+      config.depth = requestedDepth_;
+      config.width = width;
+      config.height = height;
+      config.generation = ++programBufferGeneration_;
+      programBuffer_ = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
+    }
+    if (!programBuffer_)
+      ::corevideo::core::nativeLogf("[program-buffer-failure] stage=prepare error=%s\n", error.c_str());
+  }
+
+  // Non-zero after a failure too (spec 6.11): the audio delay never changes mid-session.
+  int programBufferFrames() const override { return bufferEnabled_ ? requestedDepth_ : 0; }
+
+  bool latestDeliveredProgramFrame(ProgramFrame& out) const override {
+    return programBuffer_ ? programBuffer_->latest(out) : false;
+  }
+
+  bool takeDeliveredProgramFrame(ProgramFrame& out, int timeoutMs) override {
+    if (programBuffer_) return programBuffer_->take(out, timeoutMs);
+    // D3D11 parity: no buffer still honours the consumer's timeout.
+    if (timeoutMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(timeoutMs));
+    return false;
+  }
+
+  ProgramBufferDiagnostics programBufferDiagnostics() const override {
+    if (programBuffer_) return programBuffer_->diagnostics();
+    if (!bufferEnabled_) return {};  // exactly today's Metal answer (requestedFrames 3, "unsupported")
+    ProgramBufferDiagnostics failed;
+    failed.requestedFrames = programBufferFrames();
+    failed.status = "failed";
+    return failed;
+  }
+
+  // Terminal barrier, called after the render producer joined (never on the
+  // render thread or under coreMutex): the blocking stop is allowed here.
+  void stopProgramDelivery() override { stopProgramBuffers(); }
+
+  void setProgramProductionTiming(int64_t slot, int64_t anchorNs) override {
+    productionSlot_ = slot;
+    productionAnchorNs_ = anchorNs;
+  }
 
   ProgramFrame render(const CompositorRenderPlan& renderPlan, const std::vector<VideoFrame>& frames) override {
     ++frameNumber_;
@@ -192,8 +272,26 @@ class MetalCompositor final : public ICompositor {
       frame.health = "degraded";
       return frame;
     }
-    targetWidth_ = program_.width;
-    targetHeight_ = program_.height;
+    // Buffered Program (gate on, timed, same size as the slots): the pass
+    // renders into a schedule-admitted slot. Refused or untimed: program_,
+    // exactly as today, and the frame is not queued.
+    BufferedProgramPass buffered(programBuffer_.get());
+    if (bufferEnabled_ && programBuffer_ && productionSlot_ >= 0 && productionAnchorNs_ > 0 &&
+        programBuffer_->matches(program_.width, program_.height, requestedDepth_)) {
+      buffered.slot = programBuffer_->beginFrame(productionSlot_, productionAnchorNs_);
+    }
+    if (buffered.slot) {
+      slotTarget_.texture = buffered.slot->texture;
+      slotTarget_.iosurface = nullptr;  // owned by the buffer; never released here
+      slotTarget_.iosurfaceId = buffered.slot->iosurfaceId;
+      slotTarget_.width = program_.width;
+      slotTarget_.height = program_.height;
+      programTarget_ = &slotTarget_;
+    } else {
+      programTarget_ = &program_;
+    }
+    targetWidth_ = programTarget().width;
+    targetHeight_ = programTarget().height;
     // P9 glass scratch is reserved with the Program target (reuses what it
     // has; allocates only on a size change), never by a glass graphic on air.
     if (backdropBlur_.ready()) backdropBlur_.reserve(device_, targetWidth_, targetHeight_);
@@ -209,7 +307,14 @@ class MetalCompositor final : public ICompositor {
     // collected on the PROGRAM pass only, as on Windows.
     traceFrame_ = &frame;
     currentPass_ = MonitorPass::Program;
-    renderPassInto(program_, deterministicPlan, frames, /*waitForCompletion=*/fullTick);
+    if (buffered.slot) {
+      // Commit after build (review B2): encoded now, committed once the frame
+      // below is final, so a degraded frame is delivered as degraded.
+      buffered.commandBuffer = renderPassInto(programTarget(), deterministicPlan, frames,
+                                              /*waitForCompletion=*/false, /*deferCommit=*/true);
+    } else {
+      renderPassInto(program_, deterministicPlan, frames, /*waitForCompletion=*/fullTick);
+    }
     traceFrame_ = nullptr;
     // Same frame warnings as D3D11CompositorAdapter::render: an overlay still
     // preparing (or failed) is named on the Program frame and degrades health.
@@ -241,16 +346,27 @@ class MetalCompositor final : public ICompositor {
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
     // EVERY tick, light ticks included: the camera is a 60 fps per-frame
     // output, and the light display tick IS the 60 Hz tick. No CPU wait here.
-    if (renderPlan.vcamNv12Tap) {
+    if (renderPlan.vcamNv12Tap && !buffered.slot) {
       dispatchVcamTap();
     }
 #endif
 
     frame.gpuComposed = true;
-    frame.sharedTexture.iosurfaceId = program_.iosurfaceId;
-    frame.sharedTexture.width = program_.width;
-    frame.sharedTexture.height = program_.height;
-    frame.sharedTexture.frameNumber = frame.frameNumber;
+    if (buffered.slot) {
+      // The frame is complete: hand a copy to the buffer, then commit. The
+      // taps below encode on the same queue after this commit, so they read
+      // this frame's pixels from the slot. No shell-facing Program surface
+      // under the gate (E5, until S4).
+      buffered.commit(frame);
+#if COREVIDEO_WITH_MAC_VIRTUALCAM
+      if (renderPlan.vcamNv12Tap) dispatchVcamTap();
+#endif
+    } else {
+      frame.sharedTexture.iosurfaceId = program_.iosurfaceId;
+      frame.sharedTexture.width = program_.width;
+      frame.sharedTexture.height = program_.height;
+      frame.sharedTexture.frameNumber = frame.frameNumber;
+    }
     // Phase 4 O4b: the GPU-direct stream encoder's texture, on fast and full
     // ticks alike (the stream is a 60 fps output). Never waits on the GPU.
     exportEncoderTexture(frame, renderPlan.encoderTextureExport);
@@ -282,6 +398,7 @@ class MetalCompositor final : public ICompositor {
                ? sourceTextures_.erase(it)
                : std::next(it);
     }
+    programTarget_ = &program_;
     return frame;
   }
 
@@ -455,6 +572,44 @@ class MetalCompositor final : public ICompositor {
       height = 0;
     }
   };
+
+  // Every reader of this tick's Program pixels goes through here: the current
+  // buffer slot during a buffered render(), program_ otherwise.
+  PassTarget& programTarget() { return *programTarget_; }
+
+  // One buffered Program pass (render thread). Every admitted ticket ends in
+  // commitFrame (submitted) or abandonFrame on every path, an exception
+  // included (review carry d); an encoded command buffer is always committed,
+  // or its source-ring fences and zero-copy leases would never clear.
+  struct BufferedProgramPass {
+    explicit BufferedProgramPass(compositor::MetalProgramBuffer* b) : buffer(b) {}
+    BufferedProgramPass(const BufferedProgramPass&) = delete;
+    BufferedProgramPass& operator=(const BufferedProgramPass&) = delete;
+    ~BufferedProgramPass() {
+      if (!slot || committed) return;
+      buffer->abandonFrame(*slot);
+      if (commandBuffer) [commandBuffer commit];
+    }
+    void commit(const ProgramFrame& frame) {
+      if (!commandBuffer) return;  // nothing encoded: the destructor abandons
+      buffer->commitFrame(*slot, commandBuffer, frame);  // a copy; final content
+      committed = true;
+      [commandBuffer commit];
+    }
+    compositor::MetalProgramBuffer* buffer;
+    std::optional<compositor::MetalProgramBuffer::Slot> slot;
+    id<MTLCommandBuffer> commandBuffer = nil;
+    bool committed = false;
+  };
+
+  // Blocking (joins delivery threads): owner thread only, never render/coreMutex.
+  void stopProgramBuffers() {
+    if (programBuffer_) programBuffer_->stop();
+    for (auto& retired : retiredProgramBuffers_) retired->stop();
+    retiredProgramBuffers_.clear();
+  }
+
+  friend class compositor::MetalProgramBufferTestAccess;
 
   // ── pipeline ───────────────────────────────────────────────────────────────
 
@@ -653,7 +808,7 @@ class MetalCompositor final : public ICompositor {
       constants.uvScale[0] = constants.uvScale[1] = 1.f;
       [encoder setRenderPipelineState:texturedPipeline_];
       [encoder setFragmentBytes:&constants length:sizeof(constants) atIndex:0];
-      [encoder setFragmentTexture:program_.texture atIndex:0];
+      [encoder setFragmentTexture:programTarget().texture atIndex:0];
       [encoder setFragmentSamplerState:sampler_ atIndex:0];
       [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
       [encoder endEncoding];
@@ -706,7 +861,7 @@ class MetalCompositor final : public ICompositor {
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
       id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
-      [blit copyFromTexture:program_.texture toTexture:tapTex_];
+      [blit copyFromTexture:programTarget().texture toTexture:tapTex_];
       [blit endEncoding];
       __block dispatch_semaphore_t wake = tapWake_;
       [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
@@ -776,7 +931,7 @@ class MetalCompositor final : public ICompositor {
   bool exportEncoderTextureOnce(ProgramFrame& frame, bool wanted) {
     int state = encRingState_.load(std::memory_order_acquire);
     if (state == kEncRingBuilding) return false;  // preparing: not exported, not a shed
-    if (!wanted || !program_.texture) {
+    if (!wanted || !programTarget().texture) {
       // An idle export costs nothing: free the ring the first tick it is unwanted.
       if (state == kEncRingReady || state == kEncRingFailed) {
         if (encRingThread_.joinable()) encRingThread_.join();
@@ -785,7 +940,7 @@ class MetalCompositor final : public ICompositor {
       }
       return false;
     }
-    const bool sizeChanged = encRingWidth_ != program_.width || encRingHeight_ != program_.height;
+    const bool sizeChanged = encRingWidth_ != programTarget().width || encRingHeight_ != programTarget().height;
     if ((state == kEncRingReady || state == kEncRingFailed) && sizeChanged) {
       if (encRingThread_.joinable()) encRingThread_.join();
       releaseEncoderRing();
@@ -795,12 +950,12 @@ class MetalCompositor final : public ICompositor {
     if (state == kEncRingFailed) return false;  // logged once by the builder; retried on a size change
     if (state == kEncRingNone) {
       if (encRingThread_.joinable()) encRingThread_.join();
-      encRingWidth_ = program_.width;
-      encRingHeight_ = program_.height;
+      encRingWidth_ = programTarget().width;
+      encRingHeight_ = programTarget().height;
       encRingState_.store(kEncRingBuilding, std::memory_order_release);
       id<MTLDevice> device = device_;
-      const int width = program_.width;
-      const int height = program_.height;
+      const int width = programTarget().width;
+      const int height = programTarget().height;
       encRingThread_ = std::thread([this, device, width, height] {
         const bool ok = buildEncoderRing(device, width, height);
         if (!ok) {
@@ -832,7 +987,7 @@ class MetalCompositor final : public ICompositor {
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
       id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
-      [blit copyFromTexture:program_.texture toTexture:slot.texture];
+      [blit copyFromTexture:programTarget().texture toTexture:slot.texture];
       [blit endEncoding];
       // Published on COMPLETION, never at commit: the encoder waits for this
       // number (up to 34 ms) before it reads the slot.
@@ -998,7 +1153,7 @@ class MetalCompositor final : public ICompositor {
   }
 
   void dispatchVcamTap() {
-    if (!vcamSinkPresent_.load(std::memory_order_acquire) || !program_.texture) {
+    if (!vcamSinkPresent_.load(std::memory_order_acquire) || !programTarget().texture) {
       return;
     }
     if (!vcamTapReady()) {
@@ -1033,14 +1188,14 @@ class MetalCompositor final : public ICompositor {
       shared->fifo.push_back(pending);
     }
     const VcamNv12ParamsHost params{
-        static_cast<uint32_t>(program_.width), static_cast<uint32_t>(program_.height),
+        static_cast<uint32_t>(programTarget().width), static_cast<uint32_t>(programTarget().height),
         vcamMirror_.load(std::memory_order_acquire) ? 1u : 0u,
-        (program_.width == kVcamWidth && program_.height == kVcamHeight) ? 1u : 0u};
+        (programTarget().width == kVcamWidth && programTarget().height == kVcamHeight) ? 1u : 0u};
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
       id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
       [encoder setComputePipelineState:vcamPipeline_];
-      [encoder setTexture:program_.texture atIndex:0];
+      [encoder setTexture:programTarget().texture atIndex:0];
       [encoder setBuffer:vcamBuffers_[pending->slot] offset:0 atIndex:0];
       [encoder setBytes:&params length:sizeof(params) atIndex:1];
       [encoder dispatchThreads:MTLSizeMake(kVcamWidth / 2, kVcamHeight / 2, 1)
@@ -1146,21 +1301,27 @@ class MetalCompositor final : public ICompositor {
 #endif  // COREVIDEO_WITH_MAC_VIRTUALCAM
 
   void readTargetBgra() {
-    readbackBgra_.resize(static_cast<size_t>(program_.width) * static_cast<size_t>(program_.height) * 4u);
-    [program_.texture getBytes:readbackBgra_.data()
-                   bytesPerRow:static_cast<NSUInteger>(program_.width) * 4
-                    fromRegion:MTLRegionMake2D(0, 0, static_cast<NSUInteger>(program_.width),
-                                               static_cast<NSUInteger>(program_.height))
+    readbackBgra_.resize(static_cast<size_t>(programTarget().width) * static_cast<size_t>(programTarget().height) * 4u);
+    [programTarget().texture getBytes:readbackBgra_.data()
+                   bytesPerRow:static_cast<NSUInteger>(programTarget().width) * 4
+                    fromRegion:MTLRegionMake2D(0, 0, static_cast<NSUInteger>(programTarget().width),
+                                               static_cast<NSUInteger>(programTarget().height))
                    mipmapLevel:0];
   }
 
   // Shared pass body: clear + resolve + draw every layer into the target.
   // Callers set targetWidth_/targetHeight_ (the draw helpers' canvas dims)
   // BEFORE calling and restore them afterwards for secondary passes.
-  void renderPassInto(PassTarget& target,
-                      const CompositorRenderPlan& deterministicPlan,
-                      const std::vector<VideoFrame>& frames,
-                      bool waitForCompletion) {
+  // deferCommit (buffered Program pass only): the command buffer is returned
+  // UNCOMMITTED, with the GPU-timing handler added, and takes no in-flight
+  // slot: slot availability is its back-pressure (spec 6.4). The caller
+  // commits it once the frame is built. Otherwise returns nil (committed).
+  id<MTLCommandBuffer> renderPassInto(PassTarget& target,
+                                      const CompositorRenderPlan& deterministicPlan,
+                                      const std::vector<VideoFrame>& frames,
+                                      bool waitForCompletion,
+                                      bool deferCommit = false) {
+    id<MTLCommandBuffer> deferred = nil;
     // Task 9 instrumentation: upload / inflight-wait / gpu-wait / encode for
     // this pass, charged to the render thread's installed tick. Off that
     // thread (tests, command lane) no clock is read.
@@ -1200,16 +1361,16 @@ class MetalCompositor final : public ICompositor {
       // ones starved). Acquire one of 3 in-flight slots before commit; the
       // completion handler releases it.
       const auto inflightStart = timed ? std::chrono::steady_clock::now() : passStart;
-      dispatch_semaphore_wait(inflight_, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+      if (!deferCommit) dispatch_semaphore_wait(inflight_, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
       if (timed) inflightWaitNs = nanosSince(inflightStart);
-      dispatch_semaphore_t inflight = inflight_;
+      dispatch_semaphore_t inflight = deferCommit ? nullptr : inflight_;
       // GPU truth for the Program and multiview buffers (Task 9): the GPU's
       // own start/end stamps, summed for the [render] stages window average.
       std::shared_ptr<GpuPassTimes> gpuTimes =
           (passKind == MonitorPass::Program || passKind == MonitorPass::Multiview) ? gpuPassTimes_ : nullptr;
       const bool multiviewPass = passKind == MonitorPass::Multiview;
       [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-        dispatch_semaphore_signal(inflight);
+        if (inflight) dispatch_semaphore_signal(inflight);
         if (gpuTimes) {
           const double seconds = completed.GPUEndTime - completed.GPUStartTime;
           const auto ns = seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0;
@@ -1218,10 +1379,14 @@ class MetalCompositor final : public ICompositor {
               .fetch_add(1, std::memory_order_relaxed);
         }
       }];
-      [commandBuffer commit];
+      if (deferCommit) {
+        deferred = commandBuffer;
+      } else {
+        [commandBuffer commit];
+      }
       // Block fully only when the caller needs completed pixels (CPU
       // readbacks / secondary-surface consumers).
-      if (waitForCompletion) {
+      if (waitForCompletion && !deferCommit) {
         const auto gpuWaitStart = timed ? std::chrono::steady_clock::now() : passStart;
         [commandBuffer waitUntilCompleted];
         if (timed) gpuWaitNs = nanosSince(gpuWaitStart);
@@ -1236,6 +1401,7 @@ class MetalCompositor final : public ICompositor {
       core::RenderTickPhases::addMonitorDetailCurrent(
           Detail::Encode, totalNs - passUploadNs_ - inflightWaitNs - gpuWaitNs, passKind);
     }
+    return deferred;
   }
 
   static std::int64_t nanosSince(std::chrono::steady_clock::time_point start) {
@@ -2326,6 +2492,16 @@ class MetalCompositor final : public ICompositor {
   id<MTLSamplerState> sampler_ = nil;
   dispatch_semaphore_t inflight_ = dispatch_semaphore_create(3);
   PassTarget program_;
+  // macOS Program buffer (S3). Gate and depth latched by configureProgramBuffer;
+  // programBuffer_ written only by prepareProgramBuffer (startup), then read.
+  bool bufferEnabled_ = false;
+  int requestedDepth_ = 3;
+  int64_t productionAnchorNs_ = 0;  // render thread
+  uint64_t programBufferGeneration_ = 0;
+  std::shared_ptr<compositor::MetalProgramBuffer> programBuffer_;
+  std::vector<std::shared_ptr<compositor::MetalProgramBuffer>> retiredProgramBuffers_;
+  PassTarget slotTarget_;  // a view of the current slot; owns nothing (never release()d)
+  PassTarget* programTarget_ = &program_;
   PassTarget multiview_;
   PassTarget preview_;
   PassTarget sourceSheet_;  // Sources Phase 2 (S6)
@@ -2434,6 +2610,11 @@ MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor& composit
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& compositor) {
   auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
   return metal ? metal->stallQueueForTest() : std::function<void()>{};
+}
+
+std::shared_ptr<MetalProgramBuffer> MetalProgramBufferTestAccess::of(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->programBuffer_ : nullptr;
 }
 
 }  // namespace corevideo::compositor
