@@ -78,6 +78,17 @@ struct DestinationRowsView: View {
                     .font(.grotesk(10)).foregroundStyle(Studio.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            // How the core encodes this destination. Describes the encoder, not
+            // health; hidden while the destination is off so a finished run's
+            // sticky path is not shown as current.
+            if status.label != "Off",
+               let line = StreamDestinationLinePolicy.line(DestinationStatusProjection.sender(id, in: model.lastSnapshot["outputSenderSession"] as? JSONObject)) {
+                Text(line.text)
+                    .font(.plexMono(10)).foregroundStyle(line.tone == .warn ? Studio.amber : Studio.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(line.help)
+                    .accessibilityLabel("\(name) encoding: \(line.text)")
+            }
             if let problem {
                 Text(problem)
                     .font(.grotesk(10)).foregroundStyle(Studio.amber)

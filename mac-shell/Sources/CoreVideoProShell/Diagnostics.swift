@@ -1401,6 +1401,14 @@ struct DiagnosePane: View {
             items.append(DiagItem(label: "  destination health",
                                   value: entry.string("destinationHealth"),
                                   tone: DiagTone.forStatus(entry.string("destinationHealth"))))
+            let encodePath = entry.object("encodePath")
+            items.append(DiagItem(
+                label: "  encode path",
+                value: encodePath.map { ($0["path"] as? String ?? "unknown") + " / " + ($0["reason"] as? String ?? "unknown") },
+                tone: encodePath?["path"] as? String == "cpu-fallback" ? .warn : .neutral))
+            items.append(DiagItem(label: "  pacer refused",
+                                  value: DiagFormat.count(entry.number("framesPacerRejected")),
+                                  tone: (entry.number("framesPacerRejected") ?? 0) > 0 ? .warn : .neutral))
             items.append(DiagItem(label: "  last result", value: entry.string("lastResultCode")))
             items.append(DiagItem(label: "  warning", value: entry.string("warning"),
                                   tone: .warn, wrap: true))
@@ -1410,6 +1418,10 @@ struct DiagnosePane: View {
         for warning in snap.strings("outputSenderSession.warnings") {
             items.append(DiagItem(label: "warning", value: warning, tone: .warn, wrap: true))
         }
+        // Program frames replaced before the unbuffered video-out tick took them
+        // (CoreStateCapture.cpp:1141, under realtimeEvidence.videoOutput).
+        items.append(DiagItem(label: "video-out coalesced",
+                              value: DiagFormat.count(snap.number("realtimeEvidence.videoOutput.coalescedFrames"))))
         return items
     }
 
