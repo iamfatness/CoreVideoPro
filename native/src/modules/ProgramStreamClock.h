@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "modules/GpuVideoEncoder.h"
 #include "modules/Interfaces.h"
 #include "modules/ProgramAacEncoder.h"
 
@@ -164,6 +165,35 @@ class ProgramCadenceDecimator {
   int64_t lastTick_ = 0;
   int64_t lastPeriod_ = 0;
 };
+
+// Which pacer picks a stream destination's pictures.
+//
+// ProgramTicks whenever the picture's timestamp IS its Program tick: a GPU-
+// direct encoder whose tick rate is the Program clock stamps tick N at N / R,
+// so admitting a tick can neither move a timestamp nor run the stream faster
+// than the tick grid, and wall-clock arrival jitter is irrelevant. That holds
+// below the Program rate (the decimator picks one tick per period) and AT it
+// (each new tick is a picture; repeats are refused) - but at the Program rate
+// only when the frame carries a real Program tick (Metal) and the encoder
+// runs on the Program clock. Mac 1.0.0 measurement A: a 60 fps destination on
+// the 60 Hz Program went through the wall pacer and lost 2-152 of 1800
+// frames in 30 s.
+//
+// WallClock otherwise: the raw path (FFmpeg stamps raw frames N/fps), a frame
+// whose tick is only a render count (D3D11: programTick 0, frameNumber counts
+// renders), and an encoder that reports the destination fps as its tick rate
+// (MediaFoundation) - there an equal rate says nothing about the Program
+// clock, and taking every frame would push a 30 fps stream to 60.
+enum class StreamVideoPacing { ProgramTicks, WallClock };
+
+[[nodiscard]] inline StreamVideoPacing chooseStreamVideoPacing(bool gpuDirect, int encoderTickRate, int fps,
+                                                               bool frameHasProgramTick) {
+  if (!gpuDirect) return StreamVideoPacing::WallClock;
+  if (encoderTickRate > fps) return StreamVideoPacing::ProgramTicks;
+  if (frameHasProgramTick && encoderTickRate == fps && encoderTickRate == kProgramTickRate)
+    return StreamVideoPacing::ProgramTicks;
+  return StreamVideoPacing::WallClock;
+}
 
 // Frame numbers count RENDERED frames; the program buffer's delivery grid
 // counts SLOTS. A render stall (a take opening media, a GPU hiccup) leaves slots

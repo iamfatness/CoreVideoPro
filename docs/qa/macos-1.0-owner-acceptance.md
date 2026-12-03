@@ -1,11 +1,12 @@
 # CoreVideo Pro for macOS 1.0: owner acceptance
 
-Everything automation on this branch could not prove. Run it on the owner's Mac with
+Everything automation could not prove. Run it on the owner's Mac with
 the **notarized, signed .pkg build** (the only Mac installer since 2026-11-15) unless a step says otherwise. Record pass or fail
 and the date next to each item. A single fail blocks the release.
 
 Prerequisites: a camera, a microphone, a second Mac or phone to play the Zoom
-attendee, an RTMP test destination, FFmpeg installed (`brew install ffmpeg`), and the
+attendee, RTMP and SRT test destinations (FFmpeg is bundled in the app; do not rely on a
+Homebrew install), and the
 app installed to `/Applications` from the .pkg (the bundle is `"/Applications/CoreVideo Pro.app"`,
 with a space; quote the path in every command).
 The release itself is notarized with CoreVideo Pro's own notarytool profile, `CoreVideo Pro`
@@ -85,7 +86,7 @@ Start a recording first, then repeat with a stream running instead.
 
 1. Put two different sources in Preview and Program. Press Take with Fade.
 2. Pass: the fade is visually smooth on Program (no steps, flashes or dropped frames).
-   Take with Cut switches instantly.
+   Take with Cut switches instantly; Dip and Wipe complete cleanly.
 3. Press Fade to Black.
 4. Pass: Program fades to true black (check the Program output or a recording, not only
    the on-screen readout) and a second press restores the picture.
@@ -106,28 +107,42 @@ Start a recording first, then repeat with a stream running instead.
 3. Pass: the connection shows green, and each button acts on the Mac within a second
    and the button feedback matches app state. Without a token, the LAN connection is refused.
 
-## 9. RTMP stream from a Finder launch
+## 9. Streaming from a Finder launch
 
-1. Quit the app, then launch it by double-clicking it in Finder (not from a terminal), with
-   FFmpeg installed through Homebrew.
-2. Start a stream to a real RTMP destination for 10 minutes. (RTMP is the only network
-   output in macOS 1.0; there is no SRT output or SRT/RTMP ingest on the Mac.)
-3. Pass: the stream goes live and stays up; the destination shows a clean picture and sound
-   with no stalls. With FFmpeg uninstalled, the app says FFmpeg is missing rather than failing silently.
+1. Quit the app, then launch it by double-clicking it in Finder (not from a terminal),
+   preferably on a Mac with no Homebrew FFmpeg.
+2. Stream to a real RTMP destination for 10 minutes, then to a real SRT destination for 10
+   minutes. If an HLS destination is available, repeat with HLS. (There is no SRT or RTMP
+   ingest on the Mac.)
+3. Pass: each stream goes live and stays up using the bundled FFmpeg; the destination shows
+   a clean picture and sound, in sync, with no stalls.
+4. While each stream is live, prove the bundled FFmpeg is the one running (quit any other
+   FFmpeg first):
+   `for p in $(pgrep -x ffmpeg); do lsof -a -p $p -d txt -Fn | grep '/ffmpeg$'; done`
+   Pass: at least one line prints, and every line is
+   `n/Applications/CoreVideo Pro.app/Contents/Resources/ffmpeg`. No output, or any other
+   path, is a fail.
+5. A broken FFmpeg must be reported, not hidden. Quit the app, then in a terminal:
+   `d=$(mktemp -d); printf '#!/bin/sh\nexit 1\n' > "$d/ffmpeg"; chmod +x "$d/ffmpeg"; COREVIDEO_FFMPEG_BIN_DIR="$d" "/Applications/CoreVideo Pro.app/Contents/MacOS/CoreVideoProShell"`
+   and start a stream. Pass: the destination never reads Live and shows a failure, and the app
+   keeps running. Quit and relaunch normally afterwards.
+   (The old "FFmpeg is missing" check is retired, for the owner to accept: the FFmpeg is now
+   sealed inside the signed app, and removing it to test would break the signature.)
 
 ## 10. 1080p60 frame delivery
 
 Per CLAUDE.md "Frame-delivery acceptance": 60 fps is per-frame delivery, never an average.
 
 1. On the owner's Mac, with the release core build (the one inside the installed app, not a
-   debug or dev-tree core), Program buffer at its default: `python scripts/mac-show-drill.py
-   --seconds 40 --load 8`.
+   debug or dev-tree core): `python scripts/mac-show-drill.py --seconds 40 --load 8`.
 2. Pass: zero Program-buffer underruns, zero missed scheduled output deadlines and zero
    dropped frames in the drill's verdict, and every structural gate passes. Any one of these
-   fails the tested configuration; a 60 fps mean or median never waives it. A render overrun
-   absorbed by the buffer is diagnostic only.
+   fails the tested configuration; a 60 fps mean or median never waives it.
+   **The Mac has no Program buffer**, so an underrun count of zero proves nothing and no
+   buffer absorbs a late render. Presentation by the scheduled deadline is unverified; record
+   it as such.
 3. Record in the release notes: Mac model and macOS version, the workload (`--load 8`,
-   duration, enabled outputs), the core binary path and build, the Program buffer setting,
+   duration, enabled outputs), the core binary path and build, that there is no Program buffer,
    and every failure or warning the drill printed, with the full output attached.
 
 ## 11. Full show rehearsal
@@ -188,7 +203,57 @@ not run them against a build without those tasks.
     probe reports consumer-side fps >= 59 at 60 fps. If the probe cannot measure the worst
     interval, report it as unverified (CLAUDE.md frame-delivery rule); a mean never waives this.
 
+## 13. Graphics playout, social review and Tiles
+
+1. Graphics: add rows to the playlist, Cue, Show and Hide one, play one with its F key, and
+   take a Shot Layout. Pass: Program and the On Air strip agree at every step.
+2. Social review: from the Graphics playlist open "Social review…", connect YouTube or
+   Twitch, approve a message and put it on air. Pass: only the approved message appears. If
+   no account is available, record as not run.
+3. Tiles: make a CoreVideo Tiles wall, edit it in Scenes, Take it with live guests. Pass:
+   every member shows live video; a guest leaving or turning video off never leaves a wrong
+   face in a tile. (No logo bug, tile names or layers over a wall on the Mac yet.)
+
+## 14. Live Zoom meeting
+
+1. Join a meeting with at least one guest sending HD video and put that guest on Program.
+   While in the meeting run `bash scripts/qa/check-zoom-receive-resolution.sh`.
+2. Pass, both required:
+   - The HD guest's `receiving=` size is above 640x360. Read the sizes: the script marks only
+     sources below 360p as LOW, so an `ok` at 640x360 is not a pass.
+   - The line under "HD video evidence" shows `"stage":"enable_hd_video"` with `"code":0` and
+     `"enabled":true`. A `create_setting_service_failed` line, any other code, `"enabled":false`
+     or no line at all is a fail.
+3. With Virtual camera on, select "CoreVideo Pro Camera" (or your camera name) in another
+   app on this Mac. Pass: it shows live Program.
+4. Assign a webcam to a show input. Pass: its multiview tile shows live video, as do Preview
+   and Program when it is routed there.
+
+## 15. Record and stream, then quit mid-show
+
+1. In the meeting, start a recording and a stream together. After a few minutes press Cmd-Q
+   and choose "Stop and quit".
+2. Pass: the app quits, the recording and any ISO files play start to end, and the stream
+   ends at the destination.
+3. **Pending [#1290](https://github.com/iamfatness/CoreVideoPro/pull/1290) (not on `main`
+   when this was written):** the guest account leaving the meeting on quit. Without that
+   change the engine exits without leaving. Record this step and step 4 as pending unless the
+   build under test includes it. With it, check from the second device that the account the
+   app joined with has left the meeting.
+4. **Pending #1290:** helper processes' SIGTERM default. macOS `ps` cannot show which signals
+   a process ignores (`ps -o pid,sigignore` fails with "keyword not found"), so test the
+   behaviour, in a throwaway session after step 2, never during a show: relaunch, join a test
+   meeting, start a stream, and share a screen from the second device. List the Zoom SDK
+   helpers and our own:
+   `pgrep -fl 'CoreVideo Pro.app/.*(aomhost|CptHost|airhost|capHost)'`
+   `pgrep -fl 'corevideo-zoom-engine|corevideo-child-guard|Resources/ffmpeg'`
+   Send `kill -TERM <pid>` to one helper at a time, the Zoom SDK helpers (`aomhost`,
+   `CptHost`, `airhost`, `capHost`) first (restart the session as needed).
+   Pass: each exits within 2 seconds (`ps -p <pid>` lists nothing). Record any of the four
+   Zoom helpers that never appeared as not observed, not as a pass. After quitting,
+   `pgrep -fl 'CoreVideo Pro.app'` prints no app, core, engine or FFmpeg process (the camera
+   extension may stay resident).
+
 ## Known not on the Mac in 1.0
 
-Graphics designer/operate, Comms, social review, Tiles and the multiview inspector.
-See CHANGELOG.md. These are not acceptance items.
+See "Not yet on the Mac" in CHANGELOG.md. Those are not acceptance items.
