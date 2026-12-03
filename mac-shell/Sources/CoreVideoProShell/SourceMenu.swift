@@ -1,0 +1,125 @@
+// C18a Lane 2: the source row and multiview tile right-click menus, a port of Windows
+// SourceMenuBuilder.cs and MultiviewTileMenuBuilder.cs (titles and dimmed reasons verbatim).
+// Pure builders over a context; the context is read from the model each time a menu opens.
+// A menu never invents a source: an unassigned slot or a rule layer is dimmed with its reason.
+// No item here cues or Takes on its own: "Send to Preview" cues a one-up to Preview and says so.
+
+import Foundation
+
+struct SourceMenuContext: Equatable {
+    var sourceId: String?
+    var name: String
+    var slot: Int?
+    var assigned: Bool
+    var isoAvailable: Bool
+    var isoOn: Bool
+    var audioChannel: String?
+    var sceneId: String?
+    var layerIndex: Int?
+    var sceneOnProgram = false
+    var noSourceReason: String?
+}
+
+enum SourceMenu {
+    // Windows SourceMenuBuilder.cs reasons, verbatim.
+    static let noSourceReason = "No source assigned"
+    static let ruleLayerReason = "Follows a role or live rule"
+    static let notOnShowInputReason = "Not on a Show Input"
+    static let assignFirstReason = "Assign a source first"
+    static let noAudioReason = "Audio for this source isn't on the mixer yet"
+    static let noIsoReason = "This source has no ISO"
+    static let sceneOnProgramReason = "On air: the scene is on Program"
+
+    private static func edit(_ c: SourceMenuContext) -> MenuItemModel {
+        guard let id = c.sourceId else { return .off("Edit source…", nil, c.noSourceReason ?? noSourceReason) }
+        return .on("Edit source…", .edit(EditLink(kind: .source, id: id)))
+    }
+
+    private static func preview(_ title: String, _ c: SourceMenuContext) -> MenuItemModel {
+        if c.sourceId == nil { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
+        guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
+        return .on(title, .sourcePreview(slot: slot))
+    }
+
+    private static func slotItem(_ title: String, _ c: SourceMenuContext, needsAssigned: Bool,
+                                 _ make: (Int) -> MenuAction) -> MenuItemModel {
+        guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
+        if needsAssigned, !c.assigned { return .off(title, make(slot), assignFirstReason) }
+        return .on(title, make(slot))
+    }
+
+    private static func audio(_ c: SourceMenuContext) -> MenuItemModel {
+        guard let channel = c.audioChannel else { return .off("Audio…", nil, noAudioReason) }
+        return .on("Audio…", .edit(EditLink(kind: .audio, id: channel)))
+    }
+
+    private static func iso(_ c: SourceMenuContext) -> MenuItemModel {
+        // Checked before the slot rule, as Windows does.
+        if !c.isoAvailable { return .off("ISO record", nil, noIsoReason) }
+        guard let slot = c.slot else { return .off("ISO record", nil, notOnShowInputReason) }
+        var item = MenuItemModel.on("ISO record", .sourceIso(slot: slot))
+        item.checked = c.isoOn
+        return item
+    }
+
+    static func items(_ c: SourceMenuContext) -> [MenuItemModel] {
+        var out = [edit(c), preview("Send to Preview", c),
+                   slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
+                   slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) },
+                   audio(c), iso(c)]
+        if let sceneId = c.sceneId, let index = c.layerIndex {
+            out.append(.separator)
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index)
+            var remove: MenuItemModel = c.sceneOnProgram ? .off("Remove from scene…", action, sceneOnProgramReason)
+                                                         : .on("Remove from scene…", action)
+            remove.confirm = true
+            out.append(remove)
+        }
+        return out
+    }
+
+    static func tileItems(_ c: SourceMenuContext) -> [MenuItemModel] {
+        [preview("Send to Preview (one-up)", c), edit(c), audio(c), .separator,
+         slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
+         slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) },
+         iso(c)]
+    }
+
+    /// The strip that carries this source's audio, only when the mixer has it.
+    @MainActor
+    private static func channel(_ model: AppModel, kind: String, sourceId: String) -> String? {
+        let id: String
+        switch kind {
+        case "zoom": id = sourceId
+        case "capture": id = "capture:" + sourceId
+        case "media": id = AudioConsolePolicy.mediaId
+        default: return nil
+        }
+        return model.strips.contains { $0.id == id } ? id : nil
+    }
+
+    @MainActor
+    static func context(_ model: AppModel, slot: ShowInputSlot, sceneId: String? = nil, layerIndex: Int? = nil) -> SourceMenuContext {
+        let key = slot.sourceKey
+        return SourceMenuContext(
+            sourceId: key, name: slot.name.isEmpty ? "Input \(slot.id)" : slot.name, slot: slot.id,
+            assigned: slot.kind != "unassigned",
+            // Recording ISO only takes Zoom and capture sources (AppModel.isoResolve's eligible set).
+            isoAvailable: slot.kind == "zoom" || slot.kind == "capture",
+            isoOn: key.map(model.isoSelectedSourceIds.contains) ?? false,
+            audioChannel: channel(model, kind: slot.kind, sourceId: slot.sourceId),
+            sceneId: sceneId, layerIndex: layerIndex,
+            sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false)
+    }
+
+    @MainActor
+    static func context(_ model: AppModel, tile: MultiviewTile) -> SourceMenuContext {
+        if let slotId = model.slotForSourceId(tile.id), let slot = model.slots.first(where: { $0.id == slotId }) {
+            return context(model, slot: slot)
+        }
+        // A tile no slot holds: it is shown as it is, never matched to a guessed slot.
+        let canonical = tile.id.hasPrefix("zoom:") || tile.id.hasPrefix("capture:")
+        return SourceMenuContext(sourceId: tile.id, name: tile.label, slot: nil, assigned: true,
+                                 isoAvailable: canonical, isoOn: model.isoSelectedSourceIds.contains(tile.id), audioChannel: nil)
+    }
+}
