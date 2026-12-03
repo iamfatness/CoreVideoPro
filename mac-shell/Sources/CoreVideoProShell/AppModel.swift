@@ -2406,6 +2406,7 @@ final class AppModel: ObservableObject {
         if let line = productionRoles.set(participantId, role: role, present: roster) {
             sourcesStatus = line
             syncSpine()
+            syncScenes()   // role-targeted layers resolve their holder at sync time
         }
     }
 
@@ -3716,7 +3717,15 @@ final class AppModel: ObservableObject {
                         "rect": ["x": layer.x, "y": layer.y, "width": layer.width, "height": layer.height],
                     ]
                 }
-                if let slotId = layer.slotId,
+                if case .role = layer.target {
+                    // A role resolves to its holder at sync time (never bindSlot). No holder,
+                    // or a holder who left: a fixed route with no participant, which the core
+                    // draws blank. Nobody is substituted.
+                    route.mode = "fixed"
+                    route.participantId = LayerTarget.resolve(
+                        layer.target, slotNumber: index + 1, slots: slots, roster: roster,
+                        roles: productionRoles.byParticipant).participantId
+                } else if let slotId = layer.slotId,
                    let slot = slots.first(where: { $0.id == slotId }),
                    slot.kind != "unassigned" {
                     bindSlot(slot, to: &route)

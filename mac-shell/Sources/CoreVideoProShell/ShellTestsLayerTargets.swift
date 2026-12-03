@@ -14,6 +14,11 @@ extension ShellTests {
             ("layer-target/every-target-round-trips", testEveryTargetRoundTrips),
             ("layer-target/unknown-follow-or-role", testAnUnknownFollowOrRoleFallsBackWithoutInventing),
             ("layer-target/slot-id-reads-writes-target", testSlotIdStillReadsAndWritesTheTarget),
+            ("layer-target/role-route-carries-holder", testARoleRouteCarriesItsHoldersId),
+            ("layer-target/role-no-holder-sends-no-participant", testARoleWithNoHolderSendsNoParticipant),
+            ("layer-target/holder-who-left-not-sent", testAHolderWhoLeftIsNotSent),
+            ("layer-target/role-holder-enters-budget", testARoleHolderEntersTheBudgetAsAFixedRoute),
+            ("layer-target/label-and-warning-table", testTheLabelAndWarningTable),
         ]
     }
 
@@ -43,5 +48,83 @@ extension ShellTests {
         expectEqual(layer.slotId, nil, "a share layer has no slot")
         layer.slotId = nil
         expectEqual(layer.target, .activeSpeaker, "nil slot is active speaker, as before")
+    }
+
+    // MARK: Task 2: role routes, labels and warnings
+
+    @MainActor static func testARoleRouteCarriesItsHoldersId() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("host"))])
+        let route = model.buildRoutes(for: "s")[0]
+        expectEqual(route["mode"] as? String, "fixed", "role goes out as fixed")
+        expectEqual(route["audioRole"] as? String, "mix", "role audio is mix")
+        expectEqual(route["participantId"] as? String, "7", "the holder")
+    }
+    @MainActor static func testARoleWithNoHolderSendsNoParticipant() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana"), ("8", "Jordan")], roles: [:])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("reader"))])
+        let route = model.buildRoutes(for: "s")[0]
+        expectEqual(route["mode"] as? String, "fixed", "still a fixed route")
+        expect(route["participantId"] == nil, "nobody is substituted")
+        expect(route["captureDeviceId"] == nil, "no capture either")
+    }
+    @MainActor static func testAHolderWhoLeftIsNotSent() {
+        let model = AppModel.forLayerTargetTests(roster: [("8", "Jordan")], roles: ["7": "host"])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("host"))])
+        expect(model.buildRoutes(for: "s")[0]["participantId"] == nil, "an absent holder binds nothing")
+    }
+    @MainActor static func testARoleHolderEntersTheBudgetAsAFixedRoute() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .role("host"))])
+        expectEqual(ZoomSourceBudget.routedZoomPids(model.buildRoutes(for: "s")), ["7"], "budget sees the holder")
+    }
+    static func testTheLabelAndWarningTable() {
+        let roster = [RosterParticipant.forTests(id: "7", name: "Dana"),
+                      RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)]
+        let host = LayerTarget.resolve(.role("host"), slotNumber: 2, slots: [], roster: roster, roles: ["7": "host"])
+        expectEqual(host.label, "Host · Dana", "held role"); expect(host.warning == nil, "no warning")
+        let reader = LayerTarget.resolve(.role("reader"), slotNumber: 2, slots: [], roster: roster, roles: [:])
+        expectEqual(reader.label, "Reader · not assigned", "free role")
+        expectEqual(reader.warning, "Slot 2: Reader is not assigned.", "role warning")
+        let share = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: roster, roles: [:])
+        expectEqual(share.label, "Screen share · Jordan", "sharer named")
+        let none = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: [roster[0]], roles: [:])
+        expectEqual(none.label, "Screen share · nobody sharing", "no sharer")
+        expectEqual(none.warning, "Slot 1 screen share is unavailable.", "Windows text")
+    }
+}
+
+// Test-only helpers for this file.
+extension AppModel {
+    /// A model with a roster and held roles; `productionRoles` is private(set), so roles
+    /// go in through the same `setParticipantRole` the UI uses.
+    static func forLayerTargetTests(roster people: [(String, String)], roles: [String: String]) -> AppModel {
+        let model = AppModel()
+        model.roster = people.map { RosterParticipant.forTests(id: $0.0, name: $0.1) }
+        // A role holder who is not on the roster cannot be set; seed those through a
+        // temporary roster entry and then drop it, which is how a holder "leaves".
+        for (id, role) in roles {
+            let onRoster = model.roster.contains { $0.id == id }
+            if !onRoster { model.roster.append(.forTests(id: id, name: "temp")) }
+            model.setParticipantRole(id, role: role)
+            if !onRoster { model.roster.removeAll { $0.id == id } }
+        }
+        return model
+    }
+    /// Sets the layers of scene `id`, a non-Tiles `single` scene created when absent.
+    func setLayers(_ id: String, _ layers: [SceneLayer]) {
+        if let index = scenes.firstIndex(where: { $0.id == id }) {
+            scenes[index].layers = layers
+        } else {
+            scenes.append(SceneDef(id: id, name: "Scene \(id)", layout: "single", layers: layers))
+        }
+    }
+}
+
+extension RosterParticipant {
+    static func forTests(id: String, name: String, sharingScreen: Bool = false) -> RosterParticipant {
+        var p = RosterParticipant(id: id, name: name, hasVideo: true, muted: false, talking: false, assigned: false)
+        p.sharingScreen = sharingScreen
+        return p
     }
 }

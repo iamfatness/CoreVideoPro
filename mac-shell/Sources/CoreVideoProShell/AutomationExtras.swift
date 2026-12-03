@@ -206,7 +206,9 @@ extension AppModel {
             } else {
                 // Edited canvas: the layers' slot bindings ARE the program sources.
                 for layer in scene.layers {
-                    guard let slotId = layer.slotId,
+                    // Only a slot-targeted layer names a show input; follow, share and role
+                    // layers are not program sources here.
+                    guard case .slot(let slotId) = layer.target,
                           let slot = slots.first(where: { $0.id == slotId }),
                           slot.kind != "unassigned" else { continue }
                     candidates.append(label(slot))

@@ -35,3 +35,45 @@ enum LayerTarget: Equatable {
         }
     }
 }
+
+/// What a layer shows and whether it is bound to anything, for the layer row and its warning.
+struct LayerResolution: Equatable {
+    let label: String
+    let warning: String?
+    let participantId: String?
+}
+
+extension LayerTarget {
+    /// Pure. `slotNumber` is the 1-based layer index. Roles resolve to their
+    /// holder only while the holder is on the roster; nobody is substituted.
+    static func resolve(_ target: LayerTarget, slotNumber: Int, slots: [ShowInputSlot],
+                        roster: [RosterParticipant], roles: [String: String]) -> LayerResolution {
+        switch target {
+        case .role(let roleId):
+            let roleLabel = ProductionRoles.label(roleId)
+            let holder = roles.first { $0.value.caseInsensitiveCompare(roleId) == .orderedSame }?.key
+            if let holder, let person = roster.first(where: { $0.id == holder }) {
+                return LayerResolution(label: "\(roleLabel) · \(person.name)", warning: nil,
+                                       participantId: person.id)
+            }
+            return LayerResolution(label: "\(roleLabel) · not assigned",
+                                   warning: "Slot \(slotNumber): \(roleLabel) is not assigned.",
+                                   participantId: nil)
+        case .screenShare:
+            if let sharer = roster.first(where: { $0.sharingScreen }) {
+                return LayerResolution(label: "Screen share · \(sharer.name)", warning: nil,
+                                       participantId: sharer.id)
+            }
+            return LayerResolution(label: "Screen share · nobody sharing",
+                                   warning: "Slot \(slotNumber) screen share is unavailable.",
+                                   participantId: nil)
+        case .slot(let id):
+            guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {
+                return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
+            }
+            return LayerResolution(label: "Input \(id) · \(slot.name)", warning: nil, participantId: nil)
+        case .activeSpeaker:
+            return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
+        }
+    }
+}
