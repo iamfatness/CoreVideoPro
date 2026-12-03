@@ -295,8 +295,8 @@ struct RootView: View {
         // Identifies THE main window for the quit prompt (not windows.first,
         // which can be a pop-out).
         .background(MainWindowReader())
-        .onAppear { model.syncTransportHotkeys(); model.syncCommsKeys() }
-        .onChange(of: model.selectedTab) { _ in model.syncTransportHotkeys(); model.syncCommsKeys() }
+        .onAppear { model.syncTransportHotkeys(); model.syncCommsKeys(); model.syncMediaKeys(); model.refreshAudition() }
+        .onChange(of: model.selectedTab) { _ in model.syncTransportHotkeys(); model.syncCommsKeys(); model.syncMediaKeys() }
     }
 }
 
@@ -1650,7 +1650,7 @@ struct MediaPane: View {
                 Button("Refresh") { model.refreshMediaBin() }
                     .accessibilityLabel("Refresh the media bin")
             }
-            MediaSelectedCard(asset: selected, playing: model.selectedMediaPlaying)
+            MediaSelectedCard(asset: selected, audition: model.audition)
             HStack(spacing: 8) {
                 Text(model.selectedMediaSummary)
                     .font(.grotesk(12, .semibold)).foregroundStyle(Studio.textPrimary)
@@ -1661,15 +1661,30 @@ struct MediaPane: View {
                         .buttonStyle(GhostButtonStyle())
                         .disabled(!model.mediaClipPlaybackAvailable)
                         .help(model.mediaClipPlaybackAvailable
-                              ? "Pause or resume the clip on Program; off Program, audition it here (muted)"
+                              ? AuditionCopy.help
                               : "Clip playback is unavailable in this build")
                         .accessibilityLabel("\(model.mediaPlaybackButtonLabel): \(selected.name)")
+                    Button { model.setAuditionSound(!model.auditionSoundOn) } label: {
+                        Image(systemName: model.auditionSoundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                    .help(AuditionCopy.soundToggleLabel(on: model.auditionSoundOn))
+                    .accessibilityLabel(AuditionCopy.soundToggleLabel(on: model.auditionSoundOn))
+                    Text(model.auditionAudibility.routeLabel)
+                        .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                        .lineLimit(1)
                 }
                 Button("Cue in Preview") { model.cueSelectedInPreview() }
                     .buttonStyle(GhostButtonStyle())
                     .disabled(!model.canCueSelectedMedia)
                     .help(model.cueRefusalReason ?? "Add the selected asset to the Preview scene as a full-canvas layer")
                     .accessibilityLabel("Cue the selected asset in Preview")
+            }
+            if selected?.supportsPlayback == true, let reason = model.auditionAudibility.reason {
+                Text(reason)
+                    .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Audition: \(reason)")
             }
             // Plan D9: never the same sentence twice (the summary line above already says it).
             if let status = MediaRoutePlayback.statusLine(status: model.mediaStatus,
@@ -1720,7 +1735,7 @@ func mediaAssetDetail(_ asset: MediaAsset) -> String {
 /// on its first frame; a still is drawn; audio has no picture.
 struct MediaSelectedCard: View {
     let asset: MediaAsset?
-    var playing = false
+    @ObservedObject var audition: MediaAuditionEngine
 
     private var isAudio: Bool {
         guard let asset else { return false }
@@ -1744,11 +1759,21 @@ struct MediaSelectedCard: View {
                             .accessibilityLabel("Preview of \(asset.name)")
                     }
                 } else if playsLocally {
-                    MediaPreviewPlayer(url: URL(fileURLWithPath: asset.filePath), playing: playing)
+                    MediaPreviewPlayer(player: audition.avPlayer)
                         .frame(width: 320, height: 180)
                         .background(Studio.field)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
-                } else if !isAudio {
+                } else if isAudio {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.wave.2.fill").foregroundStyle(Studio.secondary)
+                        Text(asset.name).font(.grotesk(12)).foregroundStyle(Studio.textPrimary).lineLimit(1)
+                        Spacer()
+                        Text(AuditionCopy.position(audition.positionSeconds, duration: audition.durationSeconds))
+                            .font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Audio player: \(asset.name), \(AuditionCopy.position(audition.positionSeconds, duration: audition.durationSeconds))")
+                } else {
                     Text("No local preview: this build cannot play \((asset.filePath as NSString).pathExtension) files.")
                         .font(.grotesk(11)).foregroundStyle(Studio.textDim)
                 }

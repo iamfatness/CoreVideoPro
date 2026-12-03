@@ -4075,6 +4075,62 @@ TEST(MediaCoreCommand, TwoMediaClipsBothSumThroughTheOneMediaStrip) {
              << " media audio polls=" << SolidMediaFrameSource::audioPollCount.load();
 }
 
+// C16a IO-7 (audible audition): the shell auditions a bin asset locally on the monitor
+// device and its ONLY core traffic is the selection (`set-media-playback`). Selecting
+// an asset that no scene routes must start no transport, poll no media audio, and put
+// nothing on master or the stream bus. The control leg proves the fixture can make
+// sound, so the silence above it means something.
+TEST(MediaCoreCommand, SelectingAMediaAssetAloneStartsNoTransportAndPutsNothingOnMaster) {
+  auto modules = corevideo::modules::createStubModules();
+  SolidMediaFrameSource::reset();
+  modules.mediaDecoderFactory = corevideo::testing::mediaFactoryOf<SolidMediaFrameSource>();
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "load-scene-graph"},
+                                   {"sceneId", "no-media"},
+                                   {"routes", corevideo::rpc::Json::Array{}}},
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media")}),
+      shellMediaRouting(),
+  });
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "set-media-playback"},
+      {"mediaAssetId", "aud"},
+      {"mediaAssetName", "Aud"},
+      {"mediaAssetKind", "audio-bed"},
+      {"mediaAssetPath", "/tmp/aud.wav"},
+  }});
+
+  float masterPeak = 0.f;
+  float streamPeak = 0.f;
+  for (int i = 0; i < 60; ++i) {
+    (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});
+    masterPeak = std::max(masterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
+    streamPeak = std::max(streamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_EQ(SolidMediaFrameSource::audioPollCount.load(), 0);
+  EXPECT_LT(masterPeak, 0.001f);
+  EXPECT_LT(streamPeak, 0.001f);
+  const auto state = mediaCore.sessionState();
+  ASSERT_NE(state.get("mediaSources"), nullptr);
+  for (const auto& row : state.get("mediaSources")->asArray()) {
+    EXPECT_NE(row.getString("mediaAssetId"), "aud") << "a selection alone created a transport";
+  }
+
+  // Control: the same asset as a Program route is heard on master.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "load-scene-graph"},
+      {"sceneId", "with-media"},
+      {"routes", corevideo::rpc::Json::Array{playingMediaRoute("aud-route", "aud")}},
+  }});
+  float controlPeak = 0.f;
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    controlPeak = std::max(controlPeak, peakOfSamples(core.programAudioTapPcm()));
+    return controlPeak > 0.1f;
+  }, 10000)) << "control peak=" << controlPeak;
+}
+
 // An explicit per-clip strip or send (exact `media:<assetId>`) wins over the alias.
 TEST(MediaCoreCommand, AnExplicitPerClipStripAndSendWinOverTheMediaAlias) {
   {

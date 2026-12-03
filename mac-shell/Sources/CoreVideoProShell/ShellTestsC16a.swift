@@ -1,0 +1,347 @@
+// C16a PR C: audible audition (IO-7). Policy, engine order, model wiring, keys.
+// Every output here is a FakeAuditionOutput: no test ever plays sound.
+
+import CoreAudio
+import Foundation
+
+final class FakeAuditionOutput: AuditionOutput {
+    private(set) var log: [String] = []
+    private var _muted = false, _volume: Float = 1, _device: String?
+    var isMuted: Bool { get { _muted } set { _muted = newValue; log.append("mute:\(newValue)") } }
+    var volume: Float { get { _volume } set { _volume = newValue; log.append("volume:\(newValue)") } }
+    var audioOutputDeviceUniqueID: String? {
+        get { _device }
+        set { _device = newValue; log.append("device:\(newValue ?? "default")") }
+    }
+    func play() { log.append("play") }
+    func pause() { log.append("pause") }
+    func seekToStart() { log.append("seekToStart") }
+    var positionSeconds: Double { 0 }
+    var durationSeconds: Double? { nil }
+    func clearLog() { log = [] }
+}
+
+extension ShellTests {
+
+    @MainActor
+    static var c16aAuditionCases: [(String, () -> Void)] {
+        [
+            ("c16a-audition/policy-audible-on-monitor-device", testAuditionPolicyAudibleOnMonitorDevice),
+            ("c16a-audition/policy-system-default", testAuditionPolicySystemDefault),
+            ("c16a-audition/policy-sound-off", testAuditionPolicySoundOff),
+            ("c16a-audition/policy-on-program", testAuditionPolicyOnProgram),
+            ("c16a-audition/policy-feedback-risk", testAuditionPolicyFeedbackRisk),
+            ("c16a-audition/policy-loopback-device-is-silent", testAuditionPolicyLoopbackSilent),
+            ("c16a-audition/policy-hardware-interface-both-ways-audible", testAuditionPolicyOneInterfaceBothWaysAudible),
+            ("c16a-audition/policy-captured-unconfirmed-device-is-silent", testAuditionPolicyCapturedUnconfirmedSilent),
+            ("c16a-audition/policy-fallback-onto-loopback-default", testAuditionPolicyFallbackOntoLoopbackDefault),
+            ("c16a-audition/policy-unknown-default-fails-closed", testAuditionPolicyUnknownDefaultFailsClosed),
+            ("c16a-audition/policy-volume-clamped", testAuditionPolicyVolumeClamped),
+            ("c16a-audition/device-kind-from-transport-type", testAuditionDeviceKindFromTransportType),
+            ("c16a-audition/engine-audible-order", testAuditionEngineAudibleOrder),
+            ("c16a-audition/engine-silent-mutes-before-play", testAuditionEngineSilentMutesBeforePlay),
+            ("c16a-audition/engine-idempotent", testAuditionEngineIdempotent),
+            ("c16a-audition/default-on-and-monitor-off", testAuditionDefaultOnAndMonitorOff),
+            ("c16a-audition/take-to-program-mutes-first", testAuditionTakeToProgramMutesFirst),
+            ("c16a-audition/device-change-reroutes", testAuditionDeviceChangeReroutes),
+            ("c16a-audition/feedback-risk-snapshot-mutes", testAuditionFeedbackRiskSnapshotMutes),
+            ("c16a-audition/leaving-tab-and-end-stop", testAuditionLeavingTabAndEndStop),
+            ("c16a-audition/copy", testAuditionCopy),
+            ("c16a-audition/space-key", testAuditionSpaceKey),
+            ("c16a-audition/space-monitor-lifecycle", testAuditionSpaceMonitorLifecycle),
+            ("c16a-audition/sends-no-transport-and-no-route", testAuditionSendsNoTransportAndNoRoute),
+        ]
+    }
+
+    // ── Task 7: policy ──────────────────────────────────────────────────────
+
+    private static let motu = MonitorDevicePolicy.Resolution(deviceId: "motu-uid", deviceName: "MOTU M2", fallbackWarning: nil)
+    private static let systemDefault = MonitorDevicePolicy.Resolution(deviceId: "", deviceName: "System default output", fallbackWarning: nil)
+
+    private static func policy(soundOn: Bool = true, onProgram: Bool = false,
+                               monitor: MonitorDevicePolicy.Resolution = motu, defaultUID: String? = "builtin-uid",
+                               kind: AuditionDeviceKind = .hardware, volume: Double = 0.7, risk: Bool = false,
+                               inputs: Set<String> = []) -> AuditionAudibility {
+        AuditionPolicy.resolve(soundOn: soundOn, assetName: "Sting", assetOnProgram: onProgram, monitor: monitor,
+                               defaultOutputUID: defaultUID, monitorDeviceKind: kind, monitorVolume: volume,
+                               monitorFeedbackRisk: risk, programInputDeviceUIDs: inputs)
+    }
+
+    private static func testAuditionPolicyAudibleOnMonitorDevice() {
+        let result = policy()
+        expect(result.audible, "audible"); expectEqual(result.deviceUID, "motu-uid", "device")
+        expectEqual(result.volume, 0.7, "volume"); expect(result.reason == nil, "no reason")
+        expectEqual(result.routeLabel, "on MOTU M2 (monitor)", "label")
+    }
+    private static func testAuditionPolicySystemDefault() {
+        let result = policy(monitor: systemDefault)
+        expect(result.audible, "audible"); expect(result.deviceUID == nil, "nil = system default")
+    }
+    private static func testAuditionPolicySoundOff() {
+        let result = policy(soundOn: false)
+        expect(!result.audible, "silent"); expect(result.reason == nil, "no reason: the operator chose it")
+    }
+    private static func testAuditionPolicyOnProgram() {
+        let result = policy(onProgram: true)
+        expect(!result.audible, "silent")
+        expectEqual(result.reason, "Sting is on Program; the monitor already carries it.", "reason")
+    }
+    private static func testAuditionPolicyFeedbackRisk() {
+        let result = policy(risk: true)
+        expect(!result.audible, "silent")
+        expectEqual(result.reason, "Audition is silent: the monitor output is being captured into Program.", "reason")
+    }
+    /// Owner rule, case 1: a loopback monitor device is silent, whether or not anything is captured.
+    private static func testAuditionPolicyLoopbackSilent() {
+        for inputs: Set<String> in [[], ["motu-uid"]] {
+            let result = policy(kind: .loopback, inputs: inputs)
+            expect(!result.audible, "loopback silent (inputs \(inputs))")
+            expectEqual(result.reason, "Audition is silent: MOTU M2 is a loopback device, so the sound could be captured into Program.", "reason")
+        }
+    }
+    /// Owner rule, case 2: one hardware interface for microphone in and headphones out stays audible.
+    private static func testAuditionPolicyOneInterfaceBothWaysAudible() {
+        let result = policy(kind: .hardware, inputs: ["motu-uid"])
+        expect(result.audible, "the same hardware interface as the local source stays audible")
+        expectEqual(result.deviceUID, "motu-uid", "still on the monitor device")
+        let onDefault = policy(monitor: systemDefault, kind: .hardware, inputs: ["builtin-uid"])
+        expect(onDefault.audible, "built-in output + built-in microphone stays audible")
+    }
+    /// Owner rule, case 3: the device is captured by the app and nothing says it is separate hardware.
+    private static func testAuditionPolicyCapturedUnconfirmedSilent() {
+        let result = policy(kind: .unknown, inputs: ["motu-uid"])
+        expect(!result.audible, "captured and unconfirmed: silent")
+        expectEqual(result.reason, "Audition is silent: MOTU M2 is also the local audio source and could not be confirmed as separate output hardware.", "reason")
+        expect(policy(kind: .unknown, inputs: ["other-uid"]).audible, "an unrelated source does not silence it")
+        expect(policy(kind: .unknown).audible, "unconfirmed but nothing captured: audible")
+    }
+    /// Review focus 4: the monitor device unplugged, the fallback (system default) is a loopback device.
+    private static func testAuditionPolicyFallbackOntoLoopbackDefault() {
+        let result = policy(monitor: systemDefault, defaultUID: "bh-uid", kind: .loopback)
+        expect(!result.audible, "the fallback output is loopback: silent")
+        expect(result.reason?.contains("System default output") == true, "names the fallback")
+        expect(policy(monitor: systemDefault, defaultUID: "builtin-uid", kind: .hardware, inputs: ["builtin-uid"]).audible,
+               "fallback onto the shared hardware interface stays audible")
+    }
+    private static func testAuditionPolicyUnknownDefaultFailsClosed() {
+        let closed = policy(monitor: systemDefault, defaultUID: nil, kind: .unknown, inputs: ["x"])
+        expect(!closed.audible, "silent")
+        expectEqual(closed.reason, "Audition is silent: the output device could not be confirmed while a local audio source is on.", "reason")
+        expect(policy(monitor: systemDefault, defaultUID: nil, kind: .unknown).audible, "no inputs: audible")
+    }
+    private static func testAuditionPolicyVolumeClamped() {
+        expectEqual(policy(volume: 1.4).volume, 1.0, "clamped high")
+        expectEqual(policy(volume: -1).volume, 0, "clamped low")
+    }
+
+    /// What can be read from Core Audio, case by case (and what cannot is in AuditionDeviceKind's comment).
+    private static func testAuditionDeviceKindFromTransportType() {
+        typealias K = AuditionDeviceKind
+        expectEqual(K.classify(transportType: kAudioDeviceTransportTypeVirtual), .loopback, "virtual (BlackHole-class)")
+        for (name, type) in [("built-in", kAudioDeviceTransportTypeBuiltIn), ("usb", kAudioDeviceTransportTypeUSB),
+                             ("bluetooth", kAudioDeviceTransportTypeBluetooth), ("hdmi", kAudioDeviceTransportTypeHDMI),
+                             ("thunderbolt", kAudioDeviceTransportTypeThunderbolt), ("airplay", kAudioDeviceTransportTypeAirPlay)] {
+            expectEqual(K.classify(transportType: type), .hardware, name)
+        }
+        expectEqual(K.classify(transportType: kAudioDeviceTransportTypeAggregate, subDevices: [.hardware, .loopback]), .loopback,
+                    "aggregate containing a loopback device")
+        expectEqual(K.classify(transportType: kAudioDeviceTransportTypeAggregate, subDevices: [.hardware, .hardware]), .hardware,
+                    "aggregate of hardware")
+        expectEqual(K.classify(transportType: kAudioDeviceTransportTypeAggregate, subDevices: [.hardware, .unknown]), .unknown,
+                    "aggregate with an unreadable member")
+        expectEqual(K.classify(transportType: kAudioDeviceTransportTypeAggregate, subDevices: []), .unknown, "aggregate with no list")
+        expectEqual(K.classify(transportType: nil), .unknown, "property unreadable")
+        expectEqual(K.classify(transportType: kAudioDeviceTransportTypeUnknown), .unknown, "unknown transport")
+        expectEqual(MonitorOutputDevices.auditionDeviceKind(uid: "no-such-device-uid"), .unknown, "a UID Core Audio does not know")
+    }
+
+    // ── Task 8: engine and model ────────────────────────────────────────────
+
+    private static func audible(_ uid: String? = "motu-uid", _ volume: Float = 0.7) -> AuditionAudibility {
+        AuditionAudibility(audible: true, deviceUID: uid, volume: volume, reason: nil, routeLabel: "")
+    }
+    private static let silentResult = AuditionAudibility(audible: false, deviceUID: nil, volume: 0, reason: nil, routeLabel: "")
+    private static let clipURL = URL(fileURLWithPath: "/b/stinger/s.mp4")
+
+    @MainActor private static func testAuditionEngineAudibleOrder() {
+        let fake = FakeAuditionOutput()
+        let engine = MediaAuditionEngine(makeOutput: { _ in fake })
+        engine.update(url: clipURL, playing: true, audibility: audible())
+        expectEqual(fake.log, ["mute:true", "device:motu-uid", "volume:0.7", "mute:false", "play"], "order")
+    }
+    @MainActor private static func testAuditionEngineSilentMutesBeforePlay() {
+        let fake = FakeAuditionOutput()
+        let engine = MediaAuditionEngine(makeOutput: { _ in fake })
+        engine.update(url: clipURL, playing: true, audibility: silentResult)
+        expectEqual(fake.log, ["mute:true", "play"], "muted first, then the picture plays")
+        expect(fake.isMuted, "muted throughout")
+    }
+    @MainActor private static func testAuditionEngineIdempotent() {
+        let fake = FakeAuditionOutput()
+        let engine = MediaAuditionEngine(makeOutput: { _ in fake })
+        engine.update(url: clipURL, playing: true, audibility: audible())
+        let before = fake.log
+        engine.update(url: clipURL, playing: true, audibility: audible())
+        expectEqual(fake.log, before, "nothing changed, nothing called")
+    }
+
+    /// A model whose local output is a fake and whose Core Audio reads are pinned.
+    @MainActor private static func auditionModel(_ base: AppModel? = nil) -> (AppModel, FakeAuditionOutput) {
+        let model = base ?? cueModel()
+        let fake = FakeAuditionOutput()
+        model.audition.makeOutput = { _ in fake }
+        model.defaultOutputUIDForTesting = { "builtin-uid" }
+        model.deviceKindForTesting = { _ in .hardware }
+        return (model, fake)
+    }
+
+    @MainActor private static func testAuditionDefaultOnAndMonitorOff() {
+        let (model, fake) = auditionModel()
+        expect(!model.monitorEnabled, "Monitor is off")
+        model.playMediaAsset("clip")
+        expect(model.auditionAudibility.audible, "audible with Monitor off")
+        expect(!fake.isMuted, "unmuted"); expectEqual(model.mediaStatus, "Auditioning Sting", "status")
+        expectEqual(fake.audioOutputDeviceUniqueID, nil, "on the system default (the monitor's choice)")
+        fake.clearLog()
+        model.setAuditionSound(false)
+        expect(fake.isMuted, "sound off mutes"); expect(!fake.log.contains("pause"), "the picture keeps playing")
+        expect(model.selectedMediaPlaying, "still playing")
+    }
+
+    @MainActor private static func testAuditionTakeToProgramMutesFirst() {
+        let core = FakeTakeCore()
+        let (model, fake) = auditionModel(takeModel(core))
+        model.mediaAssets = cueModel().mediaAssets
+        model.playMediaAsset("clip")
+        expect(!fake.isMuted, "audible before the Take")
+        model.scenes[0].layers.append(SceneLayer(id: "s1-layer-9", slotId: nil, mediaAssetId: "clip"))
+        fake.clearLog()
+        mediaRunTake(model)
+        expectEqual(fake.log.first, "mute:true", "the first thing after the Take is the mute")
+        expect(fake.isMuted, "muted")
+        expectEqual(model.auditionAudibility.reason, "Sting is on Program; the monitor already carries it.", "reason")
+    }
+
+    @MainActor private static func testAuditionDeviceChangeReroutes() {
+        let (model, fake) = auditionModel()
+        model.monitorDeviceChoice = "motu-uid"
+        model.monitorDeviceChoiceName = "MOTU M2"
+        model.monitorOutputDevices = [MonitorOutputDevice(id: "motu-uid", name: "MOTU M2")]
+        model.playMediaAsset("clip")
+        expectEqual(fake.audioOutputDeviceUniqueID, "motu-uid", "on the monitor device")
+        model.applyMonitorOutputDevices([])                                  // unplugged: system default
+        expectEqual(fake.audioOutputDeviceUniqueID, nil, "follows the fallback")
+        expect(!fake.isMuted, "still audible on a hardware default")
+        // The fallback is a loopback device: silent, with the reason.
+        model.deviceKindForTesting = { $0 == "builtin-uid" ? .loopback : .hardware }
+        model.refreshAudition()
+        expect(fake.isMuted, "fallback onto a loopback device is silent")
+        expect(model.auditionAudibility.reason?.contains("loopback device") == true, "reason")
+        // The fallback is the local source's device and cannot be confirmed: silent. Confirmed hardware: audible.
+        model.deviceKindForTesting = { _ in .unknown }
+        model.setLocalAudio(enabled: true, device: AudioInputDevice(id: "builtin-uid", name: "Built-in"))
+        expect(fake.isMuted, "captured and unconfirmed: silent")
+        expectEqual(model.auditionAudibility.reason,
+                    "Audition is silent: System default output is also the local audio source and could not be confirmed as separate output hardware.", "reason")
+        model.deviceKindForTesting = { _ in .hardware }
+        model.refreshAudition()
+        expect(!fake.isMuted, "one hardware interface for both: audible again")
+    }
+
+    @MainActor private static func testAuditionFeedbackRiskSnapshotMutes() {
+        let (model, fake) = auditionModel()
+        model.playMediaAsset("clip")
+        expect(!fake.isMuted, "audible")
+        model.applySnapshotForTesting(["audioMixSession": ["monitorFeedbackRisk": true]])
+        expect(fake.isMuted, "the core says the monitor is captured: muted")
+    }
+
+    @MainActor private static func testAuditionLeavingTabAndEndStop() {
+        let (model, fake) = auditionModel()
+        model.selectedTab = .media
+        model.playMediaAsset("clip")
+        fake.clearLog()
+        model.selectedTab = .audio
+        expect(!model.selectedMediaPlaying, "stopped"); expect(fake.log.contains("pause"), "paused")
+        expectEqual(model.mediaStatus, "Sting audition paused", "status")
+        model.selectedTab = .media
+        model.playMediaAsset("clip")
+        fake.clearLog()
+        model.audition.onEnded?()
+        expect(!model.selectedMediaPlaying, "ended"); expect(fake.log.contains("seekToStart"), "rewound")
+        expectEqual(model.mediaStatus, "Sting audition ended", "status")
+    }
+
+    // ── Task 9: copy and keys ───────────────────────────────────────────────
+
+    private static func testAuditionCopy() {
+        expectEqual(AuditionCopy.position(7, duration: 92), "0:07 / 1:32", "with duration")
+        expectEqual(AuditionCopy.position(7, duration: nil), "0:07", "unknown duration")
+        expectEqual(AuditionCopy.soundToggleLabel(on: true), "Audition sound on", "on")
+        expectEqual(AuditionCopy.soundToggleLabel(on: false), "Audition sound off", "off")
+        expect(AuditionCopy.help.contains("monitor output") && !AuditionCopy.help.contains("muted"), "help")
+    }
+
+    private static func testAuditionSpaceKey() {
+        func key(_ kind: TransportKeyEvent.Kind = .space, mods: TransportKeyEvent.Modifiers = [],
+                 repeats: Bool = false, text: Bool = false) -> TransportKeyEvent {
+            TransportKeyEvent(kind: kind, modifiers: mods, isRepeat: repeats, isStudioTab: false, isTextEntryFocus: text)
+        }
+        expectEqual(MediaKeys.decide(key(), isMediaTab: true, hasSelection: true), .toggleAudition, "plain Space")
+        expectEqual(MediaKeys.decide(key(repeats: true), isMediaTab: true, hasSelection: true), .swallow, "repeat")
+        expectEqual(MediaKeys.decide(key(text: true), isMediaTab: true, hasSelection: true), .ignore, "text entry")
+        expectEqual(MediaKeys.decide(key(mods: [.command]), isMediaTab: true, hasSelection: true), .ignore, "Cmd+Space")
+        expectEqual(MediaKeys.decide(key(), isMediaTab: false, hasSelection: true), .ignore, "not the Media tab")
+        expectEqual(MediaKeys.decide(key(), isMediaTab: true, hasSelection: false), .ignore, "no selection")
+        expectEqual(MediaKeys.decide(key(.returnKey), isMediaTab: true, hasSelection: true), .ignore, "Return")
+    }
+
+    @MainActor private static func testAuditionSpaceMonitorLifecycle() {
+        let model = AppModel()
+        model.selectedTab = .zoom
+        model.syncMediaKeys()
+        expect(!model.mediaKeys.isInstalled, "not installed off Media")
+        model.selectedTab = .media
+        model.syncMediaKeys()
+        expect(model.mediaKeys.isInstalled, "installed on Media")
+        model.syncMediaKeys()
+        expect(model.mediaKeys.isInstalled, "second sync keeps one monitor")
+        model.selectedTab = .audio
+        model.syncMediaKeys()
+        expect(!model.mediaKeys.isInstalled, "removed when leaving Media")
+        model.mediaKeys.remove()
+    }
+
+    // ── Task 10: audition never reaches Program (shell side) ────────────────
+
+    @MainActor private static func testAuditionSendsNoTransportAndNoRoute() {
+        func run(_ act: (AppModel) -> Void) -> [JSONObject] {
+            let core = FakeTakeCore()
+            let model = takeModel(core)
+            model.mediaAssets = cueModel().mediaAssets + [
+                MediaAsset(id: "bed", name: "Bed", kind: "audio-bed", relativePath: "audio-bed/b.wav",
+                           filePath: "/b/audio-bed/b.wav", naturalWidth: 0, naturalHeight: 0)]
+            model.audition.makeOutput = { _ in FakeAuditionOutput() }
+            model.defaultOutputUIDForTesting = { "builtin-uid" }
+            model.deviceKindForTesting = { _ in .hardware }
+            act(model)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            return core.bodies.flatMap { $0["commands"] as? [JSONObject] ?? [] }
+        }
+        let audition = run { model in
+            model.playMediaAsset("bed"); model.playMediaAsset("bed"); model.playMediaAsset("clip")
+            model.setAuditionSound(false); model.setAuditionSound(true)
+        }
+        let baseline = run { $0.selectMediaAsset("clip") }
+        expect(!audition.contains { $0["type"] as? String == "set-media-transport" }, "no transport command")
+        for command in audition where ["load-scene-graph", "set-preview-scene"].contains(command["type"] as? String ?? "") {
+            let routes = command["routes"] as? [JSONObject] ?? []
+            let ids = routes.compactMap { $0["mediaAssetId"] as? String } + [(command["background"] as? JSONObject)?["mediaAssetId"] as? String].compactMap { $0 }
+            expect(!ids.contains("bed") && !ids.contains("clip"), "no route or background carries the audition asset")
+        }
+        let types = Set(audition.compactMap { $0["type"] as? String })
+        let baseTypes = Set(baseline.compactMap { $0["type"] as? String })
+        expectEqual(types, baseTypes, "the same command types as a plain selection")
+        expect(!types.isEmpty, "the batches were actually sent (the checks above saw something)")
+    }
+}
