@@ -15,6 +15,9 @@
   the report is missing or the 600 s deadline passed.
 
 .EXAMPLE
+  powershell -NoProfile -File scripts/qa/graphics-acceptance.ps1 -NativeExe native/build-dev/corevideo-native.exe -ReportDirectory artifacts/test-results/gfx-acceptance-owner-20261202 -OwnerShape
+
+.EXAMPLE
   powershell -NoProfile -File scripts/qa/graphics-acceptance.ps1 -NativeExe native/build-dev/corevideo-native.exe -ReportDirectory artifacts/test-results/gfx-acceptance-20261202-0100
 #>
 param(
@@ -22,7 +25,10 @@ param(
     [Parameter(Mandatory = $true)][string]$ReportDirectory,
     [int]$DeadlineSeconds = 600,
     # W6 Task 6.2 fix round 1: iterations of names:hide-holds-stress (default 15 in the probe). Give a longer -DeadlineSeconds for 30+.
-    [int]$HoldStressIterations = 0
+    [int]$HoldStressIterations = 0,
+    # Owner defect 2026-12-02: start on the sanitized owner-shaped show (native-shell/CoreVideoPro.WinUI.Tests/Fixtures/owner-shaped-show)
+    # and run only the owner:* cases (the upgrade keeps the Tiles wall named, a cut to it brings plates, the live names switch there).
+    [switch]$OwnerShape
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -53,6 +59,11 @@ $ownerBefore | Set-Content -LiteralPath (Join-Path $out 'owner-data-before.txt')
 $binaries = @($native, $fake, $ui) | ForEach-Object { [ordered]@{ path = $_; bytes = (Get-Item -LiteralPath $_).Length; sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } }
 $started = Get-Date
 if ($HoldStressIterations -gt 0) { $env:COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS = [string]$HoldStressIterations }
+if ($OwnerShape) {
+    $fixture = Join-Path $repo 'native-shell/CoreVideoPro.WinUI.Tests/Fixtures/owner-shaped-show'
+    if (-not (Test-Path -LiteralPath (Join-Path $fixture 'graphics-default.pre-solo-names.json'))) { throw "The owner-shaped fixture is missing: $fixture" }
+    $env:COREVIDEO_GRAPHICS_ACCEPTANCE_OWNER_FIXTURE = $fixture
+} else { Remove-Item Env:COREVIDEO_GRAPHICS_ACCEPTANCE_OWNER_FIXTURE -ErrorAction SilentlyContinue }
 $process = Start-Process -FilePath $ui -ArgumentList @('--verify-graphics-acceptance', ('"{0}"' -f $native), ('"{0}"' -f $report)) -PassThru -WindowStyle Hidden
 $timedOut = -not $process.WaitForExit($DeadlineSeconds * 1000)
 

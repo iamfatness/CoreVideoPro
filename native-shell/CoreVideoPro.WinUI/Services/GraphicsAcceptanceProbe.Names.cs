@@ -12,7 +12,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// text, and the monotonic <c>entrances</c> count (a hand-over or an Update must never replay an entrance). Cases:
 /// <c>names:solo-full</c>, <c>:two-up-full</c>, <c>:rename-waits-for-update</c>, <c>:no-double-names</c>, <c>:lower-third-suspends</c>,
 /// <c>:designed-plates</c>, <c>:designed-on-air-show-again</c>, <c>:nine-up-full</c>, <c>:twelve-up-compact</c>, <c>:speaker-handover</c>,
-/// <c>:cut-takes-names</c>, <c>:hide-holds-through-cuts</c>, <c>:hide-holds-stress</c>.</summary>
+/// <c>:cut-takes-names</c>, <c>:live-tie-on-program</c>, <c>:hide-holds-through-cuts</c>, <c>:hide-holds-stress</c>.</summary>
 internal sealed partial class GraphicsAcceptanceProbe
 {
     /// <summary>The fake roster: zoom:101.. (COREVIDEO_FAKE_ENGINE_PARTICIPANTS). Twelve people make the 12-up.</summary>
@@ -61,6 +61,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         await Case("names:twelve-up-compact", () => WallAsync(12, "compact"));
         await Case("names:speaker-handover", SpeakerHandoverAsync);
         await Case("names:cut-takes-names", CutTakesNamesAsync);
+        // Owner defect 2026-12-02: Name people on screen changed for the scene on Program takes effect with no cut.
+        await Case("names:live-tie-on-program", () => LiveTieOnProgramAsync());
         await Case("names:hide-holds-through-cuts", HideHoldsThroughCutsAsync);
         // Fix round 1: the hold under varied timing, scene order and plate re-creation. COREVIDEO_GRAPHICS_ACCEPTANCE_HOLD_STRESS=N (the
         // script's -HoldStressIterations) runs N iterations; the normal run runs 15: every timing with every in-flight change (including a
@@ -73,7 +75,7 @@ internal sealed partial class GraphicsAcceptanceProbe
 
     private static readonly string[] NameCaseIds = ["names:solo-full", "names:two-up-full", "names:rename-waits-for-update", "names:no-double-names",
         "names:lower-third-suspends", "names:designed-plates", "names:designed-on-air-show-again", "names:nine-up-full", "names:twelve-up-compact",
-        "names:speaker-handover", "names:cut-takes-names", "names:hide-holds-through-cuts", "names:hide-holds-stress"];
+        "names:speaker-handover", "names:cut-takes-names", "names:live-tie-on-program", "names:hide-holds-through-cuts", "names:hide-holds-stress"];
 
     // ---- Program truth for plates ----------------------------------------------------------------------------------------------------
 

@@ -77,10 +77,14 @@ internal sealed partial class GraphicsAcceptanceProbe
         _bridge = new MediaCoreBridgeService(supervisor);
         // allowMediaCore: the Program scene, the caption cue and the Web page key reach the core only through the view model's
         // production sync, which an isolated editor probe (allowMediaCore false) never sends.
-        _studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), _bridge,
+        // Owner defect 2026-12-02: the owner-shaped run starts on a sanitized copy of the owner's show (GraphicsAcceptanceProbe.OwnerShape.cs).
+        _ownerFixture = Environment.GetEnvironmentVariable(OwnerFixtureVariable) is { Length: > 0 } fixture ? Path.GetFullPath(fixture) : null;
+        var preferences = _ownerFixture is { } ownerFixture ? OwnerShapedPreferences(ownerFixture) : new InMemoryProductionOutputPreferencesStore();
+        _studio = new StudioViewModel(StudioStartupBootstrap.Create(preferences, _bridge,
             startInteractiveServices: false, allowMediaCore: true));
         _surface = new StudioControlSurface(_studio, DispatcherQueue.GetForCurrentThread());
         await SetUpShowAsync();
+        if (_ownerFixture is not null) { await RunOwnerShapeAsync(); return; }
         // COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS=title,data-crawl runs only those kinds (a focused rerun); the report says so.
         var only = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (only is { Length: > 0 }) _setup.Add("focused run: only " + string.Join(", ", only));
@@ -200,10 +204,14 @@ internal sealed partial class GraphicsAcceptanceProbe
         Step(tileRow ? $"Tile names row present: {TileNamesRow()?.Id} ({TileNamesRow()?.SceneTies?.Mode ?? "all scenes"})" : "no Tile names row after 30 s");
         // The starter rows: the empty show's "Add your first graphic" (rail + Add on an empty playlist) runs graphics.playlist.default.
         var before = _studio.GraphicsPlayout.Playlist.Select(r => r.Id).ToArray();
-        var starter = await Invoke("graphics.playlist.default", "interview");
-        await Case("setup:starter-rows", () => Task.FromResult(starter.Ok
-            ? Passed($"graphics.playlist.default interview on a new show: rows {string.Join(", ", _studio.GraphicsPlayout.Playlist.Select(r => r.Id))}")
-            : $"graphics.playlist.default refused on a new show whose only row is the automatic Tile names row ({string.Join(", ", before)}): {starter.Error}"));
+        // The owner-shaped show keeps its own rows (the starter is offered to a new show only).
+        var starter = _ownerFixture is null ? await Invoke("graphics.playlist.default", "interview") : CoreVideoPro.Control.ControlInvokeResult.Success;
+        if (_ownerFixture is not null) Step($"owner-shaped show: its own rows are kept ({string.Join(", ", before)}); graphics.playlist.default is not run");
+        else {
+            await Case("setup:starter-rows", () => Task.FromResult(starter.Ok
+                ? Passed($"graphics.playlist.default interview on a new show: rows {string.Join(", ", _studio.GraphicsPlayout.Playlist.Select(r => r.Id))}")
+                : $"graphics.playlist.default refused on a new show whose only row is the automatic Tile names row ({string.Join(", ", before)}): {starter.Error}"));
+        }
         if (!starter.Ok) {
             // So every kind can still be judged: the same starter rows and preset layouts through the library, the existing rows kept.
             var state = _studio.GraphicsWorkspace.State!;
