@@ -656,3 +656,40 @@ TEST(ProgramBufferSchedule, AfterStopOnlyStoppedRefusalsAreCounted) {
   EXPECT_EQ(s.counters().refusals[a(ProgramAdmitRefusal::NoTiming)], 0u);
   EXPECT_EQ(s.counters().refusals[a(ProgramAdmitRefusal::Stopped)], 1u);
 }
+
+// Re-review of 44ed8ac1: the completion handler (gpuCompleted then ready) can
+// run entirely before submitted() is recorded.
+TEST(ProgramBufferSchedule, AnEarlyReadyIsHeldAndTheFrameDeliversAtItsDeadline) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  s.gpuCompleted(t, 5, true);
+  s.ready(t, 6);
+  s.submitted(t, 1, 7);
+  const auto d = s.decide(s.slotDeadlineNs(0), 1);  // exactly at the deadline
+  ASSERT_EQ(d.kind, K::Deliver);
+  EXPECT_EQ(d.slot, 0);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::PreparationLate)], 0u);
+  EXPECT_EQ(s.counters().underruns, 0u);
+}
+TEST(ProgramBufferSchedule, AnEarlyCompletionBeforeTheDeadlineIsNotALateCompletion) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  const auto deadline = s.slotDeadlineNs(0);
+  s.gpuCompleted(t, deadline - 1, true);
+  s.ready(t, deadline - 1);
+  ASSERT_EQ(s.decide(deadline, 1).kind, K::Miss);  // submitted() not yet recorded
+  s.submitted(t, 1, deadline + 1);
+  EXPECT_EQ(s.counters().lateGpuCompletions, 0u);
+  EXPECT_EQ(s.counters().underruns, 1u);
+  EXPECT_TRUE(s.isFree(t.index));
+}
+TEST(ProgramBufferSchedule, AHeldFailedCompletionStillFailsWhenTheTicketIsAbandoned) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(0, 1000).ticket;
+  s.gpuCompleted(t, 5, false);
+  s.abandon(t);
+  EXPECT_EQ(s.failure(), ProgramFailure::GpuError);
+  EXPECT_EQ(s.counters().underruns, 1u);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::Failed)], 1u);
+  EXPECT_FALSE(s.isFree(t.index));
+}

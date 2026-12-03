@@ -107,7 +107,9 @@ void ProgramBufferSchedule::submitted(const ProgramTicket& t, std::uint64_t gpuS
   ++counters_.submitted;
   if (ticket->earlyCompletion) {  // the completion handler ran before submitted()
     ticket->earlyCompletion = false;
-    applyCompletion(*ticket, ticket->earlyCompletedNs, ticket->earlyCompletionOk);
+    applyCompletion(*ticket, ticket->earlyCompletedNs, ticket->earlyCompletionOk, /*early*/ true);
+    if (ticket->earlyReady && ticket->state == State::GpuComplete) ticket->state = State::Ready;
+    ticket->earlyReady = false;
   }
 }
 
@@ -123,10 +125,10 @@ void ProgramBufferSchedule::gpuCompleted(const ProgramTicket& t, std::int64_t co
     ticket->earlyCompletedNs = completedNs;
     return;
   }
-  applyCompletion(*ticket, completedNs, ok);
+  applyCompletion(*ticket, completedNs, ok, /*early*/ false);
 }
 
-void ProgramBufferSchedule::applyCompletion(Ticket& ticket, std::int64_t completedNs, bool ok) {
+void ProgramBufferSchedule::applyCompletion(Ticket& ticket, std::int64_t completedNs, bool ok, bool early) {
   ticket.gpuDone = true;
   if (!ok) {
     failTicket(&ticket, ProgramFailure::GpuError, completedNs);
@@ -137,20 +139,39 @@ void ProgramBufferSchedule::applyCompletion(Ticket& ticket, std::int64_t complet
     return;
   }
   if (ticket.state == State::Terminal) {
-    if (ticket.slotDecided && counting()) ++counters_.lateGpuCompletions;
+    // A held early completion is late only if it finished after the slot's
+    // deadline; the slot was missed because submitted() was recorded late.
+    const bool late = ticket.slotDecided &&
+                      (!early || !timeline_ || completedNs > timeline_->deadlineNs(ticket.slot));
+    if (late && counting()) ++counters_.lateGpuCompletions;
     tryFree(ticket);
   }
 }
 
 void ProgramBufferSchedule::ready(const ProgramTicket& t, std::int64_t /*readyNs*/) {
   auto* ticket = lookup(t);
-  if (!ticket || ticket->state != State::GpuComplete) return;
+  if (!ticket) return;
+  if (!ticket->wasSubmitted && ticket->earlyCompletion && ticket->earlyCompletionOk) {
+    ticket->earlyReady = true;  // the completion handler ran before submitted(); applied there
+    return;
+  }
+  if (ticket->state != State::GpuComplete) return;
   ticket->state = State::Ready;
 }
 
 void ProgramBufferSchedule::abandon(const ProgramTicket& t) {
   auto* ticket = lookup(t);
   if (!ticket) return;
+  if (!ticket->wasSubmitted && ticket->earlyCompletion && !ticket->earlyCompletionOk) {
+    // A held GPU error is never discarded by abandoning the ticket: fail and
+    // quarantine before the ticket could be freed.
+    ticket->abandoned = true;
+    ticket->earlyCompletion = false;
+    ticket->gpuDone = true;
+    failTicket(ticket, ProgramFailure::GpuError, ticket->earlyCompletedNs);
+    if (ticket->state != State::Delivering) ticket->state = State::Terminal;
+    return;
+  }
   switch (ticket->state) {
     case State::Admitted: case State::Submitted: case State::GpuComplete: case State::Ready:
       ticket->abandoned = true;

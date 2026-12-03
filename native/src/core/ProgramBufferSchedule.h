@@ -54,7 +54,12 @@ namespace corevideo::core {
 //
 // A gpuCompleted() that arrives before submitted() (the Metal completion handler
 // can win that race) is held and applied when submitted() arrives; it is never
-// dropped, so the watchdog cannot later fail a healthy ticket.
+// dropped, so the watchdog cannot later fail a healthy ticket. A ready() after
+// it is held too and applied right after it, so the frame can still deliver at
+// its deadline. A held completion that finished by the slot's deadline is not a
+// late completion even if submitted() lands after the decision (that slot still
+// misses: the decision saw an unsubmitted ticket). A held failed completion
+// still fails the schedule if the ticket is abandoned instead of submitted.
 //
 // Leases: retain() succeeds only while the ticket is not Free and its revision
 // is unchanged, so a late caller can never pin a slot that has been reused. A
@@ -200,6 +205,7 @@ class ProgramBufferSchedule {
     bool quarantined = false;
     bool earlyCompletion = false;  // gpuCompleted() arrived before submitted()
     bool earlyCompletionOk = false;
+    bool earlyReady = false;       // ready() arrived after an early completion, before submitted()
     std::int64_t earlyCompletedNs = 0;
     std::int64_t submittedNs = 0;
     std::array<int, static_cast<std::size_t>(ProgramLeaseKind::Count)> leases{};
@@ -215,7 +221,7 @@ class ProgramBufferSchedule {
   void tryFree(Ticket&);
   void forgetRefusedSlot(std::int64_t slot);
   void noteMissRecords(const ProgramMissRecord& lowest, const ProgramMissRecord& highest);
-  void applyCompletion(Ticket&, std::int64_t completedNs, bool ok);
+  void applyCompletion(Ticket&, std::int64_t completedNs, bool ok, bool early);
   void failTicket(Ticket*, ProgramFailure, std::int64_t nowNs);
   void retireUndecided();
   bool counting() const { return !stopped_ && failure_ == ProgramFailure::None; }
