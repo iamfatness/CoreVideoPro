@@ -11,10 +11,11 @@
 
     upgrade   the pre-upgrade graphics document is upgraded live; the decision is read from the isolated launch.log and the
               upgraded document must tie Tile names to the Tiles scene
-    cut       Preview = the Tiles scene, Take; names follow the cut
-    press     graphics.row.toggle on the Tile names row (the rail button's own action)
+    cut       Preview = the Tiles scene, Take; names must be drawn (they follow the cut)
+    press 1   graphics.row.toggle on the Tile names row (the rail button's own action): names must be gone
+    press 2   the same press again: names must be drawn again (Tile names is a toggle; ruling 2026-12-03). The state before
+              each press is recorded in the step's detail.
     names off / names on   scene.tiles.names.set false / true ("Name people on screen" for the scene on Program, live)
-    rail hide / rail show  graphics.row.toggle twice more
     FTB on    transport.ftb.set true: black over everything, tile names included
     FTB off   transport.ftb.set false: the names return
 
@@ -297,16 +298,20 @@ try {
       else { & $judge 'cut to the Tiles scene (names follow the cut)' 'shown' $c "'$($scene.Name)' on Program; " }
     } catch { Add-TnStep 'cut to the Tiles scene' 'FAIL' $_.Exception.Message }
 
-    # 2. Press Tile names (the rail button's action). A press while the names are already up hides them: recorded, never excused.
-    try {
-      $upBefore = @(Get-TnPlates (Get-TnEnvelope).snapshot $rowId | Where-Object { $_.drawn }).Count
-      $null = Invoke-TnAction 'graphics.row.toggle' @($rowId)
-      & $waitPlates 'shown' 20
-      $c = & $capture 'press-tile-names'
-      & $judge 'press Tile names' 'shown' $c $(if ($upBefore -gt 0) { "names were already up from the cut ($upBefore drawn), so this press is a Hide; " } else { "names were not up before the press; " })
-    } catch { Add-TnStep 'press Tile names' 'FAIL' $_.Exception.Message }
+    # 2-3. Tile names is a toggle (coordinator ruling 2026-12-03): with names up from the cut, the first press must hide them and
+    # the second must bring them back. The state before each press goes into the step's detail, so the owner sees what each did.
+    foreach ($press in @(@('press-1-hide', 'hidden', 'press Tile names (1st: hides)'), @('press-2-show', 'shown', 'press Tile names (2nd: shows again)'))) {
+      try {
+        $before = @(Get-TnPlates (Get-TnEnvelope).snapshot $rowId)
+        $prefix = "before the press: $(Format-TnPlatesState $before); "
+        $null = Invoke-TnAction 'graphics.row.toggle' @($rowId)
+        & $waitPlates $press[1] $(if ($press[1] -eq 'shown') { 20 } else { $script:TnStepWaitSeconds })
+        $c = & $capture $press[0]
+        & $judge $press[2] $press[1] $c $prefix
+      } catch { Add-TnStep $press[2] 'FAIL' $_.Exception.Message }
+    }
 
-    # 3-4. Names off and on for the scene on Program (live switch).
+    # 4-5. Names off and on for the scene on Program (live switch).
     foreach ($pair in @(@('names-off', $false, 'hidden', 'names off (Name people on screen, live)'), @('names-on', $true, 'shown', 'names on (Name people on screen, live)'))) {
       try {
         $null = Invoke-TnAction 'scene.tiles.names.set' @($pair[1])
@@ -316,17 +321,7 @@ try {
       } catch { Add-TnStep $pair[3] 'FAIL' $_.Exception.Message }
     }
 
-    # 5-6. The rail button again: hide, then show.
-    foreach ($pair in @(@('rail-hide', 'hidden', 'rail press: hide'), @('rail-show', 'shown', 'rail press: show'))) {
-      try {
-        $null = Invoke-TnAction 'graphics.row.toggle' @($rowId)
-        & $waitPlates $pair[1] $script:TnStepWaitSeconds
-        $c = & $capture $pair[0]
-        & $judge $pair[2] $pair[1] $c
-      } catch { Add-TnStep $pair[2] 'FAIL' $_.Exception.Message }
-    }
-
-    # 7. Fade to black over everything, tile names included.
+    # 6. Fade to black over everything, tile names included.
     try {
       $drawnBefore = @(Get-TnPlates (Get-TnEnvelope).snapshot $rowId | Where-Object { $_.drawn }).Count
       $null = Invoke-TnAction 'transport.ftb.set' @($true)
@@ -337,7 +332,7 @@ try {
       Add-TnStep 'Fade to black (over the tile names)' $v.Result $v.Detail $c.Screenshot
     } catch { Add-TnStep 'Fade to black (over the tile names)' 'FAIL' $_.Exception.Message }
 
-    # 8. Fade to black off: the picture and the names return.
+    # 7. Fade to black off: the picture and the names return.
     try {
       $null = Invoke-TnAction 'transport.ftb.set' @($false)
       $null = Wait-TnUntil $script:TnStepWaitSeconds { $s = (Get-TnEnvelope).snapshot; $s.programBlackout -eq $false -and [double]$s.programBlackoutOpacity -le 0 }

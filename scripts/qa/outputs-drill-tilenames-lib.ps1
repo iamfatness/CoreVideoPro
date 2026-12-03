@@ -302,11 +302,14 @@ function Test-TnSceneTied {
 
 function Get-TnPeople {
   # The meeting roster from the snapshot: { id, name, videoOn, isMe }. isMe is the SDK's is_me (the drill's own participant),
-  # which never gets a plate (graphics-playout.md "Who gets a plate").
+  # which never gets a plate (graphics-playout.md "Who gets a plate"). The snapshot's participants come from the core
+  # (ZoomEngineRuntime.cpp: userId, displayName, videoOn, isMe; ZoomEngineState.cpp participantsJson: sdkUserId, displayName,
+  # videoOn, isMe), which reads the engine's is_me (zoom-engine main.cpp -> ZoomEngineClient.cpp). The engine's raw keys (id,
+  # name, is_me) are accepted too.
   param($Snapshot)
   return @($Snapshot.participants | Where-Object { $_ } | ForEach-Object {
       $me = if ($_.PSObject.Properties['isMe']) { [bool]$_.isMe } elseif ($_.PSObject.Properties['is_me']) { [bool]$_.is_me } else { $false }
-      $id = if ($_.PSObject.Properties['id']) { [string]$_.id } elseif ($_.PSObject.Properties['userId']) { [string]$_.userId } else { '' }
+      $id = if ($_.PSObject.Properties['userId']) { [string]$_.userId } elseif ($_.PSObject.Properties['sdkUserId']) { [string]$_.sdkUserId } elseif ($_.PSObject.Properties['id']) { [string]$_.id } else { '' }
       $name = if ($_.PSObject.Properties['name']) { [string]$_.name } elseif ($_.PSObject.Properties['displayName']) { [string]$_.displayName } else { '' }
       [pscustomobject][ordered]@{ id = $id; name = $name; videoOn = [bool]$_.videoOn; isMe = $me } })
 }
@@ -333,6 +336,20 @@ function Get-TnPlates {
         scale = $(if ($tile -and $tile.PSObject.Properties['scale']) { [double]$tile.scale } else { $null })
         drawn = $(if ($tile) { [bool]$tile.drawn } else { $false }); asideFor = $(if ($tile) { [string]$tile.asideFor } else { $null })
       } })
+}
+
+function Format-TnPlatesState {
+  # One line for summary.md: how many plates were drawn and each plate's state, e.g. "2 of 3 plates drawn (zoom:1 shown/compact,
+  # zoom:2 shown/compact-scaled x0.62, zoom:3 too-small)", or "no Tile names plate in the core".
+  param([object[]]$Plates = @())
+  $all = @($Plates)
+  if (-not $all.Count) { return 'no Tile names plate in the core' }
+  $drawn = @($all | Where-Object { $_.drawn }).Count
+  $each = ($all | ForEach-Object {
+      $v = if ($_.variant) { '/' + $_.variant } else { '' }
+      $s = if ($null -ne $_.scale) { " x$($_.scale)" } else { '' }
+      "$($_.sourceId) $($_.state)$v$s$(if ($_.drawn) { ' drawn' } else { ' not drawn' })" }) -join ', '
+  return "$drawn of $($all.Count) plates drawn ($each)"
 }
 
 function Get-TnPlatesVerdict {

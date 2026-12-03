@@ -515,24 +515,34 @@ staged folder without FFmpeg: the launcher would run `Install-MediaRuntime.ps1` 
 1. Upgrade decision: the upgrade's `launch.log` lines, and the upgraded document must tie Tile names to the scene.
 2. Join the meeting and turn the engine on.
 3. Wait up to `-ParticipantWaitSeconds` (180) for camera-on participants.
-4. Cut: `scene.select`, then `transport.take`.
-5. Press Tile names: `graphics.row.toggle`, the rail button's own action.
+4. Cut: `scene.select`, then `transport.take`. Names must be drawn: they follow the cut.
+5. Press Tile names (`graphics.row.toggle`, the rail button's own action): names must be gone. Press again: names
+   must be drawn again. Tile names is a toggle (coordinator ruling 2026-12-03). The plates' state before each press
+   is written into that step's detail.
 6. Names off, then on: `scene.tiles.names.set false` / `true`.
-7. Rail hide, then rail show.
-8. FTB on, then FTB off.
+7. FTB on, then FTB off.
 
 Each step saves `screenshots\NN-step.png` (NDI Program, `ndi-snapshot.py`), a `tile-plates.ndjson` line (each plate's
 `state`, `variant`, `scale` and `drawn`, plus the people) and `steps\NN-step.graphics.json`. The run writes
 `summary.md` and `tilenames-result.json`.
 
-A shown step passes only when plates are drawn and no plate on Program is `too-small` or shown but not drawn. A press
-while the names are already up from the cut is a Hide; it is recorded as such, never excused. FTB passes only when
+A shown step passes only when plates are drawn and no plate on Program is `too-small` or shown but not drawn. A
+hidden step passes only when no plate is drawn. FTB passes only when
 the blackout is at full opacity, the screenshot's maximum luma is 18 or less, and plates were drawn just before.
 
 **Who can be named.** The Tiles wall fills from people with video on who are in an in-show Show Input slot (routed
 mode). In a meeting, auto-assign fills those slots. The drill's own participant never gets a plate (`is_me`). With
 nobody else on camera, a step that expects names is NOT JUDGED, never PASS. Someone must join the test meeting with a
 camera on: three or more people for narrow tiles.
+
+Media clips cannot fill the wall. `TilesLocalSourcePolicy.LocalVideoSources` skips `Media` slots: the core opens a
+clip only for a scene route, so a clip tile would never get a frame. Media is also not a person kind for Tile names
+(`StudioViewModel.GraphicsPlayout.cs`: Zoom, UVC, Blackmagic, AJA, NDI, SRT, RTMP). NDI, SRT and RTMP inputs are both
+wall members and named people. Filling the wall from those (for example an SRT ingest fed by a local test pattern)
+has not been built and needs a ruling.
+
+The snapshot's `participants[]` carry `userId` (or `sdkUserId`), `displayName`, `videoOn` and `isMe`. The core reads
+`isMe` from the engine's `is_me`.
 
 **Not yet proven.** The mode has not run live. Phase 1 (2026-12-03) ran the tests and a dry run on the owner's real
 show: 12 files copied, the owner's files unchanged, the patched preferences loaded by the app's serializer.

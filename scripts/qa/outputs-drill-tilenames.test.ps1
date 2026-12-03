@@ -294,6 +294,30 @@ Check 'tile names: summary.md names the build, the owner check, the people and e
   Assert ($changed.Contains('FAIL: the owner''s files changed') -and $changed.Contains('- changed C:\o\zoom-oauth.json')) 'owner change not loud'
 }
 
+Check 'tile names: people read the core''s own snapshot keys (userId / sdkUserId, displayName, videoOn, isMe)' {
+  $s = [pscustomobject]@{ participants = @(
+      [pscustomobject]@{ userId = '16778240'; displayName = 'CVP Drill'; videoOn = $false; isMe = $true; role = 'Host' },
+      [pscustomobject]@{ userId = '16783360'; displayName = 'Owner phone'; videoOn = $true; isMe = $false },
+      [pscustomobject]@{ sdkUserId = '16784384'; displayName = 'Laptop'; videoOn = $true; isMe = $false }) }
+  $p = @(Get-TnPeople $s)
+  Assert (($p | ForEach-Object { "$($_.id):$($_.name):$($_.isMe)" }) -join '|' -eq '16778240:CVP Drill:True|16783360:Owner phone:False|16784384:Laptop:False') (($p | ForEach-Object { "$($_.id):$($_.name):$($_.isMe)" }) -join '|')
+  Assert (@(Get-TnEligiblePeople $p).Count -eq 2) 'eligible'
+}
+Check 'tile names: the state before a press reads every plate''s state, variant, scale and drawn' {
+  $plates = @(Get-TnPlates (& $tnSnapshot @((& $tnPlate 'aaaaaaaaaaaa' 'shown' 'compact-scaled' 0.62 $true), (& $tnPlate 'bbbbbbbbbbbb' 'too-small' '' $null $false))) 'tile-names')
+  $text = Format-TnPlatesState $plates
+  Assert ($text -eq '1 of 2 plates drawn (zoom:aaaaaaaaaaaa shown/compact-scaled x0.62 drawn, zoom:bbbbbbbbbbbb too-small not drawn)') $text
+  Assert ((Format-TnPlatesState @()) -eq 'no Tile names plate in the core') 'empty'
+}
+Check 'tile names: the presses follow the toggle ruling (cut shows, 1st press hides, 2nd press shows) with the state before each' {
+  $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill-tilenames.ps1'))
+  $cut = $text.IndexOf("& `$judge 'cut to the Tiles scene (names follow the cut)' 'shown'")
+  $hide = $text.IndexOf("@('press-1-hide', 'hidden',"); $show = $text.IndexOf("@('press-2-show', 'shown',")
+  Assert ($cut -gt 0 -and $hide -gt $cut -and $show -gt $hide) "order cut=$cut hide=$hide show=$show"
+  Assert ($text.Contains('$prefix = "before the press: $(Format-TnPlatesState $before); "')) 'the state before each press is not recorded'
+  Assert (-not $text.Contains('rail-hide') -and -not $text.Contains('already up from the cut')) 'the old press steps remain'
+}
+
 # ---------------------------------------------------------------- the drill's switch and the screenshot tool
 Check 'tile names: outputs-drill.ps1 dispatches -TileNamesOwnerCopy and refuses -DryRun alone' {
   $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'outputs-drill.ps1'))
