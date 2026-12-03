@@ -1,0 +1,71 @@
+#!/bin/bash
+# The minimum-OS gate (scripts/check-macos-minos.sh) reads the minos every
+# Mach-O really carries and refuses any that is not scripts/macos-min-version.sh.
+#
+#   bash scripts/tests/test-check-macos-minos.sh
+#
+# macOS only (needs clang and vtool); elsewhere prints SKIP and exits 0.
+# Builds three tiny arm64 executables in a temp dir; touches nothing else.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+if ! command -v clang >/dev/null 2>&1 || ! command -v vtool >/dev/null 2>&1; then
+    echo "SKIP: needs clang and vtool"; exit 0
+fi
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/cvp-minos-test.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+GATE="$PWD/scripts/check-macos-minos.sh"
+fails=0
+pass() { echo "ok   $1"; }
+fail() { echo "FAIL $1"; fails=$((fails + 1)); }
+
+printf 'int main(void){return 0;}\n' >"$T/m.c"
+for v in 14.2:ok 13.0:old 15.0:new; do
+    clang -arch arm64 "-mmacosx-version-min=${v%%:*}" -o "$T/${v#*:}" "$T/m.c" \
+        || { echo "FAIL could not compile the ${v#*:} fixture"; exit 1; }
+done
+mkdir -p "$T/v/corevideo-zoom-engine.app/Contents/Frameworks" "$T/empty"
+cp "$T/old" "$T/v/corevideo-zoom-engine.app/Contents/Frameworks/libvendor"
+# A non-Mach-O file must be skipped, never counted.
+printf 'not a binary\n' >"$T/v/corevideo-zoom-engine.app/Contents/Frameworks/README"
+
+run() {  # run <args...> -> sets RC and OUT
+    OUT="$(bash "$GATE" "$@" 2>&1)"; RC=$?
+}
+expect() {  # expect <name> <rc> <substring>...
+    local name="$1" want_rc="$2"; shift 2
+    local ok=1 s
+    [ "$RC" = "$want_rc" ] || ok=0
+    for s in "$@"; do grep -qF -- "$s" <<<"$OUT" || ok=0; done
+    if [ "$ok" = 1 ]; then pass "$name"; else fail "$name (rc $RC, want $want_rc): $OUT"; fi
+}
+
+run "$T/ok";          expect "a 14.2 binary passes"                 0 "ok 14.2 $T/ok"
+run "$T/old";         expect "a 13.0 binary is refused"             1 "FAIL 13.0 $T/old"
+run "$T/new";         expect "a 15.0 binary is refused"             1 "FAIL 15.0 $T/new"
+run "$T/v";           expect "a vendor-only tree proves nothing"    1 "vendor 13.0" "checked 0 Mach-O files"
+run "$T/ok" "$T/v";   expect "vendor files are reported, not gated" 0 "ok 14.2 $T/ok" "vendor 13.0 $T/v/corevideo-zoom-engine.app/Contents/Frameworks/libvendor"
+[ "$(grep -c '^vendor ' <<<"$OUT")" = 1 ] && pass "exactly one vendor line" || fail "exactly one vendor line: $OUT"
+grep -qF README <<<"$OUT" && fail "a non-Mach-O file was reported: $OUT" || pass "non-Mach-O files are skipped"
+run "$T/empty";       expect "an empty directory fails"             1 "checked 0 Mach-O files"
+run --expect 13.0 "$T/old"; expect "--expect 13.0 accepts a 13.0 binary" 0 "ok 13.0 $T/old"
+run "$T/old" --expect 13.0; expect "--expect after the path works too"   0 "ok 13.0 $T/old"
+run "$T/ok" "$T/old"; expect "one bad file fails the whole run"     1 "ok 14.2 $T/ok" "FAIL 13.0 $T/old"
+# A universal file is judged by its arm64 slice (an x86_64 slice at another
+# minimum is not what runs on Apple Silicon).
+if clang -arch x86_64 -mmacosx-version-min=13.0 -o "$T/x86" "$T/m.c" 2>/dev/null \
+        && lipo -create "$T/ok" "$T/x86" -output "$T/fat" 2>/dev/null; then
+    run "$T/fat"; expect "a universal file is judged by its arm64 slice" 0 "ok 14.2 $T/fat"
+    run "$T/x86"; expect "an x86_64-only file of ours is refused" 1 "FAIL no-arm64 $T/x86"
+fi
+run "$T/missing";     expect "a missing path fails"                 1 "no such file"
+run;                  expect "no path is a usage error"             2 "usage"
+# No vtool: exit 2 (a gate that cannot read anything must not pass).
+mkdir -p "$T/novtool"
+for tool in bash head od tr find sed grep dirname cat printf; do
+    p="$(command -v "$tool")" && ln -sf "$p" "$T/novtool/$tool"
+done
+OUT="$(PATH="$T/novtool" "$T/novtool/bash" "$GATE" "$T/ok" 2>&1)"; RC=$?
+expect "no vtool exits 2" 2 "vtool"
+
+if [ "$fails" = 0 ]; then echo "test-check-macos-minos: PASS"; else echo "test-check-macos-minos: FAIL ($fails)"; exit 1; fi

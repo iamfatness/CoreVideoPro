@@ -145,7 +145,8 @@ jobs:
                    scripts/make-macos-shell-bundle.sh scripts/make-macos-engine-bundle.sh \
                    scripts/run-mac-shell.sh scripts/check-macos-camera-extension.sh \
                    scripts/macos-vcam-e2e.sh scripts/camera-extension-version.sh \
-                   scripts/make-macos-pkg.sh scripts/macos-min-version.sh; do
+                   scripts/make-macos-pkg.sh scripts/macos-min-version.sh \
+                   scripts/check-macos-minos.sh; do
             echo "bash -n $f"
             bash -n "$f"
           done
@@ -177,6 +178,13 @@ jobs:
       # the check fails at the expected letter on three broken copies.
       - name: Assemble the ad-hoc app bundle (camera extension embedded)
         run: COREVIDEO_REQUIRE_HELPERS=0 scripts/make-macos-shell-bundle.sh
+      # Every binary must say macOS 14.2 (scripts/macos-min-version.sh), read
+      # back out of the built Mach-O: the gate's own test, then the gate on the
+      # assembled app (shell + camera extension; no helpers in this bundle).
+      - name: Minimum-OS gate test
+        run: bash scripts/tests/test-check-macos-minos.sh
+      - name: Minimum-OS gate (assembled app)
+        run: scripts/check-macos-minos.sh "mac-shell/.build/CoreVideo Pro.app"
       - name: Camera extension check
         run: scripts/check-macos-camera-extension.sh "mac-shell/.build/CoreVideo Pro.app"
       - name: Camera extension check negatives
@@ -317,6 +325,8 @@ jobs:
       # time (not linked), so no ffmpeg is needed to compile or run these tests.
       - name: Build
         run: cmake --build native/build-metal
+      - name: Minimum-OS gate (native binaries say macOS 14.2)
+        run: scripts/check-macos-minos.sh native/build-metal/corevideo-native native/build-metal/corevideo-plugin-host native/build-metal/corevideo-child-guard
       # The two MetalCompositor wall-clock measurements carry the ctest label
       # `realtime` (native/CMakeLists.txt COREVIDEO_REALTIME_TEST_FILTER) and are
       # excluded here exactly as the ctest step below excludes them: this direct

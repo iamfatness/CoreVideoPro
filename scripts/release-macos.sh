@@ -94,7 +94,7 @@ die() { echo "error: $*" >&2; exit 1; }
 
 # ── Preflight: everything knowable before a 20-minute build ─────────────────
 [ "$(uname -m)" = "arm64" ] || die "Apple Silicon only (policy); this host is $(uname -m)"
-for tool in cmake ninja swift node xcrun hdiutil codesign ditto shasum perl curl make; do
+for tool in cmake ninja swift node xcrun hdiutil codesign ditto shasum perl curl make vtool; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 # Never `cmd | grep -q` under pipefail: grep -q exits on the first match and
@@ -278,6 +278,13 @@ done < <(find "$APP" -type f)
 # an audit that looked at nothing must not pass.
 [ "$MACHO_COUNT" -gt 0 ] || die "audited 0 Mach-O files under $APP; nothing was checked"
 echo "audited $MACHO_COUNT Mach-O files: Developer ID + runtime + timestamp; arm64 except $X86_VENDOR Intel-only vendor SDK file(s)"
+
+# Every Mach-O we build says it runs on exactly the minimum macOS we promise
+# (scripts/macos-min-version.sh), read back out of the binary: a newer minos
+# crashes on a supported Mac, an older one means the stated number is wrong.
+# Zoom's SDK files are listed but not gated (they are not ours to rebuild).
+log "minimum-OS gate (every Mach-O in the app)"
+scripts/check-macos-minos.sh "$APP" || die "minimum-OS gate failed"
 
 # The ffmpeg the app actually ships: the SIGNED copy, re-audited (signing must
 # not have swapped or broken it), with its own identifiers and no entitlements.
