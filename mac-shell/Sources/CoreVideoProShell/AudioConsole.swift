@@ -121,7 +121,8 @@ struct AudioPane: View {
                     HStack(alignment: .top, spacing: 4) {
                         ForEach(model.strips) { strip in
                             ConsoleStrip(strip: strip, label: stripLabel(strip),
-                                         selected: selected?.id == strip.id)
+                                         selected: selected?.id == strip.id,
+                                         window: isPopout ? PopoutWindow.audioMixer : "main")
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -165,6 +166,7 @@ struct AudioPane: View {
                     .buttonStyle(.plain)
                     .help(stripLabel(strip))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .stripMenu(model: model, stripId: strip.id, window: isPopout ? PopoutWindow.audioMixer : "main")
                 }
                 if model.strips.isEmpty {
                     Text("Channels appear once sources carry PCM.")
@@ -185,6 +187,7 @@ struct ConsoleStrip: View {
     let strip: AudioStrip
     let label: String
     var selected = false
+    var window = "main"
 
     var body: some View {
         VStack(spacing: 6) {
@@ -277,6 +280,20 @@ struct ConsoleStrip: View {
         .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 3).fill(AudioConsoleColor.stripFill))   // XAML:1326
         .overlay(RoundedRectangle(cornerRadius: 3).stroke(Studio.border, lineWidth: 1))
+        .stripMenu(model: model, stripId: strip.id, window: window)
+    }
+}
+
+extension View {
+    /// The strip's right-click menu (C18a). The items are rebuilt from the model each time the menu opens and
+    /// every click goes through `performMenu`. None of them confirms, so no confirm host is needed here, and the
+    /// Audio Mixer pop-out (which has none) offers the same items.
+    func stripMenu(model: AppModel, stripId: String, window: String) -> some View {
+        contextMenu {
+            if let context = AudioStripMenu.context(model, stripId: stripId) {
+                MenuItemsView(items: AudioStripMenu.items(context)) { model.performMenu($0, window: window) }
+            }
+        }
     }
 }
 
