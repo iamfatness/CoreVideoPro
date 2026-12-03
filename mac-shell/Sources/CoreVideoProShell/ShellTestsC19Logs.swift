@@ -17,6 +17,10 @@ extension ShellTests {
             ("c19-logs/harness-writes-nothing-real", testHarnessWritesNothingReal),
             ("c19-logs/log-paths-only-in-registry", testLogPathsOnlyInRegistry),
             ("c19-logs/write-does-not-block-the-caller", testLogWriteDoesNotBlockTheCaller),
+            ("c19-logs/two-writers-never-interleave", testLogTwoWritersNeverInterleave),
+            ("c19-logs/rollover-is-crash-safe", testLogRolloverIsCrashSafe),
+            ("c19-logs/second-instance-does-not-rotate", testLogSecondInstanceDoesNotRotate),
+            ("c19-logs/literals-scope-needs-a-launch-reset", testLogLiteralsScopeNeedsALaunchReset),
         ]
     }
 
@@ -140,8 +144,8 @@ extension ShellTests {
 
     private static func testLogPreviousSessionIsPatternsOnly() {
         let all = LogSources.all(directory: "/d")
-        expectEqual(all.map(\.redactionScope), [.currentSessionLiterals, .currentSessionLiterals, .patternsOnly],
-                    "only the previous session's log is patterns-only")
+        expectEqual(all.map(\.redactionScope), [.patternsOnly, .currentSessionLiterals, .patternsOnly],
+                    "only the core log, reset at every launch, is covered by this session's literals")
         expect(all[2].previousSession, "core-previous is flagged as a previous session")
         expectEqual(LogSource(id: "x", path: "/x", bundleEntry: "x").redactionScope, .patternsOnly,
                     "a new source defaults to the conservative scope")
@@ -197,36 +201,59 @@ extension ShellTests {
         expectEqual(FileManager.default.fileExists(atPath: realCore.path), before.0, "real core log still untouched")
     }
 
-    /// The registry is the only place a log path is spelled. Every other non-test source
-    /// file must not open a `.log` file or the Logs folder itself; later lanes add logs by
-    /// adding a LogSource, and this fails if they open one by hand.
+    /// The registry is the only place a log path is spelled. Every non-test source file in EVERY
+    /// Swift target (recursively) must not open a `.log` file or the Logs folder itself, nor build
+    /// one in pieces. Later lanes add a log by adding a LogSource; this fails if they open one by hand.
+    /// It cannot catch: a path assembled from unrelated constants or an environment variable, a log
+    /// whose name does not end in `.log` or carry the CoreVideoPro- prefix, or non-Swift code.
+    private static let c19LogPathPatterns: [NSRegularExpression] = [
+        #""[^"\n]*(\.log|/Library/Logs/?)""#,
+        #"appendingPathComponent\(\s*"(Logs|Library)""#,
+        #"\.libraryDirectory"#,
+        #"appendingPathExtension\(\s*"log"\s*\)"#,
+        #""/?Logs/"#,
+        #""CoreVideoPro-(shell|core)"#,
+    ].map { try! NSRegularExpression(pattern: $0) }
+
+    private static func c19Hits(_ line: String) -> Bool {
+        let range = NSRange(line.startIndex..., in: line)
+        return c19LogPathPatterns.contains { $0.firstMatch(in: line, range: range) != nil }
+    }
+
     private static func testLogPathsOnlyInRegistry() {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
-            expect(false, "source directory is readable"); return
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        guard let walker = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil) else {
+            expect(false, "source tree is readable"); return
         }
         var scanned = 0
+        var targets = Set<String>()
         var offenders: [String] = []
-        let literal = try! NSRegularExpression(pattern: #""[^"\n]*(\.log|/Library/Logs/?)""#)
-        for name in names.sorted() where name.hasSuffix(".swift") {
+        for case let url as URL in walker where url.pathExtension == "swift" {
+            let name = url.lastPathComponent
             if name == "LogSources.swift" || name.hasPrefix("ShellTests") || name.hasPrefix("ControlApiTests") { continue }
-            guard let text = try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8) else { continue }
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             scanned += 1
+            targets.insert(url.deletingLastPathComponent().lastPathComponent)
             for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 let l = String(line)
                 if l.trimmingCharacters(in: .whitespaces).hasPrefix("//") { continue }
-                if literal.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)) != nil {
-                    offenders.append("\(name):\(n + 1)")
-                }
+                if c19Hits(l) { offenders.append("\(name):\(n + 1)") }
             }
         }
-        expect(scanned > 50, "the scan really read the source files (\(scanned))")
+        expect(scanned > 60, "the scan really read the source files (\(scanned))")
+        for target in ["CoreVideoProShell", "CameraExtensionKit", "CoreVideoProCamera", "VcamProbe"] {
+            expect(targets.contains(target), "the scan covers the \(target) target")
+        }
         expect(offenders.isEmpty, "log paths outside LogSources.swift: \(offenders.joined(separator: ", "))")
         // The scan itself must catch what it claims to.
-        for probe in [#"let p = home + "/Library/Logs/x.log""#, #"open("CoreVideoPro-new.log")"#, #"let d = "/Library/Logs""#] {
-            expect(literal.firstMatch(in: probe, range: NSRange(probe.startIndex..., in: probe)) != nil,
-                   "scanner catches: \(probe)")
-        }
+        let probes = [
+            #"let p = home + "/Library/Logs/x.log""#, #"open("CoreVideoPro-new.log")"#, #"let d = "/Library/Logs""#,
+            #"let l = lib.appendingPathComponent("Logs")"#, #"let l = base.appendingPathComponent("Library")"#,
+            #"FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)"#,
+            #"let u = dir.appendingPathExtension("log")"#, #"let n = "Logs/new""#, #"let n = "CoreVideoPro-core-new""#,
+        ]
+        for probe in probes { expect(c19Hits(probe), "scanner catches: \(probe)") }
+        expect(!c19Hits(#"labeled("Logs") {"#), "scanner leaves a UI label alone")
     }
 
     private static func testLogWriteDoesNotBlockTheCaller() {
@@ -240,5 +267,79 @@ extension ShellTests {
         let text = c19Read(LogSources.source("core", directory: d.path).path)
         expect(text.contains("line 1999\n"), "every queued line lands")
         CoreLog.endSessionForTests()
+    }
+
+    private static func testLogTwoWritersNeverInterleave() {
+        let d = c19TempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        let path = d.appendingPathComponent("shared.log").path
+        let writers = 4, perWriter = 3000
+        // Separate opens per call behave as separate processes for O_APPEND and flock. A tiny cap
+        // forces many rollovers while the writers race.
+        DispatchQueue.concurrentPerform(iterations: writers) { w in
+            for i in 0..<perWriter {
+                BoundedLog.append(path: path, text: "w\(w) rec-\(String(format: "%05d", i)) payload-payload-payload\n", maxBytes: 64 * 1024)
+            }
+        }
+        let text = c19Read(path)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        let whole = lines.filter { $0.range(of: #"^w\d rec-\d{5} payload-payload-payload$"#, options: .regularExpression) != nil }
+        let markers = lines.filter { $0.hasPrefix("[log-rollover] ") }
+        expectEqual(whole.count + markers.count, lines.count, "every line is a whole record or a rollover marker (no half records)")
+        for w in 0..<writers {
+            expect(lines.contains("w\(w) rec-\(String(format: "%05d", perWriter - 1)) payload-payload-payload"),
+                   "writer \(w)'s newest line was not lost")
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+        expect((size ?? 0) <= 64 * 1024, "the cap held under contention")
+        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? []).filter { $0.hasSuffix(".tmp") }
+        expect(leftovers.isEmpty, "no temp file is left behind: \(leftovers)")
+    }
+
+    private static func testLogRolloverIsCrashSafe() {
+        let d = c19TempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        let path = d.appendingPathComponent("a.log").path
+        // A temp file left by an earlier crashed rollover must not matter, and the log is never
+        // truncated in place: the inode the file had before the rollover is replaced by rename.
+        try? "stale half-written rollover".write(toFile: path + ".tmp", atomically: false, encoding: .utf8)
+        BoundedLog.append(path: path, text: String(repeating: "x", count: 99) + "\n", maxBytes: 400)
+        let before = (try? FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber] as? Int) ?? nil
+        for _ in 0..<6 { BoundedLog.append(path: path, text: String(repeating: "y", count: 99) + "\n", maxBytes: 400) }
+        let after = (try? FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber] as? Int) ?? nil
+        expect(before != nil && after != nil && before != after, "a rollover replaces the file by rename (new inode)")
+        expect(!c19Read(path).contains("stale half-written"), "the stale temp file did not leak in")
+        expect(!FileManager.default.fileExists(atPath: path + ".tmp"), "no temp file remains")
+        expect(c19Read(path).hasSuffix(String(repeating: "y", count: 99) + "\n"), "the newest entry is last")
+    }
+
+    private static func testLogSecondInstanceDoesNotRotate() {
+        let d = c19TempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        let core = LogSources.source("core", directory: d.path), prev = LogSources.source("core-previous", directory: d.path)
+        try? "crash-session\n".write(toFile: core.path, atomically: true, encoding: .utf8)
+        let first = LogSession.begin(directory: d.path)
+        expect(first.primary, "the first launch is the primary instance")
+        expectEqual(c19Read(prev.path), "crash-session\n", "the crash session's log became core-previous")
+        BoundedLog.append(path: core.path, text: "first instance live line\n")
+        let second = LogSession.begin(directory: d.path)
+        expect(!second.primary, "a second launch while the first is alive is not primary")
+        expectEqual(c19Read(prev.path), "crash-session\n", "the crash session's log survives the second launch")
+        expect(c19Read(core.path).contains("first instance live line"), "the live core log was not renamed away")
+        expect(c19Read(core.path).contains("another CoreVideo Pro is running; this one does not rotate the core log"),
+               "the second launch says so in one log line")
+        LogSession.end(first); LogSession.end(second)
+        let third = LogSession.begin(directory: d.path)
+        expect(third.primary, "once the first is gone the next launch is primary again")
+        expectEqual(c19Read(prev.path).contains("first instance live line"), true, "and rotates the live session's log")
+        LogSession.end(third)
+    }
+
+    private static func testLogLiteralsScopeNeedsALaunchReset() {
+        for source in LogSources.all(directory: "/d") where source.redactionScope == .currentSessionLiterals {
+            expect(source.resetsEveryLaunch && !source.previousSession,
+                   "\(source.id) is covered by current-session literals only because it is reset at every launch")
+        }
+        let shell = LogSources.source("shell", directory: "/d")
+        expect(!shell.resetsEveryLaunch && shell.redactionScope == .patternsOnly, "the shell log is continuous, so patterns only")
+        let forced = LogSource(id: "n", path: "/n", bundleEntry: "n", resetsEveryLaunch: false, redactionScope: .currentSessionLiterals)
+        expectEqual(forced.redactionScope, .patternsOnly, "a source not reset at launch cannot claim current-session literals")
     }
 }

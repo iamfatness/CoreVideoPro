@@ -9,68 +9,118 @@
 
 import Foundation
 
-/// A port of native-shell/CoreVideoPro.MediaCore/Services/BoundedLogFile.cs.
+/// A port of native-shell/CoreVideoPro.MediaCore/Services/BoundedLogFile.cs, safe for two app
+/// instances on the same files: every write opens the log O_APPEND under an advisory flock on a
+/// separate `<log>.lock` file (a lock on the log itself would be lost when a rollover replaces
+/// the file), and a rollover writes a temp file and renames it into place, never truncating.
 enum BoundedLog {
     static let defaultMaxBytes = 8 * 1024 * 1024
     static let maxEntryBytes = 1024 * 1024
 
-    /// Appends `text` as-is (callers include their own newline). Creates the file if
-    /// missing. An entry over `maxEntryBytes` keeps its last `maxEntryBytes`. When the
-    /// file would pass `maxBytes`, the newest `maxBytes / 2` bytes are kept from the
-    /// first line boundary, behind a marker line. Never throws.
+    private static func stamp() -> String { ISO8601DateFormatter().string(from: Date()) }
+
+    private static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+        data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                offset += n
+            }
+            return true
+        }
+    }
+
+    /// Runs `body` holding the exclusive lock for `path`. `blocking: false` gives up (nil) if held.
+    static func locked<T>(_ path: String, blocking: Bool = true, _ body: () -> T) -> T? {
+        let lock = open(path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { return nil }
+        defer { close(lock) }   // closing drops the flock
+        if flock(lock, blocking ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 { return nil }
+        return body()
+    }
+
+    /// Appends `text` as-is (callers include their own newline). An entry over `maxEntryBytes`
+    /// is dropped whole behind a size-only marker (never a fragment of a record). When the file
+    /// would pass `maxBytes`, the newest `maxBytes / 2` bytes are kept from a record boundary
+    /// behind a counts-and-time marker. Never throws.
     static func append(path: String, text: String, maxBytes: Int = defaultMaxBytes) {
         var entry = Data(text.utf8)
         if entry.isEmpty { return }
-        // Never write a byte-truncated fragment of a record: an oversized entry is
-        // dropped whole and a marker says so (no content, so no secret fragment).
         if entry.count > maxEntryBytes {
             entry = Data("[log-oversized] entry of \(entry.count) bytes dropped at \(stamp())\n".utf8)
         }
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: path) { fm.createFile(atPath: path, contents: nil) }
-        guard let handle = FileHandle(forUpdatingAtPath: path) else { return }
-        defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd() else { return }
-        let size = Int(end)
-        if size + entry.count <= maxBytes {
-            try? handle.write(contentsOf: entry)
-            return
-        }
-        // Roll over: keep the newest half, from a whole line.
-        let keep = min(size, maxBytes / 2)
-        try? handle.seek(toOffset: UInt64(size - keep))
-        var kept = (try? handle.readToEnd()) ?? Data()
-        if keep < size {
-            // Was the byte before the slice a newline? Then the slice already starts a line.
-            var startsLine = false
-            if size - keep > 0, (try? handle.seek(toOffset: UInt64(size - keep - 1))) != nil,
-               let prev = try? handle.read(upToCount: 1), prev.first == 0x0A { startsLine = true }
-            if !startsLine {
-                if let nl = kept.firstIndex(of: 0x0A) { kept = kept.suffix(from: kept.index(after: nl)) } else { kept = Data() }
+        _ = locked(path) {
+            let fd = open(path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return }
+            defer { close(fd) }
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return }
+            let size = Int(info.st_size)
+            if size + entry.count <= maxBytes { _ = writeAll(fd, entry); return }
+            // Roll over: keep the newest half from a record boundary.
+            let keep = min(size, maxBytes / 2)
+            var kept = Data(count: keep)
+            let got = kept.withUnsafeMutableBytes { pread(fd, $0.baseAddress, keep, off_t(size - keep)) }
+            guard got == keep else { return }
+            if keep < size {
+                var previous: UInt8 = 0
+                let startsLine = pread(fd, &previous, 1, off_t(size - keep - 1)) == 1 && previous == 0x0A
+                if !startsLine {
+                    if let nl = kept.firstIndex(of: 0x0A) { kept = kept.suffix(from: kept.index(after: nl)) } else { kept = Data() }
+                }
             }
+            // Counts and a time only: no log content in the marker.
+            var out = Data("[log-rollover] older entries removed; retained newest \(kept.count) bytes at \(stamp())\n".utf8)
+            out.append(kept)
+            out.append(entry)
+            let temp = path + ".tmp"
+            let tfd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+            guard tfd >= 0 else { return }
+            let ok = writeAll(tfd, out)
+            close(tfd)
+            if ok && rename(temp, path) == 0 { return }
+            unlink(temp)
         }
-        // Counts and a time only: no log content in the marker.
-        let marker = "[log-rollover] older entries removed; retained newest \(kept.count) bytes at \(stamp())\n"
-        var out = Data(marker.utf8)
-        out.append(kept)
-        out.append(entry)
-        try? handle.truncate(atOffset: 0)
-        try? handle.seek(toOffset: 0)
-        try? handle.write(contentsOf: out)
-    }
-
-    private static func stamp() -> String {
-        ISO8601DateFormatter().string(from: Date())
     }
 
     /// Replaces `previousPath` with the file at `path` when it exists and is non-empty.
     /// An empty or missing current file leaves the previous one alone.
     static func rotate(path: String, previousPath: String) -> Bool {
-        let fm = FileManager.default
-        guard let size = (try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber, size.intValue > 0 else { return false }
-        try? fm.removeItem(atPath: previousPath)
-        do { try fm.moveItem(atPath: path, toPath: previousPath); return true } catch { return false }
+        locked(path) {
+            let fm = FileManager.default
+            guard let size = (try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber, size.intValue > 0 else { return false }
+            try? fm.removeItem(atPath: previousPath)
+            do { try fm.moveItem(atPath: path, toPath: previousPath); return true } catch { return false }
+        } ?? false
     }
+}
+
+/// One launch's claim on the core log. The first live instance holds an exclusive flock on
+/// `<core log>.instance` for its lifetime and is the only one that rotates; a second instance
+/// (nothing enforces a single instance, issue #1312) appends to the current files and says so.
+enum LogSession {
+    struct Handle { let primary: Bool; let fd: Int32 }
+
+    static let secondInstanceLine = "log: another CoreVideo Pro is running; this one does not rotate the core log"
+
+    static func begin(directory: String, on queue: DispatchQueue? = nil) -> Handle {
+        let core = LogSources.source("core", directory: directory), previous = LogSources.source("core-previous", directory: directory)
+        let fd = open(core.path + ".instance", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        let primary = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0
+        if !primary && fd >= 0 { close(fd) }
+        let work = {
+            if primary {
+                _ = BoundedLog.rotate(path: core.path, previousPath: previous.path)
+            } else {
+                BoundedLog.append(path: core.path, text: "\(ISO8601DateFormatter().string(from: Date())) \(secondInstanceLine)\n")
+            }
+        }
+        if let queue { queue.async(execute: work) } else { work() }
+        return Handle(primary: primary, fd: primary ? fd : -1)
+    }
+
+    static func end(_ handle: Handle) { if handle.fd >= 0 { close(handle.fd) } }
 }
 
 /// What a redactor can know about a log. The current session's held secrets are in the
@@ -85,17 +135,20 @@ struct LogSource: Equatable {
     let path: String
     let bundleEntry: String
     let previousSession: Bool
+    /// True only for a log that is truncated or rotated at every launch, so it holds this session only.
+    let resetsEveryLaunch: Bool
     let redactionScope: LogRedactionScope
 
-    /// The default for a new source is the conservative scope, and a previous-session
-    /// source can never be registered as covered by current-session literals.
+    /// The default for a new source is the conservative scope. A source can claim
+    /// current-session literals only if it resets at every launch and is not a previous session.
     init(id: String, path: String, bundleEntry: String, previousSession: Bool = false,
-         redactionScope: LogRedactionScope = .patternsOnly) {
+         resetsEveryLaunch: Bool = false, redactionScope: LogRedactionScope = .patternsOnly) {
         self.id = id
         self.path = path
         self.bundleEntry = bundleEntry
         self.previousSession = previousSession
-        self.redactionScope = previousSession ? .patternsOnly : redactionScope
+        self.resetsEveryLaunch = resetsEveryLaunch
+        self.redactionScope = (!previousSession && resetsEveryLaunch) ? redactionScope : .patternsOnly
     }
 }
 
@@ -104,10 +157,9 @@ enum LogSources {
 
     static func all(directory: String = defaultDirectory) -> [LogSource] {
         [
-            LogSource(id: "shell", path: directory + "/CoreVideoPro-shell.log", bundleEntry: "shell-log-tail.txt",
-                      redactionScope: .currentSessionLiterals),
+            LogSource(id: "shell", path: directory + "/CoreVideoPro-shell.log", bundleEntry: "shell-log-tail.txt"),
             LogSource(id: "core", path: directory + "/CoreVideoPro-core.log", bundleEntry: "core-log-tail.txt",
-                      redactionScope: .currentSessionLiterals),
+                      resetsEveryLaunch: true, redactionScope: .currentSessionLiterals),
             LogSource(id: "core-previous", path: directory + "/CoreVideoPro-core.previous.log",
                       bundleEntry: "core-previous-log-tail.txt", previousSession: true),
         ]
@@ -131,11 +183,12 @@ enum CoreLog {
     private static let lock = NSLock()
     private static var directory: String?   // nil until startSession; the harness never sets the default
     private static var started = false
+    private static var session: LogSession.Handle?
 
     static var path: String { LogSources.source("core").path }
 
     /// Rotates the current core log to `core-previous` once per process, when it is
-    /// non-empty. Under the harness the default directory is refused (false, no file access).
+    /// non-empty and this is the only live instance (false for a second instance, which appends). Under the harness the default directory is refused (false, no file access).
     @discardableResult
     static func startSession(directory dir: String = LogSources.defaultDirectory) -> Bool {
         if ShellHarness.isActive && dir == LogSources.defaultDirectory { return false }
@@ -144,9 +197,10 @@ enum CoreLog {
         started = true
         directory = dir
         lock.unlock()
-        let core = LogSources.source("core", directory: dir), previous = LogSources.source("core-previous", directory: dir)
-        queue.async { _ = BoundedLog.rotate(path: core.path, previousPath: previous.path) }
-        return true
+        // The instance claim is instant; the rotation itself runs on the log queue, ahead of any write.
+        let handle = LogSession.begin(directory: dir, on: queue)
+        lock.lock(); session = handle; lock.unlock()
+        return handle.primary
     }
 
     static func write(_ line: String) {
@@ -163,7 +217,10 @@ enum CoreLog {
 
     static func endSessionForTests() {
         flush()
-        lock.lock(); directory = nil; started = false; lock.unlock()
+        lock.lock()
+        if let session { LogSession.end(session) }
+        session = nil; directory = nil; started = false
+        lock.unlock()
     }
 }
 
