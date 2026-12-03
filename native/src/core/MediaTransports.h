@@ -57,6 +57,17 @@ class MediaTransports final {
   // Resume seeks back over them, so they must stay inside what the history
   // can replay. No latency: a window is stamped with the tick it is FOR.
   static constexpr std::size_t kAudioQueueWindows = 8;
+  // THE PREPARED WINDOWS MUST STAY INSIDE THE DECODER'S REPLAY HISTORY. With
+  // N windows queued, the worker's next poll targets T_last + (N - 1) windows
+  // and the decoder reads one window past that, so its cursor reaches up to
+  // T_last + (N + 1) x 20 ms = T_last + 180 ms at N = 8. A Pause drops the
+  // queue; Resume seeks back to the clock position, which can map up to one
+  // window (20 ms) before the freeze. The seek must land inside the history:
+  // N x 20 + 40 <= history. 8 x 20 + 40 = 200 = kMediaAudioHistoryMs, so the
+  // margin is zero — a 9th window would leave a hole at every pause.
+  static_assert(static_cast<int64_t>(kAudioQueueWindows) * modules::kMediaAudioWindowMs + 2 * modules::kMediaAudioWindowMs
+                    <= modules::kMediaAudioHistoryMs,
+                "the prepared-ahead audio queue must fit inside MediaAudioWindows' replay history");
 
   using DecoderFactory = std::function<std::unique_ptr<modules::IMediaDecoder>()>;
 

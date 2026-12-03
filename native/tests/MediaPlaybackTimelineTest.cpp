@@ -1317,6 +1317,8 @@ TEST(MediaTransports, AClipPausedBetweenItsVideoEndAndItsAudioEndPlaysItsAudioTa
   while (!rig.ended() && rig.nowMs() - start < 5000) ASSERT_TRUE(rig.step());
   // Pause is a clock state, and the windows prepared ahead (dropped by the
   // Pause) must be inside the decoder's replay history: nothing goes missing.
+  // This checks GAPS only, not repeats: a resume can replay ~20-40 ms already
+  // heard (phase-dependent, pre-existing), which `heard` cannot see.
   const int firstHeard = rig.firstHeardMs();
   const int gap = rig.firstGap((std::max)(firstHeard, 0), (std::min)(rig.lastHeardMs, kLongTailAudioMs - 1));
   std::fprintf(stderr, "[pause-tail] heard from %d, first unheard ms %d, last audio ms heard %d of %d\n", firstHeard,

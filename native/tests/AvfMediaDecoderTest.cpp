@@ -442,7 +442,8 @@ TEST(AvfMediaDecoder, TheOwnerDeliversANonLoopingClipsAudioToItsEnd) {
   EXPECT_EQ(positionWhenEnded, lastAudibleAtPositionMs) << "audio was still delivered after Ended";
 }
 
-// AUDIO THAT OUTLASTS ITS VIDEO PLAYS TO ITS END THROUGH THE REAL DECODER
+// AUDIO THAT OUTLASTS ITS VIDEO PLAYS TO ITS LAST WINDOW, WITHOUT A GAP,
+// THROUGH THE REAL DECODER
 // (audio-tail investigation, 2026-12-03). The video reader reaches EOS first;
 // the owner must hold the clip Live until the AVFoundation AUDIO reader reports
 // its own end (MediaClipDecoder::mediaAudioEnded), never on an empty poll while
@@ -451,7 +452,7 @@ TEST(AvfMediaDecoder, TheOwnerDeliversANonLoopingClipsAudioToItsEnd) {
 // VM can still underrun a window anywhere. The consumer is the production
 // pacer's: consecutive 20 ms slots on their scheduled times, catching up back
 // to back after a stall. Fixture: 1 s of H.264 video, 1.3 s of 440 Hz AAC.
-TEST(AvfMediaDecoder, AClipWhoseAudioOutlastsItsVideoEndsWithItsWholeAudioOnTheRealClock) {
+TEST(AvfMediaDecoder, AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock) {
   const auto p = tmp("tone-long-audio.mp4"); Cleanup c{p};
   const auto written = corevideo::testing::writeToneClip(p.string(), 1, 440.0, /*audioMillis=*/1300);
   ASSERT_EQ(written, "") << written;
@@ -492,6 +493,7 @@ TEST(AvfMediaDecoder, AClipWhoseAudioOutlastsItsVideoEndsWithItsWholeAudioOnTheR
   ASSERT_EQ(opened.size(), 1u);
   auto e = opened.front().entry;
   int audible = 0, audibleAfterVideoEnd = 0;
+  std::vector<bool> windows;  // every window the owner handed over, in order: audible or silent
   bool sawVideoEnd = false;
   int64_t lastFrameId = -1, lastNewFrameAtMs = -1, endedAtMs = -1;
   int64_t durationMs = -1, lastAudibleAtPositionMs = -1;
@@ -516,6 +518,7 @@ TEST(AvfMediaDecoder, AClipWhoseAudioOutlastsItsVideoEndsWithItsWholeAudioOnTheR
     while (demandMs + 20 <= now) {
       demandMs += 20;
       for (const auto& window : t.popAudio(demandMs)) {
+        windows.push_back(::audible(window));
         if (::audible(window)) {
           ++audible;
           lastAudibleAtPositionMs = position;
@@ -527,18 +530,28 @@ TEST(AvfMediaDecoder, AClipWhoseAudioOutlastsItsVideoEndsWithItsWholeAudioOnTheR
     if (endedAtMs >= 0 && now - endedAtMs > 300) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  std::fprintf(stderr, "[avf-long-audio] audible windows: decoder alone %d, owner %d (%d after the picture stopped); "
-               "last audible window at position %lld of %lld ms\n", baseline, audible, audibleAfterVideoEnd,
+  const auto first = std::find(windows.begin(), windows.end(), true);
+  const auto last = std::find(windows.rbegin(), windows.rend(), true).base();
+  const int silentInside = first < last ? static_cast<int>(std::count(first, last, false)) : 0;
+  const int heardSpan = first < last ? static_cast<int>(last - first) : 0;
+  std::fprintf(stderr, "[avf-long-audio] audible windows: decoder alone %d, owner %d (%d after the picture stopped), "
+               "%d silent between the first and last heard; last audible window at position %lld of %lld ms\n",
+               baseline, audible, audibleAfterVideoEnd, silentInside,
                static_cast<long long>(lastAudibleAtPositionMs), static_cast<long long>(durationMs));
   ASSERT_GE(endedAtMs, 0) << "the clip never reached Ended";
   ASSERT_EQ(durationMs, 1300) << "fixture fact: the asset lasts as long as its audio";
-  // THE TAIL: the last audible window is within two windows of the end (one
-  // for the window itself, one for the position being sampled by the worker,
-  // not at the pop) — the bound TheOwnerDeliversANonLoopingClipsAudioToItsEnd uses.
+  // (b) From the first window heard to the end: no gap, and the last window
+  // is the decoder's last (within one window for itself and one for the
+  // position being sampled by the worker, not at the pop — the bound
+  // TheOwnerDeliversANonLoopingClipsAudioToItsEnd uses).
+  EXPECT_EQ(silentInside, 0) << "a window between the first and last heard was silent";
   EXPECT_GE(lastAudibleAtPositionMs, durationMs - 40) << "the owner cut the audio that outlasts the video";
-  // And the body: two windows of slack for the cold open, which serves no slot
-  // before its first window exists (1 or 2 slots, depending on the open).
-  EXPECT_GE(audible, baseline - 2) << "the owner lost audio windows";
+  // (a) KNOWN OPEN DEFECT, issue to be filed: the clip's first audio window
+  // is not heard on a cold open (popAudio serves no slot before the first
+  // window exists). At most ONE window may be lost, and only at the start:
+  // with (b) holding, everything the decoder holds but the owner did not hand
+  // over is before the first window heard.
+  EXPECT_LE(baseline - heardSpan, 1) << "more than the first window was lost at the start";
   EXPECT_GE(audibleAfterVideoEnd, 3) << "fixture: no audio was heard after the video ended";
 }
 
