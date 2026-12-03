@@ -150,6 +150,9 @@ class ZoomEngineRuntime {
   void publishDecodedVideoFrameForTest(const std::string& participantId, std::int64_t frameId,
       std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
       std::chrono::steady_clock::time_point observedAt);
+  void publishDecodedVideoFrameForTest(const std::string& key, std::int64_t frameId,
+      std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
+      std::chrono::steady_clock::time_point observedAt, std::uint64_t shareGeneration);
   // TEST SEAM (C03): the same publish, keyed the way the ingest keys a frame
   // from stream `sourceUuid` (zoomDecodedFrameKey: "share:<pid>" for a share).
   void publishDecodedVideoFrameForTest(const std::string& sourceUuid, const std::string& participantId,
@@ -334,6 +337,9 @@ class ZoomEngineRuntime {
     std::shared_ptr<CpuSourceGpuView> preparedGpu;
     uint64_t sourceEpoch = 0;
     uint64_t sourceGeneration = 0;
+    // C03: the engine share generation this frame was ingested under (share
+    // slots only; 0 for a camera or an engine that sends none).
+    uint64_t shareGeneration = 0;
     int width = 0;   // luma width
     int height = 0;  // luma height
     std::int64_t frameId = 0;
@@ -416,6 +422,9 @@ class ZoomEngineRuntime {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t lastSequence = 0;
+    // C03: the share generation of the last Frame event for this share stream
+    // (what shared-memory content read from now on is attributed to).
+    std::uint64_t shareGeneration = 0;
     // Thumbnail-event pacing (2026-07-19 system-audio clicking): every ingested
     // frame used to emit a 640x360 base64 event; the zoom pump stringified
     // ~30/s/participant (~1.2MB each) and latest-wins dropped most of them —
@@ -437,6 +446,9 @@ class ZoomEngineRuntime {
     bool lumaRangeProbed = false;
   };
   std::map<std::string, VideoStreamRef> videoStreams_;
+  // C03 share generations (see applyEvent). Both under mutex_.
+  void dropShareFramesOlderThanLocked(std::uint32_t participantId, std::uint64_t shareGeneration);
+  [[nodiscard]] bool shareFrameIsStaleLocked(std::uint32_t participantId, std::uint64_t shareGeneration) const;
   std::shared_ptr<CpuSourcePreparation> i420Preparation_;
   std::uint64_t staleVideoPublications_ = 0;
   std::uint64_t videoPublishedSinceLog_ = 0;

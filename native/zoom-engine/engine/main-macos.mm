@@ -505,6 +505,17 @@ static uint64_t g_roster_revision = 0;
 // queue) and read by user_to_info, which also runs there; atomic because the
 // share renderer's frame callback reads it from an SDK thread.
 static std::atomic<uint32_t> g_active_share_user{0};
+// C03 share generation: counts every change of g_active_share_user (start,
+// stop, switch, restart) for the life of the process. Written under
+// g_share_mtx together with the user. It rides on every share frame event (the
+// generation the frame was written under) and on every roster (the generation
+// is_sharing_screen describes), so the core can tell a frame of the current
+// share from a leftover of an earlier one whichever of the two arrives first.
+static std::atomic<uint64_t> g_share_generation{0};
+// The generation g_roster's is_sharing_screen flags were built under. Captured
+// by rebuild_roster with the flags (main queue, where the sharer also changes)
+// so a roster never pairs one generation's flags with another's number.
+static uint64_t g_roster_share_generation = 0;
 
 static ZoomSDKMeetingService *meeting_service()
 {
@@ -568,6 +579,7 @@ static void rebuild_roster()
         next.push_back(user_to_info(user));
     }
     g_roster = std::move(next);
+    g_roster_share_generation = g_share_generation.load(std::memory_order_acquire);
 
     g_active_speaker = 0;
     for (const auto &p : g_roster) {
@@ -583,7 +595,8 @@ static void send_roster()
     ++g_roster_revision;
     std::string msg = R"({"cmd":"participants","meeting_generation":)" +
         std::to_string(g_meeting_generation) + R"(,"roster_revision":)" +
-        std::to_string(g_roster_revision) + R"(,"active_speaker_id":)" +
+        std::to_string(g_roster_revision) + R"(,"share_generation":)" +
+        std::to_string(g_roster_share_generation) + R"(,"active_speaker_id":)" +
         std::to_string(g_active_speaker) + R"(,"participants":[)";
     for (size_t i = 0; i < g_roster.size(); ++i) {
         const auto &p = g_roster[i];
@@ -1509,8 +1522,10 @@ static bool g_share_roster_dirty = false;  // guarded by g_share_mtx
 
 static void share_set_active_user_locked(uint32_t user_id)
 {
-    if (g_active_share_user.exchange(user_id, std::memory_order_acq_rel) != user_id)
+    if (g_active_share_user.exchange(user_id, std::memory_order_acq_rel) != user_id) {
+        g_share_generation.fetch_add(1, std::memory_order_acq_rel);
         g_share_roster_dirty = true;
+    }
 }
 
 // Main queue, g_share_mtx NOT held.
@@ -1533,14 +1548,14 @@ static ZoomSDKASController *as_controller()
     return svc ? [svc getASController] : nil;
 }
 
-static void share_on_frame(ZoomSDKYUVRawDataI420 *data);
+static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender);
 
 @interface CVShareRenderer : NSObject <ZoomSDKRendererDelegate>
 @end
 
 @implementation CVShareRenderer
 
-- (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data { share_on_frame(data); }
+- (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data { share_on_frame(data, (const void *)self); }
 
 - (void)onSubscribedUserDataOn
 {
@@ -1574,7 +1589,7 @@ static bool share_ensure_shm(ShareTarget &target, const std::string &source_uuid
     return shm_region_create(target.shm, region_name, total);
 }
 
-static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
+static void share_on_frame(ZoomSDKYUVRawDataI420 *data, const void *sender)
 {
     if (!data) return;
     const uint32_t src_w = [data getStreamWidth];
@@ -1588,18 +1603,35 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
         return;
     }
 
-    // The plugin keys share frames by the SHARING participant, matching the
-    // Windows engine, so an operator sees the share attributed to a person.
-    const uint32_t share_user_id = g_active_share_user.load(std::memory_order_acquire);
-
-    // try_lock for the same reason as video_on_frame: never block an SDK
-    // callback thread on a mutex the main thread holds across SDK teardown
-    // calls. A dropped share frame at 1-30 fps is repainted by the next one.
+    // Never block an SDK callback thread on a mutex the main thread holds
+    // across SDK teardown calls (the reason video_on_frame uses try_lock). But
+    // unlike a camera, a share frame is NOT always repainted by a next one: a
+    // static slide delivers one frame and then nothing for minutes, so a
+    // frame lost to a microsecond-long collision with the main queue (a
+    // subscribe command, a roster publish) would leave that share with no
+    // picture at all. Retry for a bounded ~5 ms, then give up as before: a
+    // teardown that waits on this callback is delayed by at most that.
     std::unique_lock<std::mutex> lock(g_share_mtx, std::try_to_lock);
+    for (int attempt = 0; !lock.owns_lock() && attempt < 50; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        (void)lock.try_lock();
+    }
     if (!lock.owns_lock()) return;
     // Nothing subscribed: drop before any pack or expand (a limited 4K share
     // frame is ~12 MB of work for no reader; N1 review round 2).
     if (g_share_targets.empty()) return;
+
+    // The plugin keys share frames by the SHARING participant, matching the
+    // Windows engine, so an operator sees the share attributed to a person.
+    // C03 review round 4: the sharer and its generation are read UNDER
+    // g_share_mtx, the lock every sharer change holds, and only for a frame
+    // from the CURRENT renderer. A callback already in flight from a renderer
+    // that a stop or switch has since replaced must not write the old share's
+    // picture stamped as the new share (or after the roster said it stopped).
+    if (sender != (const void *)g_share_renderer_delegate) return;
+    const uint32_t share_user_id = g_active_share_user.load(std::memory_order_acquire);
+    const uint64_t share_generation = g_share_generation.load(std::memory_order_acquire);
+    if (share_user_id == 0) return;
 
     // Share limited-range expansion, the Windows twin (engine-share.cpp:326):
     // the SDK flag alone, no content tracker (Windows has none for share).
@@ -1618,6 +1650,10 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
                 /*limited=*/true, kMaxPreparedYLen);
         });
         if (!sharePrepared) return;
+        // The lock was released for the expand: the share may have changed.
+        if (sender != (const void *)g_share_renderer_delegate ||
+            share_generation != g_share_generation.load(std::memory_order_acquire))
+            return;
     }
     const size_t share_frame_bytes = y_len + 2 * (y_len / 4);
     static uint64_t share_limited_frames = 0;  // guarded by g_share_mtx
@@ -1683,6 +1719,7 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
         EngineIpc::write(
             R"({"cmd":"frame","source_uuid":")" + source_uuid +
             R"(","participant_id":)" + std::to_string(share_user_id) +
+            R"(,"share_generation":)" + std::to_string(share_generation) +
             R"(,"w":)" + std::to_string(w) + R"(,"h":)" + std::to_string(h) + "}");
     }
 }
@@ -1838,7 +1875,8 @@ static void share_teardown()
     g_share_targets.clear();
     // Leave/teardown: the meeting's roster is going away with it; the core
     // resets its roster on `left`, so nothing is re-sent from here.
-    g_active_share_user.store(0, std::memory_order_release);
+    if (g_active_share_user.exchange(0, std::memory_order_acq_rel) != 0)
+        g_share_generation.fetch_add(1, std::memory_order_acq_rel);
     g_share_roster_dirty = false;
 }
 

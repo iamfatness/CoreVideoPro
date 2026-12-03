@@ -285,6 +285,7 @@ std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   event.activeSpeakerId = uintField(*parsed, "active_speaker_id");
   event.meetingGeneration = revisionField(*parsed, "meeting_generation");
   event.rosterRevision = revisionField(*parsed, "roster_revision");
+  event.shareGeneration = revisionField(*parsed, "share_generation");
   if (event.activeSpeakerId == 0) {
     event.activeSpeakerId = uintField(*parsed, "active");
   }

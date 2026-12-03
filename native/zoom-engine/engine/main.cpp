@@ -500,11 +500,12 @@ public:
         send_roster();
     }
 
-    void set_active_share_user(uint32_t user_id) override
+    void set_active_share_user(uint32_t user_id, uint64_t share_generation) override
     {
         {
             std::lock_guard<std::mutex> lk(m_mtx);
             m_active_share_user.store(user_id, std::memory_order_release);
+            m_share_generation = share_generation;
             for (auto &p : m_roster)
                 p.is_sharing_screen = user_id != 0 && p.user_id == user_id;
             ++m_roster_revision;
@@ -698,6 +699,12 @@ private:
         }
         std::lock_guard<std::mutex> lk(m_mtx);
         m_roster = std::move(new_roster);
+        // The roster was built outside m_mtx: the sharer may have changed
+        // since user_to_info read it. Re-derive the flag under the lock so it
+        // always agrees with m_share_generation sent beside it.
+        const uint32_t share_user = m_active_share_user.load(std::memory_order_acquire);
+        for (auto &p : m_roster)
+            p.is_sharing_screen = share_user != 0 && p.user_id == share_user;
         restore_network_quality_locked();
         ++m_roster_revision;
         m_active_speaker = 0;
@@ -713,17 +720,20 @@ private:
         uint32_t active = 0;
         uint64_t meeting_generation = 0;
         uint64_t roster_revision = 0;
+        uint64_t share_generation = 0;
         {
             std::lock_guard<std::mutex> lk(m_mtx);
             roster = m_roster;
             active = m_active_speaker;
             meeting_generation = m_meeting_generation;
             roster_revision = m_roster_revision;
+            share_generation = m_share_generation;
         }
 
         std::string msg = R"({"cmd":"participants","meeting_generation":)" +
             std::to_string(meeting_generation) + R"(,"roster_revision":)" +
-            std::to_string(roster_revision) + R"(,"active_speaker_id":)" +
+            std::to_string(roster_revision) + R"(,"share_generation":)" +
+            std::to_string(share_generation) + R"(,"active_speaker_id":)" +
             std::to_string(active) + R"(,"participants":[)";
         for (size_t i = 0; i < roster.size(); ++i) {
             const auto &p = roster[i];
@@ -756,6 +766,7 @@ private:
     uint64_t m_roster_revision = 0;
     uint32_t m_active_speaker = 0;
     std::atomic<uint32_t> m_active_share_user{0};
+    uint64_t m_share_generation = 0;  // guarded by m_mtx; see EngineShare
     // user_id -> {(component, uplink) -> last SDK ConnectionQuality}. Guarded by m_mtx.
     std::map<uint32_t, std::map<std::pair<int, bool>, ZOOMSDK::ConnectionQuality>> m_network_levels;
 };

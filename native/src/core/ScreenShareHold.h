@@ -102,6 +102,10 @@ class ScreenShareHold {
 // A retained frame for anyone else (a stopped share whose slot the shell has
 // not unsubscribed yet) is never live. The engine's single sharer is by
 // construction the current / most recently started share.
+// A frame retained under the reported sharer's key is always of their CURRENT
+// share (review round 4): ZoomEngineRuntime drops frames of an earlier share by
+// the engine's share generation, whichever of frame and roster arrived first
+// (see ZoomEngineRuntime::applyEvent).
 // `hasRetainedFrame(key)` answers whether a content frame for `key` exists.
 template <class HasRetainedFrame>
 [[nodiscard]] std::string liveShareKeyFor(std::string_view reportedSharerId, HasRetainedFrame&& hasRetainedFrame) {

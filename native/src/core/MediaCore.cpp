@@ -5480,6 +5480,13 @@ MediaCore::RenderEngineInputs MediaCore::prepareRenderEngineInputsUnlocked() {
     inputs.floorRoster = std::move(view->floorParticipants);
     inputs.directedSpeakerId = std::move(view->directedSpeakerId);
   }
+  // C03: the roster above and the frame group below are two separate engine-
+  // mutex holds. ROSTER FIRST, FRAMES LAST is load-bearing for the screen
+  // share: the engine keeps "the reported sharer's slot holds no frame of an
+  // earlier share" at every instant (ZoomEngineRuntime::applyEvent), and a
+  // slot only ever moves to a newer share, so frames read AFTER a roster are
+  // never older than it. Frames read before the roster could pair a restarted
+  // sharer with their previous share's picture for a tick.
   if (renderFrameFetchBeforeLock()) {
     // #1049: the frame group, LAST, so the frames are as young as a pre-read
     // allows. Timestamps are restamped inside the tick (frameTimestampMs is

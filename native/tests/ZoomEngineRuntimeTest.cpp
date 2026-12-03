@@ -1142,6 +1142,26 @@ struct ZoomEngineRuntimeTestAccess {
     std::lock_guard<EngineMutex> lock(runtime.mutex_);
     runtime.videoStreams_.at(uuid).lastFormatEmitMs = -1;
   }
+  // C03 round 4 fixtures: Frame events go through the production event path
+  // (applyEngineEventForTest) with a no-op ingest thread, and the test drains
+  // shared memory itself so every interleaving is deterministic.
+  static void noBackgroundIngest(ZoomEngineRuntime& runtime) {
+    std::lock_guard lock(runtime.mutex_);
+    if (!runtime.videoIngestThread_.joinable()) runtime.videoIngestThread_ = std::thread([] {});
+  }
+  // A Frame event that changes the sharer drops the stream's mapping (the real
+  // one is re-opened by name); hand the in-memory region back.
+  static void attachVideoRegion(ZoomEngineRuntime& runtime, const std::string& uuid, std::shared_ptr<void> region) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    const auto stream = runtime.videoStreams_.find(uuid);
+    if (stream == runtime.videoStreams_.end()) return;
+    stream->second.regionOpaque = std::move(region);
+    stream->second.lumaRangeProbed = true;
+  }
+  static void enableFrameSync(ZoomEngineRuntime& runtime) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    runtime.frameSyncEnabled_ = true;
+  }
 };
 }  // namespace corevideo::modules
 
@@ -2566,6 +2586,7 @@ TEST(ZoomEngineRuntime, CommsVerbsAreGatedThenQueuedAsEngineLines) {
 // C03: a Zoom screen share has its own decoded slot ("share:<pid>"), apart from
 // the sharer's camera. Both engines stamp share frames with the SHARER's id.
 // ---------------------------------------------------------------------------
+#include "modules/ZoomPlayoutTiming.h"
 #include "modules/ZoomShareFrameKey.h"
 
 namespace {
@@ -2719,36 +2740,324 @@ TEST(ZoomEngineRuntime, AShareNeverOverwritesTheCamerasFormatFact) {
   EXPECT_EQ(format.getNumber("height"), 720);
 }
 
-// C03 review round 3: when the engine reports a share (re)started, the decoded
-// slot left from that person's previous share is dropped: nothing old is live.
-TEST(ZoomEngineRuntime, AShareRestartDropsThePreviousSharesDecodedFrame) {
-  using namespace corevideo::modules;
-  ZoomEngineRuntime runtime;
-  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
-  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
-  int revision = 0;
-  const auto roster = [&](bool sharing) {
-    const auto event = parseZoomEngineEvent(
-        R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" + std::to_string(++revision) +
-        R"(,"participants":[{"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" +
-        (sharing ? "true" : "false") + "}]}");
-    ASSERT_TRUE(event.has_value());
+// ── C03 review round 4: share frames and the roster arrive in ANY order ──────
+// The engine counts every change of its one active sharer (share generation)
+// and puts the count on each share Frame event and each roster. These tests
+// drive the PRODUCTION paths: real event JSON through applyEvent, real shared-
+// memory bytes through the three-phase ingest. "Live" is the consumer's rule
+// (liveShareKeyFor): the roster's sharer's retained share frame.
+namespace {
+struct ShareOrderRig {
+  static constexpr const char* kUuid = "screen-share-42-share";
+  corevideo::modules::ZoomEngineRuntime runtime;
+  std::shared_ptr<InMemoryVideoRegion> region =
+      std::make_shared<InMemoryVideoRegion>();
+  std::uint32_t sequence = 0;
+  int rosterRevision = 0;
+  std::uint32_t rosterSharer = 0;  // what the last roster the CORE saw says
+
+  explicit ShareOrderRig(bool frameSync = false) {
+    using namespace corevideo::modules;
+    runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+    ZoomEngineRuntimeTestAccess::noBackgroundIngest(runtime);
+    if (frameSync) ZoomEngineRuntimeTestAccess::enableFrameSync(runtime);
+    else ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+    region->setHeader(0, 4, 4);  // nothing written yet
+    roster(0, 0);                // 42 and 43 are in the meeting, nobody shares
+  }
+  void apply(const std::string& json) {
+    const auto event = corevideo::modules::parseZoomEngineEvent(json);
+    ASSERT_TRUE(event.has_value()) << json;
     runtime.applyEngineEventForTest(*event);
+  }
+  // The roster event: `sharer` (0 = nobody) at the engine's share generation.
+  void roster(std::uint32_t sharer, std::uint64_t generation) {
+    apply(R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" + std::to_string(++rosterRevision) +
+          R"(,"share_generation":)" + std::to_string(generation) + R"(,"participants":[)" +
+          R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" + (sharer == 42 ? "true" : "false") + "}," +
+          R"({"id":43,"name":"Dana","has_video":true,"is_sharing_screen":)" + (sharer == 43 ? "true" : "false") + "}]}");
+    rosterSharer = sharer;
+  }
+  // The engine writes a share picture into shared memory (no event yet).
+  void write(std::uint8_t fill) {
+    std::fill(region->bytes.begin() + sizeof(ShmFrameHeader), region->bytes.end(), fill);
+    sequence += 2;
+    region->setHeader(sequence, 4, 4);
+  }
+  // The Frame event the engine sends AFTER that write.
+  void frameEvent(std::uint32_t sharer, std::uint64_t generation) {
+    apply(std::string(R"({"cmd":"frame","source_uuid":")") + kUuid + R"(","participant_id":)" + std::to_string(sharer) +
+          R"(,"share_generation":)" + std::to_string(generation) + R"(,"w":4,"h":4})");
+    corevideo::modules::ZoomEngineRuntimeTestAccess::attachVideoRegion(
+        runtime, kUuid, InMemoryVideoRegion::holder(region));
+  }
+  // The core's ingest thread reads shared memory (whenever it happens to run).
+  void ingest(const std::function<void()>& beforePublish = {}) {
+    corevideo::modules::ZoomEngineRuntimeTestAccess::drainVideo(runtime, {}, beforePublish);
+  }
+  // A whole engine frame with the read landing after the event.
+  void frame(std::uint32_t sharer, std::uint64_t generation, std::uint8_t fill) {
+    write(fill);
+    frameEvent(sharer, generation);
+    ingest();
+  }
+  // The first luma byte of share:<pid>'s retained frame, -1 when none.
+  int retained(std::uint32_t pid) {
+    const auto frames = runtime.latestDecodedVideoFrames(0);
+    const auto* found = shareTestFrameFor(frames, "share:" + std::to_string(pid));
+    return found && found->i420 && !found->i420->empty() ? found->i420->front() : -1;
+  }
+  // What a screen-share layer would show as LIVE: the roster's sharer's frame.
+  int live() { return rosterSharer == 0 ? -1 : retained(rosterSharer); }
+};
+}  // namespace
+
+// Interleaving F1: first share, frame before roster (Mac order), static slide.
+TEST(ZoomShareOrdering, AFirstSharesFrameThatBeatsTheRosterIsLive) {
+  ShareOrderRig rig;
+  rig.frame(42, 1, 0xC1);  // the single frame of a static slide
+  EXPECT_EQ(rig.live(), -1) << "nobody is reported sharing yet";
+  rig.roster(42, 1);
+  EXPECT_EQ(rig.live(), 0xC1) << "the roster naming the sharer erased the frame that arrived first";
+  rig.roster(42, 1);  // unrelated roster traffic, minutes of a still slide
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving F2: first share, roster before frame (Windows order).
+TEST(ZoomShareOrdering, AFirstShareIsLiveWhenTheRosterComesFirst) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  EXPECT_EQ(rig.live(), -1);
+  rig.frame(42, 1, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving S1: switch A->B with no stop, B's ONE frame before the roster.
+TEST(ZoomShareOrdering, ASwitchedSharersSingleFrameThatBeatsTheRosterIsLive) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xA0);
+  ASSERT_EQ(rig.live(), 0xA0);
+  rig.frame(43, 2, 0xB0);  // B's static slide: this is the only frame there will be
+  EXPECT_EQ(rig.live(), -1) << "the roster still names A and A's share is gone: nothing is live (Program holds)";
+  EXPECT_EQ(rig.retained(42), -1) << "the old sharer's slot was left behind";
+  rig.roster(43, 2);
+  EXPECT_EQ(rig.live(), 0xB0) << "the roster naming B erased B's only frame";
+  rig.roster(43, 2);
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xB0);
+}
+
+// Interleaving S2: switch A->B, roster before B's frame.
+TEST(ZoomShareOrdering, ASwitchIsLiveWhenTheRosterComesFirst) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xA0);
+  rig.roster(43, 2);
+  EXPECT_EQ(rig.live(), -1) << "B has no frame yet; A's is not B's";
+  rig.frame(43, 2, 0xB0);
+  EXPECT_EQ(rig.live(), 0xB0);
+  EXPECT_EQ(rig.retained(42), -1);
+}
+
+// Interleaving S3: B shared before (an old share:43 frame is retained because
+// the stream moved to A by roster only), then A->B again: B's OLD frame is
+// never live, B's new one is, in both orders.
+TEST(ZoomShareOrdering, ASwitchBackNeverShowsTheNewSharersOlderShare) {
+  for (const bool frameFirst : {false, true}) {
+    ShareOrderRig rig;
+    rig.roster(43, 1);
+    rig.frame(43, 1, 0xB0);   // B's first share
+    rig.roster(42, 2);        // A takes over; A is a static slide whose frame is late
+    ASSERT_EQ(rig.retained(43), 0xB0) << "precondition: B's old frame is still retained";
+    if (frameFirst) {
+      rig.frame(43, 3, 0xB1);
+      rig.roster(43, 3);
+    } else {
+      rig.roster(43, 3);
+      EXPECT_EQ(rig.live(), -1) << "B's previous share showed as B's new share (frameFirst=" << frameFirst << ")";
+      rig.frame(43, 3, 0xB1);
+    }
+    EXPECT_EQ(rig.live(), 0xB1) << "frameFirst=" << frameFirst;
+  }
+}
+
+// Interleavings R1-R3: the same sharer stops and shares again. Engine order is
+// frames(g1) .. stop(g2) .. {frame(g3), roster(g3)}; the stop ROSTER may reach
+// the core before or after the new frame. For each order, and for the shared-
+// memory read landing before or after the new frame's event: the old picture
+// is never live once the core has seen the stop, and the new one ends live.
+TEST(ZoomShareOrdering, ARestartNeverShowsTheOldFrameAndTheNewFrameIsLiveInEveryOrder) {
+  enum Step { StopRoster, NewFrame, StartRoster };
+  const std::vector<std::vector<Step>> orders = {
+      {StopRoster, NewFrame, StartRoster},   // R1: frame before the start roster (Mac)
+      {StopRoster, StartRoster, NewFrame},   // R2: roster first (Windows)
+      {NewFrame, StopRoster, StartRoster},   // R3: both rosters lag the new frame
   };
+  for (std::size_t order = 0; order < orders.size(); ++order) {
+    for (const bool earlyRead : {false, true}) {
+      const std::string where = " [order R" + std::to_string(order + 1) + (earlyRead ? ", early read]" : "]");
+      ShareOrderRig rig;
+      rig.roster(42, 1);
+      rig.frame(42, 1, 0xC0);  // the first share's picture
+      ASSERT_EQ(rig.live(), 0xC0);
+      bool stopSeen = false;
+      for (const Step step : orders[order]) {
+        if (step == StopRoster) { rig.roster(0, 2); stopSeen = true; }
+        if (step == StartRoster) rig.roster(42, 3);
+        if (step == NewFrame) {
+          rig.write(0xC1);
+          if (earlyRead) rig.ingest();  // read before the core knows it is a new share
+          rig.frameEvent(42, 3);
+          rig.ingest();
+        }
+        const int live = rig.live();
+        if (stopSeen) EXPECT_NE(live, 0xC0) << "the previous share's frame is live after the stop" << where;
+        EXPECT_TRUE(live == -1 || live == 0xC0 || live == 0xC1) << where;
+      }
+      EXPECT_EQ(rig.live(), 0xC1) << "the restarted share never went live" << where;
+      rig.roster(42, 3);  // a static slide: nothing but roster traffic from here
+      rig.ingest();
+      EXPECT_EQ(rig.live(), 0xC1) << where;
+    }
+  }
+}
+
+// Interleaving L1: the share's last frame races the stop. Its event is ahead of
+// the stop roster on the pipe, but the shared-memory read lands after it. The
+// frame is retained (not live), and a restart never shows it.
+TEST(ZoomShareOrdering, ALastFrameReadAfterTheStopIsRetainedButNeverLiveInTheNextShare) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  rig.write(0xCF);          // the last picture before the stop
+  rig.frameEvent(42, 1);
+  rig.roster(0, 2);         // the stop reaches the core first
+  rig.ingest();             // ...then the read
+  EXPECT_EQ(rig.live(), -1);
+  EXPECT_EQ(rig.retained(42), 0xCF) << "the share's true last picture was dropped";
+  rig.roster(42, 3);        // the same person shares again
+  EXPECT_EQ(rig.live(), -1) << "the previous share's last frame showed as the new share";
+  rig.frame(42, 3, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving L2: the old share's last picture is read only after the restart
+// roster (no new frame event yet): it is not published into the new share.
+TEST(ZoomShareOrdering, AnOldPictureReadAfterTheRestartRosterIsNotPublished) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  rig.write(0xCF);
+  rig.frameEvent(42, 1);
+  rig.roster(0, 2);
+  rig.roster(42, 3);
+  rig.ingest();             // the late read of the old share's last picture
+  EXPECT_EQ(rig.live(), -1) << "a picture of the previous share was published as the new share";
+  rig.frame(42, 3, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving L3: a copy of the old picture is IN FLIGHT (already read, not
+// yet published) while the stop, the restart roster and the new frame's event
+// all arrive. The in-flight copy is rejected; the new picture is re-read.
+TEST(ZoomShareOrdering, AnInFlightCopyOfTheOldShareIsRejectedAcrossARestart) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  rig.write(0xCF);          // old share, last picture: the ingest is copying it...
+  rig.frameEvent(42, 1);
+  rig.ingest([&] {
+    rig.roster(0, 2);
+    rig.write(0xC1);        // ...while the same person restarts with a new picture
+    rig.frameEvent(42, 3);
+    rig.roster(42, 3);
+  });
+  EXPECT_EQ(rig.live(), -1) << "the in-flight copy of the previous share went live";
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// The frame-sync queue (the product default): a first frame that beat the
+// roster is still waiting in the queue when the roster arrives.
+TEST(ZoomShareOrdering, AQueuedFrameThatBeatTheRosterSurvivesItAndAnOlderQueuedShareDoesNot) {
+  ShareOrderRig rig(/*frameSync=*/true);
+  rig.frame(42, 1, 0xC0);
+  rig.roster(42, 1);
+  std::this_thread::sleep_for(corevideo::modules::kZoomVideoReserve + std::chrono::milliseconds(15));
+  EXPECT_EQ(rig.live(), 0xC0) << "the roster erased the queued frame that arrived first";
+  // Restart, roster first: the served frame and anything queued from the old
+  // share go; the new share's queued frame comes due.
+  rig.roster(0, 2);
+  rig.roster(42, 3);
+  EXPECT_EQ(rig.live(), -1);
+  rig.frame(42, 3, 0xC1);
+  std::this_thread::sleep_for(corevideo::modules::kZoomVideoReserve + std::chrono::milliseconds(15));
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// A roster that repeats the same share (speaker changes, joins) drops nothing,
+// and the sharer's camera is never touched by share bookkeeping.
+TEST(ZoomShareOrdering, RosterTrafficDuringOneShareDropsNothingAndTheCameraIsUntouched) {
+  ShareOrderRig rig;
   const auto now = std::chrono::steady_clock::now();
-  roster(true);
-  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
-  runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
-  roster(false);  // stopped: the slot stays until the shell unsubscribes
-  ASSERT_NE(shareTestFrameFor(runtime.latestDecodedVideoFrames(0), "share:42"), nullptr);
-  roster(false);  // a roster with no sharing change drops nothing
-  ASSERT_NE(shareTestFrameFor(runtime.latestDecodedVideoFrames(0), "share:42"), nullptr);
-  roster(true);   // the same person shares again
-  auto frames = runtime.latestDecodedVideoFrames(0);
-  EXPECT_TRUE(shareTestNoFrameFor(frames, "share:42")) << "the previous share's frame survived the restart";
-  EXPECT_NE(shareTestFrameFor(frames, "42"), nullptr) << "the camera is untouched";
-  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 2, shareTestFill(0xC1), 4, 4, now);
-  frames = runtime.latestDecodedVideoFrames(0);
-  ASSERT_NE(shareTestFrameFor(frames, "share:42"), nullptr);
-  EXPECT_EQ(shareTestFrameFor(frames, "share:42")->i420->front(), 0xC1);
+  rig.runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  for (int i = 0; i < 5; ++i) rig.roster(42, 1);
+  EXPECT_EQ(rig.live(), 0xC0);
+  rig.roster(0, 2);
+  EXPECT_EQ(rig.retained(42), 0xC0) << "a stop keeps the slot (the shell has not unsubscribed)";
+  rig.roster(42, 3);
+  EXPECT_EQ(rig.live(), -1);
+  const auto frames = rig.runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr) << "the camera slot was dropped";
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->i420->front(), 0x40);
+}
+
+// Leaving the meeting clears every share slot and stream: a rejoin (engine
+// generations restart or continue) starts from nothing.
+TEST(ZoomShareOrdering, LeavingClearsTheShareSoARejoinStartsEmpty) {
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  {
+    ShareOrderRig rig;
+    rig.roster(42, 5);
+    rig.frame(42, 5, 0xC0);
+    ASSERT_EQ(rig.live(), 0xC0);
+    (void)rig.runtime.leave();
+    EXPECT_EQ(rig.retained(42), -1);
+    rig.ingest();  // nothing is registered any more
+    EXPECT_EQ(rig.retained(42), -1) << "a share frame outlived the meeting";
+    // A late event from the meeting just left is ignored until the next join.
+    rig.write(0xC1);
+    rig.frameEvent(42, 5);
+    rig.ingest();
+    EXPECT_EQ(rig.retained(42), -1) << "a frame event after Leave revived the share";
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+// Audit (round 4): a meeting the ENGINE ended (not the operator's Leave) only
+// resets the roster. The next meeting must not find the last meeting's slide
+// in "share:<id>": Zoom reuses user ids and a fresh engine restarts its share
+// generations, so nothing else would tell that picture from the new share.
+TEST(ZoomShareOrdering, ANewMeetingNeverInheritsAShareLeftByAnEngineEndedMeeting) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
+  setEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS", "0");
+  {
+    ShareOrderRig rig;
+    rig.roster(42, 7);
+    rig.frame(42, 7, 0xC0);
+    ASSERT_EQ(rig.live(), 0xC0);
+    rig.runtime.applyEngineEventForTest({ZoomEngineEventKind::Left});  // the host ended the meeting
+    EXPECT_EQ(rig.retained(42), 0xC0) << "the slot is kept while the meeting is merely over (Program holds)";
+    (void)rig.runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "987654321"}});
+    EXPECT_EQ(rig.retained(42), -1) << "the next meeting inherited the last meeting's share picture";
+    rig.ingest();
+    EXPECT_EQ(rig.retained(42), -1) << "the last meeting's share stream was still registered";
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
 }

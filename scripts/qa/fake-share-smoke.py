@@ -22,6 +22,16 @@ With --switch the share moves from 101 to 102 at 2.5 s with NO stop in between
 (stop at 5 s): within 1 s liveFrameKey must be "share:102" and the roster must
 name 102 (not 101) as sharing.
 
+With --frame-first every share start, restart and switch is FRAME BEFORE ROSTER
+(COREVIDEO_FAKE_SHARE_ROSTER_DELAY_MS=400: the frame and its beacon go out, the
+roster naming the sharer follows 400 ms later, the Mac engine's real order), and
+the first share starts 1.5 s after join so it is exercised too. Combine it with
+--static: the frame that beat the roster is the only one there will be.
+
+With --restart the same sharer shares AGAIN 2 s after the stop (a new share
+generation): within 1.5 s liveFrameKey must be the sharer's key again and, with
+--static, still be 2 s later.
+
 Exit 0 on pass, 1 with the failed assertion named.
 
 Usage:
@@ -125,8 +135,15 @@ def main():
     ap.add_argument("--fake", required=True)
     ap.add_argument("--static", action="store_true", help="the share is a still slide (one frame, then nothing)")
     ap.add_argument("--switch", action="store_true", help="the share moves from 101 to 102 at 2.5 s, no stop between")
+    ap.add_argument("--frame-first", action="store_true",
+                    help="every share start/restart/switch sends its frame 400 ms BEFORE the roster naming the sharer")
+    ap.add_argument("--restart", action="store_true", help="the same sharer shares again 2 s after the stop")
     a = ap.parse_args()
     stop_ms = 6000 if a.static else 5000 if a.switch else 4000
+    start_ms = 1500 if a.frame_first else 0
+    switch_ms = 2500 + start_ms
+    stop_ms += start_ms
+    restart_ms = stop_ms + 2000
     env = {"COREVIDEO_ZOOM_ENGINE_PATH": os.path.abspath(a.fake),
            "COREVIDEO_FAKE_ENGINE_FPS": "30",
            "COREVIDEO_FAKE_ENGINE_PARTICIPANTS": "3",
@@ -136,10 +153,18 @@ def main():
     if a.static:
         env["COREVIDEO_FAKE_SHARE_STATIC"] = "1"
     if a.switch:
-        env["COREVIDEO_FAKE_SHARE_SWITCH_MS"] = "2500"
+        env["COREVIDEO_FAKE_SHARE_SWITCH_MS"] = str(switch_ms)
         env["COREVIDEO_FAKE_SHARE_SWITCH_TO"] = "102"
+    if a.frame_first:
+        env["COREVIDEO_FAKE_SHARE_START_MS"] = str(start_ms)
+        env["COREVIDEO_FAKE_SHARE_ROSTER_DELAY_MS"] = "400"
+    if a.restart:
+        env["COREVIDEO_FAKE_SHARE_RESTART_MS"] = str(restart_ms)
     print(f"fake engine fps pinned at {env['COREVIDEO_FAKE_ENGINE_FPS']}; sharer {SHARER}; "
-          f"share stops at {stop_ms} ms{'; STATIC slide' if a.static else ''}{'; switch to 102 at 2500 ms' if a.switch else ''}")
+          f"share starts at {start_ms} ms, stops at {stop_ms} ms{'; STATIC slide' if a.static else ''}"
+          f"{f'; switch to 102 at {switch_ms} ms' if a.switch else ''}"
+          f"{'; FRAME BEFORE ROSTER by 400 ms' if a.frame_first else ''}"
+          f"{f'; restart at {restart_ms} ms' if a.restart else ''}")
     core = Core(a.core, env)
     t0 = time.time()
 
@@ -156,7 +181,7 @@ def main():
 
     # 1 + 2: the live share key and its bus row, within 2 s of the subscription.
     live_key, share_row, snap = "", None, {}
-    deadline = time.time() + 2.0
+    deadline = time.time() + 2.0 + start_ms / 1000.0
     while time.time() < deadline:
         core.spine(el())
         snap = core.sync(el())
@@ -166,7 +191,7 @@ def main():
             break
         time.sleep(0.05)
     if live_key != "share:" + SHARER:
-        fail(core, f"screenShare.liveFrameKey is {live_key!r} within 2 s, expected 'share:{SHARER}'")
+        fail(core, f"screenShare.liveFrameKey is {live_key!r} within 2 s of the share start, expected 'share:{SHARER}'")
     if not share_row or share_row.get("kind") != "zoom-share":
         fail(core, f"no zoom-share sources[] row for share:{SHARER}: {share_row}")
     if (share_row.get("width"), share_row.get("height")) != (1728, 1116):
@@ -192,7 +217,9 @@ def main():
 
     if a.static:
         # A still slide: no new share frame since the first, still the live share.
-        while time.time() - joined_at < 3.0:
+        # (with --switch, checked just before the switch instead of at 3 s)
+        static_check_s = (switch_ms / 1000.0 - 0.3) if a.switch else 3.0 + start_ms / 1000.0
+        while time.time() - joined_at < static_check_s:
             core.spine(el())
             core.sync(el())
             time.sleep(0.1)
@@ -200,14 +227,14 @@ def main():
         live_key = (snap.get("screenShare") or {}).get("liveFrameKey", "")
         row = source_row(snap, "share:" + SHARER) or {}
         if live_key != "share:" + SHARER:
-            fail(core, f"a static share stopped counting as live at 3 s: liveFrameKey={live_key!r}")
+            fail(core, f"a static share stopped counting as live at {static_check_s:.1f} s: liveFrameKey={live_key!r}")
         if row.get("framesIngested") != 1:
             fail(core, f"static share delivered {row.get('framesIngested')} frames, expected exactly 1")
-        print(f"PASS static slide still live at 3 s after ONE frame (framesIngested=1)")
+        print(f"PASS static slide still live at {static_check_s:.1f} s after ONE frame (framesIngested=1)")
 
     if a.switch:
         # The share moves 101 -> 102 with no stop between: 102 is live at once.
-        while time.time() - joined_at < 2.5:
+        while time.time() - joined_at < switch_ms / 1000.0:
             core.spine(el())
             core.sync(el())
             time.sleep(0.05)
@@ -226,6 +253,19 @@ def main():
                 (old_sharer and old_sharer.get("sharingScreen") is not False):
             fail(core, f"roster after the switch: 102={new_sharer} 101={old_sharer}")
         print("PASS sharer switch 101 -> 102: share:102 live, roster names 102")
+        if a.static:
+            # The new sharer's slide is static too: ONE frame, and it stays live.
+            hold_until = time.time() + 1.2
+            while time.time() < hold_until:
+                core.spine(el())
+                snap = core.sync(el())
+                time.sleep(0.1)
+            live_key = (snap.get("screenShare") or {}).get("liveFrameKey", "")
+            row = source_row(snap, "share:102") or {}
+            if live_key != "share:102" or row.get("framesIngested") != 1:
+                fail(core, f"the switched static share is not live on its one frame: liveFrameKey={live_key!r} "
+                           f"framesIngested={row.get('framesIngested')}")
+            print("PASS switched static slide still live 1.2 s later on ONE frame")
         SHARER_AFTER = "102"
     else:
         SHARER_AFTER = SHARER
@@ -247,6 +287,35 @@ def main():
     if (snap.get("screenShare") or {}).get("liveFrameKey", ""):
         fail(core, f"liveFrameKey still {(snap.get('screenShare') or {}).get('liveFrameKey')!r} after the engine reported the share stopped")
     print(f"PASS roster reports {SHARER_AFTER} sharingScreen=false and no live share after the share stopped")
+
+    if a.restart:
+        # The same sharer shares again (a new share generation): live again, and
+        # on a static slide it stays live on the one frame the restart delivered.
+        key = "share:" + SHARER_AFTER
+        while time.time() - joined_at < restart_ms / 1000.0:
+            core.spine(el())
+            core.sync(el())
+            time.sleep(0.05)
+        live_key, deadline = "", time.time() + 1.5
+        while time.time() < deadline:
+            core.spine(el())
+            snap = core.sync(el())
+            live_key = (snap.get("screenShare") or {}).get("liveFrameKey", "")
+            if live_key == key:
+                break
+            time.sleep(0.05)
+        if live_key != key:
+            fail(core, f"after the restart liveFrameKey is {live_key!r} within 1.5 s, expected {key!r}")
+        if a.static:
+            hold_until = time.time() + 2.0
+            while time.time() < hold_until:
+                core.spine(el())
+                snap = core.sync(el())
+                time.sleep(0.1)
+            live_key = (snap.get("screenShare") or {}).get("liveFrameKey", "")
+            if live_key != key:
+                fail(core, f"the restarted static share stopped being live: liveFrameKey={live_key!r}")
+        print(f"PASS restart: {key} live again{' and still live 2 s later on one frame' if a.static else ''}")
 
     core.request({"type": "zoom-leave", "payload": {}}, timeout=5)
     core.kill()

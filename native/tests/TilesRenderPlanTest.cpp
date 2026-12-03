@@ -1,6 +1,7 @@
 #include "core/MediaCore.h"
 #include "modules/ZoomEngineRuntime.h"
 #include "modules/ZoomEngineClient.h"
+#include "modules/ZoomShareFrameKey.h"
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "compositor/TilesPinnedLayout.h"
@@ -2249,21 +2250,48 @@ struct ShareRouteHarness {
     runtime = core->zoomEngineRuntimeForTest();
   }
   void publish(const char* uuid, const char* participantId, std::int64_t frameId, std::uint8_t fill) {
+    // A share frame reaches the core as the engines send it: its Frame event
+    // (sharer + the engine's share generation), then the decoded picture.
+    if (corevideo::modules::isZoomShareStream(uuid)) {
+      const auto event = corevideo::modules::parseZoomEngineEvent(
+          std::string(R"({"cmd":"frame","source_uuid":")") + uuid + R"(","participant_id":)" + participantId +
+          R"(,"share_generation":)" + std::to_string(engineShareGeneration) + R"(,"w":16,"h":16})");
+      ASSERT_TRUE(event.has_value());
+      runtime->applyEngineEventForTest(*event);
+    }
     runtime->publishDecodedVideoFrameForTest(uuid, participantId, frameId,
         std::make_shared<const std::vector<std::uint8_t>>(16 * 16 * 3 / 2, fill), 16, 16,
         std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
   }
   void publishCamera42() { publish("participant-video-42-camera", "42", 1, 0x30); }
-  // The engine's share STATE: both engines publish their one active sharer as
-  // the roster's is_sharing_screen (C03 review round 2). "" = nobody sharing.
-  void reportSharer(const std::string& sharer) {
+  // A two-line model of the engines' share state: ONE active sharer and a
+  // generation that counts every change of it (C03 review round 4). Frames are
+  // stamped with it; the roster carries it next to is_sharing_screen.
+  std::string engineSharer;
+  std::uint64_t engineShareGeneration = 0;
+  // The engine changes its sharer ("" = nobody). No roster is sent: the Mac
+  // engine stamps frames with the new sharer before its roster goes out.
+  void engineSetSharer(const std::string& sharer) {
+    if (sharer == engineSharer) return;
+    engineSharer = sharer;
+    ++engineShareGeneration;
+  }
+  // The roster as the engine would send it now.
+  void sendRoster() {
     const std::string json = R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" +
-        std::to_string(++rosterRevision) + R"(,"participants":[)" +
-        R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" + (sharer == "42" ? "true" : "false") + "}," +
-        R"({"id":43,"name":"Dana","has_video":true,"is_sharing_screen":)" + (sharer == "43" ? "true" : "false") + "}]}";
+        std::to_string(++rosterRevision) + R"(,"share_generation":)" + std::to_string(engineShareGeneration) +
+        R"(,"participants":[)" +
+        R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" + (engineSharer == "42" ? "true" : "false") + "}," +
+        R"({"id":43,"name":"Dana","has_video":true,"is_sharing_screen":)" + (engineSharer == "43" ? "true" : "false") + "}]}";
     const auto event = corevideo::modules::parseZoomEngineEvent(json);
     ASSERT_TRUE(event.has_value()) << json;
     runtime->applyEngineEventForTest(*event);
+  }
+  // The engine's share STATE: both engines publish their one active sharer as
+  // the roster's is_sharing_screen (C03 review round 2). "" = nobody sharing.
+  void reportSharer(const std::string& sharer) {
+    engineSetSharer(sharer);
+    sendRoster();
   }
   // Participant 42 starts sharing and its first share frame arrives.
   void publishShare42() {
@@ -2612,9 +2640,10 @@ TEST(ScreenShareRoute, ASharerSwitchMakesTheNewSharerLiveOnTheNextTick) {
   EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:43");
 }
 
-// Review round 3: the same person sharing AGAIN after a stop never shows their
-// previous share's retained frame as live; the new share is live from its
-// first new frame. The Program hold keeps its own copy meanwhile.
+// Review rounds 3 + 4: the same person sharing AGAIN after a stop never shows
+// their previous share's retained frame as live; the new share is live from
+// its first new frame. Roster first (the Windows engine's order). The Program
+// hold keeps its own copy meanwhile.
 TEST(ScreenShareRoute, ARestartedShareNeverShowsTheOldFrameAsLive) {
   ShareRouteHarness h;
   h.apply(kCameraAndSlidesScene);
@@ -2633,4 +2662,72 @@ TEST(ScreenShareRoute, ARestartedShareNeverShowsTheOldFrameAsLive) {
   h.publish("screen-share-42-share", "42", 2, 0xB0);
   h.tick();
   EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42");
+}
+
+// Review round 4: the same restart with the NEW share's single frame arriving
+// BEFORE the roster that reports the restart (the Mac engine's order), on a
+// static slide: that frame is the only one there will ever be, and it is live.
+TEST(ScreenShareRoute, ARestartedSharesFrameThatBeatsTheRosterIsLiveOnAStaticSlide) {
+  ShareRouteHarness h;
+  h.apply(kSlidesOnlyScene);
+  h.publishShare42();
+  h.tick(3);
+  h.reportSharer("");
+  h.tick(3);
+  ASSERT_TRUE(h.core->sessionState().get("screenShare")->get("holding")->asBool(false));
+  h.engineSetSharer("42");                            // restart: generation moves, no roster yet
+  h.publish("screen-share-42-share", "42", 2, 0xB0);  // the new share's one frame
+  h.tick(3);
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "")
+      << "nobody is reported sharing yet";
+  h.sendRoster();
+  h.tick(3);
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42")
+      << "the roster reporting the restart erased the new share's only frame";
+  h.sendRoster();  // minutes of a still slide: roster traffic, no frames
+  h.tick(30);
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42");
+}
+
+// Review round 4, the reported defect: a sharer switch 42 -> 43 with no stop,
+// 43 showing a STATIC slide whose single frame reaches the core BEFORE the
+// roster naming 43. Program holds 42's picture only until the roster lands.
+TEST(ScreenShareRoute, ASwitchedSharersSingleFrameThatBeatsTheRosterGoesLive) {
+  ShareRouteHarness h;
+  h.apply(kSlidesOnlyScene);
+  h.publishShare42();
+  h.tick(3);
+  ASSERT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42");
+  h.engineSetSharer("43");                            // the engine switches...
+  h.publish("screen-share-42-share", "43", 2, 0xA0);  // ...and 43's one frame beats the roster
+  h.tick(3);
+  auto state = h.core->sessionState();
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "") << "the roster still names 42";
+  EXPECT_TRUE(h.programDrew("share:42")) << "Program dropped the old sharer's picture before the new one was live";
+  h.sendRoster();
+  h.tick(3);
+  state = h.core->sessionState();
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "share:43")
+      << "the new sharer's only frame was erased: Program would keep the old sharer's slide";
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:43");
+  EXPECT_TRUE(h.programDrew("share:43"));
+  h.sendRoster();
+  h.tick(30);
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:43");
+}
+
+// Review round 4: a FIRST share whose single frame beats the roster.
+TEST(ScreenShareRoute, AFirstSharesFrameThatBeatsTheRosterGoesLive) {
+  ShareRouteHarness h;
+  h.apply(kSlidesOnlyScene);
+  h.sendRoster();                                     // 42 and 43 are in the meeting, nobody shares
+  h.tick();
+  h.engineSetSharer("42");
+  h.publish("screen-share-42-share", "42", 1, 0xD0);
+  h.tick(3);
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "");
+  h.sendRoster();
+  h.tick(3);
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42");
+  EXPECT_TRUE(h.programDrew("share:42"));
 }
