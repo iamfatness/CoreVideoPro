@@ -1048,6 +1048,7 @@ struct LockstepTransport {
   int64_t demandMs = -1;            // the audio pacer's grid: first tick anchors it, then +20 ms
   std::vector<bool> heard = std::vector<bool>(16000, false);  // media ms heard, from the timecode
   std::vector<int> windowFirstMs;   // per popped window: first media ms heard, -1 = silent
+  std::vector<int64_t> windowSlotMs; // per popped window: the grid tick it was popped on
 
   explicit LockstepTransport(MediaTransports::DecoderFactory factory) : t(std::move(factory)) {}
   ~LockstepTransport() { holdWorker.store(false); }
@@ -1101,6 +1102,7 @@ struct LockstepTransport {
         if (ms >= 0 && ms < static_cast<int>(heard.size())) heard[static_cast<size_t>(ms)] = true;
       }
       windowFirstMs.push_back(first);
+      windowSlotMs.push_back(scheduledMs);
     }
   }
   // Every grid tick due at `now`, back to back, each on its scheduled time.
@@ -1136,6 +1138,13 @@ struct LockstepTransport {
     if (!waitForClockReads(reads + 1)) return false;
     present(nowMs());
     return waitForClockReads(reads + 2);
+  }
+  // Advance the clock, present and run the audio grid WITHOUT waiting for the
+  // decoder worker (which may be parked or blocked).
+  void tickWithoutWorker(int64_t ms = 1) {
+    const auto now = virtualMs.fetch_add(ms) + ms;
+    present(now);
+    runAudioTicks(now);
   }
   size_t queuedAudio() {
     std::lock_guard<std::mutex> lock(e->mutex);
@@ -1197,12 +1206,21 @@ TEST(MediaTransports, ANonLoopingClipEndsOnItsLastFrameWithItsWholeAudio) {
 // (ms + 1) / 4096 timecode, and its reader says Pending while `pending` is set.
 namespace {
 constexpr int kLongTailAudioMs = 1200;
-struct AudioDecodeGate { std::atomic<bool> pending{false}; };
+struct AudioDecodeGate {
+  std::atomic<bool> pending{false};
+  // `block`: the next take() parks INSIDE the reader (so inside the worker's
+  // audio poll, outside every lock) and sets `blocked` until `block` clears.
+  std::atomic<bool> block{false}, blocked{false};
+};
 class PendableAudioReader final : public IClipAudioReader {
  public:
   PendableAudioReader(int64_t start100ns, std::shared_ptr<AudioDecodeGate> gate)
       : frame_(start100ns * 48000 / 10'000'000), gate_(std::move(gate)) {}
   ClipReadStatus take(ClipAudioSample& out, std::string&) override {
+    if (gate_->block.load()) {
+      gate_->blocked.store(true);
+      while (gate_->block.load()) std::this_thread::yield();
+    }
     if (gate_->pending.load()) return ClipReadStatus::Pending;
     const int64_t total = int64_t{kLongTailAudioMs} * 48;
     if (frame_ >= total) return ClipReadStatus::EndOfStream;
@@ -1341,6 +1359,31 @@ TEST(MediaTransports, AClipPausedBetweenItsVideoEndAndItsAudioEndPlaysItsAudioTa
   EXPECT_EQ(gap, -1) << "media ms " << gap << " was skipped across the pause";
 }
 
+namespace {
+// The fixture video's frame on air at a clip elapsed time (colour = index + 1).
+int endClipColourAt(int64_t elapsedMs) {
+  return static_cast<int>((std::min)(int64_t{kEndClipFrames}, elapsedMs * 10000 / kEndFrame100ns + 1));
+}
+// A/V LOCK, judged from what actually left: the latest non-silent window
+// popped at index >= fromIndex says which media ms the clip clock gave its
+// grid tick, so the picture on air now must be the frame due at
+//   that ms + (now - that tick).
+// "" when aligned (or past the last frame, or no window yet), else a reason.
+std::string avMismatch(const LockstepTransport& rig, size_t fromIndex) {
+  for (size_t i = rig.windowFirstMs.size(); i > fromIndex; --i) {
+    const int first = rig.windowFirstMs[i - 1];
+    if (first < 0) continue;
+    const int64_t elapsed = first + (rig.nowMs() - rig.windowSlotMs[i - 1]);
+    if (elapsed * 10000 >= int64_t{kEndClipFrames - 1} * kEndFrame100ns) return "";
+    const int expected = endClipColourAt(elapsed);
+    if (rig.lastColour == expected) return "";
+    return "at clip ms " + std::to_string(elapsed) + " frame " + std::to_string(rig.lastColour) +
+           " was on air, the audio clock says frame " + std::to_string(expected);
+  }
+  return "";
+}
+}  // namespace
+
 // A RESUME CONTINUES THE AUDIO EXACTLY WHERE THE LAST HEARD WINDOW ENDED, AT
 // EVERY PHASE (main-red 2026-12-03: native-stub-tsan, "media ms 980 was
 // skipped across the pause"). Audio leaves on a fixed 20 ms grid, but the
@@ -1355,8 +1398,19 @@ TEST(MediaTransports, AClipPausedBetweenItsVideoEndAndItsAudioEndPlaysItsAudioTa
 // the prepared queue FULL (kAudioQueueWindows: the deepest read-ahead the
 // decoder's history must cover), pausing 0 and 19 ms after a pop. The
 // first resumed window must start exactly 20 ms after the last one heard
-// before the pause — no skip and no repeat — and nothing may be heard while
-// paused. Fixture: the 1.2 s timecoded-audio clip above, never pending.
+// before the pause — no skip and no repeat — nothing may be heard while
+// paused, and the PICTURE must be re-timed by the same amount: from the first
+// resumed window on, the frame on air is the one the audio clock says is due.
+// Fixture: the 1.2 s timecoded-audio clip above, never pending.
+//
+// NAMED OPEN ITEM, NOT COVERED HERE: A WORKER STARVED AT PLAY. settle() after
+// Play lets the decoder worker re-anchor and push the first resumed window
+// before the next grid tick. If instead that tick runs first (the worker had
+// no CPU at the press), the slot finds the queue empty — a Pause drops it, so
+// kAudioQueueWindows cannot cover it — plays silence, and the window arriving
+// late is discarded as expired: one window (20 ms) of media lost, exactly as
+// in any underrun. That is a known gap (audio-tail-investigation.md, "Pause-
+// tail failure on main"), deliberately excluded rather than asserted away.
 TEST(MediaTransports, AResumeContinuesTheAudioExactlyWhereTheLastHeardWindowEndedAtEveryPhase) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   std::string failures;
@@ -1382,8 +1436,12 @@ TEST(MediaTransports, AResumeContinuesTheAudioExactlyWhereTheLastHeardWindowEnde
       for (int i = 0; i < 100 + pausePhase; ++i) ASSERT_TRUE(rig.step());
       const size_t atResume = rig.windowFirstMs.size();
       ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
-      ASSERT_TRUE(rig.settle());  // the worker re-anchors before the next grid tick can run
-      for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step());
+      ASSERT_TRUE(rig.settle());  // the worker re-anchors before the next grid tick can run (open item above)
+      std::string av;
+      for (int i = 0; i < 60; ++i) {
+        ASSERT_TRUE(rig.step());
+        if (av.empty() && rig.windowFirstMs.size() > atResume) av = avMismatch(rig, atResume);
+      }
 
       ++cases;
       const std::string label = "pause " + std::to_string(afterPop) + " ms after a pop for " +
@@ -1402,10 +1460,140 @@ TEST(MediaTransports, AResumeContinuesTheAudioExactlyWhereTheLastHeardWindowEnde
                     (firstResumed > lastHeard + 20 ? " (SKIPPED " : " (repeated ") +
                     std::to_string(std::abs(firstResumed - lastHeard - 20)) + " ms)\n";
       }
+      if (!av.empty()) failures += label + "picture not re-timed with the audio: " + av + "\n";
     }
   }
   std::fprintf(stderr, "[resume-phase] %d cases, %s\n", cases, failures.empty() ? "all continuous" : "failures below");
   EXPECT_TRUE(failures.empty()) << failures;
+}
+
+// MANY PAUSES IN ONE PLAYBACK ACCUMULATE NOTHING. Ten pause/resume cycles in
+// one rig, each at a different grid phase (press 0-19 ms after a pop, pause
+// 100-119 ms): every window heard from the first one on begins exactly 20 ms
+// after the previous one (no skip, no repeat, no drift), none is heard while
+// paused, and at every step of playback the picture on air is the frame the
+// audio clock says is due. (Worker-starved-at-Play is the open item named
+// above, excluded by the settle() after each Play.)
+TEST(MediaTransports, TenPauseResumeCyclesKeepTheAudioContinuousAndThePictureLockedToIt) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/resume-cycles.mp4"));
+  std::string av;
+  size_t checkFrom = 0;
+  const auto playFor = [&](int ms) {
+    for (int i = 0; i < ms; ++i) {
+      if (!rig.step()) return false;
+      if (av.empty()) av = avMismatch(rig, checkFrom);
+    }
+    return true;
+  };
+  ASSERT_TRUE(playFor(150));
+  std::string reason, paused;
+  for (int cycle = 0; cycle < 10; ++cycle) {
+    const int afterPop = (cycle * 7) % 20, pauseMs = 100 + (cycle * 13) % 20;
+    while (rig.nowMs() - rig.demandMs != afterPop) ASSERT_TRUE(playFor(1));
+    const size_t beforePause = rig.windowFirstMs.size();
+    ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Pause, reason)) << reason;
+    for (int i = 0; i < pauseMs; ++i) ASSERT_TRUE(rig.step());
+    if (rig.windowFirstMs.size() != beforePause) paused += " cycle " + std::to_string(cycle);
+    checkFrom = rig.windowFirstMs.size();
+    ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
+    ASSERT_TRUE(rig.settle());
+    ASSERT_TRUE(playFor(30));
+  }
+  ASSERT_TRUE(playFor(60));
+  std::string sequence;
+  int previous = -1, breaks = 0;
+  for (const int first : rig.windowFirstMs) {
+    if (first < 0) { if (previous >= 0) ++breaks, sequence += " [silent]"; continue; }
+    if (previous >= 0 && first != previous + 20) { ++breaks; sequence += " [" + std::to_string(previous) + "->" + std::to_string(first) + "]"; }
+    previous = first;
+  }
+  std::fprintf(stderr, "[resume-cycles] last window heard began at %d; discontinuities:%s\n", previous,
+               sequence.empty() ? " none" : sequence.c_str());
+  EXPECT_TRUE(paused.empty()) << "audio was emitted while paused in" << paused;
+  EXPECT_EQ(breaks, 0) << "the heard audio was not continuous across the cycles:" << sequence;
+  EXPECT_GT(previous, 150 + 10 * 30) << "fixture: the clip did not play through the cycles";
+  EXPECT_TRUE(av.empty()) << "the picture drifted from the audio: " << av;
+}
+
+// PLAY THEN PAUSE AGAIN BEFORE THE WORKER RESUMED KEEPS THE FIRST STOP POINT.
+// The clock is still frozen and nothing has been heard since the first
+// Pause, so the second Pause must not record a new, later slot: the next
+// resume would start that much later — a silent skip as long as the gap
+// between the presses. Production path: the worker is parked (hold) across
+// Play -> 47 ms of grid ticks -> Pause, then released.
+TEST(MediaTransports, APlayThenPauseBeforeTheWorkerResumedKeepsTheFirstStopPoint) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/repause.mp4"));
+  while (rig.nowMs() - rig.demandMs != 5 || rig.windowFirstMs.size() < 10) ASSERT_TRUE(rig.step());
+  const size_t beforePause = rig.windowFirstMs.size();
+  const int lastHeard = rig.windowFirstMs.back();
+  ASSERT_GE(lastHeard, 0);
+  std::string reason;
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Pause, reason)) << reason;
+  for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step());  // the worker freezes the clock
+  ASSERT_TRUE(rig.hold()) << "fixture: the worker never parked";
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
+  for (int i = 0; i < 47; ++i) rig.tickWithoutWorker();  // grid ticks run; the clock is still frozen
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Pause, reason)) << reason;
+  rig.release();
+  for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step());
+  const size_t atResume = rig.windowFirstMs.size();
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
+  ASSERT_TRUE(rig.settle());
+  for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step());
+  int firstResumed = -1;
+  for (size_t i = atResume; i < rig.windowFirstMs.size(); ++i) {
+    if (rig.windowFirstMs[i] >= 0) { firstResumed = rig.windowFirstMs[i]; break; }
+  }
+  std::fprintf(stderr, "[repause] last heard %d, first resumed %d, windows while paused %zu\n", lastHeard,
+               firstResumed, atResume - beforePause);
+  EXPECT_EQ(atResume, beforePause) << "audio was emitted while the clip was (re-)paused";
+  EXPECT_EQ(firstResumed, lastHeard + 20) << "the resume did not start where the audio was first stopped";
+}
+
+// AN AUDIO WINDOW DECODED ACROSS A PAUSE IS NOT QUEUED AFTER IT. The worker
+// polls the decoder outside the lock; here it is parked INSIDE that poll (the
+// reader blocks), the operator pauses — clearing the queue — and the poll
+// then completes. Its window was decoded for the timeline the Pause stopped:
+// queued, popAudio() never drains it while paused, and on resume it offsets
+// the worker's target by one slot (first resumed slot silent, its media
+// skipped). The queue must still be empty at the resume, and the audio must
+// resume exactly where it stopped.
+TEST(MediaTransports, AnAudioWindowDecodedAcrossAPauseIsNotQueuedAfterIt) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/pause-mid-poll.mp4"));
+  while (rig.nowMs() - rig.demandMs != 19 || rig.windowFirstMs.size() < 10) ASSERT_TRUE(rig.step());
+  for (int i = 0; i < 50 && rig.queuedAudio() < MediaTransports::kAudioQueueWindows; ++i) ASSERT_TRUE(rig.settle());
+  ASSERT_EQ(rig.queuedAudio(), MediaTransports::kAudioQueueWindows);
+  gate->block.store(true);
+  const size_t before = rig.windowFirstMs.size();
+  rig.tickWithoutWorker();  // the next grid tick pops a window: the worker has room and polls
+  ASSERT_EQ(rig.windowFirstMs.size(), before + 1) << "fixture: no grid tick ran";
+  ASSERT_TRUE(rig.waitFor([&] { return gate->blocked.load(); })) << "fixture: the worker never entered its audio poll";
+  const int lastHeard = rig.windowFirstMs.back();
+  ASSERT_GE(lastHeard, 0);
+  std::string reason;
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Pause, reason)) << reason;
+  gate->block.store(false);  // the poll completes after the Pause cleared the queue
+  ASSERT_TRUE(rig.settle());
+  for (int i = 0; i < 100; ++i) ASSERT_TRUE(rig.step());
+  const size_t queuedWhilePaused = rig.queuedAudio();
+  const size_t atResume = rig.windowFirstMs.size();
+  ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
+  ASSERT_TRUE(rig.settle());
+  for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step());
+  std::string after;
+  for (size_t i = atResume; i < rig.windowFirstMs.size() && i < atResume + 3; ++i) after += std::to_string(rig.windowFirstMs[i]) + " ";
+  std::fprintf(stderr, "[pause-mid-poll] queued while paused %zu; last heard %d; resumed windows %s\n",
+               queuedWhilePaused, lastHeard, after.c_str());
+  EXPECT_EQ(queuedWhilePaused, 0u) << "a window decoded across the Pause was queued after the Pause cleared the queue";
+  EXPECT_EQ(atResume, before + 1) << "audio was emitted while paused";
+  ASSERT_GT(rig.windowFirstMs.size(), atResume);
+  EXPECT_EQ(rig.windowFirstMs[atResume], lastHeard + 20) << "the first resumed slot was not the media where audio stopped";
 }
 
 // ---------------------------------------------------------------------------

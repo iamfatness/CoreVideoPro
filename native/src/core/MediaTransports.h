@@ -418,7 +418,11 @@ class MediaTransports final {
         if (decision->action == MediaTransportAction::OpenLive) entry->restartRequested = true;
         // popAudio() updates audioNextTime under this same lock, so it is the
         // slot after the last window emitted: where the heard audio stopped.
-        if (decision->action == MediaTransportAction::Pause)
+        // Only while the clock is RUNNING: a Pause that follows a Play the
+        // worker has not yet acted on finds the clock still frozen, nothing
+        // heard since the first Pause, and must keep that first stop point —
+        // recording the later slot would skip the gap between the presses.
+        if (decision->action == MediaTransportAction::Pause && !entry->clockFrozen)
           entry->pauseHeardThroughMs = entry->wantsAudio.load() && entry->audioEverProduced ? entry->audioNextTime : -1;
         if (decision->next != MediaTransportState::Live) entry->audio.clear();
         entry->wake = true;
@@ -730,7 +734,22 @@ class MediaTransports final {
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->video.dropQueued(); entry->audio.clear();
         }
-        const bool playing = request.playing;
+        bool playing = request.playing;
+        // A RESUME RE-CHECKS THE STATE UNDER THE LOCK. The request was read
+        // above; an operator Pause that lands between that read and this point
+        // (Play then Pause before this worker resumed) leaves the clip paused
+        // with its clock still frozen. Resuming here would unfreeze it for a
+        // clip nobody is playing, and any audio poll below would carry
+        // playing=true into the decoder's own clock. The stop point recorded
+        // by the FIRST Pause stays the anchor; the next Play resumes from it.
+        if (playing && haveSyncedPlaying && !syncedPlaying) {
+          std::lock_guard<std::mutex> lock(entry->mutex);
+          if (entry->clockFrozen && entry->state != MediaTransportState::Live &&
+              entry->state != MediaTransportState::Ended) {
+            playing = false;
+            request.playing = false;
+          }
+        }
         // PAUSE / RESUME (T1.2). Every transition is carried to the decoder's
         // clock, and the prepared frames are re-timed by exactly the paused
         // duration the decoder's epoch moves by. One decoder throughout.
@@ -882,7 +901,19 @@ class MediaTransports final {
               entry->lastDecodedAtNs = steadyNowNs();
             }
             for (auto& frame : video) entry->video.push(std::move(frame));
-            if (!audio.empty() && entry->audio.size() < kAudioQueueWindows && audioTarget >= entry->audioNextTime) {
+            // ONLY A CLIP STILL ROLLING TAKES THE WINDOW. The poll ran outside
+            // the lock; a Pause (or the Release grace, or a RestartCued) that
+            // cleared the queue meanwhile must not find a window decoded for
+            // the old timeline in it afterwards: popAudio() never drains a
+            // paused entry, and on resume that stale window offsets
+            // audioTarget by one slot — the first resumed slot plays silence
+            // and the media it was for is skipped. A stalled bed (Ended) still
+            // takes its recovery window.
+            const bool stillRolling = !entry->clockFrozen &&
+                ((entry->state == MediaTransportState::Live && entry->wantsAudio.load()) ||
+                 (entry->state == MediaTransportState::Ended && stalledBed));
+            if (stillRolling && !audio.empty() && entry->audio.size() < kAudioQueueWindows &&
+                audioTarget >= entry->audioNextTime) {
               entry->audioEverProduced = true;
               audio.front().timestampMs = audioTarget; entry->audio.push_back(std::move(audio.front()));
             }
