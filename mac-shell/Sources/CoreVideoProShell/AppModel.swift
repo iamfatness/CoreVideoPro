@@ -587,7 +587,7 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand() }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab) }
             if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
@@ -605,7 +605,7 @@ final class AppModel: ObservableObject {
         SceneDef(id: "pip", name: "Picture in picture", layout: "pip"),
     ]
     static var starterSceneIds: [String] { starterScenes.map(\.id) }
-    @Published var scenes: [SceneDef] = AppModel.starterScenes
+    @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { dropStaleConfirm() } }
     /// Starter ids the operator deleted (Windows RemovedCatalogSceneIds), persisted and
     /// cleared by restoreStarterScenes(). BOOKKEEPING ONLY on the Mac: Windows re-seeds its
     /// catalog every launch and needs the set to drop removed scenes again
@@ -613,7 +613,7 @@ final class AppModel: ObservableObject {
     /// starter stays deleted without it, and Restore keys on presence, as Windows does.
     // Nothing on the Mac reads this set yet (owner decision 2026-11-23: keep it Windows-shaped).
     @Published var removedStarterSceneIds: [String] = []
-    @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId) } }
+    @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId); dropStaleConfirm() } }
     @Published var previewSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != previewSceneId) } }
     @Published var mediaAssets: [MediaAsset] = []
     @Published var selectedAssetId = ""
@@ -4174,6 +4174,66 @@ final class AppModel: ObservableObject {
     @Published var studioLayoutEditing = false
     /// Windows CommandStatus for the Studio scene gestures (overlay, swap, duplicate).
     @Published var studioCommandStatus = ""
+
+    /// C18a: the one pending Remove confirm (MenuConfirm.swift draws it inside the window it was
+    /// asked in). Shell-only state: nothing is sent to the core until it is confirmed, so a core
+    /// respawn needs no re-arm.
+    @Published private(set) var pendingConfirm: PendingConfirm? { didSet { syncConfirmKeys() } }
+    private let confirmHotkeys = TransportHotkeyMonitor()
+    private var confirmEditToken: NSObjectProtocol?
+    /// C18a Edit… and Back: the one return point lives in the navigator; the audio surface pills are
+    /// model state so a jump can set them (the console window and the mixer pop-out each keep one).
+    lazy var editNavigator = EditNavigator(host: self)
+    @Published var audioSurface = AudioPane.initialSurface.surface
+    @Published var audioPopoutSurface = AudioPane.initialSurface.surface
+    /// True while the Audio Mixer pop-out is on screen (set by its root's appear and disappear).
+    @Published var mixerPopoutVisible = false
+    var mixerPopoutOpenForTesting: (() -> Bool)?
+    var bringMixerForwardForTesting: (() -> Void)?
+    /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
+    var menuDispatchForTesting: ((MenuAction) -> Void)?
+    /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
+    @Published var sceneRenameRequest: String?
+    func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
+
+    /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
+    /// the quit prompt). A text field taking focus cancels the confirm outright.
+    private func syncConfirmKeys() {
+        let active = ConfirmKeys.monitorShouldBeActive(pendingConfirm)
+        confirmHotkeys.setActive(active) { [weak self] nsEvent in
+            guard let self else { return false }
+            switch ConfirmKeys.decide(ConfirmKeys.event(from: nsEvent), hasPending: self.pendingConfirm != nil,
+                                      quitPromptShowing: self.quitPromptVisible || self.quitFinishing) {
+            case .confirm: self.confirmPending(); return true
+            case .cancel: self.cancelConfirm(); return true
+            case .ignore: return false
+            }
+        }
+        if active, confirmEditToken == nil {
+            confirmEditToken = NotificationCenter.default.addObserver(
+                forName: NSControl.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancelConfirm() }
+            }
+        } else if !active, let token = confirmEditToken {
+            NotificationCenter.default.removeObserver(token)
+            confirmEditToken = nil
+        }
+    }
+
+    /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
+    func dropStaleConfirm() {
+        guard let pending = pendingConfirm,
+              MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId)
+        else { return }
+        pendingConfirm = nil
+    }
+    func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
+    /// Clears the pending value first, then dispatches it once.
+    func confirmPending() {
+        guard let pending = pendingConfirm else { return }
+        pendingConfirm = nil
+        if let seam = menuDispatchForTesting { seam(pending.action) } else { dispatchMenu(pending.action, window: pending.window) }
+    }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused
     /// edit must leave this unchanged (nothing reached the wire).

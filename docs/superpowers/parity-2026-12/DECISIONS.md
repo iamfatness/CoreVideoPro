@@ -77,3 +77,13 @@ Ship the 28 actions as soon as #1285 is on main (stacking lower thirds until C8 
 ALLOW LAN (private-address) feeds on BOTH platforms (owner chose against the recommended refusal; this CHANGES WINDOWS and weakens the DNS-rebinding/SSRF rule — the spec must restate the protection: resolve once, pin and show the address, token only to the pinned address; get a security review before it ships). "Check Now" preview before enabling. Taken as recommended: own vetted Network.framework connection after a one-day spike; Data segment in the Graphics tab; token on this Mac only (no iCloud Keychain); one-line "reaches Program unreviewed" note on Live follow.
 
 ALL 17 SPECS APPROVED as of 2026-12-02 23:20.
+
+## 2026-12-03 (owner answers, morning)
+- 50 fps: leave it off on the Mac until a real 50 Hz Program clock exists (the render loop is fixed 60 Hz on both platforms). Windows defect to be filed.
+- File all follow-up defects as `backlog` issues.
+- Lid-close sleep test: not now; proceed on the measured battery-sleep result (Outcome A); lid-close check at release qualification.
+- Keep the Mac awake while work runs (renew the hold while agents/builds run, drop when idle).
+- Stream status word: "dropped N".
+- 10 -> 16 slot migration: confirmed as built.
+- Audition silent on Dante/AVB: acceptable for 1.0.0, dimmed with a sentence.
+- No capture hardware: capture proven by synthetic devices only; say so in release notes.
