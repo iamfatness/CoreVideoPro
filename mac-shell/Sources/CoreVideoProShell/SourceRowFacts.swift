@@ -173,7 +173,7 @@ struct SourceRowFactsProjection {
         var appliedGeneration: Int64 = 0
     }
 
-    private let slotIds: [Int]
+    let slotIds: [Int]
     private var refs: [Int: SourceSlotRef] = [:]
     private var zoomFrames: [Int: ZoomRowFrame] = [:]
     private var roster: ZoomRosterFact?
@@ -186,7 +186,7 @@ struct SourceRowFactsProjection {
     private var writers: [String: String] = [:]
     private var appliedCap: ZoomAppliedCap?
 
-    init(slotIds: [Int] = Array(1...10)) {
+    init(slotIds: [Int] = Array(1...ShowInputAssignmentLaw.slotCount)) {
         self.slotIds = slotIds
     }
 

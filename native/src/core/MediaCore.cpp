@@ -1541,6 +1541,10 @@ void updateAtomicMaximum(std::atomic<int64_t>& destination, int64_t value) {
 }
 }  // namespace
 
+void MediaCore::warmUpRenderUnlocked() {
+  if (modules_.compositor) modules_.compositor->warmUp();
+}
+
 void MediaCore::reportRenderWorkerStarted() {
   renderWorkerGeneration_.fetch_add(1, std::memory_order_relaxed);
   renderWorkerLastProgressNs_.store(0, std::memory_order_relaxed);

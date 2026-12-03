@@ -123,6 +123,7 @@ endif()
 add_library(corevideo_native
   src/core/BoundedAsyncLog.cpp
   src/core/DeliveryTrace.cpp
+  src/core/ProgramBufferSchedule.cpp
   src/core/LockHoldGuardrail.cpp
   src/graphics/GraphicsInstances.cpp
   src/graphics/GraphicsTemplate.cpp
@@ -210,6 +211,7 @@ if(APPLE)
     src/compositor/CoreTextOverlayRaster.mm
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
+    src/compositor/MetalProgramBuffer.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -220,6 +222,7 @@ if(APPLE)
     src/compositor/CoreTextOverlayRaster.mm
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
+    src/compositor/MetalProgramBuffer.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -1119,6 +1122,7 @@ if(BUILD_TESTING)
     tests/ProgramAudioDelayTest.cpp
     tests/GuestAvSyncTest.cpp
     tests/ProgramPlayoutTimelineTest.cpp
+    tests/ProgramBufferScheduleTest.cpp
     tests/TilesDecorationTest.cpp
     tests/D3DProgramBufferTest.cpp
     tests/D3DDecoupledExportTest.cpp
@@ -1190,6 +1194,13 @@ if(BUILD_TESTING)
     # with a malloc pass-through that counts only on a thread that arms it.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # MetalProgramBuffer (macOS Program buffer S3): real-device slots, GPU-completion
+    # readiness and scheduled delivery (ObjC++: the API takes id<MTLDevice>).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # The Metal compositor wired to it behind COREVIDEO_MAC_PROGRAM_BUFFER=1 (S3, part 2).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferAdapterTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferAdapterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Overlay raster contract (spec 7.1): the shared OverlayRasterContractCases.h on Metal.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterContractTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterContractTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -1339,6 +1350,19 @@ if(BUILD_TESTING)
     # and the macOS CI runner's paravirtual GPU has render ticks to 123.7 ms (see
     # the mac-show-drill note in ci.yml); it failed there on #1220. The drop
     # accounting itself stays in the main ctest (VcamTapCountsASkipWhenEveryBufferIsBusy).
+    # VcamTapPreparationNeverStallsTheRenderTick compares the max wall-clock cost of
+    # the 2-4 ticks between camera enable and first delivery with the max of 30 idle
+    # ticks plus 4 ms: a cost claim, not logic, that one VM scheduling hiccup fails
+    # (7.3 ms on #1291; main 1aded61a). Its property (preparation runs once, off the
+    # render thread, and no tick waits for it) stays in the main ctest, proven with
+    # the preparation held by a hook (VcamTapPreparationRunsOffTheRenderThread).
+    # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
+    # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
+    # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
+    # The two RealClockDelivers... cases are the Program buffer's only end-to-end
+    # runs on the production steady waiter, real clock and real GPU timing (buffer,
+    # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
+    # rules on a manual clock. A paravirtual GPU misses real 60 Hz deadlines.
     set(COREVIDEO_REALTIME_TEST_FILTER
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
@@ -1349,7 +1373,11 @@ if(BUILD_TESTING)
       ":AvfProgramTail.SubThresholdAudioSkewIsStillPadded"
       ":AvfProgramTail.AudioStalledBeforeStopIsPaddedWithSilenceNotCut"
       ":AvfProgramTail.IsoVideoStalledBeforeStopIsHeldToItsAudioEnd"
-      ":MetalCompositor.VcamTapDeliversEveryRenderedFrame")
+      ":MetalCompositor.VcamTapDeliversEveryRenderedFrame"
+      ":MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick"
+      ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap"
+      ":MetalProgramBuffer.RealClockDeliversOnSchedule"
+      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on
