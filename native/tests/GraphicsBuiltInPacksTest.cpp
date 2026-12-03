@@ -119,6 +119,17 @@ Json manifestWithId(const std::string& id) {
   document["templateId"] = id;
   return document;
 }
+// apply() reaches the same non-waiting registry calls. Retries only the named
+// busy reason, for 5 s. `make` must build a new request (new requestId) each
+// time: a reused id replays the cached busy result.
+bool applyWhenIdle(GraphicsInstances& state, const std::string& busy, const std::function<Json()>& make) {
+  bool accepted = false;
+  waitFor([&] {
+    accepted = state.apply(make());
+    return accepted || state.snapshot().get("lastResult")->getString("reason") != busy;
+  }, std::chrono::seconds(5));
+  return accepted;
+}
 }  // namespace
 
 TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) {
@@ -169,7 +180,9 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
   const size_t curated = GraphicsTemplate::curated().size();
   for (size_t i = 0; i <= 16 - curated; ++i) {
     const auto id = "imported-look-" + std::to_string(i);
-    ASSERT_TRUE(state.apply(request("graphics-template-install", {{"instanceId", "installer"}, {"manifest", Json(manifestWithId(id)).stringify()}})));
+    ASSERT_TRUE(applyWhenIdle(state, "template-import-busy", [&] {
+      return request("graphics-template-install", {{"instanceId", "installer"}, {"manifest", Json(manifestWithId(id)).stringify()}});
+    }));
     Json row;
     ASSERT_TRUE(waitFor([&] {
       state.observe({});
@@ -182,7 +195,9 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
     else EXPECT_EQ("template-library-capacity", row.getString("reason")) << row.stringify();
   }
   // The shell cannot remove one either.
-  EXPECT_FALSE(state.apply(request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}})));
+  EXPECT_FALSE(applyWhenIdle(state, "template-library-busy", [] {
+    return request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}});
+  }));
   EXPECT_EQ("template-built-in", state.snapshot().get("lastResult")->getString("reason"));
 }
 
