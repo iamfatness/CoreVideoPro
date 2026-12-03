@@ -376,15 +376,17 @@ enum SrtDestinationControlPolicy {
 }
 
 extension StreamDestinationsConfig {
-    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    /// Field by field: a missing key keeps its default. A key that is present with the wrong
+    /// type throws (review round 5): where the stream goes is never guessed; ShellPrefs.isUsable
+    /// then reports the file as damaged.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = StreamDestinationsConfig()
-        rtmpEnabled = c.lenient(.rtmpEnabled, d.rtmpEnabled); rtmpUrl = c.lenient(.rtmpUrl, d.rtmpUrl)
-        srtEnabled = c.lenient(.srtEnabled, d.srtEnabled); srtMode = c.lenient(.srtMode, d.srtMode)
-        srtHost = c.lenient(.srtHost, d.srtHost); srtPort = c.lenient(.srtPort, d.srtPort)
-        srtLatencyMs = c.lenient(.srtLatencyMs, d.srtLatencyMs); srtStreamId = c.lenient(.srtStreamId, d.srtStreamId)
-        srtKeyLength = c.lenient(.srtKeyLength, d.srtKeyLength); hlsEnabled = c.lenient(.hlsEnabled, d.hlsEnabled)
-        hlsPlaylistUrl = c.lenient(.hlsPlaylistUrl, d.hlsPlaylistUrl)
+        rtmpEnabled = try c.strict(.rtmpEnabled, d.rtmpEnabled); rtmpUrl = try c.strict(.rtmpUrl, d.rtmpUrl)
+        srtEnabled = try c.strict(.srtEnabled, d.srtEnabled); srtMode = try c.strict(.srtMode, d.srtMode)
+        srtHost = try c.strict(.srtHost, d.srtHost); srtPort = try c.strict(.srtPort, d.srtPort)
+        srtLatencyMs = try c.strict(.srtLatencyMs, d.srtLatencyMs); srtStreamId = try c.strict(.srtStreamId, d.srtStreamId)
+        srtKeyLength = try c.strict(.srtKeyLength, d.srtKeyLength); hlsEnabled = try c.strict(.hlsEnabled, d.hlsEnabled)
+        hlsPlaylistUrl = try c.strict(.hlsPlaylistUrl, d.hlsPlaylistUrl)
     }
 }

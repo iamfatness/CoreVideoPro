@@ -569,10 +569,10 @@ struct ShellPrefs: Codable, Equatable {
 }
 
 // Lenient leaf decoding for persisted settings: a key that is missing, or present with a
-// value this version cannot read, takes the default for that one field. A newer or older
-// file is never damage because of one nested key (review round 2, I-1). Structure (an
-// object where an object belongs, an array where an array belongs) is checked by
-// ShellPrefs.isUsable.
+// value this version cannot read, takes the default for that one field. Since review
+// rounds 4 and 5 this is ONLY for values that do not decide what goes on air or where:
+// names, and whole optional sections such as ndiOutput, overlays, automation, mastering
+// and the encoder profiles. Everything else uses `strict` (below).
 extension KeyedDecodingContainer {
     func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
         ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
@@ -582,12 +582,26 @@ extension KeyedDecodingContainer {
     }
 }
 
+// The scenes rule (controller ruling, review round 5): these decide which microphone a
+// camera gets, how a source is keyed and what a dropout shows. A present key with the wrong
+// type throws, the list fails and ShellPrefs.isUsable reports damage; a missing key (or
+// null) takes its default. Only the device's display name is lenient.
+extension KeyedDecodingContainer {
+    /// Missing or null = `fallback`; present with the wrong type throws.
+    func strict<T: Decodable>(_ key: Key, _ fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
+    }
+    func strict<T: Decodable>(_ key: Key) throws -> T? {
+        try decodeIfPresent(T.self, forKey: key)
+    }
+}
+
 extension CapturePairing {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = CapturePairing()
-        slotId = c.lenient(.slotId, d.slotId); audioDeviceId = c.lenient(.audioDeviceId, d.audioDeviceId)
-        audioDeviceName = c.lenient(.audioDeviceName, d.audioDeviceName); sourceKey = c.lenient(.sourceKey)
+        slotId = try c.strict(.slotId, d.slotId); audioDeviceId = try c.strict(.audioDeviceId, d.audioDeviceId)
+        audioDeviceName = c.lenient(.audioDeviceName, d.audioDeviceName); sourceKey = try c.strict(.sourceKey)
     }
 }
 
@@ -595,9 +609,9 @@ extension PersistedChromaKey {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PersistedChromaKey()
-        slotId = c.lenient(.slotId, d.slotId); colorHex = c.lenient(.colorHex, d.colorHex)
-        similarity = c.lenient(.similarity, d.similarity); smoothness = c.lenient(.smoothness, d.smoothness)
-        spill = c.lenient(.spill, d.spill); sourceKey = c.lenient(.sourceKey)
+        slotId = try c.strict(.slotId, d.slotId); colorHex = try c.strict(.colorHex, d.colorHex)
+        similarity = try c.strict(.similarity, d.similarity); smoothness = try c.strict(.smoothness, d.smoothness)
+        spill = try c.strict(.spill, d.spill); sourceKey = try c.strict(.sourceKey)
     }
 }
 
@@ -605,7 +619,7 @@ extension PersistedSlotPolicy {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PersistedSlotPolicy()
-        slotId = c.lenient(.slotId, d.slotId); dropoutPolicy = c.lenient(.dropoutPolicy, d.dropoutPolicy)
-        sourceKey = c.lenient(.sourceKey)
+        slotId = try c.strict(.slotId, d.slotId); dropoutPolicy = try c.strict(.dropoutPolicy, d.dropoutPolicy)
+        sourceKey = try c.strict(.sourceKey)
     }
 }
