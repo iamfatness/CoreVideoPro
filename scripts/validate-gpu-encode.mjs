@@ -609,12 +609,15 @@ let lastStageCounters = { coalescedFrames: null, framesPacerRejected: null, fram
                           droppedSyncs: null, retryCount: null };
 function printStageCounters(receivedFrames) {
   const show = (value) => (value === null || value === undefined ? "n/a" : String(value));
-  // Below the Program rate the wall pacer refuses frames on purpose, so the
-  // count there includes intended decimation; at the Program rate every
+  // pacerRejected counts only the WALL pacer's refusals. When the Program tick
+  // grid paces (GPU-direct on the Program clock, e.g. Metal) it stays 0: the
+  // grid's refusals are repeated ticks or intended decimation. On the wall
+  // pacer (raw path, an encoder timed by the destination fps) the count below
+  // the Program rate includes intended decimation; at the Program rate every
   // refusal is a frame that never reached the encoder.
   const decimationNote = TARGET_FPS < PROGRAM_FPS
-    ? `, includes intended decimation below the ${PROGRAM_FPS}fps Program rate`
-    : "";
+    ? `, wall pacer only; there it includes intended decimation below the ${PROGRAM_FPS}fps Program rate`
+    : ", wall pacer only";
   console.log(`stage counts  : framesSent=${show(lastStageCounters.framesSent)} ` +
               `received=${show(receivedFrames)} coalesced=${show(lastStageCounters.coalescedFrames)} ` +
               `pacerRejected=${show(lastStageCounters.framesPacerRejected)} ` +

@@ -540,7 +540,8 @@ using EncoderMaker = std::function<std::unique_ptr<GpuVideoEncoder>(std::shared_
 // `skipAt`/`skipped`: before rendered frame `skipAt`, the Program clock skips
 // that many slots (frame numbers stay contiguous; ticks and time do not).
 StreamRun runProgramStream(const std::string& tag, int fps, int64_t programFrames, int64_t skipAt,
-                           int64_t skipped, EncoderMaker maker = nullptr, bool jitter = true) {
+                           int64_t skipped, EncoderMaker maker = nullptr, bool jitter = true,
+                           std::function<double(int64_t)> senderClock = nullptr) {
   Rig rig(tag, "copy-stdin-to @DIR@/stdin.ts", 64, 0);
   auto log = std::make_shared<SubmitLog>();
   if (!maker) maker = [](std::shared_ptr<SubmitLog> l) { return std::make_unique<ProgramClockFakeEncoder>(std::move(l)); };
@@ -557,8 +558,9 @@ StreamRun runProgramStream(const std::string& tag, int fps, int64_t programFrame
     ProgramFrame frame = programFrame(kFirstProgramFrame + i);
     frame.programTick = kFirstProgramFrame + slot;
     const int64_t timeline = kTimelineBase100ns + slot * 10'000'000LL / 60;
-    const double elapsed = jitter ? jitteredWholeMs(slot)
-                                  : std::floor(5000.0 + static_cast<double>(slot) * 1000.0 / 60.0);
+    const double elapsed = senderClock ? senderClock(slot)
+                           : jitter ? jitteredWholeMs(slot)
+                                    : std::floor(5000.0 + static_cast<double>(slot) * 1000.0 / 60.0);
     frame.timelineTimestamp100ns = timeline;
     clock.observeProgramFrame(&frame, true);
     (void)rig.sender.sender->sync({"rtmp"}, &frame, elapsed, {rig.settings}, &pcm, 2, 48000);
@@ -636,14 +638,35 @@ TEST(OutputSenderAdapter, ASkippedProgramSlotIsAVideoGapNeverAnAvOffset) {
       << "audio " << run.audio.back() << " video " << run.video.back();
 }
 
-// Skips on a 60 fps destination keep the same law (the 60-on-60 wall pacer is
-// unchanged; only the timestamps know about the skipped slots). No tick jitter
-// here: that unchanged pacer rejects a tick more than 1 ms early.
+// Skips on a 60 fps destination keep the same law: only the timestamps know
+// about the skipped slots. (No tick jitter here; the jittered 60 fps case has
+// its own test above.)
 TEST(OutputSenderAdapter, ASkippedProgramSlotAtSixtyFpsStaysOnTheAudioClock) {
   const auto run = runProgramStream("skip60", 60, 600, 300, 30, nullptr, /*jitter=*/false);
   ASSERT_GE(run.video.size(), 590u);
   EXPECT_EQ(run.video.back(), (600 + 30 - 1) * 1500);
   EXPECT_LE(std::llabs(run.audio.back() - run.video.back()), 9000);
+}
+
+// Mac 1.0.0 measurement A: a 60 fps destination on the 60 Hz Program lost
+// 2-152 of 1800 pictures in 30 s, every one refused by the wall pacer. The
+// sender's clock is the video tick's arrival in whole ms: the Program slot plus
+// a varying render/wake-up delay. Here the FIRST tick is the late one (which
+// anchored the old pacer's grid on a late phase) and later ticks trail their
+// slots by 0-4 ms. The encoder stamps the Program tick, so the tick - not the
+// wall clock - decides: every Program frame is a picture, one tick apart.
+TEST(OutputSenderAdapter, ASixtyFpsDestinationOnTheSixtyHertzProgramLosesNoFrameUnderTickJitter) {
+  const auto senderClock = [](int64_t slot) {
+    static constexpr double kDelayMs[] = {0.3, 3.8, 1.2, 2.9, 0.1, 4.0, 2.2, 0.8, 3.3, 1.7, 0.5};
+    const double delay = slot == 0 ? 4.5 : kDelayMs[slot % 11];
+    return std::floor(5000.0 + static_cast<double>(slot) * 1000.0 / 60.0 + delay);
+  };
+  const auto run = runProgramStream("jitter60", 60, 600, -1, 0, nullptr, true, senderClock);
+  ASSERT_EQ(run.submittedFrameNumbers.size(), 600u) << "10 s of the 60 Hz Program at 60 fps";
+  ASSERT_GE(run.video.size(), 590u);
+  for (size_t i = 1; i < run.video.size(); ++i) ASSERT_EQ(run.video[i] - run.video[i - 1], 1500) << "picture " << i;
+  EXPECT_LE(std::llabs(run.audio.back() - run.video.back()), 9000)
+      << "audio " << run.audio.back() << " video " << run.video.back();
 }
 
 // An encoder that stamps pictures as frameNumber / destination fps (the Media

@@ -23,6 +23,7 @@
 #include "core/AvSyncClapProbe.h"
 #include "core/ZoomBusRoster.h"
 #include "core/LockHoldGuardrail.h"
+#include "core/CompositorPassStatsFormat.h"
 #include "core/RenderTickPhases.h"
 #include "core/ProgramPublishCoalescing.h"
 #include "core/Protocol.h"
@@ -72,6 +73,40 @@ namespace {
 // this thread, so command-lane and test ticks record nothing.
 using TickPhase = ::corevideo::core::RenderTickPhases::Phase;
 inline void markTickPhase(TickPhase phase) { ::corevideo::core::RenderTickPhases::markCurrent(phase); }
+// Task 9 (mac monitor-lock study §3): splits the inline `monitors` phase into
+// MonitorDetail timers. macOS only: Metal runs monitors inline under coreMutex,
+// D3D11 normally runs them on MonitorRenderWorker, and its rare inline fallback
+// must not change a Windows attribution line, so the timers compile out there.
+// Off the production render thread (no recorder installed) no clock is read.
+#if defined(__APPLE__)
+constexpr bool kRecordMonitorDetail = true;
+#else
+constexpr bool kRecordMonitorDetail = false;
+#endif
+using MonitorDetail = ::corevideo::core::RenderTickPhases::MonitorDetail;
+class MonitorDetailTimer {
+ public:
+  MonitorDetailTimer()
+      : active_(kRecordMonitorDetail && ::corevideo::core::RenderTickPhases::recordingMonitorDetail()) {
+    if (active_) last_ = std::chrono::steady_clock::now();
+  }
+  // Charges the time since the previous lap (or construction) to `detail`.
+  void lap(MonitorDetail detail) {
+    if (!active_) return;
+    const auto now = std::chrono::steady_clock::now();
+    ::corevideo::core::RenderTickPhases::addMonitorDetailCurrent(
+        detail, std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_).count());
+    last_ = now;
+  }
+  // Restarts the lap without charging anything (skips untimed work).
+  void restart() {
+    if (active_) last_ = std::chrono::steady_clock::now();
+  }
+
+ private:
+  bool active_;
+  std::chrono::steady_clock::time_point last_{};
+};
 // One frame-group engine call: on exit, charges the time since the previous
 // mark to `phase` and records how much of it was spent waiting for the
 // engine mutex on this thread.
@@ -6382,9 +6417,12 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   const bool multiviewDue = !multiviewStructureEmitted_ ||
                             (multiviewTickCounter_ % monitorDivisor) == 0;
   if (multiviewActive && multiviewDue) {
+    MonitorDetailTimer multiviewTimer;
     auto multiviewPlan = buildMultiviewRenderPlan(videoFrames);
     multiviewPlan.skipCpuReadback = true;
+    multiviewTimer.lap(MonitorDetail::MvPlan);
     lastProgramFrame_.multiviewSharedTexture = modules_.compositor->renderMultiview(multiviewPlan, videoFrames);
+    multiviewTimer.lap(MonitorDetail::MvRender);
     lastProgramFrame_.multiviewWidth = multiviewPlan.width;
     lastProgramFrame_.multiviewHeight = multiviewPlan.height;
     static bool loggedMultiview = false;
@@ -6398,8 +6436,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // Per-tile rects (geometry + role + tally + label) for the active layout mode.
     // buildMultiviewTiles derives the same cell geometry buildMultiviewRenderPlan
     // placed its layers into, plus the PGM/PVW cells for the pgmPvw modes.
+    multiviewTimer.restart();
     const std::string activeSpeakerId = tallySpeakerId();
     lastProgramFrame_.multiviewTiles = buildMultiviewTiles(activeSpeakerId);
+    multiviewTimer.lap(MonitorDetail::MvTiles);
     // Cache for the throttled ticks below.
     lastMultiviewTexture_ = lastProgramFrame_.multiviewSharedTexture;
     lastMultiviewTiles_ = lastProgramFrame_.multiviewTiles;
@@ -6448,6 +6488,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
                           (multiviewTickCounter_ % monitorDivisor) == (1u % monitorDivisor);
   if (previewActive && previewDue) {
     const auto previewStartTp = std::chrono::steady_clock::now();
+    MonitorDetailTimer previewTimer;
     auto previewPlan = buildPreviewCompositorRenderPlan(videoFrames);
     lastPreviewPlanLayerCount_ = static_cast<int>(previewPlan.layers.size());
     renderedPreviewSources_.publish(previewPlan);
@@ -6458,7 +6499,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       wall->applyLatest(previewPlan, previewTilesLayer_.layerId);
     }
     previewPlan.skipCpuReadback = true;
+    previewTimer.lap(MonitorDetail::PvPlan);
     lastProgramFrame_.previewSharedTexture = modules_.compositor->renderPreview(previewPlan, videoFrames);
+    previewTimer.lap(MonitorDetail::PvRender);
     lastProgramFrame_.previewWidth = previewPlan.width;
     lastProgramFrame_.previewHeight = previewPlan.height;
     static bool loggedPreview = false;
@@ -6516,11 +6559,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     const bool sheetDue = !sourceSheet_.active || (multiviewTickCounter_ % sheetDivisor) == (2u % sheetDivisor);
     if (sheetDue) {
       const auto sheetStartTp = std::chrono::steady_clock::now();
+      MonitorDetailTimer sheetTimer;
       auto sheetPlan = buildSourceSheetPlan(videoFrames);
       const auto texture = modules_.compositor->renderSourceSheet(sheetPlan, videoFrames);
       sourceSheet_.active = true;
       sourceSheet_.texture = texture;
       sourceSheet_.cells = sourceSheetCells(sheetPlan, videoFrames);
+      sheetTimer.lap(MonitorDetail::Sheet);
       const bool exported = texture.iosurfaceId != 0 || !texture.sharedHandleHex.empty();
       lastSourceSheetPassNs_ = exported
           ? std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6550,6 +6595,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // "uploads in the last ~2s window".
     static modules::CompositorSourceTexStats s_lastTexStats;
     const auto texStats = modules_.compositor->sourceTexStats();
+    // Task 9: GPU time + per-pass uploads, "" unless the compositor reports them (Metal).
+    char passStatsSuffix[160];
+    formatCompositorPassStatsSuffix(passStatsSuffix, sizeof(passStatsSuffix), texStats, s_lastTexStats);
     // s_stageIngestUs now holds only the ingest TAIL (still-media + ISO snapshot);
     // the tap/poll/merge sub-marks consumed the rest, so report their sum as the
     // stage total and break it out beside it.
@@ -6557,7 +6605,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
         s_stageIngestUs + s_subFetchUs + s_subStoreUs + s_subTapUs + s_subPollUs + s_subMergeUs;
     ::corevideo::core::nativeVerboseLogf("[render] stages avg-ms ingest=%.2f (fetch=%.2f store=%.2f rel=%.2f poll=%.2f merge=%.2f) "
                  "plan=%.2f program=%.2f multiview=%.2f preview=%.2f emit=%.2f"
-                 "  source-tex uploads=%lld hits=%lld creates=%lld scratch=%lld zerocopy=%lld\n",
+                 "  source-tex uploads=%lld hits=%lld creates=%lld scratch=%lld zerocopy=%lld%s\n",
                  ingestTotalUs / (s_stageTicks * 1000.0),
                  s_subFetchUs / (s_stageTicks * 1000.0), s_subStoreUs / (s_stageTicks * 1000.0),
                  s_subTapUs / (s_stageTicks * 1000.0), s_subPollUs / (s_stageTicks * 1000.0),
@@ -6569,7 +6617,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
                  static_cast<long long>(texStats.cacheHits - s_lastTexStats.cacheHits),
                  static_cast<long long>(texStats.textureCreates - s_lastTexStats.textureCreates),
                  static_cast<long long>(texStats.scratchUploads - s_lastTexStats.scratchUploads),
-                 static_cast<long long>(texStats.zeroCopyBinds - s_lastTexStats.zeroCopyBinds));
+                 static_cast<long long>(texStats.zeroCopyBinds - s_lastTexStats.zeroCopyBinds),
+                 passStatsSuffix);
     s_lastTexStats = texStats;
     s_stageIngestUs = s_stagePlanUs = s_stageProgramUs = s_stageMultiviewUs = s_stagePreviewUs = 0;
     s_stageEmitUs = 0;

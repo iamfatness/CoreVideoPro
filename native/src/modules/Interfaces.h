@@ -1022,9 +1022,12 @@ struct OutputSender {
   int64_t lastFrameNumber = 0;
   int64_t framesSent = 0;
   // Program frames the wall-clock video pacer (RtmpVideoFramePacer) refused in
-  // this run. Diagnostic only: below the Program rate it includes intended
-  // decimation; at the Program rate every count is a frame that never reached
-  // the encoder. Reset wherever framesSent is.
+  // this run. Counted only while the wall pacer paces (chooseStreamVideoPacing
+  // == WallClock); on the Program tick grid it stays 0, since that grid's
+  // refusals are repeated ticks or intended decimation, not lost pictures.
+  // Diagnostic only: below the Program rate it includes intended decimation;
+  // at the Program rate every count is a frame that never reached the
+  // encoder. Reset wherever framesSent is.
   int64_t framesPacerRejected = 0;
   int retryCount = 0;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
@@ -1288,6 +1291,14 @@ struct CompositorSourceTexStats {
   uint64_t textureCreates = 0;  // per-source GPU texture set (re)creations
   uint64_t scratchUploads = 0;  // legacy shared-scratch uploads (frames with no stable source id)
   uint64_t zeroCopyBinds = 0;   // native GPU images wrapped as a texture with NO upload (Metal IOSurface, N4)
+  // Task 9 instrumentation (Metal only). D3D11 leaves passTimingsReported false
+  // and the `[render] stages` line prints none of these, so it is unchanged.
+  bool passTimingsReported = false;
+  std::array<uint64_t, 4> uploadsByPass{};  // cachedUploads split: program, multiview, preview, source sheet
+  uint64_t gpuProgramNs = 0;          // sum of GPUEndTime - GPUStartTime, Program command buffers
+  uint64_t gpuProgramBuffers = 0;     // Program command buffers measured
+  uint64_t gpuMultiviewNs = 0;        // the same for multiview command buffers
+  uint64_t gpuMultiviewBuffers = 0;
 };
 
 // One immutable monitor job. Geometry/tally and pixels travel together; a late

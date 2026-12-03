@@ -966,17 +966,23 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // 4K input pipe (the 2026-07-14 live freeze reproduced at 42 frames/0.84 s).
     activeStage_.store("audio-enqueue", std::memory_order_relaxed);
     writeAudioToFfmpeg();
-    // A destination slower than the encoder's Program tick rate takes its
-    // pictures from the tick grid; otherwise (a destination at the Program rate,
-    // the raw path, an encoder timed by the destination fps) the wall pacer.
+    // When the encoder stamps the Program tick (GPU-direct on the Program
+    // clock), the tick grid picks the pictures - below the Program rate one per
+    // destination period, at it every new tick. Otherwise (the raw path, a
+    // frame with no Program tick, an encoder timed by the destination fps) the
+    // wall pacer. See chooseStreamVideoPacing.
     const int tickRate = streamTickRate();
-    const bool useTickGrid = useGpuDirect_ && tickRate > configuredFps_;
+    const bool useTickGrid =
+        chooseStreamVideoPacing(useGpuDirect_, tickRate, configuredFps_, frame->programTick > 0) ==
+        StreamVideoPacing::ProgramTicks;
     const bool due = useTickGrid
         ? programCadence_.shouldEncode(programClockTick(*frame), tickRate, configuredFps_)
         : videoFramePacer_.shouldWrite(elapsedMs, configuredFps_);
     if (!due) {
-      // Count wall-pacer refusals only: the tick grid's skips are the intended
-      // decimation for a destination slower than Program.
+      // Count wall-pacer refusals only: a new picture the wall pacer turned
+      // away. The tick grid's refusals are a repeated tick (no new picture) or
+      // the intended one-per-period decimation below the Program rate, so they
+      // are not lost pictures.
       if (!useTickGrid) ++sender_.framesPacerRejected;
       sender_.status = hasWrittenVideo_ ? "live" : "starting";
       sender_.warning.clear();

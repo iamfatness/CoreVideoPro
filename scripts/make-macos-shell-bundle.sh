@@ -43,8 +43,9 @@
 # embedded, the extension on macos-camera-extension.entitlements and the shell
 # on macos-shell-sysext.entitlements.
 #
-# Versioning: CFBundleShortVersionString = package.json "version" (the one
-# product version); CFBundleVersion = monotonically increasing build number.
+# Versioning: CFBundleShortVersionString = scripts/macos-version.sh
+# (COREVIDEO_RELEASE_VERSION, else package.json "version"); CFBundleVersion =
+# monotonically increasing build number.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NOTARIZE_PROFILE=""
@@ -84,9 +85,7 @@ if [ "$SIGN_ID" != "-" ]; then
     verify_profile "$APP_PROFILE" "42394L3353.us.iamfatness.corevideopro.shell" 0 || exit 2
     verify_profile "$CAMERA_PROFILE" "42394L3353.$EXT_ID" 0 || exit 2
 fi
-VERSION="$(node -p "require('./package.json').version" 2>/dev/null || true)"
-[ -n "$VERSION" ] || VERSION="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' package.json | head -1)"
-[ -n "$VERSION" ] || { echo "error: no version in package.json" >&2; exit 2; }
+VERSION="$(scripts/macos-version.sh)"
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}"
 case "$BUILD_NUMBER" in ''|*[!0-9]*) echo "error: build number '$BUILD_NUMBER' is not an integer" >&2; exit 2 ;; esac
 EXT_VERSION="$(scripts/camera-extension-version.sh version)" \

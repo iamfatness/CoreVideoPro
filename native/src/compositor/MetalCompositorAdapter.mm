@@ -1,4 +1,5 @@
 #include "core/BoundedAsyncLog.h"
+#include "core/RenderTickPhases.h"
 #include "compositor/TilesDecorationParams.h"
 // Metal GPU compositor adapter — the macOS twin of D3D11CompositorAdapter.
 //
@@ -111,6 +112,9 @@ uint32_t previewPixelSignature(const ProgramFramePreviewPixels& preview) {
 }
 
 class MetalCompositor final : public ICompositor {
+  // Task 9 instrumentation: the pass a compositor cost is charged to.
+  using MonitorPass = core::RenderTickPhases::MonitorPass;
+
  public:
   ~MetalCompositor() override {
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
@@ -188,6 +192,7 @@ class MetalCompositor final : public ICompositor {
     // Facts (draw-submitted, composition-eligible, ready, subject draws) are
     // collected on the PROGRAM pass only, as on Windows.
     traceFrame_ = &frame;
+    currentPass_ = MonitorPass::Program;
     renderPassInto(program_, deterministicPlan, frames, /*waitForCompletion=*/fullTick);
     traceFrame_ = nullptr;
     // Same frame warnings as D3D11CompositorAdapter::render: an overlay still
@@ -275,7 +280,15 @@ class MetalCompositor final : public ICompositor {
   bool supportsEncoderTextureExport() const override { return true; }
   std::int64_t encoderExportShedFrames() const override { return encShed_.load(std::memory_order_acquire); }
 
-  CompositorSourceTexStats sourceTexStats() const override { return stats_; }
+  CompositorSourceTexStats sourceTexStats() const override {
+    CompositorSourceTexStats stats = stats_;
+    stats.passTimingsReported = true;
+    stats.gpuProgramNs = gpuPassTimes_->programNs.load(std::memory_order_relaxed);
+    stats.gpuProgramBuffers = gpuPassTimes_->programBuffers.load(std::memory_order_relaxed);
+    stats.gpuMultiviewNs = gpuPassTimes_->multiviewNs.load(std::memory_order_relaxed);
+    stats.gpuMultiviewBuffers = gpuPassTimes_->multiviewBuffers.load(std::memory_order_relaxed);
+    return stats;
+  }
 
   bool wantsFullProgramReadbackForRecording() const override { return true; }
 
@@ -315,7 +328,7 @@ class MetalCompositor final : public ICompositor {
   // so the draw helpers and the next render() are unaffected.
   ProgramFrameSharedTexture renderMultiview(const CompositorRenderPlan& renderPlan,
                                             const std::vector<VideoFrame>& frames) override {
-    return renderSecondaryPass(multiview_, renderPlan, frames);
+    return renderSecondaryPass(multiview_, renderPlan, frames, /*waitForCompletion=*/true, MonitorPass::Multiview);
   }
 
   // Private per-source grade previews and scopes (grading Phase 2, G5/G6): delegated whole to
@@ -338,7 +351,7 @@ class MetalCompositor final : public ICompositor {
   // texture, identical machinery to renderMultiview.
   ProgramFrameSharedTexture renderPreview(const CompositorRenderPlan& renderPlan,
                                           const std::vector<VideoFrame>& frames) override {
-    return renderSecondaryPass(preview_, renderPlan, frames);
+    return renderSecondaryPass(preview_, renderPlan, frames, /*waitForCompletion=*/true, MonitorPass::Preview);
   }
 
   // Sources Phase 2 (S6): the source sheet into its own IOSurface. Not waited: like the
@@ -346,7 +359,7 @@ class MetalCompositor final : public ICompositor {
   // render thread on the GPU.
   ProgramFrameSharedTexture renderSourceSheet(const CompositorRenderPlan& renderPlan,
                                               const std::vector<VideoFrame>& frames) override {
-    return renderSecondaryPass(sourceSheet_, renderPlan, frames, /*waitForCompletion=*/false);
+    return renderSecondaryPass(sourceSheet_, renderPlan, frames, /*waitForCompletion=*/false, MonitorPass::Sheet);
   }
 
  private:
@@ -1070,6 +1083,15 @@ class MetalCompositor final : public ICompositor {
                       const CompositorRenderPlan& deterministicPlan,
                       const std::vector<VideoFrame>& frames,
                       bool waitForCompletion) {
+    // Task 9 instrumentation: upload / inflight-wait / gpu-wait / encode for
+    // this pass, charged to the render thread's installed tick. Off that
+    // thread (tests, command lane) no clock is read.
+    const bool timed = core::RenderTickPhases::recordingMonitorDetail();
+    const auto passStart = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    passUploadNs_ = 0;
+    std::int64_t inflightWaitNs = 0;
+    std::int64_t gpuWaitNs = 0;
+    const MonitorPass passKind = currentPass_;
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
       // Leases every zero-copy surface this pass samples until the GPU is done.
@@ -1099,24 +1121,54 @@ class MetalCompositor final : public ICompositor {
       // thousands of buffers (observed: first request answered, all later
       // ones starved). Acquire one of 3 in-flight slots before commit; the
       // completion handler releases it.
+      const auto inflightStart = timed ? std::chrono::steady_clock::now() : passStart;
       dispatch_semaphore_wait(inflight_, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+      if (timed) inflightWaitNs = nanosSince(inflightStart);
       dispatch_semaphore_t inflight = inflight_;
-      [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+      // GPU truth for the Program and multiview buffers (Task 9): the GPU's
+      // own start/end stamps, summed for the [render] stages window average.
+      std::shared_ptr<GpuPassTimes> gpuTimes =
+          (passKind == MonitorPass::Program || passKind == MonitorPass::Multiview) ? gpuPassTimes_ : nullptr;
+      const bool multiviewPass = passKind == MonitorPass::Multiview;
+      [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         dispatch_semaphore_signal(inflight);
+        if (gpuTimes) {
+          const double seconds = completed.GPUEndTime - completed.GPUStartTime;
+          const auto ns = seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0;
+          (multiviewPass ? gpuTimes->multiviewNs : gpuTimes->programNs).fetch_add(ns, std::memory_order_relaxed);
+          (multiviewPass ? gpuTimes->multiviewBuffers : gpuTimes->programBuffers)
+              .fetch_add(1, std::memory_order_relaxed);
+        }
       }];
       [commandBuffer commit];
       // Block fully only when the caller needs completed pixels (CPU
       // readbacks / secondary-surface consumers).
       if (waitForCompletion) {
+        const auto gpuWaitStart = timed ? std::chrono::steady_clock::now() : passStart;
         [commandBuffer waitUntilCompleted];
+        if (timed) gpuWaitNs = nanosSince(gpuWaitStart);
       }
     }
+    if (timed) {
+      using Detail = core::RenderTickPhases::MonitorDetail;
+      const auto totalNs = nanosSince(passStart);
+      core::RenderTickPhases::addMonitorDetailCurrent(Detail::Upload, passUploadNs_, passKind);
+      core::RenderTickPhases::addMonitorDetailCurrent(Detail::InflightWait, inflightWaitNs, passKind);
+      core::RenderTickPhases::addMonitorDetailCurrent(Detail::GpuWait, gpuWaitNs, passKind);
+      core::RenderTickPhases::addMonitorDetailCurrent(
+          Detail::Encode, totalNs - passUploadNs_ - inflightWaitNs - gpuWaitNs, passKind);
+    }
+  }
+
+  static std::int64_t nanosSince(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
   }
 
   ProgramFrameSharedTexture renderSecondaryPass(PassTarget& target,
                                                 const CompositorRenderPlan& renderPlan,
                                                 const std::vector<VideoFrame>& frames,
-                                                bool waitForCompletion = true) {
+                                                bool waitForCompletion,
+                                                MonitorPass pass) {
     ProgramFrameSharedTexture out;
     if (!ensurePipeline()) {
       return out;
@@ -1134,7 +1186,9 @@ class MetalCompositor final : public ICompositor {
     targetHeight_ = target.height;
     // Monitor passes share the raster (and its cache) but report nothing.
     overlayRaster_.beginFrame();
+    currentPass_ = pass;
     renderPassInto(target, deterministicPlan, frames, waitForCompletion);
+    currentPass_ = MonitorPass::Program;
     overlayRaster_.beginFrame();
     targetWidth_ = savedWidth;
     targetHeight_ = savedHeight;
@@ -1470,6 +1524,8 @@ class MetalCompositor final : public ICompositor {
       ++stats_.cacheHits;
       return &tex;
     }
+    const bool timed = core::RenderTickPhases::recordingMonitorDetail();
+    const auto uploadStart = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (isI420) {
       const uint8_t* yPlane = frame.i420->data();
       const uint8_t* uPlane = yPlane + static_cast<size_t>(width) * static_cast<size_t>(height);
@@ -1483,6 +1539,14 @@ class MetalCompositor final : public ICompositor {
     }
     tex.frameId = frame.frameId;
     ++stats_.cachedUploads;
+    // Charged to the pass that paid (the cache is per adapter, so the first
+    // pass to draw a new frame uploads it). Program is index 0.
+    ++stats_.uploadsByPass[static_cast<size_t>(currentPass_) - 1];
+    if (timed) {
+      passUploadNs_ += nanosSince(uploadStart);
+      core::RenderTickPhases::addMonitorDetailCurrent(core::RenderTickPhases::MonitorDetail::UploadCount, 1,
+                                                      currentPass_);
+    }
     return &tex;
   }
 
@@ -2057,6 +2121,18 @@ class MetalCompositor final : public ICompositor {
   std::unordered_map<std::string, SourceTex> sourceTextures_;
   std::unique_ptr<MetalGradePreview> gradePreview_ = MetalGradePreview::create();
   CompositorSourceTexStats stats_;
+  // Task 9 instrumentation. The pass renderPassInto is drawing (tags uploads
+  // and per-pass detail), the current pass's upload time, and the GPU time the
+  // completed handlers record (shared: a handler can outlive a pass).
+  MonitorPass currentPass_ = MonitorPass::Program;
+  std::int64_t passUploadNs_ = 0;
+  struct GpuPassTimes {
+    std::atomic<uint64_t> programNs{0};
+    std::atomic<uint64_t> programBuffers{0};
+    std::atomic<uint64_t> multiviewNs{0};
+    std::atomic<uint64_t> multiviewBuffers{0};
+  };
+  std::shared_ptr<GpuPassTimes> gpuPassTimes_ = std::make_shared<GpuPassTimes>();
   // Previous ready raster per holdLastRaster layer (bridged texture pointer
   // kept alive by the raster lease stored beside it).
   compositor::OverlayRasterRetention<const void> retainedOverlayRasters_;
