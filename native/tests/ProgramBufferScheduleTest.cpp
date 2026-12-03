@@ -285,3 +285,105 @@ TEST(ProgramBufferSchedule, AReadyTargetDueDuringSleepIsNotDelivered) {
   EXPECT_EQ(c.delivered, 0u); EXPECT_EQ(c.underruns, 1u);
   EXPECT_EQ(c.misses[r(ProgramMissReason::HostSleep)], 1u); EXPECT_EQ(c.overflows, 1u);
 }
+TEST(ProgramBufferSchedule, MissRecordsNeverNameTheDeliveredSlot) {
+  // Slot 0 admitted but never submitted, slot 1 never produced, slot 2 Ready and delivered.
+  ProgramBufferSchedule s(3, 8);
+  (void)s.admit(0, 1000);
+  readyAt(s, 2, 1);
+  const auto d = s.decide(s.slotDeadlineNs(2), 1);
+  ASSERT_EQ(d.kind, K::Deliver); EXPECT_EQ(d.slot, 2);
+  const auto c = s.counters();
+  ASSERT_TRUE(c.anyMiss);
+  EXPECT_EQ(c.firstMiss.slot, 0); EXPECT_EQ(c.firstMiss.reason, ProgramMissReason::GpuLate);
+  EXPECT_EQ(c.firstMiss.deadlineNs, s.slotDeadlineNs(0));
+  EXPECT_EQ(c.latestMiss.slot, 1); EXPECT_EQ(c.latestMiss.reason, ProgramMissReason::NeverProduced);
+  EXPECT_EQ(c.latestMiss.deadlineNs, s.slotDeadlineNs(1));
+  EXPECT_EQ(c.latestMiss.observedNs, s.slotDeadlineNs(2));
+}
+TEST(ProgramBufferSchedule, LatestMissOfAMissedTargetCarriesTheDecisionReason) {
+  ProgramBufferSchedule s(3, 8);
+  const auto t = s.admit(1, 1000).ticket;  // timeline starts at slot 1
+  s.submitted(t, 9, 0);
+  readyAt(s, 2, 1);
+  // Late wake straight to slot 3: slot 1 CompletionPending, slot 2 PublicationLate, slot 3 NeverProduced.
+  const auto d = s.decide(s.slotDeadlineNs(3), 9);
+  ASSERT_EQ(d.kind, K::Miss); EXPECT_EQ(d.slot, 3);
+  const auto c = s.counters();
+  EXPECT_EQ(c.firstMiss.slot, 1); EXPECT_EQ(c.firstMiss.reason, ProgramMissReason::CompletionPending);
+  EXPECT_EQ(c.latestMiss.slot, 3); EXPECT_EQ(c.latestMiss.reason, d.reason);
+  EXPECT_EQ(d.reason, ProgramMissReason::NeverProduced);
+}
+TEST(ProgramBufferSchedule, SleepMissRecordsNameTheSleptSlots) {
+  ProgramBufferSchedule s(3, 8);
+  readyAt(s, 0, 1);
+  const auto first = s.decide(50'001'000, 1);
+  ASSERT_EQ(first.kind, K::Deliver); s.release(first.ticket, ProgramLeaseKind::Delivered);
+  s.relabelHostSleep(60'000'000, 150'000'000);  // slots 1..5
+  readyAt(s, 6, 2);
+  const auto d = s.decide(150'001'000, 2);
+  ASSERT_EQ(d.kind, K::Deliver); EXPECT_EQ(d.slot, 6);
+  const auto c = s.counters();
+  EXPECT_EQ(c.firstMiss.slot, 1); EXPECT_EQ(c.firstMiss.reason, ProgramMissReason::HostSleep);
+  EXPECT_EQ(c.latestMiss.slot, 5); EXPECT_EQ(c.latestMiss.reason, ProgramMissReason::HostSleep);
+}
+TEST(ProgramBufferSchedule, AnAdmittedTicketStaysHeldUntilSubmittedOrAbandoned) {
+  // Ruling R-buf2 (Windows parity: a Writing slot is never freed): the renderer may
+  // still be writing an admitted ticket's surface after its slot was decided.
+  ProgramBufferSchedule s(3, 4);
+  const auto a = s.admit(0, 1000).ticket;
+  const auto d = s.decide(s.slotDeadlineNs(0), 0);
+  ASSERT_EQ(d.kind, K::Miss); EXPECT_EQ(d.reason, ProgramMissReason::GpuLate);
+  EXPECT_FALSE(s.isFree(a.index));
+  EXPECT_EQ(s.counters().occupancy, 1);
+  for (int64_t slot = 1; slot <= 3; ++slot) {
+    const auto adm = s.admit(slot, 1000);
+    ASSERT_EQ(adm.refusal, ProgramAdmitRefusal::None);
+    EXPECT_NE(adm.ticket.index, a.index);
+  }
+  EXPECT_EQ(s.admit(4, 1000).refusal, ProgramAdmitRefusal::NoCapacity);  // index a is still held
+  // A late submit keeps it held until the GPU finishes, and counts as a late completion.
+  s.submitted(a, 1, 0);
+  EXPECT_FALSE(s.isFree(a.index));
+  s.gpuCompleted(a, 1, true);
+  EXPECT_TRUE(s.isFree(a.index));
+  EXPECT_EQ(s.counters().lateGpuCompletions, 1u);
+  EXPECT_EQ(s.counters().overflows, 2u);  // the missed slot 0 once, the NoCapacity refusal once
+  // Abandon releases a decided, never-submitted ticket immediately.
+  ProgramBufferSchedule s2(3, 4);
+  const auto b = s2.admit(0, 1000).ticket;
+  (void)s2.decide(s2.slotDeadlineNs(0), 0);
+  EXPECT_FALSE(s2.isFree(b.index));
+  s2.abandon(b);
+  EXPECT_TRUE(s2.isFree(b.index));
+}
+TEST(ProgramBufferSchedule, ARefusedSlotAdmittedOnRetryAndAbandonedIsNeverProduced) {
+  ProgramBufferSchedule s(3, 4);
+  ProgramTicket t[4];
+  for (int i = 0; i < 4; ++i) { t[i] = s.admit(i, 1000).ticket; s.submitted(t[i], i + 1, 0); }
+  EXPECT_EQ(s.admit(4, 1000).refusal, ProgramAdmitRefusal::NoCapacity);
+  s.abandon(t[3]); s.gpuCompleted(t[3], 0, true);
+  const auto retry = s.admit(4, 1000);
+  ASSERT_EQ(retry.refusal, ProgramAdmitRefusal::None);
+  s.abandon(retry.ticket);
+  const auto d = s.decide(s.slotDeadlineNs(4), 0);
+  ASSERT_EQ(d.kind, K::Miss); EXPECT_EQ(d.reason, ProgramMissReason::NeverProduced);
+  const auto c = s.counters();
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NoCapacity)], 0u);
+  EXPECT_EQ(c.misses[r(ProgramMissReason::NeverProduced)], 2u);  // abandoned slot 3 and slot 4
+  EXPECT_EQ(c.misses[r(ProgramMissReason::GpuLate)], 3u);
+  EXPECT_EQ(c.underruns, 5u);
+}
+TEST(ProgramBufferSchedule, ADuplicateRefusedSlotTakesItsMostRecentReason) {
+  // The same slot is refused twice: GenerationChange first, NoCapacity later. The later
+  // refusal is the one that describes why the slot was finally not produced.
+  ProgramBufferSchedule s(3, 4);
+  readyAt(s, 0, 1);
+  s.refuse(5, ProgramAdmitRefusal::GenerationChange);
+  for (int i = 1; i <= 3; ++i) ASSERT_EQ(s.admit(i, 1000).refusal, ProgramAdmitRefusal::None);
+  EXPECT_EQ(s.admit(5, 1000).refusal, ProgramAdmitRefusal::NoCapacity);
+  const auto d = s.decide(s.slotDeadlineNs(5), 0);
+  ASSERT_EQ(d.kind, K::Miss); EXPECT_EQ(d.slot, 5);
+  EXPECT_EQ(d.reason, ProgramMissReason::NoCapacity);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::NoCapacity)], 1u);
+  EXPECT_EQ(s.counters().misses[r(ProgramMissReason::GenerationChange)], 0u);
+}

@@ -37,7 +37,13 @@ void ProgramBufferSchedule::refuseAdmission(ProgramAdmitRefusal reason, bool ove
   if (overflow) ++counters_.overflows;
 }
 
+void ProgramBufferSchedule::forgetRefusedSlot(std::int64_t slot) {
+  for (auto& entry : refused_)
+    if (entry.slot == slot) entry.slot = -1;
+}
+
 void ProgramBufferSchedule::rememberRefusedSlot(std::int64_t slot, ProgramMissReason reason) {
+  forgetRefusedSlot(slot);  // at most one entry per slot: the most recent refusal wins
   refused_[static_cast<std::size_t>(refusedHead_)] = RefusedSlot{slot, reason};
   refusedHead_ = (refusedHead_ + 1) % capacity_;
 }
@@ -76,6 +82,7 @@ ProgramAdmission ProgramBufferSchedule::admit(std::int64_t productionSlot, std::
   ticket.revision = revision;
   ticket.slot = productionSlot;
   lastAdmittedSlot_ = productionSlot;
+  forgetRefusedSlot(productionSlot);  // the slot now has a ticket; its fate is the ticket's
   ++counters_.admitted;
   ++counters_.occupancy;
   out.ticket = ProgramTicket{chosen, revision, productionSlot};
@@ -86,8 +93,14 @@ ProgramAdmission ProgramBufferSchedule::admit(std::int64_t productionSlot, std::
 void ProgramBufferSchedule::submitted(const ProgramTicket& t, std::uint64_t gpuSignalValue,
                                       std::int64_t /*submittedNs*/) {
   auto* ticket = lookup(t);
-  if (!ticket || ticket->state != State::Admitted) return;
-  ticket->state = State::Submitted;
+  if (!ticket || ticket->wasSubmitted || ticket->abandoned) return;
+  if (ticket->state == State::Admitted) {
+    ticket->state = State::Submitted;
+  } else if (ticket->state != State::Terminal) {
+    return;
+  }
+  // A Terminal ticket here was decided while Admitted: it stays Terminal and is
+  // released once this late GPU work completes.
   ticket->signal = gpuSignalValue;
   ticket->wasSubmitted = true;
   ++counters_.submitted;
@@ -119,7 +132,12 @@ void ProgramBufferSchedule::abandon(const ProgramTicket& t) {
   if (!ticket) return;
   switch (ticket->state) {
     case State::Admitted: case State::Submitted: case State::GpuComplete: case State::Ready:
+      ticket->abandoned = true;
       ticket->state = State::Terminal;  // its slot will count NeverProduced
+      tryFree(*ticket);
+      break;
+    case State::Terminal:  // decided while Admitted: the renderer gives the surface back
+      ticket->abandoned = true;
       tryFree(*ticket);
       break;
     default:
@@ -129,6 +147,8 @@ void ProgramBufferSchedule::abandon(const ProgramTicket& t) {
 
 void ProgramBufferSchedule::tryFree(Ticket& ticket) {
   if (ticket.state != State::Terminal) return;
+  // Never submitted and never abandoned: the renderer may still be writing it.
+  if (!ticket.wasSubmitted && !ticket.abandoned) return;
   if (ticket.wasSubmitted && !ticket.gpuDone) return;
   for (const auto lease : ticket.leases)
     if (lease > 0) return;
@@ -172,20 +192,20 @@ void ProgramBufferSchedule::relabelHostSleep(std::int64_t fromNs, std::int64_t t
 
 void ProgramBufferSchedule::countUnskippedHostSleep(std::int64_t slots) {
   if (!timeline_ || stopped_ || slots <= 0) return;
-  recordMiss(-1, 0, ProgramMissReason::HostSleep, static_cast<std::uint64_t>(slots));
+  counters_.misses[idx(ProgramMissReason::HostSleep)] += static_cast<std::uint64_t>(slots);
+  // No slot was skipped on the timeline, so the record names no slot.
+  noteMissRecords(ProgramMissRecord{-1, 0, 0, ProgramMissReason::HostSleep},
+                  ProgramMissRecord{-1, 0, 0, ProgramMissReason::HostSleep});
   counters_.underruns += static_cast<std::uint64_t>(slots);
 }
 
-void ProgramBufferSchedule::recordMiss(std::int64_t slot, std::int64_t nowNs,
-                                       ProgramMissReason reason, std::uint64_t count) {
-  if (count == 0) return;
-  counters_.misses[idx(reason)] += count;
-  ProgramMissRecord record{slot, slot >= 0 && timeline_ ? timeline_->deadlineNs(slot) : 0, nowNs, reason};
+void ProgramBufferSchedule::noteMissRecords(const ProgramMissRecord& lowest,
+                                            const ProgramMissRecord& highest) {
   if (!counters_.anyMiss) {
     counters_.anyMiss = true;
-    counters_.firstMiss = record;
+    counters_.firstMiss = lowest;
   }
-  counters_.latestMiss = record;
+  counters_.latestMiss = highest;
 }
 
 ProgramMissReason ProgramBufferSchedule::ticketMissReason(const Ticket& ticket,
@@ -257,6 +277,17 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
   const bool deliver = targetTicket && targetTicket->state == State::Ready && !inSleep(target);
   const std::uint64_t totalMissed = static_cast<std::uint64_t>(due->skippedSlots) + (deliver ? 0 : 1);
 
+  // Every missed slot is attributed exactly once. The lowest and highest missed
+  // slots of this decide become firstMiss/latestMiss, so a delivered slot is never
+  // named as missed and a missed target's record carries the decision's reason.
+  std::int64_t lowSlot = -1, highSlot = -1;
+  ProgramMissReason lowReason = ProgramMissReason::NeverProduced, highReason = lowReason;
+  const auto note = [&](std::int64_t slot, ProgramMissReason reason) {
+    if (lowSlot < 0 || slot < lowSlot) { lowSlot = slot; lowReason = reason; }
+    if (highSlot < 0 || slot > highSlot) { highSlot = slot; highReason = reason; }
+  };
+  const auto count = [&](ProgramMissReason reason, std::uint64_t n) { counters_.misses[idx(reason)] += n; };
+
   // Classify every live ticket whose slot was reached: O(capacity).
   std::uint64_t attributed = 0;
   std::uint64_t decidedMask = 0;  // tickets whose slot this decide reached (capacity <= 64)
@@ -271,8 +302,9 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
     if (deliver && i == targetIndex) continue;
     const bool slept = inSleep(t.slot);
     const auto reason = slept ? ProgramMissReason::HostSleep : ticketMissReason(t, gpuSignalledValue);
-    if (!slept) {
-      recordMiss(t.slot, nowNs, reason, 1);
+    if (!slept) {  // slept slots are counted in bulk below
+      count(reason, 1);
+      note(t.slot, reason);
       ++attributed;
       if (reason == ProgramMissReason::GpuLate) ++counters_.deadlineMisses;
     }
@@ -281,33 +313,62 @@ ProgramDecision ProgramBufferSchedule::decide(std::int64_t nowNs, std::uint64_t 
     ++counters_.overflows;
     tryFree(t);
   }
+  const auto decidedTicketAt = [&](std::int64_t slot) {
+    for (int i = 0; i < capacity_; ++i)
+      if (((decidedMask >> i) & 1u) && tickets_[static_cast<std::size_t>(i)].slot == slot) return true;
+    return false;
+  };
 
-  // Refused slots with no ticket, outside the sleep interval: O(capacity^2) worst
-  // case over a ring of at most 64 entries, independent of the skipped count.
-  for (int r = 0; r < capacity_; ++r) {
-    const auto& entry = refused_[static_cast<std::size_t>(r)];
+  // Refused slots with no ticket, outside the sleep interval. The ring holds at most
+  // one entry per slot (the most recent refusal), so no deduplication is needed.
+  std::uint64_t ringCountedMask = 0;
+  for (int q = 0; q < capacity_; ++q) {
+    const auto& entry = refused_[static_cast<std::size_t>(q)];
     if (entry.slot < first || entry.slot > target || inSleep(entry.slot)) continue;
-    bool duplicate = false;
-    for (int q = 0; q < r && !duplicate; ++q) duplicate = refused_[static_cast<std::size_t>(q)].slot == entry.slot;
-    if (duplicate) continue;
-    bool hadTicket = false;
-    for (int i = 0; i < capacity_ && !hadTicket; ++i)
-      hadTicket = ((decidedMask >> i) & 1u) && tickets_[static_cast<std::size_t>(i)].slot == entry.slot;
-    if (hadTicket) continue;
-    recordMiss(entry.slot, nowNs, entry.reason, 1);
+    if (decidedTicketAt(entry.slot)) continue;
+    ringCountedMask |= std::uint64_t{1} << q;
+    count(entry.reason, 1);
+    note(entry.slot, entry.reason);
     ++attributed;
     if (entry.slot == target) { out.reason = entry.reason; targetReasonSet = true; }
   }
 
-  // Host-sleep slots (whatever their ticket state), then the rest NeverProduced.
-  recordMiss(sleepLo, nowNs, ProgramMissReason::HostSleep, sleepCount);
+  // Host-sleep slots (whatever their ticket state): a contiguous range.
+  if (sleepCount > 0) {
+    count(ProgramMissReason::HostSleep, sleepCount);
+    note(sleepLo, ProgramMissReason::HostSleep);
+    note(sleepHi, ProgramMissReason::HostSleep);
+  }
   if (!targetReasonSet && !deliver && inSleep(target)) {
     out.reason = ProgramMissReason::HostSleep;
     targetReasonSet = true;
   }
+
+  // The rest are NeverProduced. Their lowest and highest slots are found by walking
+  // past attributed slots (at most 2 * capacity of them) and jumping the sleep range.
   const std::uint64_t neverProduced = totalMissed - attributed - sleepCount;
-  recordMiss(target, nowNs, ProgramMissReason::NeverProduced, neverProduced);
+  if (neverProduced > 0) {
+    count(ProgramMissReason::NeverProduced, neverProduced);
+    const auto attributedAt = [&](std::int64_t slot) {
+      if (deliver && slot == target) return true;
+      if (decidedTicketAt(slot)) return true;
+      for (int q = 0; q < capacity_; ++q)
+        if (((ringCountedMask >> q) & 1u) && refused_[static_cast<std::size_t>(q)].slot == slot) return true;
+      return false;
+    };
+    std::int64_t lo = first;
+    while (lo <= target && (inSleep(lo) || attributedAt(lo))) lo = inSleep(lo) ? sleepHi + 1 : lo + 1;
+    std::int64_t hi = target;
+    while (hi >= first && (inSleep(hi) || attributedAt(hi))) hi = inSleep(hi) ? sleepLo - 1 : hi - 1;
+    note(lo, ProgramMissReason::NeverProduced);
+    note(hi, ProgramMissReason::NeverProduced);
+  }
   if (!targetReasonSet) out.reason = ProgramMissReason::NeverProduced;
+
+  if (lowSlot >= 0) {
+    noteMissRecords(ProgramMissRecord{lowSlot, timeline_->deadlineNs(lowSlot), nowNs, lowReason},
+                    ProgramMissRecord{highSlot, timeline_->deadlineNs(highSlot), nowNs, highReason});
+  }
 
   if (deliver) {
     targetTicket->state = State::Delivering;

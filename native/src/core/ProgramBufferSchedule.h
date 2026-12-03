@@ -19,6 +19,26 @@ namespace corevideo::core {
 // in a fixed ring of `capacity` entries and later counted under that reason.
 // Slots refused AnchorMismatch, NotMonotonic or Expired are deliberately not
 // remembered; when their deadline passes they are counted NeverProduced.
+// The ring keeps at most one entry per slot, the most recent refusal. A refused
+// slot may still be admitted later (refusal does not advance the monotonic
+// floor; GenerationChange in particular does not block admission). A successful
+// admission erases the slot's ring entry, so from then on its fate is the
+// ticket's: an abandoned retry counts NeverProduced, not the old refusal.
+//
+// Ticket lifetime (ruling R-buf2, Windows parity: a Writing slot is never freed):
+// a ticket decided while still Admitted stays held until submitted() or
+// abandon(), because the renderer may still be writing its surface. A late
+// submit then holds it until gpuCompleted().
+//
+// lateGpuCompletions counts every GPU completion that arrives after its slot was
+// decided without delivery, whatever the miss reason, including a slot missed as
+// CompletionPending (signalled, handler not yet run) and a late submit of an
+// Admitted miss. (Whether CompletionPending should feed gpuNotReady is parked
+// for Task 3.)
+//
+// firstMiss / latestMiss name the lowest / highest missed slot of the decide
+// that first / most recently missed, with that slot's own reason. A delivered
+// slot is never named. countUnskippedHostSleep records slot -1 (no slot).
 
 // The only place a requested depth is narrowed. Depth 1 is out of scope.
 int normalizeProgramBufferDepth(int requested);
@@ -122,6 +142,7 @@ class ProgramBufferSchedule {
     bool wasSubmitted = false;
     bool gpuDone = false;
     bool slotDecided = false;
+    bool abandoned = false;
     std::array<int, static_cast<std::size_t>(ProgramLeaseKind::Count)> leases{};
   };
   struct RefusedSlot {
@@ -133,7 +154,8 @@ class ProgramBufferSchedule {
   void refuseAdmission(ProgramAdmitRefusal reason, bool overflow);
   void rememberRefusedSlot(std::int64_t slot, ProgramMissReason reason);
   void tryFree(Ticket&);
-  void recordMiss(std::int64_t slot, std::int64_t nowNs, ProgramMissReason reason, std::uint64_t count);
+  void forgetRefusedSlot(std::int64_t slot);
+  void noteMissRecords(const ProgramMissRecord& lowest, const ProgramMissRecord& highest);
   ProgramMissReason ticketMissReason(const Ticket&, std::uint64_t gpuSignalledValue) const;
 
   const int depth_;
