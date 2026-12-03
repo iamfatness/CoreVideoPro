@@ -1,6 +1,7 @@
 // C18a Lane 2: the source row and multiview tile right-click menus, a port of Windows
 // SourceMenuBuilder.cs and MultiviewTileMenuBuilder.cs (titles and dimmed reasons verbatim).
-// Pure builders over a context; the context is read from the model each time a menu opens.
+// Pure builders over a context read from the model when the view carrying the menu is drawn (not when it opens),
+// so the dispatcher re-checks every action at the click.
 // A menu never invents a source: an unassigned slot or a rule layer is dimmed with its reason.
 // No item here cues or Takes on its own: "Send to Preview" cues a one-up to Preview and says so.
 
@@ -35,8 +36,12 @@ enum SourceMenu {
     /// Which notice the invoking surface can show: the Sources tab draws `gradeNotice`, the Studio tab of the console
     /// draws the status line, and the pop-out draws neither (its Grade… is dimmed instead of offered).
     static func gradeNoticeSurface(window: String, tab: StudioTab) -> NoticeSurface {
+        // A pop-out draws no notice of its own, so Grade… is dimmed there rather than refused out of sight.
         guard window == "main" else { return .none }
-        return tab == .sources ? .gradeNotice : .studioStatus
+        switch MenuNotice.line(action: .sourceGrade(slot: 0), origin: .contextMenu, window: window, tab: tab) {
+        case .gradeNotice: return .gradeNotice
+        case .studioStatus, .footer: return .studioStatus
+        }
     }
 
     @MainActor
@@ -44,7 +49,10 @@ enum SourceMenu {
         if model.openSourceGradeWindow == nil { return gradeNotReadyReason }
         return gradeNoticeSurface(window: window, tab: model.selectedTab) == .none ? gradePopoutReason : nil
     }
-    static let gradeNotReadyReason = "Grade window not ready"
+    static let gradeNotReadyReason = "Grade is not ready yet. Show the Studio or Sources tab, then choose Grade… again."
+    static func sourceChangedReason(slot: Int) -> String {
+        "Input \(slot) now holds a different source, so nothing was done. Open the menu again."
+    }
     static let sceneOnProgramReason = "On air: the scene is on Program"
 
     private static func edit(_ c: SourceMenuContext) -> MenuItemModel {
@@ -55,7 +63,8 @@ enum SourceMenu {
     private static func preview(_ title: String, _ c: SourceMenuContext) -> MenuItemModel {
         if c.sourceId == nil { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
         guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
-        return .on(title, .sourcePreview(slot: slot))
+        guard let key = c.sourceId else { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
+        return .on(title, .sourcePreview(slot: slot, sourceKey: key))
     }
 
     private static func slotItem(_ title: String, _ c: SourceMenuContext, needsAssigned: Bool,
@@ -80,7 +89,8 @@ enum SourceMenu {
         // Checked before the slot rule, as Windows does.
         if !c.isoAvailable { return .off("ISO record", nil, noIsoReason) }
         guard let slot = c.slot else { return .off("ISO record", nil, notOnShowInputReason) }
-        var item = MenuItemModel.on("ISO record", .sourceIso(slot: slot))
+        guard let key = c.sourceId else { return .off("ISO record", nil, c.noSourceReason ?? noSourceReason) }
+        var item = MenuItemModel.on("ISO record", .sourceIso(slot: slot, sourceKey: key, on: !c.isoOn))
         item.checked = c.isoOn
         return item
     }

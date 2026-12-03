@@ -1,8 +1,10 @@
 // C18a: the one dispatcher. A MenuAction becomes a call to an action that already exists;
 // no menu has a path of its own to the core. This file adds no new command: a Take is
 // the one Take entry (`take()`), a removal is `deleteScene`, a cue is `selectPreviewScene`.
-// A menu is rebuilt from the model each time it opens, and the pending confirm is
-// shell-only, so a core respawn needs no re-arm.
+// A menu's items are built from the model when the view that carries it is drawn (SwiftUI evaluates a
+// `.contextMenu` / `CommandMenu` body with the view, and again on each model change), not at the moment it opens,
+// so an item can be stale by the click: every action re-checks here. The pending confirm is shell-only, so a core
+// respawn needs no re-arm.
 
 import AppKit
 import Foundation
@@ -52,62 +54,116 @@ enum MenuConfirmCopy {
     }
 }
 
+/// Where a menu was used: a right-click menu, or the menu bar.
+enum MenuOrigin: Equatable { case contextMenu, menuBar }
+
+/// The status lines a menu refusal can be shown on.
+enum MenuNoticeLine: Equatable {
+    /// `takeStatus`: the footer, drawn on every tab of the main window. Written only over a replaceable status
+    /// (`MenuRefusalNotice.mayReplace`), never over a failure.
+    case footer
+    /// `studioCommandStatus`: drawn on the Studio tab's multiview canvas only.
+    case studioStatus
+    /// `gradeNotice`: drawn in the source inspector's grade section on the Sources tab.
+    case gradeNotice
+}
+
+enum MenuNotice {
+    /// THE one decision about where a menu refusal is shown. Pure. The menu bar is used from any tab, so its
+    /// refusals go to the footer, which every tab draws. A right-click menu in the console shows its refusal on
+    /// the line that tab draws: the Studio status line on Studio; the grade notice for Grade… on Sources;
+    /// otherwise the footer. A right-click menu in a pop-out uses the footer (the pop-outs draw no status line).
+    static func line(action: MenuAction, origin: MenuOrigin, window: String, tab: StudioTab) -> MenuNoticeLine {
+        guard origin == .contextMenu, window == "main" else { return .footer }
+        switch tab {
+        case .studio: return .studioStatus
+        case .sources:
+            if case .sourceGrade = action { return .gradeNotice }
+            return .footer
+        default: return .footer
+        }
+    }
+}
+
 @MainActor
 extension AppModel {
     static let sceneQueueFailure = "That scene could not be queued on Preview, so nothing was taken."
-    static let takeUnavailable = "Take is not available right now."
     static let takeNotConfirmed = "Take was not confirmed by the media core."
 
     /// A dimmed item or one without an action does nothing. An item that removes asks first,
     /// in the window it was opened in; everything else dispatches at once.
-    func performMenu(_ item: MenuItemModel, window: String = "main", anchor: String? = nil) {
+    func performMenu(_ item: MenuItemModel, window: String = "main", anchor: String? = nil,
+                     origin: MenuOrigin = .contextMenu) {
         guard item.enabled, !item.isSeparator, let action = item.action else { return }
         if item.confirm {
             requestConfirm(PendingConfirm(anchor: anchor ?? MenuConfirmCopy.anchor(for: action), window: window,
                                           sentence: MenuConfirmCopy.sentence(for: action, model: self), action: action,
-                                          target: MenuConfirmCopy.target(for: action, model: self)))
+                                          target: MenuConfirmCopy.target(for: action, model: self), origin: origin))
         } else {
-            dispatchMenu(action, window: window)
+            dispatchMenu(action, window: window, origin: origin)
         }
     }
 
+    /// Shows a menu refusal on the line `MenuNotice.line` names. The footer is written only over a replaceable
+    /// status, and the sentence is remembered so it is cleared on the next successful menu action or tab change.
+    func showMenuRefusal(_ text: String, for action: MenuAction, origin: MenuOrigin, window: String) {
+        guard !text.isEmpty else { return }
+        switch MenuNotice.line(action: action, origin: origin, window: window, tab: selectedTab) {
+        case .studioStatus: studioCommandStatus = text
+        case .gradeNotice: gradeNotice = text
+        case .footer:
+            guard MenuRefusalNotice.mayReplace(takeStatus, lastNotice: menuRefusalText) else { return }
+            takeStatus = text
+            menuRefusalText = text
+        }
+    }
+
+    /// Does this slot still hold the source the menu named? (A guest who left and a newcomer auto-seated, or a
+    /// reassignment, changes it.)
+    func slotHolds(_ slotId: Int, sourceKey: String) -> Bool {
+        guard let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" else { return false }
+        return slot.sourceKey == sourceKey
+    }
+
     /// The one switch over MenuAction. Exhaustive, no `default:`: a new case does not compile until it has an arm.
-    func dispatchMenu(_ action: MenuAction, window: String) {
+    /// Every refusal goes through `showMenuRefusal` (MenuNotice.line decides the line).
+    func dispatchMenu(_ action: MenuAction, window: String, origin: MenuOrigin = .contextMenu) {
+        func refuse(_ text: String) { showMenuRefusal(text, for: action, origin: origin, window: window) }
         switch action {
         case .edit(let link): openEdit(link, window: window)
         case .back: goBack()
         case .sceneCue(let id):
             guard sceneExists(id) else { return }
             selectPreviewScene(id)
-        case .sceneTake(let id): Task { @MainActor in _ = await self.takeScene(id) }
+        case .sceneTake(let id): Task { @MainActor in _ = await self.takeScene(id, origin: origin, window: window) }
         case .sceneRename(let id): sceneRenameRequest = id
         case .sceneDuplicate(let id): duplicateScene(id)
         case .sceneRemove(let id):
             // Re-checked here, not trusted from when the menu opened.
-            if let refusal = deleteScene(id) { studioCommandStatus = refusal }
-        case .sourcePreview(let slot):
+            if let refusal = deleteScene(id) { refuse(refusal) }
+        case .sourcePreview(let slot, let key):
+            // Only the source the operator chose: a slot re-seated since the menu was drawn is not cued.
+            guard slotHolds(slot, sourceKey: key) else { return refuse(SourceMenu.sourceChangedReason(slot: slot)) }
             // Exactly the tile click: cue that source one-up to Preview. Never a Take.
             previewMultiviewSlot(slot)
-        case .sourceIso(let slot): toggleSlotIso(slot)
+        case .sourceIso(let slot, let key, let on):
+            guard slotHolds(slot, sourceKey: key) else { return refuse(SourceMenu.sourceChangedReason(slot: slot)) }
+            // The state the item promised, never a toggle: an ISO flipped elsewhere meanwhile is left as it is.
+            setSlotIso(slot, on: on)
         case .sourceRename(let slot):
+            cancelConfirm()           // the bubble and an anchorless confirm draw at the same spot: one at a time
             sourceRenameRequest = slot
             // The bubble is drawn in the console; a Rename asked in a pop-out brings the console forward.
             if window != "main" { MainWindowTracker.openMain?() }
         case .sourceGrade(let slot):
-            // No return point: the grade editor is its own window, not a place to come Back from.
-            // Never silent, and shown where the operator is: the notice this surface draws.
+            // No return point: the grade editor is its own window, not a place to come Back from. Never silent.
             let refusal: String?
             if let open = openSourceGradeWindow { refusal = openGradeWorkspace(slotId: slot, openWindow: open) }
             else { refusal = SourceMenu.gradeNotReadyReason }
-            if let refusal {
-                switch SourceMenu.gradeNoticeSurface(window: window, tab: selectedTab) {
-                case .gradeNotice: gradeNotice = refusal
-                case .studioStatus, .none: studioCommandStatus = refusal
-                }
-            }
+            if let refusal { refuse(refusal) }
         case .sourceRemoveFromScene(let sceneId, let index):
             // Re-checked here, not trusted from when the menu opened.
-            if let refusal = removeSourceFromScene(sceneId: sceneId, layerIndex: index) { studioCommandStatus = refusal }
+            if let refusal = removeSourceFromScene(sceneId: sceneId, layerIndex: index) { refuse(refusal) }
         // The state the item promised, never a toggle: a strip changed elsewhere since the menu opened is not flipped back.
         case .audioMute(let id, let on): editStrip(id) { $0.muted = on }      // the operator's mute; never sourceMuted
         case .audioSolo(let id, let on): editStrip(id) { $0.solo = on }
@@ -119,15 +175,16 @@ extension AppModel {
             else if !on, routed { removeSend(source: channel, bus: bus) }
         case .audioLipSync(let id):
             guard strips.contains(where: { $0.id == id }) else { return }
+            // Asked now, not when the menu was drawn. A refused popover leaves the strip selection alone.
+            if let reason = guestAvSync.blockedReason(forChannel: id) { return refuse(reason) }
             selectAudioStrip(id)
-            // Asked now, not when the menu opened: it opens only for a guest that can be adjusted.
             guestLipSyncPopoverOpen = guestAvSync.canAdjust
         case .take:
-            // Re-checked at the click: a menu built a moment ago may be stale. Never queues behind a Take in flight.
-            guard canTake else { return }
+            // Re-checked at the click: a menu drawn a moment ago may be stale. Never queues behind a Take in flight.
+            if let reason = takeBlockedReason { return refuse(reason) }
             if let takeForTesting { takeForTesting() } else { Task { @MainActor in _ = await self.take() } }
         case .fadeToBlack:
-            guard fadeToBlackRefusal == nil else { return }
+            if let reason = fadeToBlackRefusal { return refuse(reason) }
             Task { @MainActor in await self.toggleProgramBlackout() }
         case .selectTab(let tab):
             guard tab != .comms || CommsGate.enabled else { return }
@@ -135,13 +192,35 @@ extension AppModel {
         case .multiviewLayout(let mode):
             guard MenuBarModel.layouts.contains(where: { $0.mode == mode }) else { return }
             configureMultiviewer(mode: mode)
-        case .toggleRecording: toggleRecording()
-        case .toggleStreaming: toggleStreaming()
+        case .recording(let on):
+            // The direction the title promised. Already there (changed elsewhere since the menu was drawn): nothing.
+            if let refusal = recordingMenuRefusal(on: on) { return refuse(refusal) }
+            toggleRecording()
+        case .streaming(let on):
+            if streamingDesired == on { return refuse(on ? Self.streamAlreadyStarted : Self.streamAlreadyStopped) }
+            toggleStreaming()
         case .openWindow(let id): openWindowById?(id)
         case .editLayoutHere:
             // Declared for the layout editor's entry point; no menu builds it yet, so there is nothing to run.
             break
         }
+    }
+
+    static let recordingAlreadyStarted = "Recording had already started."
+    static let recordingAlreadyStopped = "Recording had already stopped."
+    static let recordingStillFinishing = "The last recording is still finishing. Choose Start Recording again in a moment."
+    static let streamAlreadyStarted = "The stream had already started."
+    static let streamAlreadyStopped = "The stream had already stopped."
+
+    /// Why Start/Stop Recording must not run now, or nil. The same terms as the control API's set (ControlSurface
+    /// outputSet): already in that state, or a start while the last take is still live, which would stop it.
+    func recordingMenuRefusal(on: Bool) -> String? {
+        if on {
+            if recordingDesired { return Self.recordingAlreadyStarted }
+            if recordingObservedLive { return Self.recordingStillFinishing }
+            return nil
+        }
+        return recordingDesired || recordingObservedLive ? nil : Self.recordingAlreadyStopped
     }
 
     /// "<name> was not run. Press it again from the Studio tab." (new Mac sentence, owner to read.)
@@ -172,13 +251,12 @@ extension AppModel {
                                              quitPromptVisible: quitPromptVisible || quitFinishing) {
             if let text = MenuRefusalNotice.text(action: action, refusal: refusal, classification: cls,
                                                  currentStatus: takeStatus, lastNotice: menuRefusalText) {
-                takeStatus = text
-                menuRefusalText = text
+                showMenuRefusal(text, for: action, origin: .menuBar, window: "main")
             }
             return
         }
         clearMenuRefusal()
-        performMenu(item, window: "main")
+        performMenu(item, window: "main", origin: .menuBar)
     }
 
     /// The Scenes tab's Delete: the same Remove… item and the same in-window confirm as the rail. A refusal is
@@ -190,24 +268,30 @@ extension AppModel {
         if item.enabled { performMenu(item, window: window) } else { sceneEditMessage = item.reason ?? "" }
     }
 
-    /// Take availability for a scene that is not on Preview yet; the same terms as `canTake`, asked WITHOUT cueing.
-    private func canTakeScene(_ sceneId: String) -> Bool {
-        guard !takeInFlight else { return false }
-        if pendingGuardedTake != nil { return true }
-        return !graphics.playout.layoutPreparing && sceneExists(sceneId) && sceneExists(programSceneId)
-            && (graphics.playout.preparedLayout != nil || sceneId != programSceneId)
+    /// Why a scene that is not on Preview yet cannot be Taken; the same terms as `canTake`, asked WITHOUT cueing.
+    private func takeSceneBlockedReason(_ sceneId: String) -> String? {
+        if takeInFlight { return Self.takeRunning }
+        if pendingGuardedTake != nil { return nil }
+        if graphics.playout.layoutPreparing { return Self.takeLayoutPreparing }
+        if !sceneExists(programSceneId) { return Self.takeNoProgram }
+        if graphics.playout.preparedLayout == nil && sceneId == programSceneId { return Self.takeSceneOnProgram }
+        return nil
     }
+    static let takeSceneOnProgram = "That scene is already on Program."
 
     /// Cue, then Take, as one gesture (port of Windows SceneMenuActions.TakeSceneAsync). Returns the
-    /// status it set, nil when the Take went through.
-    func takeScene(_ sceneId: String) async -> String? {
-        func fail(_ text: String) -> String { studioCommandStatus = text; return text }
+    /// status it set, nil when the Take went through. A refusal is shown where the menu was used (`showMenuRefusal`).
+    func takeScene(_ sceneId: String, origin: MenuOrigin = .contextMenu, window: String = "main") async -> String? {
+        func fail(_ text: String) -> String {
+            showMenuRefusal(text, for: .sceneTake(sceneId), origin: origin, window: window)
+            return text
+        }
         guard sceneExists(sceneId) else { return fail(Self.sceneQueueFailure) }
         // Asked BEFORE cueing: a cue during a Take in flight would move Preview under that Take's rollback.
-        guard canTakeScene(sceneId) else { return fail(Self.takeUnavailable) }
+        if let reason = takeSceneBlockedReason(sceneId) { return fail(reason) }
         selectPreviewScene(sceneId)
         guard previewSceneId == sceneId else { return fail(Self.sceneQueueFailure) }
-        guard canTake else { return fail(Self.takeUnavailable) }
+        if let reason = takeBlockedReason { return fail(reason) }
         if case .failed(let text) = await take() { return fail(text.isEmpty ? Self.takeNotConfirmed : text) }
         return nil
     }
@@ -215,12 +299,15 @@ extension AppModel {
     // ── source actions (C18a Lane 2) ─────────────────────────────────────────
 
     /// The name a layer shows in a sentence. ONE function, the scene canvas's wording (SceneCanvas label(for:)):
-    /// a media layer its asset, a slot its name or "Input <n>", anything else "Active speaker". When PR #1302 merges
+    /// a media layer its asset, a slot its name or "Input <n>", a slot that holds nothing "Input <n> (unassigned)",
+    /// a layer with no slot (it follows the speaker) "Active speaker". When PR #1302 merges
     /// (role, screen-share and unsupported targets with their own labels) this is the one function to point at its label.
     func layerSourceName(_ layer: SceneLayer) -> String {
         if let asset = layer.mediaAssetId { return mediaAssets.first { $0.id == asset }?.name ?? asset }
-        guard let slotId = layer.slotId, let slot = slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
+        guard let slotId = layer.slotId else { return "Active speaker" }
+        guard let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" else {
+            return "Input \(slotId) (unassigned)"
+        }
         return slot.name.isEmpty ? "Input \(slotId)" : slot.name
     }
 
@@ -241,6 +328,7 @@ extension AppModel {
     @discardableResult
     func removeSourceFromScene(sceneId: String, layerIndex: Int) -> String? {
         if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
+        if takeInFlight { return Self.takeRunningRemoveRefusal }
         guard sceneExists(sceneId) else { return nil }
         ensureLayers(for: sceneId)
         guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.indices.contains(layerIndex) else { return nil }

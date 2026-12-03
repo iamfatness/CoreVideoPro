@@ -359,7 +359,7 @@ extension ShellTests {
         let busyCore = FakeTakeCore(); busyCore.hold = true; let busy = takeModel(busyCore)
         _ = runTake(busy, wait: false)
         spin(until: { busy.takeInFlight }, limit: 3)
-        expectEqual(run(busy, "s3"), "Take is not available right now.", "a Take in flight")
+        expectEqual(run(busy, "s3"), "A Take is already running.", "a Take in flight says why")
         busyCore.hold = false
         spin(until: { !busy.takeInFlight }, limit: 3)
         let unknown = takeModel(FakeTakeCore()); let preview = unknown.previewSceneId
@@ -464,7 +464,7 @@ extension ShellTests {
         var answer: String??
         Task { @MainActor in answer = .some(await model.takeScene("s3")) }
         spin(until: { answer != nil }, limit: 3)
-        expectEqual(answer ?? "none", "Take is not available right now.", "refused")
+        expectEqual(answer ?? "none", "A Take is already running.", "refused, saying why")
         expectEqual(model.previewSceneId, preview, "Preview was not touched, so the in-flight Take can still roll back")
         expectEqual(model.programSceneId, program, "nor was Program")
         core.hold = false

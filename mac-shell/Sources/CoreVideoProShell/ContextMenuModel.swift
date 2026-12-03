@@ -51,11 +51,15 @@ struct EditLink: Equatable {
 enum MenuAction: Equatable {
     case edit(EditLink)
     case sceneCue(String), sceneTake(String), sceneRename(String), sceneDuplicate(String), sceneRemove(String)
-    case sourcePreview(slot: Int), sourceRename(slot: Int), sourceGrade(slot: Int), sourceIso(slot: Int)
+    /// Send to Preview and ISO record name the source the operator saw (`sourceKey`), and ISO the state the item
+    /// promised (`on`): re-checked at the click, so a slot re-seated or an ISO flipped elsewhere is never acted on.
+    case sourcePreview(slot: Int, sourceKey: String), sourceRename(slot: Int), sourceGrade(slot: Int)
+    case sourceIso(slot: Int, sourceKey: String, on: Bool)
     case sourceRemoveFromScene(sceneId: String, layerIndex: Int)
     case audioMute(String, on: Bool), audioSolo(String, on: Bool), audioRoute(channel: String, bus: String, on: Bool), audioLipSync(String)
     case take, fadeToBlack, editLayoutHere, multiviewLayout(String)
-    case selectTab(StudioTab), back, toggleRecording, toggleStreaming, openWindow(String)
+    /// Start/Stop Recording and Start/Stop Stream carry the direction their title promised (`on`).
+    case selectTab(StudioTab), back, recording(on: Bool), streaming(on: Bool), openWindow(String)
 }
 
 struct MenuShortcut: Equatable {
@@ -118,20 +122,23 @@ struct MenuItemModel: Equatable {
 enum MenuActionRules {
     /// What a key equivalent of this action must satisfy (a click is never gated, except by the repeat rule).
     enum KeyRule: Equatable {
-        /// Take and Fade to black: Studio tab, console window key, nobody typing (today's key monitor rule).
+        /// Take, Fade to black and Scene > Take: Studio tab, console window key, nobody typing (the key monitor's rule).
         case studioConsole
         /// Cmd+1-9 and Cmd+[: console window key, nobody typing.
         case console
-        /// Changes what is on air, on Preview or heard: never by a key while a text field has focus.
+        /// Changes what is on air, on Preview, recorded, streamed or heard: never by a key while a field has focus.
         case notWhileTyping
-        /// No extra rule. (Start/Stop Recording, Start/Stop Stream and Scene > Take have no key equivalent
-        /// today; the Lane 4 matrix pins them here, so a shortcut added for one must move it to a stricter rule.)
+        /// No extra rule: nothing on air changes.
         case open
     }
 
     struct Rule: Equatable {
-        /// Changes what is on air, on Preview, recorded, streamed or heard. A held key's repeat never fires it again.
+        /// Changes what is on air, on Preview, recorded, streamed or heard. An unclassifiable invocation of it is
+        /// judged by the strict key rule (fails closed).
         let changesOnAir: Bool
+        /// A held key's repeat never fires it again: every on-air action, anything that creates or removes, and Back
+        /// (a held Cmd+[ would walk the whole back stack).
+        let refusesRepeat: Bool
         /// Its item asks the in-window confirm before it runs.
         let confirms: Bool
         /// Changes the Program picture: its label must say so (MenuSafety.programLabels).
@@ -142,19 +149,21 @@ enum MenuActionRules {
     }
 
     static func rule(_ action: MenuAction) -> Rule {
-        func r(onAir: Bool = false, confirms: Bool = false, program: Bool = false, audio: Bool = false,
-               key: KeyRule = .open) -> Rule {
-            Rule(changesOnAir: onAir, confirms: confirms, changesProgram: program, changesProgramAudio: audio, key: key)
+        func r(onAir: Bool = false, repeatGuard: Bool = false, confirms: Bool = false, program: Bool = false,
+               audio: Bool = false, key: KeyRule = .open) -> Rule {
+            Rule(changesOnAir: onAir, refusesRepeat: onAir || repeatGuard, confirms: confirms, changesProgram: program,
+                 changesProgramAudio: audio, key: key)
         }
         switch action {
-        case .edit, .back: return r(key: action == .back ? .console : .open)
+        case .edit: return r()
+        case .back: return r(repeatGuard: true, key: .console)
         case .selectTab: return r(key: .console)
         case .sceneCue: return r(onAir: true, key: .notWhileTyping)               // moves Preview
-        case .sceneTake: return r(onAir: true, program: true)
-        case .sceneRename, .sceneDuplicate: return r()
-        // Removes ask first, and refuse the Program scene; a repeat only re-asks the same confirm.
-        case .sceneRemove: return r(confirms: true)
-        case .sourceRemoveFromScene: return r(confirms: true)
+        case .sceneTake: return r(onAir: true, program: true, key: .studioConsole)
+        case .sceneRename: return r()
+        case .sceneDuplicate: return r(repeatGuard: true)                          // creates a scene
+        // Removes ask first, and refuse the Program scene and a Take in flight.
+        case .sceneRemove, .sourceRemoveFromScene: return r(repeatGuard: true, confirms: true)
         case .sourcePreview: return r(onAir: true, key: .notWhileTyping)          // cues a one-up to Preview
         case .sourceIso: return r(onAir: true, key: .notWhileTyping)              // arms or disarms an ISO recording
         case .sourceRename, .sourceGrade: return r()
@@ -163,7 +172,7 @@ enum MenuActionRules {
             return r(onAir: true, audio: MenuSafety.programAudioBusIds.contains(bus), key: .notWhileTyping)
         case .audioLipSync: return r()                                            // opens the popover only
         case .take, .fadeToBlack: return r(onAir: true, program: true, key: .studioConsole)
-        case .toggleRecording, .toggleStreaming: return r(onAir: true)
+        case .recording, .streaming: return r(onAir: true, key: .notWhileTyping)
         case .editLayoutHere, .multiviewLayout, .openWindow: return r()
         }
     }

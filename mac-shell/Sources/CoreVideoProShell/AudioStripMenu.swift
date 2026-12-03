@@ -1,5 +1,6 @@
 // C18a Lane 3: the audio strip right-click menu, a port of Windows AudioStripMenuBuilder.cs.
-// A pure builder over a small context read from the model each time a menu opens. Mute and Solo
+// A pure builder over a small context read from the model when the strip is drawn (not when the menu opens), so
+// the dispatcher re-checks at the click. Mute and Solo
 // are the operator's own (`AudioStrip.muted` / `.solo`); a mute made in Zoom (`sourceMuted`) is
 // display only and is never read here. Route only offers the existing sends, so no path goes
 // around a strip (the fader law). Nothing here confirms: Mute, Solo and Program-bus routing act

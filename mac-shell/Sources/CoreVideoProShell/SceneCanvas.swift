@@ -255,9 +255,10 @@ struct LayerCard: View {
     let select: () -> Void
 
     var slotLabel: String {
-        guard let slotId = layer.slotId,
-              let slot = model.slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
+        guard let slotId = layer.slotId else { return "Active speaker" }
+        guard let slot = model.slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" else {
+            return "Input \(slotId) (unassigned)"
+        }
         return "Input \(slotId) · \(slot.name)"
     }
 

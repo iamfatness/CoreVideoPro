@@ -3361,7 +3361,7 @@ enum ShellTests {
     private static func testFtbAdmissionRefusals() {
         // Offline: no bridge and no seam.
         let offline = sceneEditModel()
-        expectEqual(runFtb(offline).result, .failed("FTB unavailable: media core is offline."),
+        expectEqual(runFtb(offline).result, .failed("Fade to black is unavailable: the engine is offline."),
                     "offline refused")
         // Older core: snapshot without a boolean programBlackout.
         let core = FakeFtbCore()
@@ -3405,7 +3405,7 @@ enum ShellTests {
         let first = runFtb(model, wait: false)
         spin(until: { !core.commands.isEmpty }, limit: 2)
         let second = runFtb(model)
-        expectEqual(second.result, .failed("FTB command is already in progress."), "second refused")
+        expectEqual(second.result, .failed("A fade to black is already in progress."), "second refused")
         expectEqual(core.commands.count, 1, "no second command")
         core.hold = false
         spin(until: { first.result != nil }, limit: 3)
@@ -3610,14 +3610,14 @@ enum ShellTests {
     private static func testFtbRefusalsSurfaceAsStatusForDirectCallers() {
         let offline = sceneEditModel()
         _ = runFtb(offline)
-        expectEqual(offline.takeStatus, "FTB unavailable: media core is offline.", "offline status set by the shared path")
+        expectEqual(offline.takeStatus, "Fade to black is unavailable: the engine is offline.", "offline status set by the shared path")
         let core = FakeFtbCore()
         core.hold = true
         let model = ftbModel(core)
         let first = runFtb(model, wait: false)
         spin(until: { !core.commands.isEmpty }, limit: 2)
         _ = runFtb(model)
-        expectEqual(model.takeStatus, "FTB command is already in progress.", "in-flight status set by the shared path")
+        expectEqual(model.takeStatus, "A fade to black is already in progress.", "in-flight status set by the shared path")
         core.hold = false
         spin(until: { first.result != nil }, limit: 3)
         let old = FakeFtbCore()

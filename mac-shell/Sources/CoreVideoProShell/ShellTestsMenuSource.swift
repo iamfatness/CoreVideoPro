@@ -36,8 +36,8 @@ extension ShellTests {
         let dana = SourceMenu.context(model, slot: model.slots[0])
         expectEqual(dana.sourceId, "zoom:101", "canonical id, never input-N"); expectEqual(dana.audioChannel, "101", "its strip")
         expectEqual(shown(dana), ["Edit source…", "Send to Preview", "Rename", "Grade…", "Audio…", "ISO record"], "assigned Zoom guest")
-        expectEqual(SourceMenu.items(dana).map(\.action), [.edit(EditLink(kind: .source, id: "zoom:101")), .sourcePreview(slot: 1),
-            .sourceRename(slot: 1), .sourceGrade(slot: 1), .edit(EditLink(kind: .audio, id: "101")), .sourceIso(slot: 1)], "actions")
+        expectEqual(SourceMenu.items(dana).map(\.action), [.edit(EditLink(kind: .source, id: "zoom:101")), .sourcePreview(slot: 1, sourceKey: "zoom:101"),
+            .sourceRename(slot: 1), .sourceGrade(slot: 1), .edit(EditLink(kind: .audio, id: "101")), .sourceIso(slot: 1, sourceKey: "zoom:101", on: true)], "actions")
         let camera = SourceMenu.context(model, slot: model.slots[1])
         expectEqual(shown(camera)[4], "Audio… — Audio for this source isn't on the mixer yet", "no strip yet")
         let empty = SourceMenu.context(model, slot: model.slots[2])
@@ -64,7 +64,7 @@ extension ShellTests {
         let tile = MultiviewTile(id: "zoom:101", label: "Dana", role: "source", tally: "none", activeSpeaker: false, x: 0, y: 0.5, w: 0.25, h: 0.25)
         let items = SourceMenu.tileItems(SourceMenu.context(model, tile: tile))
         expectEqual(items.map(\.title), ["Send to Preview (one-up)", "Edit source…", "Audio…", "", "Rename", "Grade…", "ISO record"], "tile order")
-        expectEqual(items.first?.action, .sourcePreview(slot: 1), "same action as a click on the tile")
+        expectEqual(items.first?.action, .sourcePreview(slot: 1, sourceKey: "zoom:101"), "same action as a click on the tile")
         expectEqual(MenuSafety.violations(items), [], "safety")
     }
 
@@ -109,9 +109,9 @@ extension ShellTests {
         expect(model.editNavigator.returnPoint == nil, "Grade… takes no return point")
 
         let before = model.previewSceneId
-        model.performMenu(.on("Send to Preview", .sourcePreview(slot: 3)))
+        model.performMenu(.on("Send to Preview", .sourcePreview(slot: 3, sourceKey: "zoom:101")))
         expectEqual(model.previewSceneId, before, "an unassigned slot leaves Preview alone")
-        model.performMenu(.off("Send to Preview", .sourcePreview(slot: 1), "Already on Preview"))
+        model.performMenu(.off("Send to Preview", .sourcePreview(slot: 1, sourceKey: "zoom:101"), "Already on Preview"))
         expectEqual(model.previewSceneId, before, "a dimmed item does nothing")
 
         var count = 0
@@ -261,8 +261,8 @@ extension ShellTests {
         expectEqual(model.scenes[0].layers.map(\.id), [ids[1], ids[2]], "Confirm removes the targeted layer")
     }
 
-    /// One naming function, the scene canvas's wording (SceneCanvas label(for:)): a layer with no slot, or a slot
-    /// that holds nothing, reads "Active speaker". PR #1302's role, share and unsupported labels replace this one function.
+    /// One naming function, the scene canvas's wording (SceneCanvas label(for:)): a layer with no slot reads
+    /// "Active speaker"; a slot that holds nothing reads "Input <n> (unassigned)". PR #1302's role, share and unsupported labels replace this one function.
     @MainActor private static func testLayerNameMatchesCanvas() {
         let model = sceneEditModel()
         model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
@@ -272,7 +272,7 @@ extension ShellTests {
         expectEqual(name(nil), "Active speaker", "no slot")
         expectEqual(name(1), "Dana", "named slot")
         expectEqual(name(4), "Input 4", "nameless slot")
-        expectEqual(name(3), "Active speaker", "unassigned slot, as the canvas labels it")
+        expectEqual(name(3), "Input 3 (unassigned)", "an unassigned slot names its input, never \"Active speaker\"")
     }
 
     @MainActor private static func testGradeNeverSilent() {

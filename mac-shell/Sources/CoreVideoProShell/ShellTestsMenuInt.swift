@@ -16,6 +16,13 @@ extension ShellTests {
             ("menu-int/refusals-keep-their-own-lines", testRefusalsKeepTheirOwnLines),
             ("menu-int/hosts-in-the-console-only", testHostsInTheConsoleOnly),
             ("menu-int/remove-confirms-target-by-id", testRemoveConfirmsTargetById),
+            ("menu-int/review-source-actions-follow-the-source", testSourceActionsFollowTheSource),
+            ("menu-int/review-recording-and-stream-carry-their-direction", testRecordingStreamDirection),
+            ("menu-int/review-one-notice-line", testOneNoticeLine),
+            ("menu-int/review-scene-take-refused-on-another-tab-says-why", testSceneTakeRefusalOnAudioTab),
+            ("menu-int/review-rename-and-confirm-one-at-a-time", testRenameAndConfirmExclusive),
+            ("menu-int/review-operator-sentences", testReviewOperatorSentences),
+            ("menu-int/review-remove-refused-during-a-take", testRemoveRefusedDuringTake),
         ]
     }
 
@@ -24,40 +31,37 @@ extension ShellTests {
     private static let everyMenuActionExample: [MenuAction] = [
         .edit(EditLink(kind: .source, id: "zoom:101")),
         .sceneCue("s1"), .sceneTake("s1"), .sceneRename("s1"), .sceneDuplicate("s1"), .sceneRemove("s1"),
-        .sourcePreview(slot: 1), .sourceRename(slot: 1), .sourceGrade(slot: 1), .sourceIso(slot: 1),
+        .sourcePreview(slot: 1, sourceKey: "zoom:101"), .sourceRename(slot: 1), .sourceGrade(slot: 1),
+        .sourceIso(slot: 1, sourceKey: "zoom:101", on: true),
         .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0),
         .audioMute("101", on: true), .audioSolo("101", on: true),
         .audioRoute(channel: "101", bus: "master", on: true), .audioRoute(channel: "101", bus: "aux-1", on: true),
         .audioLipSync("101"),
         .take, .fadeToBlack, .editLayoutHere, .multiviewLayout("grid"),
-        .selectTab(.audio), .back, .toggleRecording, .toggleStreaming, .openWindow(PopoutWindow.audioMixer),
+        .selectTab(.audio), .back, .recording(on: true), .streaming(on: false), .openWindow(PopoutWindow.audioMixer),
     ]
 
     /// The classification written out longhand, independently of the production function.
     private static func expectedRule(_ action: MenuAction) -> MenuActionRules.Rule {
         typealias R = MenuActionRules.Rule
-        let none = R(changesOnAir: false, confirms: false, changesProgram: false, changesProgramAudio: false, key: .open)
+        func rule(onAir: Bool = false, noRepeat: Bool = false, confirms: Bool = false, program: Bool = false,
+                  audio: Bool = false, key: MenuActionRules.KeyRule = .open) -> R {
+            R(changesOnAir: onAir, refusesRepeat: noRepeat, confirms: confirms, changesProgram: program,
+              changesProgramAudio: audio, key: key)
+        }
         switch action {
-        case .edit, .sceneRename, .sceneDuplicate, .sourceRename, .sourceGrade, .audioLipSync,
-             .editLayoutHere, .multiviewLayout, .openWindow:
-            return none
-        case .selectTab, .back:
-            return R(changesOnAir: false, confirms: false, changesProgram: false, changesProgramAudio: false, key: .console)
-        case .sceneRemove, .sourceRemoveFromScene:
-            return R(changesOnAir: false, confirms: true, changesProgram: false, changesProgramAudio: false, key: .open)
-        case .sceneCue, .sourcePreview, .sourceIso:
-            return R(changesOnAir: true, confirms: false, changesProgram: false, changesProgramAudio: false, key: .notWhileTyping)
-        case .audioMute, .audioSolo:
-            return R(changesOnAir: true, confirms: false, changesProgram: false, changesProgramAudio: true, key: .notWhileTyping)
+        case .edit, .sceneRename, .sourceRename, .sourceGrade, .audioLipSync, .editLayoutHere, .multiviewLayout, .openWindow:
+            return rule()
+        case .selectTab: return rule(key: .console)
+        case .back: return rule(noRepeat: true, key: .console)                 // a held Cmd+[ walks one step only
+        case .sceneDuplicate: return rule(noRepeat: true)                      // creates
+        case .sceneRemove, .sourceRemoveFromScene: return rule(noRepeat: true, confirms: true)   // removes
+        case .sceneCue, .sourcePreview, .sourceIso: return rule(onAir: true, noRepeat: true, key: .notWhileTyping)
+        case .audioMute, .audioSolo: return rule(onAir: true, noRepeat: true, audio: true, key: .notWhileTyping)
         case .audioRoute(_, let bus, _):
-            return R(changesOnAir: true, confirms: false, changesProgram: false,
-                     changesProgramAudio: MenuSafety.programAudioBusIds.contains(bus), key: .notWhileTyping)
-        case .sceneTake:
-            return R(changesOnAir: true, confirms: false, changesProgram: true, changesProgramAudio: false, key: .open)
-        case .take, .fadeToBlack:
-            return R(changesOnAir: true, confirms: false, changesProgram: true, changesProgramAudio: false, key: .studioConsole)
-        case .toggleRecording, .toggleStreaming:
-            return R(changesOnAir: true, confirms: false, changesProgram: false, changesProgramAudio: false, key: .open)
+            return rule(onAir: true, noRepeat: true, audio: MenuSafety.programAudioBusIds.contains(bus), key: .notWhileTyping)
+        case .sceneTake, .take, .fadeToBlack: return rule(onAir: true, noRepeat: true, program: true, key: .studioConsole)
+        case .recording, .streaming: return rule(onAir: true, noRepeat: true, key: .notWhileTyping)
         }
     }
 
@@ -85,8 +89,8 @@ extension ShellTests {
         case .multiviewLayout: return "multiviewLayout"
         case .selectTab: return "selectTab"
         case .back: return "back"
-        case .toggleRecording: return "toggleRecording"
-        case .toggleStreaming: return "toggleStreaming"
+        case .recording: return "recording"
+        case .streaming: return "streaming"
         case .openWindow: return "openWindow"
         }
     }
@@ -151,7 +155,8 @@ extension ShellTests {
             MenuKeyGate.allows(action, invocation: inv, isRepeat: held, tab: tab, consoleIsKeyWindow: console,
                                textEntryFocus: typing, quitPromptVisible: false)
         }
-        let lane23: [MenuAction] = [.sceneCue("s1"), .sourcePreview(slot: 1), .sourceIso(slot: 1),
+        let lane23: [MenuAction] = [.sceneCue("s1"), .sourcePreview(slot: 1, sourceKey: "zoom:101"),
+                                    .sourceIso(slot: 1, sourceKey: "zoom:101", on: true),
                                     .audioMute("101", on: true), .audioSolo("101", on: false),
                                     .audioRoute(channel: "101", bus: "master", on: true),
                                     .audioRoute(channel: "101", bus: "aux-1", on: false)]
@@ -170,8 +175,10 @@ extension ShellTests {
         for action: MenuAction in [.sourceRename(slot: 1), .sourceGrade(slot: 1), .audioLipSync("101")] {
             expect(gate(action, .keyEquivalent, held: true), "\(action) is not on-air state")
         }
-        // Removes confirm first: a repeat only re-asks the same confirm.
-        expect(gate(.sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), .keyEquivalent, held: true), "a repeated Remove re-asks")
+        // Anything that creates or removes is repeat-guarded too.
+        for action: MenuAction in [.sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), .sceneRemove("s1"), .sceneDuplicate("s1")] {
+            expect(!gate(action, .keyEquivalent, held: true), "\(action): a held key does not repeat it")
+        }
     }
 
     @MainActor
@@ -199,17 +206,17 @@ extension ShellTests {
         model.performMenuBar(mute)
         expect(model.strips[0].muted, "a fresh key press, nobody typing, mutes")
 
-        let cue = MenuItemModel.on("Send to Preview", .sourcePreview(slot: 1))
+        let cue = MenuItemModel.on("Send to Preview", .sourcePreview(slot: 1, sourceKey: "zoom:101"))
         let before = model.previewSceneId
         model.currentMenuEventForTesting = { held }
         model.performMenuBar(cue)
         expectEqual(model.previewSceneId, before, "a held key never cues Preview")
-        model.currentMenuEventForTesting = { nil }        // unknown event: a non-Take action takes the click rule
+        model.currentMenuEventForTesting = { nil }        // unknown event: on-air, so the strict key rule (nobody typing: allowed)
         model.performMenuBar(cue)
-        expect(AppModel.isSoloScene(model.previewSceneId), "an unclassifiable invocation of a cue acts as a click")
+        expect(AppModel.isSoloScene(model.previewSceneId), "an unclassifiable invocation of a cue, nobody typing, acts")
         expectEqual(model.programSceneId, "s2", "a cue never Takes")
 
-        let iso = MenuItemModel.on("ISO record", .sourceIso(slot: 1))
+        let iso = MenuItemModel.on("ISO record", .sourceIso(slot: 1, sourceKey: "zoom:101", on: true))
         model.currentMenuEventForTesting = { held }
         model.performMenuBar(iso)
         expect(!model.isoSelectedSourceIds.contains("zoom:101"), "a held key never arms ISO")
@@ -332,5 +339,184 @@ extension ShellTests {
         // The Scene menu (rail and menu bar) Remove targets the scene by its id in the action itself.
         let sceneRemove = MenuBarModel.scene(model).first { if case .sceneRemove? = $0.action { return true } else { return false } }
         expect(sceneRemove?.confirm == true, "Scene > Remove… confirms")
+    }
+
+    // ── Whole-feature review (fable) ─────────────────────────────────────────
+
+    @MainActor
+    private static func testSourceActionsFollowTheSource() {
+        let model = sceneEditModel()
+        model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        let items = SourceMenu.items(SourceMenu.context(model, slot: model.slots[0]))
+        guard let iso = items.first(where: { $0.title == "ISO record" }),
+              let cue = items.first(where: { $0.title == "Send to Preview" }) else { return expect(false, "items") }
+        expectEqual(iso.action, .sourceIso(slot: 1, sourceKey: "zoom:101", on: true), "ISO carries the source and the promised state")
+        expectEqual(cue.action, .sourcePreview(slot: 1, sourceKey: "zoom:101"), "Send to Preview carries the source")
+
+        // The guest leaves and a newcomer is seated in slot 1 while the menu is open.
+        model.assignSlot(1, kind: "zoom", sourceId: "202", name: "Stranger")
+        let preview = model.previewSceneId
+        model.performMenu(iso)
+        expect(!model.isoSelectedSourceIds.contains("zoom:202"), "ISO is not armed for a source the operator never chose")
+        expectEqual(model.studioCommandStatus, SourceMenu.sourceChangedReason(slot: 1), "and the refusal is shown (Studio line)")
+        model.studioCommandStatus = ""
+        model.performMenu(cue)
+        expectEqual(model.previewSceneId, preview, "a stranger is not cued")
+        expectEqual(model.studioCommandStatus, SourceMenu.sourceChangedReason(slot: 1), "refused visibly")
+
+        // ISO flipped elsewhere meanwhile: the promised state is set, never toggled back.
+        let same = sceneEditModel()
+        same.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        let arm = SourceMenu.items(SourceMenu.context(same, slot: same.slots[0])).first { $0.title == "ISO record" }!
+        same.toggleSlotIso(1)                                   // a remote armed it
+        same.performMenu(arm)                                   // the menu promised "on"
+        expect(same.isoSelectedSourceIds.contains("zoom:101"), "still armed: the click did not toggle it off")
+        same.performMenu(arm)
+        expect(same.isoSelectedSourceIds.contains("zoom:101"), "a second click of the same item does not toggle either")
+        same.dispatchMenu(.sourceIso(slot: 1, sourceKey: "zoom:101", on: false), window: "main")
+        expect(!same.isoSelectedSourceIds.contains("zoom:101"), "an item that promised off disarms")
+        same.dispatchMenu(.sourcePreview(slot: 1, sourceKey: "zoom:101"), window: "main")
+        expect(AppModel.isSoloScene(same.previewSceneId), "the right source is cued")
+    }
+
+    @MainActor
+    private static func testRecordingStreamDirection() {
+        let model = sceneEditModel()
+        expectEqual(MenuBarModel.transport(model).first { $0.title == "Start Recording" }?.action, .recording(on: true), "Start carries on")
+        model.recordingDesired = true
+        expectEqual(MenuBarModel.transport(model).first { $0.title == "Stop Recording" }?.action, .recording(on: false), "Stop carries off")
+        // Started elsewhere while a stale "Start Recording" item is open.
+        model.dispatchMenu(.recording(on: true), window: "main", origin: .menuBar)
+        expect(model.recordingDesired, "a stale Start does not toggle the recording off")
+        expectEqual(model.takeStatus, AppModel.recordingAlreadyStarted, "and says so on the footer")
+        model.recordingDesired = false
+        model.recordingStatus = "recording"                     // the last take is still finishing
+        model.dispatchMenu(.recording(on: true), window: "main", origin: .menuBar)
+        expect(!model.recordingDesired, "a Start while the last take is live would stop it: refused")
+        expectEqual(model.takeStatus, AppModel.recordingStillFinishing, "with its reason")
+        model.recordingStatus = "idle"
+        model.dispatchMenu(.recording(on: false), window: "main", origin: .menuBar)
+        expectEqual(model.takeStatus, AppModel.recordingAlreadyStopped, "a stale Stop does nothing and says so")
+        expect(!model.recordingDesired, "and starts nothing")
+
+        model.streamingDesired = false
+        model.dispatchMenu(.streaming(on: false), window: "main", origin: .menuBar)
+        expect(!model.streamingDesired, "a stale Stop Stream does not start the stream")
+        expectEqual(model.takeStatus, AppModel.streamAlreadyStopped, "and says so")
+        model.streamingDesired = true
+        model.dispatchMenu(.streaming(on: true), window: "main", origin: .menuBar)
+        expect(model.streamingDesired, "a stale Start Stream does not stop it")
+        expectEqual(model.takeStatus, AppModel.streamAlreadyStarted, "and says so")
+    }
+
+    private static func testOneNoticeLine() {
+        let menuBarOnly: [StudioTab] = [.studio, .sources, .audio, .scenes, .overlays]
+        for tab in menuBarOnly {
+            expectEqual(MenuNotice.line(action: .sceneTake("s1"), origin: .menuBar, window: "main", tab: tab), .footer,
+                        "a menu-bar refusal on \(tab) goes to the footer every tab draws")
+        }
+        expectEqual(MenuNotice.line(action: .sceneTake("s1"), origin: .contextMenu, window: "main", tab: .studio), .studioStatus,
+                    "a right-click on Studio: the Studio status line")
+        expectEqual(MenuNotice.line(action: .sourceGrade(slot: 1), origin: .contextMenu, window: "main", tab: .sources), .gradeNotice,
+                    "Grade… on Sources: the grade notice")
+        expectEqual(MenuNotice.line(action: .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), origin: .contextMenu,
+                                    window: "main", tab: .sources), .footer, "Remove on Sources: the footer (Sources draws no Studio line)")
+        expectEqual(MenuNotice.line(action: .audioLipSync("101"), origin: .contextMenu, window: "main", tab: .audio), .footer,
+                    "the Audio tab: the footer")
+        expectEqual(MenuNotice.line(action: .sourceIso(slot: 1, sourceKey: "zoom:101", on: true), origin: .contextMenu,
+                                    window: PopoutWindow.multiview, tab: .studio), .footer, "a pop-out: the footer")
+        let dispatch = sourceFile("MenuDispatch.swift") ?? ""
+        let body = functionBody(named: "func dispatchMenu(", in: "MenuDispatch.swift") ?? ""
+        expect(!body.contains("studioCommandStatus =") && !body.contains("gradeNotice =") && !body.contains("takeStatus ="),
+               "dispatchMenu writes no status line itself: every refusal goes through showMenuRefusal")
+        let takeScene = functionBody(named: "func takeScene(", in: "MenuDispatch.swift") ?? ""
+        expect(takeScene.contains("showMenuRefusal(") && !takeScene.contains("studioCommandStatus ="), "takeScene too")
+        expect(dispatch.contains("showMenuRefusal(text, for: action, origin: .menuBar"), "and the menu-bar key notice")
+    }
+
+    @MainActor
+    private static func testSceneTakeRefusalOnAudioTab() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)                             // Program s2, Preview s1
+        model.selectedTab = .audio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        model.currentMenuEventForTesting = { MenuEventInfo(isKeyDown: false, characters: "") }
+        core.hold = true
+        let box = runTake(model, wait: false)
+        spin(until: { model.takeInFlight }, limit: 2)
+        expect(model.takeInFlight, "a Take is in flight")
+        let take = MenuBarModel.scene(model).first { $0.action == .sceneTake(model.previewSceneId) }
+            ?? MenuItemModel.on("Take", .sceneTake("s3"))
+        model.performMenuBar(take)
+        spin(until: { !model.takeStatus.isEmpty }, limit: 1)
+        expectEqual(model.takeStatus, AppModel.takeRunning, "Scene > Take on the Audio tab says why on the footer")
+        model.performMenuBar(.on("Take", .take))
+        expectEqual(model.takeStatus, AppModel.takeRunning, "Transport > Take from a stale item says the same")
+        core.hold = false
+        spin(until: { box.result != nil }, limit: 3)
+        // From the Sources row on the Sources tab, a refused Remove shows on the footer.
+        let row = sceneEditModel()
+        row.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        row.selectedTab = .sources
+        row.dispatchMenu(.sourceRemoveFromScene(sceneId: row.programSceneId, layerIndex: 0), window: "main")
+        expectEqual(row.takeStatus, SourceMenu.sceneOnProgramReason, "Remove refused on Sources: the footer, which Sources draws")
+        expectEqual(row.studioCommandStatus, "", "not the Studio line, which Sources does not draw")
+    }
+
+    @MainActor
+    private static func testRenameAndConfirmExclusive() {
+        let model = sceneEditModel()
+        model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        model.performMenu(SceneMenu.items(SceneMenu.context(model, sceneId: "s1")).first { $0.title == "Remove…" }!)
+        expect(model.pendingConfirm != nil, "a confirm is up")
+        model.dispatchMenu(.sourceRename(slot: 1), window: "main")
+        expectEqual(model.pendingConfirm, nil, "asking for the rename bubble dismisses the confirm")
+        expectEqual(model.sourceRenameRequest, 1, "the bubble is up")
+        model.performMenu(SceneMenu.items(SceneMenu.context(model, sceneId: "s1")).first { $0.title == "Remove…" }!)
+        expectEqual(model.sourceRenameRequest, nil, "asking for a confirm dismisses the bubble")
+        expect(model.pendingConfirm != nil, "the confirm is up")
+        for (file, needle) in [("MenuDispatch.swift", "each time it opens"), ("SourceMenu.swift", "each time a menu opens"),
+                               ("AudioStripMenu.swift", "each time a menu opens"), ("SceneMenu.swift", "each time a menu opens")] {
+            expect(!(sourceFile(file) ?? "").contains(needle), "\(file): no claim that items are built when the menu opens")
+        }
+    }
+
+    @MainActor
+    private static func testReviewOperatorSentences() {
+        let model = takeModel(FakeTakeCore())
+        expectEqual(model.takeBlockedReason, nil, "Take can run")
+        model.previewSceneId = model.programSceneId
+        expectEqual(model.takeBlockedReason, AppModel.takePreviewOnProgram, "Preview on Program")
+        model.previewSceneId = "nothing"
+        expectEqual(model.takeBlockedReason, AppModel.takeNothingCued, "nothing cued")
+        expectEqual(AppModel.takeRunning, "A Take is already running.", "in flight")
+        expectEqual(AppModel.ftbOffline, "Fade to black is unavailable: the engine is offline.", "no FTB, no media core")
+        expectEqual(AppModel.ftbInFlight, "A fade to black is already in progress.", "plain")
+        expect(SourceMenu.gradeNotReadyReason.contains("then choose Grade… again"), "Grade not ready gives the next step")
+        expectEqual(MenuBarModel.selectSceneFirst, "Cue a scene to Preview first.", "Scene menu with nothing cued")
+        expectEqual(TakeStatusText.menuChooseAgain("Take"), "Take was not run. Choose it again.", "unclassifiable, already on Studio")
+        let names = sceneEditModel()
+        expectEqual(names.layerSourceName(SceneLayer(id: "x", slotId: 3, x: 0, y: 0, width: 1, height: 1)), "Input 3 (unassigned)",
+                    "an unassigned slot names its input")
+        for item in MenuBarModel.transport(sceneEditModel()) + MenuBarModel.scene(sceneEditModel()) {
+            expect(!item.shownTitle.contains("FTB") && !item.shownTitle.contains("media core"), "\(item.shownTitle): operator words")
+        }
+    }
+
+    @MainActor
+    private static func testRemoveRefusedDuringTake() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        model.ensureLayers(for: "s1")
+        core.hold = true
+        let box = runTake(model, wait: false)
+        spin(until: { model.takeInFlight }, limit: 2)
+        expectEqual(model.sceneRemovalRefusal("s3"), AppModel.takeRunningRemoveRefusal, "a scene is not removed under a Take in flight")
+        expectEqual(model.removeSourceFromScene(sceneId: "s3", layerIndex: 0), AppModel.takeRunningRemoveRefusal, "nor a layer")
+        let remove = SceneMenu.items(SceneMenu.context(model, sceneId: "s3")).first { $0.title == "Remove…" }
+        expect(remove?.enabled == false, "Remove… is dimmed while the Take runs")
+        core.hold = false
+        spin(until: { box.result != nil }, limit: 3)
+        expectEqual(model.sceneRemovalRefusal("s3"), nil, "allowed again after the Take")
     }
 }

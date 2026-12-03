@@ -91,15 +91,15 @@ extension ShellTests {
         expectEqual(take?.shortcut, MenuShortcut(key: "\r", command: true, shift: false), "Take is Cmd+Return")
         model.previewSceneId = model.programSceneId
         items = MenuBarModel.transport(model)
-        expectEqual(items.first { $0.action == .take }?.shownTitle, "Take — Take unavailable", "nothing cued")
+        expectEqual(items.first { $0.action == .take }?.shownTitle, "Take — Preview is already on Program.", "says why: Preview is on Program")
         expectEqual(items.first { $0.action == .fadeToBlack }?.shortcut, MenuShortcut(key: "b", command: true, shift: true), "FTB is Cmd+Shift+B")
-        expectEqual(items.first { $0.action == .toggleRecording }?.title, "Start Recording", "record title")
-        expectEqual(items.first { $0.action == .toggleStreaming }?.title, "Start Stream", "stream title")
+        expectEqual(items.first { $0.action == .recording(on: true) }?.title, "Start Recording", "record title")
+        expectEqual(items.first { $0.action == .streaming(on: true) }?.title, "Start Stream", "stream title")
         model.recordingDesired = true
         model.streamingDesired = true
         items = MenuBarModel.transport(model)
-        expectEqual(items.first { $0.action == .toggleRecording }?.title, "Stop Recording", "stop record")
-        expectEqual(items.first { $0.action == .toggleStreaming }?.title, "Stop Stream", "stop stream")
+        expectEqual(items.first { $0.action == .recording(on: false) }?.title, "Stop Recording", "stop record")
+        expectEqual(items.first { $0.action == .streaming(on: false) }?.title, "Stop Stream", "stop stream")
 
         let core = FakeTakeCore()
         let live = takeModel(core)
@@ -111,14 +111,19 @@ extension ShellTests {
     @MainActor
     private static func testMenuBarScene() {
         let model = sceneEditModel()
-        expectEqual(MenuBarModel.scene(model), SceneMenu.items(SceneMenu.context(model, sceneId: "s1")), "the scene on Preview")
+        func withoutCue(_ items: [MenuItemModel]) -> [MenuItemModel] {
+            items.filter { if case .sceneCue? = $0.action { return false } else { return true } }
+        }
+        expectEqual(MenuBarModel.scene(model), withoutCue(SceneMenu.items(SceneMenu.context(model, sceneId: "s1"))), "the scene on Preview")
+        expect(!MenuBarModel.scene(model).contains { if case .sceneCue? = $0.action { return true } else { return false } },
+               "no Cue to Preview: the scene is already on Preview, so it could only be dimmed")
         model.previewSceneId = "s3"
-        expectEqual(MenuBarModel.scene(model), SceneMenu.items(SceneMenu.context(model, sceneId: "s3")), "follows Preview")
+        expectEqual(MenuBarModel.scene(model), withoutCue(SceneMenu.items(SceneMenu.context(model, sceneId: "s3"))), "follows Preview")
         model.scenes.append(SceneDef(id: AppModel.soloSceneA, name: "Solo", layout: "single"))
         model.previewSceneId = AppModel.soloSceneA
         let none = MenuBarModel.scene(model)
         expectEqual(none.count, 1, "one item for a one-up cue")
-        expect(none.first?.enabled == false && none.first?.shownTitle == "Select a scene first.", "dimmed sentence")
+        expect(none.first?.enabled == false && none.first?.shownTitle == "Cue a scene to Preview first.", "dimmed sentence")
     }
 
     private static func testMenuKeyGate() {
@@ -127,12 +132,13 @@ extension ShellTests {
             MenuKeyGate.allows(action, invocation: inv, isRepeat: held, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing,
                                quitPromptVisible: quit)
         }
-        for action in [MenuAction.take, .fadeToBlack, .toggleRecording, .toggleStreaming, .sceneTake("s1")] {
+        for action in [MenuAction.take, .fadeToBlack, .recording(on: true), .streaming(on: false), .sceneTake("s1"),
+                       .sceneDuplicate("s1"), .sceneRemove("s1"), .back] {
             expect(!gate(action, .keyEquivalent, held: true), "\(action): a held key's repeat never fires it")
             expect(!gate(action, .pointer, held: true), "\(action): nor a repeat read as a selection")
         }
         expect(gate(.selectTab(.audio), .keyEquivalent, held: true), "a held Cmd+7 is navigation, not on-air state")
-        expect(gate(.back, .keyEquivalent, held: true), "a held Cmd+[ likewise")
+        expect(!gate(.back, .keyEquivalent, held: true), "a held Cmd+[ does not walk the whole back stack")
         expectEqual(MenuKeyGate.refusal(.take, invocation: .keyEquivalent, isRepeat: true, tab: .sources, consoleIsKeyWindow: false,
                                         textEntryFocus: true, quitPromptVisible: true), .repeatPress, "a repeat is named first")
         expectEqual(MenuKeyGate.refusal(.take, invocation: .keyEquivalent, isRepeat: false, tab: .sources, consoleIsKeyWindow: false,
@@ -161,24 +167,25 @@ extension ShellTests {
     /// Every (action, invocation, held, tab, window, typing, quit prompt) row against the rule written out longhand.
     private static func testMenuKeyGateMatrix() {
         let actions: [MenuAction] = [.take, .fadeToBlack, .selectTab(.audio), .back, .multiviewLayout("grid"),
-                                     .toggleRecording, .toggleStreaming, .openWindow(PopoutWindow.audioMixer), .sceneTake("s1")]
+                                     .recording(on: true), .streaming(on: false), .openWindow(PopoutWindow.audioMixer), .sceneTake("s1")]
         var rows = 0
         for action in actions { for inv in [MenuInvocation.pointer, .keyEquivalent] { for held in [true, false] {
             for tab in [StudioTab.studio, .sources, .overlays, .comms] { for console in [true, false] {
                 for typing in [true, false] { for quit in [true, false] {
                     var want: Bool
-                    let onAir: Bool
+                    let noRepeat: Bool
                     switch action {
-                    case .take, .fadeToBlack, .toggleRecording, .toggleStreaming, .sceneTake: onAir = true
-                    default: onAir = false
+                    case .take, .fadeToBlack, .recording, .streaming, .sceneTake, .back: noRepeat = true
+                    default: noRepeat = false
                     }
-                    if held && onAir { want = false }
+                    if held && noRepeat { want = false }
                     else if inv == .pointer { want = true }
                     else if quit { want = false }
                     else {
                         switch action {
-                        case .take, .fadeToBlack: want = tab == .studio && console && !typing
+                        case .take, .fadeToBlack, .sceneTake: want = tab == .studio && console && !typing
                         case .selectTab, .back: want = console && !typing
+                        case .recording, .streaming: want = !typing
                         default: want = true
                         }
                     }
@@ -371,6 +378,9 @@ extension ShellTests {
                                                       shortcut: MenuShortcut(key: "b", command: true, shift: true)), .keyEquivalent, "Cmd+Shift+B")
         expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .take), .keyEquivalent, "Take fails closed")
         expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .fadeToBlack), .keyEquivalent, "FTB fails closed")
+        expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .sceneTake("s1")), .keyEquivalent, "Scene > Take fails closed")
+        expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .recording(on: true)), .keyEquivalent, "Start Recording fails closed")
+        expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .audioMute("101", on: true)), .keyEquivalent, "every on-air action fails closed")
         expectEqual(MenuInvocationClassifier.invocation(.unknown, action: .selectTab(.audio)), .pointer, "other items follow the click rule")
         expectEqual(MenuInvocationClassifier.invocation(.selection, action: .take), .pointer, "a selection follows the click rules")
     }
@@ -569,9 +579,14 @@ extension ShellTests {
         expectEqual(notice(.repeatPress), nil, "a held key's repeat: silent")
         expectEqual(notice(.repeatPress, .unknown), nil, "a repeat is silent even with an unclassifiable event")
         expectEqual(notice(.quitPrompt), nil, "under the quit prompt: silent")
-        for refusal in [MenuRefusal.offStudio, .textEntry, .notConsole, .quitPrompt] {
-            expectEqual(notice(refusal, .unknown), takeNotice, "an unknown event keeps its notice (\(refusal))")
+        expectEqual(notice(.offStudio, .unknown), takeNotice, "an unknown event on another tab: press it from Studio")
+        for refusal in [MenuRefusal.textEntry, .notConsole, .quitPrompt] {
+            expectEqual(notice(refusal, .unknown), TakeStatusText.menuChooseAgain("Take"),
+                        "an unknown event elsewhere: choose it again, never \"from the Studio tab\" (\(refusal))")
         }
+        expectEqual(notice(.offStudio, for: .sceneTake("s1")), takeNotice, "Scene > Take names itself Take")
+        expectEqual(notice(.textEntry, .unknown, for: .recording(on: true)), TakeStatusText.menuChooseAgain("Start Recording"),
+                    "Start Recording in its own words")
         expectEqual(notice(.textEntry, for: .selectTab(.audio)), nil, "Cmd+7 while typing: silent")
         expectEqual(notice(.notConsole, .unknown, for: .back), nil, "only Take and Fade to black ever show a notice")
 
@@ -590,7 +605,7 @@ extension ShellTests {
             expectEqual(notice(.offStudio, .unknown, status: status), nil, "keeps it for an unknown event too: \"\(status)\"")
         }
         for status in ["", TakeStatusText.programUpdated, TakeStatusText.ftbFading, TakeStatusText.ftbRestoring,
-                       TakeStatusText.transitionPrefix + "Cut", takeNotice, ftbNotice] {
+                       TakeStatusText.transitionPrefix + "Cut", takeNotice, ftbNotice, TakeStatusText.menuChooseAgain("Take")] {
             expectEqual(notice(.offStudio, status: status, for: .fadeToBlack), ftbNotice, "may replace \"\(status)\"")
         }
     }
@@ -669,8 +684,8 @@ extension ShellTests {
         expect(cmds.contains("MenuBarModel.view(") && cmds.contains("MenuBarModel.transport(") && cmds.contains("MenuBarModel.scene("), "built from the pure model")
         expect(!cmds.contains("keyboardShortcut"), "shortcuts come only from MenuItemModel.shortcut")
         let dispatch = sourceFile("MenuDispatch.swift") ?? ""
-        for name in ["case .take:", "case .fadeToBlack:", "case .selectTab", "case .multiviewLayout", "case .toggleRecording",
-                     "case .toggleStreaming", "case .openWindow", "func performMenuBar"] {
+        for name in ["case .take:", "case .fadeToBlack:", "case .selectTab", "case .multiviewLayout", "case .recording",
+                     "case .streaming", "case .openWindow", "func performMenuBar"] {
             expect(dispatch.contains(name), "dispatch has \(name)")
         }
         expect(dispatch.contains("MenuKeyGate.refusal("), "performMenuBar asks the gate")

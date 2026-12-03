@@ -62,17 +62,14 @@ enum MenuInvocationClassifier {
         return .selection
     }
 
-    /// The invocation the gate is asked about. Take and Fade to black fail CLOSED: an unclassifiable
-    /// invocation is judged by the stricter key rule, never the click rule.
+    /// The invocation the gate is asked about. Every action that changes on-air state fails CLOSED: an
+    /// unclassifiable invocation is judged by the stricter key rule, never the click rule.
     static func invocation(_ cls: MenuInvocationClass, action: MenuAction) -> MenuInvocation {
         switch cls {
         case .keyEquivalent: return .keyEquivalent
         case .selection: return .pointer
         case .unknown:
-            switch action {
-            case .take, .fadeToBlack: return .keyEquivalent
-            default: return .pointer
-            }
+            return MenuActionRules.rule(action).changesOnAir ? .keyEquivalent : .pointer
         }
     }
 }
@@ -82,24 +79,21 @@ enum MenuInvocationClassifier {
 enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio }
 
 enum MenuKeyGate {
-    /// The actions that change what is on air, on Preview, recorded, streamed or heard: a held key must never
-    /// fire them again. Read from the one exhaustive classification (MenuActionRules), so a new MenuAction case
-    /// cannot be left out: Take, Fade to black, Scene > Take and Cue, Start/Stop Recording and Stream, Send to
-    /// Preview, ISO record, audio Mute, Solo and Route. (Mute and Solo carry an explicit `on:`, so a repeat could
-    /// not flip them back; they are listed anyway: a held key is never a new press.)
+    /// The actions that change what is on air, on Preview, recorded, streamed or heard (MenuActionRules). A held
+    /// key's repeat is refused for these and for anything that creates or removes, and for Back (`refusesRepeat`).
     static func togglesOnAir(_ action: MenuAction) -> Bool { MenuActionRules.rule(action).changesOnAir }
 
-    /// The single gate. A key REPEAT (the key is held) never fires anything that toggles on-air state, by any
+    /// The single gate. A key REPEAT (the key is held) never fires anything whose rule `refusesRepeat`, by any
     /// route: the key monitor swallows repeats too (TransportKeys.decide), and the in-flight guards only cover
     /// a command still running, so a held Cmd+Shift+B would otherwise fade and then restore. A click always
-    /// passes. A key equivalent for Take or Fade to black keeps today's key monitor rule (Studio tab, console
+    /// passes. A key equivalent for Take, Fade to black or Scene > Take keeps today's key monitor rule (Studio tab, console
     /// window, nobody typing, no quit prompt), so showing the key on the Transport menu never makes it fire
     /// twice or from another tab or window; Cmd+1-9 and Cmd+[ also wait for the console window and never fire
     /// while typing. A pending Remove confirm is deliberately not an input: it is non-blocking and Space still
     /// Takes while it shows.
     static func refusal(_ action: MenuAction, invocation: MenuInvocation, isRepeat: Bool, tab: StudioTab,
                         consoleIsKeyWindow: Bool, textEntryFocus: Bool, quitPromptVisible: Bool) -> MenuRefusal? {
-        if isRepeat && togglesOnAir(action) { return .repeatPress }
+        if isRepeat && MenuActionRules.rule(action).refusesRepeat { return .repeatPress }
         guard invocation == .keyEquivalent else { return nil }
         guard !quitPromptVisible else { return .quitPrompt }
         switch MenuActionRules.rule(action).key {
@@ -131,33 +125,47 @@ enum TakeStatusText {
     static let ftbFading = "Fading Program to black — audio continues"
     static let ftbRestoring = "Restoring Program picture"
     static let transitionPrefix = "Take transition set to "
-    /// "<Take|Fade to black> was not run. Press it again from the Studio tab." (new Mac sentence, owner to read.)
+    /// "<action> was not run. Press it again from the Studio tab." A key equivalent refused on another console tab.
     static func menuRefused(_ name: String) -> String { "\(name) was not run. Press it again from the Studio tab." }
+    /// "<action> was not run. Choose it again." An unclassifiable invocation refused anywhere else (already on Studio,
+    /// a pop-out key, a field focused), where "from the Studio tab" would be wrong.
+    static func menuChooseAgain(_ name: String) -> String { "\(name) was not run. Choose it again." }
+    static func isMenuRefusal(_ status: String) -> Bool {
+        status.hasSuffix(" was not run. Press it again from the Studio tab.") || status.hasSuffix(" was not run. Choose it again.")
+    }
 }
 
-/// Which refused menu choice shows what on the footer status line (`takeStatus`, drawn on every tab of the
-/// MAIN window). Pure, so each case is tested. Only Take and Fade to black ever show one:
+/// Which refused menu-bar key or unclassifiable choice shows what on the footer status line (`takeStatus`, drawn on
+/// every tab of the MAIN window; AppModel.showMenuRefusal writes it). Pure, so each case is tested. Only actions that
+/// change on-air state and have a name here ever show one (Take, Fade to black, Scene > Take, Start/Stop Recording,
+/// Start/Stop Stream):
 /// - a held key's repeat: silent (it is not a new press);
 /// - a key equivalent while a text field has focus: silent (they are typing; never interrupt);
-/// - a key equivalent while a pop-out window is key: silent (the main window's footer is not visible from
-///   there, and a sentence nobody can see would only be stale when they come back);
+/// - a key equivalent while a pop-out window is key: silent (the main window's footer is not visible from there);
 /// - a key equivalent under the quit prompt: silent (the prompt owns the screen);
 /// - a key equivalent on another tab of the console: "<name> was not run. Press it again from the Studio tab.";
-/// - an unclassifiable invocation (no current event, failed closed): that same notice, whatever the reason;
+/// - an unclassifiable invocation (no current event, failed closed): on another tab that same sentence, otherwise
+///   "<name> was not run. Choose it again.";
 /// and never over a more important message (`mayReplace`).
 enum MenuRefusalNotice {
-    static func text(action: MenuAction, refusal: MenuRefusal, classification: MenuInvocationClass,
-                     currentStatus: String, lastNotice: String?) -> String? {
-        let name: String
+    /// The operator's name for an action, as its menu item says it; nil for one that never shows a notice.
+    static func name(_ action: MenuAction) -> String? {
         switch action {
-        case .take: name = "Take"
-        case .fadeToBlack: name = "Fade to black"
+        case .take, .sceneTake: return "Take"
+        case .fadeToBlack: return "Fade to black"
+        case .recording(let on): return on ? "Start Recording" : "Stop Recording"
+        case .streaming(let on): return on ? "Start Stream" : "Stop Stream"
         default: return nil
         }
+    }
+
+    static func text(action: MenuAction, refusal: MenuRefusal, classification: MenuInvocationClass,
+                     currentStatus: String, lastNotice: String?) -> String? {
+        guard let name = name(action) else { return nil }
         guard refusal != .repeatPress else { return nil }
         guard classification == .unknown || refusal == .offStudio else { return nil }
         guard mayReplace(currentStatus, lastNotice: lastNotice) else { return nil }
-        return TakeStatusText.menuRefused(name)
+        return refusal == .offStudio ? TakeStatusText.menuRefused(name) : TakeStatusText.menuChooseAgain(name)
     }
 
     /// May a refusal replace this status? Only an empty line, a refusal, or a benign confirmation of
@@ -165,7 +173,7 @@ enum MenuRefusalNotice {
     /// "awaiting confirmation", an FTB failure, audio and sync messages) stays.
     static func mayReplace(_ status: String, lastNotice: String?) -> Bool {
         status.isEmpty || status == lastNotice
-            || status == TakeStatusText.menuRefused("Take") || status == TakeStatusText.menuRefused("Fade to black")
+            || TakeStatusText.isMenuRefusal(status)
             || status == TakeStatusText.programUpdated || status == TakeStatusText.ftbFading
             || status == TakeStatusText.ftbRestoring || status.hasPrefix(TakeStatusText.transitionPrefix)
     }
@@ -182,8 +190,7 @@ enum MenuBarModel {
         ("P/P top", "pgmPvwTop"), ("P/P large", "pgmPvwLarge"), ("P/P side", "pgmPvwSide"), ("Grid", "grid"),
     ]
 
-    static let takeUnavailable = "Take unavailable"
-    static let selectSceneFirst = "Select a scene first."
+    static let selectSceneFirst = "Cue a scene to Preview first."
 
     @MainActor
     static func view(_ model: AppModel, commsEnabled: Bool = CommsGate.enabled) -> [MenuItemModel] {
@@ -209,24 +216,26 @@ enum MenuBarModel {
 
     @MainActor
     static func transport(_ model: AppModel) -> [MenuItemModel] {
-        var take: MenuItemModel = model.canTake ? .on("Take", .take) : .off("Take", .take, takeUnavailable)
+        var take: MenuItemModel = model.takeBlockedReason.map { .off("Take", .take, $0) } ?? .on("Take", .take)
         take.shortcut = MenuShortcut(key: "\r", command: true, shift: false)
         var ftb: MenuItemModel = model.fadeToBlackRefusal.map { .off("Fade to black", .fadeToBlack, $0) }
             ?? .on("Fade to black", .fadeToBlack)
         ftb.checked = model.programBlackout
         ftb.shortcut = MenuShortcut(key: "b", command: true, shift: true)
         return [take, ftb, .separator,
-                .on(model.recordingDesired ? "Stop Recording" : "Start Recording", .toggleRecording),
-                .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .toggleStreaming)]
+                .on(model.recordingDesired ? "Stop Recording" : "Start Recording", .recording(on: !model.recordingDesired)),
+                .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
     }
 
-    /// The Mac's selected scene is the Preview scene; a one-up cue has no rail scene to act on.
+    /// The Mac's selected scene is the Preview scene; a one-up cue has no rail scene to act on. The rail menu's
+    /// "Cue to Preview" is left out: for the scene already on Preview it could only ever be dimmed.
     @MainActor
     static func scene(_ model: AppModel) -> [MenuItemModel] {
         guard model.railScenes.contains(where: { $0.id == model.previewSceneId }) else {
             return [MenuItemModel(title: selectSceneFirst, enabled: false)]
         }
         return SceneMenu.items(SceneMenu.context(model, sceneId: model.previewSceneId))
+            .filter { if case .sceneCue? = $0.action { return false } else { return true } }
     }
 
     /// Not installed while SwiftUI lists the single-instance pop-out `Window` scenes itself (see MenuBarCommands).
@@ -240,8 +249,23 @@ enum MenuBarModel {
 
 @MainActor
 extension AppModel {
-    static let ftbOffline = "FTB unavailable: media core is offline."
-    static let ftbInFlight = "FTB command is already in progress."
+    static let ftbOffline = "Fade to black is unavailable: the engine is offline."
+    static let ftbInFlight = "A fade to black is already in progress."
+    static let takeRunning = "A Take is already running."
+    static let takeLayoutPreparing = "The graphics layout is still being prepared."
+    static let takeNothingCued = "Nothing is cued on Preview."
+    static let takeNoProgram = "Program has no scene yet."
+    static let takePreviewOnProgram = "Preview is already on Program."
+
+    /// Why Take cannot run right now, from the same terms as `canTake`, or nil when it can.
+    var takeBlockedReason: String? {
+        if canTake { return nil }
+        if takeInFlight { return Self.takeRunning }
+        if graphics.playout.layoutPreparing { return Self.takeLayoutPreparing }
+        if !scenes.contains(where: { $0.id == previewSceneId }) { return Self.takeNothingCued }
+        if !scenes.contains(where: { $0.id == programSceneId }) { return Self.takeNoProgram }
+        return Self.takePreviewOnProgram
+    }
 
     /// Why Fade to black cannot be asked right now (the same refusals as `performProgramBlackout`), or nil.
     var fadeToBlackRefusal: String? {

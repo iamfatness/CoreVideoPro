@@ -116,9 +116,11 @@ extension ShellTests {
         let model = audioMenuModel()
         model.performMenu(.off("Lip Sync…", .audioLipSync("101"), "x"))
         expect(!model.guestLipSyncPopoverOpen, "a dimmed Lip Sync does nothing")
+        model.selectedAudioStripId = nil
         model.performMenu(.on("Lip Sync…", .audioLipSync("101")))
-        expectEqual(model.selectedAudioStripId, "101", "the strip is selected")
+        expectEqual(model.selectedAudioStripId, nil, "refused: the strip selection is left alone")
         expect(!model.guestLipSyncPopoverOpen, "no meeting: the popover stays closed")
+        expectEqual(model.studioCommandStatus, "Join a Zoom meeting before adjusting a source.", "and the refusal says why (Studio line)")
         let live = AppModel()
         live.meetingState = "in_meeting"
         live.zoomAudioSourceIds = ["101"]

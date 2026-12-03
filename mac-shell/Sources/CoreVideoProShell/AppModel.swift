@@ -3008,6 +3008,13 @@ final class AppModel: ObservableObject {
         recomputeFromSlots()
     }
 
+    /// Sets (never toggles) a slot's ISO arming, for a menu item that promised a state. Same bookkeeping as the toggle.
+    func setSlotIso(_ slotId: Int, on: Bool) {
+        guard let slot = slots.first(where: { $0.id == slotId }), let key = slot.sourceKey,
+              isoSelectedSourceIds.contains(key) != on else { return }
+        toggleSlotIso(slotId)
+    }
+
     func toggleSlotIso(_ slotId: Int) {
         guard let slot = slots.first(where: { $0.id == slotId }),
               let key = slot.sourceKey else { return }
@@ -4207,7 +4214,9 @@ final class AppModel: ObservableObject {
     @Published var sourceRenameRequest: Int?
     /// Opens the grade editor window for a frame key; registered by a view that has `openWindow`.
     var openSourceGradeWindow: ((String) -> Void)?
-    func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
+    /// A confirm and the rename bubble can draw at the same spot (an anchorless confirm sits where the bubble does):
+    /// asking for one dismisses the other.
+    func requestConfirm(_ pending: PendingConfirm) { sourceRenameRequest = nil; pendingConfirm = pending }
 
     /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
     /// the quit prompt). A text field taking focus cancels the confirm outright.
@@ -4245,7 +4254,7 @@ final class AppModel: ObservableObject {
                   let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
             let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
             let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
-                                           sentence: now.sentence, action: action, target: layerId)
+                                           sentence: now.sentence, action: action, target: layerId, origin: pending.origin)
             if refreshed != pending { pendingConfirm = refreshed }
         }
     }
@@ -4260,7 +4269,7 @@ final class AppModel: ObservableObject {
             guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
             action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
         }
-        if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window) }
+        if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window, origin: pending.origin) }
     }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused
@@ -4292,8 +4301,12 @@ final class AppModel: ObservableObject {
 
     /// Why a scene cannot be removed right now (SceneCatalogPolicy.RemovalRefusal):
     /// the on-air scene, or the last visible one. Nil when it can go.
+    static let takeRunningRemoveRefusal = "A Take is running. Remove it after the Take finishes."
+
     func sceneRemovalRefusal(_ sceneId: String) -> String? {
         if sceneId == programSceneId { return Self.sceneOnAirRefusal }
+        // A removal during a Take in flight would change the scenes under that Take's rollback.
+        if takeInFlight { return Self.takeRunningRemoveRefusal }
         let reserved = Self.isSoloScene(sceneId)
         if !reserved && railScenes.count <= 1 { return Self.sceneLastRefusal }
         return nil
