@@ -568,6 +568,10 @@ Check 'isolation support: an install whose shell lacks an override is refused' {
   # A real assembly can hold a UTF-16LE literal at an odd byte offset (the installed 8a460df build did): it must still count.
   [IO.File]::WriteAllBytes($dll, [byte[]](@(0x4D) + [Text.Encoding]::Unicode.GetBytes(" $all")))
   Assert (@(Test-DrillIsolationSupport -ShellDll $dll).Count -eq 0) 'a name at an odd byte offset was refused'
+  # The same holds for the media bin override found only in MediaCore at an odd offset.
+  [IO.File]::WriteAllBytes($dll, [Text.Encoding]::Unicode.GetBytes("MZ $all".Replace('COREVIDEO_MEDIA_BIN_DIR', '')))
+  [IO.File]::WriteAllBytes((Join-Path $dir 'CoreVideoPro.MediaCore.dll'), [byte[]](@(0x4D) + [Text.Encoding]::Unicode.GetBytes(' COREVIDEO_MEDIA_BIN_DIR')))
+  Assert (@(Test-DrillIsolationSupport -ShellDll $dll -MediaBin).Count -eq 0) 'the media bin override at an odd offset in MediaCore was refused'
 }
 Check 'fix round 2: the shell''s whole app folder is redirected, and the guard asserts it' {
   $out = Join-Path $temp 'drill-appdata'
