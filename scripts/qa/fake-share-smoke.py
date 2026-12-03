@@ -18,6 +18,10 @@ frame, then nothing; stop at 6 s): step 1 must still hold 3 s after join, past
 any frame-age window, with the zoom-share row's framesIngested still 1 — the
 share is live because the ENGINE reports it active, not because pixels move.
 
+With --switch the share moves from 101 to 102 at 2.5 s with NO stop in between
+(stop at 5 s): within 1 s liveFrameKey must be "share:102" and the roster must
+name 102 (not 101) as sharing.
+
 Exit 0 on pass, 1 with the failed assertion named.
 
 Usage:
@@ -120,8 +124,9 @@ def main():
     ap.add_argument("--core", required=True)
     ap.add_argument("--fake", required=True)
     ap.add_argument("--static", action="store_true", help="the share is a still slide (one frame, then nothing)")
+    ap.add_argument("--switch", action="store_true", help="the share moves from 101 to 102 at 2.5 s, no stop between")
     a = ap.parse_args()
-    stop_ms = 6000 if a.static else 4000
+    stop_ms = 6000 if a.static else 5000 if a.switch else 4000
     env = {"COREVIDEO_ZOOM_ENGINE_PATH": os.path.abspath(a.fake),
            "COREVIDEO_FAKE_ENGINE_FPS": "30",
            "COREVIDEO_FAKE_ENGINE_PARTICIPANTS": "3",
@@ -130,8 +135,11 @@ def main():
            "COREVIDEO_FAKE_SHARE_STOP_MS": str(stop_ms)}
     if a.static:
         env["COREVIDEO_FAKE_SHARE_STATIC"] = "1"
+    if a.switch:
+        env["COREVIDEO_FAKE_SHARE_SWITCH_MS"] = "2500"
+        env["COREVIDEO_FAKE_SHARE_SWITCH_TO"] = "102"
     print(f"fake engine fps pinned at {env['COREVIDEO_FAKE_ENGINE_FPS']}; sharer {SHARER}; "
-          f"share stops at {stop_ms} ms{'; STATIC slide' if a.static else ''}")
+          f"share stops at {stop_ms} ms{'; STATIC slide' if a.static else ''}{'; switch to 102 at 2500 ms' if a.switch else ''}")
     core = Core(a.core, env)
     t0 = time.time()
 
@@ -197,23 +205,48 @@ def main():
             fail(core, f"static share delivered {row.get('framesIngested')} frames, expected exactly 1")
         print(f"PASS static slide still live at 3 s after ONE frame (framesIngested=1)")
 
+    if a.switch:
+        # The share moves 101 -> 102 with no stop between: 102 is live at once.
+        while time.time() - joined_at < 2.5:
+            core.spine(el())
+            core.sync(el())
+            time.sleep(0.05)
+        live_key, deadline = "", time.time() + 1.0
+        while time.time() < deadline:
+            core.spine(el())
+            snap = core.sync(el())
+            live_key = (snap.get("screenShare") or {}).get("liveFrameKey", "")
+            if live_key == "share:102":
+                break
+            time.sleep(0.05)
+        if live_key != "share:102":
+            fail(core, f"after the sharer switch liveFrameKey is {live_key!r} within 1 s, expected 'share:102'")
+        new_sharer, old_sharer = find_participant(snap, "102"), find_participant(snap, SHARER)
+        if not new_sharer or new_sharer.get("sharingScreen") is not True or \
+                (old_sharer and old_sharer.get("sharingScreen") is not False):
+            fail(core, f"roster after the switch: 102={new_sharer} 101={old_sharer}")
+        print("PASS sharer switch 101 -> 102: share:102 live, roster names 102")
+        SHARER_AFTER = "102"
+    else:
+        SHARER_AFTER = SHARER
+
     # 4: after the share stops, the roster says so.
     while time.time() - joined_at < stop_ms / 1000.0 + 1.0:
         core.spine(el())
         core.sync(el())
         time.sleep(0.1)
     snap = core.sync(el())
-    participant = find_participant(snap, SHARER)
+    participant = find_participant(snap, SHARER_AFTER)
     if participant is None:
         spine = core.spine(el()) or {}
-        participant = find_participant(spine, SHARER)
+        participant = find_participant(spine, SHARER_AFTER)
     if participant is None:
-        fail(core, f"no roster entry for {SHARER} in the snapshot or spine response")
+        fail(core, f"no roster entry for {SHARER_AFTER} in the snapshot or spine response")
     if participant.get("sharingScreen") is not False:
-        fail(core, f"roster entry for {SHARER} has sharingScreen={participant.get('sharingScreen')!r} after the stop")
+        fail(core, f"roster entry for {SHARER_AFTER} has sharingScreen={participant.get('sharingScreen')!r} after the stop")
     if (snap.get("screenShare") or {}).get("liveFrameKey", ""):
         fail(core, f"liveFrameKey still {(snap.get('screenShare') or {}).get('liveFrameKey')!r} after the engine reported the share stopped")
-    print(f"PASS roster reports {SHARER} sharingScreen=false and no live share after the share stopped")
+    print(f"PASS roster reports {SHARER_AFTER} sharingScreen=false and no live share after the share stopped")
 
     core.request({"type": "zoom-leave", "payload": {}}, timeout=5)
     core.kill()

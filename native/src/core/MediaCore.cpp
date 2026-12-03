@@ -2060,12 +2060,19 @@ void MediaCore::annotateLayerSource(modules::CompositorRenderPlanLayer& layer,
   if (busStatus && busStatus->capture) {
     layer.sourceHealth = core::sourceHealthName(busStatus->capture->decision.health);
   } else if (busStatus) {
-    // A Zoom share (kind zoom-share) stalls by the same rule as a Zoom camera:
-    // a held share re-emits its last frame and must not read "producing" (C03).
-    const bool zoomKind = busStatus->kind == "zoom" || busStatus->kind == "zoom-share";
-    const bool zoomStalled = zoomKind && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
-    layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
-                                      : core::sourceHealthName(core::SourceHealth::Producing);
+    if (busStatus->kind == "zoom-share") {
+      // C03: a share's health follows the engine's share STATE, not picture
+      // motion (a live static slide sends no new frames for minutes): the live
+      // share is producing, so no dropout policy ever fires on it; anything
+      // else bound to a share key is the held picture: stalled-and-held.
+      layer.sourceHealth = core::sourceHealthName(key == screenShareHold_.liveKey()
+                                                      ? core::SourceHealth::Producing
+                                                      : core::SourceHealth::Stalled);
+    } else {
+      const bool zoomStalled = busStatus->kind == "zoom" && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
+      layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
+                                        : core::sourceHealthName(core::SourceHealth::Producing);
+    }
   } else if (!videoFrames.empty()) {
     const bool subscribed = std::any_of(videoFrames.begin(), videoFrames.end(),
         [&](const modules::VideoFrame& frame) { return frame.participantId == key; });

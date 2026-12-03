@@ -4,6 +4,7 @@
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "compositor/TilesPinnedLayout.h"
+#include "compositor/CompositorLayout.h"
 
 #include <gtest/gtest.h>
 
@@ -2434,7 +2435,6 @@ class ShareFeedSource final : public corevideo::core::ISource {
   std::int64_t frameId_ = 0;
 };
 
-// Past the share liveness window (ShareLiveness::kLiveWindowNs, 1.5 s).
 // Past the Zoom on-air stall threshold (kOnAirStallNs, 1.5 s) on the real clock.
 void waitPastOnAirStall() { std::this_thread::sleep_for(std::chrono::milliseconds(1650)); }
 }  // namespace
@@ -2569,5 +2569,68 @@ TEST(ScreenShareRoute, AnActiveStaticShareStillBindsOnPreviewAndOnANewlyTakenSce
   ASSERT_NE(findLayer(h.compositor->lastPlan, "route:taken-slides"), nullptr);
   EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:taken-slides")->participantId, "share:42")
       << "an active static share did not bind on a newly taken scene";
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:taken-slides")->sourceHealth, "producing")
+      << "a live static slide must not read stalled";
+  EXPECT_EQ(findLayer(h.compositor->lastPreviewPlan, "route:pvw-slides")->sourceHealth, "producing");
   EXPECT_TRUE(h.programDrew("share:42"));
+}
+
+// Review round 3: an operator's "black" dropout policy never blanks a LIVE
+// static share (health follows the engine's share state: live = producing).
+// The core takes a share's policy only as "zoom:share:<pid>" (setSourcePolicy
+// accepts zoom:/capture: ids); that is the one path that can set it.
+TEST(ScreenShareRoute, ABlackDropoutPolicyNeverBlanksALiveStaticShare) {
+  ShareRouteHarness h;
+  h.apply(R"({"type":"set-source-policy","sourceId":"zoom:share:42","dropoutPolicy":"black","displayName":"Slides"})");
+  h.apply(kSlidesOnlyScene);
+  h.publishShare42();
+  h.tick(3);
+  waitPastOnAirStall();  // a still slide: no new frame past the 1.5 s stall threshold
+  h.tick(3);
+  const auto* slides = findLayer(h.compositor->lastPlan, "route:slides");
+  ASSERT_NE(slides, nullptr);
+  EXPECT_EQ(slides->participantId, "share:42");
+  EXPECT_EQ(slides->dropoutPolicy, "black") << "precondition: the operator's policy reached the layer";
+  EXPECT_EQ(slides->sourceHealth, "producing");
+  EXPECT_FALSE(corevideo::compositor::blackOnStalled(slides->sourceHealth, slides->dropoutPolicy))
+      << "a live static share would be cut to black";
+}
+
+// Review round 3: a sharer switch (42 sharing -> 43 sharing, no stop between).
+// Both engines stamp share frames with the new sharer under the same share
+// subscription; once the roster names 43, share:43 is live on the next tick.
+TEST(ScreenShareRoute, ASharerSwitchMakesTheNewSharerLiveOnTheNextTick) {
+  ShareRouteHarness h;
+  h.apply(kSlidesOnlyScene);
+  h.publishShare42();
+  h.tick(3);
+  ASSERT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
+  h.reportSharer("43");
+  h.publish("screen-share-42-share", "43", 2, 0xA0);
+  h.tick();
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:43");
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:43");
+}
+
+// Review round 3: the same person sharing AGAIN after a stop never shows their
+// previous share's retained frame as live; the new share is live from its
+// first new frame. The Program hold keeps its own copy meanwhile.
+TEST(ScreenShareRoute, ARestartedShareNeverShowsTheOldFrameAsLive) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(3);
+  h.reportSharer("");  // stopped; the shell has not unsubscribed, the slot is retained
+  h.tick(3);
+  h.reportSharer("42");  // the same person shares again
+  h.tick(3);
+  auto state = h.core->sessionState();
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "")
+      << "the previous share's retained frame showed as the new live share";
+  EXPECT_TRUE(state.get("screenShare")->get("holding")->asBool(false));
+  EXPECT_TRUE(h.programDrew("share:42")) << "the Program hold keeps its own copy";
+  h.publish("screen-share-42-share", "42", 2, 0xB0);
+  h.tick();
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42");
 }

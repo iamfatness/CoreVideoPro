@@ -2718,3 +2718,37 @@ TEST(ZoomEngineRuntime, AShareNeverOverwritesTheCamerasFormatFact) {
   EXPECT_EQ(format.getNumber("width"), 1280);
   EXPECT_EQ(format.getNumber("height"), 720);
 }
+
+// C03 review round 3: when the engine reports a share (re)started, the decoded
+// slot left from that person's previous share is dropped: nothing old is live.
+TEST(ZoomEngineRuntime, AShareRestartDropsThePreviousSharesDecodedFrame) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+  int revision = 0;
+  const auto roster = [&](bool sharing) {
+    const auto event = parseZoomEngineEvent(
+        R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" + std::to_string(++revision) +
+        R"(,"participants":[{"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" +
+        (sharing ? "true" : "false") + "}]}");
+    ASSERT_TRUE(event.has_value());
+    runtime.applyEngineEventForTest(*event);
+  };
+  const auto now = std::chrono::steady_clock::now();
+  roster(true);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+  runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  roster(false);  // stopped: the slot stays until the shell unsubscribes
+  ASSERT_NE(shareTestFrameFor(runtime.latestDecodedVideoFrames(0), "share:42"), nullptr);
+  roster(false);  // a roster with no sharing change drops nothing
+  ASSERT_NE(shareTestFrameFor(runtime.latestDecodedVideoFrames(0), "share:42"), nullptr);
+  roster(true);   // the same person shares again
+  auto frames = runtime.latestDecodedVideoFrames(0);
+  EXPECT_TRUE(shareTestNoFrameFor(frames, "share:42")) << "the previous share's frame survived the restart";
+  EXPECT_NE(shareTestFrameFor(frames, "42"), nullptr) << "the camera is untouched";
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 2, shareTestFill(0xC1), 4, 4, now);
+  frames = runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(frames, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:42")->i420->front(), 0xC1);
+}

@@ -1080,7 +1080,21 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
   // waits on.
   const auto generationBefore = state_.meetingGeneration();
   const auto revisionBefore = state_.rosterRevision();
+  const auto sharerBefore = rosterEvent ? state_.sharingParticipantId() : 0;
   state_.apply(event);
+  if (rosterEvent) {
+    // C03: the engine reports a share (re)started (a new sharer, or the same
+    // person sharing again after a stop). A decoded slot left from that
+    // person's PREVIOUS share (kept until the shell unsubscribes) must never be
+    // live: drop it, so nothing old shows as the new share before its first
+    // frame. A Program hold keeps its own copy on the source bus.
+    const auto sharerAfter = state_.sharingParticipantId();
+    if (sharerAfter != 0 && sharerAfter != sharerBefore) {
+      const auto key = std::string(kZoomShareKeyPrefix) + std::to_string(sharerAfter);
+      latestDecodedFrames_.erase(key);
+      frameSync_.erase(key);
+    }
+  }
   if (rosterEvent && (state_.meetingGeneration() != generationBefore ||
                       state_.rosterRevision() != revisionBefore)) {
     pendingRosterFact_ = rpc::Json::Object{

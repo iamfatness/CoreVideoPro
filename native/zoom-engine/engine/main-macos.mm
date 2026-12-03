@@ -1498,6 +1498,35 @@ static ZoomSDKRenderer *g_share_renderer = nil;
 static id g_share_renderer_delegate = nil;
 static uint32_t g_share_source_id = 0;
 
+// C03 review: the roster's is_sharing_screen IS the core's share state (the core
+// makes "share:<sharer>" live from it). Every change of the active sharer goes
+// through share_set_active_user_locked, which marks the roster dirty; the
+// caller publishes it with share_publish_roster_if_dirty() AFTER releasing
+// g_share_mtx (rebuild_roster calls the SDK, which must not run under it).
+// Without this a sharer switch (onShareContentChanged) stamped frames with the
+// new sharer while the roster still named the old one.
+static bool g_share_roster_dirty = false;  // guarded by g_share_mtx
+
+static void share_set_active_user_locked(uint32_t user_id)
+{
+    if (g_active_share_user.exchange(user_id, std::memory_order_acq_rel) != user_id)
+        g_share_roster_dirty = true;
+}
+
+// Main queue, g_share_mtx NOT held.
+static void share_publish_roster_if_dirty()
+{
+    bool dirty = false;
+    {
+        std::lock_guard<std::mutex> lock(g_share_mtx);
+        dirty = g_share_roster_dirty;
+        g_share_roster_dirty = false;
+    }
+    if (!dirty) return;
+    rebuild_roster();
+    send_roster();
+}
+
 static ZoomSDKASController *as_controller()
 {
     ZoomSDKMeetingService *svc = meeting_service();
@@ -1739,7 +1768,7 @@ static void share_subscribe_active_locked(const char *reason)
             [as getSharingSourceInfoList:user_id];
         for (ZoomSDKSharingSourceInfo *info in sources) {
             if (info.shareSourceID == 0) continue;
-            g_active_share_user.store(user_id, std::memory_order_release);
+            share_set_active_user_locked(user_id);
             share_subscribe_to_locked(info.shareSourceID, reason);
             return;
         }
@@ -1748,15 +1777,24 @@ static void share_subscribe_active_locked(const char *reason)
     // engine's share_unavailable branch) — a subscription to a share that no
     // longer exists is exactly the state that crashed the SDK in live testing.
     share_unsubscribe_renderer_locked();
-    g_active_share_user.store(0, std::memory_order_release);
+    share_set_active_user_locked(0);
     EngineIpc::write(R"({"cmd":"debug","stage":"share_none_active","reason":")" +
                      std::string(reason ? reason : "unknown") + R"(","sharers":)" +
                      std::to_string(sharers.count) + "}");
 }
 
+static void share_subscribe_locked(const std::string &source_uuid);
 static void share_subscribe(const std::string &source_uuid)
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    {
+        std::lock_guard<std::mutex> lock(g_share_mtx);
+        share_subscribe_locked(source_uuid);
+    }
+    share_publish_roster_if_dirty();
+}
+
+static void share_subscribe_locked(const std::string &source_uuid)
+{
     // Bound distinct SHM-backed share targets (engine-local hardening; Pro's
     // shared header carries no cap helper). Re-registering never counts.
     constexpr size_t kMaxShareSources = 32;
@@ -1798,7 +1836,10 @@ static void share_teardown()
     share_unsubscribe_renderer_locked();
     for (auto &entry : g_share_targets) shm_region_destroy(entry.second.shm);
     g_share_targets.clear();
+    // Leave/teardown: the meeting's roster is going away with it; the core
+    // resets its roster on `left`, so nothing is re-sent from here.
     g_active_share_user.store(0, std::memory_order_release);
+    g_share_roster_dirty = false;
 }
 
 @interface CVShareDelegate : NSObject <ZoomSDKASControllerDelegate>
@@ -1842,7 +1883,7 @@ static bool share_is_self(unsigned int user_id)
     case ZoomSDKShareStatus_Resume:
         if (self_share) break;
         if (shareInfo.userID != 0)
-            g_active_share_user.store(shareInfo.userID, std::memory_order_release);
+            share_set_active_user_locked(shareInfo.userID);
         if (shareInfo.shareSourceID != 0)
             share_subscribe_to_locked(shareInfo.shareSourceID, "share_status");
         else
@@ -1861,7 +1902,7 @@ static bool share_is_self(unsigned int user_id)
         if (shareInfo.shareSourceID == 0 ||
             shareInfo.shareSourceID == g_share_source_id) {
             share_unsubscribe_renderer_locked();
-            g_active_share_user.store(0, std::memory_order_release);
+            share_set_active_user_locked(0);
             // Someone else may still be sharing — re-evaluate rather than
             // assuming the meeting has no share left.
             share_subscribe_active_locked("share_end");
@@ -1870,6 +1911,7 @@ static bool share_is_self(unsigned int user_id)
     default:
         break;
     }
+    g_share_roster_dirty = false;  // published unconditionally just below
     } // release g_share_mtx before touching the SDK again
     rebuild_roster();
     send_roster();
@@ -1885,11 +1927,16 @@ static bool share_is_self(unsigned int user_id)
         std::to_string(shareInfo.shareSourceID) +
         R"(,"self":)" + (self_share ? "true" : "false") + "}");
     if (self_share) return; // see share_is_self
-    std::lock_guard<std::mutex> lock(g_share_mtx);
-    if (shareInfo.userID != 0)
-        g_active_share_user.store(shareInfo.userID, std::memory_order_release);
-    if (shareInfo.shareSourceID != 0)
-        share_subscribe_to_locked(shareInfo.shareSourceID, "share_content_changed");
+    {
+        std::lock_guard<std::mutex> lock(g_share_mtx);
+        if (shareInfo.userID != 0)
+            share_set_active_user_locked(shareInfo.userID);
+        if (shareInfo.shareSourceID != 0)
+            share_subscribe_to_locked(shareInfo.shareSourceID, "share_content_changed");
+    }
+    // A sharer switch with no stop in between: the roster must name the new
+    // sharer now, as Windows does via set_active_share_user (C03 review).
+    share_publish_roster_if_dirty();
 }
 
 - (void)onFailedToStartShare
@@ -1910,8 +1957,11 @@ static void share_attach()
     }
     if (!g_share_delegate) g_share_delegate = [[CVShareDelegate alloc] init];
     as.delegate = g_share_delegate;
-    std::lock_guard<std::mutex> lock(g_share_mtx);
-    if (g_raw_media_active) share_subscribe_active_locked("meeting_joined");
+    {
+        std::lock_guard<std::mutex> lock(g_share_mtx);
+        if (g_raw_media_active) share_subscribe_active_locked("meeting_joined");
+    }
+    share_publish_roster_if_dirty();
 }
 
 // ── Raw audio ────────────────────────────────────────────────────────────────
@@ -2165,6 +2215,7 @@ static void resubscribe_raw_media(const char *reason)
         if (!g_share_targets.empty())
             share_subscribe_active_locked(reason);
     }
+    share_publish_roster_if_dirty();
 }
 
 // Guards the privilege-request retry loop: without it, a host who denies the

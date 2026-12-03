@@ -57,6 +57,10 @@
 //   COREVIDEO_FAKE_SHARE_STOP_MS         share stops this long after `joined` (default 0 = never)
 //   COREVIDEO_FAKE_SHARE_SIZE            share frame WxH (default 1728x1116, an odd-aspect screen;
 //                                        rounded down to even, capped at 3840x2160)
+//   COREVIDEO_FAKE_SHARE_SWITCH_MS       with _SWITCH_TO: at this time after `joined` the share moves
+//   COREVIDEO_FAKE_SHARE_SWITCH_TO       to participant _SWITCH_TO with NO stop in between (a sharer
+//                                        switch: same share target, frames stamped with the new
+//                                        sharer, roster re-sent naming them — the real engines' shape)
 //   COREVIDEO_FAKE_SHARE_STATIC          "1": a STATIC SLIDE — the share writes ONE frame (and one
 //                                        frame beacon) and then nothing while it stays shared, the
 //                                        way Zoom sends few or no frames for unchanging content
@@ -226,6 +230,7 @@ struct Target {
     uint64_t frame_count = 0;
     bool is_auto = false;  // created by auto-subscribe vs explicit `subscribe`
     bool is_share = false; // C03: a `subscribe` with mode "screenshare"
+    uint32_t share_pid = 0; // the sharer this share target last stamped
     // Precomputed luma plane. Generating the gradient per pixel per frame costs
     // ~2M integer divides per 1080p frame, which capped the rig at ~23fps/source
     // with 10 sources — the PRODUCER, not the core, was the bottleneck, so a
@@ -292,6 +297,9 @@ static uint32_t                   g_share_w = 1728, g_share_h = 1116;
 static std::chrono::steady_clock::time_point g_joined_at{};
 static bool                       g_sharing = false;     // the share is live right now
 static bool                       g_share_static = false; // one frame, then nothing (still slide)
+static int64_t                    g_share_switch_ms = 0;  // 0 = no switch
+static uint32_t                   g_share_switch_to = 0;
+static uint32_t                   g_current_sharer = 0;   // who is sharing now (0 = nobody)
 
 // Baseline roster: numeric ids, has_video=true, names per the mission spec.
 // The first six keep their historical names/ids so the existing validators
@@ -365,7 +373,7 @@ static void send_participants_locked() {
                R"(","has_video":)" + (p.has_video ? "true" : "false") +
                R"(,"is_talking":)" + (talking ? "true" : "false") +
                R"(,"is_muted":)" + (p.muted ? "true" : "false") +
-               R"(,"is_sharing_screen":)" + (g_sharing && p.id == g_share_pid ? "true" : "false") + "}";
+               R"(,"is_sharing_screen":)" + (g_sharing && p.id == g_current_sharer ? "true" : "false") + "}";
     }
     msg += "]}";
     EngineIpc::write(msg);
@@ -406,12 +414,15 @@ static void sync_auto_targets_locked() {
     }
 }
 
-// C03: is the synthetic share live at this instant? Measured from `joined`.
-static bool share_live_locked() {
-    if (!g_joined || g_share_pid == 0 || !roster_has(g_share_pid)) return false;
+// C03: who shares at this instant (0 = nobody). Measured from `joined`.
+static uint32_t share_sharer_now_locked() {
+    if (!g_joined || g_share_pid == 0) return 0;
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - g_joined_at).count();
-    return ms >= g_share_start_ms && (g_share_stop_ms <= 0 || ms < g_share_stop_ms);
+    if (ms < g_share_start_ms || (g_share_stop_ms > 0 && ms >= g_share_stop_ms)) return 0;
+    const uint32_t sharer = (g_share_switch_ms > 0 && g_share_switch_to != 0 && ms >= g_share_switch_ms)
+                                ? g_share_switch_to : g_share_pid;
+    return roster_has(sharer) ? sharer : 0;
 }
 
 // C03: one solid share frame (Y 0xD0, U 0x60, V 0xA0) into a share target's
@@ -419,9 +430,11 @@ static bool share_live_locked() {
 // allocated ONCE at the configured size (SHM regions cannot grow). Writes
 // nothing while nobody is sharing.
 static void produce_share_frame_locked(Target& t) {
-    if (!g_sharing) return;
-    // Static slide: Zoom delivers the picture once and nothing until it changes.
-    if (g_share_static && t.frame_count > 0) return;
+    if (!g_sharing || g_current_sharer == 0) return;
+    const bool sharerChanged = t.share_pid != g_current_sharer;
+    // Static slide: Zoom delivers the picture once (per sharer) and nothing
+    // until it changes.
+    if (g_share_static && t.frame_count > 0 && !sharerChanged) return;
     const uint32_t w = g_share_w, h = g_share_h;
     const size_t y_len = static_cast<size_t>(w) * static_cast<size_t>(h);
     const size_t total = sizeof(ShmFrameHeader) + y_len + y_len / 4 + y_len / 4;
@@ -450,10 +463,12 @@ static void produce_share_frame_locked(Target& t) {
     std::atomic_thread_fence(std::memory_order_release);
     hdr->sequence = seq + 1;
     ++t.frame_count;
-    if (t.frame_count == 1 || t.frame_count % 30 == 0) {
+    t.share_pid = g_current_sharer;
+    // A sharer switch beacons at once: the core re-keys the stream from it.
+    if (t.frame_count == 1 || t.frame_count % 30 == 0 || sharerChanged) {
         EngineIpc::write(
             R"({"cmd":"frame","source_uuid":")" + t.source_uuid +
-            R"(","participant_id":)" + std::to_string(g_share_pid) +
+            R"(","participant_id":)" + std::to_string(g_current_sharer) +
             R"(,"w":)" + std::to_string(w) + R"(,"h":)" + std::to_string(h) + "}");
     }
 }
@@ -765,10 +780,11 @@ static void producer_loop() {
                 ++tick;
                 // C03: the synthetic share starts/stops on its own clock; the
                 // roster is re-sent at each transition (is_sharing_screen).
-                if (const bool live = share_live_locked(); live != g_sharing) {
-                    g_sharing = live;
-                    diag(std::string("share ") + (live ? "start" : "stop") + " participant=" +
-                         std::to_string(g_share_pid));
+                if (const uint32_t sharer = share_sharer_now_locked(); sharer != g_current_sharer) {
+                    diag(std::string("share ") + (sharer == 0 ? "stop" : g_current_sharer == 0 ? "start" : "switch") +
+                         " participant=" + std::to_string(sharer));
+                    g_current_sharer = sharer;
+                    g_sharing = sharer != 0;
                     send_participants_locked();
                 }
                 // A/V clap: arm video and audio from ONE instant so the two are
@@ -857,7 +873,7 @@ static void producer_loop() {
                       : "") +
                  "; share targets=" + std::to_string(shareTargetCount) +
                  (shareTargetCount > 0
-                      ? (sharingNow ? " (sharing participant " + std::to_string(g_share_pid) + " at " +
+                      ? (sharingNow ? " (sharing participant " + std::to_string(g_current_sharer) + " at " +
                                           std::to_string(g_share_w) + "x" + std::to_string(g_share_h) + ")"
                                     : std::string(" (nobody sharing)"))
                       : std::string()));
@@ -1005,6 +1021,12 @@ int main(int argc, char** argv) {
         }
     }
     if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_STATIC")) g_share_static = v[0] == '1';
+    if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_SWITCH_MS")) {
+        try { g_share_switch_ms = (std::max)(0LL, std::stoll(v)); } catch (...) {}
+    }
+    if (const char* v = std::getenv("COREVIDEO_FAKE_SHARE_SWITCH_TO")) {
+        try { g_share_switch_to = static_cast<uint32_t>(std::stoul(v)); } catch (...) {}
+    }
     if (g_share_pid != 0)
         diag(std::string(g_share_static ? "share STATIC slide " : "share ") + "participant=" + std::to_string(g_share_pid) + " start_ms=" +
              std::to_string(g_share_start_ms) + " stop_ms=" + std::to_string(g_share_stop_ms) +
@@ -1088,7 +1110,8 @@ int main(int argc, char** argv) {
                 g_active_speaker = g_roster.empty() ? 0 : g_roster.front().id;
                 g_joined = true;
                 g_joined_at = std::chrono::steady_clock::now();
-                g_sharing = share_live_locked();  // a share at START_MS 0 is in the first roster
+                g_current_sharer = share_sharer_now_locked();  // a share at START_MS 0 is in the first roster
+                g_sharing = g_current_sharer != 0;
                 sync_auto_targets_locked();
             }
             EngineIpc::write(R"({"cmd":"joined"})");
@@ -1099,6 +1122,7 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lk(g_mtx);
                 g_joined = false;
                 g_sharing = false;
+                g_current_sharer = 0;
                 g_roster.clear();
                 g_active_speaker = 0;
                 for (auto& [uuid, t] : g_targets) { shm_region_destroy(t.shm); shm_region_destroy(t.iso_shm); }

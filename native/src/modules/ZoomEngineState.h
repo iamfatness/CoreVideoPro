@@ -133,6 +133,13 @@ class ZoomEngineRuntimeState {
     const auto found = participants_.find(participantId);
     return found != participants_.end() && found->second.hasVideo;
   }
+  // C03: the participant the engine reports as sharing (roster
+  // is_sharing_screen; both engines keep one active sharer), or 0.
+  [[nodiscard]] std::uint32_t sharingParticipantId() const {
+    for (const auto& [id, participant] : participants_)
+      if (participant.isSharingScreen) return id;
+    return 0;
+  }
   [[nodiscard]] rpc::Json::Array participantsJson() const;
   [[nodiscard]] std::vector<VideoFrame> pollCompositorVideoFrames(int64_t timestampMs) const;
   [[nodiscard]] std::vector<AudioFrame> pollCompositorAudioFrames(int64_t timestampMs) const;
