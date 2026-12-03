@@ -211,6 +211,7 @@ if(APPLE)
     src/compositor/CoreTextOverlayRaster.mm
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
+    src/compositor/MetalProgramBuffer.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -221,6 +222,7 @@ if(APPLE)
     src/compositor/CoreTextOverlayRaster.mm
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
+    src/compositor/MetalProgramBuffer.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -1190,6 +1192,10 @@ if(BUILD_TESTING)
     # with a malloc pass-through that counts only on a thread that arms it.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # MetalProgramBuffer (macOS Program buffer S3): real-device slots, GPU-completion
+    # readiness and scheduled delivery (ObjC++: the API takes id<MTLDevice>).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Overlay raster contract (spec 7.1): the shared OverlayRasterContractCases.h on Metal.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterContractTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterContractTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
