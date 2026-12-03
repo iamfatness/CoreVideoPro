@@ -31,6 +31,9 @@ class MetalProgramBufferTestAccess {
   // The 4 BGRA bytes at the centre of the slot holding `productionSlot`, as a
   // little-endian uint32_t load (opaque red reads 0xFFFF0000). 0 if none.
   static std::uint32_t centerPixel(MetalProgramBuffer&, std::int64_t productionSlot);
+  // Row `y` of the slot holding `productionSlot`: width * 4 BGRA bytes, empty if
+  // no slot holds it or y is out of range (QA counter tests read the band rows).
+  static std::vector<std::uint8_t> bgraRow(MetalProgramBuffer&, std::int64_t productionSlot, int y);
   // The IOSurface behind slot index `index` (not retained).
   static IOSurfaceRef surface(MetalProgramBuffer&, int index);
   // Waits (real time, up to timeoutMs) until `count` completion handlers have

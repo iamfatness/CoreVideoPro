@@ -1527,6 +1527,10 @@ class ICompositor {
   virtual void setProgramProductionTiming(int64_t /*slot*/, int64_t /*anchorNs*/) {}
   virtual void beginMonitorTick(bool /*multiviewActive*/) {}
   [[nodiscard]] virtual int programBufferFrames() const { return 0; }
+  // True when render() stamps ProgramFrame::programTick (strictly increasing per composite):
+  // the core then publishes it as `compositedProgramTick`. Metal only; D3D11 accounts skipped
+  // slots with ProgramSlotClock instead and keeps its snapshot shape.
+  [[nodiscard]] virtual bool providesProgramTick() const { return false; }
   virtual bool latestDeliveredProgramFrame(ProgramFrame& /*out*/) const { return false; }
   virtual bool takeDeliveredProgramFrame(ProgramFrame& /*out*/, int /*timeoutMs*/) { return false; }
   [[nodiscard]] virtual ProgramBufferDiagnostics programBufferDiagnostics() const { return {}; }

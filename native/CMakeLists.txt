@@ -1206,6 +1206,9 @@ if(BUILD_TESTING)
     # The Metal compositor wired to it behind COREVIDEO_MAC_PROGRAM_BUFFER=1 (S3, part 2).
     target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferAdapterTest.mm)
     set_source_files_properties(tests/MetalProgramBufferAdapterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Stage 2 adapter tests (QA Program counter, then the per-output work).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferOutputsTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferOutputsTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Overlay raster contract (spec 7.1): the shared OverlayRasterContractCases.h on Metal.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterContractTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterContractTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

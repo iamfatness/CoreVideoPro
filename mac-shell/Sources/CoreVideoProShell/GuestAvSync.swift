@@ -70,7 +70,7 @@ final class GuestAvSyncController: ObservableObject {
         return id
     }
 
-    var canAdjust: Bool { zoomLive() && perGuestIso() && selectedZoomId != nil }
+    var canAdjust: Bool { blockedReason(forChannel: selectedId()) == nil }
     var offsetMs: Int { selectedZoomId.flatMap { applied[$0] } ?? 0 }
     /// What the slider shows: the pending target while a drag is being applied.
     var targetMs: Int { selectedZoomId.flatMap { pending[$0] } ?? offsetMs }
@@ -83,10 +83,16 @@ final class GuestAvSyncController: ObservableObject {
     }
 
     var explanation: String {
+        blockedReason(forChannel: selectedId()) ?? "Positive delays this guest's audio. Negative delays this guest's video."
+    }
+
+    /// Why lip sync could not be adjusted for this channel, nil when it could (the same three conditions
+    /// as `canAdjust`, asked about a channel that need not be selected). Used by the strip's menu.
+    func blockedReason(forChannel id: String?) -> String? {
         if !zoomLive() { return "Join a Zoom meeting before adjusting a source." }
         if !perGuestIso() { return "Per-guest ISO audio is required; Zoom program mix cannot isolate a guest." }
-        if selectedZoomId == nil { return "Select a Zoom guest channel to adjust lip sync." }
-        return "Positive delays this guest's audio. Negative delays this guest's video."
+        guard let id, !id.isEmpty, isZoomGuest(id) else { return "Select a Zoom guest channel to adjust lip sync." }
+        return nil
     }
 
     /// Called after every refresh; the model closes the popover if the guest went ineligible.
