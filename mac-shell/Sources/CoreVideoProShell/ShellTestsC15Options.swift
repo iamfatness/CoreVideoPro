@@ -13,6 +13,8 @@ extension ShellTests {
             ("c15-options/sanitize", testC15Sanitize),
             ("c15-options/prefs-old-and-partial", testC15Prefs),
             ("c15-options/capability-read", testC15CapabilityRead),
+            ("c15-options/preset-table", testC15PresetTable),
+            ("c15-options/preset-apply", testC15PresetApply),
         ]
     }
 
@@ -84,5 +86,48 @@ extension ShellTests {
         expect(model.coreHasGpuDirectStreamEncode == true, "available")
         model.applySnapshotForTesting(["profile": ["capabilityStates": ["gpu-direct-stream-encode": ["state": "omitted", "detail": "no-platform-gpu-encoder"]]]])
         expect(model.coreHasGpuDirectStreamEncode == false, "omitted")
+    }
+
+    private static func testC15PresetTable() {
+        expectEqual(StreamPresets.all.map(\.id), ["custom", "youtube-1080p60", "youtube-1080p30", "twitch-1080p60",
+                                                   "twitch-1080p30", "facebook-1080p30", "linkedin-720p30"], "the Windows seven, in order")
+        expectEqual(StreamPresets.all.map(\.label), ["Custom RTMP / RTMPS", "YouTube 1080p60", "YouTube 1080p30", "Twitch 1080p60",
+                                                      "Twitch 1080p30", "Facebook Live 1080p30", "LinkedIn Live 720p30"], "labels")
+        func row(_ id: String) -> String {
+            let p = StreamPresets.find(id)
+            return "\(p.width)x\(p.height) \(p.fps) \(p.codec) \(p.bitrateMbps) \(p.audioKbps) \(p.keyframeSeconds) \(p.rateControl) \(p.h264Profile) \(p.bFrames)"
+        }
+        expectEqual(row("youtube-1080p60"), "1920x1080 60 h264 12.0 128 2.0 cbr high 2", "YouTube 60")
+        expectEqual(row("youtube-1080p30"), "1920x1080 30 h264 10.0 128 2.0 cbr high 2", "YouTube 30")
+        expectEqual(row("twitch-1080p60"), "1920x1080 60 h264 6.0 160 2.0 cbr high 2", "Twitch 60")
+        expectEqual(row("twitch-1080p30"), "1920x1080 30 h264 4.5 160 2.0 cbr high 2", "Twitch 30")
+        expectEqual(row("facebook-1080p30"), "1920x1080 30 h264 6.0 128 2.0 cbr high 2", "Facebook")
+        expectEqual(row("linkedin-720p30"), "1280x720 30 h264 3.5 128 2.0 cbr baseline 0", "LinkedIn")
+        expectEqual(StreamPresets.find("nope").id, "custom", "unknown id is Custom")
+    }
+
+    private static func testC15PresetApply() {
+        let start = StreamValues(options: StreamOptions(codec: "h265", fps: 30, allowEnhancedRtmp: true),
+                                 encoder: StreamEncoderSettings(), bitrateMbps: 6)
+        let hd60 = (width: 1920, height: 1080, fps: 60)
+        let yt = StreamPresets.find("youtube-1080p60")
+        let applied = StreamPresetPolicy.apply(yt, to: start, canvas: hd60, gpuDirect: true)
+        expectEqual(applied.values.options, StreamOptions(codec: "h264", fps: 60, allowEnhancedRtmp: false, presetId: "youtube-1080p60"), "options")
+        expectEqual(applied.values.bitrateMbps, 12, "bitrate")
+        expectEqual(applied.values.encoder, StreamEncoderSettings(audioBitrateKbps: 128, keyframeIntervalSeconds: 2, rateControl: "cbr", h264Profile: "high", bFrames: 2), "encoder")
+        expectEqual(applied.notes, [], "nothing reduced")
+        expectEqual(StreamPresetPolicy.apply(yt, to: start, canvas: (1920, 1080, 30), gpuDirect: true).notes,
+                    ["YouTube 1080p60 asks for 60 fps. The canvas runs at 30 fps, so the stream is set to 30 fps."], "canvas note")
+        let noGpu = StreamPresetPolicy.apply(yt, to: start, canvas: hd60, gpuDirect: false)
+        expectEqual(noGpu.values.options.fps, 30, "no hardware encoder: 30")
+        expectEqual(noGpu.notes, ["YouTube 1080p60 asks for 60 fps. This media core does not report the hardware stream encoder, so the stream is set to 30 fps."], "encoder note")
+        expectEqual(StreamPresetPolicy.apply(StreamPresets.find("linkedin-720p30"), to: start, canvas: hd60, gpuDirect: true).notes,
+                    ["LinkedIn Live 720p30 asks for 720p. The stream is sent at the canvas size, 1080p."], "size note until stream size ships")
+        let custom = StreamPresetPolicy.apply(StreamPresets.find("custom"), to: applied.values, canvas: hd60, gpuDirect: true)
+        var expected = applied.values; expected.options.presetId = "custom"
+        expectEqual(custom.values, expected, "Custom changes only the id")
+        expectEqual(StreamPresetPolicy.displayedId(applied.values, canvas: hd60, gpuDirect: true), "youtube-1080p60", "still the preset")
+        var edited = applied.values; edited.bitrateMbps = 11
+        expectEqual(StreamPresetPolicy.displayedId(edited, canvas: hd60, gpuDirect: true), "custom", "an edit reads as Custom")
     }
 }
