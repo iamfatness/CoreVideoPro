@@ -3335,17 +3335,17 @@ enum ShellTests {
     private static func testFtbAdmissionRefusals() {
         // Offline: no bridge and no seam.
         let offline = sceneEditModel()
-        expectEqual(runFtb(offline).result, .failed("FTB unavailable: media core is offline."),
+        expectEqual(runFtb(offline).result, .failed("Fade to black is unavailable: the engine is offline."),
                     "offline refused")
         // Older core: snapshot without a boolean programBlackout.
         let core = FakeFtbCore()
         core.pollSnapshot = ["recording": [:]]
         let model = ftbModel(core)
-        expectEqual(runFtb(model).result, .failed("This media core does not support Fade to Black."),
+        expectEqual(runFtb(model).result, .failed("This engine does not support Fade to black."),
                     "no observation: rejected rather than implying success")
         expect(core.commands.isEmpty, "no command sent to an older core")
         core.pollSnapshot = ["programBlackout": "yes"]
-        expectEqual(runFtb(model).result, .failed("This media core does not support Fade to Black."),
+        expectEqual(runFtb(model).result, .failed("This engine does not support Fade to black."),
                     "non-bool observation rejected")
         expect(core.commands.isEmpty, "still nothing sent")
     }
@@ -3355,18 +3355,18 @@ enum ShellTests {
         let core = FakeFtbCore()
         core.commandSnapshot = ["programBlackout": false, "programBlackoutOpacity": 0.0]
         let model = ftbModel(core)
-        expectEqual(runFtb(model).result, .failed("Media core did not acknowledge FTB."),
+        expectEqual(runFtb(model).result, .failed("The engine did not confirm Fade to black."),
                     "an echo that disagrees with the target is not success")
         expect(!model.programBlackout, "state follows the snapshot, not the intent")
         core.commandSnapshot = [:]   // missing observation also fails
-        expectEqual(runFtb(model).result, .failed("Media core did not acknowledge FTB."),
+        expectEqual(runFtb(model).result, .failed("The engine did not confirm Fade to black."),
                     "missing echo fails")
         core.commandSnapshot = nil
         core.failure = "boom"
         let failed = runFtb(model)
         guard case .failed(let why)? = failed.result else { expect(false, "request failure surfaced"); return }
-        expect(why.hasPrefix("FTB unavailable: "), "failure is worded like Windows: \(why)")
-        expect(model.takeStatus.hasPrefix("FTB unavailable: "), "status shows it")
+        expect(why.hasPrefix("Fade to black is unavailable: "), "failure says Fade to black in full (Mac wording): \(why)")
+        expect(model.takeStatus.hasPrefix("Fade to black is unavailable: "), "status shows it")
         core.failure = nil
         expectEqual(runFtb(model).result, .success, "in-flight flag cleared after a failure")
     }
@@ -3379,7 +3379,7 @@ enum ShellTests {
         let first = runFtb(model, wait: false)
         spin(until: { !core.commands.isEmpty }, limit: 2)
         let second = runFtb(model)
-        expectEqual(second.result, .failed("FTB command is already in progress."), "second refused")
+        expectEqual(second.result, .failed("A fade to black is already in progress."), "second refused")
         expectEqual(core.commands.count, 1, "no second command")
         core.hold = false
         spin(until: { first.result != nil }, limit: 3)
@@ -3584,21 +3584,21 @@ enum ShellTests {
     private static func testFtbRefusalsSurfaceAsStatusForDirectCallers() {
         let offline = sceneEditModel()
         _ = runFtb(offline)
-        expectEqual(offline.takeStatus, "FTB unavailable: media core is offline.", "offline status set by the shared path")
+        expectEqual(offline.takeStatus, "Fade to black is unavailable: the engine is offline.", "offline status set by the shared path")
         let core = FakeFtbCore()
         core.hold = true
         let model = ftbModel(core)
         let first = runFtb(model, wait: false)
         spin(until: { !core.commands.isEmpty }, limit: 2)
         _ = runFtb(model)
-        expectEqual(model.takeStatus, "FTB command is already in progress.", "in-flight status set by the shared path")
+        expectEqual(model.takeStatus, "A fade to black is already in progress.", "in-flight status set by the shared path")
         core.hold = false
         spin(until: { first.result != nil }, limit: 3)
         let old = FakeFtbCore()
         old.pollSnapshot = [:]
         let om = ftbModel(old)
         _ = runFtb(om)
-        expectEqual(om.takeStatus, "This media core does not support Fade to Black.", "unsupported status")
+        expectEqual(om.takeStatus, "This engine does not support Fade to black.", "unsupported status")
     }
 
     /// Final-review IMPORTANT 7: Cmd-Q with the main window closed must still
@@ -4106,7 +4106,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + c15AdvisoryCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment

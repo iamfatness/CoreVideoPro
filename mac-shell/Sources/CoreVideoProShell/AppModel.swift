@@ -650,7 +650,7 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab) }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab); clearMenuRefusal() }
             if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
@@ -678,7 +678,7 @@ final class AppModel: ObservableObject {
     @Published var removedStarterSceneIds: [String] = []
     @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId); dropStaleConfirm() } }
     @Published var previewSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != previewSceneId) } }
-    @Published var mediaAssets: [MediaAsset] = []
+    @Published var mediaAssets: [MediaAsset] = [] { didSet { dropStaleConfirm() } }
     @Published var selectedAssetId = ""
     /// The Media tab's one status line (Windows CommandStatus for media).
     @Published var mediaStatus = ""
@@ -3215,6 +3215,7 @@ final class AppModel: ObservableObject {
             slotWriteObserverForTesting?(line)
         }
         persistPrefsNow()
+        dropStaleConfirm()   // a renamed or reassigned slot changes a pending Remove sentence
     }
 
     // assignedIds stays the wire-facing derivation (spine/scenes/multiview all
@@ -3285,6 +3286,13 @@ final class AppModel: ObservableObject {
         ShowInputWriteScope.run("operator-in-show") { slots[index].inShow.toggle() }
         recomputeFromSlots()
         if !slots[index].inShow, let notice = roleHolderStaysOnAirNotice(slots[index]) { sourcesStatus = notice }
+    }
+
+    /// Sets (never toggles) a slot's ISO arming, for a menu item that promised a state. Same bookkeeping as the toggle.
+    func setSlotIso(_ slotId: Int, on: Bool) {
+        guard let slot = slots.first(where: { $0.id == slotId }), let key = slot.sourceKey,
+              isoSelectedSourceIds.contains(key) != on else { return }
+        toggleSlotIso(slotId)
     }
 
     func toggleSlotIso(_ slotId: Int) {
@@ -4507,7 +4515,7 @@ final class AppModel: ObservableObject {
         ensureLayers(for: sceneId)
         let count = scenes[index].layers.count
         var added = SceneLayer(
-            id: "\(sceneId)-layer-\(count)-\(Int(Date().timeIntervalSince1970))",
+            id: "\(sceneId)-layer-\(count)-\(UUID().uuidString.lowercased())",
             slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4)
         added.workspaceAuthored = true   // Windows BuildAddedSourceRoute (SceneRoutingService.cs:109)
         scenes[index].layers.append(added)
@@ -4577,9 +4585,23 @@ final class AppModel: ObservableObject {
     var bringMixerForwardForTesting: (() -> Void)?
     /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
     var menuDispatchForTesting: ((MenuAction) -> Void)?
+    /// C18a menu bar: seams and the opener the Window menu uses (set by the console window's root).
+    var takeForTesting: (() -> Void)?
+    var openWindowById: ((String) -> Void)?
+    var menuKeyStateForTesting: MenuKeyState?
+    /// The refusal sentence this model last put on the status line for a menu choice, so it can be cleared (never left stale).
+    var menuRefusalText: String?
+    /// Seam for the event a menu item fired from; nil means the live `NSApp.currentEvent`.
+    var currentMenuEventForTesting: (() -> MenuEventInfo?)?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
-    func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
+    /// Set by the source Rename item (slot id); the in-window rename bubble opens from it and clears it.
+    @Published var sourceRenameRequest: Int?
+    /// Opens the grade editor window for a frame key; registered by a view that has `openWindow`.
+    var openSourceGradeWindow: ((String) -> Void)?
+    /// A confirm and the rename bubble can draw at the same spot (an anchorless confirm sits where the bubble does):
+    /// asking for one dismisses the other.
+    func requestConfirm(_ pending: PendingConfirm) { sourceRenameRequest = nil; pendingConfirm = pending }
 
     /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
     /// the quit prompt). A text field taking focus cancels the confirm outright.
@@ -4607,17 +4629,32 @@ final class AppModel: ObservableObject {
 
     /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
     func dropStaleConfirm() {
-        guard let pending = pendingConfirm,
-              MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId)
-        else { return }
-        pendingConfirm = nil
+        guard let pending = pendingConfirm else { return }
+        if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
+            pendingConfirm = nil
+        } else if case .sourceRemoveFromScene(let sceneId, _) = pending.action {
+            // Followed by the layer's id, never its position: gone (or its scene on air) drops the confirm; a
+            // moved or renamed layer keeps it, with the position and the sentence brought up to date.
+            guard sceneId != programSceneId, let layerId = pending.target,
+                  let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
+                                           sentence: now.sentence, action: action, target: layerId, origin: pending.origin)
+            if refreshed != pending { pendingConfirm = refreshed }
+        }
     }
     func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
     /// Clears the pending value first, then dispatches it once.
     func confirmPending() {
         guard let pending = pendingConfirm else { return }
         pendingConfirm = nil
-        if let seam = menuDispatchForTesting { seam(pending.action) } else { dispatchMenu(pending.action, window: pending.window) }
+        // A layer removal goes by the id the confirm was asked for, at the position it holds now.
+        var action = pending.action
+        if case .sourceRemoveFromScene(let sceneId, _) = action {
+            guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
+            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+        }
+        if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window, origin: pending.origin) }
     }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused
@@ -4649,8 +4686,12 @@ final class AppModel: ObservableObject {
 
     /// Why a scene cannot be removed right now (SceneCatalogPolicy.RemovalRefusal):
     /// the on-air scene, or the last visible one. Nil when it can go.
+    static let takeRunningRemoveRefusal = "A Take is running. Remove it after the Take finishes."
+
     func sceneRemovalRefusal(_ sceneId: String) -> String? {
         if sceneId == programSceneId { return Self.sceneOnAirRefusal }
+        // A removal during a Take in flight would change the scenes under that Take's rollback.
+        if takeInFlight { return Self.takeRunningRemoveRefusal }
         let reserved = Self.isSoloScene(sceneId)
         if !reserved && railScenes.count <= 1 { return Self.sceneLastRefusal }
         return nil
@@ -4682,7 +4723,7 @@ final class AppModel: ObservableObject {
             name = source.name + " copy \(suffix)"
             suffix += 1
         }
-        let newId = source.id + "-copy-\(Int(Date().timeIntervalSince1970))"
+        let newId = source.id + "-copy-\(UUID().uuidString.lowercased())"
         // Every field is carried (background included); only identity and
         // the per-layer ids change.
         let copy = SceneDef(id: newId, name: name, layout: source.layout,
@@ -4809,7 +4850,7 @@ final class AppModel: ObservableObject {
         previewSceneId = sceneId
         // Always sync, even when the id did not change (a re-cue into the same
         // solo scene changes only its route — Windows SyncPreviewSceneChangeAsync).
-        ShellLog.write("multiview cue → input \(slotId) (\(slot.name))")
+        ShellLog.write("multiview cue → input \(slotId)")
         syncScenes()
     }
 
@@ -4881,7 +4922,7 @@ final class AppModel: ObservableObject {
     /// Windows `SetTakeTransition`: normalize, then announce.
     func setTakeTransition(_ mode: String?) {
         takeTransitionMode = Self.normalizeTakeTransitionMode(mode)
-        takeStatus = "Take transition set to \(takeTransitionLabel)"
+        takeStatus = TakeStatusText.transitionPrefix + takeTransitionLabel
     }
 
     var takeTransitionLabel: String {
@@ -5011,7 +5052,7 @@ final class AppModel: ObservableObject {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": batch,
             ])
-            takeStatus = "Program updated"
+            takeStatus = TakeStatusText.programUpdated
             syncSpine()   // the buses swapped: the source set follows
             return .success
         } catch {
@@ -5041,7 +5082,7 @@ final class AppModel: ObservableObject {
     /// `programBlackoutOpacity`). No preference engages it; a new session starts clear.
     @Published private(set) var programBlackout = false
     @Published private(set) var programBlackoutLabel = "Fade to Black"
-    private var blackoutInFlight = false
+    private(set) var blackoutInFlight = false
 
     enum BlackoutResult: Equatable {
         case success
@@ -5087,9 +5128,9 @@ final class AppModel: ObservableObject {
     }
 
     private func performProgramBlackout(_ enabled: Bool?) async -> BlackoutResult {
-        if blackoutInFlight { return .failed("FTB command is already in progress.") }
+        if blackoutInFlight { return .failed(Self.ftbInFlight) }
         guard bridge != nil || quitRequestForTesting != nil else {
-            return .failed("FTB unavailable: media core is offline.")
+            return .failed(Self.ftbOffline)
         }
         blackoutInFlight = true
         defer { blackoutInFlight = false }
@@ -5099,7 +5140,7 @@ final class AppModel: ObservableObject {
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": [JSONObject](),
             ])
             guard let current = Self.strictBool((polled["snapshot"] as? JSONObject)?["programBlackout"]) else {
-                return .failed("This media core does not support Fade to Black.")
+                return .failed(Self.ftbUnsupported)
             }
             let target = enabled ?? !current
             let response = try await outputRequest([
@@ -5109,12 +5150,12 @@ final class AppModel: ObservableObject {
             let snapshot = response["snapshot"] as? JSONObject ?? [:]
             applySnapshot(snapshot)
             guard Self.strictBool(snapshot["programBlackout"]) == target else {
-                return .failed("Media core did not acknowledge FTB.")
+                return .failed(Self.ftbNotConfirmed)
             }
-            takeStatus = target ? "Fading Program to black — audio continues" : "Restoring Program picture"
+            takeStatus = target ? TakeStatusText.ftbFading : TakeStatusText.ftbRestoring
             return .success
         } catch {
-            return .failed("FTB unavailable: \(error.localizedDescription)")
+            return .failed(Self.ftbFailedPrefix + error.localizedDescription)
         }
     }
 

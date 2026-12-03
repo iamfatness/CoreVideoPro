@@ -1,6 +1,6 @@
 // C18a: the scene right-click menu, a port of Windows SceneMenuBuilder.cs. A pure builder
-// over a small context; the context is read from the model each time a menu opens, so a
-// menu is never trusted past the click (Remove… re-checks at confirm time).
+// over a small context read from the model when the rail row is drawn (not when the menu opens), so a
+// menu is never trusted past the click (each action re-checks; Remove… re-checks at confirm time).
 
 import Foundation
 

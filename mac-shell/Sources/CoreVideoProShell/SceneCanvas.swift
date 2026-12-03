@@ -119,10 +119,8 @@ struct CanvasEditor: View {
         model.scenes.first { $0.id == sceneId }?.layers ?? []
     }
 
-    /// The same label the layer card shows (role, share and unsupported included).
-    func label(for layer: SceneLayer) -> String {
-        LayerCard.targetLabel(layer, index: layers.firstIndex { $0.id == layer.id } ?? 0, model: model)
-    }
+    /// The one layer label: the same function the right-click menu's sentences use.
+    func label(for layer: SceneLayer) -> String { model.layerSourceName(layer) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -248,14 +246,6 @@ struct LayerDock: View {
     }
 }
 
-extension LayerCard {
-    /// The layer's target label, shared by the card and the canvas box so they never disagree.
-    @MainActor static func targetLabel(_ layer: SceneLayer, index: Int, model: AppModel) -> String {
-        LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots,
-                            roster: model.roster, roles: model.productionRoles.byParticipant).label
-    }
-}
-
 struct LayerCard: View {
     @EnvironmentObject var model: AppModel
     let sceneId: String
@@ -327,7 +317,7 @@ struct LayerCard: View {
                         }
                     }
                 } label: {
-                    Text(resolution.label).font(.grotesk(11)).lineLimit(1)
+                    Text(model.layerSourceName(layer)).font(.grotesk(11)).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton)
                 if let warning = resolution.warning {

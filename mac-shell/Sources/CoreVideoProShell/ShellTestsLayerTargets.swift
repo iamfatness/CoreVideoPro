@@ -516,7 +516,7 @@ extension ShellTests {
             let layer = SceneLayer(id: "c-\(i)", target: target)
             let card = LayerTarget.resolve(target, slotNumber: i + 1, slots: model.slots, roster: model.roster,
                                            roles: model.productionRoles.byParticipant).label
-            expectEqual(LayerCard.targetLabel(layer, index: i, model: model), card, "\(target): canvas box says what the card says")
+            expectEqual(model.layerSourceName(layer), card, "\(target): canvas box says what the card says")
         }
     }
 
