@@ -27,6 +27,9 @@ struct MenuEventInfo: Equatable {
     /// `charactersIgnoringModifiers`, lowercased; only read for a key-down.
     var characters: String
     var command = false, shift = false, option = false, control = false
+    /// A key-down the system generated because the key is still HELD (`NSEvent.isARepeat`). Never a new press;
+    /// never true for a mouse event.
+    var isRepeat = false
 
     @MainActor static func live() -> MenuEventInfo? { from(NSApp?.currentEvent) }
 
@@ -37,7 +40,8 @@ struct MenuEventInfo: Equatable {
         let flags = event.modifierFlags
         return MenuEventInfo(isKeyDown: true, characters: event.charactersIgnoringModifiers?.lowercased() ?? "",
                              command: flags.contains(.command), shift: flags.contains(.shift),
-                             option: flags.contains(.option), control: flags.contains(.control))
+                             option: flags.contains(.option), control: flags.contains(.control),
+                             isRepeat: event.isARepeat)
     }
 }
 
@@ -73,24 +77,98 @@ enum MenuInvocationClassifier {
     }
 }
 
+/// Why the gate refused a menu item. Read in this order, so the most specific situation names the refusal:
+/// a held key, the quit prompt, a pop-out is key, a field has focus, another tab.
+enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio }
+
 enum MenuKeyGate {
-    /// The single gate. A click always passes. A key equivalent for Take or Fade to black keeps today's key
-    /// monitor rule (Studio tab, console window, nobody typing, no quit prompt), so showing the key on the
-    /// Transport menu never makes it fire twice or from another tab or window; Cmd+1-9 and Cmd+[ also wait for
-    /// the console window and never fire while typing. A pending Remove confirm is deliberately not an input:
-    /// it is non-blocking and Space still Takes while it shows.
-    static func allows(_ action: MenuAction, invocation: MenuInvocation, tab: StudioTab, consoleIsKeyWindow: Bool,
-                       textEntryFocus: Bool, quitPromptVisible: Bool) -> Bool {
-        guard invocation == .keyEquivalent else { return true }
-        guard !quitPromptVisible else { return false }
+    /// The actions that change what is on air or being recorded/streamed and would flip back on a second
+    /// firing. A held key must never fire them again. (The audio mute/solo cases are deliberately not listed:
+    /// they are moving to an explicit `on:` form, which a repeat cannot flip.)
+    static func togglesOnAir(_ action: MenuAction) -> Bool {
+        switch action {
+        case .take, .fadeToBlack, .sceneTake, .toggleRecording, .toggleStreaming: return true
+        default: return false
+        }
+    }
+
+    /// The single gate. A key REPEAT (the key is held) never fires anything that toggles on-air state, by any
+    /// route: the key monitor swallows repeats too (TransportKeys.decide), and the in-flight guards only cover
+    /// a command still running, so a held Cmd+Shift+B would otherwise fade and then restore. A click always
+    /// passes. A key equivalent for Take or Fade to black keeps today's key monitor rule (Studio tab, console
+    /// window, nobody typing, no quit prompt), so showing the key on the Transport menu never makes it fire
+    /// twice or from another tab or window; Cmd+1-9 and Cmd+[ also wait for the console window and never fire
+    /// while typing. A pending Remove confirm is deliberately not an input: it is non-blocking and Space still
+    /// Takes while it shows.
+    static func refusal(_ action: MenuAction, invocation: MenuInvocation, isRepeat: Bool, tab: StudioTab,
+                        consoleIsKeyWindow: Bool, textEntryFocus: Bool, quitPromptVisible: Bool) -> MenuRefusal? {
+        if isRepeat && togglesOnAir(action) { return .repeatPress }
+        guard invocation == .keyEquivalent else { return nil }
+        guard !quitPromptVisible else { return .quitPrompt }
         switch action {
         case .take, .fadeToBlack:
-            return tab == .studio && consoleIsKeyWindow && !textEntryFocus
+            if !consoleIsKeyWindow { return .notConsole }
+            if textEntryFocus { return .textEntry }
+            return tab == .studio ? nil : .offStudio
         case .selectTab, .back:
-            return consoleIsKeyWindow && !textEntryFocus
+            if !consoleIsKeyWindow { return .notConsole }
+            return textEntryFocus ? .textEntry : nil
         default:
-            return true
+            return nil
         }
+    }
+
+    static func allows(_ action: MenuAction, invocation: MenuInvocation, isRepeat: Bool, tab: StudioTab,
+                       consoleIsKeyWindow: Bool, textEntryFocus: Bool, quitPromptVisible: Bool) -> Bool {
+        refusal(action, invocation: invocation, isRepeat: isRepeat, tab: tab, consoleIsKeyWindow: consoleIsKeyWindow,
+                textEntryFocus: textEntryFocus, quitPromptVisible: quitPromptVisible) == nil
+    }
+}
+
+/// The footer status sentences (`takeStatus`) the refusal notice needs to recognise. Writers use these
+/// constants, so the notice's "may I replace this?" test cannot drift from what is actually written.
+enum TakeStatusText {
+    static let programUpdated = "Program updated"
+    static let ftbFading = "Fading Program to black — audio continues"
+    static let ftbRestoring = "Restoring Program picture"
+    static let transitionPrefix = "Take transition set to "
+    /// "<Take|Fade to black> was not run. Press it again from the Studio tab." (new Mac sentence, owner to read.)
+    static func menuRefused(_ name: String) -> String { "\(name) was not run. Press it again from the Studio tab." }
+}
+
+/// Which refused menu choice shows what on the footer status line (`takeStatus`, drawn on every tab of the
+/// MAIN window). Pure, so each case is tested. Only Take and Fade to black ever show one:
+/// - a held key's repeat: silent (it is not a new press);
+/// - a key equivalent while a text field has focus: silent (they are typing; never interrupt);
+/// - a key equivalent while a pop-out window is key: silent (the main window's footer is not visible from
+///   there, and a sentence nobody can see would only be stale when they come back);
+/// - a key equivalent under the quit prompt: silent (the prompt owns the screen);
+/// - a key equivalent on another tab of the console: "<name> was not run. Press it again from the Studio tab.";
+/// - an unclassifiable invocation (no current event, failed closed): that same notice, whatever the reason;
+/// and never over a more important message (`mayReplace`).
+enum MenuRefusalNotice {
+    static func text(action: MenuAction, refusal: MenuRefusal, classification: MenuInvocationClass,
+                     currentStatus: String, lastNotice: String?) -> String? {
+        let name: String
+        switch action {
+        case .take: name = "Take"
+        case .fadeToBlack: name = "Fade to black"
+        default: return nil
+        }
+        guard refusal != .repeatPress else { return nil }
+        guard classification == .unknown || refusal == .offStudio else { return nil }
+        guard mayReplace(currentStatus, lastNotice: lastNotice) else { return nil }
+        return TakeStatusText.menuRefused(name)
+    }
+
+    /// May a refusal replace this status? Only an empty line, a refusal, or a benign confirmation of
+    /// something already done. Everything else (a failed Take's rollback message, "Program selected locally…",
+    /// "awaiting confirmation", an FTB failure, audio and sync messages) stays.
+    static func mayReplace(_ status: String, lastNotice: String?) -> Bool {
+        status.isEmpty || status == lastNotice
+            || status == TakeStatusText.menuRefused("Take") || status == TakeStatusText.menuRefused("Fade to black")
+            || status == TakeStatusText.programUpdated || status == TakeStatusText.ftbFading
+            || status == TakeStatusText.ftbRestoring || status.hasPrefix(TakeStatusText.transitionPrefix)
     }
 }
 

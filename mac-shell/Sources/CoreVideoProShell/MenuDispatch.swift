@@ -87,7 +87,7 @@ extension AppModel {
     }
 
     /// "<name> was not run. Press it again from the Studio tab." (new Mac sentence, owner to read.)
-    static func menuSelectionRefused(_ name: String) -> String { "\(name) was not run. Press it again from the Studio tab." }
+    static func menuSelectionRefused(_ name: String) -> String { TakeStatusText.menuRefused(name) }
 
     /// Shown on the status line that every tab's footer carries (`takeStatus`), where Take and Fade to black
     /// already report; cleared on the next successful menu action or tab change so it is never stale.
@@ -99,17 +99,21 @@ extension AppModel {
     /// A menu-bar item. What fired it is decided by `MenuInvocationClassifier` from the current event and THIS
     /// item's own shortcut: only that key stroke is a key equivalent and passes the one gate (`MenuKeyGate`) as
     /// such; anything else is a deliberate selection (click, keyboard menu navigation). Take and Fade to black
-    /// fail closed when the event is unknown, and say so on the status line. An explicit `invocation` overrides.
+    /// fail closed when the event is unknown. A held key's repeats never fire Take, Fade to black or anything
+    /// else that toggles on-air state. What a refusal shows is `MenuRefusalNotice`'s decision. An explicit
+    /// `invocation` overrides the classification.
     func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
         guard item.enabled, !item.isSeparator, let action = item.action else { return }
-        let cls = MenuInvocationClassifier.classify(event: (currentMenuEventForTesting ?? MenuEventInfo.live)(),
-                                                    shortcut: item.shortcut)
+        let event = (currentMenuEventForTesting ?? MenuEventInfo.live)()
+        let cls: MenuInvocationClass = invocation.map { $0 == .keyEquivalent ? .keyEquivalent : .selection }
+            ?? MenuInvocationClassifier.classify(event: event, shortcut: item.shortcut)
         let how = invocation ?? MenuInvocationClassifier.invocation(cls, action: action)
         let key = menuKeyStateForTesting ?? MenuKeyState.live()
-        guard MenuKeyGate.allows(action, invocation: how, tab: selectedTab, consoleIsKeyWindow: key.consoleIsKeyWindow,
-                                 textEntryFocus: key.textEntryFocus, quitPromptVisible: quitPromptVisible || quitFinishing) else {
-            if invocation == nil, cls == .unknown {
-                let text = Self.menuSelectionRefused(action == .take ? "Take" : "Fade to black")
+        if let refusal = MenuKeyGate.refusal(action, invocation: how, isRepeat: event?.isRepeat == true, tab: selectedTab,
+                                             consoleIsKeyWindow: key.consoleIsKeyWindow, textEntryFocus: key.textEntryFocus,
+                                             quitPromptVisible: quitPromptVisible || quitFinishing) {
+            if let text = MenuRefusalNotice.text(action: action, refusal: refusal, classification: cls,
+                                                 currentStatus: takeStatus, lastNotice: menuRefusalText) {
                 takeStatus = text
                 menuRefusalText = text
             }

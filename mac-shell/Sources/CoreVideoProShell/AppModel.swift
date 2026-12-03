@@ -4508,7 +4508,7 @@ final class AppModel: ObservableObject {
     /// Windows `SetTakeTransition`: normalize, then announce.
     func setTakeTransition(_ mode: String?) {
         takeTransitionMode = Self.normalizeTakeTransitionMode(mode)
-        takeStatus = "Take transition set to \(takeTransitionLabel)"
+        takeStatus = TakeStatusText.transitionPrefix + takeTransitionLabel
     }
 
     var takeTransitionLabel: String {
@@ -4638,7 +4638,7 @@ final class AppModel: ObservableObject {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": batch,
             ])
-            takeStatus = "Program updated"
+            takeStatus = TakeStatusText.programUpdated
             syncSpine()   // the buses swapped: the source set follows
             return .success
         } catch {
@@ -4738,7 +4738,7 @@ final class AppModel: ObservableObject {
             guard Self.strictBool(snapshot["programBlackout"]) == target else {
                 return .failed("Media core did not acknowledge FTB.")
             }
-            takeStatus = target ? "Fading Program to black — audio continues" : "Restoring Program picture"
+            takeStatus = target ? TakeStatusText.ftbFading : TakeStatusText.ftbRestoring
             return .success
         } catch {
             return .failed("FTB unavailable: \(error.localizedDescription)")

@@ -25,6 +25,9 @@ extension ShellTests {
             ("menu-bar/refusal-notice", testMenuBarRefusalNotice),
             ("menu-bar/event-translation", testMenuEventTranslation),
             ("menu-bar/dispatch-uses-live-event", testMenuBarDispatchUsesEvent),
+            ("menu-bar/held-key-acts-once", testMenuBarHeldKeyActsOnce),
+            ("menu-bar/refusal-notice-rules", testMenuRefusalNoticeRules),
+            ("menu-bar/refusal-notice-per-surface", testMenuBarRefusalNoticePerSurface),
             ("menu-bar/wiring", testMenuBarWiring),
         ]
     }
@@ -120,9 +123,24 @@ extension ShellTests {
 
     private static func testMenuKeyGate() {
         func gate(_ action: MenuAction, _ inv: MenuInvocation, tab: StudioTab = .studio, console: Bool = true,
-                  typing: Bool = false, quit: Bool = false) -> Bool {
-            MenuKeyGate.allows(action, invocation: inv, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing, quitPromptVisible: quit)
+                  typing: Bool = false, quit: Bool = false, held: Bool = false) -> Bool {
+            MenuKeyGate.allows(action, invocation: inv, isRepeat: held, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing,
+                               quitPromptVisible: quit)
         }
+        for action in [MenuAction.take, .fadeToBlack, .toggleRecording, .toggleStreaming, .sceneTake("s1")] {
+            expect(!gate(action, .keyEquivalent, held: true), "\(action): a held key's repeat never fires it")
+            expect(!gate(action, .pointer, held: true), "\(action): nor a repeat read as a selection")
+        }
+        expect(gate(.selectTab(.audio), .keyEquivalent, held: true), "a held Cmd+7 is navigation, not on-air state")
+        expect(gate(.back, .keyEquivalent, held: true), "a held Cmd+[ likewise")
+        expectEqual(MenuKeyGate.refusal(.take, invocation: .keyEquivalent, isRepeat: true, tab: .sources, consoleIsKeyWindow: false,
+                                        textEntryFocus: true, quitPromptVisible: true), .repeatPress, "a repeat is named first")
+        expectEqual(MenuKeyGate.refusal(.take, invocation: .keyEquivalent, isRepeat: false, tab: .sources, consoleIsKeyWindow: false,
+                                        textEntryFocus: true, quitPromptVisible: false), .notConsole, "then a pop-out being key")
+        expectEqual(MenuKeyGate.refusal(.fadeToBlack, invocation: .keyEquivalent, isRepeat: false, tab: .sources, consoleIsKeyWindow: true,
+                                        textEntryFocus: true, quitPromptVisible: false), .textEntry, "then typing")
+        expectEqual(MenuKeyGate.refusal(.fadeToBlack, invocation: .keyEquivalent, isRepeat: false, tab: .sources, consoleIsKeyWindow: true,
+                                        textEntryFocus: false, quitPromptVisible: false), .offStudio, "then another tab")
         for action in [MenuAction.take, .fadeToBlack] {
             expect(gate(action, .keyEquivalent), "\(action): Studio, console key, no typing")
             expect(!gate(action, .keyEquivalent, typing: true), "\(action): typing")
@@ -140,16 +158,22 @@ extension ShellTests {
         expect(gate(.selectTab(.audio), .pointer, typing: true), "tab by pointer while typing")
     }
 
-    /// Every (action, invocation, tab, window, typing, quit prompt, confirm pending) row against the rule written out longhand.
+    /// Every (action, invocation, held, tab, window, typing, quit prompt) row against the rule written out longhand.
     private static func testMenuKeyGateMatrix() {
         let actions: [MenuAction] = [.take, .fadeToBlack, .selectTab(.audio), .back, .multiviewLayout("grid"),
-                                     .toggleRecording, .toggleStreaming, .openWindow(PopoutWindow.audioMixer)]
+                                     .toggleRecording, .toggleStreaming, .openWindow(PopoutWindow.audioMixer), .sceneTake("s1")]
         var rows = 0
-        for action in actions { for inv in [MenuInvocation.pointer, .keyEquivalent] {
+        for action in actions { for inv in [MenuInvocation.pointer, .keyEquivalent] { for held in [true, false] {
             for tab in [StudioTab.studio, .sources, .overlays, .comms] { for console in [true, false] {
                 for typing in [true, false] { for quit in [true, false] {
                     var want: Bool
-                    if inv == .pointer { want = true }
+                    let onAir: Bool
+                    switch action {
+                    case .take, .fadeToBlack, .toggleRecording, .toggleStreaming, .sceneTake: onAir = true
+                    default: onAir = false
+                    }
+                    if held && onAir { want = false }
+                    else if inv == .pointer { want = true }
                     else if quit { want = false }
                     else {
                         switch action {
@@ -158,14 +182,14 @@ extension ShellTests {
                         default: want = true
                         }
                     }
-                    let got = MenuKeyGate.allows(action, invocation: inv, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing,
-                                                 quitPromptVisible: quit)
-                    if got != want { expect(false, "gate \(action) \(inv) \(tab) console=\(console) typing=\(typing) quit=\(quit): got \(got)") }
+                    let got = MenuKeyGate.allows(action, invocation: inv, isRepeat: held, tab: tab, consoleIsKeyWindow: console,
+                                                 textEntryFocus: typing, quitPromptVisible: quit)
+                    if got != want { expect(false, "gate \(action) \(inv) held=\(held) \(tab) console=\(console) typing=\(typing) quit=\(quit): got \(got)") }
                     rows += 1
                 }}
             }}
-        }}
-        expectEqual(rows, 8 * 2 * 4 * 2 * 2 * 2, "every combination was checked")
+        }}}
+        expectEqual(rows, 9 * 2 * 2 * 4 * 2 * 2 * 2, "every combination was checked")
 
         // Modifier rows: the monitor decides which stroke is a Take, and only the exact chord.
         func decide(_ kind: TransportKeyEvent.Kind, _ mods: TransportKeyEvent.Modifiers) -> TransportKeyDecision {
@@ -412,10 +436,12 @@ extension ShellTests {
 
     @MainActor
     private static func testMenuEventTranslation() {
-        func keyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
+        func keyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags, held: Bool = false) -> NSEvent? {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-                             characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 11)
+                             characters: chars, charactersIgnoringModifiers: chars, isARepeat: held, keyCode: 11)
         }
+        expectEqual(MenuEventInfo.from(keyEvent("B", [.command, .shift], held: true))?.isRepeat, true, "a held key's repeat is marked")
+        expectEqual(MenuEventInfo.from(keyEvent("B", [.command, .shift]))?.isRepeat, false, "a first press is not")
         let cmdShiftB = MenuEventInfo.from(keyEvent("B", [.command, .shift]))
         expectEqual(cmdShiftB, MenuEventInfo(isKeyDown: true, characters: "b", command: true, shift: true), "key-down: lowercased, flags mapped")
         expectEqual(MenuEventInfo.from(keyEvent("\r", [.command])),
@@ -472,6 +498,163 @@ extension ShellTests {
         expectEqual(model.selectedTab, .audio, "choosing Audio by keyboard navigation while a field has focus works")
     }
 
+    /// A HELD key reaches the menu path as a first key-down and then repeats (~every 35-80 ms after the initial
+    /// delay). The in-flight guards cover only a command still running, so a repeat arriving after it finished
+    /// would Take back or restore the picture. Through the real seam, with the real Take and FTB commands.
+    @MainActor
+    private static func testMenuBarHeldKeyActsOnce() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)   // Program s2, Preview s1
+        model.selectedTab = .studio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        let take = MenuBarModel.transport(model).first { $0.action == .take }!
+        let ftb = MenuBarModel.transport(model).first { $0.action == .fadeToBlack }!
+        func takesSent() -> Int { core.bodies.indices.filter { core.types($0).contains("begin-take-transition") }.count }
+        func press(_ item: MenuItemModel, _ event: MenuEventInfo) {
+            model.currentMenuEventForTesting = { event }
+            model.performMenuBar(item)
+            spin(until: { false }, limit: 0.15)
+            spin(until: { !model.takeInFlight && model.fadeToBlackRefusal == nil }, limit: 3)
+        }
+        let cmdReturn = MenuEventInfo(isKeyDown: true, characters: "\r", command: true)
+        var held = cmdReturn
+        held.isRepeat = true
+
+        press(take, cmdReturn)
+        expectEqual(takesSent(), 1, "the first key-down Takes once")
+        expect(model.programSceneId == "s1" && model.previewSceneId == "s2", "Program and Preview swapped")
+        for _ in 0..<3 { press(take, held) }
+        expectEqual(takesSent(), 1, "repeats after the Take completed send nothing")
+        expect(model.programSceneId == "s1" && model.previewSceneId == "s2", "and never swap Program back")
+        expectEqual(model.takeStatus, TakeStatusText.programUpdated, "a repeat is refused silently")
+        press(take, cmdReturn)
+        expectEqual(takesSent(), 2, "a second, separate press Takes again")
+        expectEqual(model.programSceneId, "s2", "the deliberate second Take swaps back")
+
+        // Non-Latin layout: the key monitor matches "b" by character and passes Cmd+Shift+(и) to the menu.
+        let russianB = MenuEventInfo(isKeyDown: true, characters: "и", command: true, shift: true)
+        var heldB = russianB
+        heldB.isRepeat = true
+        let before = core.bodies.count
+        press(ftb, russianB)
+        expectEqual(core.bodies.count - before, 1, "the first Cmd+Shift+B asks for Fade to black once")
+        for _ in 0..<3 { press(ftb, heldB) }
+        expectEqual(core.bodies.count - before, 1, "holding it never asks again (no fade-then-restore)")
+        press(ftb, russianB)
+        expectEqual(core.bodies.count - before, 2, "a second press asks again")
+
+        // A repeat read as a selection (bare Return held) is refused too; a click is never a repeat.
+        var heldBare = MenuEventInfo(isKeyDown: true, characters: "\r")
+        heldBare.isRepeat = true
+        model.selectedTab = .sources
+        let sent = takesSent()
+        press(take, heldBare)
+        expectEqual(takesSent(), sent, "a held bare Return does not Take")
+        press(take, MenuEventInfo(isKeyDown: false, characters: ""))
+        expectEqual(takesSent(), sent + 1, "a click still Takes from Sources")
+    }
+
+    /// Which refusal shows what, case by case (controller ruling, review round 3).
+    private static func testMenuRefusalNoticeRules() {
+        let takeNotice = TakeStatusText.menuRefused("Take")
+        let ftbNotice = TakeStatusText.menuRefused("Fade to black")
+        func notice(_ refusal: MenuRefusal, _ cls: MenuInvocationClass = .keyEquivalent,
+                    status: String = "", last: String? = nil, for action: MenuAction = .take) -> String? {
+            MenuRefusalNotice.text(action: action, refusal: refusal, classification: cls, currentStatus: status, lastNotice: last)
+        }
+        expectEqual(notice(.offStudio), takeNotice, "a key equivalent on another tab says so")
+        expectEqual(notice(.offStudio, for: .fadeToBlack), ftbNotice, "in the action's own name")
+        expectEqual(notice(.textEntry), nil, "typing: silent (never interrupt someone typing)")
+        expectEqual(notice(.notConsole), nil, "a pop-out is key: silent (the main footer is not visible there)")
+        expectEqual(notice(.repeatPress), nil, "a held key's repeat: silent")
+        expectEqual(notice(.repeatPress, .unknown), nil, "a repeat is silent even with an unclassifiable event")
+        expectEqual(notice(.quitPrompt), nil, "under the quit prompt: silent")
+        for refusal in [MenuRefusal.offStudio, .textEntry, .notConsole, .quitPrompt] {
+            expectEqual(notice(refusal, .unknown), takeNotice, "an unknown event keeps its notice (\(refusal))")
+        }
+        expectEqual(notice(.textEntry, for: .selectTab(.audio)), nil, "Cmd+7 while typing: silent")
+        expectEqual(notice(.notConsole, .unknown, for: .back), nil, "only Take and Fade to black ever show a notice")
+
+        // Never overwrite a more important message.
+        let rollback = "Take was not confirmed; previous local Program restored. Verify live output before retrying. boom"
+        let important = [rollback,
+                         "Take was not confirmed; newer local edits preserved. Verify live output. boom",
+                         "Program selected locally; Take was not sent because the media core is offline.",
+                         "Shot Layout Take is awaiting confirmation. Retry Take to check the same operation.",
+                         "Take unavailable - Preview is already on Program.",
+                         "Media core did not acknowledge FTB.", AppModel.ftbOffline,
+                         "The core could not confirm the Take. Cue the Shot Layout again.",
+                         "Mic audio sync not applied: x", "Choose an audio processing target first"]
+        for status in important {
+            expectEqual(notice(.offStudio, status: status), nil, "keeps \"\(status)\"")
+            expectEqual(notice(.offStudio, .unknown, status: status), nil, "keeps it for an unknown event too: \"\(status)\"")
+        }
+        for status in ["", TakeStatusText.programUpdated, TakeStatusText.ftbFading, TakeStatusText.ftbRestoring,
+                       TakeStatusText.transitionPrefix + "Cut", takeNotice, ftbNotice] {
+            expectEqual(notice(.offStudio, status: status, for: .fadeToBlack), ftbNotice, "may replace \"\(status)\"")
+        }
+    }
+
+    /// Each surface, through the real seam, with a real rollback message from a failed Take.
+    @MainActor
+    private static func testMenuBarRefusalNoticePerSurface() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        var takes = 0
+        model.takeForTesting = { takes += 1 }
+        let take = MenuBarModel.transport(model).first { $0.action == .take }!
+        let ftb = MenuBarModel.transport(model).first { $0.action == .fadeToBlack }!
+        let cmdReturn = MenuEventInfo(isKeyDown: true, characters: "\r", command: true)
+        func press(_ item: MenuItemModel, _ event: MenuEventInfo?, tab: StudioTab, console: Bool = true, typing: Bool = false) {
+            model.selectedTab = tab
+            model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: console, textEntryFocus: typing)
+            model.currentMenuEventForTesting = { event }
+            model.performMenuBar(item)
+        }
+        func reset() { model.selectedTab = .studio; model.takeStatus = ""; model.menuRefusalText = nil }
+
+        press(take, cmdReturn, tab: .sources)
+        expectEqual(model.takeStatus, TakeStatusText.menuRefused("Take"), "Cmd+Return on Sources: the notice")
+        press(ftb, MenuEventInfo(isKeyDown: true, characters: "и", command: true, shift: true), tab: .audio)
+        expectEqual(model.takeStatus, TakeStatusText.menuRefused("Fade to black"), "Cmd+Shift+B on Audio: its own notice")
+        reset()
+        press(take, cmdReturn, tab: .sources, typing: true)
+        expectEqual(model.takeStatus, "", "typing on Sources: silent")
+        press(take, cmdReturn, tab: .studio, typing: true)
+        expectEqual(model.takeStatus, "", "typing on Studio: silent")
+        press(take, cmdReturn, tab: .studio, console: false)
+        expectEqual(model.takeStatus, "", "a pop-out is key: silent")
+        press(take, cmdReturn, tab: .sources, console: false)
+        expectEqual(model.takeStatus, "", "a pop-out is key while the console is on Sources: silent")
+        var held = cmdReturn
+        held.isRepeat = true
+        press(take, held, tab: .sources)
+        expectEqual(model.takeStatus, "", "a held key on Sources: silent")
+        expectEqual(takes, 0, "none of these Took")
+
+        reset()
+        model.takeStatus = TakeStatusText.programUpdated
+        press(take, cmdReturn, tab: .sources)
+        expectEqual(model.takeStatus, TakeStatusText.menuRefused("Take"), "replaces the benign \"Program updated\"")
+
+        // A real rollback message, written by a failed Take.
+        reset()
+        model.takeForTesting = nil
+        core.failure = "boom"
+        _ = runTake(model)
+        let rollback = model.takeStatus
+        expect(rollback.hasPrefix("Take was not confirmed; previous local Program restored."), "the failed Take left its rollback message")
+        core.failure = nil
+        model.takeForTesting = { takes += 1 }
+        press(take, cmdReturn, tab: .sources)
+        expectEqual(model.takeStatus, rollback, "a refused key on Sources never overwrites the rollback message")
+        press(take, nil, tab: .sources)
+        expectEqual(model.takeStatus, rollback, "nor does an unknown event")
+        expectEqual(model.menuRefusalText, nil, "nothing was recorded as shown")
+        model.selectedTab = .zoom
+        expectEqual(model.takeStatus, rollback, "and a tab change does not clear it")
+    }
+
     /// NSApp is nil in the headless harness: the install is pinned at the source.
     @MainActor
     private static func testMenuBarWiring() {
@@ -490,7 +673,9 @@ extension ShellTests {
                      "case .toggleStreaming", "case .openWindow", "func performMenuBar"] {
             expect(dispatch.contains(name), "dispatch has \(name)")
         }
-        expect(dispatch.contains("MenuKeyGate.allows("), "performMenuBar asks the gate")
+        expect(dispatch.contains("MenuKeyGate.refusal("), "performMenuBar asks the gate")
+        expect(dispatch.contains("isRepeat: event?.isRepeat"), "and tells it whether the key is held")
+        expect(dispatch.contains("MenuRefusalNotice.text("), "a refusal's notice is the pure function's decision")
         expect(dispatch.contains("MenuInvocationClassifier.classify("), "and classifies the invocation from the event and the item's shortcut")
         expect(!dispatch.contains("type == .keyDown"), "no bare key-down test decides the gate")
         expect(!app.contains("CommandMenu(\"View\")"), "ShellApp adds no menus of its own")
