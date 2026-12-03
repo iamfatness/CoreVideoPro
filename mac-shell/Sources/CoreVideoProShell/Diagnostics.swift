@@ -1166,6 +1166,7 @@ struct DiagnosePane: View {
             DiagSection(title: "Virtual camera") { DiagRows(items: virtualCameraItems) }
                 .onAppear { model.refreshCameraExtensionDiagnostics() }
             DiagSection(title: "Audio") { DiagRows(items: audioItems) }
+            DiagSection(title: "System") { DiagRows(items: SystemReadout.diagnoseItems(model.systemSample)) }
             perfSection
             logsSection
             warningsSection

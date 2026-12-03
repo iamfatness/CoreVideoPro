@@ -1354,6 +1354,7 @@ final class AppModel: ObservableObject {
         refreshMediaBin()
         restorePrefs()
         startTelemetry()
+        startSystemSampler()
         // Local control API (Companion / Stream Deck): 127.0.0.1:8011 by default.
         // Never in the TESTS/SELFCHECK harness; a bind failure is a warning.
         controlApi.start(model: self)
@@ -3197,6 +3198,27 @@ final class AppModel: ObservableObject {
     @Published var ndiSenders: [JSONObject] = []
     /// profile.capabilityStates["ndi-output"] == available; nil before a core answered.
     @Published var coreHasNdiOutput: Bool?
+
+    /// C19 OPS-49: CPU, memory pressure, recording-disk space, thermal state. Display only.
+    @Published var systemSample: SystemSample?
+    private var systemSampler: SystemResourceSampler?
+    private let systemSamplerFolder = SystemSamplerFolderBox()
+    nonisolated static func shouldStartSystemSampler(harness: Bool) -> Bool { !harness }
+
+    private func startSystemSampler() {
+        guard systemSampler == nil, Self.shouldStartSystemSampler(harness: ShellHarness.isActive) else { return }
+        systemSamplerFolder.set(recordingFolderDisplay)
+        let folder = systemSamplerFolder
+        let sampler = SystemResourceSampler(recordingFolder: { folder.get() }, publish: { [weak self] sample in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.systemSample = sample
+                self.systemSamplerFolder.set(self.recordingFolderDisplay)
+            }
+        })
+        systemSampler = sampler
+        sampler.start()
+    }
 
     @Published var recordFormat = "mp4"
     /// The operator's recording folder ("" = default). See RecordingFolder.swift.
