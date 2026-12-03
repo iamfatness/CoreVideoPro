@@ -8,7 +8,7 @@ import SwiftUI
 struct ShowFilesCard: View {
     @EnvironmentObject var model: AppModel
     @State private var sets: [BackupSet] = []
-    @State private var pendingRestore: BackupSet?
+    @State private var pendingRestore: StagedRestore?
 
     private static let when: DateFormatter = {
         let f = DateFormatter()
@@ -50,7 +50,7 @@ struct ShowFilesCard: View {
                     Text("\(set.label) · \(Self.when.string(from: set.date)) · \(set.files.count) \(set.files.count == 1 ? "file" : "files")")
                         .font(.grotesk(12)).foregroundStyle(Studio.textPrimary)
                     Spacer()
-                    Button("Restore…") { pendingRestore = set }
+                    Button("Restore…") { pendingRestore = model.prepareShowFileRestore(set) }
                         .buttonStyle(GhostButtonStyle())
                 }
             }
@@ -76,15 +76,19 @@ struct ShowFilesCard: View {
             }
         }
         .onAppear { refresh() }
-        .confirmationDialog("Restore \(pendingRestore?.label ?? "")?",
+        .confirmationDialog("Restore \(pendingRestore?.picked.label ?? "")?",
                             isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
                             titleVisibility: .visible) {
             Button("Restore") {
-                if let set = pendingRestore { _ = model.restoreShowFiles(set) }
+                let staged = pendingRestore
                 pendingRestore = nil
+                if let staged { _ = model.restoreShowFiles(staged) }
                 refresh()
             }
-            Button("Cancel", role: .cancel) { pendingRestore = nil }
+            Button("Cancel", role: .cancel) {
+                if let staged = pendingRestore { model.cancelShowFileRestore(staged) }
+                pendingRestore = nil
+            }
         } message: {
             Text("The current files are kept as \"Before restore\". CoreVideo Pro reopens with the restored files.")
         }

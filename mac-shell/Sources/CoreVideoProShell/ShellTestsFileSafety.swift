@@ -32,7 +32,7 @@ extension ShellTests {
             ("file-safety/backup-sets-prune-automatically", testBackupSetsPruneAutomatically),
             ("file-safety/restore-refused-while-live", testRestoreRefusedWhileLive),
             ("file-safety/restore-flow", testRestoreFlow),
-        ]
+        ] + fileSafetyReviewCases
     }
 
     static let fsUsable: (Data) -> Bool = { (try? JSONSerialization.jsonObject(with: $0)) is JSONObject }

@@ -1581,17 +1581,46 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    /// Refuses while live; otherwise flushes the pending saves, swaps the files (writes stay
-    /// suspended so nothing overwrites them) and relaunches. `relaunch` nil = the default.
+    /// Called the moment the operator picks a set (before the confirm dialog): its bytes are
+    /// copied aside so nothing that runs while the dialog is open can change what comes back.
+    func prepareShowFileRestore(_ set: BackupSet) -> StagedRestore? {
+        do {
+            return try BackupSets.stage(set)
+        } catch {
+            showFilesStatus = Self.restoreUnusable
+            return nil
+        }
+    }
+
+    /// The operator cancelled the confirm dialog.
+    func cancelShowFileRestore(_ staged: StagedRestore) { BackupSets.discard(staged) }
+
+    static let restoreUnusable = "This backup is damaged or missing and cannot be restored. Nothing was changed."
+
+    /// Picks and restores in one step (control/test path).
     func restoreShowFiles(_ set: BackupSet, relaunch: (() -> Void)? = nil) -> Bool {
         if let refusal = showFileRestoreRefusal() {
             showFilesStatus = refusal
             return false
         }
+        guard let staged = prepareShowFileRestore(set) else { return false }
+        return restoreShowFiles(staged, relaunch: relaunch)
+    }
+
+    /// Refuses while live; otherwise flushes the pending saves (they land in "Before restore"),
+    /// swaps in the bytes staged when the set was picked (writes stay suspended so nothing
+    /// overwrites them) and relaunches. `relaunch` nil = the default.
+    func restoreShowFiles(_ staged: StagedRestore, relaunch: (() -> Void)? = nil) -> Bool {
+        if let refusal = showFileRestoreRefusal() {
+            showFilesStatus = refusal
+            BackupSets.discard(staged)
+            return false
+        }
         sourceGrades.flush()
         persistPrefsNow()
+        defer { BackupSets.discard(staged) }
         do {
-            _ = try BackupSets.restore(set)
+            _ = try BackupSets.restore(staged.staged)
         } catch {
             showFilesStatus = "The restore did not finish: \(error.localizedDescription). The files that were replaced are in \"Before restore\"."
             return false

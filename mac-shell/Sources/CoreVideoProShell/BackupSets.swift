@@ -20,7 +20,49 @@ struct BackupSet: Equatable, Identifiable {
     var files: [BackupFile]
 }
 
+/// A backup set whose bytes were copied aside the moment the operator picked it.
+struct StagedRestore: Equatable {
+    var picked: BackupSet
+    /// Same set, every `backup` pointing at the staged copy.
+    var staged: BackupSet
+    var directory: String
+}
+
 enum BackupSets {
+    /// Copies the picked set's bytes into a private temp folder NOW, before any flush or
+    /// autosave can rotate `.bak` (or prune the set) while the confirm dialog is open. The
+    /// restore then swaps from these copies, never from the paths read at swap time.
+    static func stage(_ set: BackupSet) throws -> StagedRestore {
+        let fm = FileManager.default
+        let dir = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("corevideo-restore-" + UUID().uuidString.lowercased())
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var staged = set
+        do {
+            for (i, file) in set.files.enumerated() {
+                guard isRegularFile(file.backup) else { throw CocoaError(.fileReadNoSuchFile) }
+                let target = dir + "/\(i)-" + (file.backup as NSString).lastPathComponent
+                try fm.copyItem(atPath: file.backup, toPath: target)
+                staged.files[i].backup = target
+            }
+        } catch {
+            try? fm.removeItem(atPath: dir)
+            throw error
+        }
+        return StagedRestore(picked: set, staged: staged, directory: dir)
+    }
+
+    static func discard(_ staged: StagedRestore) {
+        guard !staged.directory.isEmpty else { return }
+        try? FileManager.default.removeItem(atPath: staged.directory)
+    }
+
+    /// A plain file, not a symlink (a symlinked backup is never followed).
+    static func isRegularFile(_ path: String) -> Bool {
+        let type = (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType
+        return type == .typeRegular
+    }
+
     static let keepPreUpgrade = 3, keepBeforeImport = 10, keepBeforeRestore = 3
 
     private static func parseStamp(_ s: String) -> Date? {
