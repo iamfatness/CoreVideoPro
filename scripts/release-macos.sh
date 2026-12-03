@@ -122,6 +122,12 @@ done
 # certificate's expiry and that certificate's membership in the profile.
 . scripts/macos-sign-lib.sh
 . scripts/macos-dsym-lib.sh
+# The release build embeds no absolute build path: file/debug prefix maps for Swift, -ffile-prefix-map
+# for C/C++/ObjC. Release only: developer and CI builds keep absolute paths.
+case "$ROOT$HOME" in *" "*) die "a space in the repository or home path breaks the prefix-map flags" ;; esac
+SWIFT_REMAP=(); CC_REMAP=""
+while IFS= read -r flag; do SWIFT_REMAP+=(-Xswiftc "$flag"); done < <(swift_release_flags "$ROOT" "$HOME")
+while IFS= read -r pair; do CC_REMAP="$CC_REMAP -ffile-prefix-map=$pair"; done < <(path_remap_pairs "$ROOT" "$HOME")
 APP_PROFILE="${COREVIDEO_APP_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_macOS_Developer_ID.provisionprofile}"
 CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_Camera_Extension_Developer_ID.provisionprofile}"
 for pair in "COREVIDEO_APP_PROFILE|$APP_PROFILE|42394L3353.us.iamfatness.corevideopro.shell" \
@@ -196,7 +202,7 @@ cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCOREVIDEO_WITH_RTMP_OUTPUT=ON \
     -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON \
     -DCOREVIDEO_WITH_NDI_OUTPUT=ON \
-    -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g -DCMAKE_OBJC_FLAGS=-g -DCMAKE_OBJCXX_FLAGS=-g
+    "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$CORE_BUILD" --target corevideo-native corevideo-plugin-host corevideo-child-guard
 
 # The LGPL ffmpeg the app ships (cached by SHA-256 of the lock + build script).
@@ -231,7 +237,7 @@ cmake -S native -B "$ENGINE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCOREVIDEO_ENABLE_DEV_ADAPTERS=ON -DCOREVIDEO_STUB=OFF \
     -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK" \
-    -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g -DCMAKE_OBJC_FLAGS=-g -DCMAKE_OBJCXX_FLAGS=-g
+    "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 # Ad-hoc here on purpose: make-macos-shell-bundle.sh re-signs the whole engine
 # (SDK deepest-first) with the Developer ID once it sits inside the app, so a
@@ -241,7 +247,7 @@ scripts/make-macos-engine-bundle.sh --build-dir "$ENGINE_BUILD" \
 
 log "shell (clean swift build -c release)"
 rm -rf "$SHELL_SCRATCH"
-swift build -c release --package-path mac-shell --scratch-path "$SHELL_SCRATCH"
+swift build -c release --package-path mac-shell --scratch-path "$SHELL_SCRATCH" "${SWIFT_REMAP[@]}"
 SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
 
 # dSYMs come from the unstripped build products, before anything is bundled or signed.
@@ -253,6 +259,9 @@ cp "$SHELL_BIN" "$DSYM_IN/CoreVideoProShell"
 cp "$CORE_BUILD/corevideo-native" "$DSYM_IN/corevideo-native"
 cp "$ENGINE_BUILD/corevideo-zoom-engine" "$DSYM_IN/corevideo-zoom-engine"
 cp "$SHELL_SCRATCH/release/CoreVideoProCamera" "$DSYM_IN/CoreVideoProCamera"
+# Stripped helpers need dSYMs too, or their crashes cannot be symbolicated.
+cp "$CORE_BUILD/corevideo-plugin-host" "$DSYM_IN/corevideo-plugin-host"
+cp "$CORE_BUILD/corevideo-child-guard" "$DSYM_IN/corevideo-child-guard"
 make_dsyms "$DSYM_IN" || die "dsymutil failed (see above); release stopped"
 
 # Debug symbols and the debug map carry absolute build paths (the build machine's user name), so
@@ -278,6 +287,7 @@ COREVIDEO_ENGINE_APP="$ENGINE_BUILD/corevideo-zoom-engine.app" \
 COREVIDEO_FFMPEG_BUILT_DIR="$FFMPEG_BUILT" \
 COREVIDEO_REQUIRE_HELPERS=1 \
 COREVIDEO_APP_OUT="$APP" \
+COREVIDEO_PRE_SIGN_GATE="scripts/check-macos-no-build-paths.sh" \
     scripts/make-macos-shell-bundle.sh
 [ -d "$APP/Contents/MacOS" ] || die "bundle was not assembled at $APP"
 
@@ -395,12 +405,14 @@ PRIVATE_SYMBOLS="$(dirname "$OUT")/private-symbols/$(basename "$OUT")"
 DSYM_ZIP="$WORK/private-symbols/$DSYM_NAME"
 mkdir -p "$WORK/private-symbols"
 DSYM_MAP_FILE="$WORK/dsym-uuids.txt"
-archive_dsyms "$DSYM_IN" "$DSYM_ZIP" CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera \
+archive_dsyms "$DSYM_IN" "$DSYM_ZIP" CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera corevideo-plugin-host corevideo-child-guard \
     >"$DSYM_MAP_FILE" || die "dSYM archive failed (see above); release stopped"
 EXT_BIN_DIR="$APP/Contents/Library/SystemExtensions/us.iamfatness.corevideopro.shell.camera.systemextension/Contents/MacOS"
 dsym_expect_uuid "$APP/Contents/MacOS/CoreVideoProShell" CoreVideoProShell "$DSYM_MAP_FILE" || die "dSYM does not match the shipped shell"
 dsym_expect_uuid "$APP/Contents/Resources/corevideo-native" corevideo-native "$DSYM_MAP_FILE" || die "dSYM does not match the shipped core"
 dsym_expect_uuid "$APP/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine "$DSYM_MAP_FILE" || die "dSYM does not match the shipped engine"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-plugin-host" corevideo-plugin-host "$DSYM_MAP_FILE" || die "dSYM does not match the shipped plugin host"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-child-guard" corevideo-child-guard "$DSYM_MAP_FILE" || die "dSYM does not match the shipped child guard"
 dsym_expect_uuid "$EXT_BIN_DIR/CoreVideoProCamera" CoreVideoProCamera "$DSYM_MAP_FILE" || die "dSYM does not match the shipped camera extension"
 DSYM_SHA256="$(shasum -a 256 "$DSYM_ZIP" | cut -d' ' -f1)"
 DSYM_UUIDS_JSON="$(awk '$1=="uuid" {printf "%s\"%s\": \"%s\"", (n++ ? ", " : ""), $2, $3}' "$DSYM_MAP_FILE")"
@@ -474,7 +486,7 @@ manifest = {
             "submissionId": "$PKG_SUBMISSION",
             "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
             "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False )},
-    "dsyms": {"file": "private-symbols/$(basename "$OUT")/$DSYM_NAME", "sha256": "$DSYM_SHA256",
+    "dsyms": {"file": "../private-symbols/$(basename "$OUT")/$DSYM_NAME", "fileIsRelativeToThisManifest": True, "sha256": "$DSYM_SHA256",
               "uuids": {$DSYM_UUIDS_JSON}},
     "cameraExtension": {"bundleVersion": "$EXT_BUNDLE_VERSION",
                         "sourceHash": "$EXT_SOURCE_HASH",

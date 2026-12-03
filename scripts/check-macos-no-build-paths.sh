@@ -1,0 +1,62 @@
+#!/bin/bash
+# Release gate: every Mach-O we build must be free of build-machine paths. `strings -a` of each must
+# contain neither the repository root, the build user's home directory, nor the user name as a path
+# component. Run after the bundle is assembled and BEFORE signing (the bundle script calls it through
+# COREVIDEO_PRE_SIGN_GATE). Fails with the file and the first offending strings.
+#
+#   scripts/check-macos-no-build-paths.sh [--root DIR]... [--home DIR] [--user NAME] <file-or-dir>...
+#
+# A directory is searched for Mach-O files, except the ones that are not ours and are listed as skipped:
+#   */corevideo-zoom-engine.app/Contents/Frameworks/*   Zoom SDK (vendor binaries, already signed)
+#   */Contents/Resources/ffmpeg                         the pinned-source ffmpeg (own audit and sha256)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+. scripts/macos-dsym-lib.sh
+ROOTS=(); HOME_DIR="$HOME"; USER_NAME="$(id -un)"; TARGETS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --root) ROOTS+=("$2"); shift 2 ;;
+        --home) HOME_DIR="$2"; shift 2 ;;
+        --user) USER_NAME="$2"; shift 2 ;;
+        *) TARGETS+=("$1"); shift ;;
+    esac
+done
+[ ${#ROOTS[@]} -gt 0 ] || ROOTS=("$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+[ ${#TARGETS[@]} -gt 0 ] || { echo "usage: $0 [--root DIR] [--home DIR] [--user NAME] <file-or-dir>..." >&2; exit 2; }
+
+# The compiler records physical paths: check the physical spelling of every root and the home as well.
+for r in "${ROOTS[@]}"; do [ -d "$r" ] && ROOTS+=("$(cd "$r" && pwd -P)"); done
+[ -d "$HOME_DIR" ] && HOME_PHYS="$(cd "$HOME_DIR" && pwd -P)" || HOME_PHYS="$HOME_DIR"
+ROOTS+=("$HOME_PHYS")
+
+FILES=()
+for t in "${TARGETS[@]}"; do
+    if [ -d "$t" ]; then
+        while IFS= read -r f; do
+            _dsym_is_macho "$f" || continue
+            case "$f" in
+                */corevideo-zoom-engine.app/Contents/Frameworks/*) echo "skipped $f: Zoom SDK vendor binary, not built here"; continue ;;
+                */Contents/Resources/ffmpeg) echo "skipped $f: pinned-source ffmpeg, audited separately"; continue ;;
+            esac
+            FILES+=("$f")
+        done < <(find "$t" -type f)
+    else
+        FILES+=("$t")
+    fi
+done
+[ ${#FILES[@]} -gt 0 ] || { echo "error: no Mach-O files to check" >&2; exit 1; }
+
+bad=0
+for f in "${FILES[@]}"; do
+    hits="$(strings -a "$f" | grep -F -e "$HOME_DIR" $(for r in "${ROOTS[@]}"; do printf -- '-e %s ' "$r"; done) 2>/dev/null || true)"
+    hits="$hits"$'\n'"$(strings -a "$f" | grep -E "/$USER_NAME(/|\$)" || true)"
+    hits="$(printf '%s\n' "$hits" | sed '/^$/d' | sort -u)"
+    if [ -n "$hits" ]; then
+        bad=1
+        echo "error: $f embeds a build-machine path ($(printf '%s\n' "$hits" | wc -l | tr -d ' ') strings); first:" >&2
+        printf '%s\n' "$hits" | head -3 | cut -c1-160 | sed 's/^/    /' >&2
+    else
+        echo "ok   $f"
+    fi
+done
+exit "$bad"

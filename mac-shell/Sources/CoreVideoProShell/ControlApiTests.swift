@@ -74,7 +74,7 @@ extension ShellTests {
 
     /// The repo checkout, from this source file (mac-shell/Sources/CoreVideoProShell/…).
     static func repoFile(_ relative: String) -> Data? {
-        let root = URL(fileURLWithPath: #filePath)
+        let root = URL(fileURLWithPath: CheckoutSource.file())
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         return try? Data(contentsOf: root.appendingPathComponent(relative))

@@ -78,7 +78,8 @@ check "strip_debug fails on a missing file" '! strip_debug "$T/does-not-exist" >
 # The wiring in release-macos.sh (it cannot be dry-run without the signing identities).
 R=scripts/release-macos.sh
 check "release script sources the lib" 'grep -q "macos-dsym-lib.sh" "$R"'
-check "release script archives the four dSYMs" 'grep -q "archive_dsyms .* CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera" "$R"'
+check "release script archives all six dSYMs (stripped helpers included)" 'grep -q "archive_dsyms .* CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera corevideo-plugin-host corevideo-child-guard" "$R"'
+check "the manifest path is relative to the manifest folder" 'grep -q "\"file\": \"../private-symbols/" "$R"'
 check "the dSYM zip is NOT in the folder of files to publish" '! grep -q "DSYM_ZIP=\"\$PUB/" "$R" && grep -q "private-symbols" "$R"'
 check "a line says symbols are not for public release" 'grep -q "NOT for public release" "$R"'
 sl() { grep -n "$1" "$R" | head -1 | cut -d: -f1; }

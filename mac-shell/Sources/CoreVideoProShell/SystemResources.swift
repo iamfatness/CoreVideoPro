@@ -31,7 +31,10 @@ enum SystemDiskTarget {
     static func resolve(recording: Bool, coreTargetFolder: String?, chosen: String, defaultFolder: String,
                         folderExists: (String) -> Bool) -> SystemDiskFolder {
         if recording, let core = coreTargetFolder, !core.isEmpty {
-            return SystemDiskFolder(path: core, isFallback: !chosen.isEmpty && (chosen as NSString).standardizingPath != core)
+            // Compare the standardised, symlink-resolved forms, so a trailing slash or a symlinked
+            // volume is not mistaken for a fallback.
+            func canonical(_ p: String) -> String { URL(fileURLWithPath: p).resolvingSymlinksInPath().standardizedFileURL.path }
+            return SystemDiskFolder(path: core, isFallback: !chosen.isEmpty && canonical(chosen) != canonical(core))
         }
         guard !chosen.isEmpty else { return SystemDiskFolder(path: defaultFolder, isFallback: false) }
         return folderExists(chosen) ? SystemDiskFolder(path: chosen, isFallback: false)

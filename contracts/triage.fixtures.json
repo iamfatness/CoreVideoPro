@@ -1,5 +1,5 @@
 {
-  "note": "Generated from SupportBundleBuilder.BuildTriageLines by TriageFixtureExportTests; do not edit.",
+  "note": "Generated from SupportBundleBuilder.BuildTriageLines by TriageFixtureExportTests; do not edit. The snapshot JSON is HAND-BUILT from the Mac core emitter's key names (native/src/core/CoreStateCapture.cpp), not captured from a running core.",
   "portedPrefixes": [
     "Runtime: ",
     "Media core restarts: ",
@@ -20,7 +20,7 @@
     "Output senders: ",
     "Output audio fault",
     "Recording ",
-    "ISO ",
+    "ISO recordings: ",
     "Latest crash: "
   ],
   "vectors": [
@@ -127,7 +127,7 @@
     },
     {
       "name": "recording-iso-faults",
-      "snapshotJson": "{\"sceneId\":\"scene-main\",\"programFrame\":{\"sceneId\":\"scene-main\",\"renderPlanId\":\"plan-7\",\"health\":\"good\",\"warnings\":[]},\n \"audioMixSession\":{\"status\":\"ready\",\"summary\":\"Mix ready.\",\"mixedFrameCount\":900,\"masterLevel\":70,\"warnings\":[],\"participants\":[]},\n \"captureAudioSources\":{\"status\":\"ready\",\"summary\":\"s\",\"sourceCount\":1,\"pairedCount\":1,\"streamingCount\":1,\"captureFramesReceived\":5000,\n   \"routedMasterFrames\":4800,\"routedStreamFrames\":4800,\"routedMonitorFrames\":0,\"fallbackMonitorFrames\":0,\"monitorFramesPlayed\":0,\n   \"sources\":[{\"captureDeviceId\":\"cap-1\",\"captureStreaming\":true,\"captureFramesReceived\":5000,\"captureLastFrameAgeMs\":20,\"signalPresent\":true}],\"warnings\":[]},\n \"outputSenderSession\":{\"status\":\"live\",\"activeSenderCount\":1,\"senders\":[\n   {\"senderId\":\"rtmp:program\",\"destination\":\"rtmp\",\"status\":\"live\",\"framesSent\":600,\"audioFramesSent\":0,\n    \"lifecycle\":{\"desiredActive\":true,\"finalized\":false,\"health\":\"healthy\",\"sessionId\":\"rtmp:program\",\"state\":\"live\"}}]},\n \"recording\":{\"sessionId\":\"rec-1\",\"active\":true,\"status\":\"recording\",\"writerStatus\":\"writing\",\n   \"targetFolder\":\"/Users/producer/Movies/Show\",\"filenamePrefix\":\"show\",\"format\":\"mp4\",\"quality\":\"high\",\n   \"programPath\":\"/Users/producer/Movies/Show/Program.mp4\",\n   \"lifecycle\":{\"desiredActive\":true,\"finalized\":false,\"health\":\"healthy\",\"sessionId\":\"rec-1\",\"state\":\"stopping\"},\n   \"proof\":{\"audioPacketsObserved\":120,\"audioPresent\":true,\"audioSampleCount\":96000,\"audioChannels\":2,\"audioSampleRate\":48000},\n   \"streams\":[\n     {\"kind\":\"program\",\"path\":\"/Users/producer/Movies/Show/Program.mp4\",\"status\":\"recording\",\"framesWritten\":600,\n      \"writeQueue\":{\"depth\":8,\"highWater\":6,\"queued\":8,\"dropped\":2,\"startupDropped\":1,\"droppedAudio\":0,\"oldestQueuedAgeMs\":120,\"highWaterBytes\":4096}},\n     {\"kind\":\"iso\",\"sourceId\":\"zoom:pid-1\",\"participantId\":\"pid-1\",\"path\":\"/Users/producer/Movies/Show/ISO-01.mp4\",\"status\":\"recording\",\n      \"framesWritten\":300,\"hasAudio\":true,\"audioSamples\":48000,\"warning\":\"video track lost\"}]}}",
+      "snapshotJson": "{\"sceneId\":\"scene-main\",\"programFrame\":{\"sceneId\":\"scene-main\",\"renderPlanId\":\"plan-7\",\"health\":\"good\",\"warnings\":[]},\n \"audioMixSession\":{\"status\":\"ready\",\"summary\":\"Mix ready.\",\"mixedFrameCount\":900,\"masterLevel\":70,\"warnings\":[],\"participants\":[]},\n \"captureAudioSources\":{\"status\":\"ready\",\"summary\":\"s\",\"sourceCount\":1,\"pairedCount\":1,\"streamingCount\":1,\"captureFramesReceived\":5000,\n   \"routedMasterFrames\":4800,\"routedStreamFrames\":4800,\"routedMonitorFrames\":0,\"fallbackMonitorFrames\":0,\"monitorFramesPlayed\":0,\n   \"sources\":[{\"captureDeviceId\":\"cap-1\",\"captureStreaming\":true,\"captureFramesReceived\":5000,\"captureLastFrameAgeMs\":20,\"signalPresent\":true}],\"warnings\":[]},\n \"outputSenderSession\":{\"status\":\"live\",\"activeSenderCount\":1,\"senders\":[\n   {\"senderId\":\"rtmp:program\",\"destination\":\"rtmp\",\"status\":\"live\",\"framesSent\":600,\"audioFramesSent\":0,\n    \"lifecycle\":{\"desiredActive\":true,\"finalized\":false,\"health\":\"healthy\",\"sessionId\":\"rtmp:program\",\"state\":\"producing\"}}]},\n \"recording\":{\"sessionId\":\"rec-1\",\"active\":true,\"status\":\"recording\",\"writerStatus\":\"writing\",\n   \"targetFolder\":\"/Users/producer/Movies/Show\",\"filenamePrefix\":\"show\",\"format\":\"mp4\",\"quality\":\"high\",\n   \"programPath\":\"/Users/producer/Movies/Show/Program.mp4\",\n   \"lifecycle\":{\"desiredActive\":true,\"finalized\":false,\"health\":\"healthy\",\"sessionId\":\"rec-1\",\"state\":\"producing\"},\n   \"proof\":{\"audioPacketsObserved\":120,\"audioPresent\":true,\"audioSampleCount\":96000,\"audioChannels\":2,\"audioSampleRate\":48000},\n   \"streams\":[\n     {\"kind\":\"program\",\"path\":\"/Users/producer/Movies/Show/Program.mp4\",\"status\":\"recording\",\"framesWritten\":600,\n      \"writeQueue\":{\"depth\":8,\"highWater\":6,\"queued\":8,\"dropped\":2,\"startupDropped\":1,\"droppedAudio\":0,\"oldestQueuedAgeMs\":120,\"highWaterBytes\":4096}},\n     {\"kind\":\"iso\",\"isoIndex\":1,\"sourceId\":\"zoom:pid-1\",\"participantId\":\"pid-1\",\"path\":\"/Users/producer/Movies/Show/ISO-01-Guest.mp4\",\"status\":\"recording\",\n      \"framesWritten\":300,\"hasAudio\":true,\"audioSamples\":48000,\"warning\":\"video track lost\"}]}}",
       "runtime": {
         "label": "Native media core",
         "status": "running",
@@ -146,15 +146,35 @@
         "Full audio chain incomplete: MON, stream not yet proven.",
         "Audio capture: 1/1 streaming; PCM 5000; master 4800; stream 4800; MON 0; monitor played 0",
         "Audio monitor fault: program/master PCM is present but the MON bus has no routed PCM.",
-        "Recording lifecycle: stopping (health healthy, finalized False, session rec-1)",
-        "Recording fault: the bundle was exported while the writer was still finalizing — the file on disk is not yet complete.",
+        "Recording lifecycle: producing (health healthy, finalized False, session rec-1)",
         "Output senders: live; active 1",
         "Output audio fault: rtmp is live but has accepted no program-audio frames.",
         "Recording queue program: 8/8 frames; high-water 6; full=yes; drops=2 video/0 audio; startup drops=1; oldest=120ms; high-water bytes=4096",
         "ISO recordings: 1 stream(s); 1 with audio; 1 with warnings",
-        "ISO zoom:pid-1: recording; 300 frames; 48000 audio samples; /Users/producer/Movies/Show/ISO-01.mp4; WARNING: video track lost",
         "Recording audio proof: packets 120; samples 96000; 2 ch @ 48000 Hz",
         "Latest crash: exit 139 at 2026-12-03T19:00:00.0000000Z"
+      ]
+    },
+    {
+      "name": "recording-finalizing",
+      "snapshotJson": "{\"sceneId\":\"scene-main\",\"programFrame\":{\"sceneId\":\"scene-main\",\"renderPlanId\":\"plan-7\",\"health\":\"good\",\"warnings\":[]},\n \"audioMixSession\":{\"status\":\"ready\",\"summary\":\"Mix ready.\",\"warnings\":[],\"participants\":[]},\n \"recording\":{\"sessionId\":\"rec-2\",\"active\":true,\"status\":\"stopping\",\"writerStatus\":\"finalizing\",\n   \"targetFolder\":\"/Users/producer/Movies/Show\",\"filenamePrefix\":\"show\",\"format\":\"mp4\",\"quality\":\"high\",\n   \"programPath\":\"/Users/producer/Movies/Show/Program.mp4\",\n   \"lifecycle\":{\"desiredActive\":false,\"finalized\":false,\"health\":\"unknown\",\"sessionId\":\"rec-2\",\"state\":\"finalizing\"},\n   \"streams\":[]}}",
+      "runtime": {
+        "label": "Native media core",
+        "status": "running",
+        "restartCount": 0,
+        "latestCrashExit": null,
+        "latestCrashAt": null
+      },
+      "commonLines": [
+        "Runtime: Native media core (running)",
+        "Program scene: scene-main; render plan: plan-7",
+        "Audio diagnostics: ready; categories: none; warnings: 0",
+        "Audio validation incomplete: add or enable a local/capture audio source, then play signal through it.",
+        "Audio validation checklist: CAPTURE idle | PGM wait PCM | MON off | STREAM idle | RECORD wait proof",
+        "First audio block: CAPTURE idle.",
+        "Full audio chain incomplete: capture, PGM, MON, stream, recording not yet proven.",
+        "Recording lifecycle: finalizing (health unknown, finalized False, session rec-2)",
+        "Recording fault: the bundle was exported while the writer was still finalizing — the file on disk is not yet complete."
       ]
     }
   ]

@@ -250,7 +250,7 @@ enum TabSnapshotHarness {
         default:
             comms.applyMeeting(true, label: "Meeting 123 456 7890")
             // The checkout this binary was built from (the fixture is a repo file).
-            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            let url = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("contracts/comms/zoom-comms-state.fixtures.json")
             guard let data = try? Data(contentsOf: url),

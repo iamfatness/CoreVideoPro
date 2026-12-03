@@ -142,6 +142,12 @@ extension ShellTests {
         t = SystemDiskTarget.resolve(recording: true, coreTargetFolder: "/Volumes/Show", chosen: "/Volumes/Show",
                                      defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
         expectEqual(t, SystemDiskFolder(path: "/Volumes/Show", isFallback: false), "the chosen folder when the core uses it")
+        t = SystemDiskTarget.resolve(recording: true, coreTargetFolder: "/Volumes/Show", chosen: "/Volumes/Show/",
+                                     defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t.isFallback, false, "a trailing slash on the chosen folder is not a fallback")
+        t = SystemDiskTarget.resolve(recording: true, coreTargetFolder: "/Volumes/Show", chosen: "/Volumes/./Show",
+                                     defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)
+        expectEqual(t.isFallback, false, "nor is a dot component")
         // Idle: the chosen folder if it is there, else the default, flagged.
         t = SystemDiskTarget.resolve(recording: false, coreTargetFolder: nil, chosen: "/Volumes/Show",
                                      defaultFolder: "/Users/o/Movies/CoreVideoPro", folderExists: exists)

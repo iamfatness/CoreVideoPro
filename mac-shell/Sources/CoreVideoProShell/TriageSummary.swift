@@ -16,9 +16,12 @@
 //   Output warnings:   top-level warnings         (the Mac says "Program frame warnings: n" instead, labelled
 //                      as what it is: programFrame.warnings; a different, narrower thing)
 //   Monitor isolation, Monitor inputs, Program monitor reader, SHM capture preparation: Windows-only.
-// Differences from Windows by design: the Mac never prints a guest display name (recording queue and
-// ISO lines use stream kind / canonical source id / participant id, never DisplayName); free text
-// (destination, errors, writer warnings) goes through Redactor.scrub.
+// Differences from Windows by design: the Mac never prints a guest display name (recording queue lines
+// use the stream kind; ISO lines use the ISO number and the canonical source id or participant id) and
+// never a file path (ISO files are named ISO-NN-<guest name> under the operator's home folder), so the
+// per-file ISO line is Mac-only and not in the shared vectors; free text (destination, errors, writer
+// warnings) goes through `scrub`: Redactor.scrub, then any path becomes <path>. The local support bundle's
+// OTHER files keep recording paths (an existing decision); only this summary does not.
 
 import Foundation
 
@@ -47,7 +50,16 @@ enum TriageSummary {
     /// C# bool formatting, as the Windows lines print it.
     private static func cs(_ b: Bool) -> String { b ? "True" : "False" }
     private static func n(_ v: Double) -> String { String(Int(v)) }
-    private static func scrub(_ text: String) -> String { Redactor.scrub(text) }
+    /// Free text: secrets out, and any file path out. A recording path carries the operator's home
+    /// folder name and the guest's name (ISO files are named ISO-NN-<name>; names contain spaces), so a path
+    /// never reaches the triage text. From a token that starts with `/` or `~/` (not the `//` of a URL) to
+    /// the end of that clause (`;`, `)`, a quote or the line) becomes `<path>`: words after a path in the
+    /// same clause are lost on purpose, because where a path with spaces ends cannot be known.
+    static func scrub(_ text: String) -> String {
+        let clean = Redactor.scrub(text)
+        guard let paths = try? NSRegularExpression(pattern: #"(?<![:/\w])~?/[^;)"\n]*"#) else { return clean }
+        return paths.stringByReplacingMatches(in: clean, range: NSRange(clean.startIndex..., in: clean), withTemplate: "<path>")
+    }
 
     private static func lifecycleSuffix(_ lifecycle: Snap) -> String {
         guard let error = lifecycle.string("error"), !error.trimmingCharacters(in: .whitespaces).isEmpty else { return "" }
@@ -166,13 +178,6 @@ enum TriageSummary {
                 let withAudio = iso.filter { $0.bool("hasAudio") ?? false }.count
                 let withWarning = iso.filter { !($0.string("warning") ?? "").trimmingCharacters(in: .whitespaces).isEmpty }.count
                 lines.append("ISO recordings: \(iso.count) stream(s); \(withAudio) with audio; \(withWarning) with warnings")
-                for stream in iso {
-                    let name = stream.string("sourceId") ?? stream.string("participantId") ?? "?"
-                    let warn = (stream.string("warning")).map { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "; WARNING: \(scrub($0))" } ?? ""
-                    let audio = (stream.bool("hasAudio") ?? false) ? "\(n(stream.number("audioSamples") ?? 0)) audio samples" : "video-only"
-                    lines.append("ISO \(name): \(stream.string("status") ?? ""); \(n(stream.number("framesWritten") ?? 0)) frames; \(audio);"
-                                 + " \(stream.string("path") ?? "(no path)")\(warn)")
-                }
             }
             let proof = recording.object("proof").map { Snap($0) }
             if let proof {
@@ -188,9 +193,25 @@ enum TriageSummary {
         return lines
     }
 
+    /// One line per ISO file: its number, source id (an id, never a name), state and counts. Windows prints
+    /// the file path here; the Mac core names ISO files ISO-NN-<guest name> and the path carries the
+    /// operator's home folder, so the Mac prints neither the file name nor any folder.
+    private static func isoStreamLines(_ snap: Snap) -> [String] {
+        guard let recording = snap.object("recording").map({ Snap($0) }),
+              let status = recording.string("status"), status == "recording" || status == "warning" else { return [] }
+        return recording.objects("streams").map { Snap($0) }.filter { $0.string("kind") != "program" }.map { stream in
+            let id = stream.string("sourceId") ?? stream.string("participantId") ?? "?"
+            let number = stream.int("isoIndex").map { String(format: "%02d", $0) } ?? "?"
+            let warning = (stream.string("warning")).map { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "; WARNING: \(scrub($0))" } ?? ""
+            let audio = (stream.bool("hasAudio") ?? false) ? "\(n(stream.number("audioSamples") ?? 0)) audio samples" : "video-only"
+            return "ISO \(number) \(id): \(stream.string("status") ?? ""); \(n(stream.number("framesWritten") ?? 0)) frames; \(audio)\(warning)"
+        }
+    }
+
     static func macLines(snapshot: Snap = Snap([:]), shell: TriageShellFacts) -> [String] {
         var lines: [String] = []
         // Labelled as what it is: the program frame's own warnings, not the Windows "Output warnings".
+        lines += isoStreamLines(snapshot)
         if snapshot.has("programFrame.warnings") { lines.append("Program frame warnings: \(snapshot.strings("programFrame.warnings").count)") }
         if shell.pendingCrashReports > 0 { lines.append("Crash reports waiting: \(shell.pendingCrashReports)") }
         if let system = shell.system {

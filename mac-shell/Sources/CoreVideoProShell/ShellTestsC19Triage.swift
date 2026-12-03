@@ -40,7 +40,8 @@ extension ShellTests {
             expect(false, "contracts/triage.fixtures.json is readable from the checkout"); return
         }
         expectEqual(vectors.map { $0["name"] as? String ?? "?" },
-                    ["idle-no-snapshot", "program-live", "audio-warning-limiter", "audio-capture-fault", "sender-failed", "recording-iso-faults"],
+                    ["idle-no-snapshot", "program-live", "audio-warning-limiter", "audio-capture-fault", "sender-failed", "recording-iso-faults",
+                     "recording-finalizing"],
                     "the vector set")
         for vector in vectors {
             let name = vector["name"] as? String ?? "?"
@@ -54,24 +55,36 @@ extension ShellTests {
         }
     }
 
-    /// Every top-level key of a vector's snapshot must be a key the Mac core's emitter publishes
-    /// (native/src/core/CoreStateCapture.cpp), so a vector can never carry a Windows-shell-merged field.
+    /// Every key at EVERY depth of a vector's snapshot must be a key the Mac core's emitter publishes
+    /// (native/src/core/CoreStateCapture.cpp, and contracts/Lifecycle.h for lifecycle objects), written
+    /// the way the emitter writes a key: `{"key", value}` or `emplace("key", ...)`.
     private static func testTriageVectorsUseOnlyMacCoreKeys() {
         guard let vectors = triageVectors(),
-              let emitter = repoFile("native/src/core/CoreStateCapture.cpp").flatMap({ String(data: $0, encoding: .utf8) }) else {
+              let emitter = ["native/src/core/CoreStateCapture.cpp", "native/src/contracts/Lifecycle.h"]
+                .map({ repoFile($0).flatMap { String(data: $0, encoding: .utf8) } }) as? [String] else {
             expect(false, "fixtures and the core emitter are readable"); return
         }
+        let source = emitter.joined(separator: "\n")
         var checked = 0
+        func walk(_ value: Any, _ path: String, _ name: String) {
+            if let object = value as? [String: Any] {
+                for (key, child) in object {
+                    checked += 1
+                    expect(source.contains("{\"\(key)\",") || source.contains("emplace(\"\(key)\""),
+                           "key \(path).\(key) of \(name) is emitted by the Mac core")
+                    walk(child, path + "." + key, name)
+                }
+            } else if let array = value as? [Any] {
+                for child in array { walk(child, path + "[]", name) }
+            }
+        }
         for vector in vectors {
             guard let json = vector["snapshotJson"] as? String,
                   let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { continue }
-            for key in object.keys {
-                checked += 1
-                expect(emitter.contains("{\"\(key)\"") || emitter.contains("state.emplace(\"\(key)\""), "top-level key \(key) of \(vector["name"] as? String ?? "?") is emitted by the Mac core")
-            }
+            walk(object, "", vector["name"] as? String ?? "?")
             expect(object["sourceSnapshot"] == nil && object["warnings"] == nil, "no Windows-merged key in \(vector["name"] as? String ?? "?")")
         }
-        expect(checked > 10, "keys were really checked (\(checked))")
+        expect(checked > 100, "keys were really checked (\(checked))")
     }
 
     private static func testTriageWindowsOnlyLinesAreAbsent() {
@@ -111,22 +124,35 @@ extension ShellTests {
     }
 
     private static func testTriageAddsNoNamesOrSecrets() {
+        // A guest name, the operator's home folder name, a meeting id and join secrets sit in the snapshot;
+        // ISO files are named ISO-NN-<guest name> under the operator's home folder, as the core names them.
         let json = """
         {"sceneId":"scene-main","programFrame":{"renderPlanId":"plan-1","health":"good","warnings":["Alice Q. Attendee left"]},
          "participants":[{"userId":"pid-1","displayName":"Alice Q. Attendee"}],
          "zoomJoin":{"meetingId":"88812345678","passcode":"hunter2hunter2","userZak":"zak-secret-value"},
          "audioMixSession":{"status":"ready","participants":[{"participantId":"zoom:pid-1","displayName":"Alice Q. Attendee"}],"warnings":[]},
-         "recording":{"active":true,"status":"recording","streams":[
-           {"kind":"program","path":"/x/Program.mp4","status":"recording","writeQueue":{"queued":1,"depth":8}},
-           {"kind":"iso","displayName":"Alice Q. Attendee","sourceId":"zoom:pid-1","participantId":"pid-1","status":"recording","framesWritten":3,
-            "hasAudio":false,"path":"/x/ISO-01-Alice.mp4"}]}}
+         "outputSenderSession":{"status":"failed","activeSenderCount":0,"senders":[
+           {"destination":"rtmp","status":"failed","framesSent":0,"lifecycle":{"state":"failed","health":"failed","finalized":false,"sessionId":"x",
+            "error":"cannot open /Users/zanzibarquill/Movies/Client/ISO-01-Alice Q. Attendee.mp4 for writing"}}]},
+         "recording":{"active":true,"status":"recording","targetFolder":"/Users/zanzibarquill/Movies/Client","programPath":"/Users/zanzibarquill/Movies/Client/Program.mp4",
+          "lifecycle":{"state":"producing","health":"healthy","finalized":false,"sessionId":"rec-1"},
+          "streams":[
+           {"kind":"program","path":"/Users/zanzibarquill/Movies/Client/Program.mp4","status":"recording","writeQueue":{"queued":1,"depth":8}},
+           {"kind":"iso","isoIndex":1,"displayName":"Alice Q. Attendee","sourceId":"zoom:pid-1","participantId":"pid-1","status":"recording","framesWritten":3,
+            "hasAudio":false,"path":"/Users/zanzibarquill/Movies/Client/ISO-01-Alice Q. Attendee.mp4",
+            "warning":"track lost writing /Users/zanzibarquill/Movies/Client/ISO-01-Alice Q. Attendee.mp4"}]}}
         """
-        let lines = TriageSummary.lines(snapshot: triageSnap(json), shell: triageFacts(crashes: 1)).joined(separator: "\n")
-        for forbidden in ["Attendee", "88812345678", "hunter2", "zak-secret"] {
+        var facts = triageFacts(crashes: 1)
+        facts.latestCrashAt = "2026-12-03T19:00:00Z"
+        facts.latestCrashExit = 139
+        let lines = TriageSummary.lines(snapshot: triageSnap(json), shell: facts).joined(separator: "\n")
+        for forbidden in ["Alice", "Attendee", "Q.", "88812345678", "hunter2", "zak-secret", "zanzibarquill", "/Users/", "Movies", ".mp4"] {
             expect(!lines.contains(forbidden), "the summary never carries \(forbidden)")
         }
-        expect(!lines.contains("Alice Q."), "a display name is never printed")
-        expect(lines.contains("ISO zoom:pid-1: recording"), "ISO lines use the canonical source id")
+        expect(lines.contains("ISO 01 zoom:pid-1: recording; 3 frames; video-only; WARNING: track lost writing <path>"),
+               "ISO lines use the ISO number, the source id and the state, never a file name or folder")
+        expect(lines.contains("Output destination fault: rtmp lifecycle failed") && lines.contains("cannot open <path>"),
+               "a path in an error becomes <path>, to the end of its clause")
         expect(lines.contains("Recording queue program:"), "queue lines use the stream kind")
         expect(lines.contains("Program frame warnings: 1"), "warnings are counted, not quoted")
     }

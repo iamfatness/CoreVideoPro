@@ -311,7 +311,7 @@ enum ShellTests {
             expectEqual(RecordingLifecycleReadModel.status(["lifecycle": lifecycle]), expected,
                         "live state requires observed healthy or degraded media")
         }
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         do {
             let lifecycleData = try Data(contentsOf: root.appendingPathComponent("contracts/lifecycle.fixtures.json"))
@@ -1882,7 +1882,7 @@ enum ShellTests {
     /// payload-wrapper contract test does: a rename in C++ fails here, not live.
     @MainActor
     private static func testAudioSubscriptionKindsMatchTheCoreSource() {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let runtime = try? String(contentsOf: root.appendingPathComponent(
             "native/src/modules/ZoomEngineRuntime.cpp"), encoding: .utf8) else {

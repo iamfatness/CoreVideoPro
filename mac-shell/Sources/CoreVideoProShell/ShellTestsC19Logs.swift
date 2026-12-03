@@ -221,7 +221,7 @@ extension ShellTests {
     }
 
     private static func testLogPathsOnlyInRegistry() {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let sources = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().deletingLastPathComponent()
         guard let walker = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil) else {
             expect(false, "source tree is readable"); return
         }

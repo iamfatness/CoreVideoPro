@@ -213,6 +213,11 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # <<< camera-extension-hashed
+# Release gate (release-macos.sh sets it): the assembled bundle, BEFORE any signature, must embed no
+# build-machine path. A failure stops the release here.
+if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
+    "$COREVIDEO_PRE_SIGN_GATE" "$APP" || { echo "error: pre-sign gate failed: $COREVIDEO_PRE_SIGN_GATE" >&2; exit 1; }
+fi
 if [ "$SIGN_ID" = "-" ]; then
     # Extension first: signing the app seals it, and a nested signature made
     # afterwards would break that seal.
