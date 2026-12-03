@@ -1,0 +1,348 @@
+// C18a Lane 4: the menu bar model, the Take / Fade to black key gate, and the installed commands.
+// The bar is built from pure values; nothing here asserts a SwiftUI view.
+
+import AppKit
+import Foundation
+
+extension ShellTests {
+
+    @MainActor
+    static var menuBarCases: [(String, () -> Void)] {
+        [
+            ("menu-bar/view-tabs-and-numbers", testMenuBarView),
+            ("menu-bar/transport-states", testMenuBarTransport),
+            ("menu-bar/scene-follows-preview", testMenuBarScene),
+            ("menu-bar/key-gate", testMenuKeyGate),
+            ("menu-bar/key-gate-matrix", testMenuKeyGateMatrix),
+            ("menu-bar/safety", testMenuBarSafety),
+            ("menu-bar/take-fires-once", testMenuBarTakeFiresOnce),
+            ("menu-bar/space-is-never-a-shortcut", testMenuBarSpaceNeverShortcut),
+            ("menu-bar/actions", testMenuBarActions),
+            ("menu-bar/ftb-dims-and-never-queues", testMenuBarFtb),
+            ("menu-bar/typing-blocks-tab-keys", testMenuBarTypingBlocksTabKeys),
+            ("menu-bar/wiring", testMenuBarWiring),
+        ]
+    }
+
+    @MainActor
+    private static func barItems(_ model: AppModel, comms: Bool = false) -> [MenuItemModel] {
+        MenuBarModel.view(model, commsEnabled: comms) + MenuBarModel.transport(model)
+            + MenuBarModel.scene(model) + MenuBarModel.window()
+    }
+
+    private static func flat(_ items: [MenuItemModel]) -> [MenuItemModel] {
+        items.flatMap { [$0] + flat($0.children ?? []) }
+    }
+
+    @MainActor
+    private static func testMenuBarView() {
+        let model = sceneEditModel()
+        let items = MenuBarModel.view(model, commsEnabled: false)
+        let tabs = items.filter { if case .selectTab? = $0.action { return true } else { return false } }
+        expectEqual(tabs.map(\.title), StudioTab.navigation(commsEnabled: false).map(\.navLabel), "one item per tab, in navigation order")
+        let digits: [String: String?] = ["Studio": "1", "Zoom": "2", "Sources": "3", "Scenes": "4", "Routing": "5",
+                                         "Graphics": "6", "Audio": "7", "Media": "9", "Health": nil, "Settings": nil]
+        for tab in tabs {
+            expectEqual(tab.shortcut?.key, digits[tab.title] ?? nil, "\(tab.title) shortcut")
+            if tab.shortcut != nil {
+                expect(tab.shortcut?.command == true && tab.shortcut?.shift == false, "\(tab.title) is Cmd+digit")
+            }
+        }
+        expect(!tabs.contains { $0.title == "Comms" }, "no Comms item while its gate is off")
+        let withComms = MenuBarModel.view(model, commsEnabled: true).first { $0.title == "Comms" }
+        expectEqual(withComms?.shortcut?.key, "8", "Comms is 8 once its gate is on, and the other numbers did not shift")
+        expectEqual(MenuBarModel.tabNumbers.map(\.digit), Array(1...9), "tab numbers are fixed 1...9")
+        expectEqual(tabs.filter(\.checked).map(\.title), ["Studio"], "the current tab is the only ticked tab")
+        model.selectedTab = .audio
+        expectEqual(MenuBarModel.view(model, commsEnabled: false).filter(\.checked).filter { $0.action == .selectTab(.audio) }.count, 1, "ticks follow the tab")
+
+        let back = items.first { $0.action == .back }
+        expectEqual(back?.shownTitle, "Back — Nothing to go back to.", "Back is dimmed with its reason")
+        expectEqual(back?.shortcut, MenuShortcut(key: "[", command: true, shift: false), "Back shortcut is shown even when dimmed")
+        model.openEdit(EditLink(kind: .scene, id: "s1"), window: "main")
+        let after = MenuBarModel.view(model, commsEnabled: false).first { $0.action == .back }
+        expect(after?.enabled == true && after?.shownTitle == "Back", "Back enabled after a jump")
+
+        let layout = MenuBarModel.view(sceneEditModel(), commsEnabled: false).first { $0.title == "Multiview layout" }
+        expectEqual(layout?.children?.map(\.title), ["P/P top", "P/P large", "P/P side", "Grid"], "layout names")
+        expectEqual(layout?.children?.compactMap { $0.action }, [.multiviewLayout("pgmPvwTop"), .multiviewLayout("pgmPvwLarge"),
+                                                                 .multiviewLayout("pgmPvwSide"), .multiviewLayout("grid")], "layout modes")
+        expectEqual(layout?.children?.filter(\.checked).map(\.title), ["P/P top"], "exactly one layout ticked on a fresh model")
+
+        let all = flat(barItems(sceneEditModel()))
+        let shortcuts = all.compactMap { $0.shortcut }.map { "\($0.key)|\($0.command)|\($0.shift)" }
+        expectEqual(shortcuts.count, Set(shortcuts).count, "no two items in the menu bar share a shortcut")
+    }
+
+    @MainActor
+    private static func testMenuBarTransport() {
+        let model = sceneEditModel()
+        var items = MenuBarModel.transport(model)
+        let take = items.first { $0.action == .take }
+        expect(take?.title == "Take" && take?.enabled == true, "Take enabled with Preview off Program")
+        expectEqual(take?.shortcut, MenuShortcut(key: "\r", command: true, shift: false), "Take is Cmd+Return")
+        model.previewSceneId = model.programSceneId
+        items = MenuBarModel.transport(model)
+        expectEqual(items.first { $0.action == .take }?.shownTitle, "Take — Take unavailable", "nothing cued")
+        expectEqual(items.first { $0.action == .fadeToBlack }?.shortcut, MenuShortcut(key: "b", command: true, shift: true), "FTB is Cmd+Shift+B")
+        expectEqual(items.first { $0.action == .toggleRecording }?.title, "Start Recording", "record title")
+        expectEqual(items.first { $0.action == .toggleStreaming }?.title, "Start Stream", "stream title")
+        model.recordingDesired = true
+        model.streamingDesired = true
+        items = MenuBarModel.transport(model)
+        expectEqual(items.first { $0.action == .toggleRecording }?.title, "Stop Recording", "stop record")
+        expectEqual(items.first { $0.action == .toggleStreaming }?.title, "Stop Stream", "stop stream")
+
+        let core = FakeTakeCore()
+        let live = takeModel(core)
+        let ftb = MenuBarModel.transport(live).first { $0.action == .fadeToBlack }
+        expect(ftb?.enabled == true && ftb?.reason == nil, "FTB enabled with the engine up")
+        expectEqual(MenuBarModel.transport(model).first { $0.action == .fadeToBlack }?.checked, false, "FTB not ticked off air")
+    }
+
+    @MainActor
+    private static func testMenuBarScene() {
+        let model = sceneEditModel()
+        expectEqual(MenuBarModel.scene(model), SceneMenu.items(SceneMenu.context(model, sceneId: "s1")), "the scene on Preview")
+        model.previewSceneId = "s3"
+        expectEqual(MenuBarModel.scene(model), SceneMenu.items(SceneMenu.context(model, sceneId: "s3")), "follows Preview")
+        model.scenes.append(SceneDef(id: AppModel.soloSceneA, name: "Solo", layout: "single"))
+        model.previewSceneId = AppModel.soloSceneA
+        let none = MenuBarModel.scene(model)
+        expectEqual(none.count, 1, "one item for a one-up cue")
+        expect(none.first?.enabled == false && none.first?.shownTitle == "Select a scene first.", "dimmed sentence")
+    }
+
+    private static func testMenuKeyGate() {
+        func gate(_ action: MenuAction, _ inv: MenuInvocation, tab: StudioTab = .studio, console: Bool = true,
+                  typing: Bool = false, quit: Bool = false) -> Bool {
+            MenuKeyGate.allows(action, invocation: inv, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing, quitPromptVisible: quit)
+        }
+        for action in [MenuAction.take, .fadeToBlack] {
+            expect(gate(action, .keyEquivalent), "\(action): Studio, console key, no typing")
+            expect(!gate(action, .keyEquivalent, typing: true), "\(action): typing")
+            expect(!gate(action, .keyEquivalent, tab: .sources), "\(action): Sources tab")
+            expect(!gate(action, .keyEquivalent, tab: .overlays), "\(action): Graphics tab")
+            expect(!gate(action, .keyEquivalent, console: false), "\(action): a pop-out is key")
+            expect(!gate(action, .keyEquivalent, quit: true), "\(action): quit prompt")
+            expect(gate(action, .pointer, typing: true), "\(action): pointer while typing")
+            expect(gate(action, .pointer, tab: .sources), "\(action): pointer on Sources")
+            expect(gate(action, .pointer, console: false), "\(action): pointer, pop-out key")
+            expect(gate(action, .pointer, quit: true), "\(action): pointer under the quit prompt")
+        }
+        expect(gate(.selectTab(.audio), .keyEquivalent), "tab key in the console")
+        expect(!gate(.selectTab(.audio), .keyEquivalent, quit: true), "tab key under the quit prompt")
+        expect(gate(.selectTab(.audio), .pointer, typing: true), "tab by pointer while typing")
+    }
+
+    /// Every (action, invocation, tab, window, typing, quit prompt, confirm pending) row against the rule written out longhand.
+    private static func testMenuKeyGateMatrix() {
+        let actions: [MenuAction] = [.take, .fadeToBlack, .selectTab(.audio), .back, .multiviewLayout("grid"),
+                                     .toggleRecording, .toggleStreaming, .openWindow(PopoutWindow.audioMixer)]
+        var rows = 0
+        for action in actions { for inv in [MenuInvocation.pointer, .keyEquivalent] {
+            for tab in [StudioTab.studio, .sources, .overlays, .comms] { for console in [true, false] {
+                for typing in [true, false] { for quit in [true, false] { for confirm in [true, false] {
+                    var want: Bool
+                    if inv == .pointer { want = true }
+                    else if quit { want = false }
+                    else {
+                        switch action {
+                        case .take, .fadeToBlack: want = tab == .studio && console && !typing
+                        case .selectTab, .back: want = console && !typing
+                        default: want = true
+                        }
+                    }
+                    let got = MenuKeyGate.allows(action, invocation: inv, tab: tab, consoleIsKeyWindow: console, textEntryFocus: typing,
+                                                 quitPromptVisible: quit, confirmPending: confirm)
+                    if got != want { expect(false, "gate \(action) \(inv) \(tab) console=\(console) typing=\(typing) quit=\(quit) confirm=\(confirm): got \(got)") }
+                    rows += 1
+                }}}
+            }}
+        }}
+        expectEqual(rows, 8 * 2 * 4 * 2 * 2 * 2 * 2, "every combination was checked")
+
+        // Modifier rows: the monitor decides which stroke is a Take, and only the exact chord.
+        func decide(_ kind: TransportKeyEvent.Kind, _ mods: TransportKeyEvent.Modifiers) -> TransportKeyDecision {
+            TransportKeys.decide(TransportKeyEvent(kind: kind, modifiers: mods, isRepeat: false, isStudioTab: true, isTextEntryFocus: false))
+        }
+        expectEqual(decide(.returnKey, [.command]), .alternateTake, "Cmd+Return")
+        for mods: TransportKeyEvent.Modifiers in [[], [.shift], [.option], [.control], [.command, .shift], [.command, .option]] {
+            expectEqual(decide(.returnKey, mods), .ignore, "Return with \(mods.rawValue) is not a Take")
+        }
+        expectEqual(decide(.b, [.command, .shift]), .toggleBlackout, "Cmd+Shift+B")
+        for mods: TransportKeyEvent.Modifiers in [[], [.command], [.shift], [.option], [.command, .shift, .option]] {
+            expectEqual(decide(.b, mods), .ignore, "B with \(mods.rawValue) is not FTB")
+        }
+    }
+
+    @MainActor
+    private static func testMenuBarSafety() {
+        expectEqual(MenuSafety.violations(barItems(sceneEditModel())), [], "no item changes Program without saying so")
+    }
+
+    @MainActor
+    private static func testMenuBarTakeFiresOnce() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        var takes = 0
+        model.takeForTesting = { takes += 1 }
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        let item = MenuBarModel.transport(model).first { $0.action == .take }!
+        let key = TransportKeyEvent(kind: .returnKey, modifiers: [.command], isRepeat: false, isStudioTab: true, isTextEntryFocus: false)
+        expect(model.handleTransportKey(key, takeOverride: { takes += 1 }), "the monitor consumes Cmd+Return on Studio")
+        expectEqual(takes, 1, "(a) the key monitor: one Take")
+        model.selectedTab = .sources
+        model.performMenuBar(item, invocation: .keyEquivalent)
+        expectEqual(takes, 1, "(b) a key the monitor passed on does not Take from Sources")
+        model.performMenuBar(item, invocation: .pointer)
+        expectEqual(takes, 2, "(c) the pointer Takes from any tab")
+        model.selectedTab = .studio
+        model.performMenuBar(item, invocation: .keyEquivalent)
+        expectEqual(takes, 3, "(d) a key that reached the menu on Studio")
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: true)
+        model.performMenuBar(item, invocation: .keyEquivalent)
+        expectEqual(takes, 3, "(e) never while typing")
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: false, textEntryFocus: false)
+        model.performMenuBar(item, invocation: .keyEquivalent)
+        expectEqual(takes, 3, "(f) never from a pop-out")
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        model.previewSceneId = model.programSceneId
+        let dimmed = MenuBarModel.transport(model).first { $0.action == .take }!
+        model.performMenuBar(dimmed, invocation: .pointer)
+        expectEqual(takes, 3, "(g) a dimmed Take does nothing, and does not queue")
+        model.performMenuBar(item, invocation: .pointer)
+        expectEqual(takes, 3, "(h) a stale enabled Take item re-checks canTake")
+    }
+
+    @MainActor
+    private static func testMenuBarSpaceNeverShortcut() {
+        for item in flat(barItems(sceneEditModel(), comms: true)) {
+            guard let shortcut = item.shortcut else { continue }
+            expect(shortcut.command, "\(item.title) needs Command")
+            expect(shortcut.key != " ", "\(item.title) is not Space")
+        }
+        let typingSpace = TransportKeyEvent(kind: .space, modifiers: [], isRepeat: false, isStudioTab: true, isTextEntryFocus: true)
+        expectEqual(TransportKeys.decide(typingSpace), .ignore, "typing a space Takes nothing")
+    }
+
+    @MainActor
+    private static func testMenuBarActions() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        func perform(_ action: MenuAction, on m: AppModel, _ title: String = "x") {
+            m.performMenuBar(.on(title, action), invocation: .pointer)
+        }
+        perform(.selectTab(.audio), on: model)
+        expectEqual(model.selectedTab, .audio, "selectTab")
+        perform(.selectTab(.comms), on: model)
+        expectEqual(model.selectedTab, .audio, "Comms does nothing while hidden")
+
+        var sent: [JSONObject] = []
+        model.coreCommandCaptureForTesting = { sent.append($0) }
+        perform(.multiviewLayout("grid"), on: model)
+        expectEqual(model.multiviewLayoutMode, "grid", "layout mode")
+        let reference = takeModel(FakeTakeCore())
+        var direct: [JSONObject] = []
+        reference.coreCommandCaptureForTesting = { direct.append($0) }
+        reference.configureMultiviewer(mode: "grid")
+        expectEqual(sent.count, 1, "one layout command")
+        expectEqual(sent.map { ($0["commands"] as? [JSONObject])?.first?["mode"] as? String },
+                    direct.map { ($0["commands"] as? [JSONObject])?.first?["mode"] as? String }, "sent as configureMultiviewer sends it")
+        perform(.multiviewLayout("bogus"), on: model)
+        expectEqual(model.multiviewLayoutMode, "grid", "an unknown layout is ignored")
+
+        model.selectedTab = .studio
+        model.openEdit(EditLink(kind: .scene, id: "s1"), window: "main")
+        expectEqual(model.selectedTab, .scenes, "jumped")
+        perform(.back, on: model)
+        expectEqual(model.selectedTab, .studio, "Back returns")
+
+        var opened: [String] = []
+        model.openWindowById = { opened.append($0) }
+        perform(.openWindow(PopoutWindow.audioMixer), on: model)
+        expectEqual(opened, [PopoutWindow.audioMixer], "the injected opener gets the id")
+        let before = (model.selectedTab, opened.count)
+        model.performMenuBar(.off("Back", .back, "Nothing to go back to."), invocation: .pointer)
+        model.performMenuBar(.off("Win", .openWindow("x"), "no"), invocation: .pointer)
+        expect(before.0 == model.selectedTab && before.1 == opened.count, "a dimmed item does nothing")
+    }
+
+    @MainActor
+    private static func testMenuBarFtb() {
+        let off = sceneEditModel()
+        let dimmed = MenuBarModel.transport(off).first { $0.action == .fadeToBlack }!
+        expect(!dimmed.enabled, "FTB is dimmed with the engine off")
+        expectEqual(dimmed.reason, AppModel.ftbOffline, "with the model's own sentence")
+        expectEqual(MenuBarModel.transport(off).first { $0.action == .fadeToBlack }?.shownTitle, "Fade to black — \(AppModel.ftbOffline)", "shown title")
+        off.performMenuBar(dimmed, invocation: .pointer)
+        expectEqual(MenuSafety.violations([dimmed]), [], "label says Fade to black")
+
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        let item = MenuBarModel.transport(model).first { $0.action == .fadeToBlack }!
+        expect(item.enabled, "enabled with the engine up")
+        core.hold = true
+        model.performMenuBar(item, invocation: .keyEquivalent)
+        spin(until: { !core.bodies.isEmpty }, limit: 2)
+        expectEqual(core.bodies.count, 1, "one request in flight")
+        expect(model.fadeToBlackRefusal == AppModel.ftbInFlight, "in flight is reported")
+        let busy = MenuBarModel.transport(model).first { $0.action == .fadeToBlack }!
+        expect(!busy.enabled, "dimmed while one is in flight")
+        model.performMenuBar(item, invocation: .pointer)
+        model.performMenuBar(busy, invocation: .pointer)
+        spin(until: { false }, limit: 0.25)
+        expectEqual(core.bodies.count, 1, "a second press does not queue")
+        core.hold = false
+        spin(until: { model.fadeToBlackRefusal == nil }, limit: 3)
+        model.selectedTab = .sources
+        model.performMenuBar(item, invocation: .keyEquivalent)
+        spin(until: { false }, limit: 0.25)
+        expectEqual(core.bodies.count, 1, "a key from Sources sends nothing")
+    }
+
+    @MainActor
+    private static func testMenuBarTypingBlocksTabKeys() {
+        let model = sceneEditModel()
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: true)
+        for item in MenuBarModel.view(model, commsEnabled: false) where item.shortcut != nil {
+            model.performMenuBar(item, invocation: .keyEquivalent)
+        }
+        expectEqual(model.selectedTab, .studio, "Cmd+1-9 do nothing while typing")
+        model.selectedTab = .sources
+        model.openEdit(EditLink(kind: .scene, id: "s1"), window: "main")
+        let back = MenuBarModel.view(model, commsEnabled: false).first { $0.action == .back }!
+        model.performMenuBar(back, invocation: .keyEquivalent)
+        expectEqual(model.selectedTab, .scenes, "Cmd+[ does nothing while typing")
+        model.performMenuBar(back, invocation: .pointer)
+        expectEqual(model.selectedTab, .sources, "but the menu item does")
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: false, textEntryFocus: false)
+        let audio = MenuBarModel.view(model, commsEnabled: false).first { $0.action == .selectTab(.audio) }!
+        model.performMenuBar(audio, invocation: .keyEquivalent)
+        expectEqual(model.selectedTab, .sources, "a pop-out's Cmd+7 does not move the console")
+    }
+
+    /// NSApp is nil in the headless harness: the install is pinned at the source.
+    @MainActor
+    private static func testMenuBarWiring() {
+        let app = sourceFile("ShellApp.swift") ?? ""
+        expect(app.contains("ConsoleCommands(model: model)"), "ShellApp installs ConsoleCommands")
+        expect(app.contains("CommandGroup(replacing: .newItem) {}"), "New Window stays removed")
+        let cmds = sourceFile("MenuBarCommands.swift") ?? ""
+        expect(cmds.contains("CommandGroup(before: .toolbar)"), "View items join SwiftUI's own View menu")
+        expect(!cmds.contains("CommandMenu(\"View\")"), "no second View menu")
+        expect(cmds.contains("CommandMenu(\"Transport\")") && cmds.contains("CommandMenu(\"Scene\")"), "Transport and Scene menus")
+        expect(cmds.contains("MenuItemsView(") && cmds.contains("model.performMenuBar("), "items render from the model and act through performMenuBar")
+        expect(cmds.contains("MenuBarModel.view(") && cmds.contains("MenuBarModel.transport(") && cmds.contains("MenuBarModel.scene("), "built from the pure model")
+        expect(!cmds.contains("keyboardShortcut"), "shortcuts come only from MenuItemModel.shortcut")
+        let dispatch = sourceFile("MenuDispatch.swift") ?? ""
+        for name in ["case .take:", "case .fadeToBlack:", "case .selectTab", "case .multiviewLayout", "case .toggleRecording",
+                     "case .toggleStreaming", "case .openWindow", "func performMenuBar"] {
+            expect(dispatch.contains(name), "dispatch has \(name)")
+        }
+        expect(dispatch.contains("MenuKeyGate.allows("), "performMenuBar asks the gate")
+        expect(!app.contains("CommandMenu(\"View\")"), "ShellApp adds no menus of its own")
+    }
+}

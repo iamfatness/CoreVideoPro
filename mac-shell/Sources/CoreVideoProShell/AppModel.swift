@@ -4192,6 +4192,10 @@ final class AppModel: ObservableObject {
     var bringMixerForwardForTesting: (() -> Void)?
     /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
     var menuDispatchForTesting: ((MenuAction) -> Void)?
+    /// C18a menu bar: seams and the opener the Window menu uses (set by the console window's root).
+    var takeForTesting: (() -> Void)?
+    var openWindowById: ((String) -> Void)?
+    var menuKeyStateForTesting: MenuKeyState?
     /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
     @Published var sceneRenameRequest: String?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
@@ -4660,7 +4664,7 @@ final class AppModel: ObservableObject {
     /// `programBlackoutOpacity`). No preference engages it; a new session starts clear.
     @Published private(set) var programBlackout = false
     @Published private(set) var programBlackoutLabel = "Fade to Black"
-    private var blackoutInFlight = false
+    private(set) var blackoutInFlight = false
 
     enum BlackoutResult: Equatable {
         case success
@@ -4706,9 +4710,9 @@ final class AppModel: ObservableObject {
     }
 
     private func performProgramBlackout(_ enabled: Bool?) async -> BlackoutResult {
-        if blackoutInFlight { return .failed("FTB command is already in progress.") }
+        if blackoutInFlight { return .failed(Self.ftbInFlight) }
         guard bridge != nil || quitRequestForTesting != nil else {
-            return .failed("FTB unavailable: media core is offline.")
+            return .failed(Self.ftbOffline)
         }
         blackoutInFlight = true
         defer { blackoutInFlight = false }
