@@ -144,6 +144,8 @@ class CompositorOverlayRaster {
                     float offsetX = 0, float offsetY = 0, bool cachePrimitives = false);
   bool drawVector(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p);
   bool drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY);
+  // True when DirectWrite draws this text as outlines (large sizes): such text is never cached (drawCachedText).
+  bool textDrawsAsOutline(const graphics::GraphicsPrimitive& p, float scale);
 
   // DirectWrite/D2D overlay raster cache: overlayContentSignature (FNV-1a over
   // text/brand/font/size, deliberately excluding animation state) -> rendered

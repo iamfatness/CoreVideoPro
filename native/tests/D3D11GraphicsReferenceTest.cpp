@@ -32,6 +32,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -761,6 +762,23 @@ bool overlayFor(const Revision& revision, const std::string& packRoot, corevideo
   return true;
 }
 
+// Where two same-size images first differ, and how many pixels do (for a failure message).
+std::string firstDifference(const ParityImage& a, const ParityImage& b) {
+  if (a.width != b.width || a.height != b.height || a.bgraPremultiplied.size() != b.bgraPremultiplied.size())
+    return " (sizes differ: " + std::to_string(a.width) + "x" + std::to_string(a.height) + " vs " + std::to_string(b.width) + "x" + std::to_string(b.height) + ")";
+  size_t pixels = 0; std::string first;
+  for (size_t i = 0; i < a.bgraPremultiplied.size(); i += 4) {
+    if (std::equal(a.bgraPremultiplied.begin() + i, a.bgraPremultiplied.begin() + i + 4, b.bgraPremultiplied.begin() + i)) continue;
+    if (pixels++ == 0) {
+      const size_t p = i / 4;
+      first = " first at " + std::to_string(p % a.width) + "," + std::to_string(p / a.width) + ": direct bgra " +
+          std::to_string(a.bgraPremultiplied[i]) + "/" + std::to_string(a.bgraPremultiplied[i + 1]) + "/" + std::to_string(a.bgraPremultiplied[i + 2]) + "/" + std::to_string(a.bgraPremultiplied[i + 3]) +
+          " vs " + std::to_string(b.bgraPremultiplied[i]) + "/" + std::to_string(b.bgraPremultiplied[i + 1]) + "/" + std::to_string(b.bgraPremultiplied[i + 2]) + "/" + std::to_string(b.bgraPremultiplied[i + 3]);
+    }
+  }
+  return pixels ? " (" + std::to_string(pixels) + " pixels differ;" + first + ")" : std::string();
+}
+
 size_t differingBytes(const ParityImage& a, const ParityImage& b) {
   if (a.width != b.width || a.height != b.height || a.bgraPremultiplied.size() != b.bgraPremultiplied.size()) return SIZE_MAX;
   size_t count = 0;
@@ -795,6 +813,52 @@ TEST(PrimitiveRasterCache, EveryParityFixtureIsByteIdenticalColdAndWarm) {
     EXPECT_EQ(0u, differingBytes(expected, hot)) << fixture.name << ": warm cache differs from the direct raster";
   }
   EXPECT_GT(hits, 0u) << "no fixture exercised a cache hit";
+}
+
+// Task 8.2 fix round 1: large plain text (no shadow, no outline, so it goes through the primitive cache) must be byte-identical
+// to the direct draw on the first (missing) raster and on a hit, at every size, on a plate and on nothing. Found by Studio Hour's
+// 180 px countdown digits (Barlow Condensed 700 on an ink card): from about 100 px DirectWrite draws outlines, whose coverage the
+// cache could not keep exactly (1 LSB off at a few edge pixels); such text is now drawn directly. Ordinary sizes still hit.
+TEST(PrimitiveRasterCache, LargePlainTextIsByteIdenticalColdAndWarm) {
+  ASSERT_TRUE(sharedDevice().device) << "no D3D11 device";
+  uint64_t smallHits = 0;
+  for (const auto& [font, weight] : {std::pair<std::string, int>{"Barlow Condensed", 700}, {"Barlow Condensed", 600}, {"Segoe UI", 700}, {"Segoe UI", 400}})
+    for (const std::string text : {"00:05:00", "Ada Otieno"})
+      for (const int size : {40, 60, 80, 96, 99, 100, 101, 110, 120, 140, 180, 240})
+        for (const bool plate : {true, false}) {
+          const auto label = font + " " + std::to_string(weight) + " " + std::to_string(size) + "px '" + text + "'" + (plate ? " on a plate" : "");
+          const int lineBox = int(size * 1.2), height = lineBox + 40;
+          std::string layers = plate
+              ? R"({"id":"card","type":"rect","x":0,"y":0,"width":1200,"height":)" + std::to_string(height) + R"(,"fill":"#0C1626FF","cornerRadius":27},)"
+              : std::string();
+          layers += R"({"id":"t","type":"text","text":")" + text + R"(","x":40,"y":20,"width":1120,"height":)" + std::to_string(lineBox) +
+              R"(,"font":")" + font + R"(","fontWeight":)" + std::to_string(weight) + R"(,"fontSize":)" + std::to_string(size) +
+              R"(,"lineHeight":1.2,"color":"#FFFFFFFF","align":"center","maxLines":1,"overflow":"ellipsis"})";
+          const auto manifest = R"({"schemaVersion":1,"templateId":"large-text-probe","templateVersion":1,"name":"Large text","family":"title",)"
+              R"("canvas":{"width":1920,"height":1080},"bounds":{"width":1200,"height":)" + std::to_string(height) +
+              R"(},"brandTokens":[],"fields":[],"layers":[)" + layers +
+              R"(],"animations":{"in":{"type":"none"},"out":{"type":"none"}},"defaultPlacement":{"anchor":"center","x":0,"y":0,"scale":1}})";
+          const auto parsed = Json::parse(manifest);
+          ASSERT_TRUE(parsed) << label;
+          Revision revision{label, *parsed, Json::Object{}, Json::Object{}};
+          corevideo::modules::CompositorOverlayContent overlay;
+          int width = 0, h = 0;
+          std::string error;
+          ASSERT_TRUE(overlayFor(revision, "", overlay, width, h, error)) << label << ": " << error;
+          corevideo::modules::CompositorOverlayRaster direct;
+          direct.setPrimitiveCacheEnabled(false);
+          corevideo::modules::CompositorOverlayRaster cached;  // a fresh cache: the first raster misses
+          const auto expected = renderExact(direct, overlay, width, h);
+          const auto cold = renderExact(cached, overlay, width, h);
+          auto again = overlay;
+          again.graphicsContentHash = revisionHash(label + ":again");
+          const auto before = cached.primitiveCacheCounters().hits;
+          const auto hot = renderExact(cached, again, width, h);
+          if (size <= 60) smallHits += cached.primitiveCacheCounters().hits - before;
+          EXPECT_EQ(0u, differingBytes(expected, cold)) << label << ": cold cache differs from the direct raster" << firstDifference(expected, cold);
+          EXPECT_EQ(0u, differingBytes(expected, hot)) << label << ": warm cache differs from the direct raster" << firstDifference(expected, hot);
+        }
+  EXPECT_GT(smallHits, 0u) << "ordinary-size text must still be drawn from the cache";
 }
 
 TEST(PrimitiveRasterCache, DesignerEditsStayByteIdenticalToAFreshRaster) {

@@ -732,6 +732,32 @@ std::string CompositorOverlayRaster::textCacheKey(const graphics::GraphicsPrimit
 // bitmap draw at an integer offset, which equals the direct draw byte for byte
 // (PrimitiveRasterCache.h). False: nothing was drawn; the caller draws directly
 // (a failed draw keeps the uncached path's warnings and incompleteness).
+// Task 8.2 fix round 1 (root cause of a 1 LSB cold/warm mismatch on 100 px+ text): DirectWrite renders a glyph run as glyph
+// bitmaps (8-bit coverage) at ordinary sizes and as outlines at large ones (DWRITE_RENDERING_MODE_OUTLINE, chosen per face
+// and pixel size). The cache's exactness rests on the drawn coverage being 8-bit: a draw on a transparent target keeps exactly
+// what one SrcOver of it adds. Outline coverage is not quantized to 8 bits before D2D blends it onto the target, so the stored
+// premultiplied pixels, composited later, differ from the direct draw by 1 LSB at some edge pixels (on an opaque plate). Such
+// text is drawn directly. The mode is asked of the same face, rendering params and pixel size D2D uses.
+bool CompositorOverlayRaster::textDrawsAsOutline(const graphics::GraphicsPrimitive& p, float scale) {
+  const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
+  if (!font.available()) return true;  // never cache what may not draw as asked
+  UINT32 index = 0; BOOL exists = FALSE;
+  ComPtrLite<IDWriteFontFamily> family;
+  ComPtrLite<IDWriteFont> face;
+  ComPtrLite<IDWriteFontFace> fontFace;
+  if (FAILED(font.collection->FindFamilyName(font.family.c_str(), &index, &exists)) || !exists ||
+      FAILED(font.collection->GetFontFamily(index, family.put())) ||
+      FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT(p.fontWeight), DWRITE_FONT_STRETCH_NORMAL,
+          p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, face.put())) ||
+      FAILED(face->CreateFontFace(fontFace.put())))
+    return true;
+  DWRITE_RENDERING_MODE mode = DWRITE_RENDERING_MODE_DEFAULT;
+  if (FAILED(fontFace->GetRecommendedRenderingMode(float(p.fontSize) * scale, 1.f, DWRITE_MEASURING_MODE_NATURAL,
+          textRenderingParams_.get(), &mode)))
+    return true;
+  return mode == DWRITE_RENDERING_MODE_OUTLINE;
+}
+
 bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale,
                                              float offsetX, float offsetY) {
   const auto size = target->GetPixelSize();
@@ -740,6 +766,7 @@ bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const gr
   compositor::PrimitiveRasterCache::Entry miss;
   const auto* entry = primitiveCache_.find(key);
   if (!entry) {
+    if (textDrawsAsOutline(p, scale)) return false;  // drawn directly: see textDrawsAsOutline
     // Pixels the aliased clip can touch (one pixel of margin either side).
     const auto& c = p.clip;
     const double left = c.x * scale + offsetX, top = c.y * scale + offsetY;

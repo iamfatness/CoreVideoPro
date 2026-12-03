@@ -491,8 +491,10 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   `graphicsThumbnailSize`.
 - **Template catalog by revision (finish task F.0).** The core no longer sends the ~184 KB template catalog in every snapshot and
   graphics reply to the WinUI shell. `MediaCoreSupervisor` opts in at the handshake (`graphicsCatalog: "fetch"`); the snapshot then
-  carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision, builtIn?,
-  tileName?, plateAdmissionBytes?}`). `GraphicsTemplateCatalogCache` (MediaCore, owned by `MediaCoreBridgeService`) puts the full rows back into
+  carries `templatesRevision`, `templatesByFetch` and a summary row per template (`{templateId, templateVersion, revision,
+  tileName?, plateAdmissionBytes?}`). A summary row never says `builtIn: true` (Task 8.2: about 15 B a pack row on every reply): a row
+  whose id a ready pack in `templatePacks` lists is built in, and only another version of a pack template's id (an operator import)
+  says `builtIn: false`. `GraphicsTemplateCatalogCache.SummaryRow` applies that rule; full rows still carry `builtIn: true`. `GraphicsTemplateCatalogCache` (MediaCore, owned by `MediaCoreBridgeService`) puts the full rows back into
   `NativeGraphicsState.Templates` in `SyncCoreAsync`, before `PublishSnapshot` and before the reply reaches the caller, and consumers that
   need template documents (Designer, Builder, packs, export/import, row fields, thumbnails) read them there. A tile-name row (`tileName` full or compact) also carries `plateAdmissionBytes`: what the preparation cache admits that plate with at its own bounds (`overlayAdmissionBytes`, measured by the core), which the shell's 16 full + 16 compact budget check uses; 0 or absent means unknown, and the key never appears in an exported document. **Existence is the summary (fix I1):** `NativeGraphicsState.TemplateSummary` lists
   every template the core lists in that snapshot (the fetched full row, or a summary-only row with id, version, revision, runtime,
@@ -1021,7 +1023,16 @@ uncached raster:
   equals the draw call itself byte for byte. Two overlapping draws merged into
   one bitmap do not (they differ by up to 1 LSB; measured), so the unit is one
   draw call, never a layer. Shapes, lines, images and text with outline or
-  shadow keep drawing directly (cheap, or several draw calls).
+  shadow keep drawing directly (cheap, or several draw calls). **Text DirectWrite
+  draws as outlines is drawn directly too** (Task 8.2 fix round 1,
+  `CompositorOverlayRaster::textDrawsAsOutline`): from about 100 px, per face,
+  DirectWrite's recommended rendering mode is `OUTLINE`, whose coverage D2D does
+  not quantize to 8 bits before blending, so the kept premultiplied pixels,
+  composited later onto an opaque plate, were 1 LSB off at a few edge pixels
+  (found on Studio Hour's 180 px countdown digits; proof
+  `PrimitiveRasterCache.LargePlainTextIsByteIdenticalColdAndWarm`, 40-240 px, two
+  families, on a plate and on nothing). Ordinary sizes are glyph bitmaps and
+  still hit.
 - The key is absolute (device transform, box, clip and every style input), not
   position-relative: D2D maps template coordinates to pixels in float, so reusing
   a raster at another sub-pixel phase could differ. Policy: a primitive whose own
