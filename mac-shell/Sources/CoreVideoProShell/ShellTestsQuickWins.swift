@@ -489,7 +489,7 @@ extension ShellTests {
             }
             expectEqual(row(id)["targetBitrateMbps"] as? Double, model.streamBitrateMbps,
                         "the \(id) bitrate is still the operator's")
-            expectEqual(row(id)["fps"] as? Int, 30, "the \(id) stream keeps the destination's 30 fps (plan D3)")
+            expectEqual(row(id)["fps"] as? Int, 30, "the default stream rate is 30")
         }
         for key in StreamEncoderSettings.ownedKeys {
             expect(row("srt")[key] == nil, "the srt row carries no \(key), as on Windows")

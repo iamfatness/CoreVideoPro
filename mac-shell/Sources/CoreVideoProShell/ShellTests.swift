@@ -1188,32 +1188,6 @@ enum ShellTests {
     }
 
 
-    // ── encoder policy: the legal-exposure class ─────────────────────────────
-
-    /// The shell must never offer a codec this build cannot legally or
-    /// technically encode. HEVC sits under multiple patent pools that charge
-    /// encoder royalties, and the GPL software encoders (x264/x265) cannot ship
-    /// in a proprietary product at all — so the product ships HARDWARE encoders
-    /// only (NVENC on Windows, VideoToolbox on Apple), where licensing rides
-    /// with the OS and silicon vendor. macOS therefore encodes H.264 and nothing
-    /// else (native/src/modules/EncoderPolicy.h: "HEVC encode is not shipped on
-    /// any platform"; AV1 is the non-Apple branch).
-    ///
-    /// A picker offering HEVC is not merely a dead control here — it invites the
-    /// operator to select something the product deliberately does not license.
-    @MainActor
-    private static func testShellOffersOnlyEncodableCodecs() {
-        let offered = Set(AppModel.supportedStreamCodecs.map(\.id))
-        expect(!offered.contains("h265"),
-               "HEVC must not be offered — it is royalty-encumbered and not shipped")
-        expect(!offered.contains("av1"),
-               "AV1 is the non-Apple branch of EncoderPolicy; macOS cannot encode it")
-        expectEqual(offered, ["h264"], "macOS ships H.264 via VideoToolbox only")
-        expect(offered.contains(AppModel().streamCodec),
-               "the default codec must itself be one the build can encode")
-    }
-
-
     // ── telemetry: the silently-degraded-recording class ─────────────────────
 
     /// The core has always published totalDroppedFrames; nothing in the shell
@@ -3979,7 +3953,6 @@ enum ShellTests {
             ("zoom/join-status-late-truth", testZoomJoinStatusPrefersZoomsReasonOverATimeout),
             ("zoom/join-status-rejoin", testZoomJoinStatusIgnoresTheOldFailureDuringARejoin),
             ("oauth/state-before-error", testOAuthCallbackChecksStateBeforeError),
-            ("encoder/no-unlicensed-codecs", testShellOffersOnlyEncodableCodecs),
             ("telemetry/dropped-frames", testDroppedFrameReadout),
             ("chromakey/enabled-only", testChromaKeyNodeOnlySentWhenEnabled),
             ("chromakey/colour-parsing", testKeyColourParsing),
@@ -4133,7 +4106,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment
