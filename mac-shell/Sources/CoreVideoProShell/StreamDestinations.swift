@@ -139,48 +139,64 @@ enum StreamDestinationPolicy {
         }
     }
 
-    /// `destinationSettings` for start-program-output: one entry per valid
-    /// enabled row. An explicit destination bitrate wins over the stream
-    /// profile in the core (#606), so each row carries the operator's value.
+    /// `destinationSettings` for start-program-output, with the default stream values
+    /// (30 fps H.264, default encoder). Kept so callers that pass only a bitrate compile.
     static func destinationSettings(_ c: StreamDestinationsConfig, _ s: StreamDestinationSecrets,
                                     bitrateMbps: Double) -> [JSONObject] {
+        destinationSettings(c, s, values: StreamValues(options: StreamOptions(), encoder: StreamEncoderSettings(),
+                                                       bitrateMbps: bitrateMbps))
+    }
+
+    /// `destinationSettings` for start-program-output: one entry per valid enabled row. An
+    /// explicit destination value wins over the stream profile in the core (#606), so each
+    /// row carries the operator's values, and the shell's clamp is the only bitrate ceiling.
+    /// Fields are identical to Windows: every row carries fps, bitrate, codec and
+    /// encoderMode; RTMP adds allowEnhancedRtmp and the encoder's owned keys, HLS adds the
+    /// owned keys, SRT carries neither.
+    static func destinationSettings(_ c: StreamDestinationsConfig, _ s: StreamDestinationSecrets,
+                                    values: StreamValues) -> [JSONObject] {
         let enabled = Set(enabledDestinations(c, s))
+        let bitrate = ProductionSettingsPolicy.normalizedStreamBitrate(values.bitrateMbps)
+        let common: JSONObject = [
+            "fps": values.options.fps, "targetBitrateMbps": bitrate,
+            "videoCodec": values.options.codec, "encoderMode": "auto",
+        ]
+        func merged(_ row: JSONObject) -> JSONObject { row.merging(common) { $1 } }
         var rows: [JSONObject] = []
         if enabled.contains("rtmp") {
-            rows.append([
+            rows.append(values.encoder.apply(to: merged([
                 "id": "rtmp", "label": "Stream", "protocol": "rtmp",
                 "url": trimmed(c.rtmpUrl), "streamKey": trimmed(s.rtmpKey),
-                "fps": 30, "targetBitrateMbps": bitrateMbps, "audioBitrateKbps": 160,
-                "videoCodec": "h264", "encoderMode": "auto",
-                "keyframeIntervalSeconds": 2.0, "rateControl": "cbr",
-                "h264Profile": "high", "bFrames": 2, "allowEnhancedRtmp": false,
-            ])
+                // Enhanced RTMP is H.265-only: the saved preference stays, the wire says false for H.264.
+                "allowEnhancedRtmp": values.options.allowEnhancedRtmp && values.options.codec == "h265",
+            ])))
         }
         if enabled.contains("srt") {
             let latency = parseInt(c.srtLatencyMs) ?? 120
-            var row: JSONObject = [
+            var row: JSONObject = merged([
                 "id": "srt", "label": "SRT",
                 "mode": normalizeSrtMode(c.srtMode), "host": trimmed(c.srtHost),
                 "port": parseInt(c.srtPort) ?? 0,
                 "latencyMs": latency, "latencyUs": latency * 1000,
                 "passphrase": trimmed(s.srtPassphrase),
                 "keyLength": parseSrtKeyLength(c.srtKeyLength) ?? 0,
-                "fps": 30, "targetBitrateMbps": bitrateMbps,
-                "videoCodec": "h264", "encoderMode": "auto",
-            ]
+            ])
             if !trimmed(c.srtStreamId).isEmpty { row["streamId"] = trimmed(c.srtStreamId) }
             rows.append(row)
         }
         if enabled.contains("hls") {
-            rows.append([
+            rows.append(values.encoder.apply(to: merged([
                 "id": "hls", "label": "HLS", "protocol": "hls", "url": trimmed(c.hlsPlaylistUrl),
-                "fps": 30, "targetBitrateMbps": bitrateMbps, "audioBitrateKbps": 160,
-                "videoCodec": "h264", "encoderMode": "auto",
-                "keyframeIntervalSeconds": 2.0, "rateControl": "cbr",
-                "h264Profile": "high", "bFrames": 2,
-            ])
+            ])))
         }
         return rows
+    }
+
+    /// A combination this machine cannot do is refused, never lowered. H.265 without the
+    /// capability or without Enhanced RTMP is the CORE's refusal, shown as the core words it.
+    static func optionsRefusal(_ options: StreamOptions, gpuDirect: Bool?) -> String? {
+        guard options.fps > 30 && gpuDirect != true else { return nil }
+        return "60 fps streaming needs the hardware stream encoder, which this media core does not report. Choose 30 fps or lower."
     }
 
     static func displayName(_ id: String) -> String {

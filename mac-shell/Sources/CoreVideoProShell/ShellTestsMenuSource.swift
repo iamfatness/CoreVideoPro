@@ -23,6 +23,8 @@ extension ShellTests {
             ("menu-source/review2-grade-refusal-where-the-operator-is", testGradeRefusalSurface),
             ("menu-source/review2-new-ids-never-repeat", testNewIdsNeverRepeat),
             ("menu-source/review2-one-layer-label", testOneLayerLabel),
+            ("menu-source/merge-remove-sentence-per-target-kind", testRemoveSentencePerTargetKind),
+            ("menu-source/merge-remove-and-duplicate-with-role-layers", testRemoveAndDuplicateWithRoleLayers),
         ]
     }
 
@@ -252,17 +254,16 @@ extension ShellTests {
     @MainActor private static func testConfirmSentenceFollowsNames() {
         let (model, ids) = twoSlotlessModel()
         model.performMenu(removeItem(model, index: 0))
-        expectEqual(model.pendingConfirm?.sentence, "Remove Camera A from Intro?", "asked")
+        expectEqual(model.pendingConfirm?.sentence, "Remove Input 2 · Camera A from Intro?", "asked")
         model.setSlotName(slotId: 2, "Cam")
-        expectEqual(model.pendingConfirm?.sentence, "Remove Cam from Intro?", "a rename refreshes the sentence")
+        expectEqual(model.pendingConfirm?.sentence, "Remove Input 2 · Cam from Intro?", "a rename refreshes the sentence")
         _ = model.renameScene("s1", to: "Opener")
-        expectEqual(model.pendingConfirm?.sentence, "Remove Cam from Opener?", "so does a scene rename")
+        expectEqual(model.pendingConfirm?.sentence, "Remove Input 2 · Cam from Opener?", "so does a scene rename")
         model.confirmPending()
         expectEqual(model.scenes[0].layers.map(\.id), [ids[1], ids[2]], "Confirm removes the targeted layer")
     }
 
-    /// One naming function, the scene canvas's wording (SceneCanvas label(for:)): a layer with no slot reads
-    /// "Active speaker"; a slot that holds nothing reads "Input <n> (unassigned)". PR #1302's role, share and unsupported labels replace this one function.
+    /// One naming function (layerSourceName) with PR #1302's labels: "Input <n> · <name>", "Input <n> · not assigned", "Active speaker" only for a layer that follows the speaker.
     @MainActor private static func testLayerNameMatchesCanvas() {
         let model = sceneEditModel()
         model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
@@ -270,9 +271,9 @@ extension ShellTests {
         model.slots[3].name = ""
         func name(_ slot: Int?) -> String { model.layerSourceName(SceneLayer(id: "x", slotId: slot, x: 0, y: 0, width: 1, height: 1)) }
         expectEqual(name(nil), "Active speaker", "no slot")
-        expectEqual(name(1), "Dana", "named slot")
+        expectEqual(name(1), "Input 1 · Dana", "named slot")
         expectEqual(name(4), "Input 4", "nameless slot")
-        expectEqual(name(3), "Input 3 (unassigned)", "an unassigned slot names its input, never \"Active speaker\"")
+        expectEqual(name(3), "Input 3 · not assigned", "an unassigned slot names its input, never \"Active speaker\"")
     }
 
     @MainActor private static func testGradeNeverSilent() {
@@ -350,5 +351,49 @@ extension ShellTests {
         expectEqual(model.pendingConfirm?.sentence, "Remove Bug from Intro?", "asked")
         model.mediaAssets = [MediaAsset(id: "bug", name: "Logo", kind: "media-video", relativePath: "b.mov", filePath: "/tmp/b.mov", naturalWidth: 1, naturalHeight: 1)]
         expectEqual(model.pendingConfirm?.sentence, "Remove Logo from Intro?", "a media rename refreshes the sentence")
+    }
+
+    @MainActor private static func testRemoveSentencePerTargetKind() {
+        let model = sceneEditModel()
+        model.scenes[0].layers = [
+            SceneLayer(id: "a", target: .role("host"), x: 0, y: 0, width: 1, height: 1),
+            SceneLayer(id: "b", target: .screenShare, x: 0, y: 0, width: 1, height: 1),
+            SceneLayer(id: "c", target: .unsupported("hologram"), x: 0, y: 0, width: 1, height: 1),
+            SceneLayer(id: "d", target: .activeSpeaker, x: 0, y: 0, width: 1, height: 1),
+        ]
+        func sentence(_ id: String) -> String { model.layerRemoval(sceneId: "s1", layerId: id)?.sentence ?? "" }
+        let role = LayerTarget.resolve(.role("host"), slotNumber: 1, slots: model.slots, roster: model.roster,
+                                       roles: model.productionRoles.byParticipant).label
+        expect(role.contains("not assigned"), "fixture: the role has no holder (\(role))")
+        expectEqual(sentence("a"), "Remove \(role) from Intro?", "role layer")
+        expectEqual(sentence("b"), "Remove Screen share from Intro?", "screen-share layer")
+        expectEqual(sentence("c"), "Remove Unsupported target \u{00B7} hologram from Intro?", "unsupported layer")
+        expectEqual(sentence("d"), "Remove Active speaker from Intro?", "an active-speaker layer")
+        for id in ["a", "b", "c"] { expect(!sentence(id).contains("Active speaker"), "layer \(id) is never the active speaker") }
+    }
+
+    @MainActor private static func testRemoveAndDuplicateWithRoleLayers() {
+        let model = sceneEditModel()
+        var preserved = SceneLayer(id: "keep", target: .unsupported("hologram"), x: 0.1, y: 0.2, width: 0.3, height: 0.4)
+        preserved.preservedTarget = LayerTargetTriple(slotId: 2, follow: "hologram", roleId: nil)
+        preserved.workspaceAuthored = true
+        let role = SceneLayer(id: "gone", target: .role("host"), x: 0, y: 0, width: 1, height: 1)
+        model.scenes[0].layers = [preserved, role]
+        model.performMenu(SourceMenu.items(SourceMenu.context(model, slot: model.slots[0], sceneId: "s1", layerIndex: 1)).last ?? .separator)
+        model.confirmPending()
+        expectEqual(model.scenes[0].layers.map(\.id), ["keep"], "removing a layer removes that layer only")
+        expect(model.scenes[0].layers[0].preservedTarget == preserved.preservedTarget && model.scenes[0].layers[0].workspaceAuthored,
+               "the survivor keeps its preserved triple and authored flag")
+        model.scenes[0].layers.append(role)
+        model.duplicateScene("s1"); model.duplicateScene("s1")
+        let copies = model.scenes.filter { $0.id.contains("-copy-") }
+        expectEqual(copies.count, 2, "two duplicates")
+        let ids = copies.flatMap { $0.layers.map(\.id) } + model.scenes[0].layers.map(\.id)
+        expectEqual(Set(ids).count, ids.count, "every layer id is unique across the copies and the original")
+        for c in copies {
+            expectEqual(c.layers.map(\.target), model.scenes[0].layers.map(\.target), "targets copied")
+            expectEqual(c.layers.map(\.preservedTarget), model.scenes[0].layers.map(\.preservedTarget), "preserved triples copied")
+            expectEqual(c.layers.map(\.workspaceAuthored), model.scenes[0].layers.map(\.workspaceAuthored), "authored flags copied")
+        }
     }
 }

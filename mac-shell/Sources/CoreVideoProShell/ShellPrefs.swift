@@ -68,6 +68,10 @@ struct PersistedScene: Codable, Equatable {
 struct PersistedLayer: Codable, Equatable {
     var id = ""
     var slotId: Int?
+    /// `"screen-share"` or absent; absent with no slot means active speaker.
+    var follow: String?
+    /// A production role id; absent in every older file.
+    var roleId: String?
     var x = 0.0
     var y = 0.0
     var width = 1.0
@@ -77,6 +81,9 @@ struct PersistedLayer: Codable, Equatable {
     // Add overlay (Tier 0.14): a layer bound to a media-bin still. Optional so
     // the synthesized decoder keeps older files (absent = a slot layer).
     var mediaAssetId: String?
+    /// Windows WorkspaceAuthored: the operator placed or edited this layer. Absent in older
+    /// files = false (automatic), so a saved show keeps its on-air behaviour on update.
+    var workspaceAuthored: Bool?
 }
 
 /// One show-input slot assignment (Windows ShowInputSlotRecord,
@@ -127,7 +134,7 @@ struct PersistedSlotPolicy: Codable, Equatable {
 // (controller ruling, review round 4): anything that decides WHAT goes on air or WHERE is
 // not lenient. A MISSING key (or null) takes its default, so older and newer files load.
 // A key that is PRESENT with the wrong type throws for ids, source bindings (a layer's
-// slot or media asset, a slot's kind and source), geometry, fit, opacity, layout,
+// slot, role, follow kind or media asset, a slot's kind and source), geometry, fit, opacity, layout,
 // background and inShow: the scenes or slots list then fails and ShellPrefs.isUsable
 // reports the file as damaged (backup tried, original kept aside, operator told). A
 // default there would silently put a different picture on air, and the next autosave
@@ -151,6 +158,16 @@ extension PersistedLayer {
         let d = PersistedLayer()
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
         slotId = try c.decodeIfPresent(Int.self, forKey: .slotId)
+        // The layer target (role / screen share): strict like slotId. Missing or null =
+        // nil, which with slotId reproduces the old meaning (slot, else active speaker);
+        // a present key with the wrong type throws (damage). A STRING value this version
+        // does not know (a newer version's role or target kind) is NOT damage and is kept
+        // verbatim, like an unknown layout or fit string: LayerTarget makes an unknown
+        // roleId a `.role` (blank as an unheld role) and an unknown follow `.unsupported`
+        // (blank, warning naming it), and the next save writes the same string back. It
+        // never falls back to the slot or the active speaker.
+        follow = try c.decodeIfPresent(String.self, forKey: .follow)
+        roleId = try c.decodeIfPresent(String.self, forKey: .roleId)
         x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
         y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? d.width
@@ -158,6 +175,8 @@ extension PersistedLayer {
         fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? d.fitMode
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
         mediaAssetId = try c.decodeIfPresent(String.self, forKey: .mediaAssetId)
+        // Strict: it decides whether one person may fill two layers on air.
+        workspaceAuthored = try c.decodeIfPresent(Bool.self, forKey: .workspaceAuthored)
     }
 }
 
@@ -276,6 +295,8 @@ struct ShellPrefs: Codable, Equatable {
     // O1: the recording render profile and the stream encoder settings.
     var recordingProfile: RecordingProfile?
     var streamEncoder: StreamEncoderSettings?
+    // C15: codec, fps, Enhanced RTMP, preset. A missing key = today's behaviour.
+    var streamOptions: StreamOptions?
     // Phase 4 N1b: NDI output on/off, program name and group (Windows persists all three).
     var ndiOutput: NdiOutputSettings?
 
@@ -367,6 +388,8 @@ struct ShellPrefs: Codable, Equatable {
         commsPrivate = ((try? c.decodeIfPresent(Bool.self, forKey: .commsPrivate)) ?? nil)
         recordingProfile = ((try? c.decodeIfPresent(RecordingProfile.self, forKey: .recordingProfile)) ?? nil)
         streamEncoder = ((try? c.decodeIfPresent(StreamEncoderSettings.self, forKey: .streamEncoder)) ?? nil)
+        // Strict inside (StreamOptions.init): a damaged object makes this nil and isUsable rejects the file.
+        streamOptions = ((try? c.decodeIfPresent(StreamOptions.self, forKey: .streamOptions)) ?? nil)
         ndiOutput = ((try? c.decodeIfPresent(NdiOutputSettings.self, forKey: .ndiOutput)) ?? nil)
     }
 
@@ -425,9 +448,15 @@ struct ShellPrefs: Codable, Equatable {
         tiles.nameEachTile = true
         p.scenes = [
             PersistedScene(id: "s", name: "S", layout: "duo", backgroundAssetId: "bg-1", layers: [
-                PersistedLayer(id: "l1", slotId: 2, x: 0.1, y: 0.2, width: 0.4, height: 0.5, fitMode: "fit", opacity: 0.9),
+                PersistedLayer(id: "l1", slotId: 2, x: 0.1, y: 0.2, width: 0.4, height: 0.5, fitMode: "fit", opacity: 0.9,
+                               workspaceAuthored: true),
                 PersistedLayer(id: "l2", slotId: nil, x: 0.6, y: 0.7, width: 0.25, height: 0.2, fitMode: "fill", opacity: 1,
                                mediaAssetId: "still-1"),
+                // Every layer target kind this build writes (role, screen share).
+                PersistedLayer(id: "l3", slotId: nil, roleId: "reader", x: 0.05, y: 0.05, width: 0.3, height: 0.3,
+                               fitMode: "fit", opacity: 0.8),
+                PersistedLayer(id: "l4", slotId: nil, follow: "screen-share", x: 0.5, y: 0.5, width: 0.5, height: 0.5,
+                               fitMode: "fill", opacity: 1),
             ]),
             PersistedScene(id: "wall", name: "Wall", layout: "dynamic-gallery", layers: [], tiles: tiles),
         ]
@@ -441,6 +470,7 @@ struct ShellPrefs: Codable, Equatable {
         p.webinar = true
         p.colorGrade = [1, 2, 3, 4]
         var automation = AutomationExtrasState(); automation.panelParticipantThreshold += 1
+        automation.lowerThirdsEnabled = false; automation.preferScreenShare = false
         p.automation = automation
         var overlays = OverlaysState()
         overlays.buildInMs = 300; overlays.buildOutMs = 200; overlays.motionTiming = MotionTiming.custom.rawValue
@@ -473,15 +503,24 @@ struct ShellPrefs: Codable, Equatable {
         p.recordPrefix = "gala"
         p.multiviewLayoutMode = "grid"
         p.multiviewTileCount = 6
-        p.multiviewOverlays = MultiviewOverlays(showLabels: false, showTally: true, showMeters: false, showClock: true)
+        p.multiviewOverlays = MultiviewOverlays(showLabels: false, showTally: false, showMeters: false, showClock: true)
         p.removedStarterSceneIds = ["pip"]
         p.autoAssignInputs = false
         var columns = SourcesColumnPrefs(); columns.showAudio = false
+        columns.showType = false; columns.showSignal = false; columns.inspectorOpen = true
         p.sourcesWorkspace = columns
         var rack = MasteringParams(); rack.glueMultiband = true; rack.lowPassHz = 15000; rack.limiterEnabled = false
         p.masteringCurrent = rack
         p.masteringCompareA = MasteringPresetCatalog.create("podcast")
-        p.masteringCompareB = rack
+        // Every mastering field away from its default (the decoder guard checks each one).
+        var full = MasteringParams()
+        full.enabled = true; full.targetLufs = -14; full.ceilingDbfs = -1.5; full.glueAmount = 0.5
+        full.maxRideDb = 4; full.inputGainDb = 1.5; full.highPassHz = 80; full.lowShelfDb = -2
+        full.presenceDb = 1; full.highShelfDb = 0.5; full.stereoWidth = 1.2; full.lowPassHz = 18000
+        full.limiterEnabled = false; full.glueRatio = 3; full.glueAttackMs = 20; full.glueReleaseMs = 300
+        full.glueMakeupDb = 1; full.glueMultiband = true; full.glueBandLowDb = -1; full.glueBandMidDb = 0.5
+        full.glueBandHighDb = 1.5
+        p.masteringCompareB = full
         p.masteringCompareSlot = "B"
         p.masteringUserPresets = [MasteringUserPreset(id: "user-abc", name: "Sunday Show", settings: rack)]
         p.zoomAudioMode = "programMix"
@@ -492,9 +531,10 @@ struct ShellPrefs: Codable, Equatable {
         p.zoomCameraMaxFps = 30
         p.commsPrivate = true
         p.recordingProfile = RecordingProfile(width: 1280, height: 720, codec: "h265",
-                                              targetBitrateMbps: 9, audioBitrateKbps: 192)
+                                              targetBitrateMbps: 9, audioBitrateKbps: 256)
         p.streamEncoder = StreamEncoderSettings(audioBitrateKbps: 128, keyframeIntervalSeconds: 4,
                                                 rateControl: "vbr", h264Profile: "main", bFrames: 0)
+        p.streamOptions = StreamOptions(codec: "h265", fps: 60, allowEnhancedRtmp: true, presetId: "custom")
         var ndi = NdiOutputSettings()
         ndi.enabled = true
         ndi.programName = "Round Trip"
@@ -534,11 +574,16 @@ struct ShellPrefs: Codable, Equatable {
     //
     // Strict (wrong type = damage):
     //   - version, joinMeetingId, displayName, streamUrl
-    //   - scenes: id, layout, background; layers: id, slot, media asset, x/y/width/height,
-    //     fit, opacity; the whole Tiles object (wall, overrides, membership, look)
+    //   - scenes: id, layout, background; layers: id, slot, target (roleId, follow), media
+    //     asset, x/y/width/height, fit, opacity, workspaceAuthored (missing = false); the whole Tiles object (wall, overrides,
+    //     membership, look). A missing roleId / follow means the old target (slot, else
+    //     active speaker), so files that carry only slotId load unchanged. An unknown
+    //     roleId / follow STRING (a newer version's) is kept verbatim, renders blank with
+    //     a warning and is saved back unchanged: never damage, never a different source.
     //   - showInputSlots: slot number, kind, source, inShow
     //   - capturePairings, chromaKeys, slotDropoutPolicies (all but the device display name)
     //   - streamDestinations (every value)
+    //   - streamOptions: codec, fps, allowEnhancedRtmp (the preset id is a label, lenient)
     //   - lowerThirdPosition, logoBugAssetId; overlays: captionsEnabled, defaultOverlayBehavior
     //   - colorGrade (the Program grade), canvasWidth / canvasHeight / canvasFps
     //   - masteringCurrent / CompareA / CompareB and a user preset's id and settings
@@ -557,7 +602,18 @@ struct ShellPrefs: Codable, Equatable {
     // old one. `populatedForSelfCheck` + the round-trip case
     // (file-safety/review6/everything-the-app-writes-loads-back-equal) fail if a file this
     // build writes is ever rejected by these rules: extend the populated instance whenever a
-    // field or a nested kind is added.
+    // field or a nested kind is added. layer-target/hand-written-decoders-read-every-field
+    // covers EVERY hand-written init(from:) reachable from ShellPrefs: ShellPrefs,
+    // PersistedScene, PersistedLayer, PersistedSlot, CapturePairing, PersistedChromaKey,
+    // PersistedSlotPolicy, PersistedTilesSettings, TilesRect, TilesMemberOverride,
+    // MasteringParams, MasteringUserPreset, AutomationExtrasState, OverlaysState,
+    // StreamDestinationsConfig, PersistedVirtualCamera, NdiOutputSettings, MultiviewOverlays,
+    // RecordingProfile, StreamEncoderSettings and SourcesColumnPrefs (lenient ones included:
+    // a correctly typed value must round-trip). It fails when a stored property of any of
+    // them is left at its default everywhere in the populated instance, or does not survive
+    // encode -> decode. (The source-grades file's GradeOperation, AdvancedGradeDocument and
+    // SourceColorGrade have the same check: layer-target/grade-decoders-read-every-field.)
+    // Adding a type with a hand-written decoder to ShellPrefs means adding it to that test.
 
     /// Usable = a JSON object that is recognisably a settings file AND whose key fields
     /// survive decoding intact. The field-by-field decoder falls back to a default for a
@@ -577,7 +633,10 @@ struct ShellPrefs: Codable, Equatable {
         for key in ["joinMeetingId", "displayName", "streamUrl", "lowerThirdPosition", "logoBugAssetId"] {
             if let v = present(key), !(v is String) { return false }
         }
-        // Arrays: present means an array, and every element came back.
+        // Arrays: present means an array, and every element came back. "scenes" carries the
+        // per-layer strict fields (slot, target roleId / follow, media asset, geometry): a
+        // wrong-typed one throws in PersistedLayer.init(from:), the scenes list decodes to
+        // its empty fallback, and the count check below reports the file as damaged.
         let arrays: [(String, Int?)] = [
             ("scenes", prefs.scenes.count), ("recentMeetings", prefs.recentMeetings.count),
             ("isoSelectedSourceIds", prefs.isoSelectedSourceIds.count),
@@ -602,6 +661,7 @@ struct ShellPrefs: Codable, Equatable {
             ("virtualCamera", prefs.virtualCamera != nil), ("ndiOutput", prefs.ndiOutput != nil),
             ("automation", prefs.automation != nil),
             ("recordingProfile", prefs.recordingProfile != nil), ("streamEncoder", prefs.streamEncoder != nil),
+            ("streamOptions", prefs.streamOptions != nil),
             ("masteringCurrent", prefs.masteringCurrent != nil), ("masteringCompareA", prefs.masteringCompareA != nil),
             ("masteringCompareB", prefs.masteringCompareB != nil), ("multiviewOverlays", prefs.multiviewOverlays != nil),
         ]

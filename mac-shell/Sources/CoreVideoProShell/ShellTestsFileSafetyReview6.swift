@@ -141,6 +141,8 @@ extension ShellTests {
         let layers = p.scenes.flatMap(\.layers)
         expect(layers.contains { $0.slotId != nil && $0.mediaAssetId == nil }, "a slot layer")
         expect(layers.contains { $0.mediaAssetId != nil }, "a media layer")
+        expect(layers.contains { $0.roleId != nil }, "a role layer")
+        expect(layers.contains { $0.follow == "screen-share" }, "a screen-share layer")
         expect(p.scenes.contains { !$0.backgroundAssetId.isEmpty }, "a scene background")
         let tiles = p.scenes.compactMap(\.tiles).first
         expect(tiles?.overrides.values.contains { $0.rect != nil && $0.z != nil } == true, "a Tiles override with a rect and an order")

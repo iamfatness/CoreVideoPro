@@ -246,6 +246,13 @@ struct LayerDock: View {
     }
 }
 
+extension LayerCard {
+    /// The layer's target label, shared by the card and the canvas box so they never disagree.
+    @MainActor static func targetLabel(_ layer: SceneLayer, index: Int, model: AppModel) -> String {
+        model.layerSourceName(layer)
+    }
+}
+
 struct LayerCard: View {
     @EnvironmentObject var model: AppModel
     let sceneId: String
@@ -254,13 +261,8 @@ struct LayerCard: View {
     let selected: Bool
     let select: () -> Void
 
-    var slotLabel: String {
-        guard let slotId = layer.slotId else { return "Active speaker" }
-        guard let slot = model.slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" else {
-            return "Input \(slotId) (unassigned)"
-        }
-        return "Input \(slotId) · \(slot.name)"
-    }
+    /// The target's resolution plus the duplicate-person sentence when the core blanks it.
+    var resolution: LayerResolution { model.layerResolution(sceneId: sceneId, index: index) }
 
     var body: some View {
         let kind = SceneLayerPresentation.kind(layer, assets: model.mediaAssets)
@@ -309,22 +311,29 @@ struct LayerCard: View {
                 Text("\(index + 1)").font(.plexMono(10, .semibold))
                     .foregroundStyle(Studio.secondary)
                 Menu {
-                    Button("Active speaker") {
-                        model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                            $0.slotId = nil
-                        }
-                    }
-                    ForEach(model.slots.filter { $0.kind != "unassigned" }) { slot in
-                        Button("Input \(slot.id) · \(slot.name)") {
-                            model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                                $0.slotId = slot.id
+                    ForEach(LayerSourceMenu.sections(
+                        slots: model.slots, roster: model.roster,
+                        roles: model.productionRoles.byParticipant,
+                        includeScreenShare: false), id: \.title) { section in
+                        Section(section.title) {
+                            ForEach(section.items, id: \.title) { item in
+                                Button(item.title) {
+                                    model.chooseLayerTarget(sceneId: sceneId, layerId: layer.id, item.target)
+                                }
                             }
                         }
                     }
                 } label: {
-                    Text(slotLabel).font(.grotesk(11)).lineLimit(1)
+                    Text(resolution.label).font(.grotesk(11)).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton)
+                if let warning = resolution.warning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))  // design-lint: allow
+                        .foregroundStyle(Studio.amber)
+                        .help(warning)
+                        .accessibilityLabel(warning)
+                }
                 Spacer()
                 Button {
                     model.moveLayer(sceneId: sceneId, layerId: layer.id, forward: false)

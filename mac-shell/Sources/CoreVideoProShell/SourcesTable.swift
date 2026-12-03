@@ -393,6 +393,21 @@ struct ZoomFeedHealthCard: View {
                         .font(.plexMono(10)).foregroundStyle(Studio.secondary)
                 }
             }
+            // Who holds each production role, present or not, with a way to clear it even
+            // when that guest is in no slot (a role layer keeps a holder on air).
+            let roleRows = model.roleHolderRows()
+            if !roleRows.isEmpty {
+                MonoLabel("PRODUCTION ROLES")
+                ForEach(roleRows, id: \.roleId) { row in
+                    HStack(spacing: 6) {
+                        Text(row.text).font(.grotesk(12)).lineLimit(1)
+                        Spacer()
+                        Button("Clear") { model.clearRole(row.roleId) }
+                            .buttonStyle(GhostButtonStyle())
+                            .accessibilityLabel("Clear the \(ProductionRoles.label(row.roleId)) role")
+                    }
+                }
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

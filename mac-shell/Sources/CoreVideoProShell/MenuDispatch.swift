@@ -303,17 +303,14 @@ extension AppModel {
 
     // ── source actions (C18a Lane 2) ─────────────────────────────────────────
 
-    /// The name a layer shows in a sentence. ONE function, the scene canvas's wording (SceneCanvas label(for:)):
-    /// a media layer its asset, a slot its name or "Input <n>", a slot that holds nothing "Input <n> (unassigned)",
-    /// a layer with no slot (it follows the speaker) "Active speaker". When PR #1302 merges
-    /// (role, screen-share and unsupported targets with their own labels) this is the one function to point at its label.
+    /// The ONE function that names a layer: the canvas box, the layer card and the menu sentences all call it
+    /// (via LayerCard.targetLabel). A media layer reads its asset; every other target takes PR #1302's label
+    /// (LayerTarget.resolve): "Input <n> · <name>", "Input <n> · not assigned", a role with its holder or
+    /// "not assigned", "Screen share", "Unsupported target", "Active speaker" (only a layer that follows the speaker).
     func layerSourceName(_ layer: SceneLayer) -> String {
         if let asset = layer.mediaAssetId { return mediaAssets.first { $0.id == asset }?.name ?? asset }
-        guard let slotId = layer.slotId else { return "Active speaker" }
-        guard let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" else {
-            return "Input \(slotId) (unassigned)"
-        }
-        return slot.name.isEmpty ? "Input \(slotId)" : slot.name
+        return LayerTarget.resolve(layer.target, slotNumber: 0, slots: slots,
+                                   roster: roster, roles: productionRoles.byParticipant).label
     }
 
     /// Where a layer is now and what its Remove sentence says, or nil when the scene or the layer is gone. Pure read.

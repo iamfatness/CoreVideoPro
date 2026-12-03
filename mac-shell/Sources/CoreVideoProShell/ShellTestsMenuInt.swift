@@ -508,7 +508,7 @@ extension ShellTests {
         expectEqual(MenuBarModel.selectSceneFirst, "Cue a scene to Preview first.", "Scene menu with nothing cued")
         expectEqual(TakeStatusText.menuChooseAgain("Take"), "Take was not run. Choose it again.", "unclassifiable, already on Studio")
         let names = sceneEditModel()
-        expectEqual(names.layerSourceName(SceneLayer(id: "x", slotId: 3, x: 0, y: 0, width: 1, height: 1)), "Input 3 (unassigned)",
+        expectEqual(names.layerSourceName(SceneLayer(id: "x", slotId: 3, x: 0, y: 0, width: 1, height: 1)), "Input 3 · not assigned",
                     "an unassigned slot names its input")
         for item in MenuBarModel.transport(sceneEditModel()) + MenuBarModel.scene(sceneEditModel()) {
             expect(!item.shownTitle.contains("FTB") && !item.shownTitle.contains("media core"), "\(item.shownTitle): operator words")
