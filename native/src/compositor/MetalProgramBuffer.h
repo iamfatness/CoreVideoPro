@@ -38,6 +38,11 @@
 
 namespace corevideo::compositor {
 
+// The waiter the Metal compositor hands to MetalProgramBuffer::create: the
+// steady waiter, unless a test installed a factory through
+// MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
+std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter();
+
 struct MetalProgramBufferConfig {
   int depth = 3;
   int width = 1920;

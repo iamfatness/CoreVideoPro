@@ -1349,6 +1349,9 @@ if(BUILD_TESTING)
     # and the macOS CI runner's paravirtual GPU has render ticks to 123.7 ms (see
     # the mac-show-drill note in ci.yml); it failed there on #1220. The drop
     # accounting itself stays in the main ctest (VcamTapCountsASkipWhenEveryBufferIsBusy).
+    # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
+    # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
+    # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
     set(COREVIDEO_REALTIME_TEST_FILTER
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
@@ -1359,7 +1362,8 @@ if(BUILD_TESTING)
       ":AvfProgramTail.SubThresholdAudioSkewIsStillPadded"
       ":AvfProgramTail.AudioStalledBeforeStopIsPaddedWithSilenceNotCut"
       ":AvfProgramTail.IsoVideoStalledBeforeStopIsHeldToItsAudioEnd"
-      ":MetalCompositor.VcamTapDeliversEveryRenderedFrame")
+      ":MetalCompositor.VcamTapDeliversEveryRenderedFrame"
+      ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on

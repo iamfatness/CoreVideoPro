@@ -6,12 +6,18 @@
 // documented rule (deadline of slot s at depth d = anchor + ceil((s + d) * 1e9
 // / 60)), never by calling the timeline under test.
 //
-// Timing note: these tests run on the real clock. Each one leaves the delivery
-// thread at least ~16 ms of slack (one 60 Hz period) between the event it
-// waits for and the next deadline that would change a counter, and the tests
-// that assert "no underrun" stop the buffer right after their last expected
-// delivery. A machine that stalls the test thread for more than a frame period
-// can still fail them; that is load, not the property under test.
+// Clock: the scheduling tests run on ManualDeliveryClock
+// (ProgramDeliveryTestClock.h). Time moves only when a test advances it, and
+// completion stamps come from the same clock. A test commits, waits for the
+// real GPU to finish however long it takes, then advances past a deadline
+// and waits for the delivery thread to act. So these tests prove the
+// schedule's rules independent of GPU speed and machine load. (They used to
+// run on the real clock and failed on the macOS CI runner, whose paravirtual
+// GPU completed frames after their real-time deadlines.) Real time appears
+// only as generous ceilings on waits, never in an assertion. The exceptions:
+// - StopLatencyStaysWithinOneWaiterCap measures real stop latency. It runs
+//   under the `realtime` ctest label.
+// - Two strict wall-clock bounds are opt-in via COREVIDEO_TIMING_TESTS=1.
 
 #if COREVIDEO_WITH_METAL && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS
 
@@ -27,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,6 +41,7 @@
 #include <thread>
 #include <vector>
 
+#include "ProgramDeliveryTestClock.h"
 #include "compositor/MetalProgramBuffer.h"
 #include "compositor/MetalProgramBufferTestAccess.h"
 #include "graphics/GraphicsPreparedResource.h"
@@ -44,6 +52,10 @@ using corevideo::compositor::MetalProgramBuffer;
 using corevideo::compositor::MetalProgramBufferConfig;
 using corevideo::compositor::MetalProgramBufferTestAccess;
 using corevideo::modules::ProgramFrame;
+using corevideo::testing::eventually;
+using corevideo::testing::ManualDeliveryClock;
+
+constexpr int kGpuTimeoutMs = 10'000;  // real-time ceiling for the GPU, never asserted on
 
 std::int64_t steadyNowNs() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -51,8 +63,7 @@ std::int64_t steadyNowNs() {
       .count();
 }
 
-// macOS timer leeway grows with the timeout (a 30 ms sleep was observed to
-// return ~7 ms late), so sleep half the remaining time per step.
+// macOS timer leeway grows with the timeout, so sleep half the remaining time per step.
 void sleepUntilNs(std::int64_t ns) {
   for (;;) {
     const std::int64_t now = steadyNowNs();
@@ -71,10 +82,7 @@ std::int64_t expectedDeadline(std::int64_t anchor, std::int64_t slot, int depth)
 std::int64_t productionTime(std::int64_t anchor, std::int64_t slot) { return anchor + periodsNs(slot); }
 
 // Models Task 5's mach_wait_until waiter: wake() cannot interrupt a wait, so
-// every wait runs to min(deadline, now + cap). With the production cap (20 ms)
-// stop latency comes from the cap alone. A longer cap amplifies what a join on
-// the render thread would cost, so a blocking beginStop() is caught with a
-// load-tolerant bound.
+// every wait runs to min(deadline, now + cap) in real time.
 class UninterruptibleWaiter final : public corevideo::core::IProgramDeliveryWaiter {
  public:
   explicit UninterruptibleWaiter(std::int64_t capNs) : capNs_(capNs) {}
@@ -87,8 +95,7 @@ class UninterruptibleWaiter final : public corevideo::core::IProgramDeliveryWait
 };
 
 // The repo's opt-in for wall-clock bounds a loaded machine cannot hold
-// (MonitorRenderFaultInjectionTest.cpp). By default a looser bound that still
-// catches the failure mode is asserted and the strict one is announced as skipped.
+// (MonitorRenderFaultInjectionTest.cpp).
 bool timingMeasurementsEnabled() {
   const char* raw = std::getenv("COREVIDEO_TIMING_TESTS");
   return raw != nullptr && std::string(raw) == "1";
@@ -106,11 +113,12 @@ struct Rig {
   id<MTLDevice> device = nil;
   id<MTLCommandQueue> queue = nil;
   std::shared_ptr<MetalProgramBuffer> buffer;
+  ManualDeliveryClock* clock = nullptr;  // owned by the buffer; null on a real-time rig
 };
 
 // The vendored gtest predates GTEST_SKIP: a machine without a usable Metal
 // device logs the reason and returns green (MetalCompositorTest.cpp pattern).
-bool makeRig(Rig& rig, int depth = 3, std::int64_t uninterruptibleCapNs = 0) {
+bool makeRigWith(Rig& rig, int depth, std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter) {
   rig.device = MTLCreateSystemDefaultDevice();
   if (!rig.device) {
     std::fprintf(stderr, "[ SKIPPED ] no Metal device\n");
@@ -120,17 +128,19 @@ bool makeRig(Rig& rig, int depth = 3, std::int64_t uninterruptibleCapNs = 0) {
   std::string error;
   MetalProgramBufferConfig config;
   config.depth = depth;
-  std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter;
-  if (uninterruptibleCapNs > 0) waiter = std::make_unique<UninterruptibleWaiter>(uninterruptibleCapNs);
-  else waiter = corevideo::core::makeSteadyDeliveryWaiter();
   rig.buffer = MetalProgramBuffer::create(rig.device, config, std::move(waiter), error);
   if (!rig.buffer) throw std::runtime_error("MetalProgramBuffer::create failed: " + error);
   return true;
 }
+bool makeManualRig(Rig& rig, int depth = 3, bool gated = false) {
+  auto clock = std::make_unique<ManualDeliveryClock>(gated);
+  rig.clock = clock.get();
+  return makeRigWith(rig, depth, std::move(clock));
+}
 
-#define RIG_OR_SKIP(rig, ...)          \
-  Rig rig;                             \
-  if (!makeRig(rig, ##__VA_ARGS__)) return
+#define MANUAL_RIG_OR_SKIP(rig, ...)         \
+  Rig rig;                                   \
+  if (!makeManualRig(rig, ##__VA_ARGS__)) return
 
 struct Rgba {
   double r, g, b, a;
@@ -166,14 +176,14 @@ std::optional<MetalProgramBuffer::Slot> commitSolid(Rig& rig, std::int64_t slot,
   return commitSolid(rig, slot, anchor, rgba, frameFor(slot));
 }
 
-// Poll diagnostics until `delivered` reaches n (2 s cap).
-bool waitDelivered(MetalProgramBuffer& buffer, std::uint64_t n) {
-  const auto cap = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (std::chrono::steady_clock::now() < cap) {
-    if (buffer.diagnostics().delivered >= n) return true;
-    std::this_thread::sleep_for(std::chrono::microseconds(500));
-  }
-  return buffer.diagnostics().delivered >= n;
+bool gpuDone(Rig& rig, std::uint64_t completions) {
+  return MetalProgramBufferTestAccess::waitForCompletions(*rig.buffer, completions, kGpuTimeoutMs);
+}
+
+// Advance the clock to `ns` and wait until the delivery thread has delivered `delivered` frames.
+bool advanceAndDeliver(Rig& rig, std::int64_t ns, std::uint64_t delivered) {
+  rig.clock->advanceTo(ns);
+  return eventually([&] { return rig.buffer->diagnostics().delivered >= delivered; });
 }
 
 // Releases a held GPU gate however the test exits (an assertion throws).
@@ -188,16 +198,29 @@ struct GateGuard {
   }
 };
 
+// Opens a gated clock however the test exits, so the buffer's destructor can join.
+// Declare it AFTER the rig: it is destroyed first.
+struct OpenClockOnExit {
+  ManualDeliveryClock* clock;
+  ~OpenClockOnExit() {
+    if (clock) clock->open();
+  }
+};
+
 }  // namespace
 
 TEST(MetalProgramBuffer, DeliversEachCommittedFrameOnceInSlotOrderAtItsDeadline) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   for (int s = 0; s < 6; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
+  ASSERT_TRUE(gpuDone(rig, 6));
   for (int i = 0; i < 6; ++i) {
-    ProgramFrame f;
-    ASSERT_TRUE(rig.buffer->take(f, 200)) << "take " << i;
     const auto deadline = expectedDeadline(anchor, i, 3);
+    // Decided 5 ms after the deadline (a late wake): the frame was ready in time,
+    // so it is delivered, and it is stamped with its DEADLINE, not the wake.
+    rig.clock->advanceTo(deadline + 5'000'000);
+    ProgramFrame f;
+    ASSERT_TRUE(rig.buffer->take(f, 5000)) << "take " << i;
     EXPECT_EQ(f.deliverySequence, i + 1) << "take " << i;
     EXPECT_EQ(f.productionSlot, i) << "take " << i;
     EXPECT_EQ(f.programTick, i + 1) << "take " << i;
@@ -214,61 +237,62 @@ TEST(MetalProgramBuffer, DeliversEachCommittedFrameOnceInSlotOrderAtItsDeadline)
 }
 
 TEST(MetalProgramBuffer, HeldGpuCompletionIsAMissNeverALateDelivery) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
   GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
   ASSERT_TRUE(commitSolid(rig, 1, anchor).has_value());
-  // Slot 4, not 2: slot 4 queues behind held slot 1 and needs ~50 ms of slack,
-  // because a GPU resuming from a CPU-signalled event was measured at 7.7-13.9 ms
-  // (too close to one 16.7 ms period). Slots 2 and 3 are never produced.
-  ASSERT_TRUE(commitSolid(rig, 4, anchor).has_value());
+  // Slot 2 queues behind held slot 1 on the same queue. On the controlled clock
+  // it has all the time the real GPU needs, so it is the brief's slot 2 again
+  // (the slot 4 workaround was only needed on the real clock).
+  ASSERT_TRUE(commitSolid(rig, 2, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 1));  // slot 0 only: the rest are held
 
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 0, 3), 1));
   ProgramFrame f;
-  ASSERT_TRUE(rig.buffer->take(f, 200));
+  ASSERT_TRUE(rig.buffer->take(f, 0));
   EXPECT_EQ(f.productionSlot, 0);
-  // Release slot 1's gate once its slot has been decided as a miss, so its
-  // completion is provably late (the brief's "2 ms after deadline(1)", made
-  // exact).
-  sleepUntilNs(expectedDeadline(anchor, 1, 3) - 1'000'000);
-  const auto spinCap = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-  while (rig.buffer->diagnostics().deadlineMisses < 1 && std::chrono::steady_clock::now() < spinCap)
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
-  ASSERT_TRUE(steadyNowNs() >= expectedDeadline(anchor, 1, 3));
-  const std::int64_t releasedAt = steadyNowNs();
-  gate.now();
-  const bool second = rig.buffer->take(f, 200);
-  const auto mid = rig.buffer->diagnostics();
-  ASSERT_TRUE(second) << "no second delivery; released " << (releasedAt - expectedDeadline(anchor, 1, 3)) / 1000
-                      << " us after deadline(1); delivered " << mid.delivered << " underruns " << mid.underruns
-                      << " gpuNotReady " << mid.gpuNotReady << " deadlineMisses " << mid.deadlineMisses;
-  EXPECT_EQ(f.productionSlot, 4) << "got slot " << f.productionSlot
+
+  // Slot 1's deadline passes with its GPU work still held: decided as a miss.
+  rig.clock->advanceTo(expectedDeadline(anchor, 1, 3) + 1'000'000);
+  ASSERT_TRUE(eventually([&] { return rig.buffer->diagnostics().deadlineMisses >= 1; }));
+  gate.now();  // slot 1 now completes, provably after its deadline; slot 2 behind it
+  ASSERT_TRUE(gpuDone(rig, 3));
+
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 2, 3), 2));
+  ASSERT_TRUE(rig.buffer->take(f, 0));
+  EXPECT_EQ(f.productionSlot, 2) << "got slot " << f.productionSlot
                                  << ": slot 1 completed after its deadline and must never be delivered";
   rig.buffer->stop();
   EXPECT_FALSE(rig.buffer->take(f, 0));
   const auto d = rig.buffer->diagnostics();
   EXPECT_EQ(d.deadlineMisses, 1u);
-  EXPECT_EQ(d.underruns, 3u);  // slot 1 (GPU late), slots 2 and 3 (never produced)
+  EXPECT_EQ(d.underruns, 1u);
   EXPECT_EQ(d.gpuNotReady, 1u);
   EXPECT_EQ(d.delivered, 2u);
 }
 
 TEST(MetalProgramBuffer, RetainedSlotKeepsItsPixelsAfterLaterRenders) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   MetalProgramBufferTestAccess::armRetainOnDeliver(*rig.buffer, 0);
   ASSERT_TRUE(commitSolid(rig, 0, anchor, {1, 0, 0, 1}).has_value());
+  ASSERT_TRUE(gpuDone(rig, 1));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 0, 3), 1));
   ProgramFrame f;
-  ASSERT_TRUE(rig.buffer->take(f, 200));
+  ASSERT_TRUE(rig.buffer->take(f, 0));
   EXPECT_EQ(f.productionSlot, 0);
+  // Slots 1..12 in other colours: each is delivered and freed before the next,
+  // so the free slots are reused over and over while slot 0 stays retained.
   const Rgba others[] = {{0, 1, 0, 1}, {0, 0, 1, 1}, {1, 1, 1, 1}};
   for (int s = 1; s <= 12; ++s) {
-    sleepUntilNs(productionTime(anchor, s));
+    rig.clock->advanceTo(productionTime(anchor, s));
     ASSERT_TRUE(commitSolid(rig, s, anchor, others[s % 3]).has_value()) << "slot " << s;
-    rig.buffer->take(f, 0);  // consume whatever has been delivered so far
-  }
-  ASSERT_TRUE(waitDelivered(*rig.buffer, 13));
-  while (rig.buffer->take(f, 0)) {
+    ASSERT_TRUE(gpuDone(rig, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
+    ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, s, 3), static_cast<std::uint64_t>(s) + 1))
+        << "slot " << s;
+    ASSERT_TRUE(rig.buffer->take(f, 0)) << "slot " << s;
+    EXPECT_EQ(f.productionSlot, s);
   }
   EXPECT_EQ(MetalProgramBufferTestAccess::centerPixel(*rig.buffer, 0), 0xFFFF0000u);
   MetalProgramBufferTestAccess::releaseDelivered(*rig.buffer, 0);
@@ -276,10 +300,8 @@ TEST(MetalProgramBuffer, RetainedSlotKeepsItsPixelsAfterLaterRenders) {
 }
 
 TEST(MetalProgramBuffer, NoFreeSlotRefusesImmediatelyWithoutBlocking) {
-  RIG_OR_SKIP(rig);
-  // A far anchor (500 ms) so no deadline passes while the slots are committed:
-  // a missed slot would also count an overflow. The property is unchanged.
-  const std::int64_t anchor = steadyNowNs() + 500'000'000;
+  MANUAL_RIG_OR_SKIP(rig);  // the clock never moves: no deadline passes, no miss counts an overflow
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
   for (int s = 0; s < 8; ++s) ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s;
   const auto t0 = std::chrono::steady_clock::now();
@@ -294,13 +316,17 @@ TEST(MetalProgramBuffer, NoFreeSlotRefusesImmediatelyWithoutBlocking) {
 }
 
 TEST(MetalProgramBuffer, StalledConsumerDropsOldestAndNeverPinsSlots) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+  // The render loop's pacing on the controlled clock: slot s is committed at its
+  // production time, which is also slot s-3's deadline (depth 3). Nothing takes.
   for (int s = 0; s < 30; ++s) {
-    sleepUntilNs(productionTime(anchor, s));
+    if (s >= 3) ASSERT_TRUE(advanceAndDeliver(rig, productionTime(anchor, s), static_cast<std::uint64_t>(s) - 2));
     ASSERT_TRUE(commitSolid(rig, s, anchor).has_value()) << "slot " << s << " refused";
+    ASSERT_TRUE(gpuDone(rig, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
   }
-  ASSERT_TRUE(waitDelivered(*rig.buffer, 30));
+  for (int s = 27; s < 30; ++s)
+    ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, s, 3), static_cast<std::uint64_t>(s) + 1));
   rig.buffer->stop();
   ProgramFrame f;
   for (int seq = 26; seq <= 30; ++seq) {
@@ -315,13 +341,16 @@ TEST(MetalProgramBuffer, StalledConsumerDropsOldestAndNeverPinsSlots) {
 }
 
 TEST(MetalProgramBuffer, StopIsIdempotentKeepsCountersAndTakeStillHonoursItsTimeout) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
   ASSERT_TRUE(commitSolid(rig, 1, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 2));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 0, 3), 1));
+  ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, 1, 3), 2));
   ProgramFrame f;
-  ASSERT_TRUE(rig.buffer->take(f, 200));
-  ASSERT_TRUE(rig.buffer->take(f, 200));
+  ASSERT_TRUE(rig.buffer->take(f, 0));
+  ASSERT_TRUE(rig.buffer->take(f, 0));
   rig.buffer->stop();
   rig.buffer->stop();
   const auto d = rig.buffer->diagnostics();
@@ -330,18 +359,60 @@ TEST(MetalProgramBuffer, StopIsIdempotentKeepsCountersAndTakeStillHonoursItsTime
   EXPECT_EQ(d.delivered, 2u);
   const auto t0 = std::chrono::steady_clock::now();
   EXPECT_FALSE(rig.buffer->take(f, 20));
-  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(18));
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(18));  // a lower bound: load-proof
   EXPECT_FALSE(rig.buffer->beginFrame(2, anchor).has_value());
 }
 
-TEST(MetalProgramBuffer, StopIsBoundedWhileWaitingOnAFarDeadline) {
-  RIG_OR_SKIP(rig, 3, corevideo::core::kMaxProgramDeliveryWaitNs);
+// Structural: the delivery thread is held inside a wait that ignores wake()
+// (the mach_wait_until case) on a deadline ~10 s away. Stop must complete as
+// soon as that ONE wait returns. It needs no deadline to pass and no further
+// wait, and it cannot complete while the wait is still held.
+TEST(MetalProgramBuffer, StopIsBoundedByOneWaiterReturn) {
+  MANUAL_RIG_OR_SKIP(rig, 3, /*gated*/ true);
+  OpenClockOnExit opener{rig.clock};
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 10'000'000'000;
+  ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 1));
+  ASSERT_TRUE(eventually([&] { return rig.clock->waiting(); }));
+  const auto returnedBefore = rig.clock->waitsReturned();
+  auto stopped = std::async(std::launch::async, [&] { rig.buffer->stop(); });
+  // Held wait: stop cannot have finished (it must join the thread).
+  EXPECT_EQ(stopped.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+  rig.clock->releaseOne();
+  ASSERT_EQ(stopped.wait_for(std::chrono::seconds(5)), std::future_status::ready)
+      << "stop did not complete after the delivery thread's wait returned";
+  EXPECT_EQ(rig.clock->waitsReturned(), returnedBefore + 1) << "stop needed more than one waiter return";
+}
+
+// REAL-TIME MEASUREMENT (ctest label `realtime`): with the production cap and a
+// waiter that ignores wake(), stop latency is at most one 20 ms wait.
+// StopIsBoundedByOneWaiterReturn proves the logic. This proves the wall-clock
+// number, which a loaded or virtualised runner cannot hold (it failed on the
+// macOS CI runner).
+TEST(MetalProgramBuffer, StopLatencyStaysWithinOneWaiterCap) {
+  Rig rig;
+  if (!makeRigWith(rig, 3, std::make_unique<UninterruptibleWaiter>(corevideo::core::kMaxProgramDeliveryWaitNs)))
+    return;
   const std::int64_t anchor = steadyNowNs() + 10'000'000'000;
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(30));  // the thread is now waiting on ~10 s
   const auto t0 = std::chrono::steady_clock::now();
   rig.buffer->stop();
-  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50));
+  const auto took = std::chrono::steady_clock::now() - t0;
+  EXPECT_TRUE(took < std::chrono::milliseconds(50))
+      << "stop took " << std::chrono::duration_cast<std::chrono::microseconds>(took).count() << " us";
+}
+
+// The steady waiter's own contract: never block longer than the 20 ms cap per call.
+// The bound is 25x the cap and catches the failure mode (a 10 s wait).
+TEST(MetalProgramBuffer, SteadyWaiterCapsEveryWait) {
+  auto waiter = corevideo::core::makeSteadyDeliveryWaiter();
+  auto t0 = std::chrono::steady_clock::now();
+  waiter->waitUntil(waiter->nowNs() + 10'000'000'000);
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500)) << "waitUntil ignored its cap";
+  t0 = std::chrono::steady_clock::now();
+  waiter->waitIdle();
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500)) << "waitIdle ignored its cap";
 }
 
 namespace {
@@ -356,9 +427,11 @@ TEST(MetalProgramBuffer, DeliveryThreadNeverRunsAFrameDestructor) {
   log->ids.reserve(64);
   std::thread::id deliveryId;
   {
-    RIG_OR_SKIP(rig);
+    MANUAL_RIG_OR_SKIP(rig);
     deliveryId = MetalProgramBufferTestAccess::deliveryThreadId(*rig.buffer);
-    const std::int64_t anchor = steadyNowNs() + 20'000'000;
+    const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
+    // Paced like the render loop (see StalledConsumer...), nothing taken: 25 FIFO
+    // drops and 30 `latest` replacements happen on the delivery thread.
     for (int s = 0; s < 30; ++s) {
       ProgramFrame frame = frameFor(s);
       frame.renderPlanEvidence = std::shared_ptr<const corevideo::modules::CompositorRenderPlan>(
@@ -369,10 +442,12 @@ TEST(MetalProgramBuffer, DeliveryThreadNeverRunsAFrameDestructor) {
             }
             delete p;
           });
-      sleepUntilNs(productionTime(anchor, s));
+      if (s >= 3) ASSERT_TRUE(advanceAndDeliver(rig, productionTime(anchor, s), static_cast<std::uint64_t>(s) - 2));
       ASSERT_TRUE(commitSolid(rig, s, anchor, {0, 0, 1, 1}, std::move(frame)).has_value()) << "slot " << s;
+      ASSERT_TRUE(gpuDone(rig, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
     }
-    ASSERT_TRUE(waitDelivered(*rig.buffer, 30));
+    for (int s = 27; s < 30; ++s)
+      ASSERT_TRUE(advanceAndDeliver(rig, expectedDeadline(anchor, s, 3), static_cast<std::uint64_t>(s) + 1));
     ProgramFrame f;
     while (rig.buffer->take(f, 0)) {
     }
@@ -384,31 +459,42 @@ TEST(MetalProgramBuffer, DeliveryThreadNeverRunsAFrameDestructor) {
   for (const auto& id : log->ids) EXPECT_TRUE(id != deliveryId) << "a frame destructor ran on the delivery thread";
 }
 
+// Structural: beginStop() returns while the delivery thread is provably still
+// inside a wait that ignores wake(). A join would block until that wait is
+// released, which the test does only after beginStop() has returned (or 5 s).
 TEST(MetalProgramBuffer, BeginStopIsNonBlockingAndCountsNothingAfter) {
-  // A 200 ms uninterruptible cap: the delivery thread sits in its wait for
-  // deadline(0) (~70 ms after the anchor is taken), so a join inside beginStop()
-  // would block for ~40 ms, well over the load-tolerant bound.
-  RIG_OR_SKIP(rig, 3, 200'000'000);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig, 3, /*gated*/ true);
+  OpenClockOnExit opener{rig.clock};
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   GateGuard gate{MetalProgramBufferTestAccess::holdGpu(*rig.buffer)};
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
-  sleepUntilNs(anchor + 10'000'000);  // past the first idle wait, into the deadline(0) wait
-  const auto t0 = std::chrono::steady_clock::now();
-  rig.buffer->beginStop();
-  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 <
-              timingBound("beginStop", std::chrono::milliseconds(1), std::chrono::milliseconds(15)));
+  ASSERT_TRUE(eventually([&] { return rig.clock->waiting(); }));
+  auto begun = std::async(std::launch::async, [&] {
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.buffer->beginStop();
+    return std::chrono::steady_clock::now() - t0;
+  });
+  const bool returned = begun.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  const bool stillWaiting = rig.clock->waiting();
+  if (!returned) rig.clock->open();  // unblock a joining beginStop so the test can finish
+  ASSERT_TRUE(returned) << "beginStop() blocked on the delivery thread";
+  EXPECT_TRUE(stillWaiting);
+  const auto took = begun.get();
+  if (timingMeasurementsEnabled())
+    EXPECT_TRUE(took < std::chrono::milliseconds(1))
+        << "beginStop took " << std::chrono::duration_cast<std::chrono::microseconds>(took).count() << " us";
   const auto underrunsAtStop = rig.buffer->diagnostics().underruns;
-  sleepUntilNs(expectedDeadline(anchor, 3, 3) + 2'000'000);
-  EXPECT_EQ(rig.buffer->diagnostics().underruns, underrunsAtStop);
+  rig.clock->advanceTo(expectedDeadline(anchor, 3, 3) + 2'000'000);  // four deadlines pass after the stop
+  rig.clock->open();
   gate.now();
-  const auto t1 = std::chrono::steady_clock::now();
   rig.buffer->finishStop();
-  EXPECT_TRUE(std::chrono::steady_clock::now() - t1 < std::chrono::milliseconds(2200));
+  EXPECT_EQ(rig.buffer->diagnostics().underruns, underrunsAtStop);
+  EXPECT_EQ(rig.buffer->diagnostics().status, std::string("stopped"));
 }
 
 TEST(MetalProgramBuffer, BufferDoesNotRetainGraphicsPreparationLeases) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   std::weak_ptr<const corevideo::graphics::GraphicsPreparedResource> weak;
   {
     ProgramFrame frame = frameFor(0);
@@ -423,8 +509,8 @@ TEST(MetalProgramBuffer, BufferDoesNotRetainGraphicsPreparationLeases) {
 }
 
 TEST(MetalProgramBuffer, ASlotWhoseSurfaceIsInUseIsNeverChosen) {
-  RIG_OR_SKIP(rig);
-  const std::int64_t anchor = steadyNowNs() + 500'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   IOSurfaceRef surface0 = MetalProgramBufferTestAccess::surface(*rig.buffer, 0);
   ASSERT_TRUE(surface0 != nullptr);
   IOSurfaceIncrementUseCount(surface0);
@@ -438,103 +524,50 @@ TEST(MetalProgramBuffer, ASlotWhoseSurfaceIsInUseIsNeverChosen) {
 
 // Review carry (a): the delivery waiter is woken by ANY admission attempt made
 // while the delivery thread sits in its Idle wait, not only by the first
-// successful one. With this schedule Idle means "no timeline yet", and a
-// REFUSED first admission still creates the timeline, so without the wake the
+// successful one. With this schedule, Idle means "no timeline yet", and a
+// REFUSED first admission still creates the timeline. Without the wake, the
 // thread sleeps through its idle wait with slot 0's deadline already set.
-// The waiter's idle wait lasts up to 1 s unless woken, which turns "woken late"
-// into a deterministic failure.
-namespace {
-class LongIdleWaiter final : public corevideo::core::IProgramDeliveryWaiter {
- public:
-  std::int64_t nowNs() override { return steadyNowNs(); }
-  void waitUntil(std::int64_t deadlineNs) override { inner_->waitUntil(deadlineNs); }
-  void waitIdle() override {
-    std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait_for(lock, std::chrono::seconds(1), [this] { return woken_; });
-    woken_ = false;
-  }
-  void wake() override {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      woken_ = true;
-    }
-    cv_.notify_all();
-    inner_->wake();
-  }
-
- private:
-  std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> inner_ = corevideo::core::makeSteadyDeliveryWaiter();
-  std::mutex mutex_;
-  std::condition_variable cv_;
-  bool woken_ = false;
-};
-
-// Another clock domain: steady_clock minus 10 s. Waits are translated back.
-class OffsetClockWaiter final : public corevideo::core::IProgramDeliveryWaiter {
- public:
-  static constexpr std::int64_t kOffsetNs = 10'000'000'000;
-  std::int64_t nowNs() override { return inner_->nowNs() - kOffsetNs; }
-  void waitUntil(std::int64_t deadlineNs) override { inner_->waitUntil(deadlineNs + kOffsetNs); }
-  void waitIdle() override { inner_->waitIdle(); }
-  void wake() override { inner_->wake(); }
-
- private:
-  std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> inner_ = corevideo::core::makeSteadyDeliveryWaiter();
-};
-
-std::shared_ptr<MetalProgramBuffer> makeBuffer(Rig& rig, int depth,
-                                               std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter) {
-  rig.device = MTLCreateSystemDefaultDevice();
-  if (!rig.device) {
-    std::fprintf(stderr, "[ SKIPPED ] no Metal device\n");
-    return nullptr;
-  }
-  rig.queue = [rig.device newCommandQueue];
-  MetalProgramBufferConfig config;
-  config.depth = depth;
-  std::string error;
-  rig.buffer = MetalProgramBuffer::create(rig.device, config, std::move(waiter), error);
-  if (!rig.buffer) throw std::runtime_error("MetalProgramBuffer::create failed: " + error);
-  return rig.buffer;
-}
-}  // namespace
-
+// Here the idle wait lasts up to 30 s unless woken, and the test allows 5 s,
+// so "woken late" is a deterministic failure on any machine.
 TEST(MetalProgramBuffer, AnAdmissionWhileTheDeliveryThreadIsIdleWakesItEvenWhenRefused) {
-  Rig rig;
-  if (!makeBuffer(rig, 2, std::make_unique<LongIdleWaiter>())) return;
-  // Let the delivery thread reach its idle wait.
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  MANUAL_RIG_OR_SKIP(rig, 2);
+  rig.clock->setIdleCap(std::chrono::seconds(30));
+  // Wait until the thread is inside a wait that STARTED after the cap change
+  // (an earlier one has the default 20 ms cap and would mask a missing wake).
+  const auto startedAtCapChange = rig.clock->waitsStarted();
+  ASSERT_TRUE(eventually([&] { return rig.clock->waiting() && rig.clock->waitsStarted() > startedAtCapChange; }));
   const int capacity = rig.buffer->slotCount();
   for (int i = 0; i < capacity; ++i) IOSurfaceIncrementUseCount(MetalProgramBufferTestAccess::surface(*rig.buffer, i));
-  const std::int64_t anchor = steadyNowNs() + 10'000'000;
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 10'000'000;
   const auto refused = rig.buffer->beginFrame(0, anchor);
   for (int i = 0; i < capacity; ++i) IOSurfaceDecrementUseCount(MetalProgramBufferTestAccess::surface(*rig.buffer, i));
   ASSERT_FALSE(refused.has_value()) << "every surface was in use";
-  // Slot 0 (refused, never produced) must be counted at its deadline, not
-  // after the waiter's 1 s idle wait.
-  sleepUntilNs(expectedDeadline(anchor, 0, 2) + 15'000'000);
-  const auto d = rig.buffer->diagnostics();
-  EXPECT_GE(d.underruns, 1u) << "the delivery thread slept through the admission";
+  // Slot 0 (refused, never produced) must be counted once its deadline passes,
+  // not after the 30 s idle wait.
+  rig.clock->advanceTo(expectedDeadline(anchor, 0, 2));
+  EXPECT_TRUE(eventually([&] { return rig.buffer->diagnostics().underruns >= 1; }))
+      << "the delivery thread slept through the admission";
   rig.buffer->stop();
 }
 
 // Review carry (b): completion and submission stamps come from the waiter's
-// clock, the same one the delivery thread decides with. On a waiter whose
-// domain is 10 s behind steady_clock, a steady_clock completion stamp would
-// read 10 s after every deadline and no frame would ever deliver.
+// clock, the same one the delivery thread decides with. The manual clock's
+// domain starts at 1 s while steady_clock reads days of uptime, so a
+// steady_clock completion stamp would land after every deadline and no frame
+// would ever be delivered.
 TEST(MetalProgramBuffer, CompletionStampsUseTheDeliveryWaitersClock) {
-  Rig rig;
-  auto waiter = std::make_unique<OffsetClockWaiter>();
-  auto* clock = waiter.get();
-  if (!makeBuffer(rig, 3, std::move(waiter))) return;
-  const std::int64_t anchor = clock->nowNs() + 20'000'000;
+  MANUAL_RIG_OR_SKIP(rig);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
   ASSERT_TRUE(commitSolid(rig, 1, anchor).has_value());
+  ASSERT_TRUE(gpuDone(rig, 2));
+  rig.clock->advanceTo(expectedDeadline(anchor, 0, 3));
   ProgramFrame f;
-  ASSERT_TRUE(rig.buffer->take(f, 500)) << "an on-time frame was judged late: two clock domains";
+  ASSERT_TRUE(rig.buffer->take(f, 5000)) << "an on-time frame was judged late: two clock domains";
   EXPECT_EQ(f.productionSlot, 0);
   EXPECT_EQ(f.timelineTimestamp100ns, expectedDeadline(anchor, 0, 3) / 100);
-  ASSERT_TRUE(rig.buffer->take(f, 500));
+  rig.clock->advanceTo(expectedDeadline(anchor, 1, 3));
+  ASSERT_TRUE(rig.buffer->take(f, 5000));
   EXPECT_EQ(f.productionSlot, 1);
   rig.buffer->stop();
   EXPECT_EQ(rig.buffer->diagnostics().underruns, 0u);

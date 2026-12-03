@@ -18,6 +18,7 @@
 #include <cassert>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -96,6 +97,7 @@ struct MetalProgramBuffer::Shared {
   // takes the lock. Any admission that sees it set wakes the waiter (review
   // carry a), not only the first admission.
   bool deliveryIdle = false;
+  std::atomic<std::uint64_t> completions{0};  // completion handlers finished (test observation)
   id<MTLSharedEvent> holdEvent = nil;         // test seam, one-shot
   id<MTLBuffer> holdScratch = nil;            // test seam: the gated work's target
   std::int64_t retainOnDeliverSlot = -1;      // test seam
@@ -328,6 +330,7 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
     UnfairLockGuard guard(keep->lock);
     keep->schedule.gpuCompleted(ticket, now, ok);
     if (ok) keep->schedule.ready(ticket, now);  // S3: no derivatives, GPU-ready is Ready
+    keep->completions.fetch_add(1, std::memory_order_release);
   }];
 
   FramePtr displaced;
@@ -522,7 +525,45 @@ std::size_t MetalProgramBuffer::slotBytes() const {
   return IOSurfaceGetAllocSize(shared_->slots[0].surface);
 }
 
+namespace {
+std::mutex& waiterFactoryMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()>& waiterFactory() {
+  static std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory;
+  return factory;
+}
+}  // namespace
+
+std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter() {
+  std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory;
+  {
+    std::lock_guard<std::mutex> guard(waiterFactoryMutex());
+    factory = waiterFactory();
+  }
+  if (factory) {
+    if (auto waiter = factory()) return waiter;
+  }
+  return core::makeSteadyDeliveryWaiter();
+}
+
 // ---- test seam ----
+
+bool MetalProgramBufferTestAccess::waitForCompletions(MetalProgramBuffer& buffer, std::uint64_t count, int timeoutMs) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  for (;;) {
+    if (buffer.shared_->completions.load(std::memory_order_acquire) >= count) return true;
+    if (std::chrono::steady_clock::now() >= until) return false;
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+}
+
+void MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest(
+    std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory) {
+  std::lock_guard<std::mutex> guard(waiterFactoryMutex());
+  waiterFactory() = std::move(factory);
+}
 
 std::function<void()> MetalProgramBufferTestAccess::holdGpu(MetalProgramBuffer& buffer) {
   id<MTLSharedEvent> event = [buffer.shared_->device newSharedEvent];

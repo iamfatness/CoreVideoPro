@@ -2,6 +2,12 @@
 // COREVIDEO_MAC_PROGRAM_BUFFER=1 (macOS Program buffer S3, part 2). Real
 // device, real GPU completion, real delivery thread.
 //
+// Clock: the delivery tests put the compositor's buffer on ManualDeliveryClock
+// (ProgramDeliveryTestClock.h) through the startup-only waiter-factory seam.
+// They render, wait for the real GPU however slow it is, then advance past
+// each deadline. They used to run on the real clock and failed on the macOS CI
+// runner, whose paravirtual GPU completed frames after their real-time deadlines.
+//
 // Expected deadlines are computed here from the documented rule (deadline of
 // slot s at depth d = anchor + ceil((s + d) * 1e9 / 60)), never by calling the
 // timeline under test. Fixture constants ("degraded", "graphics-preparing",
@@ -30,12 +36,15 @@
 #include "compositor/CompositorFaultInjection.h"
 #include "compositor/MetalProgramBuffer.h"
 #include "compositor/MetalProgramBufferTestAccess.h"
+#include "ProgramDeliveryTestClock.h"
 #include "modules/Interfaces.h"
 
 namespace {
 
 using namespace corevideo::modules;
 using corevideo::compositor::MetalProgramBufferTestAccess;
+using corevideo::testing::eventually;
+using corevideo::testing::ManualDeliveryClock;
 
 constexpr const char* kGate = "COREVIDEO_MAC_PROGRAM_BUFFER";
 
@@ -166,6 +175,33 @@ ProgramFrame renderTimed(ICompositor& c, const CompositorRenderPlan& plan, std::
   return c.render(plan, {});
 }
 
+// While alive, every Program buffer the compositor prepares runs on a fresh
+// ManualDeliveryClock (owned by that buffer). `clock` is the latest one.
+struct ManualClockScope {
+  ManualDeliveryClock* clock = nullptr;
+  ManualClockScope() {
+    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest([this] {
+      auto made = std::make_unique<ManualDeliveryClock>();
+      clock = made.get();
+      return std::unique_ptr<corevideo::core::IProgramDeliveryWaiter>(std::move(made));
+    });
+  }
+  ~ManualClockScope() { MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest(nullptr); }
+};
+
+constexpr int kGpuTimeoutMs = 10'000;  // real-time ceiling for the GPU, never asserted on
+
+bool gpuDone(ICompositor& c, std::uint64_t completions) {
+  auto buffer = MetalProgramBufferTestAccess::of(c);
+  return buffer && MetalProgramBufferTestAccess::waitForCompletions(*buffer, completions, kGpuTimeoutMs);
+}
+
+// Advance to `ns` and wait until the delivery thread has delivered `delivered` frames.
+bool advanceAndDeliver(ICompositor& c, ManualDeliveryClock& clock, std::int64_t ns, std::uint64_t delivered) {
+  clock.advanceTo(ns);
+  return eventually([&] { return c.programBufferDiagnostics().delivered >= delivered; });
+}
+
 #define COMPOSITOR_OR_SKIP(var) \
   auto var = make();            \
   if (!var) return
@@ -216,29 +252,35 @@ TEST(MetalProgramBufferAdapter, GateIsLatchedAtConfigure) {
 
 TEST(MetalProgramBufferAdapter, GateOnDeliversRenderedSlotsOnTheScheduleTimeline) {
   GateEnvGuard env;
+  ManualClockScope clockScope;
   COMPOSITOR_OR_SKIP(c);
   setenv(kGate, "1", 1);
   c->configureProgramBuffer(2);
   ASSERT_EQ(c->programBufferFrames(), 2);
   c->prepareProgramBuffer(1920, 1080);
+  ASSERT_NE(clockScope.clock, nullptr);
+  auto& clock = *clockScope.clock;
   auto d = c->programBufferDiagnostics();
   ASSERT_EQ(d.status, "priming");
   ASSERT_EQ(d.capacity, 7);
   // Capacity is 7, so 8 back-to-back renders would refuse slot 7: each slot is
-  // rendered no earlier than its production time. The delivered FIFO holds
-  // depth + 2 = 4 frames and slots 0-5 are delivered before slot 7 is even
-  // rendered, so frames are taken without waiting as the renders go (taking
-  // all 8 only afterwards would see the FIFO drop the oldest two by design).
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  // rendered at its production time on the controlled clock, which at depth 2
+  // is also slot s-2's deadline. The delivered FIFO holds depth + 2 = 4 frames,
+  // so frames are taken as the renders go (taking all 8 only afterwards would
+  // see the FIFO drop the oldest two by design).
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   std::vector<ProgramFrame> taken;
   ProgramFrame pending;
   for (int s = 0; s < 8; ++s) {
-    sleepUntilNs(anchor + periodsNs(s));
+    if (s >= 2) ASSERT_TRUE(advanceAndDeliver(*c, clock, anchor + periodsNs(s), static_cast<std::uint64_t>(s) - 1));
     const auto frame = renderTimed(*c, plainPlan("gate-on"), s, anchor);
     ASSERT_TRUE(frame.gpuComposed) << "slot " << s;
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
     while (c->takeDeliveredProgramFrame(pending, 0)) taken.push_back(pending);
   }
-  while (taken.size() < 8 && c->takeDeliveredProgramFrame(pending, 500)) taken.push_back(pending);
+  for (int s = 6; s < 8; ++s)
+    ASSERT_TRUE(advanceAndDeliver(*c, clock, anchor + periodsNs(s + 2), static_cast<std::uint64_t>(s) + 1));
+  while (c->takeDeliveredProgramFrame(pending, 0)) taken.push_back(pending);
   ASSERT_EQ(taken.size(), 8u);
   std::int64_t lastFrameNumber = 0;
   for (int s = 0; s < 8; ++s) {
@@ -261,12 +303,14 @@ TEST(MetalProgramBufferAdapter, GateOnDeliversRenderedSlotsOnTheScheduleTimeline
 
 TEST(MetalProgramBufferAdapter, DeliveredPacketCarriesTheRenderedFramesHealthWarningsAndEvidence) {
   GateEnvGuard env;
+  ManualClockScope clockScope;
   COMPOSITOR_OR_SKIP(c);
   PrepareBlockScope blocked;  // after the compositor: released before its worker joins
   setenv(kGate, "1", 1);
   c->configureProgramBuffer(3);
   c->prepareProgramBuffer(1920, 1080);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  ASSERT_NE(clockScope.clock, nullptr);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
 
   auto plan0 = plainPlan("plan-slot-0");
   plan0.layers.push_back(overlayLayer("lt"));
@@ -277,9 +321,12 @@ TEST(MetalProgramBufferAdapter, DeliveredPacketCarriesTheRenderedFramesHealthWar
   const auto r1 = renderTimed(*c, plainPlan("plan-slot-1"), 1, anchor);
   ASSERT_EQ(r1.health, "live");
 
+  ASSERT_TRUE(gpuDone(*c, 2));
   ProgramFrame f0, f1;
-  ASSERT_TRUE(c->takeDeliveredProgramFrame(f0, 500));
-  ASSERT_TRUE(c->takeDeliveredProgramFrame(f1, 500));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, anchor + periodsNs(3), 1));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, anchor + periodsNs(4), 2));
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f0, 0));
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f1, 0));
   ASSERT_EQ(f0.productionSlot, 0);
   EXPECT_EQ(f0.health, "degraded");
   EXPECT_EQ(f0.health, r0.health);
@@ -349,16 +396,21 @@ TEST(MetalProgramBufferAdapter, BufferedProgramPassNeverWaitsOnTheInflightSemaph
 
 TEST(MetalProgramBufferAdapter, StopProgramDeliveryStopsAndKeepsDepth) {
   GateEnvGuard env;
+  ManualClockScope clockScope;
   COMPOSITOR_OR_SKIP(c);
   setenv(kGate, "1", 1);
   c->configureProgramBuffer(2);
   c->prepareProgramBuffer(1920, 1080);
-  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  ASSERT_NE(clockScope.clock, nullptr);
+  const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   renderTimed(*c, plainPlan("stop"), 0, anchor);
   renderTimed(*c, plainPlan("stop"), 1, anchor);
+  ASSERT_TRUE(gpuDone(*c, 2));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, anchor + periodsNs(2), 1));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, anchor + periodsNs(3), 2));
   ProgramFrame f;
-  ASSERT_TRUE(c->takeDeliveredProgramFrame(f, 500));
-  ASSERT_TRUE(c->takeDeliveredProgramFrame(f, 500));
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f, 0));
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f, 0));
   c->stopProgramDelivery();
   EXPECT_EQ(c->programBufferDiagnostics().status, "stopped");
   EXPECT_EQ(c->programBufferFrames(), 2);

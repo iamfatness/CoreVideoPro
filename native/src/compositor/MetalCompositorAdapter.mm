@@ -200,7 +200,7 @@ class MetalCompositor final : public ICompositor {
       config.width = width;
       config.height = height;
       config.generation = ++programBufferGeneration_;
-      programBuffer_ = compositor::MetalProgramBuffer::create(device_, config, core::makeSteadyDeliveryWaiter(), error);
+      programBuffer_ = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
     }
     if (!programBuffer_)
       ::corevideo::core::nativeLogf("[program-buffer-failure] stage=prepare error=%s\n", error.c_str());

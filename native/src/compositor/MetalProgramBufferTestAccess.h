@@ -31,6 +31,14 @@ class MetalProgramBufferTestAccess {
   static std::uint32_t centerPixel(MetalProgramBuffer&, std::int64_t productionSlot);
   // The IOSurface behind slot index `index` (not retained).
   static IOSurfaceRef surface(MetalProgramBuffer&, int index);
+  // Waits (real time, up to timeoutMs) until `count` completion handlers have
+  // finished, i.e. their gpuCompleted/ready stamps are in the schedule. Lets a
+  // test on a controlled clock wait for the GPU however slow it is.
+  static bool waitForCompletions(MetalProgramBuffer&, std::uint64_t count, int timeoutMs);
+  // Startup-only seam: makeProgramDeliveryWaiter() returns factory() while set
+  // (null restores the steady waiter). Used to put the compositor's buffer on a
+  // controlled test clock.
+  static void setDeliveryWaiterFactoryForTest(std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
   // null for another compositor, with the gate off, or after a failed prepare.
   static std::shared_ptr<MetalProgramBuffer> of(modules::ICompositor&);
