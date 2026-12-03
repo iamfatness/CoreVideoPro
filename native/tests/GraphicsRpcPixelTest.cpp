@@ -1835,6 +1835,207 @@ TEST(GraphicsCompositionPixel, TheOwnersNarrowWallDrawsAShrunkPlateInEveryTile) 
   }
 }
 
+namespace {
+// The shell's Tiles grid (DynamicGalleryLayoutService.BuildRects) for the owner's CoreVideo Tiles 2: 8 people, 9:16, gutter 1.23 %,
+// margin 4.32 %: two rows of four 273.8 x 486.7 px tiles at the 1080 reference.
+std::vector<corevideo::modules::CompositorLayerRect> ownersWallRects() {
+  std::vector<corevideo::modules::CompositorLayerRect> wall;
+  const double canvas = 16.0 / 9.0, tileAspect = 9.0 / 16.0, gutterY = 0.0123, marginY = 0.0432;
+  const double gutterX = gutterY / canvas, marginX = marginY / canvas;
+  int bestColumns = 1, bestRows = 8; double bestW = 0, bestH = 0;
+  for (int columns = 1; columns <= 8; ++columns) {
+    const int rows = (8 + columns - 1) / columns;
+    const double aw = 1 - 2 * marginX - (columns - 1) * gutterX, ah = 1 - 2 * marginY - (rows - 1) * gutterY;
+    const double w = std::min(aw / columns, (ah / rows) * tileAspect / canvas), h = w * canvas / tileAspect;
+    if (w * h > bestW * bestH + 1e-7) { bestColumns = columns; bestRows = rows; bestW = w; bestH = h; }
+  }
+  const double gridH = bestRows * bestH + (bestRows - 1) * gutterY, top = (1 - gridH) / 2;
+  for (int row = 0; row < bestRows; ++row) {
+    const int inRow = std::min(bestColumns, 8 - row * bestColumns);
+    const double rowW = inRow * bestW + (inRow - 1) * gutterX, left = (1 - rowW) / 2;
+    for (int column = 0; column < inRow; ++column)
+      wall.push_back({float(left + column * (bestW + gutterX)), float(top + row * (bestH + gutterY)), float(bestW), float(bestH)});
+  }
+  return wall;
+}
+}  // namespace
+
+// Task 8.1 (owner ruling 2026-12-03): Tile names never draw as bare text. Every shipped pack's tile name plate, on the owner's
+// wall geometry with the owner's show palette, draws a band behind the name: in the plate's box, the part to the right of a
+// short name is the band, not the picture. A pack whose compact name would fall under the 16 px floor at this wall's scale
+// (corporate-clarity, 26 px -> 15.6 px) draws nothing and says too-small; the floor is not loosened. Real D3D11 Program pixels
+// at 1920 x 1080, so the 240 x 31 px plate is measured at its reference size.
+TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwnersWall) {
+  using corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  namespace fs = std::filesystem;
+  auto compositor = createGraphicsTestCompositor();
+  ASSERT_NE(compositor, nullptr);
+  const fs::path packsDir = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "resources" / "graphics-packs";
+  struct Pack { std::string id; double compactNamePx = 0, compactWidth = 0, compactHeight = 0; };
+  std::vector<Pack> packs;
+  for (const auto& entry : fs::directory_iterator(packsDir)) {
+    const auto path = entry.path() / "templates" / "tile-name-compact.json";
+    if (!fs::exists(path)) continue;
+    std::ifstream in(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto document = Json::parse(text);
+    ASSERT_TRUE(document) << path.string();
+    Pack pack;
+    pack.id = entry.path().filename().string();
+    pack.compactWidth = document->get("bounds")->getNumber("width");
+    pack.compactHeight = document->get("bounds")->getNumber("height");
+    for (const auto& layer : document->get("layers")->asArray())
+      if (layer.getString("type") == "text" && layer.get("text") && layer.get("text")->getString("field") == "name") pack.compactNamePx = layer.getNumber("fontSize");
+    packs.push_back(pack);
+  }
+  ASSERT_GE(packs.size(), 7u);
+  corevideo::graphics::GraphicsInstances graphics{"test-core"};
+  {
+    const auto u8 = packsDir.u8string();
+    ASSERT_TRUE(graphics.loadBuiltInPacks(std::string(reinterpret_cast<const char*>(u8.data()), u8.size())));
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    bool ready = false;
+    while (!ready && std::chrono::steady_clock::now() < limit) {
+      graphics.observe({});
+      const auto* rows = graphics.snapshot().get("templatePacks");
+      ready = rows && rows->asArray().size() >= packs.size() &&
+              std::all_of(rows->asArray().begin(), rows->asArray().end(), [](const Json& row) { return row.getString("state") == "ready"; });
+      if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ASSERT_TRUE(ready) << graphics.snapshot().get("templatePacks")->stringify();
+  }
+  ZoomEngineParticipant participant;
+  participant.id = 44; participant.sourceGeneration = 1; participant.displayName = "Ada"; participant.hasVideo = true;
+  VideoFrame video;
+  video.participantId = "44"; video.sourceGeneration = 1; video.sourceEpoch = 1; video.frameId = 1;
+  video.width = video.pixelWidth = video.height = video.pixelHeight = 1; video.pixelStride = 4;
+  video.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{20, 30, 170, 255});
+  graphics.observeSources({participant}, 7, {video});
+  const auto binding = *graphics.snapshot().get("sources")->asArray().front().get("identity");
+  int sequence = 0;
+  const auto command = [&](const std::string& type, const std::string& instanceId, Json::Object payload) {
+    payload["schemaVersion"] = 1; payload["requestId"] = "pack-band-" + std::to_string(++sequence);
+    payload["clientId"] = "tile-plate-qa"; payload["coreEpoch"] = "test-core"; payload["instanceId"] = instanceId;
+    if (!payload.count("expectedRevision")) payload["expectedRevision"] = 1;
+    return graphics.apply(Json::Object{{"type", type}, {"graphics", std::move(payload)}});
+  };
+  // The plan is the 1080 reference; the CPU readback is the 320 x 180 Program thumbnail (D3D11 has no full-size CPU readback),
+  // so the plate box is judged there.
+  constexpr int kWidth = 320, kHeight = 180;
+  const double sx = kWidth / 1920.0, sy = kHeight / 1080.0;
+  const auto wall = ownersWallRects();
+  ASSERT_EQ(8u, wall.size());
+  ASSERT_TRUE(std::abs(wall[0].width * 1920.0 - 273.77) < 0.05) << wall[0].width * 1920.0;
+  const auto layerFor = [](const std::string& layerId, const std::string& participantId, CompositorLayerRect rect) {
+    CompositorRenderPlanLayer layer;
+    layer.layerId = layerId; layer.kind = "participant-video"; layer.participantId = participantId;
+    layer.sourceId = "zoom:" + participantId; layer.rect = rect; layer.borderStyle = "none";
+    return layer;
+  };
+  CompositorRenderPlan wallPlan; wallPlan.width = 1920; wallPlan.height = 1080;
+  {
+    CompositorRenderPlanLayer background;
+    background.layerId = "background"; background.kind = "background"; background.hasFillColor = true; background.fillColor = "#101010";
+    wallPlan.layers.push_back(background);
+    int other = 45;
+    for (size_t i = 0; i < wall.size(); ++i)
+      wallPlan.layers.push_back(i == 0 ? layerFor("tile:44", "44", wall[i]) : layerFor("tile:" + std::to_string(other), std::to_string(other++), wall[i]));
+  }
+  const auto render = [&]() {
+    auto plan = wallPlan; graphics.append(plan, false, {video});
+    auto frame = compositor->render(plan, {video}); graphics.observe(frame); graphics.observeTiles(plan, nullptr);
+    return frame.preview.bgra;
+  };
+  std::vector<uint8_t> bare;
+  {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    int steady = 0;
+    while (steady < 10 && std::chrono::steady_clock::now() < until) {
+      auto next = compositor->render(wallPlan, {video}).preview.bgra;
+      steady = !next.empty() && next == bare ? steady + 1 : 0;
+      if (!next.empty()) bare = std::move(next);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  ASSERT_EQ(size_t(kWidth) * kHeight * 4, bare.size()) << bare.size();
+  const auto differs = [&](const std::vector<uint8_t>& a, int x, int y) {
+    const size_t i = (size_t(y) * kWidth + x) * 4;
+    return std::abs(int(a[i]) - bare[i]) + std::abs(int(a[i + 1]) - bare[i + 1]) + std::abs(int(a[i + 2]) - bare[i + 2]) > 6;
+  };
+  // The owner's show palette (sanitized copy of their graphics document's palette).
+  const Json::Object ownerPalette{{"brand.primary", "#091233E6"}, {"brand.secondary", "#E1E9F2FF"}, {"brand.accent", "#0727C1FF"},
+      {"brand.surface", "#172433B3"}, {"brand.onPrimary", "#FFFFFFFF"}, {"brand.onPrimaryMuted", "#E1E9F2FF"},
+      {"brand.onSecondary", "#111111FF"}, {"brand.onAccent", "#FFFFFFFF"}};
+  const auto& tile = wall[0];
+  const double scale = std::floor((tile.width * 1920.0 - 32.0) / 400.0 * 256.0) / 256.0;
+  ASSERT_TRUE(std::abs(154.0 / 256.0 - scale) < 1e-12) << scale;
+  std::string summary;
+  for (const auto& pack : packs) {
+    ASSERT_EQ(400.0, pack.compactWidth);
+    const auto id = "plate-" + pack.id;
+    ASSERT_TRUE(command("graphics-instance-create", id, {{"templateId", pack.id + "-tile-name-compact"}, {"templateVersion", 1}, {"scope", "global"},
+        {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding}, {"palette", ownerPalette},
+        {"fields", Json::Object{{"name", "Ada"}}},
+        {"tile", Json::Object{{"compactTemplateId", pack.id + "-tile-name-compact"}, {"compactTemplateVersion", 1}}}}))
+        << graphics.snapshot().get("lastResult")->stringify();
+    const auto rowOf = [&]() -> Json {
+      for (const auto& row : graphics.snapshot().get("instances")->asArray()) if (row.getString("instanceId") == id) return row;
+      return Json();
+    };
+    ASSERT_TRUE(command("graphics-instance-trigger", id, {{"action", "show"}, {"expectedRevision", rowOf().getNumber("revision")}}))
+        << pack.id << " " << graphics.snapshot().get("lastResult")->stringify();
+    const double namePx = pack.compactNamePx * scale;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::vector<uint8_t> pixels;
+    while (std::chrono::steady_clock::now() < until) {
+      pixels = render();
+      const auto row = rowOf();
+      const auto* tileState = row.get("tile");
+      if (namePx < 16.0 && tileState && tileState->getString("state") == "too-small") break;
+      if (row.getNumber("firstDrawSubmittedFrame") > 0 && tileState && tileState->getString("variant") == "compact-scaled") break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto settleBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
+    while (std::chrono::steady_clock::now() < settleBy) { pixels = render(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    pixels = render();
+    ASSERT_EQ(bare.size(), pixels.size()) << pack.id << ": no full Program readback";
+    const auto row = rowOf();
+    const double plateW = 400.0 * scale, plateH = pack.compactHeight * scale;
+    const double left = tile.x * 1920.0 + 16, bottom = (tile.y + tile.height) * 1080.0 - 16;  // reference px
+    if (!row.get("tile")) { EXPECT_TRUE(false) << pack.id << ": the plate has no tile state: " << row.stringify(); continue; }
+    if (namePx < 16.0) {
+      EXPECT_EQ("too-small", row.get("tile")->getString("state")) << pack.id << " " << row.stringify();
+      bool any = false;
+      for (int y = int((bottom - plateH) * sy); y <= int(bottom * sy); ++y)
+        for (int x = int(left * sx); x <= int((left + plateW) * sx); ++x) any = any || differs(pixels, x, y);
+      EXPECT_FALSE(any) << "a plate under the 16 px name floor drew";
+      summary += " " + pack.id + "=too-small(" + std::to_string(namePx) + "px)";
+    } else {
+      EXPECT_EQ("compact-scaled", row.get("tile")->getString("variant")) << pack.id << " " << row.stringify();
+      EXPECT_NEAR(scale, row.get("tile")->getNumber("scale"), 1e-9) << pack.id;
+      // The band: thumbnail pixels lying wholly inside the plate's 50-85 % columns and its middle half of rows are to the right
+      // of "Ada" in every pack and inside any rounded end. Every one of them must be the plate, not the picture.
+      int inBand = 0, total = 0;
+      for (int y = int(std::ceil((bottom - plateH * 0.75) * sy)); y + 1 <= int(std::floor((bottom - plateH * 0.25) * sy)); ++y)
+        for (int x = int(std::ceil((left + plateW * 0.50) * sx)); x + 1 <= int(std::floor((left + plateW * 0.85) * sx)); ++x) {
+          ++total; inBand += differs(pixels, x, y) ? 1 : 0;
+        }
+      ASSERT_GE(total, 5) << pack.id;
+      EXPECT_EQ(total, inBand) << pack.id << ": only " << inBand << " of " << total << " pixels right of the name are a band; the name is bare text";
+      summary += " " + pack.id + "=band(" + std::to_string(namePx) + "px)";
+    }
+    ASSERT_TRUE(command("graphics-instance-trigger", id, {{"action", "hide"}, {"expectedRevision", row.getNumber("revision")}}))
+        << graphics.snapshot().get("lastResult")->stringify();
+    const auto hiddenBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+    while (std::chrono::steady_clock::now() < hiddenBy) { render(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    ASSERT_TRUE(command("graphics-instance-remove", id, {{"expectedRevision", rowOf().getNumber("revision")}}))
+        << graphics.snapshot().get("lastResult")->stringify();
+    for (int i = 0; i < 20; ++i) { render(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  }
+  std::fprintf(stderr, "[pack-band] owner wall scale %.7f:%s\n", scale, summary.c_str());
+}
+
 // P4 Task 3 fix round 1: Take transitions on real Program pixels. In a fade
 // between tile sizes the plate fades out on the old tile and in on the new
 // one (nothing at the hand-over); in a dip it is never drawn over the dip

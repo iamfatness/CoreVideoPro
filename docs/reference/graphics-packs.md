@@ -38,6 +38,7 @@ Linux and macOS stub jobs in `ci.yml`). It rejects:
 - a raw hex colour in a template layer unless that layer says `"fixed": true` (a white LIVE dot, a
   texture tint). Content keys (`text`, `items`, `rows`, ids and enums) are never treated as colours.
   `"fixed"` is accepted by the template loader on every node and ignored when drawing;
+- a tile name template (`metadata.tileName`) with no visible band under its name text (Task 8.1, see "Tile name templates");
 - a template the declarative loader refuses: 64 layers, 32 fields, motion <= 3000 ms and everything
   else the loader checks; plus the lint's own 64-layer / 32-field count so the message is plain;
 - a literal `font` that is not one of the pack's families, and a text layer whose weight/style the
@@ -175,6 +176,11 @@ section 6.4): `<pack>-tile-name` (the full plate) and `<pack>-tile-name-compact`
 carries it as `tileName`), never by id, and a pack must hold exactly one of each kind (a row on air
 stores only the full template; the compact one is the same pack's pair).
 
+- **A band behind the name (Task 8.1, owner ruling 2026-12-03, lint-enforced):** a top-level rect drawn before the `name` text layer
+  covers that layer's box, with a fill at least 25 % opaque in the pack's default palette (`metadata.defaultPalette`, else the first
+  palette) at the centre of the name (a gradient is evaluated there, CSS angle). `lintTileNameBand` rejects a plate with no band, a band
+  drawn over the name, or a band the default palette makes transparent; a pack that fails loads as `invalid`. Minimal Line's plates sit on
+  a `brand.surface` band (60 % black in Ink and Gold, 60 % white in Paper) since Task 8.1.
 - **Bounds, after the shadow margin:** full at most 560 x 96 (shipped 560 x 84, worship 560 x 90),
   compact at most 400 x 56 (shipped 400 x 52, worship 400 x 56). `template()` asserts it.
 - **Fields:** full = `name` (required, bindable, maxLength 128) and an optional `title`; compact =

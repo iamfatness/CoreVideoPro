@@ -273,6 +273,64 @@ TEST(GraphicsPack, LintChecksPaletteTokensAndValues) {
   EXPECT_TRUE(graphicsPackPaletteTokenKnown("brand.teamB"));
 }
 
+// Owner ruling 2026-12-03: a tile name plate always has a visible band behind the name, in every pack (Task 8.1).
+TEST(GraphicsPack, LintRequiresAVisibleBandBehindATileName) {
+  const auto compactOf = [](const PackCopy& pack) { return Json::parse(readFile(pack.root / "templates" / "tile-name-compact.json"))->asObject(); };
+  const auto writeCompact = [](const PackCopy& pack, const Json::Object& document) {
+    writeFile(pack.root / "templates" / "tile-name-compact.json", Json(document).stringify());
+  };
+  const auto layerIds = [](const Json::Array& layers) {
+    std::vector<std::string> ids;
+    for (const auto& layer : layers) ids.push_back(layer.getString("id"));
+    return ids;
+  };
+  {
+    PackCopy pack;
+    EXPECT_FALSE(mentions(pack.lint(), "tile name")) << joined(pack.lint());
+  }
+  {
+    // Bare text: no rect under the name.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array kept;
+    for (const auto& layer : document.at("layers").asArray()) if (layer.getString("type") == "text") kept.push_back(layer);
+    document["layers"] = kept;
+    writeCompact(pack, document);
+    const auto problems = pack.lint();
+    EXPECT_TRUE(mentions(problems, "templates/tile-name-compact.json: a tile name plate needs a band")) << joined(problems);
+  }
+  {
+    // The band drawn over the name instead of under it is not a band behind the name.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array texts, rects;
+    for (const auto& layer : document.at("layers").asArray()) (layer.getString("type") == "text" ? texts : rects).push_back(layer);
+    for (const auto& rect : rects) texts.push_back(rect);
+    document["layers"] = texts;
+    ASSERT_EQ("name-text", layerIds(texts).front());
+    writeCompact(pack, document);
+    EXPECT_TRUE(mentions(pack.lint(), "a tile name plate needs a band")) << joined(pack.lint());
+  }
+  {
+    // A band in a colour the default palette makes transparent is not visible.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array layers = document.at("layers").asArray();
+    for (auto& layer : layers) {
+      if (layer.getString("id") != "name-bar") continue;
+      auto object = layer.asObject();
+      object["fill"] = Json::Object{{"token", "brand.primary"}};
+      layer = Json(object);
+    }
+    document["layers"] = layers;
+    writeCompact(pack, document);
+    auto palette = Json::parse(readFile(pack.root / "palettes" / "navy-red.json"))->asObject();
+    palette["brand.primary"] = "#0B1F3A00";
+    writeFile(pack.root / "palettes" / "navy-red.json", Json(palette).stringify());
+    EXPECT_TRUE(mentions(pack.lint(), "templates/tile-name-compact.json: the tile name band behind the name is not visible")) << joined(pack.lint());
+  }
+}
+
 TEST(GraphicsPack, LintAllowsOnlySmallPngAssets) {
   PackCopy pack;
   static const std::string png("\x89PNG\r\n\x1a\n", 8);

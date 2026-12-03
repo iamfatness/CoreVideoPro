@@ -69,7 +69,9 @@ bool readGraphicsPackManifest(const std::string& dir, GraphicsPackManifest& out,
 // loader (64 layers, 32 fields, <=3000 ms motion), uses no raw hex colour
 // unless its node says "fixed": true, and names only fonts the pack declares
 // (font tokens resolve from the show palette and are allowed); assets/ holds
-// only PNG files, 2 MB in total; no undeclared files in fonts/ or templates/.
+// only PNG files, 2 MB in total; no undeclared files in fonts/ or templates/;
+// a tile name template (metadata.tileName) draws a band under its name text
+// that covers it, at least 25 % opaque in the pack's default palette (Task 8.1).
 std::vector<std::string> lintGraphicsPack(const std::string& dir);
 
 // The template documents a pack installs, in manifest order, each with the

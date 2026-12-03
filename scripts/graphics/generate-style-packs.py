@@ -840,18 +840,22 @@ def minimal():
         reveal(text('attribution-text', 48, 274, 1340, 40, fld('attribution'), F, 22, 700, tok('onPrimaryMuted'),
                     textTransform='uppercase', letterSpacing=0.3, shadow=shade), 200)], CENTER,
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
-    # Tile names (P4): bare type and a rule, three reveals for the full plate and two for the compact one.
+    # Tile names (P4): type and a rule on a band. Owner ruling 2026-12-03 (Task 8.1): a tile name plate always has a visible band
+    # behind the name (the pack lint checks it), so Minimal's plates sit on a brand.surface band (60 % black in Ink and Gold,
+    # 60 % white in Paper) that reveals with the rule.
     tn_full, tn_compact = tile_name_fields()
     tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Minimal Line tile name', 'lower-third', 560, 84, tn_full, [
-        reveal(text('name-text', 0, 0, 560, 52, fld('name'), F, 40, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
-        reveal(rect('rule', 0, 54, 240, 2, tok('accent')), 0),
-        reveal(text('title-text', 0, 60, 560, 24, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+        reveal(rect('band', 0, 0, 560, 84, tok('surface')), 0),
+        reveal(text('name-text', 16, 4, 528, 48, fld('name'), F, 40, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
+        reveal(rect('rule', 16, 54, 240, 2, tok('accent')), 0),
+        reveal(text('title-text', 16, 58, 528, 22, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
                     letterSpacing=0.24, shadow=shade, collapseWhenEmpty=True), 200)],
         TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Minimal Line tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        reveal(text('name-text', 0, 0, 400, 44, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
-        reveal(rect('rule', 0, 46, 160, 2, tok('accent')), 0)],
+        reveal(rect('band', 0, 0, 400, 52, tok('surface')), 0),
+        reveal(text('name-text', 14, 4, 372, 40, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
+        reveal(rect('rule', 14, 46, 160, 2, tok('accent')), 0)],
         TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
     pack(p, 'Minimal: Line', 'minimal',
          [{'family': F, 'files': ['Inter-Regular.ttf', 'Inter-Italic.ttf', 'Inter-Bold.ttf']}],

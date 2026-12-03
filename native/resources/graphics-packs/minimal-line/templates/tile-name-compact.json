@@ -29,12 +29,41 @@
  ],
  "layers": [
   {
-   "id": "name-text",
-   "type": "text",
+   "id": "band",
+   "type": "rect",
    "x": 0,
    "y": 0,
    "width": 400,
-   "height": 44,
+   "height": 52,
+   "fill": {
+    "token": "brand.surface"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 500,
+     "easing": "quint-out",
+     "direction": "left",
+     "feather": 64
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 350,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 64
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 14,
+   "y": 4,
+   "width": 372,
+   "height": 40,
    "text": {
     "field": "name"
    },
@@ -79,7 +108,7 @@
   {
    "id": "rule",
    "type": "rect",
-   "x": 0,
+   "x": 14,
    "y": 46,
    "width": 160,
    "height": 2,
