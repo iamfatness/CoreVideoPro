@@ -50,15 +50,75 @@ enum TriageSummary {
     /// C# bool formatting, as the Windows lines print it.
     private static func cs(_ b: Bool) -> String { b ? "True" : "False" }
     private static func n(_ v: Double) -> String { String(Int(v)) }
-    /// Free text: secrets out, and any file path out. A recording path carries the operator's home
-    /// folder name and the guest's name (ISO files are named ISO-NN-<name>; names contain spaces), so a path
-    /// never reaches the triage text. From a token that starts with `/` or `~/` (not the `//` of a URL) to
-    /// the end of that clause (`;`, `)`, a quote or the line) becomes `<path>`: words after a path in the
-    /// same clause are lost on purpose, because where a path with spaces ends cannot be known.
-    static func scrub(_ text: String) -> String {
-        let clean = Redactor.scrub(text)
-        guard let paths = try? NSRegularExpression(pattern: #"(?<![:/\w])~?/[^;)"\n]*"#) else { return clean }
-        return paths.stringByReplacingMatches(in: clean, range: NSRange(clean.startIndex..., in: clean), withTemplate: "<path>")
+    /// Free text: secrets out (Redactor.scrub), then every path and file name out (scrubPaths).
+    static func scrub(_ text: String) -> String { scrubPaths(Redactor.scrub(text)) }
+
+    /// Media and support-file extensions: a token ending in one is a file name.
+    private static let fileExtension = #"\.(?i:mp4|m4v|mov|m4a|mkv|avi|mxf|mts|wav|aiff?|caf|aac|mp3|flac|json|ndjson|log|txt|csv|png|jpe?g|heic|tiff?|cube|zip|ips|crash|plist|cvshow)(?![\p{L}\p{N}_])"#
+    /// Where a path or name with no extension ends: `: ` (the cause follows), `;`, a quote, a newline, the end.
+    private static let clauseEnd = #"(?=: |;|\n|["“”]|$)"#
+    /// A path may contain spaces (guest names do), so it runs to the end of its clause or its last extension.
+    private static let clauseBody = #"[^;\n"“”]"#
+    /// Absolute (`/…`, not the `//` or `host/` of a URL), home-relative (`~/`), dot-relative (`./`, `../`), file URL.
+    private static let anchoredStart = #"(?:(?i:file)://|(?<![\p{L}\p{N}_:/.~\-])(?:~|\.{1,2})?/(?=\S))"#
+    /// A relative path: a token at a word start, a separator, more path. Only taken when it ends in a file
+    /// extension, starts at a home folder, or has two separators (`audio/video` is not a path).
+    private static let relativeStart = #"(?<![^\s(\[=,])[^\s/:;"“”'‘’<>]+/(?=\S)"#
+    private static let relativeStrict = #"(?<![^\s(\[=,])(?:(?:Movies|Desktop|Documents|Downloads|Music|Pictures|Library|Volumes|Users|Public)/|[^\s/:;"“”'‘’<>]+/[^\s/;]+/)"#
+
+    private static func regex(_ pattern: String) -> NSRegularExpression? { try? NSRegularExpression(pattern: pattern) }
+
+    private static func replace(_ text: String, _ pattern: String, with template: String) -> String {
+        guard let re = regex(pattern) else { return text }
+        return re.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    /// Whether a quoted token names a file or path: a separator, a file extension, an ISO file
+    /// (ISO-NN-<guest name>), or the word before it says so (Apple: The file “…”, the folder “…”).
+    private static func quotedIsFile(_ inner: String, after prefix: Substring) -> Bool {
+        if inner.contains("/") || inner.hasPrefix("~") { return true }
+        if let ext = regex(fileExtension + #"\s*$"#), ext.firstMatch(in: inner, range: NSRange(inner.startIndex..., in: inner)) != nil { return true }
+        if inner.range(of: #"^ISO-\d+"#, options: .regularExpression) != nil { return true }
+        return prefix.range(of: #"(?i)\b(file|folder|directory|document|item|volume|disk|path)\s*$"#, options: .regularExpression) != nil
+    }
+
+    /// Paths and file names out of free text, as a pure function (the triage table test drives it).
+    /// Every absolute, home-relative, relative or file-URL path becomes `<path>`; every quoted token (straight
+    /// or curly quotes) that names a file becomes `<file>` (or `<path>` with a separator), quotes kept; an ISO
+    /// file name or a bare token ending in a file extension becomes `<file>`. A path ends at its LAST file
+    /// extension in the clause, else at `: `, `;`, a quote or the end, so the cause after
+    /// "…/x.mp4: No space left on device" is kept and no fragment of a name with spaces is left behind.
+    static func scrubPaths(_ input: String) -> String {
+        var text = input
+        // 1. Quoted tokens (a path inside quotes is bounded by them).
+        for (open, close) in [("\u{201C}", "\u{201D}"), ("\"", "\""), ("\u{2018}", "\u{2019}"), ("'", "'")] {
+            let o = NSRegularExpression.escapedPattern(for: open), c = NSRegularExpression.escapedPattern(for: close)
+            let single = open == "'" || open == "\u{2018}"
+            let pattern = (single ? #"(?<![\p{L}\p{N}_])"# : "") + o + "([^" + c + #"\n]+)"# + c + (single ? #"(?![\p{L}\p{N}_])"# : "")
+            guard let re = regex(pattern) else { continue }
+            var out = "", last = text.startIndex
+            for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let whole = Range(m.range, in: text), let innerRange = Range(m.range(at: 1), in: text) else { continue }
+                let inner = String(text[innerRange])
+                out += text[last..<whole.lowerBound]
+                if quotedIsFile(inner, after: text[text.startIndex..<whole.lowerBound]) {
+                    out += open + ((inner.contains("/") || inner.hasPrefix("~")) && !inner.hasPrefix("ISO-") ? "<path>" : "<file>") + close
+                } else {
+                    out += text[whole]
+                }
+                last = whole.upperBound
+            }
+            text = out + text[last...]
+        }
+        // 2. Paths: to the last file extension in the clause, else to the end of the clause.
+        text = replace(text, "(?:" + anchoredStart + "|" + relativeStart + ")" + clauseBody + "*" + fileExtension, with: "<path>")
+        text = replace(text, "(?:" + anchoredStart + "|" + relativeStrict + ")" + clauseBody + "*?" + clauseEnd, with: "<path>")
+        // 3. ISO file names (ISO-NN-<guest name>), with or without an extension.
+        text = replace(text, #"\bISO-\d+-"# + clauseBody + "*" + fileExtension, with: "<file>")
+        text = replace(text, #"\bISO-\d+-"# + clauseBody + "*?" + clauseEnd, with: "<file>")
+        // 4. Any other token ending in a file extension.
+        text = replace(text, #"(?<![\p{L}\p{N}_<])[^\s"“”'‘’<>/:;,()]+"# + fileExtension, with: "<file>")
+        return text
     }
 
     private static func lifecycleSuffix(_ lifecycle: Snap) -> String {

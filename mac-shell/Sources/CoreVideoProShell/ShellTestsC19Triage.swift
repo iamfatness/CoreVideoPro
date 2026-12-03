@@ -14,6 +14,8 @@ extension ShellTests {
             ("c19-triage/no-line-without-a-mac-input", testTriageNoLineWithoutAMacInput),
             ("c19-triage/adds-no-names-or-secrets", testTriageAddsNoNamesOrSecrets),
             ("c19-triage/redacts-free-text", testTriageRedactsFreeText),
+            ("c19-triage/scrub-paths-table", testTriageScrubPathsTable),
+            ("c19-triage/no-names-or-paths-in-any-vector", testTriageNoNamesOrPathsInAnyVector),
             ("c19-triage/bundle-carries-summary", testTriageBundleCarriesSummary),
         ]
     }
@@ -167,6 +169,96 @@ extension ShellTests {
         let text = TriageSummary.commonLines(snapshot: triageSnap(json), shell: triageFacts()).joined(separator: "\n")
         expect(text.contains("Output destination fault:"), "the fault line is produced")
         expect(!text.contains(triageStreamKey), "a stream key in a destination or an error never reaches the summary")
+    }
+
+    /// The free-text path scrub, one row per shape a writer error really takes. Apple's own error text
+    /// names the file in curly quotes; the Mac writer passes it through (AVFoundationEncoderAdapter.mm).
+    private static let triageScrubTable: [(String, String)] = [
+        ("The file \u{201C}ISO-01-Alice Q. Attendee.mp4\u{201D} couldn\u{2019}t be saved in the folder \u{201C}Client\u{201D}.",
+         "The file \u{201C}<file>\u{201D} couldn\u{2019}t be saved in the folder \u{201C}<file>\u{201D}."),
+        ("The file \u{201C}ISO-02-Bob Smith\u{2026}.mov\u{201D} couldn\u{2019}t be opened.",
+         "The file \u{201C}<file>\u{201D} couldn\u{2019}t be opened."),
+        ("cannot open /Users/zanzibarquill/Movies/Client/ISO-01-Alice Q. Attendee.mp4: No space left on device",
+         "cannot open <path>: No space left on device"),
+        ("write failed file:///Users/zanzibarquill/Movies/Show/Program.mov: Permission denied",
+         "write failed <path>: Permission denied"),
+        ("rename Movies/Client/ISO-02-Bob Smith.mp4 failed; retrying", "rename <path> failed; retrying"),
+        ("track lost writing ~/Movies/Client/ISO-03-Jos\u{00E9} \u{00D1}\u{00FA}\u{00F1}ez.mov", "track lost writing <path>"),
+        ("could not open ISO-04-Dr: Who.mp4: Operation not permitted", "could not open <file>: Operation not permitted"),
+        ("/Users/zanzibarquill/Movies/ISO-05-Ana\u{A789}Lee.mp4: disk full", "<path>: disk full"),
+        ("encoder 'Program.mp4' stalled", "encoder '<file>' stalled"),
+        ("writer \"/Users/zanzibarquill/a b/ISO-06-Kim.mp4\" closed", "writer \"<path>\" closed"),
+        ("Program.mp4 finalize failed", "<file> finalize failed"),
+        ("cannot create /Users/zanzibarquill/Movies/New Show: File exists", "cannot create <path>: File exists"),
+        ("ISO-07-Mary Ann: track lost", "<file>: track lost"),
+        ("see ./logs/writer.log for details", "see <path> for details"),
+        // Left alone: no path, no file name.
+        ("Destination configuration was rejected and will be rejected again: H.265 over RTMP needs Enhanced RTMP; enable it in Stream settings or choose H.264.. Fix it and re-arm the destination.",
+         "Destination configuration was rejected and will be rejected again: H.265 over RTMP needs Enhanced RTMP; enable it in Stream settings or choose H.264.. Fix it and re-arm the destination."),
+        ("connect failed for rtmp://a.rtmp.youtube.com/[redacted]", "connect failed for rtmp://a.rtmp.youtube.com/[redacted]"),
+        ("srt://ingest.example:9000 refused", "srt://ingest.example:9000 refused"),
+        ("audio/video mismatch at 10:30", "audio/video mismatch at 10:30"),
+        ("rtmp", "rtmp"),
+        ("", ""),
+    ]
+
+    private static func testTriageScrubPathsTable() {
+        for (input, expected) in triageScrubTable {
+            expectEqual(TriageSummary.scrubPaths(input), expected, "scrubPaths(\(input))")
+        }
+    }
+
+    /// Free text a guest's name or the operator's folders can reach: a writer error, an ISO warning, a destination.
+    private static let triageAdversarialText: [String] = triageScrubTable.map(\.0) + [
+        "The file \u{201C}ISO-08-\u{674E}\u{5C0F}\u{9F99}.mp4\u{201D} couldn\u{2019}t be saved.",
+        "Error Domain=NSCocoaErrorDomain Code=640 \"You can\u{2019}t save the file \u{201C}ISO-01-Alice Q. Attendee.mp4\u{201D} because the volume \u{201C}Client Drive\u{201D} is out of space.\" UserInfo={NSFilePath=/Users/zanzibarquill/Movies/Client/ISO-01-Alice Q. Attendee.mp4, NSUnderlyingError=0x6000 {Error Domain=NSPOSIXErrorDomain Code=28 \"No space left on device\"}}",
+        "AVAssetWriter failed for file:///Users/zanzibarquill/Movies/Client/ISO-02-Bob%20Smith.mp4 (-11823)",
+    ]
+
+    private static func triageForbidden(in text: String, _ forbidden: [String], _ what: String) {
+        for word in forbidden where text.contains(word) {
+            expect(false, "\(what): the triage text carries \u{201C}\(word)\u{201D}: \(text)")
+        }
+    }
+
+    /// The whole triage output, for every shared vector and for snapshots carrying adversarial free text in
+    /// every field the summary prints (writer error, ISO warning, destination), never names a guest, the
+    /// operator, a folder or a media file.
+    private static func testTriageNoNamesOrPathsInAnyVector() {
+        let sample = SystemSample(cpuPercent: 41, pressure: .ok, diskFreeBytes: 212_400_000_000, diskVolumeName: "Macintosh HD", thermal: .nominal)
+        var facts = triageFacts(crashes: 1, system: sample)
+        facts.latestCrashAt = "2026-12-03T19:00:00Z"
+        facts.latestCrashExit = 139
+        guard let vectors = triageVectors() else { expect(false, "fixtures readable"); return }
+        for vector in vectors {
+            let text = TriageSummary.lines(snapshot: triageSnap(vector["snapshotJson"] as? String), shell: facts).joined(separator: "\n")
+            triageForbidden(in: text, ["Guest", "producer", "/Users/", "Movies", ".mp4", ".mov", NSUserName()],
+                            "shared vector \(vector["name"] as? String ?? "?")")
+        }
+        let forbidden = ["Alice", "Attendee", "Bob", "Smith", "Jos\u{00E9}", "\u{00D1}\u{00FA}\u{00F1}ez", "Ana\u{A789}", "Lee", "Kim", "Mary Ann",
+                         "Dr: Who", "Who.", "\u{674E}\u{5C0F}\u{9F99}", "zanzibarquill", "Client", "New Show", "/Users/", "Movies", ".mp4", ".mov",
+                         "writer.log", NSUserName()]
+        for free in triageAdversarialText {
+            let snapshot: JSONObject = [
+                "sceneId": "scene-main",
+                "outputSenderSession": ["status": "failed", "activeSenderCount": 1, "senders": [
+                    ["destination": free, "status": "live", "framesSent": 0, "audioFramesSent": 0,
+                     "lifecycle": ["state": "failed", "health": "failed", "finalized": false, "sessionId": "x", "error": free]] as JSONObject,
+                    ["destination": free, "status": "live", "framesSent": 3, "audioFramesSent": 0,
+                     "lifecycle": ["state": "producing", "health": "healthy", "finalized": false, "sessionId": "y"]] as JSONObject,
+                ]] as JSONObject,
+                "captureAudioSources": ["sourceCount": 1, "streamingCount": 1, "captureFramesReceived": 10, "routedMasterFrames": 10] as JSONObject,
+                "recording": ["active": true, "status": "recording",
+                              "lifecycle": ["state": "failed", "health": "failed", "finalized": false, "sessionId": "rec", "error": free] as JSONObject,
+                              "streams": [["kind": "iso", "isoIndex": 1, "sourceId": "zoom:pid-1", "status": "recording", "framesWritten": 3,
+                                           "hasAudio": false, "warning": free] as JSONObject]] as JSONObject,
+            ]
+            let lines = TriageSummary.lines(snapshot: Snap(snapshot), shell: facts)
+            let text = lines.joined(separator: "\n")
+            expect(text.contains("Output destination fault:") && text.contains("Recording lifecycle: failed") && text.contains("ISO 01 zoom:pid-1"),
+                   "the free text really reached the error, warning and destination lines")
+            triageForbidden(in: text, forbidden, "adversarial \(free.prefix(40))")
+        }
     }
 
     private static func testTriageBundleCarriesSummary() {
