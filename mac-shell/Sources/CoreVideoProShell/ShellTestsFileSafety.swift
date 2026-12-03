@@ -19,6 +19,8 @@ extension ShellTests {
             ("file-safety/prefs-older-file-with-a-newer-field", testPrefsOlderFileWithANewerField),
             ("file-safety/grades-recover-from-backup", testGradesRecoverFromBackup),
             ("file-safety/grades-bad-entry-is-not-damage", testGradesBadEntryIsNotDamage),
+            ("file-safety/notice-words-are-windows", testNoticeWordsAreWindows),
+            ("file-safety/notice-reaches-the-model", testNoticeReachesTheModel),
         ]
     }
 
@@ -159,5 +161,24 @@ extension ShellTests {
         let load = SourceGradeFile.loadWithStatus(from: path)
         expectEqual(load.status, .loaded, "one bad entry is a per-entry notice, not a damaged file")
         expectEqual(load.notices.count, 1, "the existing per-entry notice still appears")
+    }
+
+    static func testNoticeWordsAreWindows() {
+        expectEqual(ShowFileNotice.settings(.recovered), "Scenes and output settings were recovered from a backup. Recent changes may be missing. Review the studio settings before going live.", "recovered")
+        expectEqual(ShowFileNotice.settings(.damaged), "Saved scenes and output settings are damaged, and no usable backup was found. Default settings were loaded. Review the studio settings before going live.", "damaged")
+        expectEqual(ShowFileNotice.settings(.unreadable), "CoreVideo Pro could not access the saved scenes and output settings. Default settings were loaded. Check file access and review the studio settings before going live.", "unreadable")
+        expectEqual(ShowFileNotice.settings(.loaded), "", "a normal launch is quiet")
+        expectEqual(ShowFileNotice.settings(.missing), "", "a first launch is quiet")
+        expectEqual(ShowFileNotice.logLine(file: "shell-preferences.json", status: .recovered, primaryFailure: .damaged), "prefs: shell-preferences.json status=recovered primary=damaged", "log line")
+    }
+
+    @MainActor static func testNoticeReachesTheModel() {
+        let model = AppModel()
+        model.noteStartupFileLoad(settings: ShellPrefsLoad(prefs: ShellPrefs(), status: .recovered, primaryFailure: .damaged), grades: .loaded)
+        expectEqual(model.startupFileNotices, [ShowFileNotice.settings(.recovered)], "one line for the one file that failed")
+        model.dismissStartupFileNotices()
+        expect(model.startupFileNotices.isEmpty, "Dismiss clears it")
+        model.noteStartupFileLoad(settings: ShellPrefsLoad(prefs: ShellPrefs(), status: .loaded, primaryFailure: nil), grades: .missing)
+        expect(model.startupFileNotices.isEmpty, "a clean launch shows nothing")
     }
 }

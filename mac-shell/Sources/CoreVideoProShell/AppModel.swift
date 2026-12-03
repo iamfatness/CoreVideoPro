@@ -572,6 +572,8 @@ final class AppModel: ObservableObject {
     @Published var rosterRecoveryNotice = ""
     private var rosterProjection = ZoomRosterProjection()
     @Published var warnings: [String] = []
+    /// Startup file-safety sentences (recovered/damaged settings or grades, blocked pre-upgrade copy).
+    @Published var startupFileNotices: [String] = []
     @Published var programSurfaceId: UInt32 = 0
     @Published var programFrameNumber: Int64 = 0
     @Published var previewSurfaceId: UInt32 = 0
@@ -1057,10 +1059,35 @@ final class AppModel: ObservableObject {
     }
 
     private func restorePrefs() {
-        applyRestoredPrefs(ShellPrefs.load())
+        let load = ShellPrefs.loadWithResult()
+        applyRestoredPrefs(load.prefs)
+        noteStartupFileLoad(settings: load, grades: sourceGrades.loadStatus)
         streamKey = StreamKeychain.load()
         srtPassphrase = StreamKeychain.load(account: StreamKeychain.srtPassphraseAccount)
     }
+
+    /// Fills `startupFileNotices` for the one or two files that did not load cleanly
+    /// and writes the launch-log lines the support bundle carries.
+    func noteStartupFileLoad(settings: ShellPrefsLoad, grades: SafeFileLoadStatus) {
+        var notices: [String] = []
+        let settingsSentence = ShowFileNotice.settings(settings.status)
+        if !settingsSentence.isEmpty { notices.append(settingsSentence) }
+        let gradesSentence = ShowFileNotice.grades(grades)
+        if !gradesSentence.isEmpty { notices.append(gradesSentence) }
+        if settings.status != .loaded && settings.status != .missing {
+            ShellLog.write(ShowFileNotice.logLine(file: "shell-preferences.json", status: settings.status,
+                                                  primaryFailure: settings.primaryFailure))
+        }
+        if grades != .loaded && grades != .missing {
+            ShellLog.write(ShowFileNotice.logLine(file: "source-grades.json", status: grades, primaryFailure: nil))
+        }
+        startupFileNotices = notices
+    }
+
+    func dismissStartupFileNotices() { startupFileNotices = [] }
+
+    /// Selects the Settings tab, where the Show files card lives.
+    func showFilesCard() { selectedTab = .settings }
 
     /// Everything a relaunch restores from the prefs file, minus the file read
     /// and the Keychain (so the harness can drive the real restore path).
