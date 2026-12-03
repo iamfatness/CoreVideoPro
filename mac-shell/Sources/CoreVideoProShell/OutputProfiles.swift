@@ -7,10 +7,11 @@
 // `recordingOutputProfile` on start-program-output and as `renderProfile` (plus
 // targetBitrateMbps / audioBitrateKbps) on set-recording-targets (:799-805).
 //
-// Mac differences, each deliberate (plan D3-D5):
-// - the STREAM keeps the canvas size and the destination's fixed 30 fps — a
-//   stream fps picker would push 1080p60 BGRA through the CPU ffmpeg pipe;
-// - the stream codec stays H.264 (no hevc_videotoolbox in EncoderPolicy on Apple);
+// Mac differences, each deliberate:
+// - the STREAM is H.264 or H.265 at 24, 30 or 60 fps and 0.5 to 80 Mbps (StreamOptions.swift);
+//   H.265 and 60 fps need the core's hardware stream encoder and are listed dimmed with their
+//   reason when it is not reported, and a start that needs them is refused, never lowered;
+//   the stream is sent at the canvas size until the independent stream size ships;
 // - the recording codec offers H.264 and H.265; AV1 is listed disabled with its
 //   reason (the AVF writer refuses it, AVFoundationEncoderAdapter.mm);
 // - no recording quality picker: the AVF writer has no quality knob, the bitrate

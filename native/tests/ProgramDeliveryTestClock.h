@@ -15,7 +15,17 @@
 // bounded). Gated mode ignores deadlines and wake(): every wait blocks until
 // the test calls releaseOne() (or open()), which makes "the delivery thread is
 // still inside its wait" an observable state rather than a race.
+//
+// Host clocks (Task 5), off unless enableHostClocks(): timebase 1/1, the
+// continuous clock is now() and the absolute clock is now() minus the time
+// spent in simulated host sleeps. hostSleep(ns) moves now() and the continuous
+// clock forward by ns together and leaves the absolute clock where it was,
+// exactly what a Mac that slept does (Outcome A, measured 2026-12-03), in ONE
+// step under the clock's mutex: a reader that samples the host clocks before
+// now() can never see the sleep in one and not the other.
+// setRealtimePolicyApplied() sets what realtimePolicyApplied() reports.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -43,8 +53,20 @@ class ManualDeliveryClock final : public core::IProgramDeliveryWaiter {
   }
 
   std::int64_t nowNs() override {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return now_;
+    std::int64_t now = 0;
+    bool slept = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      now = now_;
+      if (armedAfterNowNs_ > 0) {  // the sleep lands right after this read
+        now_ += armedAfterNowNs_;
+        sleptNs_ += armedAfterNowNs_;
+        armedAfterNowNs_ = 0;
+        slept = true;
+      }
+    }
+    if (slept) cv_.notify_all();
+    return now;
   }
   void waitUntil(std::int64_t deadlineNs) override { wait(deadlineNs); }
   void waitIdle() override { wait(std::numeric_limits<std::int64_t>::max()); }
@@ -63,6 +85,63 @@ class ManualDeliveryClock final : public core::IProgramDeliveryWaiter {
     }
     cv_.notify_all();
   }
+  void enableHostClocks() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hostClocks_ = true;
+  }
+  // A host sleep of `sleptNs`: see the header comment.
+  void hostSleep(std::int64_t sleptNs) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      now_ += sleptNs;
+      sleptNs_ += sleptNs;
+    }
+    cv_.notify_all();
+  }
+  // The race the delivery thread must survive: the NEXT host-clock read
+  // returns the pre-sleep values, and the sleep lands right after it (before
+  // the reader's now()).
+  // The other side of the same race: the NEXT now() returns the pre-sleep
+  // time and the sleep lands right after it (only with host clocks enabled).
+  void armHostSleepAfterNextNow(std::int64_t sleptNs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    armedAfterNowNs_ = sleptNs;
+  }
+  void armHostSleepAfterNextHostSample(std::int64_t sleptNs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    armedSleepNs_ = sleptNs;
+  }
+  bool hostClocks(core::HostClockSample& out) override {
+    bool slept = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!hostClocks_) return false;
+      out.absoluteTicks = static_cast<std::uint64_t>(now_ - sleptNs_);
+      out.continuousTicks = static_cast<std::uint64_t>(now_);
+      out.timebase = core::HostTimebase{1, 1};
+      if (armedSleepNs_ > 0) {
+        now_ += armedSleepNs_;
+        sleptNs_ += armedSleepNs_;
+        armedSleepNs_ = 0;
+        slept = true;
+      }
+    }
+    if (slept) cv_.notify_all();
+    return true;
+  }
+  void setRealtimePolicyApplied(bool applied) { realtime_.store(applied, std::memory_order_release); }
+  bool realtimePolicyApplied() const override { return realtime_.load(std::memory_order_acquire); }
+  // A refused time-constraint policy, with its kern_return_t.
+  void setRealtimePolicyRefused(int kernReturn) {
+    refusedCode_.store(kernReturn, std::memory_order_release);
+    refused_.store(true, std::memory_order_release);
+  }
+  bool realtimePolicyRefused(int& kernReturn) const override {
+    if (!refused_.load(std::memory_order_acquire)) return false;
+    kernReturn = refusedCode_.load(std::memory_order_acquire);
+    return true;
+  }
+
   // Gated mode: let exactly one wait return.
   void releaseOne() {
     {
@@ -121,6 +200,13 @@ class ManualDeliveryClock final : public core::IProgramDeliveryWaiter {
   std::uint64_t returned_ = 0;
   std::uint64_t started_ = 0;
   std::chrono::nanoseconds idleCap_{core::kMaxProgramDeliveryWaitNs};
+  bool hostClocks_ = false;
+  std::int64_t sleptNs_ = 0;
+  std::atomic<bool> realtime_{false};
+  std::int64_t armedSleepNs_ = 0;
+  std::int64_t armedAfterNowNs_ = 0;
+  std::atomic<bool> refused_{false};
+  std::atomic<int> refusedCode_{0};
 };
 
 // Polls `done` (real time) until it holds or `timeout` passes. Real time is

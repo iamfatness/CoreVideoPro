@@ -230,6 +230,8 @@ if(APPLE)
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   # Core Text font resolution + measurement for native graphics (plain C++).
   target_sources(corevideo_native PRIVATE src/graphics/GraphicsTextCoreText.cpp)
+  # Program-buffer delivery waiter: time-constraint policy + mach_wait_until (plain C++).
+  target_sources(corevideo_native PRIVATE src/core/MachDeliveryWaiter.cpp)
   # Bundled graphics fonts (Selawik for Segoe UI; native/resources/graphics-fonts/
   # SOURCE.md) ride beside every macOS build's executables in GraphicsFonts/,
   # exactly where the .app keeps them beside the core
@@ -1124,6 +1126,7 @@ if(BUILD_TESTING)
     tests/GuestAvSyncTest.cpp
     tests/ProgramPlayoutTimelineTest.cpp
     tests/ProgramBufferScheduleTest.cpp
+    tests/ProgramDeliveryClockTest.cpp
     tests/TilesDecorationTest.cpp
     tests/D3DProgramBufferTest.cpp
     tests/D3DDecoupledExportTest.cpp
@@ -1360,14 +1363,23 @@ if(BUILD_TESTING)
     # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
     # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
     # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
+    # AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock plays a
+    # real AVFoundation clip on the real clock: a stalled VM can underrun a
+    # window anywhere. The tail rule itself is proven deterministically in the
+    # main ctest (MediaTransports.AClipWhoseAudioDecodeFallsBehindAtItsTail...).
     # The two RealClockDelivers... cases are the Program buffer's only end-to-end
     # runs on the production steady waiter, real clock and real GPU timing (buffer,
     # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
     # rules on a manual clock. A paravirtual GPU misses real 60 Hz deadlines.
+    # The two ProgramDeliveryClock.MachWaiter... cases run the production Mach
+    # waiter on the real clock (never early across 60 periods, the time-constraint
+    # policy accepted; a latched wake cutting a 19 ms wait short); the
+    # arithmetic, the cap and the buffer's use of the waiter are main-ctest cases.
     set(COREVIDEO_REALTIME_TEST_FILTER
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
       ":AvfCaptureArrival.IsoMp4HoldsOneFramePerCameraDeliveryOver10Seconds"
+      ":AvfMediaDecoder.AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock"
       ":AvfProgramTail.SteadyStopKeepsEveryPictureAndAlignedEnds"
       ":AvfProgramTail.VideoStalledBeforeStopHoldsTheFinalPictureToTheAudioEnd"
       ":AvfProgramTail.SubThresholdVideoSkewIsStillReconciled"
@@ -1378,7 +1390,9 @@ if(BUILD_TESTING)
       ":MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick"
       ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap"
       ":MetalProgramBuffer.RealClockDeliversOnSchedule"
-      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule")
+      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule"
+      ":ProgramDeliveryClock.MachWaiterNeverWakesEarlyAndReportsItsPolicy"
+      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on
