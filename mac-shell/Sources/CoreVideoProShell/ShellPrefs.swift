@@ -39,6 +39,12 @@ enum ShellHarness {
     }
 }
 
+struct ShellPrefsLoad {
+    var prefs: ShellPrefs
+    var status: SafeFileLoadStatus
+    var primaryFailure: SafeFileLoadStatus?
+}
+
 // A saved scene: identity + layout preset + the edited canvas layers.
 struct PersistedScene: Codable, Equatable {
     var id = ""
@@ -214,8 +220,9 @@ struct ShellPrefs: Codable, Equatable {
 
     // EVERY FIELD IS OPTIONAL ON READ. Swift's synthesized Decodable does NOT
     // honour a property's default value — it calls decode() and THROWS
-    // keyNotFound when the key is absent. load() swallows that with `try?`, so
-    // adding one non-optional field silently reset the operator's ENTIRE
+    // keyNotFound when the key is absent. A failed decode now counts as a damaged
+    // file (loadWithResult falls back to the .bak, then to defaults with a notice), so
+    // adding one non-optional field reset the operator's ENTIRE
     // preferences file: scenes, meeting id, stream URL, everything. Shipping
     // `colorGrade` did exactly that to any prefs file written before it.
     //
@@ -402,20 +409,29 @@ struct ShellPrefs: Codable, Equatable {
         return dir + "/shell-preferences.json"
     }()
 
-    static func load() -> ShellPrefs {
-        guard let data = FileManager.default.contents(atPath: path),
-              let prefs = try? JSONDecoder().decode(ShellPrefs.self, from: data)
-        else { return ShellPrefs() }
-        return prefs
+    /// A JSON object that decodes as ShellPrefs. A truncated or foreign file fails;
+    /// an older file with missing keys or an unknown newer key does not.
+    static func isUsable(_ data: Data) -> Bool {
+        guard (try? JSONSerialization.jsonObject(with: data)) is JSONObject else { return false }
+        return (try? JSONDecoder().decode(ShellPrefs.self, from: data)) != nil
     }
 
-    func save() {
-        let dir = (Self.path as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(
-            atPath: dir, withIntermediateDirectories: true)
+    static func loadWithResult(path: String = ShellPrefs.path) -> ShellPrefsLoad {
+        let load = SafeJSONFile.load(path: path, isUsable: isUsable)
+        let prefs = load.data.flatMap { try? JSONDecoder().decode(ShellPrefs.self, from: $0) } ?? ShellPrefs()
+        return ShellPrefsLoad(prefs: prefs, status: load.status, primaryFailure: load.primaryFailure)
+    }
+
+    static func load() -> ShellPrefs { loadWithResult().prefs }
+
+    /// Goes through SafeJSONFile: the last good copy is kept as `.bak`, and a file
+    /// that failed to load is moved aside, never overwritten. False when the write
+    /// was refused (a restore is in progress) or failed.
+    @discardableResult
+    func save(to path: String = ShellPrefs.path) -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(self) else { return }
-        try? data.write(to: URL(fileURLWithPath: Self.path), options: .atomic)
+        guard let data = try? encoder.encode(self) else { return false }
+        return SafeJSONFile.save(data, path: path, isUsable: Self.isUsable)
     }
 }

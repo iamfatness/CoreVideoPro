@@ -14,6 +14,9 @@ extension ShellTests {
             ("file-safety/save-never-rotates-a-damaged-primary", testSafeFileNeverRotatesADamagedPrimary),
             ("file-safety/suspended-save-writes-nothing", testSafeFileSuspendedSaveWritesNothing),
             ("file-safety/names", testSafeFileNames),
+            ("file-safety/prefs-recovers-from-backup", testPrefsRecoverFromBackup),
+            ("file-safety/prefs-damaged-loads-defaults-and-keeps-file", testPrefsDamagedLoadsDefaultsAndKeepsFile),
+            ("file-safety/prefs-older-file-with-a-newer-field", testPrefsOlderFileWithANewerField),
         ]
     }
 
@@ -98,5 +101,40 @@ extension ShellTests {
         expectEqual(SafeJSONFile.stamp(Date(timeIntervalSince1970: 0)), "19700101000000", "stamp is UTC")
         expectEqual(SafeJSONFile.damagedPath(for: "/a/source-grades.json", at: Date(timeIntervalSince1970: 0)),
                     "/a/source-grades.damaged-19700101000000.json", "damaged name")
+    }
+
+    static func testPrefsRecoverFromBackup() {
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        var first = ShellPrefs(); first.joinMeetingId = "111"; first.scenes = [PersistedScene(id: "s", name: "Yesterday", layout: "single")]
+        var second = first; second.joinMeetingId = "222"
+        expect(first.save(to: path), "save 1"); expect(second.save(to: path), "save 2")
+        let data = FileManager.default.contents(atPath: path)!
+        graphicsWrite(String(decoding: data.prefix(data.count / 2), as: UTF8.self), path)   // died mid-save
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .recovered, "truncated primary recovers")
+        expectEqual(load.prefs.joinMeetingId, "111", "yesterday's values")
+        expectEqual(load.prefs.scenes.map(\.name), ["Yesterday"], "yesterday's scenes")
+    }
+
+    static func testPrefsDamagedLoadsDefaultsAndKeepsFile() {
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite("not json", path)
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .damaged, "no usable backup")
+        expect(load.prefs == ShellPrefs(), "defaults loaded")
+        expect(load.prefs.save(to: path), "first save after the failed load")
+        let dir = (path as NSString).deletingLastPathComponent
+        let kept = (try? FileManager.default.contentsOfDirectory(atPath: dir))?.filter { $0.hasPrefix("shell-preferences.damaged-") } ?? []
+        expectEqual(kept.count, 1, "the damaged file is kept aside")
+        expectEqual(fsText(dir + "/" + (kept.first ?? "")), "not json", "byte for byte")
+    }
+
+    static func testPrefsOlderFileWithANewerField() {
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        graphicsWrite(#"{"version":1,"joinMeetingId":"8675309","scenes":[{"id":"s","name":"S","layout":"duo"}],"fieldFromTheFuture":{"a":[1,2]}}"#, path)
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .loaded, "an older file with an unknown key is not damage")
+        expectEqual(load.prefs.joinMeetingId, "8675309", "values kept")
+        expectEqual(load.prefs.streamUrl, "rtmp://a.rtmp.youtube.com/live2", "missing keys take their defaults")
     }
 }
