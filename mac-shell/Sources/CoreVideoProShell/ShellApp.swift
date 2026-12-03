@@ -1087,6 +1087,14 @@ struct SceneRail: View {
                 SceneChip(label: "PGM \(programName)", color: Studio.amber)
                 SceneChip(label: "PVW \(previewName)", color: Studio.accent)
             }
+            // C03 review round 2: an all-blank scene on a bus says why (the plan carries one blank route).
+            ForEach([("PGM", model.blankSceneReason(model.programSceneId)),
+                     ("PVW", model.blankSceneReason(model.previewSceneId))], id: \.0) { bus, reason in
+                if let reason {
+                    Text("\(bus): \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             ForEach(Array(model.railScenes.enumerated()), id: \.element.id) { index, scene in
                 SceneRow(index: index + 1, scene: scene)
             }

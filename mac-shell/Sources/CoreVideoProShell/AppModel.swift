@@ -2913,6 +2913,11 @@ final class AppModel: ObservableObject {
         var resolution = LayerTarget.resolve(layers[index].target, slotNumber: index + 1, slots: slots,
                                              roster: roster, roles: productionRoles.byParticipant,
                                              holding: screenShareHoldsScene(sceneId))
+        if let asset = layers[index].mediaAssetId, !mediaAssets.contains(where: { $0.id == asset }) {
+            // A still that left the bin sends nothing (buildRoutes): say so on the card (C03 review round 2).
+            return LayerResolution(label: asset, warning: "Layer \(index + 1): its media is no longer in the media bin, "
+                                   + "so this layer is blank.", participantId: nil)
+        }
         let prefix = "\(sceneId)-layer-"
         let routes = buildRoutes(for: sceneId).compactMap { route -> (Int, JSONObject)? in
             guard let id = route["routeId"] as? String, id.hasPrefix(prefix),
@@ -4332,7 +4337,55 @@ final class AppModel: ObservableObject {
          "mediaAssetPath": asset.filePath, "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(asset.kind)]
     }
 
+    /// The route list a scene sends the core. Never EMPTY for a non-Tiles scene (nonEmptyRoutes): an empty
+    /// plan is not "draw nothing", the core improvises a grid of whatever it decodes on Program (CLAUDE.md).
     func buildRoutes(for sceneId: String, isProgram: Bool = false) -> [JSONObject] {
+        nonEmptyRoutes(routesBeforeFallback(for: sceneId, isProgram: isProgram), for: sceneId)
+    }
+
+    /// The ONE final step of route building (C03 review round 2). A Tiles scene's empty list is kept (the wall
+    /// owns the scene; a route beside it composites between tiles). Otherwise, when nothing resolved (a solo cue
+    /// with no source, every layer a media still that left the bin, a layout this build does not know), exactly
+    /// ONE blank fixed route with no ids (the `.unsupported` wire form) plus what the scene carries anyway: the
+    /// logo bug on top (never on a solo cue, which never carries it). Nobody is invented.
+    func nonEmptyRoutes(_ routes: [JSONObject], for sceneId: String) -> [JSONObject] {
+        guard routes.isEmpty, !isTilesScene(sceneId) else { return routes }
+        var fallback = [SceneRoute(routeId: "\(sceneId)-0", mode: "fixed", participantId: nil, captureDeviceId: nil,
+                                   rect: (0, 0, 1, 1), zIndex: 0).json]
+        if !Self.isSoloScene(sceneId), let bug = logoBugRoute(sceneId: sceneId, zIndex: 1) { fallback.append(bug) }
+        return fallback
+    }
+
+    /// The logo bug's route (top-right, fit), or nil without a bug.
+    func logoBugRoute(sceneId: String, zIndex: Int) -> JSONObject? {
+        guard let bug = logoBug else { return nil }
+        let rect = MediaBin.bugRect(naturalWidth: bug.naturalWidth, naturalHeight: bug.naturalHeight)
+        return [
+            "routeId": "\(sceneId)-bug", "mode": "fixed", "audioRole": "mix",
+            "fitMode": "fit", "opacity": 1.0, "zIndex": zIndex,
+            "mediaAssetId": bug.id, "mediaAssetName": bug.name,
+            "mediaAssetKind": bug.kind, "mediaAssetPath": bug.filePath,
+            "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(bug.kind),
+            "rect": ["x": rect.x, "y": rect.y, "width": rect.w, "height": rect.h],
+        ]
+    }
+
+    /// Why a non-Tiles scene shows nothing, when its routes fell back to the blank route; nil otherwise. The
+    /// scene rail shows it for Program and Preview (an all-blank scene must say why somewhere).
+    func blankSceneReason(_ sceneId: String) -> String? {
+        guard !sceneId.isEmpty, !isTilesScene(sceneId), routesBeforeFallback(for: sceneId).isEmpty else { return nil }
+        if Self.isSoloScene(sceneId) { return "The one-up cue shows nothing: it has no source." }
+        guard let scene = scenes.first(where: { $0.id == sceneId }) else { return nil }
+        if !scene.layers.isEmpty, scene.layers.allSatisfy({ $0.mediaAssetId != nil }) {
+            return "\(scene.name) shows nothing: its media is no longer in the media bin."
+        }
+        if Self.layoutRects[scene.layout] == nil {
+            return "\(scene.name) shows nothing: its layout is not supported by this version."
+        }
+        return "\(scene.name) shows nothing."
+    }
+
+    private func routesBeforeFallback(for sceneId: String, isProgram: Bool = false) -> [JSONObject] {
         if Self.isSoloScene(sceneId) {
             // Each solo scene owns its source: re-cueing one never touches the
             // other, so the one on Program never changes without a Take.
@@ -4459,14 +4512,10 @@ final class AppModel: ObservableObject {
         // Otherwise slots fill the layout preset in slot order (zoom AND
         // capture); empty cells follow the active speaker so a scene is never
         // a black hole.
-        // A layout this build does not know (a newer file): ONE blank fixed route, never zero.
-        // An empty route list is an empty plan, and the core improvises a grid of whatever it
-        // decodes on Program (CLAUDE.md empty-plan rule). Nobody is invented. (Builds before
-        // this one returned [] here; that cannot be fixed retroactively.)
-        guard let rects = Self.layoutRects[scene.layout] else {
-            return [SceneRoute(routeId: "\(sceneId)-0", mode: "fixed", participantId: nil, captureDeviceId: nil,
-                               rect: (0, 0, 1, 1), zIndex: 0).json]
-        }
+        // A layout this build does not know (a newer file) resolves nothing here; nonEmptyRoutes then sends
+        // ONE blank fixed route plus the logo bug, never zero. (Builds before this one sent [] here, so the
+        // core improvised a grid on Program; that cannot be fixed retroactively.)
+        guard let rects = Self.layoutRects[scene.layout] else { return [] }
         var routes: [JSONObject] = rects.enumerated().map { index, rect in
             var route = SceneRoute(
                 routeId: "\(sceneId)-\(index)", mode: "active-speaker",

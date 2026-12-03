@@ -64,6 +64,11 @@ extension ShellTests {
             ("share/r1-absent-node-keeps-last-hold", testR1AnAbsentScreenShareNodeKeepsTheLastReading),
             ("share/r1-sharer-change-syncs-only-when-shown", testR1ASharerChangeSyncsScenesOnlyWhenAShareIsOnABus),
             ("share/r1-sharer-camera-and-share-subscriptions", testR1TheSharersCameraAndShareAreIndependent),
+            // Review round 2
+            ("share/r2-every-non-tiles-scene-has-a-route", testR2EveryNonTilesSceneSendsAtLeastOneRoute),
+            ("share/r2-blank-route-keeps-the-logo-bug", testR2TheBlankRouteKeepsTheLogoBug),
+            ("share/r2-blank-scene-says-why", testR2ABlankSceneSaysWhy),
+            ("share/r2-menu-cue-sends-no-take", testR2TheMenuCueSendsNoTakeOnTheWire),
         ]
     }
 
@@ -733,6 +738,107 @@ extension ShellTests {
         expect(!kinds("8").contains("participant-video"), "a sharer on no route gets no camera subscription")
         expectEqual(kinds("8").filter { $0 == "screen-share" || $0 == "participant-video" }, ["screen-share"],
                     "only the share")
+    }
+
+    // MARK: Review round 2
+
+    /// CLAUDE.md "an empty render plan is not draw nothing": every non-Tiles scene sends at least one
+    /// route on both buses; a Tiles scene sends none (the wall owns it).
+    @MainActor static func testR2EveryNonTilesSceneSendsAtLeastOneRoute() {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: nil)   // no in-show guests
+        model.scenes = [
+            SceneDef(id: "p-single", name: "Single", layout: "single"),
+            SceneDef(id: "p-two-up", name: "Two", layout: "two-up"),
+            SceneDef(id: "p-pip", name: "Pip", layout: "pip"),
+            SceneDef(id: AppModel.soloSceneA, name: AppModel.soloSceneName, layout: "single"),   // no cue captured
+            SceneDef(id: "media", name: "Media", layout: "single",
+                     layers: [SceneLayer(id: "media-layer-0", mediaAssetId: "gone"),
+                              SceneLayer(id: "media-layer-1", mediaAssetId: "gone-too")]),
+            SceneDef(id: "future", name: "Future", layout: "hologram"),
+            SceneDef(id: "edited", name: "Edited", layout: "single",
+                     layers: [SceneLayer(id: "edited-layer-0", slotId: 1), SceneLayer(id: "edited-layer-1")]),
+            SceneDef(id: "share", name: "Share", layout: "single",
+                     layers: [SceneLayer(id: "share-layer-0", target: .screenShare)]),
+            SceneDef(id: "wall", name: "Wall", layout: "single", tiles: TilesSettings()),
+        ]
+        for layer in ["edited-layer-0", "edited-layer-1"] { model.removeLayer(sceneId: "edited", layerId: layer) }
+        for scene in model.scenes where scene.id != "wall" {
+            for program in [true, false] {
+                let routes = model.buildRoutes(for: scene.id, isProgram: program)
+                expect(!routes.isEmpty, "\(scene.id) (program: \(program)) sends at least one route")
+            }
+        }
+        expectEqual(model.buildRoutes(for: "wall").count, 0, "a Tiles scene sends no route: never a blank beside the wall")
+        for id in ["media", AppModel.soloSceneA, "future"] {
+            let routes = model.buildRoutes(for: id)
+            expectEqual(routes.count, 1, "\(id): exactly one route")
+            expectEqual(routes.first?["mode"] as? String, "fixed", "\(id): the blank fixed route")
+            expect(routes.first?["participantId"] == nil && routes.first?["captureDeviceId"] == nil
+                   && routes.first?["mediaAssetId"] == nil, "\(id): no source, nobody invented")
+        }
+        expectEqual(model.buildRoutes(for: "share").first?["mode"] as? String, "screen-share",
+                    "a share-only scene still sends its share route (the core may hold the picture)")
+    }
+
+    /// The blank route carries what the scene would otherwise carry: the logo bug rides it (never on a solo cue,
+    /// which never carries the bug).
+    @MainActor static func testR2TheBlankRouteKeepsTheLogoBug() {
+        let model = AppModel.forShareTests(roster: [], sharing: nil)
+        model.scenes = [SceneDef(id: "future", name: "Future", layout: "hologram"),
+                        SceneDef(id: AppModel.soloSceneA, name: AppModel.soloSceneName, layout: "single")]
+        model.logoBug = MediaAsset(id: "bug", name: "Bug", kind: "media-video", relativePath: "b.png",
+                                   filePath: "/tmp/b.png", naturalWidth: 100, naturalHeight: 50)
+        let routes = model.buildRoutes(for: "future")
+        expectEqual(routes.map { $0["routeId"] as? String ?? "" }, ["future-0", "future-bug"], "blank, then the bug on top")
+        expectEqual(routes.last?["mediaAssetId"] as? String, "bug", "the bug is not removed")
+        expectEqual(routes.last?["zIndex"] as? Int, 1, "topmost")
+        expectEqual(model.buildRoutes(for: AppModel.soloSceneA).map { $0["routeId"] as? String ?? "" },
+                    ["\(AppModel.soloSceneA)-0"], "a solo cue never carries the bug (as when it has a source)")
+    }
+
+    /// An all-blank scene says why: the layer card for a missing media layer, and the rail for a scene with no layer.
+    @MainActor static func testR2ABlankSceneSaysWhy() {
+        let model = AppModel.forShareTests(roster: [], sharing: nil)
+        model.scenes = [
+            SceneDef(id: "media", name: "Media", layout: "single", layers: [SceneLayer(id: "media-layer-0", mediaAssetId: "gone")]),
+            SceneDef(id: "future", name: "Future", layout: "hologram"),
+            SceneDef(id: AppModel.soloSceneA, name: AppModel.soloSceneName, layout: "single"),
+            SceneDef(id: "fine", name: "Fine", layout: "single"),
+        ]
+        expectEqual(model.layerResolution(sceneId: "media", index: 0).warning,
+                    "Layer 1: its media is no longer in the media bin, so this layer is blank.", "the card says why")
+        expectEqual(model.blankSceneReason("media"), "Media shows nothing: its media is no longer in the media bin.", "media")
+        expectEqual(model.blankSceneReason("future"), "Future shows nothing: its layout is not supported by this version.",
+                    "unknown layout")
+        expectEqual(model.blankSceneReason(AppModel.soloSceneA), "The one-up cue shows nothing: it has no source.", "solo")
+        expect(model.blankSceneReason("fine") == nil, "a scene with routes has no reason")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(text.contains("model.blankSceneReason(model.programSceneId)") && text.contains("model.blankSceneReason(model.previewSceneId)"),
+               "the scene rail shows the reason for Program and Preview")
+    }
+
+    /// The menu click on the wire: Preview only, no Take command.
+    @MainActor static func testR2TheMenuCueSendsNoTakeOnTheWire() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)   // Program s2, Preview s1
+        let timers = ManualTimers()
+        model.timerSleepForTesting = { await timers.sleep($0) }
+        model.selectedTab = .studio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        model.roster = [RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)]
+        model.setLayers("s3", [SceneLayer(id: "s3-layer-0", target: .screenShare)])
+        let item = MenuBarModel.screenShareCue(model).first { !$0.isSeparator }!
+        model.performScreenShareCue(item, invocation: .pointer)
+        spin(until: { timers.fireAll(); return !core.bodies.isEmpty }, limit: 2)
+        let commands = core.bodies.flatMap { ($0["commands"] as? [JSONObject]) ?? [] }
+        expect(!core.bodies.isEmpty, "a scene sync went out")
+        expect(!commands.contains { $0["type"] as? String == "begin-take-transition" }, "no Take command on the wire")
+        expectEqual(commands.first { $0["type"] as? String == "load-scene-graph" }?["sceneId"] as? String, "s2",
+                    "the core's Program scene is unchanged")
+        expectEqual(commands.first { $0["type"] as? String == "set-preview-scene" }?["sceneId"] as? String, "s3",
+                    "the share scene goes to the core's Preview")
+        expect(!model.takeInFlight, "no Take in flight")
     }
 }
 
