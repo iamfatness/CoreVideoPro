@@ -23,4 +23,4 @@ SRT_VERSION=1.5.7
 SRT_URL=https://github.com/Haivision/srt/archive/refs/tags/v1.5.7.tar.gz
 SRT_SHA256=017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b
 
-MACOS_MIN=13.0
+MACOS_MIN=14.2

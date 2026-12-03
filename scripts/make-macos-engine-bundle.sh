@@ -55,6 +55,7 @@ done
 OUT_DIR="${OUT_DIR:-$BUILD_DIR}"
 SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$("$SRC_DIR/scripts/macos-version.sh")"
+MIN_OS="$("$SRC_DIR/scripts/macos-min-version.sh")"
 # Same scheme as the shell app (make-macos-shell-bundle.sh): release builds
 # pass the app's build number down; standalone runs keep the old value.
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$VERSION}"
@@ -77,7 +78,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
-    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_OS</string>
     <key>NSCameraUsageDescription</key><string>CoreVideo Pro captures Zoom meeting video.</string>
     <key>NSMicrophoneUsageDescription</key><string>CoreVideo Pro captures Zoom meeting audio.</string>
 </dict>
