@@ -15,11 +15,17 @@ extension ShellTests {
             ("menu-source/remove-confirm-rechecks", testRemoveFromSceneRechecks),
             ("menu-source/sends-nothing-new", testSourceSendsNothingNew),
             ("menu-source/views-go-through-performmenu", testSourceViewsWiring),
+            ("menu-source/review1-remove-targets-the-layer-id", testRemoveTargetsLayerId),
+            ("menu-source/review1-confirm-sentence-follows-names", testConfirmSentenceFollowsNames),
+            ("menu-source/review1-layer-name-matches-the-canvas", testLayerNameMatchesCanvas),
+            ("menu-source/review1-grade-never-silent", testGradeNeverSilent),
+            ("menu-source/review1-no-untracked-slot-writes", testNoUntrackedSlotWrites),
         ]
     }
 
     @MainActor private static func testSourceMenuStates() {
         let model = sceneEditModel()
+        model.openSourceGradeWindow = { _ in }
         model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
         model.assignSlot(2, kind: "capture", sourceId: "cam-a", name: "Camera A")
         model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
@@ -51,6 +57,7 @@ extension ShellTests {
 
     @MainActor private static func testTileMenuOrder() {
         let model = sceneEditModel(); model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        model.openSourceGradeWindow = { _ in }
         let tile = MultiviewTile(id: "zoom:101", label: "Dana", role: "source", tally: "none", activeSpeaker: false, x: 0, y: 0.5, w: 0.25, h: 0.25)
         let items = SourceMenu.tileItems(SourceMenu.context(model, tile: tile))
         expectEqual(items.map(\.title), ["Send to Preview (one-up)", "Edit source…", "Audio…", "", "Rename", "Grade…", "ISO record"], "tile order")
@@ -208,5 +215,87 @@ extension ShellTests {
         expect(canvas.contains("DragGesture(minimumDistance: 8") && canvas.contains("model.previewMultiviewSlot(slot)"), "tap and drag untouched")
         let shell = sourceFile("ShellApp.swift") ?? ""
         expectEqual(shell.components(separatedBy: ".confirmHost(").count - 1, 1, "only the console window hosts the confirm")
+    }
+
+    // ── Review round 1 ───────────────────────────────────────────────────────
+
+    /// s1 with layers [slot 2, slot-less A, slot-less B]; returns their ids.
+    @MainActor private static func twoSlotlessModel() -> (AppModel, [String]) {
+        let model = sceneEditModel()
+        model.assignSlot(2, kind: "capture", sourceId: "cam-a", name: "Camera A")
+        model.addLayer(to: "s1"); model.addLayer(to: "s1")
+        return (model, model.scenes[0].layers.map(\.id))
+    }
+
+    @MainActor private static func testRemoveTargetsLayerId() {
+        let (gone, ids) = twoSlotlessModel()
+        expectEqual(ids.count, 3, "three layers")
+        gone.performMenu(removeItem(gone, index: 1))
+        expectEqual(gone.pendingConfirm?.target, ids[1], "the pending confirm holds the layer's id")
+        gone.removeLayer(sceneId: "s1", layerId: ids[1])      // deleted elsewhere; the other slot-less layer shifts into position 1
+        expectEqual(gone.pendingConfirm, nil, "the confirm drops when its layer is gone")
+        gone.confirmPending()
+        expectEqual(gone.scenes[0].layers.map(\.id), [ids[0], ids[2]], "Confirm removes nothing else")
+
+        let (moved, mids) = twoSlotlessModel()
+        moved.performMenu(removeItem(moved, index: 1))
+        moved.moveLayer(sceneId: "s1", layerId: mids[1], forward: true)   // now at position 2
+        expect(moved.pendingConfirm != nil, "a reorder keeps the confirm")
+        expectEqual(moved.pendingConfirm?.anchor, "layer:s1:2", "and points at the new position")
+        moved.confirmPending()
+        expectEqual(moved.scenes[0].layers.map(\.id), [mids[0], mids[2]], "the same layer is removed")
+    }
+
+    @MainActor private static func testConfirmSentenceFollowsNames() {
+        let (model, ids) = twoSlotlessModel()
+        model.performMenu(removeItem(model, index: 0))
+        expectEqual(model.pendingConfirm?.sentence, "Remove Camera A from Intro?", "asked")
+        model.setSlotName(slotId: 2, "Cam")
+        expectEqual(model.pendingConfirm?.sentence, "Remove Cam from Intro?", "a rename refreshes the sentence")
+        _ = model.renameScene("s1", to: "Opener")
+        expectEqual(model.pendingConfirm?.sentence, "Remove Cam from Opener?", "so does a scene rename")
+        model.confirmPending()
+        expectEqual(model.scenes[0].layers.map(\.id), [ids[1], ids[2]], "Confirm removes the targeted layer")
+    }
+
+    /// One naming function, the scene canvas's wording (SceneCanvas label(for:)): a layer with no slot, or a slot
+    /// that holds nothing, reads "Active speaker". PR #1302's role, share and unsupported labels replace this one function.
+    @MainActor private static func testLayerNameMatchesCanvas() {
+        let model = sceneEditModel()
+        model.assignSlot(1, kind: "zoom", sourceId: "101", name: "Dana")
+        model.assignSlot(4, kind: "capture", sourceId: "cam-d", name: "")
+        model.slots[3].name = ""
+        func name(_ slot: Int?) -> String { model.layerSourceName(SceneLayer(id: "x", slotId: slot, x: 0, y: 0, width: 1, height: 1)) }
+        expectEqual(name(nil), "Active speaker", "no slot")
+        expectEqual(name(1), "Dana", "named slot")
+        expectEqual(name(4), "Input 4", "nameless slot")
+        expectEqual(name(3), "Active speaker", "unassigned slot, as the canvas labels it")
+    }
+
+    @MainActor private static func testGradeNeverSilent() {
+        let model = sourceModel()
+        let dimmed = sourceItem(model, "Grade…")
+        expect(!dimmed.enabled && dimmed.reason == SourceMenu.gradeNotReadyReason, "no opener registered: dimmed with a reason")
+        model.dispatchMenu(.sourceGrade(slot: 1), window: "main")
+        expectEqual(model.studioCommandStatus, SourceMenu.gradeNotReadyReason, "and a direct call says so on the status line")
+        model.studioCommandStatus = ""
+        var opened = 0
+        model.openSourceGradeWindow = { _ in opened += 1 }
+        expect(sourceItem(model, "Grade…").enabled, "registered: enabled")
+        model.dispatchMenu(.sourceGrade(slot: 3), window: "main")     // nothing assigned there: the editor refuses
+        expectEqual(opened, 0, "no window opened")
+        expect(!model.studioCommandStatus.isEmpty && model.studioCommandStatus == model.gradeNotice, "the refusal reaches the Studio status line")
+    }
+
+    @MainActor private static func testNoUntrackedSlotWrites() {
+        let model = sourceModel()
+        var lines: [String] = []
+        model.slotWriteObserverForTesting = { lines.append($0) }
+        model.performMenu(sourceItem(model, "Send to Preview"))
+        model.performMenu(sourceItem(model, "ISO record"))
+        model.performMenu(sourceItem(model, "ISO record"))
+        expect(lines.allSatisfy { !$0.contains("UNTRACKED") }, "no UNTRACKED slot-write line: \(lines)")
+        model.assignSlot(5, kind: "capture", sourceId: "cam-e", name: "Cam E")
+        expect(!lines.isEmpty && lines.allSatisfy { !$0.contains("UNTRACKED") }, "the observer is live and assignments are tracked")
     }
 }

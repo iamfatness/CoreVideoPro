@@ -2940,6 +2940,7 @@ final class AppModel: ObservableObject {
             slotWriteObserverForTesting?(line)
         }
         persistPrefsNow()
+        dropStaleConfirm()   // a renamed or reassigned slot changes a pending Remove sentence
     }
 
     // assignedIds stays the wire-facing derivation (spine/scenes/multiview all
@@ -4229,10 +4230,15 @@ final class AppModel: ObservableObject {
         guard let pending = pendingConfirm else { return }
         if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
             pendingConfirm = nil
-        } else if case .sourceRemoveFromScene(let sceneId, let index) = pending.action,
-                  sceneId == programSceneId || removeLayerSentence(sceneId: sceneId, layerIndex: index) != pending.sentence {
-            // Its scene went on air, or the layer at that index is no longer the one the sentence names.
-            pendingConfirm = nil
+        } else if case .sourceRemoveFromScene(let sceneId, _) = pending.action {
+            // Followed by the layer's id, never its position: gone (or its scene on air) drops the confirm; a
+            // moved or renamed layer keeps it, with the position and the sentence brought up to date.
+            guard sceneId != programSceneId, let layerId = pending.target,
+                  let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
+                                           sentence: now.sentence, action: action, target: layerId)
+            if refreshed != pending { pendingConfirm = refreshed }
         }
     }
     func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
@@ -4240,10 +4246,13 @@ final class AppModel: ObservableObject {
     func confirmPending() {
         guard let pending = pendingConfirm else { return }
         pendingConfirm = nil
-        // A layer removal is by index: it goes only if that index still holds the layer the sentence named.
-        if case .sourceRemoveFromScene(let sceneId, let index) = pending.action,
-           removeLayerSentence(sceneId: sceneId, layerIndex: index) != pending.sentence { return }
-        if let seam = menuDispatchForTesting { seam(pending.action) } else { dispatchMenu(pending.action, window: pending.window) }
+        // A layer removal goes by the id the confirm was asked for, at the position it holds now.
+        var action = pending.action
+        if case .sourceRemoveFromScene(let sceneId, _) = action {
+            guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
+            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+        }
+        if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window) }
     }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused

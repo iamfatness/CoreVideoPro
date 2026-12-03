@@ -18,6 +18,8 @@ struct SourceMenuContext: Equatable {
     var layerIndex: Int?
     var sceneOnProgram = false
     var noSourceReason: String?
+    /// Why Grade… cannot open a window right now (nil: it can).
+    var gradeBlockedReason: String?
 }
 
 enum SourceMenu {
@@ -28,6 +30,7 @@ enum SourceMenu {
     static let assignFirstReason = "Assign a source first"
     static let noAudioReason = "Audio for this source isn't on the mixer yet"
     static let noIsoReason = "This source has no ISO"
+    static let gradeNotReadyReason = "Grade window not ready"
     static let sceneOnProgramReason = "On air: the scene is on Program"
 
     private static func edit(_ c: SourceMenuContext) -> MenuItemModel {
@@ -48,6 +51,12 @@ enum SourceMenu {
         return .on(title, make(slot))
     }
 
+    private static func grade(_ c: SourceMenuContext) -> MenuItemModel {
+        var item = slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) }
+        if item.enabled, let reason = c.gradeBlockedReason { item.enabled = false; item.reason = reason }
+        return item
+    }
+
     private static func audio(_ c: SourceMenuContext) -> MenuItemModel {
         guard let channel = c.audioChannel else { return .off("Audio…", nil, noAudioReason) }
         return .on("Audio…", .edit(EditLink(kind: .audio, id: channel)))
@@ -65,8 +74,7 @@ enum SourceMenu {
     static func items(_ c: SourceMenuContext) -> [MenuItemModel] {
         var out = [edit(c), preview("Send to Preview", c),
                    slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
-                   slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) },
-                   audio(c), iso(c)]
+                   grade(c), audio(c), iso(c)]
         if let sceneId = c.sceneId, let index = c.layerIndex {
             out.append(.separator)
             let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index)
@@ -81,8 +89,7 @@ enum SourceMenu {
     static func tileItems(_ c: SourceMenuContext) -> [MenuItemModel] {
         [preview("Send to Preview (one-up)", c), edit(c), audio(c), .separator,
          slotItem("Rename", c, needsAssigned: true) { .sourceRename(slot: $0) },
-         slotItem("Grade…", c, needsAssigned: true) { .sourceGrade(slot: $0) },
-         iso(c)]
+         grade(c), iso(c)]
     }
 
     /// The strip that carries this source's audio, only when the mixer has it.
@@ -109,7 +116,8 @@ enum SourceMenu {
             isoOn: key.map(model.isoSelectedSourceIds.contains) ?? false,
             audioChannel: channel(model, kind: slot.kind, sourceId: slot.sourceId),
             sceneId: sceneId, layerIndex: layerIndex,
-            sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false)
+            sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false,
+            gradeBlockedReason: model.openSourceGradeWindow == nil ? gradeNotReadyReason : nil)
     }
 
     @MainActor
@@ -120,7 +128,8 @@ enum SourceMenu {
         // A tile no slot holds: it is shown as it is, never matched to a guessed slot.
         let canonical = tile.id.hasPrefix("zoom:") || tile.id.hasPrefix("capture:")
         return SourceMenuContext(sourceId: tile.id, name: tile.label, slot: nil, assigned: true,
-                                 isoAvailable: canonical, isoOn: model.isoSelectedSourceIds.contains(tile.id), audioChannel: nil)
+                                 isoAvailable: canonical, isoOn: model.isoSelectedSourceIds.contains(tile.id), audioChannel: nil,
+                                 gradeBlockedReason: model.openSourceGradeWindow == nil ? gradeNotReadyReason : nil)
     }
 }
 
