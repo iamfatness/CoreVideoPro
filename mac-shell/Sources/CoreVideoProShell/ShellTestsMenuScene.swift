@@ -382,7 +382,8 @@ extension ShellTests {
         // Even a stale action that still reaches the dispatcher is refused by the model, not trusted.
         model.dispatchMenu(.sceneRemove("s3"), window: "main")
         expectEqual(model.scenes.count, 3, "the dispatcher re-checks too")
-        expectEqual(model.studioCommandStatus, "The on-air scene cannot be removed", "with the model's refusal")
+        expectEqual(model.sceneEditMessage, "The on-air scene cannot be removed", "with the model's refusal, on the rail's line")
+        expect(!model.studioCommandStatus.contains("cannot be removed"), "shown once (not also on the Studio line)")
         let fresh = takeModel(FakeTakeCore())
         fresh.performMenu(sceneItem(fresh, "s3", "Remove…"))
         fresh.confirmPending()

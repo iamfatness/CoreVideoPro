@@ -40,7 +40,7 @@ enum SourceMenu {
         guard window == "main" else { return .none }
         switch MenuNotice.line(action: .sourceGrade(slot: 0), origin: .contextMenu, window: window, tab: tab) {
         case .gradeNotice: return .gradeNotice
-        case .studioStatus, .footer: return .studioStatus
+        case .studioStatus, .footer, .sceneEditMessage: return .studioStatus
         }
     }
 
@@ -61,9 +61,8 @@ enum SourceMenu {
     }
 
     private static func preview(_ title: String, _ c: SourceMenuContext) -> MenuItemModel {
-        if c.sourceId == nil { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
-        guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
         guard let key = c.sourceId else { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
+        guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
         return .on(title, .sourcePreview(slot: slot, sourceKey: key))
     }
 
@@ -89,6 +88,7 @@ enum SourceMenu {
         // Checked before the slot rule, as Windows does.
         if !c.isoAvailable { return .off("ISO record", nil, noIsoReason) }
         guard let slot = c.slot else { return .off("ISO record", nil, notOnShowInputReason) }
+        // Stays: ISO-eligible slots always hold a source today, but the action must name one, so a slot without one is dimmed.
         guard let key = c.sourceId else { return .off("ISO record", nil, c.noSourceReason ?? noSourceReason) }
         var item = MenuItemModel.on("ISO record", .sourceIso(slot: slot, sourceKey: key, on: !c.isoOn))
         item.checked = c.isoOn

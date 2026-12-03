@@ -597,7 +597,7 @@ extension ShellTests {
                          "Program selected locally; Take was not sent because the media core is offline.",
                          "Shot Layout Take is awaiting confirmation. Retry Take to check the same operation.",
                          "Take unavailable - Preview is already on Program.",
-                         "Media core did not acknowledge FTB.", AppModel.ftbOffline,
+                         AppModel.ftbNotConfirmed, AppModel.ftbOffline,
                          "The core could not confirm the Take. Cue the Shot Layout again.",
                          "Mic audio sync not applied: x", "Choose an audio processing target first"]
         for status in important {

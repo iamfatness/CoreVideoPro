@@ -251,6 +251,9 @@ enum MenuBarModel {
 extension AppModel {
     static let ftbOffline = "Fade to black is unavailable: the engine is offline."
     static let ftbInFlight = "A fade to black is already in progress."
+    static let ftbUnsupported = "This engine does not support Fade to black."
+    static let ftbNotConfirmed = "The engine did not confirm Fade to black."
+    static let ftbFailedPrefix = "Fade to black is unavailable: "
     static let takeRunning = "A Take is already running."
     static let takeLayoutPreparing = "The graphics layout is still being prepared."
     static let takeNothingCued = "Nothing is cued on Preview."

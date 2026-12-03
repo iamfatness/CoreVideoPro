@@ -66,6 +66,9 @@ enum MenuNoticeLine: Equatable {
     case studioStatus
     /// `gradeNotice`: drawn in the source inspector's grade section on the Sources tab.
     case gradeNotice
+    /// `sceneEditMessage`: drawn by the scene rail (Studio tab) and the Scenes tab. `deleteScene` writes its own
+    /// refusal there, so a Remove refused on those tabs is shown once, on that line.
+    case sceneEditMessage
 }
 
 enum MenuNotice {
@@ -74,6 +77,7 @@ enum MenuNotice {
     /// the line that tab draws: the Studio status line on Studio; the grade notice for Grade… on Sources;
     /// otherwise the footer. A right-click menu in a pop-out uses the footer (the pop-outs draw no status line).
     static func line(action: MenuAction, origin: MenuOrigin, window: String, tab: StudioTab) -> MenuNoticeLine {
+        if case .sceneRemove = action, window == "main", tab == .studio || tab == .scenes { return .sceneEditMessage }
         guard origin == .contextMenu, window == "main" else { return .footer }
         switch tab {
         case .studio: return .studioStatus
@@ -88,7 +92,7 @@ enum MenuNotice {
 @MainActor
 extension AppModel {
     static let sceneQueueFailure = "That scene could not be queued on Preview, so nothing was taken."
-    static let takeNotConfirmed = "Take was not confirmed by the media core."
+    static let takeNotConfirmed = "Take was not confirmed by the engine."
 
     /// A dimmed item or one without an action does nothing. An item that removes asks first,
     /// in the window it was opened in; everything else dispatches at once.
@@ -111,6 +115,7 @@ extension AppModel {
         switch MenuNotice.line(action: action, origin: origin, window: window, tab: selectedTab) {
         case .studioStatus: studioCommandStatus = text
         case .gradeNotice: gradeNotice = text
+        case .sceneEditMessage: sceneEditMessage = text
         case .footer:
             guard MenuRefusalNotice.mayReplace(takeStatus, lastNotice: menuRefusalText) else { return }
             takeStatus = text

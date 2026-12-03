@@ -3367,11 +3367,11 @@ enum ShellTests {
         let core = FakeFtbCore()
         core.pollSnapshot = ["recording": [:]]
         let model = ftbModel(core)
-        expectEqual(runFtb(model).result, .failed("This media core does not support Fade to Black."),
+        expectEqual(runFtb(model).result, .failed("This engine does not support Fade to black."),
                     "no observation: rejected rather than implying success")
         expect(core.commands.isEmpty, "no command sent to an older core")
         core.pollSnapshot = ["programBlackout": "yes"]
-        expectEqual(runFtb(model).result, .failed("This media core does not support Fade to Black."),
+        expectEqual(runFtb(model).result, .failed("This engine does not support Fade to black."),
                     "non-bool observation rejected")
         expect(core.commands.isEmpty, "still nothing sent")
     }
@@ -3381,18 +3381,18 @@ enum ShellTests {
         let core = FakeFtbCore()
         core.commandSnapshot = ["programBlackout": false, "programBlackoutOpacity": 0.0]
         let model = ftbModel(core)
-        expectEqual(runFtb(model).result, .failed("Media core did not acknowledge FTB."),
+        expectEqual(runFtb(model).result, .failed("The engine did not confirm Fade to black."),
                     "an echo that disagrees with the target is not success")
         expect(!model.programBlackout, "state follows the snapshot, not the intent")
         core.commandSnapshot = [:]   // missing observation also fails
-        expectEqual(runFtb(model).result, .failed("Media core did not acknowledge FTB."),
+        expectEqual(runFtb(model).result, .failed("The engine did not confirm Fade to black."),
                     "missing echo fails")
         core.commandSnapshot = nil
         core.failure = "boom"
         let failed = runFtb(model)
         guard case .failed(let why)? = failed.result else { expect(false, "request failure surfaced"); return }
-        expect(why.hasPrefix("FTB unavailable: "), "failure is worded like Windows: \(why)")
-        expect(model.takeStatus.hasPrefix("FTB unavailable: "), "status shows it")
+        expect(why.hasPrefix("Fade to black is unavailable: "), "failure says Fade to black in full (Mac wording): \(why)")
+        expect(model.takeStatus.hasPrefix("Fade to black is unavailable: "), "status shows it")
         core.failure = nil
         expectEqual(runFtb(model).result, .success, "in-flight flag cleared after a failure")
     }
@@ -3624,7 +3624,7 @@ enum ShellTests {
         old.pollSnapshot = [:]
         let om = ftbModel(old)
         _ = runFtb(om)
-        expectEqual(om.takeStatus, "This media core does not support Fade to Black.", "unsupported status")
+        expectEqual(om.takeStatus, "This engine does not support Fade to black.", "unsupported status")
     }
 
     /// Final-review IMPORTANT 7: Cmd-Q with the main window closed must still

@@ -4759,7 +4759,7 @@ final class AppModel: ObservableObject {
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": [JSONObject](),
             ])
             guard let current = Self.strictBool((polled["snapshot"] as? JSONObject)?["programBlackout"]) else {
-                return .failed("This media core does not support Fade to Black.")
+                return .failed(Self.ftbUnsupported)
             }
             let target = enabled ?? !current
             let response = try await outputRequest([
@@ -4769,12 +4769,12 @@ final class AppModel: ObservableObject {
             let snapshot = response["snapshot"] as? JSONObject ?? [:]
             applySnapshot(snapshot)
             guard Self.strictBool(snapshot["programBlackout"]) == target else {
-                return .failed("Media core did not acknowledge FTB.")
+                return .failed(Self.ftbNotConfirmed)
             }
             takeStatus = target ? TakeStatusText.ftbFading : TakeStatusText.ftbRestoring
             return .success
         } catch {
-            return .failed("FTB unavailable: \(error.localizedDescription)")
+            return .failed(Self.ftbFailedPrefix + error.localizedDescription)
         }
     }
 

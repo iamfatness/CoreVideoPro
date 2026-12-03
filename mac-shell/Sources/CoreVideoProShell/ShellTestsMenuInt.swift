@@ -23,6 +23,7 @@ extension ShellTests {
             ("menu-int/review-rename-and-confirm-one-at-a-time", testRenameAndConfirmExclusive),
             ("menu-int/review-operator-sentences", testReviewOperatorSentences),
             ("menu-int/review-remove-refused-during-a-take", testRemoveRefusedDuringTake),
+            ("menu-int/review-scene-remove-refusal-shown-once", testSceneRemoveRefusalShownOnce),
         ]
     }
 
@@ -492,6 +493,17 @@ extension ShellTests {
         expectEqual(AppModel.takeRunning, "A Take is already running.", "in flight")
         expectEqual(AppModel.ftbOffline, "Fade to black is unavailable: the engine is offline.", "no FTB, no media core")
         expectEqual(AppModel.ftbInFlight, "A fade to black is already in progress.", "plain")
+        expectEqual(AppModel.ftbUnsupported, "This engine does not support Fade to black.", "plain")
+        expectEqual(AppModel.ftbNotConfirmed, "The engine did not confirm Fade to black.", "plain")
+        expectEqual(AppModel.ftbFailedPrefix, "Fade to black is unavailable: ", "plain")
+        expectEqual(AppModel.takeNotConfirmed, "Take was not confirmed by the engine.", "plain")
+        for file in ["MenuDispatch.swift", "MenuBarModel.swift", "SourceMenu.swift", "AudioStripMenu.swift", "SceneMenu.swift"] {
+            let quoted = (sourceFile(file) ?? "").components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .flatMap { $0.components(separatedBy: "\"").enumerated().filter { $0.offset % 2 == 1 }.map(\.element) }
+            for text in quoted where text.contains("media core") || text.contains("FTB") {
+                expect(false, "\(file): operator text says \"\(text)\"")
+            }
+        }
         expect(SourceMenu.gradeNotReadyReason.contains("then choose Grade… again"), "Grade not ready gives the next step")
         expectEqual(MenuBarModel.selectSceneFirst, "Cue a scene to Preview first.", "Scene menu with nothing cued")
         expectEqual(TakeStatusText.menuChooseAgain("Take"), "Take was not run. Choose it again.", "unclassifiable, already on Studio")
@@ -518,5 +530,23 @@ extension ShellTests {
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
         expectEqual(model.sceneRemovalRefusal("s3"), nil, "allowed again after the Take")
+    }
+
+    @MainActor
+    private static func testSceneRemoveRefusalShownOnce() {
+        for tab in [StudioTab.scenes, .studio] {
+            for origin in [MenuOrigin.contextMenu, .menuBar] {
+                let model = sceneEditModel()
+                model.selectedTab = tab
+                model.dispatchMenu(.sceneRemove(model.programSceneId), window: "main", origin: origin)
+                expectEqual(model.sceneEditMessage, AppModel.sceneOnAirRefusal, "\(tab) \(origin): on the line that tab draws")
+                expectEqual(model.takeStatus, "", "\(tab) \(origin): not also on the footer")
+                expectEqual(model.studioCommandStatus, "", "\(tab) \(origin): nor the Studio line")
+            }
+        }
+        let audio = sceneEditModel()
+        audio.selectedTab = .audio
+        audio.dispatchMenu(.sceneRemove(audio.programSceneId), window: "main", origin: .menuBar)
+        expectEqual(audio.takeStatus, AppModel.sceneOnAirRefusal, "from another tab, the menu bar's refusal is on the footer")
     }
 }
