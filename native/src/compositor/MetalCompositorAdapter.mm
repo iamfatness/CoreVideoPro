@@ -219,7 +219,7 @@ class MetalCompositor final : public ICompositor {
       config.height = height;
       config.generation = generation;
       made = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
-      if (made) made->shareHostSleepLogKey(hostSleepLogKey_);  // one host-sleep line per sleep, not per generation
+      if (made) made->shareLogKeys(logKeys_);  // one host-sleep line per sleep, not per generation
     }
     {
       ProgramBufferLock guard(bufferMutex_);
@@ -809,7 +809,7 @@ class MetalCompositor final : public ICompositor {
       std::lock_guard<std::mutex> createGuard(createMutex_);
       if (shutdownBegun_) return;  // never create a generation nobody will use
       made = compositor::MetalProgramBuffer::create(device_, config, std::move(waiter), error);
-      if (made) made->shareHostSleepLogKey(hostSleepLogKey_);
+      if (made) made->shareLogKeys(logKeys_);
     }
     {
       std::lock_guard<std::mutex> guard(preparedMutex_);
@@ -2917,8 +2917,9 @@ class MetalCompositor final : public ICompositor {
   // bufferMutex_: the retired generations' miss reasons (Task 7 reports them).
   std::array<std::uint64_t, static_cast<std::size_t>(core::ProgramMissReason::Count)> retiredMisses_{};
   core::WakeLatenessStats retiredWake_;  // bufferMutex_: wake lateness of every retired generation
-  // Shared by every generation (set at creation, before its thread logs).
-  const std::shared_ptr<std::atomic<std::int64_t>> hostSleepLogKey_ = compositor::MetalProgramBuffer::makeHostSleepLogKey();
+  // Shared by every generation (set at creation, before its thread logs): one
+  // host-sleep line per sleep and one refused-policy line per process.
+  const std::shared_ptr<compositor::MetalProgramBuffer::LogKeys> logKeys_ = compositor::MetalProgramBuffer::makeLogKeys();
   std::vector<std::shared_ptr<compositor::MetalProgramBuffer>> retiredProgramBuffers_;  // startup re-prepare only
   // Resize (render thread unless noted).
   bool resizePending_ = false;

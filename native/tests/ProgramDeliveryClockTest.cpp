@@ -88,6 +88,22 @@ TEST(ProgramDeliveryClock, SleepDetectorConvertsTicksAndFiresOncePerSleep) {
   EXPECT_EQ(d.lastJumpNs(), 1'000'000) << "a non-firing call keeps the last jump";
 }
 
+// Review fixes 2: a stale (pre-sleep) sample observed after the sleep was
+// already seen (beginStop on one thread, the delivery loop on another) must not
+// move the stored gap backwards, or the next current sample fires the same
+// sleep again.
+TEST(ProgramDeliveryClock, SleepDetectorNeverMovesItsGapBackwards) {
+  SleepDiscontinuityDetector d;
+  EXPECT_FALSE(d.observe(1'000, 1'000, {1, 1}));
+  EXPECT_TRUE(d.observe(2'000, 2'000 + 5'000'000'000, {1, 1}));
+  EXPECT_EQ(d.lastJumpNs(), 5'000'000'000);
+  EXPECT_FALSE(d.observe(1'500, 1'500, {1, 1})) << "a stale pre-sleep sample is not a sleep";
+  EXPECT_EQ(d.gapNs(), 5'000'000'000) << "the stored gap moved backwards";
+  EXPECT_FALSE(d.observe(3'000, 3'000 + 5'000'000'000, {1, 1})) << "the same sleep fired twice";
+  EXPECT_TRUE(d.observe(4'000, 4'000 + 7'000'000'000, {1, 1})) << "a real later sleep still fires";
+  EXPECT_EQ(d.lastJumpNs(), 2'000'000'000);
+}
+
 TEST(ProgramDeliveryClock, WakeLatenessStatsUseBucketUpperBoundsAndExactMax) {
   WakeLatenessStats s;
   for (int i = 0; i < 98; ++i) s.record(100'000);

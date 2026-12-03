@@ -103,6 +103,10 @@ class SleepDiscontinuityDetector {
     const std::int64_t gapNs = gapOf(absoluteTicks, continuousTicks, tb);
     const bool primed = primed_;
     const std::int64_t previous = gapNs_;
+    // The gap never decreases while awake; a smaller one is a stale sample
+    // (taken before a sleep another caller already observed). Ignore it, or
+    // the next current sample would fire the same sleep again.
+    if (primed && gapNs < previous) return false;
     primed_ = true;
     gapNs_ = gapNs;
     if (!primed || gapNs - previous < kMinJumpNs) return false;  // gap >= 0 and previous >= 0: no overflow

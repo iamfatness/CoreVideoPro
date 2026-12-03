@@ -956,14 +956,18 @@ TEST(MetalProgramBuffer, AGenerationStoppedAfterAHostSleepHandsItsSleptSlotsOnAs
   b.clock->advanceTo(d0 + 1'000'000'000);
   b.buffer->inheritFromPredecessor(*first, anchor, lost.data(), lostCount, a.buffer->deliverySequenceEnd(), from, to);
   ASSERT_TRUE(eventually([&] { return b.buffer->scheduleCounters().underruns >= 60; }));
-  const auto db = b.buffer->diagnostics();
+  // Production path only: the adapter reads every generation with
+  // diagnosticsQuiet() (no logging) and the retirer runs finishStop() on the
+  // retiring one. Only A observed the sleep, so A's finishStop must log it.
+  const auto db = b.buffer->diagnosticsQuiet();
   EXPECT_EQ(db.missHostSleep, 60u) << "slots 1..60, whose deadlines fell inside the sleep";
   EXPECT_EQ(db.missNeverProduced, 0u);
   EXPECT_EQ(db.missGenerationChange, 0u) << "slots 1 and 2 were lost to the stop, but inside the sleep";
   EXPECT_EQ(db.underruns, 60u);
   a.clock->open();
   a.buffer->finishStop();
-  const auto da = a.buffer->diagnostics();
+  EXPECT_EQ(hostSleepLines(*a.buffer), 1) << "the retiring generation's host-sleep line was dropped";
+  const auto da = a.buffer->diagnosticsQuiet();
   EXPECT_EQ(da.underruns, 0u) << "the stopped generation counts nothing: the sleep is counted once";
   EXPECT_EQ(da.missHostSleep + db.missHostSleep, 60u);
   EXPECT_EQ(hostSleepLines(*a.buffer) + hostSleepLines(*b.buffer), 1);
@@ -977,9 +981,9 @@ TEST(MetalProgramBuffer, AGenerationStoppedAfterAHostSleepHandsItsSleptSlotsOnAs
 TEST(MetalProgramBuffer, TwoGenerationsSeeingOneSleepLogItOnce) {
   Rig a, b;
   if (!makeManualRig(a) || !makeManualRig(b)) return;
-  const auto key = MetalProgramBuffer::makeHostSleepLogKey();
-  a.buffer->shareHostSleepLogKey(key);
-  b.buffer->shareHostSleepLogKey(key);
+  const auto keys = MetalProgramBuffer::makeLogKeys();
+  a.buffer->shareLogKeys(keys);
+  b.buffer->shareLogKeys(keys);
   for (Rig* r : {&a, &b}) {
     r->clock->enableHostClocks();
     const auto s0 = r->clock->waitsStarted();
@@ -1024,6 +1028,60 @@ TEST(MetalProgramBuffer, ARefusedRealtimePolicyIsLoggedOnceOffTheDeliveryThread)
   EXPECT_EQ(lines, 1);
   EXPECT_NE(MetalProgramBufferTestAccess::lastLogThread(*rig.buffer), threadId);
   rig.buffer->stop();
+}
+
+// Review fixes 2: the shared key is monotonic. A generation that flushes an
+// OLDER sleep after a newer one was already logged prints nothing.
+TEST(MetalProgramBuffer, ALateFlushOfAnOlderSleepDoesNotPrint) {
+  Rig a, b;
+  if (!makeManualRig(a) || !makeManualRig(b)) return;
+  const auto keys = MetalProgramBuffer::makeLogKeys();
+  a.buffer->shareLogKeys(keys);
+  b.buffer->shareLogKeys(keys);
+  for (Rig* r : {&a, &b}) {
+    r->clock->enableHostClocks();
+    const auto s0 = r->clock->waitsStarted();
+    ASSERT_TRUE(eventually([&] { return r->clock->waitsStarted() >= s0 + 2; }));
+  }
+  const auto observed = [](Rig& r, std::uint64_t n) {
+    return eventually([&] { return MetalProgramBufferTestAccess::hostSleepsObserved(*r.buffer) >= n; });
+  };
+  a.clock->hostSleep(1'000'000'000);  // A sees the first sleep only, and does not flush yet
+  b.clock->hostSleep(1'000'000'000);
+  ASSERT_TRUE(observed(a, 1));
+  ASSERT_TRUE(observed(b, 1));
+  b.clock->hostSleep(2'000'000'000);  // B also sees a second, later sleep
+  ASSERT_TRUE(observed(b, 2));
+  (void)b.buffer->diagnostics();      // B logs (both its sleeps, one line)
+  ASSERT_EQ(hostSleepLines(*b.buffer), 1);
+  (void)a.buffer->diagnostics();      // A's late flush of the older sleep
+  EXPECT_EQ(hostSleepLines(*a.buffer), 0) << "an older sleep was logged after a newer one";
+  a.buffer->stop();
+  b.buffer->stop();
+}
+
+// Review fixes 2: a refused-policy line still pending when a generation
+// retires is logged by finishStop() (the production retire path), and one
+// Program logs it once, not once per generation.
+TEST(MetalProgramBuffer, ARefusedPolicyIsLoggedAtRetireAndOncePerProgram) {
+  Rig a, b;
+  if (!makeManualRig(a) || !makeManualRig(b)) return;
+  const auto keys = MetalProgramBuffer::makeLogKeys();
+  a.buffer->shareLogKeys(keys);
+  b.buffer->shareLogKeys(keys);
+  a.clock->setRealtimePolicyRefused(46);
+  b.clock->setRealtimePolicyRefused(46);
+  a.buffer->stop();  // never polled: only the retire path can log it
+  const auto lines = [](MetalProgramBuffer& buffer) {
+    int n = 0;
+    for (const auto& line : MetalProgramBufferTestAccess::logLines(buffer))
+      if (line.rfind("[program-buffer] realtime-policy", 0) == 0) ++n;
+    return n;
+  };
+  EXPECT_EQ(lines(*a.buffer), 1) << "the retiring generation's refused-policy line was dropped";
+  (void)b.buffer->diagnostics();
+  b.buffer->stop();
+  EXPECT_EQ(lines(*a.buffer) + lines(*b.buffer), 1) << "logged once per generation, not once per Program";
 }
 
 // MEASUREMENT HARNESS (run by hand, engine-free): the real buffer on the

@@ -86,6 +86,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -164,10 +165,17 @@ class MetalProgramBuffer {
   // The host-sleep window this buffer's schedule still has pending (not yet
   // reached by a decide), e.g. one observed by beginStop(). False if none.
   bool hostSleepWindow(std::int64_t& fromNs, std::int64_t& toNs) const;
-  // One host-sleep log key per Program (the adapter shares one across its
-  // generations): a sleep two generations both observe is logged once.
-  static std::shared_ptr<std::atomic<std::int64_t>> makeHostSleepLogKey();
-  void shareHostSleepLogKey(std::shared_ptr<std::atomic<std::int64_t>> key);
+  // One set of log keys per Program: the adapter (one per core process)
+  // shares one across all its generations, so a sleep two generations both
+  // observe is logged once, an older sleep flushed after a newer one is not
+  // logged at all, and a refused policy is logged once. A standalone buffer
+  // has its own. Set before the buffer is used.
+  struct LogKeys {
+    std::atomic<std::int64_t> lastSleepGapNs{std::numeric_limits<std::int64_t>::min()};  // monotonic
+    std::atomic<bool> policyRefusalLogged{false};
+  };
+  static std::shared_ptr<LogKeys> makeLogKeys();
+  void shareLogKeys(std::shared_ptr<LogKeys> keys);
   // After beginStop(): the slots this buffer will never decide but had a stake in.
   std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
   // After finishStop(): the command buffers it gave up waiting for (0 if none).

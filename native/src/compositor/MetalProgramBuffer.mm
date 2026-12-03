@@ -187,11 +187,19 @@ struct MetalProgramBuffer::Shared {
 
   // Any thread except the delivery thread: one line if the waiter's
   // time-constraint policy was refused.
+  // Once per Program (the adapter's shared keys: once per process), not once
+  // per generation.
   void flushPolicyLog() {
     if (policyLogged.load(std::memory_order_acquire)) return;
     int code = 0;
     if (!clock->realtimePolicyRefused(code) || policyLogged.exchange(true)) return;
+    if (logKeysNow()->policyRefusalLogged.exchange(true, std::memory_order_acq_rel)) return;
     emit("[program-buffer] realtime-policy refused kern_return=" + std::to_string(code));
+  }
+
+  std::shared_ptr<MetalProgramBuffer::LogKeys> logKeysNow() {
+    std::lock_guard<std::mutex> guard(logMutex);
+    return logKeys;
   }
 
   // ---- command buffers committed with a handler that has not run yet ----
@@ -208,8 +216,7 @@ struct MetalProgramBuffer::Shared {
   std::vector<std::string> logLines;  // test observation, bounded
   // The post-sleep gap of the last host sleep logged by any generation sharing
   // this key (MetalProgramBuffer::shareHostSleepLogKey). Guarded by logMutex.
-  std::shared_ptr<std::atomic<std::int64_t>> hostSleepLogKey =
-      std::make_shared<std::atomic<std::int64_t>>(kNoSleepLogged);
+  std::shared_ptr<MetalProgramBuffer::LogKeys> logKeys = std::make_shared<MetalProgramBuffer::LogKeys>();
   std::thread::id lastLogThread;
 
   void emit(const std::string& line) {
@@ -238,13 +245,16 @@ struct MetalProgramBuffer::Shared {
     if (events == 0) return;  // another thread logged it first
     {
       // Once per sleep, not once per generation: another generation of this
-      // Program that observed the same sleep saw the same post-sleep gap.
-      std::lock_guard<std::mutex> guard(logMutex);
-      const std::int64_t last = hostSleepLogKey->load(std::memory_order_relaxed);
-      if (last != kNoSleepLogged && last - gapNs < core::SleepDiscontinuityDetector::kMinJumpNs &&
-          gapNs - last < core::SleepDiscontinuityDetector::kMinJumpNs)
-        return;
-      hostSleepLogKey->store(gapNs, std::memory_order_relaxed);
+      // Program that observed the same sleep saw the same post-sleep gap. The
+      // key only moves forward (compare-exchange), so two generations flushing
+      // at once log once, and an older sleep flushed after a newer one was
+      // logged prints nothing. Gaps are >= 0, so the subtraction cannot overflow.
+      const std::shared_ptr<MetalProgramBuffer::LogKeys> keys = logKeysNow();
+      std::int64_t last = keys->lastSleepGapNs.load(std::memory_order_acquire);
+      for (;;) {
+        if (last != kNoSleepLogged && gapNs - last < core::SleepDiscontinuityDetector::kMinJumpNs) return;
+        if (keys->lastSleepGapNs.compare_exchange_weak(last, gapNs, std::memory_order_acq_rel)) break;
+      }
     }
     char line[160];
     std::snprintf(line, sizeof(line), "[program-buffer] host-sleep slept_ns=%lld slots=%lld outcome=%s",
@@ -570,14 +580,12 @@ bool MetalProgramBuffer::hostSleepWindow(std::int64_t& fromNs, std::int64_t& toN
   return shared_->schedule.pendingHostSleep(fromNs, toNs);
 }
 
-std::shared_ptr<std::atomic<std::int64_t>> MetalProgramBuffer::makeHostSleepLogKey() {
-  return std::make_shared<std::atomic<std::int64_t>>(kNoSleepLogged);
-}
+std::shared_ptr<MetalProgramBuffer::LogKeys> MetalProgramBuffer::makeLogKeys() { return std::make_shared<LogKeys>(); }
 
-void MetalProgramBuffer::shareHostSleepLogKey(std::shared_ptr<std::atomic<std::int64_t>> key) {
-  if (!key) return;
+void MetalProgramBuffer::shareLogKeys(std::shared_ptr<LogKeys> keys) {
+  if (!keys) return;
   std::lock_guard<std::mutex> guard(shared_->logMutex);
-  shared_->hostSleepLogKey = std::move(key);
+  shared_->logKeys = std::move(keys);
 }
 
 void MetalProgramBuffer::inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs,
@@ -946,6 +954,11 @@ void MetalProgramBuffer::finishStop() {
     s.stopFinished = true;
   }
   s.flushFailureLog();
+  // The retirer is the last non-delivery thread a retiring generation sees
+  // (the adapter reads it only with diagnosticsQuiet()): a sleep only it
+  // observed (in beginStop) and a refused policy are logged here or never.
+  s.flushHostSleepLog();
+  s.flushPolicyLog();
   if (quarantined > 0) s.emit("[program-buffer] stop quarantined=" + std::to_string(quarantined));
   s.stopReturned.store(true, std::memory_order_release);
 }
