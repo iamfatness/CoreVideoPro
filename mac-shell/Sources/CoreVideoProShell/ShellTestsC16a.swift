@@ -17,6 +17,9 @@ extension ShellTests {
             ("c16a-sync/only-live-zoom-guests", testSyncOnlyGuests),
             ("c16a-sync/wire-and-model-hooks", testSyncWireAndHooks),
             ("c16a-sync/popover-copy-and-slider-direction", testLipSyncCopy),
+            ("c16a-sync/buttons-agree-with-slider", testLipSyncButtonsAgreeWithSlider),
+            ("c16a-sync/stale-old-core-snapshot-ignored", testSyncStaleSnapshotAfterNewCore),
+            ("c16a-sync/popover-closes-when-ineligible", testLipSyncPopoverClosesWhenIneligible),
         ]
     }
 
@@ -31,7 +34,7 @@ extension ShellTests {
         var live = true
         var guests: Set<String> = ["101", "202"]
         var holdFirst = false
-        private var revision: Int64 = 0
+        var revision: Int64 = 0
         private var held: CheckedContinuation<Void, Never>?
         private(set) var heldWaiting = false
         lazy var controller = GuestAvSyncController(
@@ -89,9 +92,10 @@ extension ShellTests {
         f.perGuestIso = true
         c.applySnapshot(revision: 1, settings: [("101", -70)])
         expectEqual(c.offsetMs, -70, "snapshot repairs")
-        c.nudge(10); settle(f, "nudge")      // ack revision 1... the fake counts from 1
+        f.revision = 1                        // the next reply is revision 2
+        c.nudge(10); settle(f, "nudge")
         expectEqual(c.offsetMs, -60, "nudge from the snapshot value")
-        c.applySnapshot(revision: 0, settings: [("101", -70)])
+        c.applySnapshot(revision: 1, settings: [("101", -70)])
         expectEqual(c.offsetMs, -60, "an older snapshot is ignored")
         c.applySnapshot(revision: 3, settings: [])
         expectEqual(c.offsetMs, 0, "a rejoin clears the trim")
@@ -216,5 +220,59 @@ extension ShellTests {
         expectEqual(GuestLipSyncCopy.targetMs(sliderValue: -43), 40, "snaps to the 10 ms step")
         expectEqual(GuestLipSyncCopy.targetMs(sliderValue: 999), -200, "clamped")
         expectEqual(GuestLipSyncCopy.footnote, "Cleared when the guest rejoins.", "footnote")
+    }
+
+    @MainActor
+    private static func testLipSyncButtonsAgreeWithSlider() {
+        // Left button: the thumb goes left (audio later). Right: right (video later).
+        let left = GuestLipSyncCopy.buttonDeltaMs(.left), right = GuestLipSyncCopy.buttonDeltaMs(.right)
+        expect(GuestLipSyncCopy.sliderValue(targetMs: left) < 0, "the left button moves the thumb left")
+        expect(GuestLipSyncCopy.sliderValue(targetMs: right) > 0, "the right button moves the thumb right")
+        expectEqual(GuestLipSyncCopy.buttonAccessibilityLabel(.left), "Audio later 10 ms", "left label")
+        expectEqual(GuestLipSyncCopy.buttonAccessibilityLabel(.right), "Video later 10 ms", "right label")
+        let f = SyncFixture(), c = f.controller
+        c.nudge(left); settle(f, "left")
+        expectEqual(c.offsetMs, 10, "left delays the audio")
+        expect(c.label.contains("Audio +10 ms"), "label agrees")
+        c.nudge(right); c.nudge(right); settle(f, "right")
+        expectEqual(c.offsetMs, -10, "right delays the video")
+        expect(GuestLipSyncCopy.sliderValue(targetMs: c.targetMs) > 0, "and the thumb sits right of centre")
+    }
+
+    @MainActor
+    private static func testSyncStaleSnapshotAfterNewCore() {
+        let model = AppModel()
+        var revision: Int64 = 0
+        model.guestAvSyncSendForTesting = { _, ms in revision += 1; return GuestAvSyncAck(offsetMs: ms, revision: revision) }
+        model.meetingState = "in_meeting"
+        model.zoomAudioSourceIds = ["101"]
+        model.refreshStrips()
+        model.selectAudioStrip("101")
+        let oldSeq = model.issueSnapshotRequest()      // a poll sent to the OLD core
+        model.onConnected()                            // the core respawned
+        model.applySnapshotForTesting(["zoomGuestAvSyncRevision": 9,
+            "zoomGuestAvSync": [["participantId": "101", "offsetMs": 60] as JSONObject]], requestSeq: oldSeq)
+        expectEqual(model.guestAvSync.offsetMs, 0, "the old core's late snapshot is ignored")
+        let newSeq = model.issueSnapshotRequest()
+        model.applySnapshotForTesting(["zoomGuestAvSyncRevision": 0,
+            "zoomGuestAvSync": [["participantId": "101", "offsetMs": 20] as JSONObject]], requestSeq: newSeq)
+        expectEqual(model.guestAvSync.offsetMs, 20, "the new core's revision 0 is adopted, not masked")
+    }
+
+    @MainActor
+    private static func testLipSyncPopoverClosesWhenIneligible() {
+        let model = AppModel()
+        model.meetingState = "in_meeting"
+        model.zoomAudioSourceIds = ["101"]
+        model.refreshStrips()
+        model.selectAudioStrip("101")
+        model.guestLipSyncPopoverOpen = true
+        model.setZoomAudioMode(.programMix)
+        expect(!model.guestLipSyncPopoverOpen, "program mix closes the popover")
+        model.setZoomAudioMode(.perGuestIso)
+        expect(!model.guestLipSyncPopoverOpen, "and it does not reopen by itself")
+        model.guestLipSyncPopoverOpen = true
+        model.applyZoomForTesting(["meetingState": "ended"])
+        expect(!model.guestLipSyncPopoverOpen, "the meeting ending closes it")
     }
 }

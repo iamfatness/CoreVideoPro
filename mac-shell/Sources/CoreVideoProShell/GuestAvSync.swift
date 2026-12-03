@@ -87,7 +87,10 @@ final class GuestAvSyncController: ObservableObject {
         return "Positive delays this guest's audio. Negative delays this guest's video."
     }
 
-    func refresh() { objectWillChange.send() }
+    /// Called after every refresh; the model closes the popover if the guest went ineligible.
+    var onRefresh: (() -> Void)?
+
+    func refresh() { objectWillChange.send(); onRefresh?() }
 
     func nudge(_ deltaMs: Int) {
         guard canAdjust, let id = selectedZoomId else { return }
@@ -185,6 +188,19 @@ enum GuestLipSyncCopy {
         return ms
     }
 
+    enum Side { case left, right }
+
+    /// The popover's step buttons are labelled by DIRECTION and agree with the
+    /// slider and the arrow keys: left = thumb left = audio later (+10 ms),
+    /// right = thumb right = video later (-10 ms).
+    static func buttonDeltaMs(_ side: Side) -> Int {
+        side == .left ? GuestAvSyncPolicy.stepMs : -GuestAvSyncPolicy.stepMs
+    }
+    static func buttonTitle(_ side: Side) -> String { side == .left ? "\u{2039} 10" : "10 \u{203A}" }
+    static func buttonAccessibilityLabel(_ side: Side) -> String {
+        side == .left ? "Audio later 10 ms" : "Video later 10 ms"
+    }
+
     /// "+40 ms", "0 ms", "−40 ms" (U+2212, as the mockup).
     static func valueText(targetMs: Int) -> String {
         targetMs > 0 ? "+\(targetMs) ms" : targetMs < 0 ? "\u{2212}\(-targetMs) ms" : "0 ms"
@@ -208,6 +224,7 @@ struct GuestLipSyncButton: View {
         .disabled(!sync.canAdjust)
         .help(sync.explanation)
         .accessibilityLabel("Guest lip sync, \(sync.label)")
+        .onChange(of: sync.canAdjust) { _ in sync.refresh() }
         .popover(isPresented: Binding(
             get: { model.guestLipSyncPopoverOpen && sync.canAdjust },
             set: { model.guestLipSyncPopoverOpen = $0 }), arrowEdge: .trailing) {
@@ -240,12 +257,13 @@ struct GuestLipSyncPopover: View {
             }
             .font(.grotesk(10)).foregroundStyle(Studio.secondary)
             HStack(spacing: 8) {
-                // The left end is audio later: the left button adds delay to audio.
-                Button("\u{2212}10") { sync.nudge(-GuestAvSyncPolicy.stepMs) }
+                Button(GuestLipSyncCopy.buttonTitle(.left)) { sync.nudge(GuestLipSyncCopy.buttonDeltaMs(.left)) }
+                    .accessibilityLabel(GuestLipSyncCopy.buttonAccessibilityLabel(.left))
                 Text(GuestLipSyncCopy.valueText(targetMs: sync.targetMs))
                     .font(.plexMono(13, .bold)).foregroundStyle(Studio.textPrimary)
                     .frame(maxWidth: .infinity)
-                Button("+10") { sync.nudge(GuestAvSyncPolicy.stepMs) }
+                Button(GuestLipSyncCopy.buttonTitle(.right)) { sync.nudge(GuestLipSyncCopy.buttonDeltaMs(.right)) }
+                    .accessibilityLabel(GuestLipSyncCopy.buttonAccessibilityLabel(.right))
             }
             .buttonStyle(GhostButtonStyle())
             .controlSize(.small)
@@ -269,8 +287,8 @@ struct GuestLipSyncPopover: View {
         .focusable()
         .onMoveCommand { direction in
             switch direction {
-            case .left: sync.nudge(GuestAvSyncPolicy.stepMs)    // toward "Audio later"
-            case .right: sync.nudge(-GuestAvSyncPolicy.stepMs)  // toward "Video later"
+            case .left: sync.nudge(GuestLipSyncCopy.buttonDeltaMs(.left))
+            case .right: sync.nudge(GuestLipSyncCopy.buttonDeltaMs(.right))
             default: break
             }
         }
