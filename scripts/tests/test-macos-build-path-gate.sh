@@ -119,6 +119,6 @@ check "and self-checks the shell it built before signing" 'grep -q "build-macos-
 check "the Swift release flags are defined in exactly one script" '[ "$(grep -rl "DCOREVIDEO_RELEASE" scripts --include=*.sh | grep -v /tests/ | wc -l | tr -d " ")" = 1 ]'
 check "CI builds and verifies the shipped configuration" 'grep -q "build-macos-shell-release-config.sh .*--verify" .github/workflows/ci.yml'
 check "the C/C++/ObjC release configures get -ffile-prefix-map" '[ "$(grep -c "ffile-prefix-map" "$R")" -ge 2 ]'
-check "the gate runs before signing, from the bundle script" 'grep -q "COREVIDEO_PRE_SIGN_GATE" "$R" && grep -q "COREVIDEO_PRE_SIGN_GATE" scripts/make-macos-shell-bundle.sh'
+check "the gate runs before signing, from the bundle script, and no variable can swap it" '! grep -q "COREVIDEO_PRE_SIGN_GATE=" "$R" && grep -q "PRE_SIGN_GATE=\"\${TEST_GATE:-scripts/check-macos-no-build-paths.sh}\"" scripts/make-macos-shell-bundle.sh'
 check "developer and CI builds are not remapped" '! grep -q "file-prefix-map" scripts/run-mac-shell.sh scripts/make-macos-shell-bundle.sh'
 [ "$fail" = 0 ] && echo "test-macos-build-path-gate: PASS" || { echo "test-macos-build-path-gate: FAIL"; exit 1; }

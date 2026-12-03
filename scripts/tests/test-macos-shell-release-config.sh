@@ -6,6 +6,8 @@
 #   runs       a harness is NOT refused: it writes a file above its working directory and exits 0
 #   chatty     refuses with exit 2 but prints more than one line
 #   selfbad    the self-check fails
+#   obeys      the print-helpers mode RUNS the helper COREVIDEO_PLUGIN_HOST_PATH names (the planted script)
+#   leaks      the print-helpers mode reports the inherited COREVIDEO_ZOOM_ENGINE_PATH instead of the bundle
 # With COREVIDEO_RELEASE_CONFIG_BIN set to a real release-configuration shell, that one is verified too.
 #
 #   scripts/tests/test-macos-shell-release-config.sh
@@ -31,6 +33,21 @@ let mode = "$2"
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil {
     print(mode == "selfbad" ? "self-check: FAIL — seeded" : "self-check: PASS — stand-in"); exit(mode == "selfbad" ? 1 : 0)
 }
+if env["COREVIDEO_SHELL_PRINT_HELPERS"] != nil {
+    let res = Bundle.main.resourcePath ?? "none"
+    if mode == "obeys", let host = env["COREVIDEO_PLUGIN_HOST_PATH"] {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: host); try? p.run(); p.waitUntilExit()
+    }
+    print("bundle resources: \(res)")
+    print(mode == "leaks" ? "helper zoom-engine: \(env["COREVIDEO_ZOOM_ENGINE_PATH"] ?? "")" : "helper zoom-engine: missing: CoreVideo Pro will not run the Zoom engine.")
+    let host = res + "/corevideo-plugin-host"
+    print(FileManager.default.isExecutableFile(atPath: host) ? "helper plugin-host: \(host)" : "helper plugin-host: missing: none.")
+    print("core-env COREVIDEO_FFMPEG_BIN_DIR=\(res)")
+    print("core-env HOME")
+    print("core-env PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+    print("print-helpers: shipped build")
+    exit(0)
+}
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_TESTS") || \$0.hasPrefix("COREVIDEO_SHELL_TAB_SNAPSHOT") || \$0.hasPrefix("COREVIDEO_WRITE_") || \$0 == "COREVIDEO_SHELL_GRAPHICS_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_LIVE_CORE" || \$0 == "COREVIDEO_SHELL_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_FOOTER_SNAPSHOT" }) {
     if mode == "runs" {
         let up = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).deletingLastPathComponent().deletingLastPathComponent()
@@ -43,7 +60,7 @@ if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_TESTS") || \$0.hasP
 SWIFT
     swiftc -O -swift-version 5 "${FLAGS[@]}" "$T/$1.swift" -o "$T/$1" 2>"$T/$1.err" || { cat "$T/$1.err"; echo "FAIL swiftc $1"; exit 1; }
 }
-for m in good runs chatty selfbad; do stand_in "$m" "$m"; done
+for m in good runs chatty selfbad obeys leaks; do stand_in "$m" "$m"; done
 
 "$S" --verify-only "$T/good" >"$T/good.out" 2>&1; rc=$?
 check "a binary that self-checks and refuses every harness passes" '[ $rc -eq 0 ] && grep -q "release configuration verified" "$T/good.out"'
@@ -54,6 +71,12 @@ check "a binary whose harness runs (and writes above its cwd) FAILS" '[ $rc -ne 
 check "a refusal of more than one line FAILS" '[ $rc -ne 0 ] && grep -q "2 output lines (want 1)" "$T/chatty.out"'
 "$S" --verify-only "$T/selfbad" >"$T/selfbad.out" 2>&1; rc=$?
 check "a failing self-check FAILS" '[ $rc -ne 0 ] && grep -q "self-check failed" "$T/selfbad.out"'
+check "hostile helper variables were planted and ignored (bare and in a stand-in app)" \
+    '[ "$(grep -c "^hostile helper variables ignored" "$T/good.out")" -eq 2 ] && grep -q "self-check under hostile helper variables: passed" "$T/good.out"'
+"$S" --verify-only "$T/obeys" >"$T/obeys.out" 2>&1; rc=$?
+check "a binary that RUNS a planted helper named by a variable FAILS" '[ $rc -ne 0 ] && grep -q "RAN a planted helper" "$T/obeys.out"'
+"$S" --verify-only "$T/leaks" >"$T/leaks.out" 2>&1; rc=$?
+check "a binary that reports an inherited helper path FAILS" '[ $rc -ne 0 ] && grep -q "hostile value reached the printed locations" "$T/leaks.out"'
 "$S" --verify-only "$T/missing" >/dev/null 2>&1; rc=$?
 check "a missing binary FAILS" '[ $rc -ne 0 ]'
 

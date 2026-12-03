@@ -20,7 +20,14 @@
 #   1. COREVIDEO_SHELL_SELFCHECK=1 passes (the redaction + prefs self-check needs no repository file)
 #   2. every repository harness entry point exits 2 with one line, and reads or writes nothing: each runs
 #      from an empty nested folder whose whole tree must still be empty afterwards
-#   3. a `strip -S` copy (what ships: release-macos.sh strips before signing) passes
+#   3. hostile helper redirects are ignored (ShippedHelpers.swift): every variable that could point the
+#      app at other code (COREVIDEO_ZOOM_ENGINE_PATH, COREVIDEO_FFMPEG_BIN_DIR, COREVIDEO_REPO_ROOT,
+#      COREVIDEO_CHILD_GUARD_PATH, COREVIDEO_PLUGIN_HOST_PATH, COREVIDEO_VST3_SCAN_PATH and the rest in
+#      HOSTILE below) points at a planted script that touches a marker file; the binary, bare and copied into
+#      a stand-in .app (one planted helper in its Resources as a positive control), runs
+#      COREVIDEO_SHELL_PRINT_HELPERS=1 and the self-check. The marker must never appear, and every printed
+#      helper and helper variable must be inside the bundle or reported missing
+#   4. a `strip -S` copy (what ships: release-macos.sh strips before signing) passes
 #      scripts/check-macos-no-build-paths.sh, with the scratch folder as an extra forbidden root
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -55,6 +62,55 @@ swift_flags() {  # swift_flags <root> <home>
 # A process that does not exit in time (a harness that was NOT refused runs for minutes) is a failure.
 bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@"; }
 
+# Check 3. The planted helper is a script that only touches a marker; nothing may ever run it.
+verify_helpers() {  # verify_helpers <bin> <tmp>
+    local bin="$1" t="$2" plant="$2/plant" marker="$2/planted-helper-ran" app="$2/Verify.app" f out rc where res line value
+    mkdir -p "$plant/native/build-metal" "$plant/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS" \
+        "$plant/vst3" "$app/Contents/MacOS" "$app/Contents/Resources" "$t/helpers-cwd"
+    for f in "$plant/fake" "$plant/ffmpeg" "$plant/native/build-metal/corevideo-native" \
+             "$plant/native/build-metal/corevideo-plugin-host" "$plant/native/build-metal/corevideo-child-guard" \
+             "$plant/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" \
+             "$app/Contents/Resources/corevideo-plugin-host"; do
+        printf '#!/bin/sh\ntouch "%s"\n' "$marker" >"$f" && chmod +x "$f"
+    done
+    cp "$bin" "$app/Contents/MacOS/CoreVideoProShell" || die "could not copy the binary into a stand-in app"
+    local HOSTILE=(
+        "COREVIDEO_ZOOM_ENGINE_PATH=$plant/fake" "COREVIDEO_FFMPEG_BIN_DIR=$plant" "COREVIDEO_FFMPEG_DIR=$plant"
+        "FFMPEG_BIN_DIR=$plant" "COREVIDEO_REPO_ROOT=$plant" "COREVIDEO_CHILD_GUARD_PATH=$plant/fake"
+        "COREVIDEO_PLUGIN_HOST_PATH=$plant/fake" "COREVIDEO_VST3_SCAN_PATH=$plant/vst3"
+        "COREVIDEO_BROWSER_HOST_PATH=$plant/fake" "COREVIDEO_GRAPHICS_FONTS_DIR=$plant" "COREVIDEO_GRAPHICS_PACKS_DIR=$plant"
+        "NDI_RUNTIME_DIR=$plant" "DYLD_LIBRARY_PATH=$plant" "HOME=$plant" "TMPDIR=$plant/"
+        "PATH=$plant:/usr/bin:/bin:/usr/sbin:/sbin"
+    )
+    for where in "$bin" "$app/Contents/MacOS/CoreVideoProShell"; do
+        out="$(cd "$t/helpers-cwd" && bounded 30 /usr/bin/env "${HOSTILE[@]}" COREVIDEO_SHELL_PRINT_HELPERS=1 "$where" 2>&1)"; rc=$?
+        [ -e "$marker" ] && die "the release binary ($where) RAN a planted helper under hostile variables"
+        [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -10 >&2; die "the print-helpers mode failed on $where (exit $rc)"; }
+        printf '%s\n' "$out" | grep -qx "print-helpers: shipped build" || { printf '%s\n' "$out" >&2; die "$where did not report a shipped build"; }
+        res="$(printf '%s\n' "$out" | sed -n 's/^bundle resources: //p')"
+        [ -n "$res" ] && [ "$res" != none ] || die "$where printed no bundle resources"
+        printf '%s\n' "$out" | grep -qF "$plant" && { printf '%s\n' "$out" | grep -F "$plant" >&2; die "a hostile value reached the printed locations of $where"; }
+        while IFS= read -r line; do
+            case "$line" in
+                "helper "*": missing: "*) ;;
+                "helper "*) value="${line#*: }"; case "$value" in "$res"/*) ;; *) die "$where: $line is outside the bundle ($res)" ;; esac ;;
+                "core-env PATH="*) [ "$line" = "core-env PATH=/usr/bin:/bin:/usr/sbin:/sbin" ] || die "$where: the core PATH is not the fixed system PATH: $line" ;;
+                "core-env COREVIDEO_VST3_SCAN_PATH="*) value="${line#*=}"
+                    case "$value" in /Library/Audio/Plug-Ins/VST3|/Users/*/Library/Audio/Plug-Ins/VST3|/var/*/Library/Audio/Plug-Ins/VST3) ;;
+                        *) die "$where: the VST3 scan root is not a standard plug-in folder: $line" ;; esac ;;
+                "core-env "*=*) value="${line#*=}"; case "$value" in "$res"|"$res"/*) ;; *) die "$where: $line is outside the bundle ($res)" ;; esac ;;
+            esac
+        done <<<"$out"
+        echo "hostile helper variables ignored by $where: $(printf '%s\n' "$out" | grep -c '^helper .*: missing: ') missing, $(printf '%s\n' "$out" | grep -c '^helper ' ) helpers, bundle $res"
+    done
+    printf '%s\n' "$out" | grep -qx "helper plugin-host: $app/Contents/Resources/corevideo-plugin-host" \
+        || { printf '%s\n' "$out" >&2; die "the stand-in app's own plug-in host was not resolved (positive control)"; }
+    out="$(cd "$t/helpers-cwd" && bounded 120 /usr/bin/env "${HOSTILE[@]}" COREVIDEO_SHELL_SELFCHECK=1 "$app/Contents/MacOS/CoreVideoProShell" 2>&1)"; rc=$?
+    [ -e "$marker" ] && die "the self-check RAN a planted helper under hostile variables"
+    [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -10 >&2; die "the self-check failed under hostile variables (exit $rc)"; }
+    echo "self-check under hostile helper variables: passed, no planted helper ran"
+}
+
 verify() {  # verify <bin> [extra-root]
     local bin="$1" extra="${2:-}" t rc out var lines left
     [ -x "$bin" ] || die "no shell binary at $bin"
@@ -77,6 +133,8 @@ verify() {  # verify <bin> [extra-root]
         fi
         echo "refused $var (exit 2): $out"
     done
+
+    verify_helpers "$bin" "$t" || exit 1
 
     cp "$bin" "$t/CoreVideoProShell" && strip_debug "$t/CoreVideoProShell" CoreVideoProShell || die "strip -S of a copy failed"
     scripts/check-macos-no-build-paths.sh ${extra:+--root "$extra"} --root "$ROOT" "$t/CoreVideoProShell" \

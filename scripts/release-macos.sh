@@ -291,7 +291,6 @@ COREVIDEO_ENGINE_APP="$ENGINE_BUILD/corevideo-zoom-engine.app" \
 COREVIDEO_FFMPEG_BUILT_DIR="$FFMPEG_BUILT" \
 COREVIDEO_REQUIRE_HELPERS=1 \
 COREVIDEO_APP_OUT="$APP" \
-COREVIDEO_PRE_SIGN_GATE="scripts/check-macos-no-build-paths.sh" \
     scripts/make-macos-shell-bundle.sh
 [ -d "$APP/Contents/MacOS" ] || die "bundle was not assembled at $APP"
 

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Release gate: every Mach-O we build must be free of build-machine paths. `strings -a` of each must
 # contain neither the repository root, the build user's home directory, nor the user name as a path
-# component. Run after the bundle is assembled and BEFORE signing (the bundle script calls it through
-# COREVIDEO_PRE_SIGN_GATE). Fails with the file and the first offending strings.
+# component. Run after the bundle is assembled and BEFORE signing (the bundle script always calls it for a
+# real identity or notarization; no variable can swap it out). Fails with the file and the first offending strings.
 #
 #   scripts/check-macos-no-build-paths.sh [--root DIR]... [--home DIR] [--user NAME] <file-or-dir>...
 #

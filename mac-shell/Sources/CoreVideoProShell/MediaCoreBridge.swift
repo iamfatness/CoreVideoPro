@@ -53,7 +53,9 @@ struct BridgeGenerationPolicy {
 
 final class MediaCoreBridge {
     private let corePath: String
-    private let environmentExtras: [String: String]
+    /// The core's WHOLE environment, built by CoreLaunchEnvironment.coreEnvironment: the bridge
+    /// never adds the shell's inherited environment (a shipped build hands the core an allow-list).
+    private let environment: [String: String]
     // Process identity, framing, pending requests and recovery scheduling all
     // belong to one serial executor. Blocking pipe writes never run on it.
     private let stateQueue = DispatchQueue(label: "us.iamfatness.corevideopro.bridge-state")
@@ -71,9 +73,9 @@ final class MediaCoreBridge {
     var onEvent: ((JSONObject) -> Void)?
     var onStderrLine: ((String) -> Void)?
 
-    init(corePath: String, environmentExtras: [String: String]) {
+    init(corePath: String, environment: [String: String]) {
         self.corePath = corePath
-        self.environmentExtras = environmentExtras
+        self.environment = environment
     }
 
     func start() {
@@ -167,9 +169,7 @@ final class MediaCoreBridge {
         deliver(token) { [weak self] in self?.onStatus?(.launching) }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: corePath)
-        var env = ProcessInfo.processInfo.environment
-        for (key, value) in environmentExtras { env[key] = value }
-        proc.environment = env
+        proc.environment = environment
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         proc.standardInput = stdinPipe
         proc.standardOutput = stdoutPipe

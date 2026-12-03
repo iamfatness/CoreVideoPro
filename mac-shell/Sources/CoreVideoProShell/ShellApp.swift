@@ -59,6 +59,9 @@ struct ShellApp: App {
         // A shipped build refuses every harness that needs the source checkout, before it reads or
         // writes anything (RepositoryHarness.swift). Developer and CI builds: a no-op.
         RepositoryHarness.refuseInReleaseBuild()
+        // Headless: print where every helper resolves and the core's environment, then exit
+        // (COREVIDEO_SHELL_PRINT_HELPERS; the release verify runs it with hostile values).
+        ShippedHelpers.printAndExit()
         // Redaction self-check harness (there is no XCTest target in this SPM
         // package): seeds every secret shape the product handles, exports a REAL
         // support bundle to a temp dir and greps it. Runs before any UI.

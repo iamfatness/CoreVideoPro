@@ -2676,7 +2676,7 @@ enum ShellTests {
 
     private static func testBridgeAppExitClosesStdinAndGivesTheCoreAGraceBeforeTerminating() {
         // /bin/cat exits on stdin EOF, like the core (it finalizes on EOF).
-        let polite = MediaCoreBridge(corePath: "/bin/cat", environmentExtras: [:])
+        let polite = MediaCoreBridge(corePath: "/bin/cat", environment: ProcessInfo.processInfo.environment)
         polite.start()
         Thread.sleep(forTimeInterval: 0.4)
         let t0 = Date()
@@ -2688,7 +2688,7 @@ enum ShellTests {
         try? "#!/bin/sh\nexec sleep 30\n".write(toFile: script, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
         defer { try? FileManager.default.removeItem(atPath: script) }
-        let stubborn = MediaCoreBridge(corePath: script, environmentExtras: [:])
+        let stubborn = MediaCoreBridge(corePath: script, environment: ProcessInfo.processInfo.environment)
         stubborn.start()
         Thread.sleep(forTimeInterval: 0.4)
         let t1 = Date()
@@ -4106,7 +4106,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases + shippedHelperCases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment

@@ -350,8 +350,13 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
         var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) }
         argv.append(nil)
         defer { for pointer in argv { free(pointer) } }
+        // The probe runs the core, so it gets the core's environment (an allow-list in a shipped
+        // build), never this process's inherited `environ` (ShippedHelpers.swift).
+        let envp = CoreLaunchEnvironment.envp(CoreLaunchEnvironment.coreEnvironment(
+            inherited: ProcessInfo.processInfo.environment, helpers: ShellPaths.resolve(), zoomPublicAppKey: nil))
+        defer { CoreLaunchEnvironment.freeEnvp(envp) }
         var pid: pid_t = 0
-        let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, environ)
+        let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
         close(fds[1])
         guard spawned == 0 else {
             close(fds[0])

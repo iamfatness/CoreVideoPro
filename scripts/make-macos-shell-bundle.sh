@@ -78,14 +78,31 @@ EXT_ID="us.iamfatness.corevideopro.shell.camera"
 # it). A developer build has the repository harness live and build paths embedded, so it is refused here,
 # before any profile check or signature. Its assembled bundle then always goes through the build-path
 # gate before signing. Ad-hoc bundles stay a developer convenience and say so.
-PRE_SIGN_GATE="${COREVIDEO_PRE_SIGN_GATE:-}"
+# The gate is FIXED (scripts/check-macos-no-build-paths.sh): no environment variable can replace it or turn
+# it off. COREVIDEO_PRE_SIGN_GATE used to, so it is refused outright rather than silently ignored. Tests
+# only: COREVIDEO_TEST_PRE_SIGN_GATE names a stand-in gate, honoured only when COREVIDEO_SCRIPT_TEST_MARKER
+# names a file whose whole content is "corevideo-script-test"; set without that marker it is refused.
+if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
+    echo "error: COREVIDEO_PRE_SIGN_GATE is no longer read: the pre-sign gate is always scripts/check-macos-no-build-paths.sh; unset it" >&2
+    exit 2
+fi
+TEST_GATE=""
+if [ -n "${COREVIDEO_TEST_PRE_SIGN_GATE:-}" ]; then
+    marker="${COREVIDEO_SCRIPT_TEST_MARKER:-}"
+    if [ -z "$marker" ] || [ ! -f "$marker" ] || [ "$(cat "$marker")" != "corevideo-script-test" ]; then
+        echo "error: COREVIDEO_TEST_PRE_SIGN_GATE is a test-only override and its test marker is not set; refusing" >&2
+        exit 2
+    fi
+    TEST_GATE="$COREVIDEO_TEST_PRE_SIGN_GATE"
+fi
+PRE_SIGN_GATE="$TEST_GATE"
 if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
     scripts/build-macos-shell-release-config.sh --verify-only "$BIN" || {
         echo "error: refusing to sign $BIN: it is not a shipped-configuration build (see above). Build it with" >&2
         echo "       scripts/build-macos-shell-release-config.sh --scratch-path DIR and pass COREVIDEO_SHELL_BIN, or use scripts/release-macos.sh" >&2
         exit 2
     }
-    PRE_SIGN_GATE="${PRE_SIGN_GATE:-scripts/check-macos-no-build-paths.sh}"
+    PRE_SIGN_GATE="${TEST_GATE:-scripts/check-macos-no-build-paths.sh}"
 else
     echo "note: ad-hoc developer bundle of $BIN; not a release build (scripts/release-macos.sh makes releases)"
 fi
@@ -229,7 +246,7 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # <<< camera-extension-hashed
-# Release gate (always for a real identity or notarization; release-macos.sh names it explicitly): the
+# Release gate (always for a real identity or notarization; fixed, see PRE_SIGN_GATE above): the
 # assembled bundle, BEFORE any signature, must embed no build-machine path. A failure stops here.
 if [ -n "$PRE_SIGN_GATE" ]; then
     "$PRE_SIGN_GATE" "$APP" || { echo "error: pre-sign gate failed: $PRE_SIGN_GATE" >&2; exit 1; }

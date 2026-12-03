@@ -1517,14 +1517,21 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self.autosaveTick() }
         }
         let paths = ShellPaths.resolveForLaunch()
+        // A shipped build resolves helpers only inside its own bundle and says
+        // which are missing; it never looks anywhere else (ShippedHelpers.swift).
+        for helper in ShellPaths.missingHelpers(paths) where RepositoryHarness.isReleaseBuild {
+            ShellLog.write("helpers: " + ShellPaths.missingSentence(helper))
+        }
         guard let corePath = paths.corePath else {
-            status = .failed("corevideo-native not found — run scripts/run-mac-shell.sh")
+            status = .failed(ShellPaths.coreMissingStatus())
             return
         }
-        let env = CoreLaunchEnvironment.extras(
-            paths: paths, processEnvironment: ProcessInfo.processInfo.environment,
+        // The core's whole environment: an allow-list in a shipped build, never the
+        // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
+        let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
+            inherited: ProcessInfo.processInfo.environment, helpers: paths,
             zoomPublicAppKey: UserDefaults.standard.string(forKey: "zoomPublicAppKey"))
-        let bridge = MediaCoreBridge(corePath: corePath, environmentExtras: env)
+        let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
         bridge.onStatus = { [weak self] status in
             Task { @MainActor in self?.handleBridgeStatus(status) }
@@ -8062,13 +8069,26 @@ enum CommsGate {
 }
 
 enum CoreLaunchEnvironment {
+    /// The variables the shell itself sets for the core (helper locations and launch settings). In a
+    /// shipped build each comes from the bundle or the shell, never from an inherited value
+    /// (ShippedHelpers.swift); in a developer build an inherited value still wins where it always did.
+    static let shellSetVariables: Set<String> = [
+        "COREVIDEO_ZOOM_ENGINE_PATH", "COREVIDEO_PLUGIN_HOST_PATH", "COREVIDEO_CHILD_GUARD_PATH",
+        "COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_VST3_SCAN_PATH", "COREVIDEO_GRAPHICS_FONTS_DIR",
+        "COREVIDEO_GRAPHICS_PACKS_DIR", "COREVIDEO_ZOOM_PUBLIC_APP_KEY", "COREVIDEO_ZOOM_JOIN_WAIT_MS",
+    ]
+
     static func extras(paths: ShellPaths.Paths, processEnvironment: [String: String],
-                       zoomPublicAppKey: String?) -> [String: String] {
+                       zoomPublicAppKey: String?, home: String = NSHomeDirectory(),
+                       isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String: String] {
         var env: [String: String] = [:]
-        // A pre-set engine path wins (Windows run-studio.ps1 rule): it is how a
-        // developer points the shell at the fake engine on a machine that also
-        // has a real engine build.
-        if let preset = processEnvironment["COREVIDEO_ZOOM_ENGINE_PATH"], !preset.isEmpty {
+        // Developer builds: a pre-set engine path wins (Windows run-studio.ps1 rule): it is how a
+        // developer points the shell at the fake engine on a machine that also has a real engine
+        // build. A shipped build names ONLY its own engine, and names it even when it is missing,
+        // so the core fails to start a missing engine instead of searching for one.
+        if isRelease {
+            if let resources = paths.bundleResources { env["COREVIDEO_ZOOM_ENGINE_PATH"] = ShellPaths.Helper.zoomEngine.path(in: resources) }
+        } else if let preset = processEnvironment["COREVIDEO_ZOOM_ENGINE_PATH"], !preset.isEmpty {
             env["COREVIDEO_ZOOM_ENGINE_PATH"] = preset
         } else if let enginePath = paths.engineBinaryPath {
             env["COREVIDEO_ZOOM_ENGINE_PATH"] = enginePath
@@ -8089,40 +8109,47 @@ enum CoreLaunchEnvironment {
         // permanently "absent". Likewise `scanRoots` (plugin-host.cpp) reads the
         // Windows COMMONPROGRAMFILES vars plus this single override, so a macOS
         // scan walks nothing unless we name a root. See VstInserts.swift.
-        if let hostPath = paths.pluginHostPath {
-            env["COREVIDEO_PLUGIN_HOST_PATH"] = hostPath
-        }
-        if processEnvironment["COREVIDEO_VST3_SCAN_PATH"] == nil {
-            env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot
+        if isRelease {
+            if let resources = paths.bundleResources { env["COREVIDEO_PLUGIN_HOST_PATH"] = ShellPaths.Helper.pluginHost.path(in: resources) }
+            env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot(environment: processEnvironment, home: home, isRelease: true)
+        } else {
+            if let hostPath = paths.pluginHostPath {
+                env["COREVIDEO_PLUGIN_HOST_PATH"] = hostPath
+            }
+            if processEnvironment["COREVIDEO_VST3_SCAN_PATH"] == nil {
+                env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot(environment: processEnvironment, home: home, isRelease: false)
+            }
         }
         // Graphics fonts (Metal graphics backend G2). On a pkg install the core
         // runs from /Library/Application Support/CoreVideo Pro/ (CoreLocation),
         // where make-macos-pkg.sh stages ONLY the binary, so the core's own
         // lookup (GraphicsFonts/ beside the executable) finds nothing and Segoe
         // UI graphics would fail strict. Name the app's folder explicitly.
-        if let override = processEnvironment["COREVIDEO_GRAPHICS_FONTS_DIR"], !override.isEmpty {
+        // A shipped build ignores the inherited overrides (the bundle's folders only).
+        if !isRelease, let override = processEnvironment["COREVIDEO_GRAPHICS_FONTS_DIR"], !override.isEmpty {
             env["COREVIDEO_GRAPHICS_FONTS_DIR"] = override
         } else if let fonts = paths.graphicsFontsDirectory {
             env["COREVIDEO_GRAPHICS_FONTS_DIR"] = fonts
         }
         // Graphics style packs (pack fonts, templates): same installed-layout rule.
-        if let override = processEnvironment["COREVIDEO_GRAPHICS_PACKS_DIR"], !override.isEmpty {
+        if !isRelease, let override = processEnvironment["COREVIDEO_GRAPHICS_PACKS_DIR"], !override.isEmpty {
             env["COREVIDEO_GRAPHICS_PACKS_DIR"] = override
         } else if let packs = paths.graphicsPacksDirectory {
             env["COREVIDEO_GRAPHICS_PACKS_DIR"] = packs
         }
         // Streaming helpers (mac streaming Phase 2): the same pkg layout means
         // nothing sits beside the core, so name the bundle's corevideo-child-guard
-        // and the directory of its LGPL ffmpeg (an operator's own
-        // COREVIDEO_FFMPEG_BIN_DIR wins). Without these the core ran Homebrew's
-        // GPL ffmpeg, or none, and ran it unguarded.
-        env.merge(ShellPaths.streamingEnvironment(paths, inherited: processEnvironment)) { $1 }
+        // and the directory of its LGPL ffmpeg (in a developer build an
+        // operator's own COREVIDEO_FFMPEG_BIN_DIR wins). Without these the core ran
+        // Homebrew's GPL ffmpeg, or none, and ran it unguarded.
+        env.merge(ShellPaths.streamingEnvironment(paths, inherited: processEnvironment, isRelease: isRelease)) { $1 }
         return env
     }
 }
 
-// Locates the core + engine relative to the app bundle (Resources) or the
-// repo build tree (dev runs from run-mac-shell.sh).
+// Locates the core + engine relative to the app bundle (Resources) or, in a
+// developer build only, the repo build tree (dev runs from run-mac-shell.sh).
+// The pure decision is ShellPaths.helperLocations (ShippedHelpers.swift).
 enum ShellPaths {
     struct Paths {
         var corePath: String?
@@ -8143,6 +8170,9 @@ enum ShellPaths {
         /// True when corePath is the pkg-installed copy the camera extension can
         /// verify (CoreLocation); false means the camera refuses this core's frames.
         var coreCameraEligible = false
+        /// The app's Contents/Resources the helpers were resolved in. A shipped
+        /// build pins every helper variable inside it, present or not.
+        var bundleResources: String?
     }
 
     private static let launchLock = NSLock()
@@ -8151,13 +8181,7 @@ enum ShellPaths {
     /// For the core LAUNCH only: decides which core copy runs (reads both
     /// binaries once, CoreLocation) and remembers the decision.
     static func resolveForLaunch() -> Paths {
-        let bundleResources = Bundle.main.resourcePath ?? ""
-        let candidates = [
-            bundleResources + "/corevideo-native",
-            repoRoot() + "/native/build-metal/corevideo-native",
-        ]
-        let core = CoreLocation.resolve(
-            bundledCore: candidates.first { FileManager.default.isExecutableFile(atPath: $0) })
+        let core = CoreLocation.resolve(bundledCore: helperLocations().corePath)
         launchLock.lock(); launchedCore = core; launchLock.unlock()
         return resolve()
     }
@@ -8166,42 +8190,13 @@ enum ShellPaths {
     /// the last launch chose, so it names the binary actually running and never
     /// re-reads it. Before any launch it decides fresh without remembering.
     static func resolve() -> Paths {
-        var paths = Paths()
-        let bundleResources = Bundle.main.resourcePath ?? ""
+        var paths = helperLocations()
         launchLock.lock(); let remembered = launchedCore; launchLock.unlock()
-        let core = remembered ?? CoreLocation.resolve(bundledCore: [
-            bundleResources + "/corevideo-native",
-            repoRoot() + "/native/build-metal/corevideo-native",
-        ].first { FileManager.default.isExecutableFile(atPath: $0) })
+        // CoreLocation runs the pkg-installed copy only while it is byte-identical
+        // to the bundled core (the camera can verify only that copy), else the bundle's.
+        let core = remembered ?? CoreLocation.resolve(bundledCore: paths.corePath)
         paths.corePath = core.path
         paths.coreCameraEligible = core.cameraEligible
-        let engineCandidates = [
-            bundleResources + "/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
-            repoRoot()
-                + "/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
-        ]
-        paths.engineBinaryPath = engineCandidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        let pluginHostCandidates = [
-            bundleResources + "/corevideo-plugin-host",
-            repoRoot() + "/native/build-metal/corevideo-plugin-host",
-        ]
-        paths.pluginHostPath = pluginHostCandidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        paths.graphicsFontsDirectory = graphicsFontsDirectory(bundleResources: bundleResources, repoRoot: repoRoot())
-        paths.graphicsPacksDirectory = graphicsPacksDirectory(bundleResources: bundleResources, repoRoot: repoRoot())
-        var helpers = streamingHelpers(resources: bundleResources) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        if helpers.childGuardPath == nil {
-            // Dev runs: the guard is built beside the dev core.
-            let dev = repoRoot() + "/native/build-metal/corevideo-child-guard"
-            if FileManager.default.isExecutableFile(atPath: dev) { helpers.childGuardPath = dev }
-        }
-        paths.childGuardPath = helpers.childGuardPath
-        paths.bundledFfmpegDirectory = helpers.bundledFfmpegDirectory
         return paths
     }
 
@@ -8232,9 +8227,19 @@ enum ShellPaths {
     }
 
     /// Environment the core needs to use the bundle's guard and ffmpeg wherever
-    /// the core itself runs from. An operator's own COREVIDEO_FFMPEG_BIN_DIR wins.
-    static func streamingEnvironment(_ paths: Paths, inherited: [String: String]) -> [String: String] {
+    /// the core itself runs from. Developer builds: an operator's own
+    /// COREVIDEO_FFMPEG_BIN_DIR wins. A shipped build names the bundle's guard and
+    /// ffmpeg directory even when they are missing, so the core never takes an
+    /// inherited value or looks beside itself for a guard.
+    static func streamingEnvironment(_ paths: Paths, inherited: [String: String],
+                                     isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String: String] {
         var env: [String: String] = [:]
+        if isRelease {
+            guard let resources = paths.bundleResources else { return env }
+            env["COREVIDEO_CHILD_GUARD_PATH"] = Helper.childGuard.path(in: resources)
+            env["COREVIDEO_FFMPEG_BIN_DIR"] = resources
+            return env
+        }
         if let guardPath = paths.childGuardPath { env["COREVIDEO_CHILD_GUARD_PATH"] = guardPath }
         if let directory = paths.bundledFfmpegDirectory, inherited["COREVIDEO_FFMPEG_BIN_DIR"] == nil {
             env["COREVIDEO_FFMPEG_BIN_DIR"] = directory
@@ -8242,6 +8247,7 @@ enum ShellPaths {
         return env
     }
 
+    /// Developer builds only: a shipped build never calls this (helperLocations).
     static func repoRoot() -> String {
         if let override = ProcessInfo.processInfo.environment["COREVIDEO_REPO_ROOT"] {
             return override

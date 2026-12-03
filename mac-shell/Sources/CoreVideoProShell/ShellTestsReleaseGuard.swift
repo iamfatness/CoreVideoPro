@@ -114,17 +114,20 @@ extension ShellTests {
         for case let url as URL in walker where url.pathExtension == "swift" && url.lastPathComponent != "CheckoutSource.swift" {
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             checked += 1
-            let code = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            let code = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             let file = "#" + "file"            // spelled apart so this file does not match itself
             let magic = file + "Path"
-            expect(!code.contains(magic), "\(url.lastPathComponent) uses \(magic) (use CheckoutSource.file())")
             // A bare `#file` is module-relative only under ConciseMagicFile (release flags); allowed solely as
-            // the default argument of an assertion helper (`_ file: StaticString = #file`).
-            for line in code.components(separatedBy: "\n") {
+            // the default argument of an assertion helper (`_ file: StaticString = #file`), whether a later
+            // argument follows it or it is the last one. ONE check per file (not per line), naming each offence.
+            let offences = code.filter { line in
                 let bare = line.replacingOccurrences(of: "StaticString = " + file + ",", with: "")
+                    .replacingOccurrences(of: "StaticString = " + file + ")", with: "")
                     .replacingOccurrences(of: file + "ID", with: "").replacingOccurrences(of: magic, with: "")
-                expect(!bare.contains(file), "\(url.lastPathComponent) uses a bare \(file) outside an assertion helper default: \(line)")
+                return line.contains(magic) || bare.contains(file)
             }
+            expect(offences.isEmpty, "\(url.lastPathComponent) uses \(magic) or a bare \(file) outside an assertion helper default "
+                   + "(use CheckoutSource.file()): \(offences.prefix(3).map { $0.trimmingCharacters(in: .whitespaces) })")
         }
         expect(checked > 100, "the Swift sources were scanned (\(checked))")
     }

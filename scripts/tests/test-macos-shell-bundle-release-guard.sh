@@ -26,6 +26,11 @@ stand_in() {  # stand_in <name> dev|release
 import Foundation
 let env = ProcessInfo.processInfo.environment
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
+if env["COREVIDEO_SHELL_PRINT_HELPERS"] != nil {
+    print("bundle resources: \(Bundle.main.resourcePath ?? "none")"); print("helper core: missing: none.")
+    print("helper plugin-host: \(Bundle.main.resourcePath ?? "none")/corevideo-plugin-host")
+    print("print-helpers: shipped build"); exit(0)
+}
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_") || \$0.hasPrefix("COREVIDEO_WRITE_") }) {
     if "$2" == "dev" { print("running harness"); print("  running case"); exit(0) }
     print("refused"); exit(2)
@@ -63,4 +68,21 @@ check "ad-hoc bundling of a developer build still works" '[ $rc -eq 0 ] && [ -x 
 check "and says it is not a release build" 'grep -q "not a release build" "$T/adhoc.out"'
 check "the guard runs before the profile checks and any signing" \
     '[ "$(grep -n "verify-only" scripts/make-macos-shell-bundle.sh | head -1 | cut -d: -f1)" -lt "$(grep -n "verify_profile \"\$APP_PROFILE\"" scripts/make-macos-shell-bundle.sh | head -1 | cut -d: -f1)" ]'
+# The pre-sign gate cannot be swapped or turned off from the environment (COREVIDEO_PRE_SIGN_GATE is gone);
+# the test-only override is refused without its test marker.
+printf '#!/bin/bash\ntouch "%s/gate-ran"\nexit 0\n' "$T" >"$T/stand-in-gate" && chmod +x "$T/stand-in-gate"
+COREVIDEO_PRE_SIGN_GATE=/usr/bin/true bundle "$T/relshell" "$ID" >"$T/oldgate.out" 2>&1; rc=$?
+check "COREVIDEO_PRE_SIGN_GATE is refused (exit 2), nothing signed" \
+    '[ $rc -eq 2 ] && grep -q "COREVIDEO_PRE_SIGN_GATE is no longer read" "$T/oldgate.out" && ! grep -q "^codesign" "$T/calls.log" 2>/dev/null'
+COREVIDEO_TEST_PRE_SIGN_GATE="$T/stand-in-gate" bundle "$T/devshell" - >"$T/nomarker.out" 2>&1; rc=$?
+check "the test-only gate override without its test marker is refused (exit 2)" \
+    '[ $rc -eq 2 ] && grep -q "test-only" "$T/nomarker.out" && [ ! -e "$T/gate-ran" ]'
+echo "not-the-marker" >"$T/badmarker"
+COREVIDEO_TEST_PRE_SIGN_GATE="$T/stand-in-gate" COREVIDEO_SCRIPT_TEST_MARKER="$T/badmarker" bundle "$T/devshell" - >"$T/badmarker.out" 2>&1; rc=$?
+check "a wrong test marker is refused too" '[ $rc -eq 2 ] && [ ! -e "$T/gate-ran" ]'
+echo "corevideo-script-test" >"$T/marker"
+COREVIDEO_TEST_PRE_SIGN_GATE="$T/stand-in-gate" COREVIDEO_SCRIPT_TEST_MARKER="$T/marker" bundle "$T/devshell" - >"$T/marker.out" 2>&1; rc=$?
+check "with its test marker the stand-in gate runs" '[ $rc -eq 0 ] && [ -e "$T/gate-ran" ]'
+check "a real-identity sign always uses the fixed gate" \
+    'grep -q "PRE_SIGN_GATE=\"\${TEST_GATE:-scripts/check-macos-no-build-paths.sh}\"" scripts/make-macos-shell-bundle.sh && ! grep -q "COREVIDEO_PRE_SIGN_GATE=" scripts/release-macos.sh'
 [ "$fail" = 0 ] && echo "test-macos-shell-bundle-release-guard: PASS" || { echo "test-macos-shell-bundle-release-guard: FAIL"; exit 1; }
