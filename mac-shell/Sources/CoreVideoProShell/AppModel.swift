@@ -5847,12 +5847,6 @@ final class AppModel: ObservableObject {
         guard !Self.isSoloScene(previewSceneId), scenes.contains(where: { $0.id == previewSceneId }) else {
             return "Cue in Preview needs an operator scene in Preview."            // Mac
         }
-        let fileExtension = (asset.filePath as NSString).pathExtension.lowercased()
-        if MediaBin.audioExtensions.contains(fileExtension) {
-            // Mac: the decoder has no picture for an audio-only file, so the layer
-            // would sit on Program with no frame (audio-only assets on air are N3).
-            return "\(asset.name) is audio only; audio-only assets cannot be cued on Mac yet."
-        }
         if asset.supportsPlayback {
             guard mediaClipPlaybackAvailable else { return "Clip playback is unavailable in this build" }   // Mac
             if (asset.filePath as NSString).pathExtension.lowercased() == "webm" { return MediaRoutePlayback.webmRefusal }
