@@ -264,10 +264,8 @@ struct LayerCard: View {
     let selected: Bool
     let select: () -> Void
 
-    var resolution: LayerResolution {
-        LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots,
-                            roster: model.roster, roles: model.productionRoles.byParticipant)
-    }
+    /// The target's resolution plus the duplicate-person sentence when the core blanks it.
+    var resolution: LayerResolution { model.layerResolution(sceneId: sceneId, index: index) }
 
     var body: some View {
         let kind = SceneLayerPresentation.kind(layer, assets: model.mediaAssets)
@@ -323,9 +321,7 @@ struct LayerCard: View {
                         Section(section.title) {
                             ForEach(section.items, id: \.title) { item in
                                 Button(item.title) {
-                                    model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                                        $0.target = item.target
-                                    }
+                                    model.chooseLayerTarget(sceneId: sceneId, layerId: layer.id, item.target)
                                 }
                             }
                         }

@@ -51,8 +51,11 @@ struct LayerTargetTriple: Equatable {
 /// What a layer shows and whether it is bound to anything, for the layer row and its warning.
 struct LayerResolution: Equatable {
     let label: String
-    let warning: String?
+    var warning: String?
     let participantId: String?
+    /// Set (1-based) when the core will blank this layer because that earlier layer already
+    /// shows the same person (AppModel.layerResolution).
+    var blankedByLayer: Int? = nil
 }
 
 extension LayerTarget {

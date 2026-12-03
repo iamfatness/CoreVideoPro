@@ -54,6 +54,11 @@ extension ShellTests {
             ("layer-target/untouched-follow-speaker-is-not-authored", testAnUntouchedFollowSpeakerCellIsNotAuthored),
             ("layer-target/opening-the-editor-changes-no-route", testOpeningTheEditorChangesNoRoutePayload),
             ("layer-target/workspace-authored-persists", testWorkspaceAuthoredPersistsStrictly),
+            // Review of b2cfe51af.
+            ("layer-target/operator-added-follow-speaker-is-authored", testAnOperatorAddedFollowSpeakerLayerIsAuthored),
+            ("layer-target/duplicate-person-rule-mirrored", testTheDuplicatePersonRuleIsMirroredInOrder),
+            ("layer-target/duplicate-person-warning-and-clear", testABlankedDuplicateLayerSaysSoAndClears),
+            ("layer-target/choosing-the-same-source-authors", testChoosingTheSameSourceAgainAuthorsTheLayer),
         ]
     }
 
@@ -530,9 +535,8 @@ extension ShellTests {
     /// (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377, StudioViewModel.cs:9457,
     /// MediaCoreCommandBuilder.cs:282) and the core then lets one person fill two layers
     /// (MediaCore.cpp:4890). Every Mac edited-canvas layer is operator-authored.
-    // Rule changed by the review of 04efc1229: only a layer the operator placed or edited is
-    // authored (Windows: the route the operator adds or moves), and only when its target binds
-    // a chosen source (slot, role, media). Follow-speaker, screen share and unsupported never.
+    // Only a layer the operator placed or edited is authored (Windows: the route the operator
+    // adds or moves), any mode; screen share and unsupported routes are blank and unflagged.
     @MainActor static func testEditedCanvasRoutesAreWorkspaceAuthored() {
         let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: [:])
         var slot = ShowInputSlot(id: 1)
@@ -548,12 +552,15 @@ extension ShellTests {
                     "both chosen by the operator, so the core shows the same person twice instead of blanking one")
         // Explicit picks that bind no chosen source stay unflagged.
         model.setLayers("e", [SceneLayer(id: "e-0", slotId: 1), SceneLayer(id: "e-1"), SceneLayer(id: "e-2"), SceneLayer(id: "e-3")])
-        model.updateLayer(sceneId: "e", layerId: "e-1") { $0.target = .activeSpeaker }
-        model.updateLayer(sceneId: "e", layerId: "e-2") { $0.target = .screenShare }
-        model.updateLayer(sceneId: "e", layerId: "e-3") { $0.target = .unsupported("spotlight") }
+        // The card's menu path (chooseLayerTarget), as the operator picks.
+        model.chooseLayerTarget(sceneId: "e", layerId: "e-1", .activeSpeaker)
+        model.chooseLayerTarget(sceneId: "e", layerId: "e-2", .screenShare)
+        model.chooseLayerTarget(sceneId: "e", layerId: "e-3", .unsupported("spotlight"))
         model.updateLayer(sceneId: "e", layerId: "e-0") { $0.x = 0.5 }   // a moved slot layer (Windows rect edit)
-        expectEqual(model.buildRoutes(for: "e").map { $0["workspaceAuthored"] as? Bool }, [true, nil, nil, nil],
-                    "a moved slot layer is authored; follow-speaker (a box duplicating a fixed box is never deliberate), share and unsupported are not")
+        // Coordinator reversal (review of b2cfe51af): Windows flags every mode the operator
+        // placed or edited, active speaker included; share and unsupported are blank anyway.
+        expectEqual(model.buildRoutes(for: "e").map { $0["workspaceAuthored"] as? Bool }, [true, true, nil, nil],
+                    "a moved slot layer and a picked follow-speaker are authored; share and unsupported are not")
         let preset = model.buildRoutes(for: "two-up")
         expect(!preset.isEmpty && preset.allSatisfy { $0["workspaceAuthored"] == nil }, "a layout-preset scene stays automatic")
     }
@@ -725,6 +732,81 @@ extension ShellTests {
             expectEqual(r.warning, warning, "\(target) warning")
             expect(!r.label.hasSuffix(" · ") && !r.label.isEmpty, "\(target): no empty label part")
         }
+    }
+    // MARK: Review of b2cfe51af
+
+    /// Dana in Input 1, published by the core as the directed speaker (multiview tally).
+    @MainActor private static func danaSpeakingModel() -> AppModel {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana"), ("8", "Jordan")], roles: [:])
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.multiviewTiles = [MultiviewTile(id: "zoom:7", label: "Dana", role: "source", tally: "none",
+                                              activeSpeaker: true, x: 0, y: 0, w: 0.5, h: 0.5, participantId: "7")]
+        return model
+    }
+
+    @MainActor static func testAnOperatorAddedFollowSpeakerLayerIsAuthored() {
+        let model = danaSpeakingModel()
+        model.ensureLayers(for: "two-up")   // Input 1 (Dana) + a preset follow-speaker cell
+        expect(model.buildRoutes(for: "two-up").allSatisfy { $0["workspaceAuthored"] == nil }, "the editor's own layers stay automatic")
+        expectEqual(model.layerResolution(sceneId: "two-up", index: 1).blankedByLayer, 1,
+                    "so the preset follow-speaker cell is blanked while Dana talks, as on Windows")
+        model.addLayer(to: "two-up")   // the operator adds a layer: a follow-speaker layer
+        let routes = model.buildRoutes(for: "two-up")
+        expectEqual(routes.last?["mode"] as? String, "active-speaker", "Add layer makes a follow-speaker layer")
+        expectEqual(routes.last?["workspaceAuthored"] as? Bool, true, "which the operator placed, so it is authored")
+        expect(model.layerResolution(sceneId: "two-up", index: 2).blankedByLayer == nil,
+               "and shows the speaker even though Dana is in a fixed box")
+    }
+
+    static func testTheDuplicatePersonRuleIsMirroredInOrder() {
+        func fixed(_ pid: String, authored: Bool = false) -> JSONObject {
+            var r: JSONObject = ["mode": "fixed", "participantId": pid]; if authored { r["workspaceAuthored"] = true }; return r
+        }
+        func follow(authored: Bool = false) -> JSONObject {
+            var r: JSONObject = ["mode": "active-speaker"]; if authored { r["workspaceAuthored"] = true }; return r
+        }
+        let rule = AppModel.duplicatePersonRefusals
+        expectEqual(rule([(0, fixed("7")), (1, fixed("7"))], nil), [1: 0], "fixed/fixed: the later one is refused")
+        expectEqual(rule([(0, fixed("7")), (1, fixed("8"))], nil), [:], "different people: nothing refused")
+        expectEqual(rule([(0, fixed("7")), (1, follow())], "7"), [1: 0], "fixed then follow while Dana talks: follow refused")
+        expectEqual(rule([(0, follow()), (1, fixed("7"))], "7"), [1: 0], "follow then fixed: the FIXED one is refused")
+        expectEqual(rule([(0, fixed("7")), (1, follow())], "8"), [:], "someone else talking: no duplicate")
+        expectEqual(rule([(0, fixed("7")), (1, follow())], nil), [:], "no published speaker: nothing is claimed for follow")
+        expectEqual(rule([(0, fixed("7", authored: true)), (1, fixed("7"))], nil), [:], "flagged first never claims")
+        expectEqual(rule([(0, fixed("7")), (1, fixed("7", authored: true))], nil), [:], "flagged second is never refused")
+        expectEqual(rule([(0, follow(authored: true)), (1, fixed("7"))], "7"), [:], "flagged follow + unflagged fixed")
+        expectEqual(rule([(0, ["mode": "capture-input", "captureDeviceId": "cam"]), (1, ["mode": "capture-input", "captureDeviceId": "cam"])], nil),
+                    [1: 0], "a capture source counts too")
+        expectEqual(rule([(0, fixed("7")), (1, fixed("7")), (2, fixed("7"))], nil), [1: 0, 2: 0], "each later one names the first")
+    }
+
+    @MainActor static func testABlankedDuplicateLayerSaysSoAndClears() {
+        let model = danaSpeakingModel()
+        model.setLayers("d", [SceneLayer(id: "d-layer-0", slotId: 1), SceneLayer(id: "d-layer-1"),
+                              SceneLayer(id: "d-layer-2", slotId: 1)])
+        expectEqual(model.layerResolution(sceneId: "d", index: 1).warning,
+                    "Layer 2: Dana is already shown in Layer 1, so this layer is blank. Choose this layer's source again to show them in both.",
+                    "the follow-speaker layer says why it is blank")
+        expectEqual(model.layerResolution(sceneId: "d", index: 2).warning,
+                    "Layer 3: Dana is already shown in Layer 1, so this layer is blank. Choose this layer's source again to show them in both.",
+                    "and so does the second fixed Dana")
+        expect(model.layerResolution(sceneId: "d", index: 0).warning == nil, "the layer showing her has no warning")
+        model.multiviewTiles = [MultiviewTile(id: "zoom:8", label: "Jordan", role: "source", tally: "none",
+                                              activeSpeaker: true, x: 0, y: 0, w: 0.5, h: 0.5, participantId: "8")]
+        expect(model.layerResolution(sceneId: "d", index: 1).warning == nil, "the follow sentence clears when Jordan talks")
+        expect(model.layerResolution(sceneId: "d", index: 2).warning != nil, "the fixed duplicate does not depend on who talks")
+    }
+
+    @MainActor static func testChoosingTheSameSourceAgainAuthorsTheLayer() {
+        let model = danaSpeakingModel()
+        model.setLayers("d", [SceneLayer(id: "d-layer-0", slotId: 1), SceneLayer(id: "d-layer-1", slotId: 1)])
+        expect(model.layerResolution(sceneId: "d", index: 1).warning != nil, "blanked")
+        model.chooseLayerTarget(sceneId: "d", layerId: "d-layer-1", .slot(1))   // what the sentence says to do
+        expectEqual(model.scenes.first { $0.id == "d" }?.layers[1].workspaceAuthored, true, "an explicit choice authors the layer")
+        expectEqual(model.buildRoutes(for: "d")[1]["workspaceAuthored"] as? Bool, true, "on the wire")
+        expect(model.layerResolution(sceneId: "d", index: 1).warning == nil, "and the warning clears: Dana is in both")
     }
 }
 

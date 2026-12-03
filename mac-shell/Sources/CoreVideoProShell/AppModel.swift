@@ -463,6 +463,9 @@ struct MultiviewTile: Identifiable, Equatable {
     var y: Double
     var w: Double
     var h: Double
+    /// The tile's Zoom participant (published beside sourceId); with `activeSpeaker`, this is
+    /// the core's directed speaker (MediaCore::tallySpeakerId).
+    var participantId: String = ""
 }
 
 struct RosterParticipant: Identifiable, Equatable {
@@ -2823,6 +2826,80 @@ final class AppModel: ObservableObject {
     }
 
     /// One held role for the Sources "Production roles" list: who holds it, present or not.
+    /// The core's directed speaker as the shell already has it: the multiview tile the core
+    /// marks activeSpeaker (MediaCore::tallySpeakerId). nil when none is published.
+    var publishedDirectedSpeaker: String? {
+        multiviewTiles.first { $0.activeSpeaker && !$0.participantId.isEmpty }?.participantId
+    }
+
+    /// The core's duplicate-person rule (MediaCore.cpp:4886-4895), pure, over the routes in the
+    /// order the core evaluates them (wire order): an UNFLAGGED route binding a person already
+    /// claimed by an earlier unflagged route is refused (blank); a workspaceAuthored route never
+    /// claims and is never refused. Binding follows RouteSourcePolicy: a participantId binds
+    /// zoom:<id>, a capture-input route capture:<id>, a follow-speaker route the directed
+    /// speaker (none published = binds nothing). Returns refused layer -> claiming layer.
+    nonisolated static func duplicatePersonRefusals(_ routes: [(Int, JSONObject)], _ speaker: String?) -> [Int: Int] {
+        var claimed: [String: Int] = [:]
+        var refused: [Int: Int] = [:]
+        for (layer, route) in routes {
+            if route["mediaAssetId"] != nil { continue }   // media binds media:<id>, not a person
+            let mode = route["mode"] as? String ?? ""
+            let person: String?
+            if mode == "screen-share" { person = nil }
+            else if mode == "capture-input", let cam = route["captureDeviceId"] as? String, !cam.isEmpty { person = "capture:" + cam }
+            else if let pid = route["participantId"] as? String, !pid.isEmpty { person = "zoom:" + pid }
+            else if mode == "active-speaker", let speaker, !speaker.isEmpty { person = "zoom:" + speaker }
+            else { person = nil }
+            guard let person, route["workspaceAuthored"] as? Bool != true else { continue }
+            if let first = claimed[person] { refused[layer] = first } else { claimed[person] = layer }
+        }
+        return refused
+    }
+
+    /// A layer's card resolution, plus the duplicate-person sentence when the core will blank it.
+    func layerResolution(sceneId: String, index: Int) -> LayerResolution {
+        guard let layers = scenes.first(where: { $0.id == sceneId })?.layers, layers.indices.contains(index) else {
+            return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
+        }
+        var resolution = LayerTarget.resolve(layers[index].target, slotNumber: index + 1, slots: slots,
+                                             roster: roster, roles: productionRoles.byParticipant)
+        let prefix = "\(sceneId)-layer-"
+        let routes = buildRoutes(for: sceneId).compactMap { route -> (Int, JSONObject)? in
+            guard let id = route["routeId"] as? String, id.hasPrefix(prefix),
+                  let n = Int(id.dropFirst(prefix.count)) else { return nil }
+            return (n, route)
+        }
+        if let first = Self.duplicatePersonRefusals(routes, publishedDirectedSpeaker)[index],
+           let route = routes.first(where: { $0.0 == first })?.1 {
+            resolution.blankedByLayer = first + 1
+            resolution.warning = "Layer \(index + 1): \(duplicateName(route)) is already shown in Layer \(first + 1), "
+                + "so this layer is blank. Choose this layer's source again to show them in both."
+        }
+        return resolution
+    }
+
+    /// Who a claiming route shows, for the duplicate sentence (never a raw id).
+    private func duplicateName(_ route: JSONObject) -> String {
+        if let cam = route["captureDeviceId"] as? String, !cam.isEmpty {
+            let name = slots.first { $0.kind == "capture" && $0.sourceId == cam }?.name
+                ?? captureDevices.first { $0.id == cam }?.name ?? ""
+            return name.isEmpty ? "this source" : name
+        }
+        let pid = (route["participantId"] as? String) ?? publishedDirectedSpeaker ?? ""
+        let slotName = slots.first { $0.kind == "zoom" && $0.sourceId == pid }?.name ?? ""
+        let rosterName = roster.first { $0.id == pid }?.name ?? ""
+        return !slotName.isEmpty ? slotName : (!rosterName.isEmpty ? rosterName : "this guest")
+    }
+
+    /// The operator chose this layer's source (the card's menu), even the one it already had:
+    /// an explicit choice authors the layer, which is what the duplicate sentence asks for.
+    func chooseLayerTarget(sceneId: String, layerId: String, _ target: LayerTarget) {
+        updateLayer(sceneId: sceneId, layerId: layerId) {
+            $0.target = target
+            $0.workspaceAuthored = true
+        }
+    }
+
     struct RoleHolderRow: Equatable { let roleId: String; let text: String }
 
     /// Every held role, known roles in their fixed order then any other id: who holds it
@@ -3310,7 +3387,8 @@ final class AppModel: ObservableObject {
                 x: (entry["x"] as? NSNumber)?.doubleValue ?? 0,
                 y: (entry["y"] as? NSNumber)?.doubleValue ?? 0,
                 w: (entry["w"] as? NSNumber)?.doubleValue ?? 0,
-                h: (entry["h"] as? NSNumber)?.doubleValue ?? 0)
+                h: (entry["h"] as? NSNumber)?.doubleValue ?? 0,
+                participantId: entry["participantId"] as? String ?? "")
         }
     }
 
@@ -4260,13 +4338,14 @@ final class AppModel: ObservableObject {
                 // (StudioViewModel.cs:9457); a role route keeps its route's flag
                 // (StudioViewModel.cs:14044-14057). The core then lets one person fill two
                 // layers (a role layer and the holder's own slot layer) instead of blanking one.
-                // Only for a target that binds a chosen source: a follow-speaker box duplicating
-                // a fixed box is never deliberate, so it stays automatic (the core keeps blanking
-                // that duplicate), as do the blank share and unsupported routes. A layer the
-                // editor merely materialized from the preset is not authored.
+                // Any mode the operator placed or edited, follow-speaker included (Windows sends
+                // the flag for every mode). A layer the app made by itself (the editor
+                // materializing the preset, starters) is not authored, so an untouched preset
+                // follow-speaker cell still blanks when the speaker is already in a fixed box.
+                // Screen share and unsupported routes are blank: the flag is irrelevant.
                 switch layer.target {
-                case .slot, .role: route.workspaceAuthored = layer.workspaceAuthored
-                case .activeSpeaker, .screenShare, .unsupported: route.workspaceAuthored = false
+                case .activeSpeaker, .slot, .role: route.workspaceAuthored = layer.workspaceAuthored
+                case .screenShare, .unsupported: route.workspaceAuthored = false
                 }
                 var json = route.json
                 json["fitMode"] = layer.fitMode
