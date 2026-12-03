@@ -453,7 +453,9 @@ struct ShellPrefs: Codable, Equatable {
                                            sourceKey: "capture:cam"),
                         PersistedChromaKey(slotId: 3, sourceKey: nil)]
         p.slotDropoutPolicies = [PersistedSlotPolicy(slotId: 2, dropoutPolicy: "black", sourceKey: "zoom:42"),
-                                 PersistedSlotPolicy(slotId: 5, dropoutPolicy: "hold", sourceKey: nil)]
+                                 PersistedSlotPolicy(slotId: 5, dropoutPolicy: "hold", sourceKey: nil),
+                                 // "" = never chosen (the slot default); the core knows only hold and black.
+                                 PersistedSlotPolicy(slotId: 6, dropoutPolicy: "", sourceKey: "capture:cam-b")]
         p.showInputSlots = [PersistedSlot(slotId: 1, kind: "capture", sourceId: "cam", name: "Cam", inShow: true),
                             PersistedSlot(slotId: 2, kind: "zoom", sourceId: "zoom-pid:abc", name: "Ann", inShow: false)]
         p.recordingFolder = "/Volumes/Show/Recordings"

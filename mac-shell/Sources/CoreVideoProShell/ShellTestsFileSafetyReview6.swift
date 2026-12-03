@@ -50,27 +50,60 @@ extension ShellTests {
         guard let first = try? BackupSets.create(.beforeRestore, files: [f.files[0], f.files[1]]) else { expect(false, "set made"); return }
         let earlier = HalfDoneRestore(setId: first.id, date: first.date, added: [], ownerPid: getpid())
         struct Full: Error {}
-        func attempt(rollbackFails: Bool) {
+        // Swap order is path order: graphics/default.json (ADDED), shell-preferences.json,
+        // source-grades.json. Only the FORWARD place of the last file fails, so by then the
+        // added file and the settings are both swapped. The rollback then has two jobs: place
+        // the settings back from the undo set (the stub lets that through: it is a place onto
+        // files[0]) and REMOVE the added file (the `remove` seam).
+        var addedWasOnDisk = false, settingsWereSwapped = false, rollbackPlaces = 0, removals: [String] = []
+        func attempt(rollbackFails: Bool) -> Bool {
+            addedWasOnDisk = false; settingsWereSwapped = false; rollbackPlaces = 0; removals = []
             try? RestoreJournal.write(earlier, journal)
+            graphicsWrite(fsShowFile(0, "current"), f.files[0])
+            graphicsWrite(fsShowFile(1, "current"), f.files[1])
             try? FileManager.default.removeItem(atPath: f.files[2])              // the new restore will ADD the graphics document
-            var calls = 0
-            _ = try? BackupSets.restore(old, journalPath: journal, showFiles: f.files, place: { from, to in
-                calls += 1
-                if calls >= 2 { throw Full() }
-                try BackupSets.place(from, at: to)
-            }, remove: { path in
-                if rollbackFails { throw Full() }
-                try FileManager.default.removeItem(atPath: path)
-            })
+            var forward = 0
+            do {
+                _ = try BackupSets.restore(old, journalPath: journal, showFiles: f.files, place: { from, to in
+                    if to == f.files[1] {                                        // the forward place of the last file
+                        addedWasOnDisk = fsText(f.files[2]) == fsShowFile(2, "n2")
+                        settingsWereSwapped = fsText(f.files[0]) == fsShowFile(0, "n0")
+                        throw Full()
+                    }
+                    forward += 1
+                    if forward > 2 { rollbackPlaces += 1 }                       // past the two forward places: the rollback
+                    try BackupSets.place(from, at: to)
+                }, remove: { path in
+                    removals.append(path)
+                    if rollbackFails { throw Full() }
+                    try FileManager.default.removeItem(atPath: path)
+                })
+                return true
+            } catch RestoreError.halfRestored { return false }
+            catch { return false }
         }
-        attempt(rollbackFails: true)
+
+        // 1. The rollback itself fails (the added file cannot be removed): it stays recorded.
+        expect(!attempt(rollbackFails: true), "the restore fails")
+        expect(addedWasOnDisk && settingsWereSwapped, "the added file and the settings were swapped in before the failure")
+        expectEqual(removals, [f.files[2]], "the rollback tried to remove the added file")
+        expectEqual(fsText(f.files[2]), fsShowFile(2, "n2"), "it could not: the added file is still on disk")
         expectEqual(RestoreJournal.read(journal)?.setId, first.id, "the record still names the first Before restore set")
         expectEqual(RestoreJournal.read(journal)?.added, [f.files[2]], "and now also the file the later restore added")
+        expect(SafeJSONFile.writesSuspended, "saving is paused")
+
+        // 2. A clean rollback: the settings are placed back, the added file is removed from
+        //    disk AND from the record.
         SafeJSONFile.writesSuspended = false
-        attempt(rollbackFails: false)
-        expect(!FileManager.default.fileExists(atPath: f.files[2]), "a clean rollback removes the added file")
-        expectEqual(RestoreJournal.read(journal)?.added, [], "and takes it back out of the record")
+        expect(!attempt(rollbackFails: false), "the restore fails again")
+        expect(addedWasOnDisk && settingsWereSwapped, "again both were swapped in before the failure")
+        expectEqual(rollbackPlaces, 1, "the rollback placed the settings back")
+        expectEqual(fsText(f.files[0]), fsShowFile(0, "current"), "the settings are as they were")
+        expectEqual(removals, [f.files[2]], "the rollback removed the added file")
+        expect(!FileManager.default.fileExists(atPath: f.files[2]), "it is gone from disk")
+        expectEqual(RestoreJournal.read(journal)?.added, [], "and gone from the record")
         expectEqual(RestoreJournal.read(journal)?.setId, first.id, "which is otherwise as it was")
+        expect(!SafeJSONFile.writesSuspended, "a clean rollback leaves saving as it found it")
     }
 
     // Finding 2: the guard that the strict rule never rejects a file the app itself wrote.
@@ -120,7 +153,7 @@ extension ShellTests {
         expect(d?.srtHost.isEmpty == false && d?.hlsPlaylistUrl.isEmpty == false && d?.srtStreamId.isEmpty == false, "with their addresses")
         expect((p.capturePairings?.count ?? 0) >= 2 && p.capturePairings?.contains { $0.sourceKey == nil } == true, "pairings with and without a source key")
         expect((p.chromaKeys?.count ?? 0) >= 2 && p.chromaKeys?.contains { $0.sourceKey == nil } == true, "chroma keys with and without a source key")
-        expect((p.slotDropoutPolicies?.count ?? 0) >= 2, "dropout policies")
+        expectEqual(Set(p.slotDropoutPolicies?.map(\.dropoutPolicy) ?? []), ["black", "hold", ""], "every dropout policy value the app writes (black, hold, unset)")
         expect((p.showInputSlots?.count ?? 0) >= 2, "show input slots")
         expect(p.overlays != OverlaysState() && p.automation != nil, "overlays away from the defaults")
         // Every optional top-level field is set: a nil would leave that section unguarded.
