@@ -59,6 +59,10 @@ extension ShellTests {
             ("layer-target/duplicate-person-rule-mirrored", testTheDuplicatePersonRuleIsMirroredInOrder),
             ("layer-target/duplicate-person-warning-and-clear", testABlankedDuplicateLayerSaysSoAndClears),
             ("layer-target/choosing-the-same-source-authors", testChoosingTheSameSourceAgainAuthorsTheLayer),
+            // Approval of 426e447a4: test gaps.
+            ("layer-target/source-menu-calls-choose-layer-target", testTheSourceMenuCallsChooseLayerTarget),
+            ("layer-target/multiview-tile-participant-parsed", testTheMultiviewTileParticipantIsParsedAndDrivesTheWarning),
+            ("layer-target/duplicate-mirror-role-and-media", testTheDuplicateMirrorCoversRolesAndSkipsMedia),
         ]
     }
 
@@ -807,6 +811,56 @@ extension ShellTests {
         expectEqual(model.scenes.first { $0.id == "d" }?.layers[1].workspaceAuthored, true, "an explicit choice authors the layer")
         expectEqual(model.buildRoutes(for: "d")[1]["workspaceAuthored"] as? Bool, true, "on the wire")
         expect(model.layerResolution(sceneId: "d", index: 1).warning == nil, "and the warning clears: Dana is in both")
+    }
+    // MARK: Approval of 426e447a4: test gaps
+
+    /// Source-level: the layer card's source menu goes through chooseLayerTarget (F3), not a
+    /// bare target write that would leave the layer unauthored on a same-source choice.
+    static func testTheSourceMenuCallsChooseLayerTarget() {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SceneCanvas.swift")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        expect(!text.isEmpty, "SceneCanvas.swift is readable")
+        guard let menu = text.range(of: "ForEach(LayerSourceMenu.sections(") else {
+            expect(false, "the layer source menu is in SceneCanvas.swift"); return
+        }
+        let body = String(text[menu.lowerBound...].prefix(900))
+        expect(body.contains("model.chooseLayerTarget(sceneId: sceneId, layerId: layer.id, item.target)"),
+               "the menu item calls chooseLayerTarget")
+        expect(!body.contains("$0.target = item.target"), "and never writes the target directly")
+    }
+
+    @MainActor static func testTheMultiviewTileParticipantIsParsedAndDrivesTheWarning() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: [:])
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.setLayers("d", [SceneLayer(id: "d-layer-0", slotId: 1), SceneLayer(id: "d-layer-1")])
+        func tiles(_ entry: JSONObject) {
+            model.handleEventForTesting(["type": "multiview-shared-texture", "tiles": [entry]])
+        }
+        tiles(["sourceId": "zoom:7", "participantId": "7", "label": "Dana", "role": "source", "tally": "none",
+               "activeSpeaker": true, "x": 0, "y": 0, "w": 0.5, "h": 0.5])
+        expectEqual(model.multiviewTiles.first?.participantId, "7", "the published participantId is parsed onto the tile")
+        expect(model.layerResolution(sceneId: "d", index: 1).warning != nil, "so the follow duplicate is named")
+        tiles(["sourceId": "zoom:7", "label": "Dana", "role": "source", "tally": "none",
+               "activeSpeaker": true, "x": 0, "y": 0, "w": 0.5, "h": 0.5])
+        expect(model.layerResolution(sceneId: "d", index: 1).warning == nil,
+               "without it the speaker is unknown and the follow warning is silent (nothing invented)")
+    }
+
+    @MainActor static func testTheDuplicateMirrorCoversRolesAndSkipsMedia() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "7"; slot.name = "Dana"; slot.inShow = true
+        model.slots[0] = slot
+        model.setLayers("r", [SceneLayer(id: "r-layer-0", slotId: 1), SceneLayer(id: "r-layer-1", target: .role("host"))])
+        expectEqual(model.layerResolution(sceneId: "r", index: 1).warning,
+                    "Layer 2: Dana is already shown in Layer 1, so this layer is blank. Choose this layer's source again to show them in both.",
+                    "a role resolving to the person in a slot layer is the core's duplicate too")
+        let rule = AppModel.duplicatePersonRefusals
+        let media: JSONObject = ["mode": "fixed", "mediaAssetId": "m1", "mediaAssetPath": "/x.png", "participantId": "7"]
+        expectEqual(rule([(0, ["mode": "fixed", "participantId": "7"]), (1, media)], nil), [:], "a media route binds media, never the person")
+        expectEqual(rule([(0, media), (1, media)], nil), [:], "two media routes are not a person duplicate")
     }
 }
 
