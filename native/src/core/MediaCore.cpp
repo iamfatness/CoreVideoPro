@@ -2415,8 +2415,12 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.mode == "cut" && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
+      // An audio bed draws nothing (see buildRenderPlanForScene), so there is
+      // no first picture to wait for: holding the outgoing scene for one would
+      // only delay the cut (by the full 750 ms when its file is missing).
       if (!route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
-          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
+          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath) &&
+          !modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
         takeTransition_.coldMediaSourceIds.push_back("media:" + route.mediaAssetId);
       }
     }
@@ -4923,7 +4927,29 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
       layer.colorGrade = route.colorGrade;
       layer.hasChromaKey = route.hasChromaKey;
       layer.chromaKey = route.chromaKey;
-      if (binding.sourceId.empty() && binding.participantId.empty() &&
+      const bool audioOnly = !route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
+                             modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath);
+      if (audioOnly) {
+        // An AUDIO BED has no picture, so its layer must never draw anything on
+        // Program, in ANY state: not the warming slate before its reader opens,
+        // not the failed slate when its file is missing or unreadable (lane-beds
+        // review). Decided HERE, once, so D3D11, Metal and the CPU preview all
+        // agree: the layer stays in the plan (an empty plan is not "draw
+        // nothing", CLAUDE.md) as a transparent sourceless fill, which every
+        // compositor resolves through its hasFillColor branch. The asset id and
+        // path are cleared on the LAYER only: those are what send a compositor
+        // looking for a frame and a health slate. The bed's transport, its audio
+        // and its warnings come from sceneRoutes_ (syncMediaTransportsDesired),
+        // not from this plan, so it still plays and a failure still reaches
+        // renderPlan.warnings. sourceId stays so the layer still names its source.
+        layer.mediaAssetId.clear();
+        layer.mediaAssetPath.clear();
+        layer.participantId.clear();
+        layer.hasFillColor = true;
+        layer.fillColor = "#00000000";
+        layer.opacity = 0.f;
+        layer.sourceHealth.clear();
+      } else if (binding.sourceId.empty() && binding.participantId.empty() &&
           (route.mediaAssetId.empty() || duplicatePerson)) {
         // #480: a route with no source renders BLANK — a fully transparent fill.
         // An unbound layer would paint the default grey, a bound-but-frameless
