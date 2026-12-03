@@ -659,6 +659,8 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   lastProgramFrame_.layerCount = core.lastProgramFrame_.layerCount;
   lastProgramFrame_.frameNumber = core.lastProgramFrame_.frameNumber;
   lastProgramFrame_.programTick = core.lastProgramFrame_.programTick;
+  compositedProgramTick_ = core.compositedProgramTick_;
+  compositorProvidesProgramTick_ = core.compositorProvidesProgramTick_;
   lastProgramFrame_.renderPlanId = core.lastProgramFrame_.renderPlanId;
   lastProgramFrame_.renderer = core.lastProgramFrame_.renderer;
   lastProgramFrame_.gpuComposed = core.lastProgramFrame_.gpuComposed;
@@ -769,9 +771,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"renderPlanSignature", static_cast<double>(lastProgramFrame_.renderPlanSignature)},
            {"warnings", stringArray(lastProgramFrame_.warnings)},
   };
-  // The Program tick (the render loop's slot) of the frame this node describes. Only a
-  // compositor that provides one (Metal) publishes it, so the D3D11 node keeps its shape;
-  // the macOS QA judge bounds a recording by this value at record start and stop.
+  // The Program tick (the render loop's slot) of the frame this node describes: with the
+  // buffer on, the DELIVERED frame (from the buffer's peek, so it can stand still while
+  // Program composites); with it off, the frame just composited. Published only when the
+  // value is non-zero (Metal stamps it; D3D11 never does). For a window bound use the
+  // top-level `compositedProgramTick`, which is an observation of compositing.
   if (lastProgramFrame_.programTick > 0)
     programFrameNode.emplace("programTick", static_cast<double>(lastProgramFrame_.programTick));
   rpc::Json::Object state{
@@ -913,6 +917,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
         {"maxMs", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessMaxMs) : rpc::Json(nullptr)}});
   }
   state.emplace("programBuffer", std::move(programBuffer));
+  // The compositor's own Program tick as of its last composite (strictly increasing per
+  // composite on Metal; written on every render, never from the delivered-frame peek).
+  // Present only when the compositor declares one, so the D3D11 snapshot keeps its key set.
+  if (compositorProvidesProgramTick_)
+    state.emplace("compositedProgramTick", static_cast<double>(compositedProgramTick_));
   const auto logStats = nativeLogStats();
   state.emplace("nativeDiagnostics", rpc::Json::Object{
       {"logDropped", static_cast<double>(logStats.dropped)},

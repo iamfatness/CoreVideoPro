@@ -235,6 +235,8 @@ class MetalCompositor final : public ICompositor {
 
   // Non-zero after a failure too (spec 6.11): the audio delay never changes mid-session.
   int programBufferFrames() const override { return bufferEnabled_ ? requestedDepth_ : 0; }
+  // render() stamps programTick_ on every frame (strictly increasing per composite).
+  bool providesProgramTick() const override { return true; }
 
   // RENDER THREAD ONLY (MediaCore's render tick). The render thread is the
   // only writer of programBuffer_ once the clock runs, so it reads it without

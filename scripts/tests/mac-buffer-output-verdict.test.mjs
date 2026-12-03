@@ -16,7 +16,10 @@
 //      python3 scripts/qa/recording-pixel-verdict.py <scratch>/verdict-program-0.mp4 \
 //           --minimum-seconds 1 --frame-rate any --dump-samples <file>
 //    `window` is the run's own verdict.json `window`: the Program tick the core reported in its
-//    snapshot around the start and stop commands. The recording: h264 1920x1080, 481 frames,
+//    snapshot around the start and stop commands. It was read from `programFrame.programTick`,
+//    which with the gate OFF is the frame just composited, i.e. the same value the judge now
+//    reads from the top-level `compositedProgramTick` (review round 2); with the gate ON the
+//    two differ (the old field is the delivered frame's tick, from a peek). The recording: h264 1920x1080, 481 frames,
 //    identities 18..498 contiguous. Rebuilt in review round 1 from a fresh run (commit 5bf74621 + review fixes).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,8 +27,8 @@ import { readFileSync } from 'node:fs';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, discoverProgramFiles, requireFreshDir, decodeRecording, UsageError, main }
-  from '../qa/mac-buffer-output-verdict.mjs';
+import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, BUFFER_DEPTH_TICKS, PROGRAM_FPS, discoverProgramFiles, requireFreshDir,
+  decodeRecording, finalVerdict, UsageError, main } from '../qa/mac-buffer-output-verdict.mjs';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 const fixture = load('mac-program-buffer-snapshot.json');
@@ -41,7 +44,10 @@ test('fixture invariants (a stale fixture fails loudly)', () => {
 
 const seqPts = (n, period = 16_666_667) => Array.from({ length: n }, (_, i) => i * period);
 const clean = { count: 60, readable: 60, first: 1, last: 60, missing: 0, repeated: 0, reordered: 0, invalid: 0, ptsGaps: 0 };
-const run = (over = {}) => judgeRun({ before: fixture, after: fixture, depth: fixture.requestedFrames, outputs: ['recording'], pixels: {}, ...over });
+// seconds/bufferDepthTicks: what the CLI passes for a gate-off run of that length (the window
+// checks need both; a test that omits a window gets `unverified` from the window rule as before).
+const run = (over = {}) => judgeRun({ before: fixture, after: fixture, depth: fixture.requestedFrames, outputs: ['recording'], pixels: {},
+  seconds: 1, bufferDepthTicks: BUFFER_DEPTH_TICKS.gateOff, ...over });
 const withRow = (row, node = fixture) => ({ ...node, outputs: [{ id: 'recording', completed: 60, completionEvidence: 'export-complete', ...row }] });
 
 test('identities: one gap, one repeat, one reorder are each counted once', () => {
@@ -144,10 +150,13 @@ test('a REAL recording decodes clean: 481 frames, contiguous, valid PTS, no PTS 
 
 // The ledger row below is hand-built in the Task 7 shape (plan: programBuffer.outputs[]); the
 // product does not emit it yet. Everything else is the real recording and the real window.
-const realRun = (identities, ptsNs) => {
+// The real run was 8 s with the gate off (header): seconds 8, bufferDepthTicks 0.
+const REAL_SECONDS = 8;
+const realRun = (identities, ptsNs, over = {}) => {
   const pixel = { ...judgeIdentities({ identities, ptsNs }), decoder: { complete: true, errors: '' } };
   return judgeRun({ before: withRow({ completed: 0 }), after: withRow({ completed: pixel.count }), depth: 3,
-    outputs: ['recording'], pixels: { recording: pixel }, window: real.window });
+    outputs: ['recording'], pixels: { recording: pixel }, window: real.window, seconds: REAL_SECONDS,
+    bufferDepthTicks: BUFFER_DEPTH_TICKS.gateOff, ...over });
 };
 test('the REAL recording PASSES with its real start/stop window', () => {
   const v = realRun(real.identities, real.ptsNs);
@@ -196,22 +205,22 @@ const fileOf = (first, last, over = {}) => {
 };
 const ledgerFor = (n) => ({ before: withRow({ completed: 0 }), after: withRow({ completed: n }) });
 const judgeWindow = (pixel, window = window30) =>
-  run({ ...ledgerFor(pixel.count), pixels: { recording: pixel }, window });
+  run({ ...ledgerFor(pixel.count), pixels: { recording: pixel }, window, seconds: 30 });
 
 test('WRONG PASS 1: a 30 s run that recorded 60 consecutive frames, with an agreeing ledger, fails', () => {
   const v = judgeWindow(fileOf(1002, 1061));
   assert.equal(v.verdict, 'fail');
-  assert.match(v.reasons.join(' '), /last identity 1061 .* stop tick/);
+  assert.match(v.reasons.join(' '), /last identity 1061 .*stop ticks/);
 });
 test('losing the first second, or the last second, of a full run fails; the full run passes', () => {
   assert.equal(judgeWindow(fileOf(1002, 2800)).verdict, 'pass');
   assert.equal(judgeWindow(fileOf(1062, 2800)).verdict, 'fail');   // first 60 frames lost
   assert.equal(judgeWindow(fileOf(1002, 2740)).verdict, 'fail');   // last 60 frames lost
 });
-test('the span must match the window (a recording that starts and ends in range but is short is impossible without a gap)', () => {
-  const pixel = { ...fileOf(1002, 2800), first: 1002, last: 2800 };
+test('a file that runs far past the stop tick fails', () => {
+  const pixel = fileOf(1002, 2800);
   assert.equal(judgeWindow(pixel).verdict, 'pass');
-  assert.equal(judgeWindow({ ...pixel, last: 2800 + T.snapshotSkewTicks + 50 }).verdict, 'fail');
+  assert.equal(judgeWindow(fileOf(1002, 2801 + T.stopSlackTicks + 50)).verdict, 'fail');
 });
 test('without start/stop ticks the output is unverified, never pass', () => {
   for (const w of [null, { ...window30, startAfter: null }, { ...window30, stopBefore: undefined }, {}]) {
@@ -220,18 +229,19 @@ test('without start/stop ticks the output is unverified, never pass', () => {
     assert.match(v.reasons.join(' '), /window ticks unavailable/);
   }
 });
-test('the tolerances are named constants with sources and are carried in the verdict', () => {
-  for (const k of ['snapshotSkewTicks', 'startLatencyTicks', 'stopLatencyTicks']) assert.equal(Number.isInteger(T[k]) && T[k] >= 0, true, k);
+test('the tolerances are named constants and are carried in the verdict', () => {
+  assert.deepEqual(Object.keys(T).sort(), ['clockMarginTicks', 'countMarginTicks', 'endSkewTicks', 'startSlackTicks', 'stopSlackTicks']);
+  for (const k of Object.keys(T)) assert.equal(Number.isInteger(T[k]) && T[k] >= 0, true, k);
   assert.deepEqual(judgeWindow(fileOf(1002, 2800)).tolerances, T);
 });
 test('a 30 fps stream (step 2) is bounded by the same window in stride units', () => {
   const ids = Array.from({ length: 900 }, (_, i) => 1002 + 2 * i);
   const pixel = judgeIdentities({ identities: ids, ptsNs: seqPts(900, 33_333_334), step: 2 });
-  const v = run({ ...ledgerFor(900), pixels: { recording: { ...pixel, step: 2 } }, window: window30 });
+  const v = run({ ...ledgerFor(900), pixels: { recording: { ...pixel, step: 2 } }, window: window30, seconds: 30 });
   assert.equal(v.verdict, 'pass', v.reasons.join('; '));
   const shortIds = ids.slice(0, 450);
   const short = judgeIdentities({ identities: shortIds, ptsNs: seqPts(450, 33_333_334), step: 2 });
-  assert.equal(run({ ...ledgerFor(450), pixels: { recording: { ...short, step: 2 } }, window: window30 }).verdict, 'fail');
+  assert.equal(run({ ...ledgerFor(450), pixels: { recording: { ...short, step: 2 } }, window: window30, seconds: 30 }).verdict, 'fail');
 });
 
 test('PTS: null, missing, mismatched, equal and backward timestamps all fail', () => {
@@ -309,7 +319,11 @@ test('a stale <file>.samples.json is never read: a decode that wrote nothing is 
   const fakeSpawn = () => ({ status: 1, stdout: '{"recordedPixelContinuityPassed": false, "error": "boom"}', stderr: '' });
   const r = decodeRecording(file, {}, { spawn: fakeSpawn });
   assert.equal(r.result, undefined);
-  assert.match(r.error, /decode failed/);
+  assert.match(r.error, /decoder refused the file: boom/);
+  const silent = () => ({ status: 1, stdout: '', stderr: 'Traceback' });
+  const r2 = decodeRecording(file, {}, { spawn: silent });
+  assert.equal(r2.result, undefined);
+  assert.match(r2.error, /decode failed/);
 });
 
 test('bad or refused command lines exit 64 (usage), distinct from pass 0, fail 1 and unverified 2; nothing is run', async () => {
@@ -320,4 +334,170 @@ test('bad or refused command lines exit 64 (usage), distinct from pass 0, fail 1
   const dirty = mkdtempSync(join(tmpdir(), 'verdict-dirty-'));
   writeFileSync(join(dirty, 'old-program-0.mp4'), 'x');
   assert.equal(await quiet(['--build-dir', '/x', '--depth', '3', '--out', dirty]), 64);
+});
+
+// ---- Review round 2 ---------------------------------------------------------------------------
+// Every case below is derived from the REAL sample dump (identities 18..498, window start 16..17,
+// stop 498..501, 8 s, gate off); nothing is re-recorded. Each was a wrong PASS before round 2
+// (reproduced by the reviewer's probe on commit edebe641).
+
+const ids = real.identities, pts = real.ptsNs;
+const dropLast = (k) => realRun(ids.slice(0, -k), pts.slice(0, -k));
+const dropFirst = (k) => realRun(ids.slice(k), pts.slice(k));
+
+test('R2: the intact real recording passes and its verdict prints every bound and measured value', () => {
+  const v = realRun(ids, pts);
+  assert.equal(v.verdict, 'pass', v.reasons.join('; '));
+  const w = v.rows[0].window;
+  for (const k of ['firstLo', 'firstHi', 'lastLo', 'lastHi', 'minCount', 'expectedTicks', 'bufferDepthTicks'])
+    assert.equal(Number.isInteger(w.bounds[k]), true, k);
+  assert.deepEqual(w.measured, { first: 18, last: 498, count: 481, span: 481, firstMinusStartBefore: 2, firstMinusStartAfter: 1,
+    lastMinusStopBefore: 0, lastMinusStopAfter: -3, windowTicks: 481, windowMinusExpected: 1, countMinusWindow: 0 });
+});
+
+test('R2 defect 1: frames lost at the END fail (last 2, 10, 60 removed)', () => {
+  for (const k of [2, 10, 60]) {
+    const v = dropLast(k);
+    assert.equal(v.verdict, 'fail', `last ${k} removed`);
+    assert.match(v.reasons.join(' '), /last identity/, `last ${k} removed`);
+  }
+});
+
+// The end bound allows exactly ONE composite in flight (endSkewTicks 1). Evidence: a second REAL,
+// intact recording from the round-2 measurement (run 2 of 12, same command as the main fixture),
+// identities 19..498 contiguous, stopBefore 499: it ended one tick before the pre-stop tick because
+// the video-output worker submits a composite after the render tick that made it. The main
+// fixture with only its last frame removed has the same offsets as that real file
+// (first - startAfter 1, last - stopBefore -1, count - window -1), so no bound built from these
+// four ticks can fail one without failing the other. Both pass; losing a second frame fails.
+const early = load('mac-program-buffer-recording-samples-ends-early.json');
+test('R2: a REAL intact file that ends one tick before stopBefore passes; the main fixture minus its last frame has the same shape', () => {
+  const r = judgeIdentities({ identities: early.identities, ptsNs: early.ptsNs });
+  assert.deepEqual([r.count, r.first, r.last, r.missing, r.ptsInvalid, r.ptsShort, r.ptsGaps], [480, 19, 498, 0, 0, 0, 0]);
+  const v = realRun(early.identities, early.ptsNs, { window: early.window });
+  assert.equal(v.verdict, 'pass', v.reasons.join('; '));
+  const m = v.rows[0].window.measured;
+  const one = dropLast(1);
+  assert.equal(one.verdict, 'pass', one.reasons.join('; '));
+  const n = one.rows[0].window.measured;
+  for (const k of ['firstMinusStartAfter', 'lastMinusStopBefore', 'countMinusWindow']) assert.equal(n[k], m[k], k);
+  assert.equal(realRun(early.identities.slice(0, -1), early.ptsNs.slice(0, -1), { window: early.window }).verdict, 'fail');
+});
+
+test('R2 defect 3: frames lost at the START beyond the measured start slack fail', () => {
+  // first - startAfter is 1 in this file; one more frame than the slack allows puts it out.
+  const k0 = T.startSlackTicks - (ids[0] - real.window.startAfter) + 1;
+  assert.ok(k0 >= 1 && k0 <= 4, `first out-of-slack drop is ${k0}`);
+  for (const k of [k0, k0 + 1, k0 + 5, 60]) {
+    const v = dropFirst(k);
+    assert.equal(v.verdict, 'fail', `first ${k} removed`);
+    assert.match(v.reasons.join(' '), /first identity/, `first ${k} removed`);
+  }
+});
+
+test('R2 defect 2: loss at BOTH ends fails (first 8 + last 10 = 300 ms)', () => {
+  const v = realRun(ids.slice(8, -10), pts.slice(8, -10));
+  assert.equal(v.verdict, 'fail');
+});
+
+test('R2 defect 2: the count check is not derived from the end bounds (it fails on its own)', () => {
+  // Loose end bounds that both admit first 3 + last 3 removed; only the count rule is left.
+  const loose = { startSlackTicks: 10, endSkewTicks: 5, stopSlackTicks: 0, countMarginTicks: 0, clockMarginTicks: 5 };
+  const v = realRun(ids.slice(3, -3), pts.slice(3, -3), { tolerances: loose });
+  assert.equal(v.verdict, 'fail');
+  assert.doesNotMatch(v.reasons.join(' '), /first identity|last identity/);
+  assert.match(v.reasons.join(' '), /frame count 475 below 481/);
+});
+
+test('R2: count must equal the identity span exactly (consecutiveness implies it; asserted anyway)', () => {
+  const pixel = { ...judgeIdentities({ identities: ids, ptsNs: pts }), decoder: { complete: true, errors: '' }, count: 482 };
+  const v = judgeRun({ before: withRow({ completed: 0 }), after: withRow({ completed: 482 }), depth: 3, outputs: ['recording'],
+    pixels: { recording: pixel }, window: real.window, seconds: REAL_SECONDS, bufferDepthTicks: 0 });
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /count 482 is not the identity span 481/);
+});
+
+test('R2 defect 4: frozen ticks never pass (all four equal, tiny file and the real file)', () => {
+  const X = 100;
+  const tiny = Array.from({ length: 8 }, (_, i) => X - 3 + i);
+  for (const [i, p, w] of [[tiny, seqPts(8), { startBefore: X, startAfter: X, stopBefore: X, stopAfter: X }],
+                           [ids, pts, { startBefore: 498, startAfter: 498, stopBefore: 498, stopAfter: 498 }]]) {
+    const v = realRun(i, p, { window: w });
+    assert.notEqual(v.verdict, 'pass');
+    assert.equal(v.verdict, 'unverified');
+    assert.match(v.reasons.join(' '), /clock evidence is not credible/);
+  }
+});
+
+test('R2: out-of-order ticks, or a window that does not match the run length, are not credible', () => {
+  const W = real.window;
+  for (const w of [{ ...W, startAfter: W.startBefore - 1 }, { ...W, stopBefore: W.startAfter }, { ...W, stopAfter: W.stopBefore - 1 },
+                   { startBefore: 500, startAfter: 16, stopBefore: 17, stopAfter: 16 },
+                   { ...W, stopBefore: W.startAfter + REAL_SECONDS * PROGRAM_FPS + T.clockMarginTicks + 1, stopAfter: 10_000 },
+                   { ...W, stopBefore: W.startAfter + REAL_SECONDS * PROGRAM_FPS - T.clockMarginTicks - 1 }]) {
+    const v = realRun(ids, pts, { window: w });
+    assert.equal(v.verdict, 'unverified', JSON.stringify(w));
+    assert.match(v.reasons.join(' '), /clock evidence is not credible/, JSON.stringify(w));
+  }
+  assert.equal(realRun(ids, pts, { seconds: undefined }).verdict, 'unverified');
+});
+
+test('R2: bufferDepthTicks is an explicit, separate term: undeclared is unverified, and it shifts every bound', () => {
+  const missing = realRun(ids, pts, { bufferDepthTicks: undefined });
+  assert.equal(missing.verdict, 'unverified');
+  assert.match(missing.reasons.join(' '), /bufferDepthTicks/);
+  const b0 = realRun(ids, pts).rows[0].window.bounds;
+  const b3 = realRun(ids, pts, { bufferDepthTicks: 3 }).rows[0].window.bounds;
+  for (const k of ['firstLo', 'firstHi', 'lastLo', 'lastHi']) assert.equal(b3[k], b0[k] - 3, k);
+  assert.equal(BUFFER_DEPTH_TICKS.gateOff, 0);
+});
+
+test('R2 defect 6: PTS has a lower bound (a file spaced at 120 fps fails); the upper limit is unchanged', () => {
+  const v = realRun(ids, ids.map((_, i) => i * 8_333_333));
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /pts spacing below half a period/);
+  const P = 16_666_667;
+  assert.equal(judgeIdentities({ identities: [1, 2], ptsNs: [0, Math.ceil(0.5 * P)] }).ptsShort, 0);
+  assert.equal(judgeIdentities({ identities: [1, 2], ptsNs: [0, Math.ceil(0.5 * P) - 1] }).ptsShort, 1);
+  assert.equal(judgeIdentities({ identities: [1, 2], ptsNs: [0, Math.floor(1.5 * P)] }).ptsGaps, 0);
+  assert.equal(judgeIdentities({ identities: [1, 2], ptsNs: [0, Math.floor(1.5 * P) + 2] }).ptsGaps, 1);
+});
+
+test('R2 defect 5: a run that judged no output is never pass; an empty or unknown --outputs list is a usage error', async () => {
+  const v = judgeRun({ before: fixture, after: fixture, depth: 3, outputs: [], pixels: {}, window: real.window, seconds: 8, bufferDepthTicks: 0 });
+  assert.notEqual(v.verdict, 'pass');
+  assert.match(v.reasons.join(' '), /no output was judged/);
+  const quiet = async (argv) => { const e = console.error; console.error = () => {}; try { return await main(argv); } finally { console.error = e; } };
+  const base = ['--build-dir', '/x', '--depth', '3', '--out', join(tmpdir(), 'never-created-r2')];
+  for (const outputs of [',', '', ',,', 'bogus', 'recording,bogus']) assert.equal(await quiet([...base, '--outputs', outputs]), 64, outputs);
+});
+
+test('R2 defect 7: a counter layout flip reported by the decoder fails the output', () => {
+  const pixel = { ...judgeIdentities({ identities: ids, ptsNs: pts }), decoder: { complete: true, errors: '', layoutFlips: 1, counterLayout: 'scaled' } };
+  const v = judgeRun({ before: withRow({ completed: 0 }), after: withRow({ completed: pixel.count }), depth: 3, outputs: ['recording'],
+    pixels: { recording: pixel }, window: real.window, seconds: 8, bufferDepthTicks: 0 });
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /counter layout changed in 1 frame/);
+});
+
+test('R2 defect 9: a decode error is classified by where it came from, never by a word in its text', () => {
+  // Real decoder error forms that contain "missing"/"Missing" (ffmpeg h264 and the python judge).
+  for (const text of ['decoder refused the file: Missing recording time base',
+                      'decode failed: [h264 @ 0x1] missing picture in access unit with size 4']) {
+    assert.equal(finalVerdict('pass', { discoveryProblems: [], decodeErrors: [text] }), 'unverified', text);
+  }
+  assert.equal(finalVerdict('pass', { discoveryProblems: ['declared file a.mp4 is missing'], decodeErrors: [] }), 'fail');
+  assert.equal(finalVerdict('pass', { discoveryProblems: [], decodeErrors: [] }), 'pass');
+  assert.equal(finalVerdict('fail', { discoveryProblems: [], decodeErrors: ['x'] }), 'fail');
+});
+
+test('R2 defect 9: the python judge\'s own error JSON is surfaced as a decoder refusal', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'verdict-pyerr-'));
+  const file = join(dir, 'x-program-0.mp4');
+  writeFileSync(file, 'x');
+  const fakeSpawn = (bin) => (String(bin).endsWith('ffprobe') ? { status: 0, stdout: '0\n', stderr: '' }
+    : { status: 2, stdout: '{"recordedPixelContinuityPassed": false, "error": "Missing recording time base"}\n', stderr: '' });
+  const r = decodeRecording(file, {}, { spawn: fakeSpawn });
+  assert.equal(r.result, undefined);
+  assert.equal(r.error, 'decoder refused the file: Missing recording time base');
 });

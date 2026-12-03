@@ -62,6 +62,79 @@ def decode_rows(pixels, width=1920):
     return None
 
 
+def layout_geometry(layout, width):
+    """(start, size) of each of the 36 cells for a layout: "native" (the counter painted at
+    this width) or "scaled" (the 1920x1080 counter scaled to this width)."""
+    if layout == "native":
+        cell_width = (width // 36) & ~1
+        return [(c * cell_width, cell_width) for c in range(36)]
+    return [(c * 52 * width / 1920, 52 * width / 1920) for c in range(36)]
+
+
+class CounterLayoutLock:
+    """Chooses the counter layout ONCE per file, from its first frames, then decodes every
+    frame with that layout only (review round 2: choosing per frame let a file whose counter
+    switched layout mid-way decode clean). A frame that does not decode under the locked
+    layout but does under the other is a layout flip: reported, and its identity is None.
+
+    Frames are held until LOCK_VOTES frames have discriminated between the layouts (decode
+    AND are constant across each cell under exactly one of them) or MAX_PENDING frames or the
+    end of the file arrive; the majority of the votes wins (a tie is refused as ambiguous; no
+    discriminating frame at all means both layouts read every frame alike, so "native"). The
+    held frames are then decoded under the lock, in order, so the lock window is judged too.
+    At 1920 the two layouts sample the same positions: always "native", nothing is held."""
+
+    LOCK_VOTES = 8
+    MAX_PENDING = 2000
+
+    def __init__(self, width):
+        self.width = width
+        self.layout = "native" if width == 1920 else None
+        self.flips = 0
+        self._pending = []
+        self._votes = {"native": 0, "scaled": 0}
+        self._centres = {name: _centres(layout_geometry(name, width), width) for name in ("native", "scaled")}
+
+    def _fits(self, pixels, layout):
+        value = _decode_at(pixels, self.width, self._centres[layout])
+        if value is None or not _consistent(pixels, self.width, layout_geometry(layout, self.width)):
+            return None
+        return value
+
+    def _decode_locked(self, pixels):
+        if len(pixels) != self.width * 2:
+            return None
+        value = _decode_at(pixels, self.width, self._centres[self.layout])
+        if value is None and self.width != 1920:
+            other = "scaled" if self.layout == "native" else "native"
+            if _decode_at(pixels, self.width, self._centres[other]) is not None:
+                self.flips += 1
+        return value
+
+    def _lock(self):
+        native, scaled = self._votes["native"], self._votes["scaled"]
+        if native == scaled and native > 0:
+            raise ValueError("Counter layout ambiguous: the first frames split evenly between the native and scaled layouts")
+        self.layout = "scaled" if scaled > native else "native"
+        pending, self._pending = self._pending, []
+        return [self._decode_locked(p) for p in pending]
+
+    def feed(self, pixels):
+        if self.layout is not None:
+            return [self._decode_locked(pixels)]
+        self._pending.append(pixels)
+        if len(pixels) == self.width * 2:
+            native, scaled = self._fits(pixels, "native"), self._fits(pixels, "scaled")
+            if (native is None) != (scaled is None):
+                self._votes["native" if native is not None else "scaled"] += 1
+        if sum(self._votes.values()) >= self.LOCK_VOTES or len(self._pending) >= self.MAX_PENDING:
+            return self._lock()
+        return []
+
+    def finish(self):
+        return self._lock() if self.layout is None else []
+
+
 def _centres(geometry, width):
     return [min(width - 1, int(start + size / 2)) for start, size in geometry]
 
@@ -132,6 +205,35 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
     first = previous = last = None
     interval_ended = False
     range_violations = 0
+    lock = CounterLayoutLock(width)
+
+    def observe(identity):
+        nonlocal samples, invalid, repeated, missing, reordered, first, previous, last, interval_ended, range_violations
+        if samples_out is not None:
+            samples_out.append(identity)
+        if first_identity is not None:
+            if first is None and (identity is None or identity < first_identity):
+                return
+            if interval_ended:
+                if identity is not None and identity <= last_identity:
+                    range_violations += 1
+                return
+        samples += 1
+        if identity is None:
+            invalid += 1
+        elif previous is not None:
+            delta = identity - previous
+            repeated += delta == 0
+            reordered += delta < 0
+            if delta > 0 and delta % step:
+                invalid += 1  # off the stride grid
+            else:
+                missing += max(0, delta // step - 1)
+        if first is None and identity is not None:
+            first = identity
+        last = previous = identity
+        if first_identity is not None and identity == last_identity:
+            interval_ended = True
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen([ffmpeg, "-nostdin", "-v", "error", "-i", path,
             "-filter_complex", filters, "-an", "-fps_mode", "passthrough",
@@ -147,32 +249,10 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
                 decoded += 1
                 if decoded > 2_000_000:
                     raise ValueError("Recording exceeds bounded verifier capacity")
-                identity = decode_rows(pixels, width)
-                if samples_out is not None:
-                    samples_out.append(identity)
-                if first_identity is not None:
-                    if first is None and (identity is None or identity < first_identity):
-                        continue
-                    if interval_ended:
-                        if identity is not None and identity <= last_identity:
-                            range_violations += 1
-                        continue
-                samples += 1
-                if identity is None:
-                    invalid += 1
-                elif previous is not None:
-                    delta = identity - previous
-                    repeated += delta == 0
-                    reordered += delta < 0
-                    if delta > 0 and delta % step:
-                        invalid += 1  # off the stride grid
-                    else:
-                        missing += max(0, delta // step - 1)
-                if first is None and identity is not None:
-                    first = identity
-                last = previous = identity
-                if first_identity is not None and identity == last_identity:
-                    interval_ended = True
+                for identity in lock.feed(pixels):
+                    observe(identity)
+            for identity in lock.finish():
+                observe(identity)
             result = process.wait(timeout=30)
             errors.seek(0)
             error_text = errors.read(4096).decode("utf-8", errors="replace")
@@ -184,12 +264,14 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
         and samples == last_identity - first_identity + 1)
     complete = result == 0 and not error_text and samples >= minimum_seconds * 60 // step and range_complete
     return {"schema": "recording-pixel-verdict-v1", "path": path,
-        "recordedPixelContinuityPassed": complete and not (invalid or repeated or missing or reordered or range_violations),
+        "recordedPixelContinuityPassed": complete and not (invalid or repeated or missing or reordered or range_violations
+                                                          or lock.flips),
         "samples": samples, "firstIdentity": first, "lastIdentity": last,
         "decodedFrames": decoded, "requestedFirstIdentity": first_identity,
         "requestedLastIdentity": last_identity, "identityRangeComplete": range_complete,
         "invalid": invalid, "repeated": repeated, "missing": missing, "reordered": reordered,
         "rangeViolations": range_violations,
+        "counterLayout": lock.layout, "layoutFlips": lock.flips,
         "decoderComplete": result == 0, "decoderErrors": error_text,
         "minimumSeconds": minimum_seconds,
         "sourceTimeBase": time_base,

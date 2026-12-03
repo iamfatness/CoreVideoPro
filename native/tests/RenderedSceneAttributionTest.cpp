@@ -42,6 +42,7 @@ class DeliveringCompositor final : public corevideo::modules::ICompositor {
   std::string rendererName() const override { return "attribution-test"; }
   void configureProgramBuffer(int frames) override { depth = frames; }
   int programBufferFrames() const override { return depth; }
+  bool providesProgramTick() const override { return providesTick; }
   corevideo::modules::ProgramFrame render(
       const corevideo::modules::CompositorRenderPlan& plan,
       const std::vector<corevideo::modules::VideoFrame>& frames) override {
@@ -50,6 +51,7 @@ class DeliveringCompositor final : public corevideo::modules::ICompositor {
     frame.frameNumber = ++produced;
     frame.renderPlanId = plan.renderPlanId;
     frame.gpuComposed = true;
+    if (autoTick) ++tick;
     frame.programTick = tick;
     frame.renderPlanEvidence =
         std::make_shared<const corevideo::modules::CompositorRenderPlan>(plan);
@@ -67,6 +69,8 @@ class DeliveringCompositor final : public corevideo::modules::ICompositor {
   }
   int depth = 0, produced = 0;
   long long tick = 0;  // ProgramFrame::programTick the fake stamps (0 = not provided)
+  bool autoTick = false;      // advance `tick` on every render (Metal: strictly increasing per composite)
+  bool providesTick = false;  // ICompositor::providesProgramTick (Metal true; D3D11 false)
   long long deliverySequence = 0;
   bool deliver = true, hasLatest = false;
   corevideo::modules::ProgramFrame latest;
@@ -188,6 +192,74 @@ TEST(RenderedSceneAttribution, ThePublishedProgramTickIsTheDeliveredFramesTickAn
   ASSERT_NE(node, nullptr);
   ASSERT_NE(node->get("programTick"), nullptr);
   EXPECT_EQ(node->getNumber("programTick"), 4242);
+}
+
+// Review round 2. The QA judge's window must be an OBSERVATION of Program compositing, not
+// the delivered frame's tick: with the buffer on, `programFrame.programTick` comes from
+// lastProgramFrame_, which is refreshed only when the buffer's PEEK succeeds, so it stands
+// still whenever delivery does (a peek is not an observation). `compositedProgramTick`
+// (top level) is the compositor's own tick as of its last composite and must advance on
+// every composite; the existing field keeps meaning "the delivered frame's tick".
+TEST(RenderedSceneAttribution, TheCompositedProgramTickAdvancesOnEveryCompositeWhileTheDeliveredPeekStandsStill) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<DeliveringCompositor>();
+  auto* fake = compositor.get();
+  fake->providesTick = true;
+  fake->autoTick = true;
+  modules.compositor = std::move(compositor);
+  MediaCore core(std::move(modules));
+  core.enableAudioOutputWorker();
+  ASSERT_GT(fake->programBufferFrames(), 0) << "this test needs the buffered branch";
+  loadTilesScene(core, "scene-a", {"zoom:1"});
+  core.renderDisplayTick();
+  const auto first = core.sessionState();
+  ASSERT_NE(first.get("compositedProgramTick"), nullptr);
+  EXPECT_EQ(first.getNumber("compositedProgramTick"), fake->tick);
+  EXPECT_EQ(programFrameNode(first)->getNumber("programTick"), fake->tick);
+  const auto deliveredTick = fake->tick;
+
+  fake->deliver = false;  // the peek keeps handing back the same delivered frame
+  for (int i = 0; i < 5; ++i) core.renderDisplayTick();
+  const auto later = core.sessionState();
+  EXPECT_EQ(later.getNumber("compositedProgramTick"), deliveredTick + 5)
+      << "the composited tick must follow the compositor, not the delivered-frame peek";
+  EXPECT_EQ(programFrameNode(later)->getNumber("programTick"), deliveredTick)
+      << "programFrame.programTick keeps its meaning: the delivered frame's tick";
+}
+
+// The D3D11/Windows snapshot must not change shape. Absence is STRUCTURAL (the compositor
+// does not declare a Program tick), not an accident of a zero value: a compositor that
+// stamps ticks without declaring them still publishes no composited tick.
+TEST(RenderedSceneAttribution, AD3D11ShapedCoreKeepsItsSnapshotKeySet) {
+  const std::set<std::string> programFrameKeys{
+      "sceneId", "sceneIdAttribution", "sceneIdAttributionTicks", "deliverySequence", "videoSources", "frameNumber",
+      "renderPlanId", "renderer", "health", "width", "height", "fps", "timestampMs", "layerCount", "gpuComposed",
+      "programPixelSignature", "renderPlanSignature", "warnings"};
+  auto keysOf = [](const corevideo::rpc::Json& node) {
+    std::set<std::string> keys;
+    for (const auto& [key, value] : node.asObject()) keys.insert(key);
+    return keys;
+  };
+  {
+    MediaCore core(corevideo::modules::createStubModules());
+    core.enableAudioOutputWorker();
+    loadTilesScene(core, "scene-a", {"zoom:1"});
+    core.renderDisplayTick();
+    const auto state = core.sessionState();
+    EXPECT_EQ(state.get("compositedProgramTick"), nullptr);
+    EXPECT_EQ(keysOf(*programFrameNode(state)), programFrameKeys);
+  }
+  {
+    auto modules = corevideo::modules::createStubModules();
+    auto compositor = std::make_unique<DeliveringCompositor>();
+    compositor->autoTick = true;  // stamps ticks, but does not declare them (providesTick false)
+    modules.compositor = std::move(compositor);
+    MediaCore core(std::move(modules));
+    core.enableAudioOutputWorker();
+    loadTilesScene(core, "scene-a", {"zoom:1"});
+    core.renderDisplayTick();
+    EXPECT_EQ(core.sessionState().get("compositedProgramTick"), nullptr);
+  }
 }
 
 TEST(RenderedSceneAttribution, TheAttributionFieldsArePresentBeforeAnythingHappens) {

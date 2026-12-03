@@ -227,6 +227,61 @@ class ScaledCounterTests(unittest.TestCase):
             verdict = pixels.judge("x.mp4", minimum_seconds=1, width=1280, height=720)
         self.assertEqual((verdict["invalid"], verdict["missing"], verdict["samples"]), (0, 0, 60))
 
+    def judge_frames(self, frames, width, height):
+        decoder = Mock(stdout=io.BytesIO(b"".join(frames)))
+        decoder.wait.return_value = 0
+        decoder.poll.return_value = 0
+        probe = Mock(stdout='{"streams":[{"width":%d,"height":%d,"r_frame_rate":"60/1","time_base":"1/90000"}]}' % (width, height))
+        with patch.object(pixels.subprocess, "run", return_value=probe), \
+             patch.object(pixels.subprocess, "Popen", return_value=decoder):
+            out = []
+            verdict = pixels.judge("x.mp4", minimum_seconds=1, width=width, height=height, samples_out=out)
+        return verdict, out
+
+    def native_only_identity(self, width):
+        """An identity whose NATIVE picture at this width does not decode under the scaled layout."""
+        for identity in range(1000, 1000 + 4096):
+            if pixels.decode_rows(self.native(identity, width), width) == identity and \
+                    pixels._decode_at(self.native(identity, width), width,
+                                      pixels._centres(pixels.layout_geometry("scaled", width), width)) is None:
+                return identity
+        self.fail("no native-only identity found")
+
+    def test_round2_the_layout_is_locked_and_a_later_frame_in_the_other_layout_fails(self):
+        # Review round 2, defect 7: the layout used to be chosen PER FRAME, so a file whose
+        # counter switched layout mid-way decoded clean. 60 scaled frames lock "scaled"; one
+        # native-only frame after them is a layout flip, not a readable identity.
+        width = 854
+        flip = self.native_only_identity(width)
+        frames = [self.scaled(n, width) for n in range(flip - 60, flip)] + [self.native(flip, width)]
+        verdict, out = self.judge_frames(frames, width, 480)
+        self.assertEqual(verdict["counterLayout"], "scaled")
+        self.assertEqual(verdict["layoutFlips"], 1)
+        self.assertIsNone(out[-1])
+        self.assertFalse(verdict["recordedPixelContinuityPassed"])
+
+    def test_round2_a_flip_inside_the_lock_window_is_also_a_flip(self):
+        width = 854
+        flip = self.native_only_identity(width)
+        frames = [self.scaled(n, width) for n in range(flip - 3, flip)] + [self.native(flip, width)] + \
+                 [self.scaled(n, width) for n in range(flip + 1, flip + 40)]
+        verdict, out = self.judge_frames(frames, width, 480)
+        self.assertEqual((verdict["counterLayout"], verdict["layoutFlips"]), ("scaled", 1))
+        self.assertIsNone(out[3])
+        self.assertEqual(len(out), len(frames))  # every frame is still reported, in order
+
+    def test_round2_a_constant_layout_locks_and_decodes_clean(self):
+        for width, painter, layout in ((854, self.scaled, "scaled"), (854, self.native, "native"),
+                                       (1280, self.scaled, "scaled")):
+            verdict, out = self.judge_frames([painter(n, width) for n in range(1000, 1060)], width, 480 if width == 854 else 720)
+            self.assertEqual((verdict["counterLayout"], verdict["layoutFlips"], verdict["invalid"]), (layout, 0, 0), (width, layout))
+            self.assertEqual(out, list(range(1000, 1060)))
+
+    def test_round2_1080p_is_always_the_native_layout(self):
+        verdict, out = self.judge_frames([self.scaled(n, 1920) for n in range(5)], 1920, 1080)
+        self.assertEqual((verdict["counterLayout"], verdict["layoutFlips"]), ("native", 0))
+        self.assertEqual(out, list(range(5)))
+
 
 if __name__ == "__main__":
     unittest.main()
