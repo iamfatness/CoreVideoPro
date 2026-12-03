@@ -246,6 +246,28 @@ public sealed class GraphicsTileNamesLookTests
         Assert.Equal(("news-signal-tile-name", "news-signal-tile-name-compact"), (pair.Full, pair.Compact));
     }
 
+    // Task 8.1 fix round 1 (M5): a row that follows the show opens on the look it resolves to; saving that look keeps it following the
+    // show, a picked look pins it.
+    [Fact] public void ARowThatFollowsTheShowKeepsFollowingItWhenOnlyItsColoursPlaceOrSizeChange()
+    {
+        var row = TileRow with { TemplateId = "", TemplateVersion = 0 };
+        var catalog = Catalog().Templates;
+        GraphicsPlaylistRow guest = new() { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest", TemplateId = "talk-studio-tile-name", TemplateVersion = 1 };
+        var opened = GraphicsTileNamesLook.EditorLook(row, catalog, [guest, row]);
+        Assert.Equal(("talk-studio-tile-name", 1), opened);
+        Assert.Equal(("news-signal-tile-name", 1), GraphicsTileNamesLook.EditorLook(TileRow with { TemplateId = "news-signal-tile-name", TemplateVersion = 1 }, catalog, [guest]));
+        var talk = catalog.Single(t => t.TemplateId == "talk-studio-tile-name"); var news = catalog.Single(t => t.TemplateId == "news-signal-tile-name");
+        GraphicsPlaylistRow Save(NativeGraphicsTemplate look, (string, int)? followed) => GraphicsTileNamesLook.EditorSave(row,
+            GraphicsBuilder.RowFrom(GraphicsBuilder.TileNamesKind, look, Draft(look, GraphicsTileNamesLook.Placement("upper-right", 1.15), null), row.Name, row.Hotkey, 0, false, [row], row, row.Motion, null, null, row.MotionSpeed),
+            look, followed);
+        var kept = Save(talk, opened);
+        Assert.Equal(("", 0), (kept.TemplateId, kept.TemplateVersion));
+        Assert.Equal("upper-right", kept.Placement?.Anchor);
+        Assert.True(kept.IsValid);
+        Assert.Equal(("news-signal-tile-name", 1), (Save(news, opened).TemplateId, Save(news, opened).TemplateVersion));
+        Assert.Equal("talk-studio-tile-name", Save(talk, null).TemplateId); // without the opened look it is an ordinary pick
+    }
+
     [Fact] public void EditorSaveOnAPackRowNeverInventsACompactPin()
     {
         var row = TileRow; var talk = Catalog().Templates.Single(t => t.TemplateId == "talk-studio-tile-name");

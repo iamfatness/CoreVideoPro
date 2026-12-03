@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-tile-name",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Minimal Line tile name",
  "family": "lower-third",
  "canvas": {

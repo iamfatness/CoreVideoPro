@@ -1872,7 +1872,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
   auto compositor = createGraphicsTestCompositor();
   ASSERT_NE(compositor, nullptr);
   const fs::path packsDir = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "resources" / "graphics-packs";
-  struct Pack { std::string id; double compactNamePx = 0, compactWidth = 0, compactHeight = 0; };
+  struct Pack { std::string id; double compactNamePx = 0, compactWidth = 0, compactHeight = 0, compactVersion = 1; };
   std::vector<Pack> packs;
   for (const auto& entry : fs::directory_iterator(packsDir)) {
     const auto path = entry.path() / "templates" / "tile-name-compact.json";
@@ -1884,6 +1884,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
     Pack pack;
     pack.id = entry.path().filename().string();
     pack.compactWidth = document->get("bounds")->getNumber("width");
+    pack.compactVersion = document->getNumber("templateVersion", 1);
     pack.compactHeight = document->get("bounds")->getNumber("height");
     for (const auto& layer : document->get("layers")->asArray())
       if (layer.getString("type") == "text" && layer.get("text") && layer.get("text")->getString("field") == "name") pack.compactNamePx = layer.getNumber("fontSize");
@@ -1974,10 +1975,10 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
   for (const auto& pack : packs) {
     ASSERT_EQ(400.0, pack.compactWidth);
     const auto id = "plate-" + pack.id;
-    ASSERT_TRUE(command("graphics-instance-create", id, {{"templateId", pack.id + "-tile-name-compact"}, {"templateVersion", 1}, {"scope", "global"},
+    ASSERT_TRUE(command("graphics-instance-create", id, {{"templateId", pack.id + "-tile-name-compact"}, {"templateVersion", pack.compactVersion}, {"scope", "global"},
         {"slot", "tile-names"}, {"slotGroup", "tile-row"}, {"binding", binding}, {"palette", ownerPalette},
         {"fields", Json::Object{{"name", "Ada"}}},
-        {"tile", Json::Object{{"compactTemplateId", pack.id + "-tile-name-compact"}, {"compactTemplateVersion", 1}}}}))
+        {"tile", Json::Object{{"compactTemplateId", pack.id + "-tile-name-compact"}, {"compactTemplateVersion", pack.compactVersion}}}}))
         << graphics.snapshot().get("lastResult")->stringify();
     const auto rowOf = [&]() -> Json {
       for (const auto& row : graphics.snapshot().get("instances")->asArray()) if (row.getString("instanceId") == id) return row;

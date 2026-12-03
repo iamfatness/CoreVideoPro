@@ -83,6 +83,15 @@ been qualified again.
 
 - 
 
+### Changed
+
+- **Tile names never draw as bare text.** A Tile names row with no look of its own now follows the show's look (the style pack most of
+  the show's guest and lower third rows use), then its own customised colours, and only last Minimal Line in the show palette. Every
+  plate draws a band behind the name that is never less than 25 % opaque, whatever the palette. Tile names rows the app creates follow
+  the show's look instead of being pinned to one pack. Plates already on air keep their look until Hide, then Show.
+- **Minimal Line 1.1.0.** Its tile name plates (now version 2) sit on a band (60 % black, or 60 % white in the Paper palette), so names
+  stay legible over any picture. Its lower thirds are unchanged.
+
 ## [1.3.0] - 2026-11-30
 
 Windows. The macOS app has its own version line above.

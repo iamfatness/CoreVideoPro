@@ -12,20 +12,19 @@ public static class TileNamesSceneMigration
     /// tag <c>pre-tile-names</c>: <c>BackupOnceAsync</c> matches by glob, and P2 would mistake this copy for its own.</summary>
     public const string BackupTag = "pre-name-each-tile";
     public const string UntiedLine = "Tile names was not tied to any scene (it entered on no cut); it is now Only in:";
-    public const string FallbackTemplate = "minimal-line-tile-name";
     private const int MaxSceneNameLength = 128;
 
-    /// <summary><c>&lt;pack&gt;-tile-name</c> of the pack most playlist rows use (the catalog's <c>pack</c>) among the packs whose catalog has that
-    /// template, else minimal-line's. A user-installed pack without a tile-name template is never chosen: its row's Show would be refused at
-    /// Ensure (final review M6).</summary>
-    public static string DefaultTileNameTemplate(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<NativeGraphicsTemplate> catalog)
+    /// <summary>The template a Tile names row created by the app gets (Task 8.1 fix round 1, M5): none. A row with no look of its own follows
+    /// the show's look (<see cref="GraphicsTileNames.Templates"/>; the show's pack is <see cref="GraphicsTileNames.ShowPack"/>, the one
+    /// row-order-independent rule, I3), so it changes with the show instead of being pinned to the pack that was most used the day it was
+    /// made. It was <c>&lt;pack&gt;-tile-name</c> of the most-used pack, else minimal-line's.</summary>
+    public const string NewRowTemplate = "";
+
+    /// <summary>A new Tile names row on <paramref name="templateId"/> (version 0 when it has none, as <see cref="GraphicsPlaylistRow.IsValid"/> requires).</summary>
+    internal static GraphicsPlaylistRow NewRow(string id, string templateId, GraphicsSceneTies ties) => new()
     {
-        var packOf = catalog.Where(t => t.Pack is { Id.Length: > 0 }).GroupBy(t => t.TemplateId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Pack!.Id, StringComparer.Ordinal);
-        bool HasTileName(string pack) => packOf.TryGetValue(pack + "-tile-name", out var owner) && owner == pack;
-        var best = rows.Select(r => packOf.TryGetValue(r.TemplateId, out var pack) ? pack : null).Where(p => p is not null && HasTileName(p))
-            .GroupBy(p => p!, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).FirstOrDefault();
-        return best is null ? FallbackTemplate : best.Key + "-tile-name";
-    }
+        Id = id, Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = templateId ?? "", TemplateVersion = string.IsNullOrEmpty(templateId) ? 0 : 1, SceneTies = ties,
+    };
 
     public static (IReadOnlyList<GraphicsPlaylistRow> Rows, IReadOnlyList<string> MigratedSceneIds, IReadOnlyList<string> Log) Migrate(
         IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<(string SceneId, string SceneName, bool NameEachTile)> scenes, Func<string> defaultTileNameTemplate)
@@ -69,8 +68,8 @@ public static class TileNamesSceneMigration
     {
         var current = rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
         if (current is null && on)
-            return [.. rows, new GraphicsPlaylistRow { Id = rows.Any(r => r.Id == "tile-names") ? "tile-names-" + Guid.NewGuid().ToString("N")[..6] : "tile-names", Kind = GraphicsPlaylistRow.TileNames,
-                Name = "Tile names", TemplateId = defaultTileNameTemplate(), TemplateVersion = 1, SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } }];
+            return [.. rows, NewRow(rows.Any(r => r.Id == "tile-names") ? "tile-names-" + Guid.NewGuid().ToString("N")[..6] : "tile-names", defaultTileNameTemplate(),
+                new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] })];
         if (current is { SceneTies: { Mode: GraphicsSceneTies.Except } except })
         {
             var listed = except.Scenes.Any(s => s.SceneId == sceneId);
@@ -120,8 +119,7 @@ public static class TileNamesSceneMigration
         {
             var id = "tile-names";
             for (var n = 2; rows.Any(r => r.Id == id); n++) id = "tile-names-" + n;
-            return [.. rows, new GraphicsPlaylistRow { Id = id, Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = defaultTileNameTemplate(), TemplateVersion = 1,
-                SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [tie] } }];
+            return [.. rows, NewRow(id, defaultTileNameTemplate(), new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [tie] })];
         }
         var scenes = row.SceneTies is { Mode: GraphicsSceneTies.Only } only ? only.Scenes : [];
         if (scenes.Any(s => s.SceneId == sceneId)) return rows;

@@ -484,8 +484,10 @@ internal sealed partial class GraphicsAcceptanceProbe
         GraphicsPlaylistRow row;
         if (kind.Id == GraphicsBuilder.SponsorKindId) row = GraphicsBuilder.SponsorRow(rows, existing, name, existing.Hotkey, playOut, existing.Motion);
         else {
-            if (state?.Templates.FirstOrDefault(t => t.TemplateId == existing.TemplateId && t.TemplateVersion == existing.TemplateVersion) is not { } template)
-                return $"the row's look {existing.TemplateId} v{existing.TemplateVersion} is not installed";
+            // A Tile names row with no look of its own opens on the look it follows (Task 8.1 fix round 1, M5), as LoadRow does.
+            var (lookId, lookVersion) = GraphicsTileNamesLook.EditorLook(existing, state?.TemplateSummary ?? [], rows);
+            if (state?.Templates.FirstOrDefault(t => t.TemplateId == lookId && t.TemplateVersion == lookVersion) is not { } template)
+                return $"the row's look {lookId} v{lookVersion} is not installed";
             var fields = existing.Fields.ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal);
             if (field is not null) fields[field] = JsonSerializer.SerializeToElement(value ?? "");
             var tile = kind.Id == GraphicsBuilder.TileNamesKind.Id;
@@ -500,7 +502,7 @@ internal sealed partial class GraphicsAcceptanceProbe
             row = GraphicsBuilder.RowFrom(kind, template, draft, name, existing.Hotkey, playOut, existing.FollowSources, rows, existing,
                 GraphicsBuilder.MotionFor(preset, ms), variants, kind.Family == "clock" ? existing.Clock : null, existing.MotionSpeed);
             if (tile) {
-                row = GraphicsTileNamesLook.EditorSave(existing, row, template);
+                row = GraphicsTileNamesLook.EditorSave(existing, row, template, existing.TemplateId.Length == 0 ? (lookId, lookVersion) : null);
                 if (GraphicsTileNamesLook.EditorBudgetRefusal(row, state, placement.Scale) is { } budget) return budget;
             }
         }

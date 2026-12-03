@@ -64,7 +64,7 @@ public static class GraphicsTileNamesRepair
             var (templateId, version) = defaultTemplate();
             current.Add(GraphicsLayoutReferences.TileNamesRow(id, templateId, version));
             var users = layouts.Where(l => l.RowIds.Contains(id, StringComparer.Ordinal)).Select(l => l.Name);
-            log.Add($"Shot layout {string.Join(", ", users)} named Tile names ({id}) but the show had no Tile names row; recreated it on {templateId} (nothing was shown).");
+            log.Add($"Shot layout {string.Join(", ", users)} named Tile names ({id}) but the show had no Tile names row; recreated it on {(templateId.Length == 0 ? "the show's look" : templateId)} (nothing was shown).");
         }
         return new(log.Count == 0 || current.SequenceEqual(rows) ? rows : current, log, deferred);
     }

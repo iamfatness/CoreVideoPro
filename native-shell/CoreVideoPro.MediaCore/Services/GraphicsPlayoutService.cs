@@ -592,11 +592,11 @@ public sealed partial class GraphicsPlayoutService
         // A plate's placement is always the plate placement the Tile names editor shows (review fix round 1): a row saved by an earlier test build
         // with a frame placement (x 96 from the safe-area snap) would otherwise put every plate 96 px inside its tile.
         var placement = tileNames ? GraphicsTileNamesLook.Normalize(row.Placement ?? installed.DefaultPlacement) : row.Placement ?? installed.DefaultPlacement;
-        // A Tile names plate carries its row's overrides plus, when its look is the row's saved style, that style's colours (Task 8.1).
-        var overrides = tileNames ? GraphicsTileNames.Overrides(row, state.TemplateSummary, Playlist) : row.BrandOverrides;
-        var draft = new NativeGraphicsDraft(templateId, version, fields, row.Style, motion, placement, Image: row.Image) { BrandOverrides = overrides };
-        // Row override -> show palette (graphics styles slice 1). Compatibility looks keep their appearance.
-        var palette = declarative ? draft.PaletteWire(_library.EffectivePalette) : null;
+        var draft = new NativeGraphicsDraft(templateId, version, fields, row.Style, motion, placement, Image: row.Image) { BrandOverrides = row.BrandOverrides };
+        // Row override -> show palette (graphics styles slice 1). Compatibility looks keep their appearance. A Tile names plate carries
+        // GraphicsTileNames.PlatePalette: its customised style's colours when that is its look, every plate colour at least 25 % opaque.
+        var palette = !declarative ? null : tileNames ? GraphicsTileNames.PlatePalette(_library.EffectivePalette, row, state.TemplateSummary, Playlist)
+            : draft.PaletteWire(_library.EffectivePalette);
         // P2: the slot this row claims on Show (its choice or the family default); never sent when slots are off.
         var (slot, stack) = SlotFields(row, installed);
         var tileWire = tileNames ? new Dictionary<string, object?> { ["compactTemplateId"] = compactId, ["compactTemplateVersion"] = compactVersion } : null;

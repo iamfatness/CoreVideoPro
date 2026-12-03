@@ -75,6 +75,9 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private GraphicsWorkspaceSession? _session; private StudioViewModel? _attached; private GraphicsWorkspaceLibrary? _library;
     private ColorGradeEditorViewModel? _editor; private IDisposable? _previewOwner; private bool _suspended = true;
     private string _kindId = GraphicsBuilder.Kinds[0].Id, _editingRowId = "", _formSignature = "", _looksSignature = "", _thumbnailEpoch = "";
+    /// <summary>Task 8.1 fix round 1 (M5): the look a Tile names row with none of its own opened on (it follows the show); saving that look
+    /// keeps it following the show (<see cref="GraphicsTileNamesLook.EditorSave"/>).</summary>
+    private (string TemplateId, int TemplateVersion)? _followedLook;
     private string _sponsorPath = ""; private bool _loading, _dirty, _saving, _narrow;
     private readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private Action? _pendingCommit;
@@ -300,7 +303,10 @@ public sealed partial class GraphicsBuilderControl : UserControl
             _hotkey.SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyChoices, row.Hotkey));
             SetMotion(row.Motion); SetClock(row.Clock);
         } finally { _loading = false; }
-        if (kind.Id != GraphicsBuilder.SponsorKindId && _session.State?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion) is { } template && !_session.Busy) {
+        // A Tile names row with no look of its own opens on the look it follows now (Task 8.1 fix round 1, M5).
+        var (lookId, lookVersion) = GraphicsTileNamesLook.EditorLook(row, _session.State?.TemplateSummary ?? [], Rows);
+        _followedLook = row.Kind == GraphicsPlaylistRow.TileNames && row.TemplateId.Length == 0 ? (lookId, lookVersion) : null;
+        if (kind.Id != GraphicsBuilder.SponsorKindId && _session.State?.Templates.FirstOrDefault(t => t.TemplateId == lookId && t.TemplateVersion == lookVersion) is { } template && !_session.Busy) {
             _session.Browse(template);
             // A Tile names row carries no text of its own: the private preview shows a sample person, at the plate's place and size.
             var tileRow = kind.Id == GraphicsBuilder.TileNamesKind.Id;
@@ -382,7 +388,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 row = GraphicsBuilder.RowFrom(Kind, template, draft, _name.Text, hotkey, playOut, _follow.IsOn, rows, existing, SelectedMotion, variants, Kind.Family == "clock" ? SelectedClock : null, SelectedSpeed);
                 if (TileMode) {
                     // W3 carry-over a: colours, place, size and motion keep the designed pair's compact pin; a picked look is Start from a look.
-                    row = GraphicsTileNamesLook.EditorSave(existing, row, template);
+                    row = GraphicsTileNamesLook.EditorSave(existing, row, template, existing?.Id == _editingRowId ? _followedLook : null);
                     // W3 carry-over b: 16 full + 16 compact plates at this size must fit the 64 MiB plate budget, measured for designed plates
                     // (an unmeasured plate is refused), refused here before anything is saved.
                     if (GraphicsTileNamesLook.EditorBudgetRefusal(row, _session.State, GraphicsTileNamesLook.Normalize(draft.Placement ?? template.DefaultPlacement).Scale) is { } budget) { _status.Text = budget; return; }

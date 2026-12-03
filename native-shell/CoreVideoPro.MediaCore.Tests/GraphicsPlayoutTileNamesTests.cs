@@ -1159,18 +1159,46 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     [Fact] public async Task WithNoShowLookThePlatesCarryTheRowsSavedStyleColours()
     {
         AddMinimalPack(); SetSources("Ada");
-        var style = new LowerThirdAppearance { BackgroundColor = "#0C1118", BackgroundOpacity = .9, NameColor = "#F4F7FA", AccentColor = "#44C1A1" };
+        var style = new LowerThirdAppearance { BackgroundColor = "#202A36", BackgroundOpacity = .9, NameColor = "#F4F7FA", AccentColor = "#44C1A1" };
         var (_, service) = await Build(Row with { TemplateId = "", TemplateVersion = 0, Style = style });
         service.ObserveTileNames([Person("Ada", 1)]);
         Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
         var body = Assert.Single(Of("graphics.instance.create")).Body;
         Assert.Equal("minimal-line-tile-name", body.GetProperty("templateId").GetString());
         var palette = body.GetProperty("palette");
-        Assert.Equal("#0C1118E6", palette.GetProperty(GraphicsPalette.Primary).GetString());
-        Assert.Equal("#0C1118E6", palette.GetProperty(GraphicsPalette.Surface).GetString());
+        Assert.Equal("#202A36E6", palette.GetProperty(GraphicsPalette.Primary).GetString());
+        Assert.Equal("#202A36E6", palette.GetProperty(GraphicsPalette.Surface).GetString());
         Assert.Equal("#F4F7FAFF", palette.GetProperty(GraphicsPalette.OnPrimary).GetString());
         Assert.Equal("#44C1A1FF", palette.GetProperty(GraphicsPalette.Accent).GetString());
-        Assert.Equal("#0C1118E6", service.DesiredPalette(Find("Ada"))![GraphicsPalette.Primary]); // the palette surface agrees, so no false "stale"
+        Assert.Equal("#202A36E6", service.DesiredPalette(Find("Ada"))![GraphicsPalette.Primary]); // the palette surface agrees, so no false "stale"
+    }
+
+    // Fix round 1, I1: a style whose background is transparent (minimal-accent) still gets a 25 % band, on the create and in the palette the
+    // stale check compares with.
+    [Fact] public async Task ATransparentStyleStillSendsA25PercentBand()
+    {
+        AddMinimalPack(); SetSources("Ada");
+        var (_, service) = await Build(Row with { TemplateId = "", TemplateVersion = 0, Style = LowerThirdAppearance.FromPreset("minimal-accent") });
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        var palette = Assert.Single(Of("graphics.instance.create")).Body.GetProperty("palette");
+        Assert.Equal("#0C111840", palette.GetProperty(GraphicsPalette.Primary).GetString());
+        Assert.Equal("#0C111840", palette.GetProperty(GraphicsPalette.Surface).GetString());
+        Assert.Equal("#0C111840", service.DesiredPalette(Find("Ada"))![GraphicsPalette.Surface]);
+    }
+
+    // Fix round 1, I2: with no show look and a default style the plates follow the show palette.
+    [Fact] public async Task ADefaultStyleWithNoShowLookSendsTheShowPalette()
+    {
+        AddMinimalPack(); SetSources("Ada");
+        var (library, service) = await Build(Row with { TemplateId = "", TemplateVersion = 0 });
+        var palette = GraphicsPalette.Default.With(GraphicsPalette.Primary, "#AA1122E6");
+        Assert.True(await library.SavePaletteAsync(palette), library.Status);
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        var body = Assert.Single(Of("graphics.instance.create")).Body;
+        Assert.Equal("minimal-line-tile-name", body.GetProperty("templateId").GetString());
+        Assert.Equal("#AA1122E6", body.GetProperty("palette").GetProperty(GraphicsPalette.Primary).GetString());
     }
 
     [Fact] public async Task SavingAnotherPacksLookReplacesHiddenPlatesWithThatPacksFullAndCompactInTheSameColoursAndPlace()

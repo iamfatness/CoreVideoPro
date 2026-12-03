@@ -159,7 +159,7 @@ public sealed partial class GraphicsWorkspaceLibrary
         var users = Document.ShotLayouts.Where(l => l.RowIds.Contains(id, StringComparer.Ordinal)).Select(l => l.Name).ToArray();
         if (!await SavePlaylistAsync([.. Document.Playlist, GraphicsLayoutReferences.TileNamesRow(id, templateId, templateVersion)], cancellation: cancellation)) return false;
         Status = $"Recreated Tile names for shot layout{(users.Length == 1 ? "" : "s")} {string.Join(", ", users)}. Nothing was shown; Program is unchanged.";
-        Log?.Invoke($"graphics: playlist: recreated Tile names ({id}, {templateId}) for shot layout(s) {string.Join(", ", users)} (operator action).");
+        Log?.Invoke($"graphics: playlist: recreated Tile names ({id}, {(templateId.Length == 0 ? "following the show's look" : templateId)}) for shot layout(s) {string.Join(", ", users)} (operator action).");
         Changed?.Invoke(this, EventArgs.Empty);
         return true;
     }

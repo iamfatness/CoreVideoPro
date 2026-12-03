@@ -82,11 +82,12 @@ public static class GraphicsTileNamesLook
         JsonSerializer.Serialize(row.Style)); // the saved style colours the plates when it is the row's look (Task 8.1)
 
     /// <summary>What of the rest of the show a Tile names look can follow (Task 8.1): every other row's kind and template. A row with no
-    /// look of its own takes the pack of the show's guest or lower third row (<see cref="GraphicsTileNames.ShowPack"/>), so changing that
-    /// row's look re-syncs the plates.</summary>
+    /// look of its own takes the pack most of the show's guest and lower third rows use (<see cref="GraphicsTileNames.ShowPack"/>), so
+    /// changing one of those looks re-syncs the plates. Sorted, so reordering rows (which never changes the show's look, fix round 1 I3)
+    /// never re-syncs them.</summary>
     public static string ShowSignature(IEnumerable<GraphicsPlaylistRow> show) => string.Join(";",
         show.Where(r => r.Kind != GraphicsPlaylistRow.TileNames).Select(r => r.Kind + "=" + (r.Image?.TemplateId ?? r.TemplateId) + "@" +
-            (r.Image?.TemplateVersion ?? r.TemplateVersion).ToString(CultureInfo.InvariantCulture)));
+            (r.Image?.TemplateVersion ?? r.TemplateVersion).ToString(CultureInfo.InvariantCulture)).Order(StringComparer.Ordinal));
 
     /// <summary>"Start from a look" (W3): the row on a style pack's full tile name look, with the compact pin cleared so its plates follow that
     /// pack's own pair (<see cref="GraphicsTileNames.Templates"/>). Colours, place, size and motion are kept; so is everything that makes it
@@ -102,10 +103,26 @@ public static class GraphicsTileNamesLook
     /// (<see cref="GraphicsBuilder.RowFrom"/>, which knows nothing of the compact pin) on the draft's <paramref name="look"/>. When the look is the
     /// one the row already has, the edit was to colours, place, size or motion, so the designed pair's compact pin is kept. A different look
     /// was picked: that is Start from a look (<see cref="FromLook"/>), which replaces the designed pair. Any other row is returned unchanged.</summary>
-    public static GraphicsPlaylistRow EditorSave(GraphicsPlaylistRow? existing, GraphicsPlaylistRow edited, NativeGraphicsTemplate look) =>
+    /// Task 8.1 fix round 1 (M5): a row with no look of its own (it follows the show) opens on the look it resolves to
+    /// (<see cref="EditorLook"/>, passed back as <paramref name="followed"/>); saving that same look keeps it following the show
+    /// (<c>templateId ""</c>), so an edit of colours, place, size or motion never pins it to a pack. Picking another look pins it, as Start
+    /// from a look always did.
+    public static GraphicsPlaylistRow EditorSave(GraphicsPlaylistRow? existing, GraphicsPlaylistRow edited, NativeGraphicsTemplate look,
+        (string TemplateId, int TemplateVersion)? followed = null) =>
         existing is not { Kind: GraphicsPlaylistRow.TileNames } ? edited
         : look.TemplateId == existing.TemplateId && look.TemplateVersion == existing.TemplateVersion ? edited with { TileCompact = existing.TileCompact }
+        : existing.TemplateId.Length == 0 && followed is { } f && f.TemplateId == look.TemplateId && f.TemplateVersion == look.TemplateVersion
+            ? edited with { TemplateId = "", TemplateVersion = 0, TileCompact = null }
         : FromLook(edited, look);
+
+    /// <summary>The template the look editor opens a Tile names row on: its own, or, for a row with no look (it follows the show, Task 8.1),
+    /// the full plate it resolves to now (<see cref="GraphicsTileNames.Templates"/>). Pure.</summary>
+    public static (string TemplateId, int TemplateVersion) EditorLook(GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlyList<GraphicsPlaylistRow> show)
+    {
+        if (row.Kind != GraphicsPlaylistRow.TileNames || row.TemplateId.Length > 0) return (row.TemplateId, row.TemplateVersion);
+        var pair = GraphicsTileNames.Templates(row, catalog, show);
+        return (pair.Full, pair.FullVersion);
+    }
 
     /// <summary>The look editor's size check (W3 carry-over b): a row with designed plates is checked with the designs' measured plate bytes
     /// (<see cref="GraphicsTileNamesDesign.BudgetRefusal"/>; a plate the core has not measured, or does not list, is refused honestly); a

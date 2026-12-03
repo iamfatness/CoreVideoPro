@@ -312,9 +312,10 @@ public sealed class GraphicsRowThumbnails : IDisposable
         if (_fetchBusy is { Parked: false } fetch && fetch.RetryAt <= due) _fetchBusy = fetch with { RetryAt = TimeSpan.Zero };
     }
 
-    /// <summary>A row's palette overrides as its instances carry them (a Tile names row adds its saved style's colours when that is its look).</summary>
-    private static IReadOnlyDictionary<string, string>? RowOverrides(GraphicsPlaylistRow row, NativeGraphicsState state, GraphicsShowDocument document) =>
-        row.Kind == GraphicsPlaylistRow.TileNames ? GraphicsTileNames.Overrides(row, state.TemplateSummary, document.Playlist) : row.BrandOverrides;
+    /// <summary>A row's resolved palette as its instances carry it (a Tile names row: <see cref="GraphicsTileNames.PlatePalette"/>).</summary>
+    private IReadOnlyDictionary<string, string> RowPalette(GraphicsPlaylistRow row, NativeGraphicsState state, GraphicsShowDocument document) =>
+        row.Kind == GraphicsPlaylistRow.TileNames ? GraphicsTileNames.PlatePalette(_library.EffectivePalette, row, state.TemplateSummary, document.Playlist)
+            : _library.EffectivePalette.Resolve(row.BrandOverrides);
 
     private async Task FlushAsync(IReadOnlyList<GraphicsPlaylistRow> rows, CancellationToken cancellation)
     {
@@ -332,7 +333,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         foreach (var row in rows)
         {
             if (rowCount >= MaxRows) break;
-            var palette = _library.EffectivePalette.Resolve(RowOverrides(row, state, document));   // used only by a declarative template
+            var palette = RowPalette(row, state, document);   // used only by a declarative template
             var firstPlate = row.Kind == GraphicsPlaylistRow.TileNames ? FirstTilePlate?.Invoke(row.Id) : null;
             if (RequestFor(row, state, document, palette, guests, firstPlate, programSubject) is not { } request) continue;
             if (row.Kind == GraphicsPlaylistRow.TileNames && firstPlate is null) samples.Add(row.Id);
@@ -345,7 +346,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
             if (rows.FirstOrDefault(r => r.Id == personRow) is not { } row) continue;
             var subject = SubjectForPerson(personRow, entry.SourceId);
             if (personSubjects.ContainsKey(subject)) continue;
-            var palette = _library.EffectivePalette.Resolve(RowOverrides(row, state, document));
+            var palette = RowPalette(row, state, document);
             if (RequestFor(row, state, document, palette, guests, null, programSubject, entry) is not { } request) continue;
             personSubjects[subject] = (personRow, entry.SourceId);
             wanted.Add((personRow, subject, JsonSerializer.Serialize(request, Json), request)); peopleCount++;

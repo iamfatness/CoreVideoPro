@@ -1035,7 +1035,7 @@ function New-DrillGraphicsShow {
       sourceMappings = [ordered]@{}; showClock = $false; motion = $null; variants = @(); placement = $null; clock = $null }
   }
   $title = & $row $script:DrillFtbTitleRowId 'title' 'Outputs drill title' $script:DrillFtbTitleTemplateId $TitleTemplateVersion ([ordered]@{ name = $script:DrillFtbTitleText })
-  $tiles = & $row $script:DrillFtbTileNamesRowId 'tileNames' 'Tile names' 'minimal-line-tile-name' 1 ([ordered]@{})
+  $tiles = & $row $script:DrillFtbTileNamesRowId 'tileNames' 'Tile names' 'minimal-line-tile-name' 2 ([ordered]@{})
   return [ordered]@{ schemaVersion = 3; showId = 'outputs-drill'; authority = 'legacy'; cues = @(); templates = @(); studioLowerThird = $null
     stylePresets = [ordered]@{}; templateStyles = [ordered]@{}; brand = $null; sourceOverrides = $null; automationRules = @()
     playlist = @($title, $tiles); shotLayouts = @(); designs = @(); dataSources = @(); feeds = @(); sourceColumns = @()

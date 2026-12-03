@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <set>
 
@@ -390,7 +391,8 @@ void GraphicsTemplateRegistry::run() {
     std::string packageRoot = job->packageRoot;
     if (job->packRoot.empty()) manifests.push_back(job->manifest);
     else {
-      // The full pack lint runs first; a pack with any problem installs nothing.
+      // The full pack lint runs first; a pack with any problem installs nothing (a tile name band problem leaves out only the
+      // tile name pair, Task 8.1 fix round 1).
       GraphicsPackManifest pack;
       if (!graphicsPackInstallManifests(job->packRoot, manifests, detail) ||
           !readGraphicsPackManifest(job->packRoot, pack, detail)) { error = "graphics-pack-invalid"; manifests.clear(); }
@@ -455,9 +457,9 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
   for (const auto& folder : folders) {
     GraphicsPackManifest pack;
     std::vector<std::string> manifests;
-    std::string error, detail;
+    std::string error, detail, tileNamesRejected;
     // The same lint and loader an operator pack install runs (off every lock).
-    if (!graphicsPackInstallManifests(folder, manifests, detail) || !readGraphicsPackManifest(folder, pack, detail)) error = "graphics-pack-invalid";
+    if (!graphicsPackInstallManifests(folder, manifests, detail, &tileNamesRejected) || !readGraphicsPackManifest(folder, pack, detail)) error = "graphics-pack-invalid";
     std::vector<std::shared_ptr<const GraphicsTemplate>> definitions;
     std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> newAssets;
     uint64_t addedBytes = 0;
@@ -502,6 +504,11 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
     Json::Object status{{"id", id}, {"name", pack.name}, {"genre", pack.genre}, {"version", pack.version},
         {"state", error.empty() ? "ready" : "invalid"}, {"templates", std::move(ids)}};
     if (!error.empty()) status["detail"] = detail.empty() ? error : detail;
+    // Task 8.1 fix round 1 (M1): the pack is ready without its tile name pair; say why.
+    if (error.empty() && !tileNamesRejected.empty()) {
+      status["tileNamesRejected"] = tileNamesRejected;
+      std::fprintf(stderr, "graphics pack %s: tile name plates rejected: %s\n", id.c_str(), tileNamesRejected.c_str());
+    }
     packs_.erase(std::remove_if(packs_.begin(), packs_.end(), [&](const Json& row) { return row.getString("id") == id; }), packs_.end());
     packs_.emplace_back(std::move(status));
     publishLocked();

@@ -208,7 +208,7 @@ public sealed partial class GraphicsPlayoutService
 
     private string ContentKey(GraphicsPlaylistRow row)
     {
-        var palette = _library.EffectivePalette.Resolve(RowOverrides(row));
+        var palette = RowPalette(row);
         var text = System.Text.Json.JsonSerializer.Serialize(row, Json) + "|" +
             string.Join(',', palette.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value));
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];

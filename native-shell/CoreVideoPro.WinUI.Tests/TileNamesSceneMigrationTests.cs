@@ -66,26 +66,26 @@ public sealed class TileNamesSceneMigrationTests
         Assert.Same(input, rows); Assert.Empty(migrated); Assert.Empty(log);
     }
 
+    // Task 8.1 fix round 1 (M5, I3): a row the app creates has no template of its own and follows the show's look, which is the one
+    // row-order-independent rule GraphicsTileNames.ShowPack (the pack most guest / lower third rows use, ties by pack id).
     [Fact]
-    public void PackMostUsedIsTheDefaultStyle()
+    public void ANewRowHasNoTemplateAndFollowsTheShowsLook()
     {
-        var catalog = new[] { T("a-title", "a"), T("a-tile-name", "a"), T("b-title", "b"), T("b-name", "b"), T("b-tile-name", "b"), T("c-x", "c") };
-        var rows = new[] { Row("1", GraphicsPlaylistRow.Title, templateId: "b-title"), Row("2", GraphicsPlaylistRow.Title, templateId: "a-title"),
-            Row("3", GraphicsPlaylistRow.Title, templateId: "b-name"), Row("4", GraphicsPlaylistRow.Title, templateId: "unknown") };
-        Assert.Equal("b-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(rows, catalog));
-        Assert.Equal("minimal-line-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate([], catalog));
-        Assert.Equal("minimal-line-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(rows, []));
-    }
-
-    [Fact]
-    public void APackWithoutATileNameTemplateIsNeverTheDefaultStyle()
-    {
-        // Final review M6 (T10 M1): a user-installed pack with no <pack>-tile-name would make the migrated row's Show refused at Ensure.
-        var catalog = new[] { T("mine-title", "mine"), T("mine-name", "mine"), T("a-title", "a"), T("a-tile-name", "a") };
-        var mostlyMine = new[] { Row("1", GraphicsPlaylistRow.Title, templateId: "mine-title"), Row("2", GraphicsPlaylistRow.Title, templateId: "mine-name"),
-            Row("3", GraphicsPlaylistRow.Title, templateId: "a-title") };
-        Assert.Equal("a-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(mostlyMine, catalog));
-        Assert.Equal("minimal-line-tile-name", TileNamesSceneMigration.DefaultTileNameTemplate(mostlyMine[..2], catalog));
+        var on = TileNamesSceneMigration.ToggleTie([Row("lt", GraphicsPlaylistRow.Title)], "s1", "One", true, () => TileNamesSceneMigration.NewRowTemplate);
+        var created = on.Single(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        Assert.Equal(("", 0), (created.TemplateId, created.TemplateVersion));
+        Assert.True(created.IsValid);
+        var (migrated, _, _) = TileNamesSceneMigration.Migrate([Row("lt", GraphicsPlaylistRow.Title)], Scenes(("s1", "A", true)), () => TileNamesSceneMigration.NewRowTemplate);
+        Assert.Equal(("", 0), (migrated.Single(r => r.Kind == GraphicsPlaylistRow.TileNames).TemplateId, migrated.Single(r => r.Kind == GraphicsPlaylistRow.TileNames).TemplateVersion));
+        NativeGraphicsTemplate Lt(string id, string pack, string tileName = "") => new() { TemplateId = id, TemplateVersion = 1, Family = "lower-third", TileName = tileName, Pack = new() { Id = pack, Name = pack } };
+        NativeGraphicsTemplate[] catalog = [Lt("a-lower-third", "a"), Lt("a-tile-name", "a", "full"), Lt("a-tile-name-compact", "a", "compact"),
+            Lt("b-lower-third", "b"), Lt("b-tile-name", "b", "full"), Lt("b-tile-name-compact", "b", "compact"), Lt("mine-lower-third", "mine")];
+        GraphicsPlaylistRow Guest(string id, string template) => new() { Id = id, Kind = GraphicsPlaylistRow.Guest, Name = id, TemplateId = template, TemplateVersion = 1 };
+        // Two guests on b, one on a, three on "mine" (no tile name pair, never chosen): b, in any row order.
+        GraphicsPlaylistRow[] show = [Guest("1", "a-lower-third"), Guest("2", "b-lower-third"), Guest("3", "b-lower-third"),
+            Guest("4", "mine-lower-third"), Guest("5", "mine-lower-third"), Guest("6", "mine-lower-third"), created];
+        Assert.Equal("b-tile-name-compact", GraphicsTileNames.Templates(created, catalog, show).Compact);
+        Assert.Equal("b-tile-name-compact", GraphicsTileNames.Templates(created, catalog, [.. show.Reverse()]).Compact);
     }
 
     [Fact]

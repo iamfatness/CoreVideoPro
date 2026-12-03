@@ -266,7 +266,7 @@ public sealed partial class StudioViewModel
             (string, int) Default()
             {
                 var id = GraphicsDefaultTileNameTemplate();
-                return (id, catalog.Where(t => t.TemplateId == id).Select(t => t.TemplateVersion).DefaultIfEmpty(1).Max());
+                return (id, id.Length == 0 ? 0 : catalog.Where(t => t.TemplateId == id).Select(t => t.TemplateVersion).DefaultIfEmpty(1).Max());
             }
             if (!GraphicsLibrary.Document.TileNamesRepaired) {
                 var notice = await GraphicsTileNamesRepair.ApplyAsync(GraphicsLibrary, catalog, Default, OnAir,
@@ -289,9 +289,8 @@ public sealed partial class StudioViewModel
     /// <summary>The running (or finished) Name each tile migration; the Tile names repair starts only after it completes (review I1).</summary>
     private Task? _nameEachTileMigrationTask;
 
-    /// <summary>The Tile names style a new row gets: the pack most playlist rows use, else minimal-line.</summary>
-    internal string GraphicsDefaultTileNameTemplate() =>
-        TileNamesSceneMigration.DefaultTileNameTemplate(_graphicsPlayout?.Playlist ?? [], _bridge.LastSnapshot?.Graphics?.TemplateSummary ?? []);
+    /// <summary>The template a new Tile names row gets: none, so it follows the show's look (Task 8.1 fix round 1, M5).</summary>
+    internal string GraphicsDefaultTileNameTemplate() => TileNamesSceneMigration.NewRowTemplate;
 
     /// <summary>The Sources "Name each tile" switch: the same tie change as <c>scene.tiles.names.set</c>; a refusal lands in the status line.</summary>
     private async Task SetTilesNamesFromUiAsync(bool enabled)
@@ -559,7 +558,10 @@ public sealed partial class StudioViewModel
         var strip = service.Strip;
         var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{(p.IsSelf ? "me" : "")}:{(p.Priority ? "on" : "")}")) + "#" +
             string.Join('|', rows.Select(r => r.Id + ":" + GraphicsTileNamesLook.Signature(r) + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" +
-            GraphicsTileNamesLook.ShowSignature(GraphicsLibrary.Document.Playlist) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
+            GraphicsTileNamesLook.ShowSignature(GraphicsLibrary.Document.Playlist) + "#" +
+            // Fix round 1 (M3): the look resolves from the catalog, whose summary rows lack a family until fetched, so a new catalog revision
+            // or its completion re-resolves the plates.
+            (_bridge.LastSnapshot?.Graphics?.TemplatesRevision ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.TemplatesComplete ?? true) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
             strip.OnProgram.Count + ":" + strip.Armed.Count + ":" + strip.Held.Count + ":" + (_bridge.LastSnapshot?.Graphics?.Instances.Count ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "");
         if (signature == _tileNamesSignature) return;
         _tileNamesSignature = signature;

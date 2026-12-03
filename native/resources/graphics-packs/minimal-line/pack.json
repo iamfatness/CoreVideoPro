@@ -2,7 +2,7 @@
  "id": "minimal-line",
  "name": "Minimal: Line",
  "genre": "minimal",
- "version": "1.0.0",
+ "version": "1.1.0",
  "palettes": [
   "palettes/ink.json",
   "palettes/paper.json",

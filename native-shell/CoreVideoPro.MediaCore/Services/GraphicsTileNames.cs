@@ -172,11 +172,12 @@ public static class GraphicsTileNames
     /// <list type="number">
     /// <item><see cref="LookRow"/>: the row's own look: a designed pair, a full tile name template (<c>Chosen</c>), or any template of a
     /// pack that has a tile name pair (that pack's pair).</item>
-    /// <item><see cref="LookShow"/>: the show's look (<see cref="ShowPack"/>): the pack of the show's guest row, else of any lower third row.</item>
-    /// <item><see cref="LookStyle"/>: the row's saved style on the fallback pack's plates (<see cref="Overrides"/> carries its colours).</item>
-    /// <item><see cref="LookFallback"/>: the fallback pack's default.</item>
+    /// <item><see cref="LookShow"/>: the show's look (<see cref="ShowPack"/>): the pack most of the show's guest and lower third rows use.</item>
+    /// <item><see cref="LookStyle"/>: the row's customised style (<see cref="IsCustomStyle"/>) on the fallback pack's plates (<see cref="Overrides"/> carries its colours).</item>
+    /// <item><see cref="LookFallback"/>: the fallback pack in the show palette.</item>
     /// </list>
-    /// Every shipped pack's plates draw a band behind the name (the native pack lint), so none of these is bare text.
+    /// Every shipped pack's plates draw a band behind the name (the native band rule) and <see cref="PlatePalette"/> keeps every plate
+    /// colour at least 25 % opaque, so none of these is bare text.
     /// <paramref name="show"/> is the show's playlist (the row may be in it).</summary>
     public static (string Full, int FullVersion, string Compact, int CompactVersion, bool Chosen, string Pack, string Look) Templates(
         GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlyList<GraphicsPlaylistRow> show)
@@ -190,24 +191,24 @@ public static class GraphicsTileNames
         if (own is not null && HasPair(own, catalog)) (pack, look) = (own, LookRow);
         else if (chosen) (pack, look) = (FallbackPack, LookRow); // a full tile name look of no pack: its compact is the fallback's
         else if (ShowPack(show, catalog) is { } shown) (pack, look) = (shown, LookShow);
-        else (pack, look) = (FallbackPack, row.Style is { IsValid: true } ? LookStyle : LookFallback);
+        else (pack, look) = (FallbackPack, IsCustomStyle(row.Style) ? LookStyle : LookFallback);
         var (full, compact) = (PairTemplate(pack, "full", catalog), PairTemplate(pack, "compact", catalog));
         var fullId = chosen ? current!.TemplateId : full?.TemplateId ?? pack + "-tile-name";
         var fullVersion = chosen ? current!.TemplateVersion : full?.TemplateVersion ?? 1;
         return (fullId, fullVersion, compact?.TemplateId ?? pack + "-tile-name-compact", compact?.TemplateVersion ?? 1, chosen, pack, look);
     }
 
-    /// <summary>The show's look for Tile names (Task 8.1 b): the pack of the first guest row (playlist order) whose template belongs to a pack
-    /// with a tile name pair, else of the first other row whose template is such a pack's lower third. Null when the show has none (a
-    /// design or curated look has no pack, so it is passed over).</summary>
+    /// <summary>The show's look for Tile names (Task 8.1 b; fix round 1, I3: the one rule for "the show's pack"): among the show's guest rows
+    /// and rows whose template is a lower third, the pack most of them use, counting only packs with a tile name pair; ties go to the
+    /// smaller pack id (ordinal). Row order never matters. Null when no such row exists (a design or curated look has no pack).</summary>
     public static string? ShowPack(IReadOnlyList<GraphicsPlaylistRow> show, IReadOnlyList<NativeGraphicsTemplate> catalog)
     {
         string? PackOf(GraphicsPlaylistRow r) =>
             Template(r.Image?.TemplateId ?? r.TemplateId, r.Image?.TemplateVersion ?? r.TemplateVersion, catalog) is { Pack.Id: { Length: > 0 } id } t &&
-            (r.Kind == GraphicsPlaylistRow.Guest || t.Family == "lower-third") && HasPair(id, catalog) ? id : null;
-        var rows = (show ?? []).Where(r => r.Kind != GraphicsPlaylistRow.TileNames).ToArray();
-        return rows.Where(r => r.Kind == GraphicsPlaylistRow.Guest).Select(PackOf).FirstOrDefault(p => p is not null)
-            ?? rows.Where(r => r.Kind != GraphicsPlaylistRow.Guest).Select(PackOf).FirstOrDefault(p => p is not null);
+            (r.Kind == GraphicsPlaylistRow.Guest || t.Family == "lower-third") ? id : null;
+        return (show ?? []).Where(r => r.Kind != GraphicsPlaylistRow.TileNames).Select(PackOf).OfType<string>()
+            .GroupBy(id => id, StringComparer.Ordinal).Where(g => HasPair(g.Key, catalog))
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Select(g => g.Key).FirstOrDefault();
     }
 
     /// <summary>The palette overrides a Tile names row's plates carry (row override -> show palette -> pack default, as every row): the row's
@@ -230,6 +231,33 @@ public static class GraphicsTileNames
         var tokens = GraphicsPaletteMigration.AppearanceTokens(style).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         tokens[GraphicsPalette.Surface] = tokens[GraphicsPalette.Primary];
         return tokens;
+    }
+
+    /// <summary>Fix round 1, I2 (coordinator ruling): a row's style counts as its look (step c) only when it is valid and differs from the
+    /// style a new row gets (<c>new LowerThirdAppearance()</c>, which is what every row without one deserializes to). A default style
+    /// leaves the show's own palette in charge (per-show palette ruling, 2026-11-27).</summary>
+    public static bool IsCustomStyle(LowerThirdAppearance style) => style.IsValid && style != DefaultStyle;
+    private static readonly LowerThirdAppearance DefaultStyle = new();
+
+    /// <summary>The least opaque a plate colour may be: 25 % (0x40), the pack lint's band rule.</summary>
+    public const int MinimumPlateAlpha = 0x40;
+
+    /// <summary>The palette a Tile names plate carries (row override -> show palette, with its saved style's colours when that is its look),
+    /// with every plate colour (not the on-colours, which are text) raised to at least 25 % opaque (fix round 1, I1, coordinator ruling: a
+    /// plate's band is never less than 25 % opaque, whatever the style or palette). The colour is kept; only its alpha is raised. Tokens the
+    /// palette leaves out fall to the pack default in the core, which the pack lint holds to the same 25 %.</summary>
+    public static IReadOnlyDictionary<string, string> PlatePalette(GraphicsPalette effective, GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlyList<GraphicsPlaylistRow> show) =>
+        ClampPlate(effective.Resolve(Overrides(row, catalog, show)));
+
+    /// <summary>Raises every plate colour of a resolved palette below <see cref="MinimumPlateAlpha"/> to it; on-colours are left alone.</summary>
+    public static IReadOnlyDictionary<string, string> ClampPlate(IReadOnlyDictionary<string, string> resolved)
+    {
+        var clamped = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (token, value) in resolved)
+            clamped[token] = !GraphicsPalette.OnColourPlates.ContainsKey(token) && GraphicsPalette.IsColor(value) &&
+                int.Parse(value.AsSpan(7, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture) < MinimumPlateAlpha
+                ? value[..7].ToUpperInvariant() + MinimumPlateAlpha.ToString("X2", System.Globalization.CultureInfo.InvariantCulture) : value;
+        return clamped;
     }
 
     /// <summary>What the Tile name style picker says while the row has not chosen a look (Task 8.1): which look its plates use and why.</summary>

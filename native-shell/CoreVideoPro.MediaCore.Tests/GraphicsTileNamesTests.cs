@@ -200,12 +200,13 @@ public sealed class GraphicsTileNamesTests
     }
 
     [Fact]
-    public void AGuestRowComesFirstThenAnyLowerThirdRowAndALookWithoutAPairIsSkipped()
+    public void GuestAndLowerThirdRowsCountAndALookWithoutAPairIsSkipped()
     {
         var tile = TileRow();
         GraphicsPlaylistRow[] show = [ShowRow("named", GraphicsPlaylistRow.Title, "news-signal-lower-third"), ShowRow("designed", GraphicsPlaylistRow.Guest, "design-guest-a1b2c3"),
             ShowRow("pairless", GraphicsPlaylistRow.Guest, "pairless-lower-third"), ShowRow("guest", GraphicsPlaylistRow.Guest, "talk-studio-lower-third"), tile];
-        Assert.Equal("talk-studio", GraphicsTileNames.Templates(tile, LookCatalog(), show).Pack);
+        // One news lower third and one talk guest: a tie, broken by pack id. The design (no pack) and the pack with no pair do not count.
+        Assert.Equal("news-signal", GraphicsTileNames.Templates(tile, LookCatalog(), show).Pack);
         var noGuestPack = show.Where(r => r.Id != "guest").ToArray();
         var fromLowerThird = GraphicsTileNames.Templates(tile, LookCatalog(), noGuestPack);
         Assert.Equal(("news-signal-tile-name-compact", GraphicsTileNames.LookShow), (fromLowerThird.Compact, fromLowerThird.Look));
@@ -213,23 +214,90 @@ public sealed class GraphicsTileNamesTests
         Assert.Null(GraphicsTileNames.ShowPack([ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), tile], LookCatalog()));
     }
 
+    // Fix round 1, I3 (coordinator ruling): one row-order-independent rule for the show's look: the pack most guest / lower third rows
+    // use, ties by pack id.
+    [Fact]
+    public void TheShowsLookIsTheMostUsedPackAndReorderingRowsNeverChangesIt()
+    {
+        var tile = TileRow();
+        GraphicsPlaylistRow[] show = [ShowRow("guest-talk", GraphicsPlaylistRow.Guest, "talk-studio-lower-third"), ShowRow("guest-news", GraphicsPlaylistRow.Guest, "news-signal-lower-third"),
+            ShowRow("lt-news", GraphicsPlaylistRow.Title, "news-signal-lower-third"), ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), tile];
+        Assert.Equal("news-signal", GraphicsTileNames.ShowPack(show, LookCatalog()));
+        Assert.Equal("news-signal", GraphicsTileNames.ShowPack([.. show.Reverse()], LookCatalog()));
+        Assert.Equal("news-signal", GraphicsTileNames.Templates(tile, LookCatalog(), [.. show.Reverse()]).Pack);
+        // A tie (one talk guest, one news guest) is the same in either order.
+        GraphicsPlaylistRow[] tie = [show[0], show[1], tile];
+        Assert.Equal("news-signal", GraphicsTileNames.ShowPack(tie, LookCatalog()));
+        Assert.Equal("news-signal", GraphicsTileNames.ShowPack([tie[1], tie[0], tile], LookCatalog()));
+        // Reordering is not a look change, so it never re-syncs the plates.
+        Assert.Equal(GraphicsTileNamesLook.ShowSignature(show), GraphicsTileNamesLook.ShowSignature([.. show.Reverse()]));
+    }
+
+    // Fix round 1, I1 (coordinator ruling): a plate's band is never less than 25 % opaque, whatever the style, the show palette or the row's
+    // overrides; the colour is kept and only its alpha is raised.
+    private static int Alpha(string colour) => Convert.ToInt32(colour[7..9], 16);
+
+    [Fact]
+    public void APlatesBandIsNeverUnder25PercentWhateverTheStyleOrPalette()
+    {
+        var accent = TileRow() with { Style = LowerThirdAppearance.FromPreset("minimal-accent") }; // background opacity 0
+        Assert.Equal(0, accent.Style.BackgroundOpacity);
+        var styled = GraphicsTileNames.PlatePalette(GraphicsPalette.Default, accent, LookCatalog(), [accent]);
+        Assert.Equal("#0C111840", styled[GraphicsPalette.Primary]);
+        Assert.Equal("#0C111840", styled[GraphicsPalette.Surface]);
+        var clear = GraphicsPalette.Default.With(GraphicsPalette.Primary, "#11223300").With(GraphicsPalette.Surface, "#11223310");
+        GraphicsPlaylistRow[] show = [ShowRow("guest", GraphicsPlaylistRow.Guest, "talk-studio-lower-third"), TileRow()];
+        var fromShow = GraphicsTileNames.PlatePalette(clear, TileRow(), LookCatalog(), show);
+        Assert.Equal("#11223340", fromShow[GraphicsPalette.Primary]);
+        Assert.Equal("#11223340", fromShow[GraphicsPalette.Surface]);
+        var overridden = TileRow() with { BrandOverrides = new Dictionary<string, string> { [GraphicsPalette.Primary] = "#FF000000", [GraphicsPalette.Accent] = "#00FF0020" } };
+        var fromRow = GraphicsTileNames.PlatePalette(GraphicsPalette.Default, overridden, LookCatalog(), show);
+        Assert.Equal("#FF000040", fromRow[GraphicsPalette.Primary]);
+        Assert.Equal("#00FF0040", fromRow[GraphicsPalette.Accent]);
+        // Opaque enough colours are untouched.
+        Assert.Equal(GraphicsPalette.Default.Resolve()[GraphicsPalette.Primary], GraphicsTileNames.PlatePalette(GraphicsPalette.Default, TileRow(), LookCatalog(), show)[GraphicsPalette.Primary]);
+        Assert.All(new[] { styled, fromShow, fromRow }, palette => Assert.All(palette.Where(p => p.Key is not (GraphicsPalette.OnPrimary or GraphicsPalette.OnPrimaryMuted or GraphicsPalette.OnSecondary or GraphicsPalette.OnAccent)),
+            p => Assert.True(Alpha(p.Value) >= 0x40, $"{p.Key} = {p.Value}")));
+    }
+
+    // Fix round 1, I2 (coordinator ruling): a style counts only when it differs from the style a new row gets; otherwise the show palette
+    // colours minimal-line's plates.
+    [Fact]
+    public void ADefaultStyleWithNoShowLookUsesTheShowPalette()
+    {
+        GraphicsPlaylistRow[] Show(GraphicsPlaylistRow tile) => [ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), tile];
+        var showPalette = GraphicsPalette.Default.With(GraphicsPalette.Primary, "#AA1122E6");
+        var explicitDefault = TileRow() with { Style = new LowerThirdAppearance { Preset = "compact-solid", Anchor = "lower-left", FontFamily = "Segoe UI", NameSize = 42, TitleSize = 28,
+            NameColor = "#F4F7FA", TitleColor = "#44C1A1", BackgroundColor = "#0C1118", AccentColor = "#44C1A1", BackgroundOpacity = 0.9 } };
+        foreach (var tile in new[] { TileRow(), explicitDefault })
+        {
+            var pair = GraphicsTileNames.Templates(tile, LookCatalog(), Show(tile));
+            Assert.Equal(("minimal-line-tile-name-compact", "minimal-line", GraphicsTileNames.LookFallback), (pair.Compact, pair.Pack, pair.Look));
+            Assert.Null(GraphicsTileNames.Overrides(tile, LookCatalog(), Show(tile)));
+            Assert.Equal("#AA1122E6", GraphicsTileNames.PlatePalette(showPalette, tile, LookCatalog(), Show(tile))[GraphicsPalette.Primary]);
+        }
+        Assert.False(GraphicsTileNames.IsCustomStyle(new LowerThirdAppearance()));
+        Assert.True(GraphicsTileNames.IsCustomStyle(new LowerThirdAppearance { BackgroundColor = "#202A36" }));
+        Assert.False(GraphicsTileNames.IsCustomStyle(new LowerThirdAppearance { Preset = "not-a-preset" }));
+    }
+
     [Fact]
     public void WithNoShowLookTheRowsSavedStyleColoursTheFallbackPlates()
     {
-        var tile = TileRow() with { Style = new LowerThirdAppearance { BackgroundColor = "#0C1118", BackgroundOpacity = .9, NameColor = "#F4F7FA", TitleColor = "#44C1A1", AccentColor = "#44C1A1" } };
+        var tile = TileRow() with { Style = new LowerThirdAppearance { BackgroundColor = "#202A36", BackgroundOpacity = .9, NameColor = "#F4F7FA", TitleColor = "#44C1A1", AccentColor = "#44C1A1" } };
         GraphicsPlaylistRow[] show = [ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), tile];
         var pair = GraphicsTileNames.Templates(tile, LookCatalog(), show);
         Assert.Equal(("minimal-line-tile-name", "minimal-line-tile-name-compact", "minimal-line", GraphicsTileNames.LookStyle), (pair.Full, pair.Compact, pair.Pack, pair.Look));
         var overrides = GraphicsTileNames.Overrides(tile, LookCatalog(), show)!;
-        Assert.Equal("#0C1118E6", overrides[GraphicsPalette.Primary]);
-        Assert.Equal("#0C1118E6", overrides[GraphicsPalette.Surface]); // a band on brand.surface (minimal-line) takes the style's background too
+        Assert.Equal("#202A36E6", overrides[GraphicsPalette.Primary]);
+        Assert.Equal("#202A36E6", overrides[GraphicsPalette.Surface]); // a band on brand.surface (minimal-line) takes the style's background too
         Assert.Equal("#F4F7FAFF", overrides[GraphicsPalette.OnPrimary]);
         Assert.Equal("#44C1A1FF", overrides[GraphicsPalette.OnPrimaryMuted]);
         Assert.Equal("#44C1A1FF", overrides[GraphicsPalette.Accent]);
         // The row's own palette overrides still win over its saved style.
         var red = GraphicsTileNames.Overrides(tile with { BrandOverrides = new Dictionary<string, string> { [GraphicsPalette.Accent] = "#FF0000FF" } }, LookCatalog(), show)!;
         Assert.Equal("#FF0000FF", red[GraphicsPalette.Accent]);
-        Assert.Equal("#0C1118E6", red[GraphicsPalette.Primary]);
+        Assert.Equal("#202A36E6", red[GraphicsPalette.Primary]);
     }
 
     [Fact]

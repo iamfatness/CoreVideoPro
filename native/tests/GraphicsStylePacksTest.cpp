@@ -110,8 +110,10 @@ TEST(GraphicsStylePacks, EveryPackShipsATileNamePair) {
     ASSERT_TRUE(found.count("compact")) << id;
     EXPECT_EQ(std::string(id) + "-tile-name", found.at("full").getString("templateId"));
     EXPECT_EQ(std::string(id) + "-tile-name-compact", found.at("compact").getString("templateId"));
-    EXPECT_EQ(1, int(found.at("full").getNumber("templateVersion")));
-    EXPECT_EQ(1, int(found.at("compact").getNumber("templateVersion")));
+    // Minimal Line's plates are version 2 since they gained a band (Task 8.1 fix round 1, M2); a pair's two plates share a version.
+    const int version = std::string(id) == "minimal-line" ? 2 : 1;
+    EXPECT_EQ(version, int(found.at("full").getNumber("templateVersion"))) << id;
+    EXPECT_EQ(version, int(found.at("compact").getNumber("templateVersion"))) << id;
     EXPECT_EQ("lower-third", found.at("full").getString("family")) << id;
     EXPECT_EQ("lower-third", found.at("compact").getString("family")) << id;
   }

@@ -112,7 +112,7 @@ def shadow_margin(layers):
 
 
 def template(pack, slug, name, family, width, height, fields, layers, placement, graphic_in=None,
-             graphic_out=None, tile_name=None):
+             graphic_out=None, tile_name=None, version=1):
     # Shadows and glows paint outside their shape, and the template bounds clip
     # everything: grow the bounds by the shadow's reach on every side, move the
     # layers in by the same margin, and move the placement out so the plate
@@ -136,7 +136,7 @@ def template(pack, slug, name, family, width, height, fields, layers, placement,
     found = set()
     tokens_in(layers, found)
     doc = {
-        'schemaVersion': 1, 'templateId': pack + '-' + slug, 'templateVersion': 1, 'name': name, 'family': family,
+        'schemaVersion': 1, 'templateId': pack + '-' + slug, 'templateVersion': version, 'name': name, 'family': family,
         'canvas': {'width': 1920, 'height': 1080}, 'bounds': {'width': width, 'height': height},
         'brandTokens': sorted(found), 'fields': fields, 'layers': layers,
         'animations': {'in': graphic_in or {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'},
@@ -172,6 +172,8 @@ UPPER_LEFT = {'anchor': 'upper-left', 'x': 64, 'y': 48, 'scale': 1}
 BOTTOM = {'anchor': 'lower-center', 'x': 0, 'y': 0, 'scale': 1}
 
 PACKS = {}
+# A pack whose shipped content changed after 1.0.0 (Task 8.1 fix round 1: Minimal Line's tile name plates gained a band).
+PACK_VERSIONS = {'minimal-line': '1.1.0'}
 
 
 def pack(ident, name, genre, fonts, palettes, templates):
@@ -842,7 +844,8 @@ def minimal():
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
     # Tile names (P4): type and a rule on a band. Owner ruling 2026-12-03 (Task 8.1): a tile name plate always has a visible band
     # behind the name (the pack lint checks it), so Minimal's plates sit on a brand.surface band (60 % black in Ink and Gold,
-    # 60 % white in Paper) that reveals with the rule.
+    # 60 % white in Paper) that reveals with the rule. The band changed the plates' content, so they are version 2 (fix round 1, M2):
+    # a playlist save pins a row's template by id, version and manifest hash, and an id@version never changes content.
     tn_full, tn_compact = tile_name_fields()
     tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Minimal Line tile name', 'lower-third', 560, 84, tn_full, [
@@ -851,12 +854,12 @@ def minimal():
         reveal(rect('rule', 16, 54, 240, 2, tok('accent')), 0),
         reveal(text('title-text', 16, 58, 528, 22, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
                     letterSpacing=0.24, shadow=shade, collapseWhenEmpty=True), 200)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full', version=2)
     tnc = template(p, 'tile-name-compact', 'Minimal Line tile name (compact)', 'lower-third', 400, 52, tn_compact, [
         reveal(rect('band', 0, 0, 400, 52, tok('surface')), 0),
         reveal(text('name-text', 14, 4, 372, 40, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
         reveal(rect('rule', 14, 46, 160, 2, tok('accent')), 0)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact', version=2)
     pack(p, 'Minimal: Line', 'minimal',
          [{'family': F, 'files': ['Inter-Regular.ttf', 'Inter-Italic.ttf', 'Inter-Bold.ttf']}],
          {'ink': palette('Ink', '#00000000', '#FFFFFFFF', '#FFFFFFFF', '#00000099', '#FFFFFFFF', '#D9D9D9FF', '#111111FF', '#111111FF'),
@@ -907,7 +910,7 @@ def main():
         for slug, doc in p['templates']:
             write(os.path.join(base, 'templates', slug + '.json'), doc)
         write(os.path.join(base, 'pack.json'), {
-            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': '1.0.0',
+            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': PACK_VERSIONS.get(ident, '1.0.0'),
             'palettes': ['palettes/' + n + '.json' for n in p['palettes']],
             'fonts': font_entries(p['fonts']),
             'templates': HAND_WRITTEN.get(ident, []) + ['templates/' + slug + '.json' for slug, _ in p['templates']],

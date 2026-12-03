@@ -52,7 +52,7 @@ public sealed partial class GraphicsPlayoutControl
     {
         if (_attached is not { } studio) return;
         var templateId = studio.GraphicsDefaultTileNameTemplate();
-        var version = studio.GraphicsWorkspace.State?.TemplateSummary.Where(t => t.TemplateId == templateId).Select(t => t.TemplateVersion).DefaultIfEmpty(1).Max() ?? 1;
+        var version = templateId.Length == 0 ? 0 : studio.GraphicsWorkspace.State?.TemplateSummary.Where(t => t.TemplateId == templateId).Select(t => t.TemplateVersion).DefaultIfEmpty(1).Max() ?? 1;
         await studio.GraphicsLibrary.RecreateTileNamesRowAsync(templateId, version);
         _status.Text = studio.GraphicsLibrary.Status;
         _listSignature = ""; Refresh();

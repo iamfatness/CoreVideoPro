@@ -87,8 +87,7 @@ public static class SoloNames
         {
             var id = "tile-names";
             for (var n = 2; rows.Any(r => r.Id == id); n++) id = "tile-names-" + n;
-            return ([.. rows, new GraphicsPlaylistRow { Id = id, Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = defaultTileNameTemplate(), TemplateVersion = 1,
-                SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } }], [CreatedLine]);
+            return ([.. rows, TileNamesSceneMigration.NewRow(id, defaultTileNameTemplate(), new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] })], [CreatedLine]);
         }
         if (row.SceneTies is { Mode: GraphicsSceneTies.Except }) return (rows, []);
         if (row.SceneTies is null)

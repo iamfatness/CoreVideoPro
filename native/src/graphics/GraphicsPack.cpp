@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -238,17 +239,26 @@ void lintTileNameBand(const Json& document, const std::string& templateName, con
   constexpr int kVisibleAlpha = 64;  // 25 %
   bool covered = false;
   int best = -1;
-  for (size_t i = 0; i < name; ++i) {
-    const auto& band = list[i];
-    const auto* fill = band.get("fill");
-    if (band.getString("type") != "rect" || !fill) continue;
-    const double x = band.getNumber("x"), y = band.getNumber("y"), w = band.getNumber("width"), h = band.getNumber("height");
-    if (x > lx + kSlack || y > ly + kSlack || x + w < lx + lw - kSlack || y + h < ly + lh - kSlack) continue;
+  // A band is a rect, at the top level or inside a group without flow (its children sit at the group's x / y plus their own), drawn
+  // before the name; a group's opacity multiplies its children's.
+  std::function<void(const Json&, double, double, double)> consider = [&](const Json& node, double ox, double oy, double parentOpacity) {
+    double opacity = parentOpacity;
+    if (const auto* own = node.get("opacity"); own && own->isNumber()) opacity *= own->asNumber();
+    if (node.getString("type") == "group") {
+      const auto flow = node.getString("flow");
+      const auto* children = node.get("children");
+      if ((flow.empty() || flow == "none") && children && children->isArray())
+        for (const auto& child : children->asArray()) consider(child, ox + node.getNumber("x"), oy + node.getNumber("y"), opacity);
+      return;
+    }
+    const auto* fill = node.get("fill");
+    if (node.getString("type") != "rect" || !fill) return;
+    const double x = ox + node.getNumber("x"), y = oy + node.getNumber("y"), w = node.getNumber("width"), h = node.getNumber("height");
+    if (x > lx + kSlack || y > ly + kSlack || x + w < lx + lw - kSlack || y + h < ly + lh - kSlack) return;
     covered = true;
-    int alpha = fillAlphaAt(*fill, palette, x, y, w, h, lx + lw / 2, ly + lh / 2);
-    if (const auto* opacity = band.get("opacity"); opacity && opacity->isNumber()) alpha = int(alpha * opacity->asNumber());
-    best = std::max(best, alpha);
-  }
+    best = std::max(best, int(fillAlphaAt(*fill, palette, x, y, w, h, lx + lw / 2, ly + lh / 2) * opacity));
+  };
+  for (size_t i = 0; i < name; ++i) consider(list[i], 0, 0, 1.0);
   if (!covered)
     problems.push_back(templateName + ": a tile name plate needs a band: a rect drawn under the name text that covers it, so the name "
                        "stays legible over any picture");
@@ -424,7 +434,9 @@ bool readGraphicsPackManifest(const std::string& dir, GraphicsPackManifest& out,
   return true;
 }
 
-std::vector<std::string> lintGraphicsPack(const std::string& dir) {
+namespace {
+// The full lint. Tile name band problems go to `bands` (they reject only the pack's tile name pair, never the pack).
+std::vector<std::string> lintPack(const std::string& dir, std::vector<std::string>& bands) {
   std::vector<std::string> problems;
   GraphicsPackManifest manifest;
   std::string error;
@@ -531,7 +543,7 @@ std::vector<std::string> lintGraphicsPack(const std::string& dir) {
     size_t layers = 0;
     if (const auto* list = document->get("layers")) lintLayers(*list, relative, faces, problems, layers);
     if (layers > 64) problems.push_back(relative + ": more than 64 layers");
-    lintTileNameBand(*document, relative, defaultPalette ? &*defaultPalette : nullptr, problems);
+    lintTileNameBand(*document, relative, defaultPalette ? &*defaultPalette : nullptr, bands);
   }
   for (const auto& name : folderFiles(root / "templates")) {
     const auto relative = "templates/" + name;
@@ -541,9 +553,25 @@ std::vector<std::string> lintGraphicsPack(const std::string& dir) {
   return problems;
 }
 
-bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::string>& manifests, std::string& error) {
+}  // namespace
+
+std::vector<std::string> lintGraphicsPack(const std::string& dir) {
+  std::vector<std::string> bands;
+  return lintPack(dir, bands);
+}
+
+std::vector<std::string> lintGraphicsPackTileNames(const std::string& dir) {
+  std::vector<std::string> bands;
+  lintPack(dir, bands);
+  return bands;
+}
+
+bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::string>& manifests, std::string& error,
+                                  std::string* tileNamesRejected) {
   manifests.clear();
-  const auto problems = lintGraphicsPack(dir);
+  if (tileNamesRejected) tileNamesRejected->clear();
+  std::vector<std::string> bands;
+  const auto problems = lintPack(dir, bands);
   if (!problems.empty()) { error = problems.front(); return false; }
   GraphicsPackManifest manifest;
   if (!readGraphicsPackManifest(dir, manifest, error)) return false;
@@ -554,8 +582,16 @@ bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::strin
       manifests.clear();
       return false;
     }
+    // Task 8.1 fix round 1 (M1): a tile name plate without a visible band rejects the pack's tile name pair (both plates, a pair is
+    // only ever used whole) and nothing else; its lower thirds and other templates install as usual.
+    if (!bands.empty()) {
+      const auto document = Json::parse(text);
+      const auto* metadata = document && document->isObject() ? document->get("metadata") : nullptr;
+      if (metadata && metadata->isObject() && !metadata->getString("tileName").empty()) continue;
+    }
     manifests.push_back(std::move(text));
   }
+  if (!bands.empty() && tileNamesRejected) *tileNamesRejected = bands.front();
   error.clear();
   return true;
 }

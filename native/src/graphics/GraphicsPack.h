@@ -69,15 +69,25 @@ bool readGraphicsPackManifest(const std::string& dir, GraphicsPackManifest& out,
 // loader (64 layers, 32 fields, <=3000 ms motion), uses no raw hex colour
 // unless its node says "fixed": true, and names only fonts the pack declares
 // (font tokens resolve from the show palette and are allowed); assets/ holds
-// only PNG files, 2 MB in total; no undeclared files in fonts/ or templates/;
-// a tile name template (metadata.tileName) draws a band under its name text
-// that covers it, at least 25 % opaque in the pack's default palette (Task 8.1).
+// only PNG files, 2 MB in total; no undeclared files in fonts/ or templates/.
 std::vector<std::string> lintGraphicsPack(const std::string& dir);
+
+// The tile name band rule (Task 8.1, owner ruling 2026-12-03), apart from the
+// pack lint: a tile name template (metadata.tileName) draws a rect under its
+// name text that covers it (top level, or inside a group without flow), at
+// least 25 % opaque in the pack's default palette where the name sits. A
+// problem here rejects only the pack's tile name pair (fix round 1, M1); CI
+// requires it empty for every shipped pack.
+std::vector<std::string> lintGraphicsPackTileNames(const std::string& dir);
 
 // The template documents a pack installs, in manifest order, each with the
 // package root graphics-template-install resolves assets against (the pack
 // root). Runs the full lint first and refuses a pack with any problem.
-bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::string>& manifests, std::string& error);
+// A pack whose tile name plates fail the band rule installs without them: both
+// tile name templates are left out and `tileNamesRejected` (when given) gets
+// the first problem.
+bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::string>& manifests, std::string& error,
+                                  std::string* tileNamesRejected = nullptr);
 
 // Where built-in packs live: COREVIDEO_GRAPHICS_PACKS_DIR if set, else packs/
 // beside the executable (the build directory, the Windows install directory,
