@@ -1128,6 +1128,19 @@ struct LockstepTransport {
     return waitFor([&] { return parked.load() > before; });
   }
   void release() { holdWorker.store(false); }
+  // One whole worker iteration that STARTED after this call, with the clock
+  // and the audio grid left where they are (step() without the time).
+  bool settle() {
+    const int reads = clockReads.load();
+    present(nowMs());
+    if (!waitForClockReads(reads + 1)) return false;
+    present(nowMs());
+    return waitForClockReads(reads + 2);
+  }
+  size_t queuedAudio() {
+    std::lock_guard<std::mutex> lock(e->mutex);
+    return e->audio.size();
+  }
   int firstHeardMs() const {
     for (size_t ms = 0; ms < heard.size(); ++ms) if (heard[ms]) return static_cast<int>(ms);
     return -1;
@@ -1326,6 +1339,73 @@ TEST(MediaTransports, AClipPausedBetweenItsVideoEndAndItsAudioEndPlaysItsAudioTa
   ASSERT_TRUE(rig.ended()) << "the clip never reached Ended after its audio ran out";
   EXPECT_GE(rig.lastHeardMs, kLongTailAudioMs - 1 - 20) << "the time spent paused counted against the drain cap";
   EXPECT_EQ(gap, -1) << "media ms " << gap << " was skipped across the pause";
+}
+
+// A RESUME CONTINUES THE AUDIO EXACTLY WHERE THE LAST HEARD WINDOW ENDED, AT
+// EVERY PHASE (main-red 2026-12-03: native-stub-tsan, "media ms 980 was
+// skipped across the pause"). Audio leaves on a fixed 20 ms grid, but the
+// decoder clock froze at the instant the WORKER saw the Pause and resumed at
+// the instant it saw the Play, so the first resumed slot mapped to
+//   frozen elapsed + (first slot - resume instant),
+// which lands anywhere from 20 ms BEFORE to 19 ms AFTER the end of the last
+// window heard: a repeat or a skip, set by where the press and the pause
+// length fall on the grid. TSan only made the worker see the Pause one
+// virtual ms late — a 599 ms pause on the clock — and skipped 1 ms. A 613 ms
+// pause skipped 7 ms on every build. Here every pause phase is exercised with
+// the prepared queue FULL (kAudioQueueWindows: the deepest read-ahead the
+// decoder's history must cover), pausing 0 and 19 ms after a pop. The
+// first resumed window must start exactly 20 ms after the last one heard
+// before the pause — no skip and no repeat — and nothing may be heard while
+// paused. Fixture: the 1.2 s timecoded-audio clip above, never pending.
+TEST(MediaTransports, AResumeContinuesTheAudioExactlyWhereTheLastHeardWindowEndedAtEveryPhase) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  std::string failures;
+  int cases = 0;
+  for (const int afterPop : {0, 19}) {
+    for (int pausePhase = 0; pausePhase < 20; ++pausePhase) {
+      LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+      ASSERT_TRUE(rig.open("/fixture/resume-phase.mp4"));
+      const auto start = rig.nowMs();
+      while (rig.nowMs() - start < 200) ASSERT_TRUE(rig.step());
+      // Land `afterPop` ms after a grid tick.
+      while ((rig.nowMs() - rig.demandMs) != afterPop) ASSERT_TRUE(rig.step());
+      // Let the worker fill the whole prepared queue: worst-case read-ahead.
+      for (int i = 0; i < 50 && rig.queuedAudio() < MediaTransports::kAudioQueueWindows; ++i) ASSERT_TRUE(rig.settle());
+      ASSERT_EQ(rig.queuedAudio(), MediaTransports::kAudioQueueWindows) << "fixture: the prepared queue never filled";
+      const size_t beforePause = rig.windowFirstMs.size();
+      ASSERT_GT(beforePause, 0u);
+      const int lastHeard = rig.windowFirstMs.back();
+      ASSERT_GE(lastHeard, 0) << "fixture: the last window before the pause was silent";
+
+      std::string reason;
+      ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Pause, reason)) << reason;
+      for (int i = 0; i < 100 + pausePhase; ++i) ASSERT_TRUE(rig.step());
+      const size_t atResume = rig.windowFirstMs.size();
+      ASSERT_TRUE(rig.t.operatorAction("test", MediaOperatorAction::Play, reason)) << reason;
+      ASSERT_TRUE(rig.settle());  // the worker re-anchors before the next grid tick can run
+      for (int i = 0; i < 60; ++i) ASSERT_TRUE(rig.step());
+
+      ++cases;
+      const std::string label = "pause " + std::to_string(afterPop) + " ms after a pop for " +
+                                std::to_string(100 + pausePhase) + " ms: ";
+      if (atResume != beforePause) {
+        failures += label + std::to_string(atResume - beforePause) + " window(s) emitted while paused\n";
+        continue;
+      }
+      int firstResumed = -1;
+      for (size_t i = atResume; i < rig.windowFirstMs.size(); ++i) {
+        if (rig.windowFirstMs[i] >= 0) { firstResumed = rig.windowFirstMs[i]; break; }
+      }
+      if (firstResumed != lastHeard + 20) {
+        failures += label + "last window heard began at media ms " + std::to_string(lastHeard) +
+                    ", the first resumed one at " + std::to_string(firstResumed) +
+                    (firstResumed > lastHeard + 20 ? " (SKIPPED " : " (repeated ") +
+                    std::to_string(std::abs(firstResumed - lastHeard - 20)) + " ms)\n";
+      }
+    }
+  }
+  std::fprintf(stderr, "[resume-phase] %d cases, %s\n", cases, failures.empty() ? "all continuous" : "failures below");
+  EXPECT_TRUE(failures.empty()) << failures;
 }
 
 // ---------------------------------------------------------------------------
