@@ -11,6 +11,9 @@ extension ShellTests {
             ("file-safety/review/restore-uses-the-backup-that-was-picked", testRestoreUsesTheBackupThatWasPicked),
             ("file-safety/review/damaged-bak-is-kept-aside", testDamagedBakIsKeptAside),
             ("file-safety/review/symlinked-bak-is-never-followed", testSymlinkedBakIsNeverFollowed),
+            ("file-safety/review/prefs-shape-is-validated", testPrefsShapeIsValidated),
+            ("file-safety/review/prefs-wrong-file-survives-two-autosaves", testPrefsWrongFileSurvivesTwoAutosaves),
+            ("file-safety/review/prefs-older-scene-shapes-still-load", testPrefsOlderSceneShapesStillLoad),
         ]
     }
 
@@ -81,5 +84,47 @@ extension ShellTests {
         expectEqual(fsText(elsewhere), "{\"theirs\":true}", "the link target is untouched")
         expect(BackupSets.isRegularFile(path + ".bak"), "the backup is now a plain file")
         expectEqual(fsText(path + ".bak"), "{\"v\":1}", "holding the last good save")
+    }
+
+    // I2: any JSON object used to count as usable settings, and the field-by-field decoder
+    // drops a bad field silently. A file whose key fields do not have their shape is damaged.
+    static func testPrefsShapeIsValidated() {
+        let rows: [(String, String)] = [
+            ("{}", "an empty object"),
+            (#"{"name":"some-package","dependencies":{"a":"1"}}"#, "someone else's JSON file"),
+            (#"{"version":1,"joinMeetingId":"1","scenes":"oops"}"#, "scenes is not an array"),
+            (#"{"version":1,"joinMeetingId":"1","scenes":[{"id":"s","name":"S","layout":"duo"},{"id":7}]}"#, "one malformed scene"),
+            (#"{"version":"one","joinMeetingId":"1"}"#, "version is not a number"),
+            (#"{"version":1,"showInputSlots":{"slotId":1}}"#, "slots is not an array"),
+            (#"{"version":1,"streamDestinations":[1,2]}"#, "stream destinations is not an object"),
+        ]
+        for (text, what) in rows {
+            let path = graphicsTempDir() + "/shell-preferences.json"
+            graphicsWrite(text, path)
+            expectEqual(ShellPrefs.loadWithResult(path: path).status, .damaged, "\(what) is damaged")
+        }
+    }
+
+    static func testPrefsWrongFileSurvivesTwoAutosaves() {
+        let dir = graphicsTempDir(); let path = dir + "/shell-preferences.json"
+        let original = #"{"version":1,"joinMeetingId":"42","scenes":[{"id":"s","name":"Show","layout":"duo"},{"id":7}]}"#
+        graphicsWrite(original, path)
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .damaged, "the operator is told")
+        var p = load.prefs; _ = p.save(to: path); p.joinMeetingId = "x"; _ = p.save(to: path)
+        let kept = fsDamagedNames(dir, stem: "shell-preferences")
+        expectEqual(kept.count, 1, "the original is kept aside")
+        expectEqual(kept.first.flatMap { fsText(dir + "/" + $0) }, original, "byte for byte, after two autosaves")
+    }
+
+    static func testPrefsOlderSceneShapesStillLoad() {
+        let path = graphicsTempDir() + "/shell-preferences.json"
+        // A scene written before backgroundAssetId/layers existed, a layer and slot missing keys.
+        graphicsWrite(#"{"version":1,"joinMeetingId":"9","scenes":[{"id":"s","name":"Old","layout":"duo"},{"id":"t","name":"T","layout":"single","layers":[{"id":"l","x":0.5}]}],"showInputSlots":[{"slotId":2,"kind":"capture"}]}"#, path)
+        let load = ShellPrefs.loadWithResult(path: path)
+        expectEqual(load.status, .loaded, "an older but well-formed file is not damage")
+        expectEqual(load.prefs.scenes.map(\.name), ["Old", "T"], "every scene comes back")
+        expectEqual(load.prefs.scenes.last?.layers.first?.x, 0.5, "layer values kept")
+        expectEqual(load.prefs.showInputSlots?.first?.slotId, 2, "slot kept")
     }
 }

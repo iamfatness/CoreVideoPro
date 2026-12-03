@@ -123,6 +123,51 @@ struct PersistedSlotPolicy: Codable, Equatable {
     var sourceKey: String?   // see CapturePairing
 }
 
+// Field-by-field decoders (in extensions, so the memberwise initializers stay): a key an
+// older file never wrote takes its default, but a key that IS present with the wrong type
+// still throws. The synthesized decoders threw keyNotFound for a scene written before
+// backgroundAssetId/layers existed, and the whole scenes array was dropped.
+extension PersistedScene {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedScene()
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? d.name
+        layout = try c.decodeIfPresent(String.self, forKey: .layout) ?? d.layout
+        backgroundAssetId = try c.decodeIfPresent(String.self, forKey: .backgroundAssetId) ?? d.backgroundAssetId
+        layers = try c.decodeIfPresent([PersistedLayer].self, forKey: .layers) ?? d.layers
+        tiles = try c.decodeIfPresent(PersistedTilesSettings.self, forKey: .tiles)
+    }
+}
+
+extension PersistedLayer {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedLayer()
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? d.id
+        slotId = try c.decodeIfPresent(Int.self, forKey: .slotId)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? d.x
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? d.width
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? d.height
+        fitMode = try c.decodeIfPresent(String.self, forKey: .fitMode) ?? d.fitMode
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? d.opacity
+        mediaAssetId = try c.decodeIfPresent(String.self, forKey: .mediaAssetId)
+    }
+}
+
+extension PersistedSlot {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PersistedSlot()
+        slotId = try c.decodeIfPresent(Int.self, forKey: .slotId) ?? d.slotId
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? d.kind
+        sourceId = try c.decodeIfPresent(String.self, forKey: .sourceId) ?? d.sourceId
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? d.name
+        inShow = try c.decodeIfPresent(Bool.self, forKey: .inShow) ?? d.inShow
+    }
+}
+
 struct ShellPrefs: Codable, Equatable {
     var version = 1
     var joinMeetingId = ""
@@ -416,11 +461,54 @@ struct ShellPrefs: Codable, Equatable {
         return dir + "/shell-preferences.json"
     }()
 
-    /// A JSON object that decodes as ShellPrefs. A truncated or foreign file fails;
-    /// an older file with missing keys or an unknown newer key does not.
+    /// Keys every file this app writes carries (the non-optional fields). A file with none
+    /// of them is not a settings file (`{}`, someone else's JSON).
+    static let alwaysWrittenKeys: Set<String> = {
+        guard let data = try? JSONEncoder().encode(ShellPrefs()),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { return [] }
+        return Set(obj.keys)
+    }()
+
+    /// Usable = a JSON object that is recognisably a settings file AND whose key fields
+    /// survive decoding intact. The field-by-field decoder falls back to a default for a
+    /// field it cannot read; for these fields that fallback would silently drop the
+    /// operator's show (scenes, slots, destinations), so it makes the file damaged instead:
+    /// kept aside, the .bak tried, the operator told. An older file with missing keys or a
+    /// newer file with unknown keys is still usable.
     static func isUsable(_ data: Data) -> Bool {
-        guard (try? JSONSerialization.jsonObject(with: data)) is JSONObject else { return false }
-        return (try? JSONDecoder().decode(ShellPrefs.self, from: data)) != nil
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
+              !alwaysWrittenKeys.isDisjoint(with: raw.keys),
+              let prefs = try? JSONDecoder().decode(ShellPrefs.self, from: data) else { return false }
+        func present(_ key: String) -> Any? {
+            guard let v = raw[key], !(v is NSNull) else { return nil }
+            return v
+        }
+        if let v = present("version"), !(v is NSNumber) || (v as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true { return false }
+        for key in ["joinMeetingId", "displayName", "streamUrl"] {
+            if let v = present(key), !(v is String) { return false }
+        }
+        // Arrays: present means an array, and every element came back.
+        let arrays: [(String, Int?)] = [
+            ("scenes", prefs.scenes.count), ("recentMeetings", prefs.recentMeetings.count),
+            ("isoSelectedSourceIds", prefs.isoSelectedSourceIds.count),
+            ("showInputSlots", prefs.showInputSlots?.count), ("capturePairings", prefs.capturePairings?.count),
+            ("chromaKeys", prefs.chromaKeys?.count),
+        ]
+        for (key, decoded) in arrays {
+            guard let v = present(key) else { continue }
+            guard let array = v as? [Any], decoded == array.count else { return false }
+        }
+        // Objects: present means an object that decoded.
+        let objects: [(String, Bool)] = [
+            ("streamDestinations", prefs.streamDestinations != nil), ("overlays", prefs.overlays != nil),
+            ("virtualCamera", prefs.virtualCamera != nil), ("ndiOutput", prefs.ndiOutput != nil),
+            ("automation", prefs.automation != nil),
+        ]
+        for (key, decoded) in objects {
+            guard let v = present(key) else { continue }
+            guard v is JSONObject, decoded else { return false }
+        }
+        return true
     }
 
     static func loadWithResult(path: String = ShellPrefs.path) -> ShellPrefsLoad {
