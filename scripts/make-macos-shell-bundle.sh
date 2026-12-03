@@ -62,6 +62,13 @@ if [ -n "$NOTARIZE_PROFILE" ] && [ "$SIGN_ID" = "-" ]; then
     exit 2
 fi
 . scripts/macos-sign-lib.sh
+. scripts/macos-notarize-lib.sh
+if [ -n "$NOTARIZE_PROFILE" ]; then
+    # Before anything is assembled or signed: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network stop here.
+    PROFILE="$NOTARIZE_PROFILE"
+    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
+fi
 APP="${COREVIDEO_APP_OUT:-mac-shell/.build/CoreVideo Pro.app}"
 mkdir -p "$(dirname "$APP")"
 BIN="${COREVIDEO_SHELL_BIN:-mac-shell/.build/release/CoreVideoProShell}"
@@ -271,11 +278,23 @@ else
 fi
 
 if [ -n "$NOTARIZE_PROFILE" ]; then
-    SUBMIT_ZIP="$(mktemp -d)/CoreVideoPro.zip"
+    # Counted as notarized only when the notary's answer is exactly Accepted
+    # (scripts/macos-notarize-lib.sh). It used to run `notarytool submit
+    # --wait` and never read the status, so an Invalid answer went on to
+    # staple and exit 0 whenever stapler did.
+    NOTARY_WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-notarize.XXXXXX")"
+    NOTARY_LOG_DIR="$NOTARY_WORK/logs"
+    SUBMIT_ZIP="$NOTARY_WORK/CoreVideoPro.zip"
     ditto -c -k --keepParent "$APP" "$SUBMIT_ZIP"
-    xcrun notarytool submit "$SUBMIT_ZIP" --keychain-profile "$NOTARIZE_PROFILE" --wait
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
-    rm -rf "$(dirname "$SUBMIT_ZIP")"
+    if ! SUBMISSION="$(notarize_submit "$SUBMIT_ZIP" app)"; then
+        echo "error: notarization failed; $APP is signed but NOT notarized. Do not distribute it. Notary output: $NOTARY_LOG_DIR" >&2
+        exit 1
+    fi
+    if ! notarize_staple "$APP"; then
+        echo "error: stapling failed; $APP is signed but NOT notarized on disk (submission $SUBMISSION). Do not distribute it." >&2
+        exit 1
+    fi
+    echo "notarized: submission $SUBMISSION, stapled and validated" >&2
+    rm -f "$SUBMIT_ZIP"
 fi
 echo "$APP"

@@ -146,12 +146,17 @@ jobs:
                    scripts/run-mac-shell.sh scripts/check-macos-camera-extension.sh \
                    scripts/macos-vcam-e2e.sh scripts/camera-extension-version.sh \
                    scripts/make-macos-pkg.sh scripts/macos-min-version.sh \
-                   scripts/check-macos-minos.sh; do
+                   scripts/check-macos-minos.sh scripts/macos-notarize-lib.sh; do
             echo "bash -n $f"
             bash -n "$f"
           done
       - name: One minimum macOS (14.2) everywhere it is stated
         run: bash scripts/tests/test-macos-min-version.sh
+      # A notarization that is not Accepted stops the release with a sentence.
+      # Part 1 (the lib against a fake xcrun) runs here; part 2 (the two real
+      # scripts, whole) needs macOS and runs in mac-shell-tests.
+      - name: Notarization hard-fail (fake xcrun)
+        run: bash scripts/tests/test-macos-notarize-lib.sh
       - name: Camera extension version gate (sources changed => extensionVersion bumped)
         run: |
           bash scripts/camera-extension-version.sh check
@@ -185,6 +190,8 @@ jobs:
         run: bash scripts/tests/test-check-macos-minos.sh
       - name: Minimum-OS gate (assembled app)
         run: scripts/check-macos-minos.sh "mac-shell/.build/CoreVideo Pro.app"
+      - name: Notarization hard-fail (both release scripts, stub Apple tools)
+        run: bash scripts/tests/test-macos-notarize-lib.sh
       - name: Camera extension check
         run: scripts/check-macos-camera-extension.sh "mac-shell/.build/CoreVideo Pro.app"
       - name: Camera extension check negatives

@@ -127,10 +127,16 @@ for pair in "COREVIDEO_APP_PROFILE|$APP_PROFILE|42394L3353.us.iamfatness.corevid
         || echo "WARNING: $pvar: profile or signing certificate expires within 60 days; renew before the next release" >&2
 done
 [ -d "$ZOOM_SDK/ZoomSDK.framework" ] || die "no ZoomSDK.framework under ZOOM_SDK_DIR=$ZOOM_SDK"
+# Notarization: a submission counts only when the notary's answer is exactly
+# Accepted with a submission id; everything else stops the release with a
+# sentence saying what to do (scripts/macos-notarize-lib.sh, tested by
+# scripts/tests/test-macos-notarize-lib.sh with a fake xcrun).
+. scripts/macos-notarize-lib.sh
 if [ "$NOTARIZE" = "1" ]; then
-    # Cheap auth probe: fails fast on a missing profile or bad credentials.
-    xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
-        || die "notarytool profile '$PROFILE' missing or auth failed (xcrun notarytool history); create it once with: xcrun notarytool store-credentials \"$PROFILE\" --team-id 42394L3353"
+    # Cheap auth probe before a 20-minute build: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network all stop here.
+    notary_preflight \
+        || die "the notary check failed (see above); nothing was built. The keychain profile is created once with: xcrun notarytool store-credentials \"$PROFILE\" --team-id 42394L3353"
 fi
 # The camera extension's own version must move with its sources: an
 # unbumped change would ship a different extension under the installed
@@ -329,34 +335,17 @@ CERT_EXPIRES="$(date -j -u -f '%b %e %T %Y %Z' "$CERT_END" '+%Y-%m-%dT%H:%M:%SZ'
     || die "cannot parse the signing certificate expiry '$CERT_END'"
 echo "camera extension: version $EXT_BUNDLE_VERSION, profile expires $CAM_PROFILE_EXPIRES, certificate expires $CERT_EXPIRES"
 
-# notarytool submit --wait, JSON out; echoes the submission id. Rejected or
-# invalid → fetch the log into $WORK (copied to dist/ on success) and fail.
+# Apple's per-submission logs land here and are copied to dist/ on success.
 NOTARY_LOG_DIR="$WORK"
-notarize() {  # notarize <file> <label>
-    local file="$1" label="$2" json id status
-    echo "submitting $label to Apple notary ($(du -h "$file" | cut -f1))..." >&2
-    json="$(xcrun notarytool submit "$file" --keychain-profile "$PROFILE" \
-            --wait --timeout 2h --output-format json)" || {
-        echo "$json" >&2; die "notarytool submit failed for $label"; }
-    id="$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<<"$json")"
-    status="$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<<"$json")"
-    echo "$label: submission $id -> $status" >&2
-    xcrun notarytool log "$id" --keychain-profile "$PROFILE" \
-        "$NOTARY_LOG_DIR/notary-$label.json" >/dev/null 2>&1 || true
-    [ "$status" = "Accepted" ] || {
-        cat "$NOTARY_LOG_DIR/notary-$label.json" >&2 2>/dev/null || true
-        die "$label notarization $status (id $id)"; }
-    echo "$id"
-}
 
 APP_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
     log "notarize app"
     # ditto --keepParent, never plain zip: keeps framework symlinks intact.
     ditto -c -k --keepParent "$APP" "$WORK/CoreVideoPro.zip"
-    APP_SUBMISSION="$(notarize "$WORK/CoreVideoPro.zip" app)"
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
+    APP_SUBMISSION="$(notarize_submit "$WORK/CoreVideoPro.zip" app)" \
+        || die "app notarization failed; nothing was written to dist/"
+    notarize_staple "$APP" || die "stapling the app failed; nothing was written to dist/"
 fi
 
 # Assembled in $WORK; published to $OUT only after verification.
@@ -374,9 +363,9 @@ scripts/make-macos-pkg.sh --app "$APP" --version "$VERSION" --out "$PKG" --sign 
 PKG_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
     log "notarize .pkg"
-    PKG_SUBMISSION="$(notarize "$PKG" pkg)"
-    xcrun stapler staple "$PKG"
-    xcrun stapler validate "$PKG"
+    PKG_SUBMISSION="$(notarize_submit "$PKG" pkg)" \
+        || die "pkg notarization failed; nothing was written to dist/"
+    notarize_staple "$PKG" || die "stapling the pkg failed; nothing was written to dist/"
     cp "$WORK"/notary-*.json "$PUB/" 2>/dev/null || true
 fi
 
@@ -400,6 +389,12 @@ if [ "$NOTARIZE" = "1" ]; then
     grep -q "source=Notarized Developer ID" <<<"$assess" \
         || die "pkg is not assessed as Notarized Developer ID"
 fi
+
+# A notarized release with a submission that was never made is a bug in this
+# script, not a release: stop before anything reaches dist/.
+[ "$NOTARIZE" != 1 ] || { [ "$APP_SUBMISSION" != skipped ] && [ -n "$APP_SUBMISSION" ] \
+    && [ "$PKG_SUBMISSION" != skipped ] && [ -n "$PKG_SUBMISSION" ]; } \
+    || die "internal: a notarized release has a skipped submission (app '$APP_SUBMISSION', pkg '$PKG_SUBMISSION'); nothing was written to dist/"
 
 # ── Artifacts ───────────────────────────────────────────────────────────────
 log "write $OUT"
