@@ -206,7 +206,11 @@ class MetalCompositor final : public ICompositor {
     std::string error;
     std::shared_ptr<compositor::MetalProgramBuffer> made;
     const auto generation = ++programBufferGeneration_;
-    if (!ensurePipeline()) {
+    // With the gate on, THIS is where the pipeline is built (outside coreMutex,
+    // but on the RPC thread before the command loop starts), and the render
+    // thread's warmUp() finds it built. The resize preparer reads device_ only
+    // after this (its jobs are posted by render ticks that follow).
+    if (!ensurePipeline("program buffer preparation, on the RPC thread before the command loop")) {
       error = "Metal pipeline unavailable: " + pipelineError_;
     } else {
       compositor::MetalProgramBufferConfig config;
@@ -239,7 +243,7 @@ class MetalCompositor final : public ICompositor {
   }
 
   bool takeDeliveredProgramFrame(ProgramFrame& out, int timeoutMs) override {
-    // The current generation's take() blocks up to timeoutMs, so it runs on a copy, outside bufferMutex_
+    // The current generation's take() blocks up to timeoutMs, so it runs on a copy, outside bufferMutex_ plus coreMutex
     // (the render thread's swap must never wait for it). The video-output
     // thread holds no coreMutex here, and a retired buffer's last reference is
     // only ever dropped after its finishStop(), when the destructor no longer blocks.
@@ -958,13 +962,41 @@ class MetalCompositor final : public ICompositor {
 
   // ── pipeline ───────────────────────────────────────────────────────────────
 
-  bool ensurePipeline() {
-    if (pipelineReady_) {
+  // Built ONCE per compositor: the Metal device, the compositor shader library
+  // (a runtime compile through MTLCompilerService), four render pipeline states
+  // and the P9 glass pass. With a cold shader cache this is the single most
+  // expensive thing the compositor ever does: ~0.3 s on an M-series Mac, and
+  // 1.6-4.2 s on the CI runner's paravirtual GPU, where it showed up as the
+  // mac-show-drill's `[render] STALL ... slot=0 program=1.8 s` under coreMutex.
+  // warmUp() runs it on the render thread BEFORE the render clock starts and
+  // outside coreMutex; render() still builds lazily if nobody warmed up. The
+  // mutex makes a warm-up racing a render (tests) build exactly once; the
+  // atomic is the per-frame fast path.
+  bool ensurePipeline(const char* context = "lazily, inside the first render") {
+    if (pipelineReady_.load(std::memory_order_acquire)) {
+      return true;
+    }
+    std::lock_guard<std::mutex> lock(pipelineInitMutex_);
+    if (pipelineReady_.load(std::memory_order_relaxed)) {
       return true;
     }
     if (pipelineFailed_) {
       return false;
     }
+    const auto buildStart = std::chrono::steady_clock::now();
+    const bool built = buildPipelineLocked();
+    ::corevideo::compositor::noteMetalPipelineBuildForTest();
+    ::corevideo::core::nativeLogf("[compositor] Metal pipeline %s in %.1f ms (%s)\n", built ? "built" : "FAILED",
+                                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildStart).count(),
+                                  context);
+    return built;
+  }
+
+ public:
+  void warmUp() override { ensurePipeline("warm-up, before the render clock and outside coreMutex"); }
+
+ private:
+  bool buildPipelineLocked() {
     device_ = MTLCreateSystemDefaultDevice();
     if (!device_) {
       return fail("no Metal device");
@@ -994,12 +1026,13 @@ class MetalCompositor final : public ICompositor {
     samplerDesc.sAddressMode = MTLSamplerAddressModeClampToEdge;
     samplerDesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
     sampler_ = [device_ newSamplerStateWithDescriptor:samplerDesc];
-    pipelineReady_ = true;
     // P9 glass: compiled once with the pipeline. A failure leaves Program
     // working; a glass plate then degrades its frame with a named warning.
     std::string backdropError;
     if (!backdropBlur_.initialize(device_, backdropError))
       ::corevideo::core::nativeLogf("[backdrop] glass pass unavailable: %s\n", backdropError.c_str());
+    // Published LAST (release): a render that sees ready sees every object above.
+    pipelineReady_.store(true, std::memory_order_release);
     return true;
   }
 
@@ -1422,6 +1455,7 @@ class MetalCompositor final : public ICompositor {
   // render and tap threads read only after observing kVcamPrepReady (acquire).
   bool buildVcamPipeline(id<MTLDevice> device) {
     @autoreleasepool {
+      ::corevideo::compositor::invokeVcamTapPrepareHook();
       if (::corevideo::compositor::vcamTapPrepFailureArmed()) {
         ::corevideo::core::nativeLogf("[virtualcam] mac gpu tap unavailable: forced by test\n");
         return false;
@@ -2861,8 +2895,9 @@ class MetalCompositor final : public ICompositor {
   // dims except inside a secondary pass, which saves/restores them).
   int targetWidth_ = 0;
   int targetHeight_ = 0;
-  bool pipelineReady_ = false;
-  bool pipelineFailed_ = false;
+  std::atomic<bool> pipelineReady_{false};
+  std::mutex pipelineInitMutex_;
+  bool pipelineFailed_ = false;  // guarded by pipelineInitMutex_
   bool tilesEffectsAvailable_ = true;
   std::string pipelineError_;
   int64_t frameNumber_ = 0;

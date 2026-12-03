@@ -21,7 +21,7 @@ final class SourceFactsStore {
         for slotId in 1...ShowInputAssignmentLaw.slotCount { boxes[slotId] = SlotFactsBox() }
     }
 
-    /// Stable instance per slot id 1...10.
+    /// Stable instance per slot id 1...16.
     func box(_ slotId: Int) -> SlotFactsBox {
         if let box = boxes[slotId] { return box }
         let box = SlotFactsBox()

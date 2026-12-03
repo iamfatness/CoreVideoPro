@@ -293,7 +293,13 @@
               7,
               8,
               9,
-              10
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16
             ]
           },
           "expect": {
@@ -327,7 +333,13 @@
               7,
               8,
               9,
-              10
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16
             ]
           },
           "expect": {
@@ -362,7 +374,13 @@
               7,
               8,
               9,
-              10
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16
             ]
           },
           "expect": {
@@ -397,7 +415,13 @@
               7,
               8,
               9,
-              10
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16
             ]
           },
           "expect": {
@@ -410,7 +434,7 @@
           "action": "scene.cueWithRoutes",
           "args": [
             "two-up",
-            "{\"two-up-layer-0\":11}"
+            "{\"two-up-layer-0\":17}"
           ],
           "given": {
             "step": "refuse",
@@ -432,12 +456,18 @@
               7,
               8,
               9,
-              10
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16
             ]
           },
           "expect": {
             "ok": false,
-            "error": "Unknown Show Input slot 11 for route 'two-up-layer-0'."
+            "error": "Unknown Show Input slot 17 for route 'two-up-layer-0'."
           }
         },
         {
@@ -445,7 +475,7 @@
           "action": "scene.cueWithRoutes",
           "args": [
             "two-up",
-            "{\"two-up-layer-0\":11,\"b\":1}"
+            "{\"two-up-layer-0\":17,\"b\":1}"
           ],
           "given": {
             "step": "refuse",
@@ -467,7 +497,13 @@
               7,
               8,
               9,
-              10
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16
             ]
           },
           "expect": {

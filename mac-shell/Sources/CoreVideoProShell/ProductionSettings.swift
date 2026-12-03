@@ -79,6 +79,13 @@ enum ProductionSettingsPolicy {
     static let multiviewLayoutModes = ["pgmPvwTop", "pgmPvwLarge", "pgmPvwSide", "grid"]
     static let multiviewTileRange: ClosedRange<Int> = 1...16
 
+    /// Windows preferences v18 (ProductionOutputPreferencesStore.cs): a tile count of exactly
+    /// 10 saved before Show Inputs held 16 meant "every input on the wall", so it moves once to
+    /// 16. Any other count, and any count a v2+ file saved, is kept.
+    static func migratedTileCount(_ saved: Int, prefsVersion: Int) -> Int {
+        prefsVersion < 2 && saved == 10 ? ShowInputAssignmentLaw.slotCount : saved
+    }
+
     /// "1080p60" from the real canvas, never a literal.
     static func canvasLabel(height: Int, fps: Int) -> String { "\(height)p\(fps)" }
 
@@ -134,7 +141,8 @@ extension AppModel {
         if let ndi = prefs.ndiOutput { ndiOutput = ndi }
         if let tiles = prefs.multiviewTileCount {
             let range = ProductionSettingsPolicy.multiviewTileRange
-            multiviewTileCount = min(max(tiles, range.lowerBound), range.upperBound)
+            let migrated = ProductionSettingsPolicy.migratedTileCount(tiles, prefsVersion: prefs.version)
+            multiviewTileCount = min(max(migrated, range.lowerBound), range.upperBound)
         }
     }
 
