@@ -605,6 +605,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   programBlackout_ = core.programBlackout_;
   shellActiveSpeakerId_ = core.shellActiveSpeakerId_;
   shellScreenShareParticipantId_ = core.shellScreenShareParticipantId_;
+  screenShareHold_ = core.screenShareHold_;
   shellZoomRoster_ = core.shellZoomRoster_;
   sourcePolicies_ = core.sourcePolicies_;
   speakerFloor_ = core.speakerFloor_;
@@ -814,6 +815,15 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       // subscription node that appears only once churn happens, is absent in
       // exactly the case worth detecting (the multiviewer-node lesson).
       {"takeRecords", takeRecordsState()},
+      // C03: unconditional, like takeRecords — a held share picture on Program
+      // must be observable, and its absence is evidence too.
+      {"screenShare", rpc::Json::Object{
+          {"liveFrameKey", screenShareHold_.liveKey()},
+          {"heldFrameKey", screenShareHold_.heldKey()},
+          {"heldSceneId", screenShareHold_.heldSceneId()},
+          {"holding", screenShareHold_.holding()},
+          {"heldFrameAvailable", screenShareHold_.heldFrameAvailable()},
+      }},
       {"zoomSubscriptionChurn", zoomSubscriptionChurnState()},
       {"encoderSession", encoderSessionState(session)},
       {"outputSenderSession", outputSenderSessionState(observation)},

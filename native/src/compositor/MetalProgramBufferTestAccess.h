@@ -1,0 +1,81 @@
+#pragma once
+
+// TEST SEAM for MetalProgramBuffer (the CompositorFaultInjection.h posture):
+// only native/tests calls these. No env var, command, config key or wire field
+// reaches them.
+
+#import <IOSurface/IOSurface.h>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "compositor/MetalProgramBuffer.h"
+
+namespace corevideo::compositor {
+
+class MetalProgramBufferTestAccess {
+ public:
+  // One-shot: the NEXT commitFrame encodes a wait on a test event before its
+  // signal. Calling the returned function releases it. One command queue runs
+  // in commit order, so every later command buffer on that queue waits too.
+  static std::function<void()> holdGpu(MetalProgramBuffer&);
+  // When `productionSlot` is delivered, the delivery thread retains a Display
+  // lease on it before releasing Delivered (how S4's display export holds a slot).
+  static void armRetainOnDeliver(MetalProgramBuffer&, std::int64_t productionSlot);
+  static void releaseDelivered(MetalProgramBuffer&, std::int64_t productionSlot);
+  static std::thread::id deliveryThreadId(MetalProgramBuffer&);
+  // The 4 BGRA bytes at the centre of the slot holding `productionSlot`, as a
+  // little-endian uint32_t load (opaque red reads 0xFFFF0000). 0 if none.
+  static std::uint32_t centerPixel(MetalProgramBuffer&, std::int64_t productionSlot);
+  // The IOSurface behind slot index `index` (not retained).
+  static IOSurfaceRef surface(MetalProgramBuffer&, int index);
+  // Waits (real time, up to timeoutMs) until `count` completion handlers have
+  // finished, i.e. their gpuCompleted/ready stamps are in the schedule. Lets a
+  // test on a controlled clock wait for the GPU however slow it is.
+  static bool waitForCompletions(MetalProgramBuffer&, std::uint64_t count, int timeoutMs);
+  // Startup-only seam: makeProgramDeliveryWaiter() returns factory() while set
+  // (null restores the steady waiter). Used to put the compositor's buffer on a
+  // controlled test clock.
+  static void setDeliveryWaiterFactoryForTest(std::function<std::unique_ptr<core::IProgramDeliveryWaiter>()> factory);
+  // Fault seam (spec 6.15): the next completion handler to run treats its
+  // command buffer as failed (status other than Completed).
+  static void failNextCompletion(MetalProgramBuffer&);
+  // Process-wide: completion handlers that ran after their buffer's stop() returned.
+  static std::uint64_t lateHandlerRuns();
+  // The lines this buffer logged (failure, stop quarantine), in order, and the
+  // thread that logged the last one.
+  // The delivery thread pauses after its next Deliver decision, before it
+  // publishes the frame, until the returned function runs. publishHeld() is
+  // true while it is paused there.
+  static std::function<void()> holdNextPublish(MetalProgramBuffer&);
+  static bool publishHeld(MetalProgramBuffer&);
+  // Process-wide observers (null to clear): onStamp runs on every frame copy
+  // handed out, onFrameDestroy on every stored frame's destruction, on the
+  // thread that does it.
+  static void setFrameObserversForTest(void (*onStamp)(), void (*onFrameDestroy)());
+  // True while the calling thread holds the Metal compositor's Program-buffer
+  // lock (bufferMutex_); implemented in MetalCompositorAdapter.mm.
+  static bool holdingAdapterBufferLock();
+  // The compositor's carry-over bound (frames); 0 restores the default.
+  static void setCarryoverCapForTest(modules::ICompositor&, std::size_t cap);
+  // Process-wide: successful MetalProgramBuffer::create calls.
+  static std::uint64_t buffersCreated();
+  static std::vector<std::string> logLines(MetalProgramBuffer&);
+  static std::thread::id lastLogThread(MetalProgramBuffer&);
+  // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
+  // null for another compositor, with the gate off, or after a failed prepare.
+  static std::shared_ptr<MetalProgramBuffer> of(modules::ICompositor&);
+  // Resize (Task 6), implemented in MetalCompositorAdapter.mm:
+  // true while a prepared generation waits for the render thread to swap it in;
+  static bool resizePrepared(modules::ICompositor&);
+  // the next preparation job fails instead of creating a buffer;
+  static void failNextPreparation(modules::ICompositor&);
+  // misses of `reason` summed over every generation (retired, retiring, current).
+  static std::uint64_t missesOf(modules::ICompositor&, core::ProgramMissReason reason);
+};
+
+}  // namespace corevideo::compositor

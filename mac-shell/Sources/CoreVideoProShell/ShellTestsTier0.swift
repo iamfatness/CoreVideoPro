@@ -1081,7 +1081,7 @@ extension ShellTests {
         model.slots[1].audioDeviceId = "mic-1"
         model.slots[1].keyEnabled = true
         model.swapMultiviewSlots(1, 2)
-        expectEqual(model.slots.map(\.id), Array(1...10), "slot numbers stay in place")
+        expectEqual(model.slots.map(\.id), Array(1...16), "slot numbers stay in place")
         expectEqual(model.slots[0].sourceId, "cam1", "input 1 now carries the camera")
         expectEqual(model.slots[1].sourceId, "42", "input 2 now carries the guest")
         expectEqual(model.slots[0].audioDeviceId, "mic-1", "the camera keeps its microphone")

@@ -1632,6 +1632,10 @@ struct MediaPane: View {
     }
 
     var body: some View {
+        // Built ONCE per redraw for the whole bin, not per row: each row only
+        // looks its asset up in these (review minor: buildRoutes ran twice per row).
+        let programRoutes = model.buildRoutes(for: model.programSceneId, isProgram: true)
+        let previewRoutes = model.buildRoutes(for: model.previewSceneId)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Media").font(.grotesk(14, .semibold))
@@ -1714,7 +1718,8 @@ struct MediaPane: View {
                         .font(.plexMono(9, .semibold)).foregroundStyle(Studio.textDim)
                         .padding(.top, 4)
                     ForEach(group.assets) { asset in
-                        MediaBinRow(asset: asset)
+                        MediaBinRow(asset: asset, busBadge: MediaBusBadge.badge(
+                            assetId: asset.id, programRoutes: programRoutes, previewRoutes: previewRoutes))
                     }
                 }
             }
@@ -1791,6 +1796,8 @@ struct MediaSelectedCard: View {
 struct MediaBinRow: View {
     @EnvironmentObject var model: AppModel
     let asset: MediaAsset
+    /// "PGM" / "PVW" / nil, decided by MediaPane from routes it built once per redraw.
+    let busBadge: String?
 
     var body: some View {
         let isSelected = model.selectedAssetId == asset.id
@@ -1809,6 +1816,10 @@ struct MediaBinRow: View {
                 .font(.grotesk(11))
                 .accessibilityLabel(model.logoBug?.id == asset.id
                                     ? "Remove \(asset.name) as the logo bug" : "Use \(asset.name) as the logo bug")
+            }
+            if let badge = busBadge {
+                Text(badge).font(.plexMono(9, .semibold)).foregroundStyle(Studio.secondary)
+                    .accessibilityLabel(badge == "PGM" ? "\(asset.name) is on Program" : "\(asset.name) is cued in Preview")
             }
             // Windows PlaybackLabel: Play / Pause for anything that plays, "Still" otherwise.
             let rowPlaying = MediaBinPlaybackProjection.binRowIsPlaying(

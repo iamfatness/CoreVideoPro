@@ -22,6 +22,8 @@
 #include "core/CaptureBusRoster.h"
 #include "core/AvSyncClapProbe.h"
 #include "core/ZoomBusRoster.h"
+#include "core/ZoomShareBus.h"
+#include "modules/ZoomShareFrameKey.h"
 #include "core/LockHoldGuardrail.h"
 #include "core/CompositorPassStatsFormat.h"
 #include "core/RenderTickPhases.h"
@@ -712,6 +714,7 @@ rpc::Json MediaCore::joinZoom(const rpc::Json& payload, const std::function<bool
 
   zoomJoined_ = true;
   ++zoomStubEpoch_;
+  ++zoomStubJoinEpoch_;
   const std::string displayName = payload.getString("displayName", zoomDisplayName_);
   if (!displayName.empty()) {
     zoomDisplayName_ = displayName;
@@ -767,6 +770,16 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
       return frame.participantId == id && frame.hasContent();
     });
   });
+}
+
+std::string MediaCore::transitionOutgoingSceneId() const {
+  const bool fading = takeTransition_.active && takeTransition_.mode != "cut";
+  return fading || takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : std::string{};
+}
+
+bool MediaCore::programHasShareRoute() const {
+  return std::any_of(sceneRoutes_.begin(), sceneRoutes_.end(),
+                     [](const SceneRouteState& route) { return route.mode == "screen-share"; });
 }
 
 std::string MediaCore::tallySpeakerId() const {
@@ -1528,6 +1541,10 @@ void updateAtomicMaximum(std::atomic<int64_t>& destination, int64_t value) {
 }
 }  // namespace
 
+void MediaCore::warmUpRenderUnlocked() {
+  if (modules_.compositor) modules_.compositor->warmUp();
+}
+
 void MediaCore::reportRenderWorkerStarted() {
   renderWorkerGeneration_.fetch_add(1, std::memory_order_relaxed);
   renderWorkerLastProgressNs_.store(0, std::memory_order_relaxed);
@@ -2047,9 +2064,19 @@ void MediaCore::annotateLayerSource(modules::CompositorRenderPlanLayer& layer,
   if (busStatus && busStatus->capture) {
     layer.sourceHealth = core::sourceHealthName(busStatus->capture->decision.health);
   } else if (busStatus) {
-    const bool zoomStalled = busStatus->kind == "zoom" && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
-    layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
-                                      : core::sourceHealthName(core::SourceHealth::Producing);
+    if (busStatus->kind == "zoom-share") {
+      // C03: a share's health follows the engine's share STATE, not picture
+      // motion (a live static slide sends no new frames for minutes): the live
+      // share is producing, so no dropout policy ever fires on it; anything
+      // else bound to a share key is the held picture: stalled-and-held.
+      layer.sourceHealth = core::sourceHealthName(key == screenShareHold_.liveKey()
+                                                      ? core::SourceHealth::Producing
+                                                      : core::SourceHealth::Stalled);
+    } else {
+      const bool zoomStalled = busStatus->kind == "zoom" && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
+      layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
+                                        : core::sourceHealthName(core::SourceHealth::Producing);
+    }
   } else if (!videoFrames.empty()) {
     const bool subscribed = std::any_of(videoFrames.begin(), videoFrames.end(),
         [&](const modules::VideoFrame& frame) { return frame.participantId == key; });
@@ -2388,8 +2415,12 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.mode == "cut" && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
+      // An audio bed draws nothing (see buildRenderPlanForScene), so there is
+      // no first picture to wait for: holding the outgoing scene for one would
+      // only delay the cut (by the full 750 ms when its file is missing).
       if (!route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
-          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
+          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath) &&
+          !modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
         takeTransition_.coldMediaSourceIds.push_back("media:" + route.mediaAssetId);
       }
     }
@@ -4843,11 +4874,14 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
     const std::string directedSpeaker = hasFollowSpeakerRoute && !videoFrames.empty()
                                             ? followSpeakerForRoutes(videoFrames)
                                             : std::string{};
+    // C03: needs no frames, so the frameless builds (armTakeRecord, sessionState,
+    // the audio worker) name the share too.
+    const std::string screenShareFrameKey = screenShareHold_.bind(sceneId);
     for (const auto& route : sceneRoutes) {
       modules::CompositorRenderPlanLayer layer;
       layer.layerId = "route:" + route.routeId;
       auto binding = resolveRouteSource({route.mode, route.mediaAssetId, route.mediaAssetPath,
-          route.captureDeviceId, route.participantId, directedSpeaker});
+          route.captureDeviceId, route.participantId, directedSpeaker, screenShareFrameKey});
       bool duplicatePerson = false;
       if (binding.kind == "participant-video" && !binding.sourceId.empty()) {
         speakerFloor.observeSource(binding.sourceId, route.personId);
@@ -4893,7 +4927,29 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
       layer.colorGrade = route.colorGrade;
       layer.hasChromaKey = route.hasChromaKey;
       layer.chromaKey = route.chromaKey;
-      if (binding.sourceId.empty() && binding.participantId.empty() &&
+      const bool audioOnly = !route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
+                             modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath);
+      if (audioOnly) {
+        // An AUDIO BED has no picture, so its layer must never draw anything on
+        // Program, in ANY state: not the warming slate before its reader opens,
+        // not the failed slate when its file is missing or unreadable (lane-beds
+        // review). Decided HERE, once, so D3D11, Metal and the CPU preview all
+        // agree: the layer stays in the plan (an empty plan is not "draw
+        // nothing", CLAUDE.md) as a transparent sourceless fill, which every
+        // compositor resolves through its hasFillColor branch. The asset id and
+        // path are cleared on the LAYER only: those are what send a compositor
+        // looking for a frame and a health slate. The bed's transport, its audio
+        // and its warnings come from sceneRoutes_ (syncMediaTransportsDesired),
+        // not from this plan, so it still plays and a failure still reaches
+        // renderPlan.warnings. sourceId stays so the layer still names its source.
+        layer.mediaAssetId.clear();
+        layer.mediaAssetPath.clear();
+        layer.participantId.clear();
+        layer.hasFillColor = true;
+        layer.fillColor = "#00000000";
+        layer.opacity = 0.f;
+        layer.sourceHealth.clear();
+      } else if (binding.sourceId.empty() && binding.participantId.empty() &&
           (route.mediaAssetId.empty() || duplicatePerson)) {
         // #480: a route with no source renders BLANK — a fully transparent fill.
         // An unbound layer would paint the default grey, a bound-but-frameless
@@ -4904,6 +4960,13 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
         layer.opacity = 0.f;
       } else {
         annotateLayerSource(layer, videoFrames, nowNs);
+        // C03: the owner's rule — a HELD share keeps its last picture on Program
+        // whatever per-source dropout policy is set; its health stays truthful
+        // (stalled once its frames stopped, see annotateLayerSource).
+        if (binding.kind == "screen-share" && screenShareHold_.holding() &&
+            binding.participantId == screenShareHold_.heldKey()) {
+          layer.dropoutPolicy = "hold";
+        }
       }
       renderPlan.layers.push_back(std::move(layer));
       ++videoLayerIndex;
@@ -5447,6 +5510,13 @@ MediaCore::RenderEngineInputs MediaCore::prepareRenderEngineInputsUnlocked() {
     inputs.floorRoster = std::move(view->floorParticipants);
     inputs.directedSpeakerId = std::move(view->directedSpeakerId);
   }
+  // C03: the roster above and the frame group below are two separate engine-
+  // mutex holds. ROSTER FIRST, FRAMES LAST is load-bearing for the screen
+  // share: the engine keeps "the reported sharer's slot holds no frame of an
+  // earlier share" at every instant (ZoomEngineRuntime::applyEvent), and a
+  // slot only ever moves to a newer share, so frames read AFTER a roster are
+  // never older than it. Frames read before the roster could pair a restarted
+  // sharer with their previous share's picture for a tick.
   if (renderFrameFetchBeforeLock()) {
     // #1049: the frame group, LAST, so the frames are as young as a pre-read
     // allows. Timestamps are restamped inside the tick (frameTimestampMs is
@@ -5595,8 +5665,15 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     observeZoomFrameAgeAtConsume(decoded);
     markStage(s_subFetchUs, 0);
     std::vector<modules::VideoFrame> zoomFrames;
+    std::vector<modules::VideoFrame> shareFrames;
     zoomFrames.reserve(decoded.size());
     for (const auto& frame : decoded) {
+      // C03: a share frame ("share:<pid>") is its own bus kind (zoom-share),
+      // never a Zoom camera source.
+      if (modules::isZoomShareFrameKey(frame.participantId)) {
+        if (frame.hasI420() || frame.hasPixels()) shareFrames.push_back(frame);
+        continue;
+      }
       // Only frames carrying real content are fed to the bus — a metadata-only
       // entry (neither representation set) is never produced by
       // latestDecodedVideoFrames today, but the check mirrors the exact
@@ -5625,6 +5702,31 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       engineRoster.reserve(engineFrames.size());
       for (const auto& f : engineFrames) engineRoster.insert(f.participantId);
       core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster);
+    }
+    // C03: the live share is the ENGINE-REPORTED sharer's share (roster
+    // is_sharing_screen, from the tick's pre-read) when its frame is retained in
+    // THIS tick's decoded group, however old: a static slide sends no new
+    // frames and is still an active share. See liveShareKeyFor. No
+    // ZoomEngineRuntime::mutex_ under coreMutex: the roster and the group were
+    // pre-read and joinEpoch() is an atomic. The hold decides what screen-share
+    // routes bind and which share the bus must keep.
+    std::string reportedSharer;
+    for (const auto& participant : renderEngineInputs_.floorRoster) {
+      if (participant.isSharingScreen) {
+        reportedSharer = std::to_string(participant.id);
+        break;
+      }
+    }
+    const auto liveShareKey = liveShareKeyFor(reportedSharer, [&shareFrames](const std::string& key) {
+      return std::any_of(shareFrames.begin(), shareFrames.end(),
+                         [&key](const modules::VideoFrame& frame) { return frame.participantId == key; });
+    });
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey,
+                             transitionOutgoingSceneId(), zoomEngineRuntime_->joinEpoch());
+    if (sourceBus_) {
+      core::syncZoomShareSources(*sourceBus_, shareFrames, screenShareHold_.heldKey());
+      screenShareHold_.setHeldFrameAvailable(!screenShareHold_.heldKey().empty() &&
+                                             sourceBus_->contains(screenShareHold_.heldKey()));
     }
   }
   markTickPhase(TickPhase::BusTap);
@@ -5677,6 +5779,26 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       std::chrono::steady_clock::now().time_since_epoch()).count();
   auto videoFrames = core::gatherSourceVideo(*sourceBus_, mediaTransports_.get(),
       engineFrames, browserFrames, engineLive, mediaPresentationTime100ns, nowNs);
+  if (!engineLive) {
+    // C03, no engine: the shell's set-screen-share-source names the sharer; a
+    // content frame under "share:<pid>" in this gather makes that share live.
+    // The shell's sharer is the state signal here (it mirrors the roster's
+    // sharingScreen); the share's last frame counts however old (static slide).
+    const auto liveShareKey = liveShareKeyFor(shellScreenShareParticipantId_, [&videoFrames](const std::string& key) {
+      return std::any_of(videoFrames.begin(), videoFrames.end(), [&key](const modules::VideoFrame& frame) {
+        return frame.participantId == key && frame.hasContent();
+      });
+    });
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey,
+                             transitionOutgoingSceneId(), zoomStubJoinEpoch_);
+    // Nothing keeps a no-engine share on the bus: a hold whose picture left the
+    // gather binds nothing, so its layer renders blank, never a slate.
+    const auto& heldKey = screenShareHold_.heldKey();
+    screenShareHold_.setHeldFrameAvailable(!heldKey.empty() &&
+        std::any_of(videoFrames.begin(), videoFrames.end(), [&heldKey](const modules::VideoFrame& frame) {
+          return frame.participantId == heldKey && frame.hasContent();
+        }));
+  }
   // Manual Zoom guest video trim runs once on the source collection before
   // Preview, Program, multiview and ISO branch. No pixels cross into the shell.
   observeZoomGuestAvEpoch();

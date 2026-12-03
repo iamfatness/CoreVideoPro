@@ -34,7 +34,10 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
     }
   }
 
-  std::vector<modules::VideoFrame> captureFrames, slateFrames, zoomFrames, mediaFrames;
+  // C03: "zoom-share" frames get their own bucket. The Zoom bucket is rebuilt
+  // from the engine's participant-video roster below, which never lists a
+  // share, so a share filed there would be dropped before any plan saw it.
+  std::vector<modules::VideoFrame> captureFrames, slateFrames, zoomFrames, shareFrames, mediaFrames;
   if (!bus.empty()) {
     auto result = bus.ingest(mediaPresentationTime100ns, nowNs,
         [engineLive](const SourceDescriptor& descriptor) {
@@ -46,7 +49,8 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
       const auto& kind = index < result.videoKinds.size() ? result.videoKinds[index] : std::string{};
       auto& bucket = kind == "zoom-slate" ? slateFrames
           : kind == "capture" ? captureFrames
-          : kind == "media" ? mediaFrames : zoomFrames;
+          : kind == "media" ? mediaFrames
+          : kind == "zoom-share" ? shareFrames : zoomFrames;
       bucket.push_back(std::move(result.video[index]));
     }
   }
@@ -56,10 +60,11 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
   frames.insert(frames.end(), captureFrames.begin(), captureFrames.end());
   frames.insert(frames.end(), std::make_move_iterator(zoomFrames.begin()),
                 std::make_move_iterator(zoomFrames.end()));
+  frames.insert(frames.end(), shareFrames.begin(), shareFrames.end());
   frames.insert(frames.end(), mediaFrames.begin(), mediaFrames.end());
   if (engineLive && !engineFrames.empty()) {
     std::vector<modules::VideoFrame> merged;
-    merged.reserve(engineFrames.size() + captureFrames.size() + mediaFrames.size());
+    merged.reserve(engineFrames.size() + shareFrames.size() + captureFrames.size() + mediaFrames.size());
     for (auto engineFrame : engineFrames) {
       const auto withContent = std::find_if(frames.begin(), frames.end(),
           [&](const modules::VideoFrame& candidate) {
@@ -68,6 +73,7 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
           });
       merged.push_back(withContent != frames.end() ? *withContent : std::move(engineFrame));
     }
+    for (auto& share : shareFrames) merged.push_back(std::move(share));
     for (auto& capture : captureFrames) merged.push_back(std::move(capture));
     for (auto& media : mediaFrames) merged.push_back(std::move(media));
     return merged;

@@ -13,6 +13,7 @@
 #if !COREVIDEO_STUB && COREVIDEO_WITH_METAL && COREVIDEO_WITH_AVF_MEDIA_DECODER
 
 #include "AvfMediaFixtures.h"
+#include "compositor/CompositorLayout.h"
 #include "core/MediaCore.h"
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
@@ -616,6 +617,135 @@ TEST(AvfMediaPixel, ZeroCopyProgramMatchesTheBgraPathPixelForPixel) {
   EXPECT_GE(bgraStats.cachedUploads, 3u) << "fixture: the BGRA path uploads each new clip frame it draws";
   EXPECT_EQ(zeroStats.cachedUploads, 0u) << "the zero-copy path uploaded a media texture";
   EXPECT_GE(zeroStats.zeroCopyBinds, 3u) << "the zero-copy path was not taken for the rolling clip";
+}
+
+// lane-beds review, findings 1 and 2 (controller ruling): an audio-only layer
+// must NEVER draw anything on Program, in any state. The test above waits for
+// the background before judging, so it cannot see the first ticks; these judge
+// EVERY tick from the first one after the bed reaches Program, over the WHOLE
+// thumbnail, against the scene without the bed (flat GREEN). Real AVF decoder,
+// real Metal compositor. Fixture: a 5 s 440 Hz 16-bit .wav and a GREEN PNG.
+namespace {
+Json bedScene(const char* type, const std::string& sceneId, const std::filesystem::path& bg,
+              const std::filesystem::path& bed, const std::string& kind = "audio-bed") {
+  Json::Array routes;
+  if (!bed.empty()) {
+    routes.push_back(Json::Object{{"routeId", "s1-layer-1"}, {"mode", "fixed"}, {"audioRole", "mix"},
+                                  {"fitMode", "fill"}, {"opacity", 1}, {"zIndex", 1}, {"mediaAssetId", "bed"},
+                                  {"mediaAssetName", "Bed"}, {"mediaAssetKind", kind},
+                                  {"mediaAssetPath", bed.string()}, {"mediaAssetLoop", false}, {"rect", rect()}});
+  }
+  return Json::Object{{"type", type}, {"sceneId", sceneId}, {"routes", std::move(routes)},
+                      {"background", Json::Object{{"mediaAssetId", "bg"}, {"mediaAssetName", "BG"},
+                                                  {"mediaAssetKind", "stinger"}, {"mediaAssetPath", bg.string()}}}};
+}
+
+// Every pixel of Program's thumbnail is `target`; on failure `bad` names one that is not.
+bool wholeFrame(MediaCore& core, const Pixel& target, std::string& bad) {
+  const auto& frame = core.lastProgramFrameForTest();
+  if (!frame.gpuComposed || frame.programPixelSignature == 0) { bad = "no GPU readback"; return false; }
+  const auto& p = frame.preview;
+  if (p.bgra.empty() || p.width <= 0 || p.height <= 0) { bad = "empty thumbnail"; return false; }
+  for (int y = 0; y < p.height; ++y) {
+    for (int x = 0; x < p.width; ++x) {
+      const size_t o = (static_cast<size_t>(y) * p.width + x) * 4u;
+      const Pixel px = {p.bgra[o], p.bgra[o + 1], p.bgra[o + 2]};
+      if (!near(px, target)) { bad = show(px) + " at (" + std::to_string(x) + "," + std::to_string(y) + ")"; return false; }
+    }
+  }
+  return true;
+}
+
+// Program shows the green scene, everywhere, before the bed arrives.
+bool warmGreen(MediaCore& core, const std::filesystem::path& bg) {
+  (void)tick(core, {bedScene("load-scene-graph", "a", bg, {})});
+  for (const auto deadline = steadyMs() + 3000; steadyMs() < deadline;) {
+    (void)tick(core);
+    std::string bad;
+    if (wholeFrame(core, kGreen, bad)) return true;
+  }
+  return false;
+}
+
+// Judges every tick for `ms`: the whole thumbnail stays the green scene.
+void expectGreenEveryTick(MediaCore& core, int ms, const char* leg) {
+  int ticks = 0;
+  for (const auto deadline = steadyMs() + ms; steadyMs() < deadline; ++ticks) {
+    std::string bad;
+    ASSERT_TRUE(wholeFrame(core, kGreen, bad)) << leg << " tick " << ticks << ": the audio bed drew " << bad;
+    (void)tick(core);
+  }
+}
+}  // namespace
+
+// (a) Cut straight to Program (no Take, no cold-media hold): the very tick the
+// scene loads, the bed's reader is still opening.
+AVF_PIXEL_TEST(AnAudioBedCutStraightToProgramNeverDrawsFromTheFirstTick) {
+  const auto bed = tmp("bed.wav"); Cleanup c1{bed};
+  const auto bg = tmp("bg.png"); Cleanup c2{bg};
+  ASSERT_EQ(corevideo::testing::writeToneOnlyAudio(bed.string(), 5000, 440.0), "");
+  ASSERT_EQ(corevideo::testing::writeFlatColourPng(bg.string(), 64, 64, 0x20, 0xE0, 0x20), "");
+  MAKE_CORE_OR_SKIP(core, "AnAudioBedCutStraightToProgramNeverDrawsFromTheFirstTick");
+  ASSERT_TRUE(warmGreen(core, bg)) << "the background never filled Program";
+  (void)tick(core, {bedScene("load-scene-graph", "b", bg, bed)});
+  expectGreenEveryTick(core, 1500, "cut");
+  const auto* row = mediaRow(core.sessionState(), "media:bed");
+  ASSERT_NE(row, nullptr) << "the bed is not a media source on Program";
+}
+
+// (a) Cued in Preview, then Taken at once (a cut Take).
+AVF_PIXEL_TEST(AnAudioBedTakenRightAfterCueNeverDrawsFromTheFirstTick) {
+  const auto bed = tmp("bed.wav"); Cleanup c1{bed};
+  const auto bg = tmp("bg.png"); Cleanup c2{bg};
+  ASSERT_EQ(corevideo::testing::writeToneOnlyAudio(bed.string(), 5000, 440.0), "");
+  ASSERT_EQ(corevideo::testing::writeFlatColourPng(bg.string(), 64, 64, 0x20, 0xE0, 0x20), "");
+  MAKE_CORE_OR_SKIP(core, "AnAudioBedTakenRightAfterCueNeverDrawsFromTheFirstTick");
+  ASSERT_TRUE(warmGreen(core, bg)) << "the background never filled Program";
+  (void)tick(core, {bedScene("set-preview-scene", "b", bg, bed)});
+  (void)tick(core, {Json::Object{{"type", "begin-take-transition"}, {"operationId", "bed"}, {"revision", 1},
+                                 {"mode", "cut"}, {"durationMs", 0}},
+                    bedScene("load-scene-graph", "b", bg, bed), bedScene("set-preview-scene", "a", bg, {})});
+  expectGreenEveryTick(core, 1500, "take");
+}
+
+// (b) The bed's file is missing: no failed slate on any tick, and the failure is
+// published as a warning so the operator still learns the bed failed.
+AVF_PIXEL_TEST(AMissingAudioBedNeverDrawsAndIsReportedAsAWarning) {
+  const auto bg = tmp("bg.png"); Cleanup c2{bg};
+  const auto bed = tmp("missing-bed.wav");  // never written
+  ASSERT_EQ(corevideo::testing::writeFlatColourPng(bg.string(), 64, 64, 0x20, 0xE0, 0x20), "");
+  MAKE_CORE_OR_SKIP(core, "AMissingAudioBedNeverDrawsAndIsReportedAsAWarning");
+  ASSERT_TRUE(warmGreen(core, bg)) << "the background never filled Program";
+  (void)tick(core, {Json::Object{{"type", "begin-take-transition"}, {"operationId", "missing"}, {"revision", 1},
+                                 {"mode", "cut"}, {"durationMs", 0}},
+                    bedScene("load-scene-graph", "b", bg, bed)});
+  expectGreenEveryTick(core, 1500, "missing");  // past the Take's 750 ms cold-media hold
+  const auto text = core.sessionState().stringify();
+  EXPECT_NE(text.find("Media asset bed could not be opened"), std::string::npos)
+      << "the bed failed silently: no warning was published";
+}
+
+// (c) Control, unchanged behaviour: a missing VIDEO clip still shows a slate
+// (warming or failed, whichever its health reads), never the scene underneath.
+AVF_PIXEL_TEST(AMissingVideoClipStillShowsItsSlate) {
+  const auto bg = tmp("bg.png"); Cleanup c2{bg};
+  const auto clip = tmp("missing-clip.mp4");  // never written
+  ASSERT_EQ(corevideo::testing::writeFlatColourPng(bg.string(), 64, 64, 0x20, 0xE0, 0x20), "");
+  MAKE_CORE_OR_SKIP(core, "AMissingVideoClipStillShowsItsSlate");
+  ASSERT_TRUE(warmGreen(core, bg)) << "the background never filled Program";
+  (void)tick(core, {bedScene("load-scene-graph", "b", bg, clip, "stinger")});
+  const auto pixelOf = [](uint32_t c) {
+    return Pixel{static_cast<int>(c & 0xff), static_cast<int>((c >> 8) & 0xff), static_cast<int>((c >> 16) & 0xff)};
+  };
+  bool slate = false;
+  Pixel last{};
+  for (const auto deadline = steadyMs() + 1500; steadyMs() < deadline && !slate;) {
+    (void)tick(core);
+    if (!centre(core, last)) continue;
+    slate = near(last, pixelOf(corevideo::compositor::kWarmingSlateRgba), 4) ||
+            near(last, pixelOf(corevideo::compositor::kFailedSlateRgba), 4);
+  }
+  EXPECT_TRUE(slate) << "a missing video clip no longer shows its slate; centre " << show(last);
 }
 
 #endif  // !COREVIDEO_STUB && COREVIDEO_WITH_METAL && COREVIDEO_WITH_AVF_MEDIA_DECODER
