@@ -52,7 +52,11 @@ extension ShellTests {
         expectEqual(HlsTlsNotice.uncheckedSentence,
                     "This HLS address uses https, but the server's certificate is not checked on this Mac.",
                     "plan sentence 17 verbatim")
+        expectEqual(HlsTlsNotice.consequenceSentence,
+                    "This Mac cannot confirm it is talking to the right server. Another server could pose as it and receive the stream.",
+                    "risk stated plainly")
         expect(!HlsTlsNotice.consequenceSentence.lowercased().contains("fine"), "never reassures")
+        expect(!HlsTlsNotice.consequenceSentence.lowercased().hasPrefix("the upload is encrypted"), "does not open with comfort")
     }
 
     private static func testC15HlsDiagnostics() {
@@ -70,6 +74,9 @@ extension ShellTests {
         expectEqual(d("hls", " HTTP://x/p.m3u8", nil) == nil, true, "plain http: no certificate row")
         expectEqual(d("hls", http, "unverified")?.warn, true, "a field saying unverified always warns")
         expectEqual(d("hls", https, "wat")?.warn, true, "unrecognised value warns")
+        expectEqual(d("hls", https, "wat")?.text, "not recognised: wat", "unrecognised value is named")
+        expectEqual(d("hls", https, "")?.text, "not recognised", "empty value: no colon, no empty value")
+        expectEqual(d("hls", https, "")?.warn, true, "empty value warns")
         expectEqual(d("rtmp", nil, "unverified") == nil, true, "nothing for RTMP")
         expectEqual(d("srt", nil, nil) == nil, true, "nothing for SRT")
         let items = StreamingDiagnostics.senderItems(hlsRow(tls: "unverified", state: "producing"), hlsPlaylistUrl: https)

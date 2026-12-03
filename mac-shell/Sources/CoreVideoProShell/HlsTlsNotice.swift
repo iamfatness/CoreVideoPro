@@ -16,7 +16,7 @@ enum HlsTlsNotice {
         "This HLS address uses https, but the server's certificate is not checked on this Mac."
     /// Added: what that means, in plain words (not in the plan's list).
     static let consequenceSentence =
-        "The upload is encrypted, but this Mac cannot tell whether it is talking to the right server."
+        "This Mac cannot confirm it is talking to the right server. Another server could pose as it and receive the stream."
 
     /// Same lifecycle window as the encode line: a start has been asked for and nothing has ended.
     private static let shownStates: Set<String> = ["requested", "preparing", "producing"]
@@ -39,7 +39,7 @@ enum HlsTlsNotice {
         switch sender?["tlsVerification"] as? String {
         case "verified"?: return ("verified", false)
         case "unverified"?: return (uncheckedSentence + " " + consequenceSentence, true)
-        case let other?: return ("not recognised: \(other)", true)
+        case let other?: return (other.isEmpty ? "not recognised" : "not recognised: \(other)", true)
         case nil:
             // A known plain-http address has nothing to verify; otherwise the core did not say.
             if let url = playlistUrl, isPlainHttp(url) { return nil }
