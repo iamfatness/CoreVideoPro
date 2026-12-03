@@ -70,6 +70,11 @@ struct MetalProgramBuffer::Shared {
 
   id<MTLDevice> device = nil;
   id<MTLSharedEvent> event = nil;
+  // THE one clock (review carry b): completion stamps, submission stamps and
+  // the delivery thread's decisions all read it, so a waiter on another clock
+  // domain (Task 5) can never make an on-time completion look late. Shared so
+  // a completion handler that outlives the buffer can still read it.
+  std::shared_ptr<core::IProgramDeliveryWaiter> clock;
   std::vector<SlotResource> slots;
   int depth = 3;
   int width = 0, height = 0;
@@ -86,6 +91,11 @@ struct MetalProgramBuffer::Shared {
   std::uint64_t deliveredPublished = 0;       // delivered AND in the FIFO (what diagnostics reports)
   bool stopRequested = false;
   bool stopFinished = false;
+  // Set by the delivery thread when it decides Idle (nothing scheduled) and is
+  // about to wait up to kMaxProgramDeliveryWaitNs; cleared the next time it
+  // takes the lock. Any admission that sees it set wakes the waiter (review
+  // carry a), not only the first admission.
+  bool deliveryIdle = false;
   id<MTLSharedEvent> holdEvent = nil;         // test seam, one-shot
   id<MTLBuffer> holdScratch = nil;            // test seam: the gated work's target
   std::int64_t retainOnDeliverSlot = -1;      // test seam
@@ -217,8 +227,10 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
   }
 
   std::shared_ptr<MetalProgramBuffer> buffer(new MetalProgramBuffer());
+  std::shared_ptr<core::IProgramDeliveryWaiter> clock(std::move(waiter));
+  shared->clock = clock;
   buffer->shared_ = std::move(shared);
-  buffer->waiter_ = std::move(waiter);
+  buffer->waiter_ = std::move(clock);
   buffer->config_ = config;
   buffer->config_.depth = depth;
   buffer->delivery_ = std::thread([raw = buffer.get()] { raw->deliveryLoop(); });
@@ -255,18 +267,21 @@ std::optional<MetalProgramBuffer::Slot> MetalProgramBuffer::beginFrame(std::int6
   for (std::size_t i = 0; i < s.slots.size(); ++i)
     if (IOSurfaceIsInUse(s.slots[i].surface)) unavailable |= std::uint64_t{1} << i;
   core::ProgramAdmission admission;
-  bool first = false;
+  bool wake = false;
   {
     UnfairLockGuard guard(s.lock);
-    first = s.schedule.counters().admitted == 0;
+    // Any admission attempt while the delivery thread sits in its Idle wait,
+    // refused ones included: a refusal can create the timeline too.
+    wake = s.deliveryIdle;
+    s.deliveryIdle = false;
     admission = s.schedule.admit(productionSlot, anchorNs, unavailable);
     if (admission.ticket.valid()) {
       s.slotProduction[static_cast<std::size_t>(admission.ticket.index)] = productionSlot;
       s.storedAnchorNs[static_cast<std::size_t>(admission.ticket.index)] = anchorNs;
     }
   }
+  if (wake) waiter_->wake();  // leave the idle wait early (the wake latches)
   if (!admission.ticket.valid()) return std::nullopt;
-  if (first) waiter_->wake();  // leave the 20 ms idle wait early
   const auto& res = s.slots[static_cast<std::size_t>(admission.ticket.index)];
   return Slot{admission.ticket, res.texture, res.iosurfaceId};
 }
@@ -308,7 +323,7 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
   std::shared_ptr<Shared> keep = shared_;
   const ProgramTicket ticket = slot.ticket;
   [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-    const std::int64_t now = core::detail::steadyNowNs();
+    const std::int64_t now = keep->clock->nowNs();
     const bool ok = cb.status == MTLCommandBufferStatusCompleted;
     UnfairLockGuard guard(keep->lock);
     keep->schedule.gpuCompleted(ticket, now, ok);
@@ -318,7 +333,7 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
   FramePtr displaced;
   {
     UnfairLockGuard guard(s.lock);
-    s.schedule.submitted(ticket, signal, core::detail::steadyNowNs());
+    s.schedule.submitted(ticket, signal, s.clock->nowNs());
     displaced = std::move(s.stored[static_cast<std::size_t>(ticket.index)]);
     s.stored[static_cast<std::size_t>(ticket.index)] = std::move(stored);
   }
@@ -346,6 +361,7 @@ void MetalProgramBuffer::deliveryLoop() {
       if (s.stopRequested) break;
       s.schedule.checkWatchdog(now);
       decision = s.schedule.decide(now, signalled);
+      s.deliveryIdle = decision.kind == ProgramDecision::Kind::Idle;
       if (decision.kind == ProgramDecision::Kind::Deliver || decision.kind == ProgramDecision::Kind::Miss)
         s.anyDecided = true;
       if (decision.kind == ProgramDecision::Kind::Deliver) {

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <thread>
 
 #include "compositor/MetalProgramBuffer.h"
@@ -30,6 +31,9 @@ class MetalProgramBufferTestAccess {
   static std::uint32_t centerPixel(MetalProgramBuffer&, std::int64_t productionSlot);
   // The IOSurface behind slot index `index` (not retained).
   static IOSurfaceRef surface(MetalProgramBuffer&, int index);
+  // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
+  // null for another compositor, with the gate off, or after a failed prepare.
+  static std::shared_ptr<MetalProgramBuffer> of(modules::ICompositor&);
 };
 
 }  // namespace corevideo::compositor

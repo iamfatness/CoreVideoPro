@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -433,6 +434,110 @@ TEST(MetalProgramBuffer, ASlotWhoseSurfaceIsInUseIsNeverChosen) {
   EXPECT_NE(slot->ticket.index, 0) << "a slot whose IOSurface is in use was chosen";
   rig.buffer->abandonFrame(*slot);
   rig.buffer->stop();
+}
+
+// Review carry (a): the delivery waiter is woken by ANY admission attempt made
+// while the delivery thread sits in its Idle wait, not only by the first
+// successful one. With this schedule Idle means "no timeline yet", and a
+// REFUSED first admission still creates the timeline, so without the wake the
+// thread sleeps through its idle wait with slot 0's deadline already set.
+// The waiter's idle wait lasts up to 1 s unless woken, which turns "woken late"
+// into a deterministic failure.
+namespace {
+class LongIdleWaiter final : public corevideo::core::IProgramDeliveryWaiter {
+ public:
+  std::int64_t nowNs() override { return steadyNowNs(); }
+  void waitUntil(std::int64_t deadlineNs) override { inner_->waitUntil(deadlineNs); }
+  void waitIdle() override {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait_for(lock, std::chrono::seconds(1), [this] { return woken_; });
+    woken_ = false;
+  }
+  void wake() override {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      woken_ = true;
+    }
+    cv_.notify_all();
+    inner_->wake();
+  }
+
+ private:
+  std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> inner_ = corevideo::core::makeSteadyDeliveryWaiter();
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool woken_ = false;
+};
+
+// Another clock domain: steady_clock minus 10 s. Waits are translated back.
+class OffsetClockWaiter final : public corevideo::core::IProgramDeliveryWaiter {
+ public:
+  static constexpr std::int64_t kOffsetNs = 10'000'000'000;
+  std::int64_t nowNs() override { return inner_->nowNs() - kOffsetNs; }
+  void waitUntil(std::int64_t deadlineNs) override { inner_->waitUntil(deadlineNs + kOffsetNs); }
+  void waitIdle() override { inner_->waitIdle(); }
+  void wake() override { inner_->wake(); }
+
+ private:
+  std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> inner_ = corevideo::core::makeSteadyDeliveryWaiter();
+};
+
+std::shared_ptr<MetalProgramBuffer> makeBuffer(Rig& rig, int depth,
+                                               std::unique_ptr<corevideo::core::IProgramDeliveryWaiter> waiter) {
+  rig.device = MTLCreateSystemDefaultDevice();
+  if (!rig.device) {
+    std::fprintf(stderr, "[ SKIPPED ] no Metal device\n");
+    return nullptr;
+  }
+  rig.queue = [rig.device newCommandQueue];
+  MetalProgramBufferConfig config;
+  config.depth = depth;
+  std::string error;
+  rig.buffer = MetalProgramBuffer::create(rig.device, config, std::move(waiter), error);
+  if (!rig.buffer) throw std::runtime_error("MetalProgramBuffer::create failed: " + error);
+  return rig.buffer;
+}
+}  // namespace
+
+TEST(MetalProgramBuffer, AnAdmissionWhileTheDeliveryThreadIsIdleWakesItEvenWhenRefused) {
+  Rig rig;
+  if (!makeBuffer(rig, 2, std::make_unique<LongIdleWaiter>())) return;
+  // Let the delivery thread reach its idle wait.
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  const int capacity = rig.buffer->slotCount();
+  for (int i = 0; i < capacity; ++i) IOSurfaceIncrementUseCount(MetalProgramBufferTestAccess::surface(*rig.buffer, i));
+  const std::int64_t anchor = steadyNowNs() + 10'000'000;
+  const auto refused = rig.buffer->beginFrame(0, anchor);
+  for (int i = 0; i < capacity; ++i) IOSurfaceDecrementUseCount(MetalProgramBufferTestAccess::surface(*rig.buffer, i));
+  ASSERT_FALSE(refused.has_value()) << "every surface was in use";
+  // Slot 0 (refused, never produced) must be counted at its deadline, not
+  // after the waiter's 1 s idle wait.
+  sleepUntilNs(expectedDeadline(anchor, 0, 2) + 15'000'000);
+  const auto d = rig.buffer->diagnostics();
+  EXPECT_GE(d.underruns, 1u) << "the delivery thread slept through the admission";
+  rig.buffer->stop();
+}
+
+// Review carry (b): completion and submission stamps come from the waiter's
+// clock, the same one the delivery thread decides with. On a waiter whose
+// domain is 10 s behind steady_clock, a steady_clock completion stamp would
+// read 10 s after every deadline and no frame would ever deliver.
+TEST(MetalProgramBuffer, CompletionStampsUseTheDeliveryWaitersClock) {
+  Rig rig;
+  auto waiter = std::make_unique<OffsetClockWaiter>();
+  auto* clock = waiter.get();
+  if (!makeBuffer(rig, 3, std::move(waiter))) return;
+  const std::int64_t anchor = clock->nowNs() + 20'000'000;
+  ASSERT_TRUE(commitSolid(rig, 0, anchor).has_value());
+  ASSERT_TRUE(commitSolid(rig, 1, anchor).has_value());
+  ProgramFrame f;
+  ASSERT_TRUE(rig.buffer->take(f, 500)) << "an on-time frame was judged late: two clock domains";
+  EXPECT_EQ(f.productionSlot, 0);
+  EXPECT_EQ(f.timelineTimestamp100ns, expectedDeadline(anchor, 0, 3) / 100);
+  ASSERT_TRUE(rig.buffer->take(f, 500));
+  EXPECT_EQ(f.productionSlot, 1);
+  rig.buffer->stop();
+  EXPECT_EQ(rig.buffer->diagnostics().underruns, 0u);
 }
 
 #endif

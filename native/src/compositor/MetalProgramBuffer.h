@@ -57,6 +57,8 @@ class MetalProgramBuffer {
 
   // Allocates programSlotCapacity(depth) BGRA IOSurface slots and one shared
   // event, and starts the delivery thread (idle until the first admission).
+  // `waiter` is also the ONE clock: completion and submission stamps read its
+  // nowNs(), so it must be callable from any thread.
   // Starts no clock and produces no frame. Null with `error` set on failure.
   static std::shared_ptr<MetalProgramBuffer> create(id<MTLDevice> device, const MetalProgramBufferConfig& config,
                                                     std::unique_ptr<core::IProgramDeliveryWaiter> waiter,
@@ -102,7 +104,7 @@ class MetalProgramBuffer {
   void deliveryLoop();
 
   std::shared_ptr<Shared> shared_;
-  std::unique_ptr<core::IProgramDeliveryWaiter> waiter_;
+  std::shared_ptr<core::IProgramDeliveryWaiter> waiter_;  // also Shared::clock
   std::mutex stopMutex_;  // serialises finishStop()'s join
   std::thread delivery_;
   std::thread::id deliveryId_;
