@@ -61,9 +61,12 @@ struct LayerResolution: Equatable {
 extension LayerTarget {
     /// Pure. `slotNumber` is the 1-based LAYER number (operator text says "Layer N"; inputs
     /// are "Input N"). Roles resolve to their holder only while the holder is on the roster;
-    /// nobody is substituted. No label ever ends in an empty part.
+    /// nobody is substituted. No label ever ends in an empty part. `holding`: the core reports
+    /// it is holding the last share picture for THIS layer's scene on Program
+    /// (sessionState.screenShare, AppModel.screenShareHoldsScene).
     static func resolve(_ target: LayerTarget, slotNumber: Int, slots: [ShowInputSlot],
-                        roster: [RosterParticipant], roles: [String: String]) -> LayerResolution {
+                        roster: [RosterParticipant], roles: [String: String],
+                        holding: Bool = false) -> LayerResolution {
         let layer = "Layer \(slotNumber)"
         switch target {
         case .role(let roleId):
@@ -86,10 +89,19 @@ extension LayerTarget {
                                    warning: "\(layer): \(roleLabel) is not assigned.",
                                    participantId: nil)
         case .screenShare:
-            // This version does not request screen shares yet: the route goes out blank, so
-            // nobody is named or bound, and the card says why in a plain sentence.
-            return LayerResolution(label: "Screen share",
-                                   warning: "\(layer): screen share is not available in this version yet.",
+            // The share route binds the SHARE, never a person: participantId stays nil in every
+            // state. The owner's hold is said, never hidden.
+            if holding {
+                return LayerResolution(label: "Screen share · held picture",
+                                       warning: "\(layer): screen share ended. Program is holding the last picture.",
+                                       participantId: nil)
+            }
+            if let sharer = roster.first(where: \.sharingScreen) {
+                return LayerResolution(label: "Screen share · \(sharer.name.isEmpty ? "unnamed guest" : sharer.name)",
+                                       warning: nil, participantId: nil)
+            }
+            return LayerResolution(label: "Screen share · nobody sharing",
+                                   warning: "\(layer): screen share is unavailable.",
                                    participantId: nil)
         case .slot(let id):
             guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {
@@ -112,6 +124,24 @@ extension LayerTarget {
             return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
         }
     }
+}
+
+/// The core's share hold as published in sessionState.screenShare
+/// (native/src/core/CoreStateCapture.cpp:820-826: holding, heldSceneId). Pure parse. An absent
+/// node (an older core) or a wrong-typed field is no hold: the shell never claims one the core
+/// did not report.
+struct ScreenShareHoldObservation: Equatable {
+    var holding = false
+    var heldSceneId = ""
+
+    static func parse(_ snapshot: JSONObject) -> ScreenShareHoldObservation {
+        guard let node = snapshot["screenShare"] as? JSONObject else { return ScreenShareHoldObservation() }
+        return ScreenShareHoldObservation(holding: node["holding"] as? Bool ?? false,
+                                          heldSceneId: node["heldSceneId"] as? String ?? "")
+    }
+
+    /// Whether the core is holding the last share picture for `sceneId`.
+    func holds(_ sceneId: String) -> Bool { holding && !heldSceneId.isEmpty && heldSceneId == sceneId }
 }
 
 /// The layer row's source menu: Follow, Roles, Show inputs. Pure.

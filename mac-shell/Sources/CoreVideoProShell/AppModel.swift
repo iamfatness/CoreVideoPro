@@ -170,6 +170,13 @@ struct SceneLayer: Identifiable, Equatable {
         return l
     }
 
+    /// The ONE target mutator the source menu uses (via chooseLayerTarget): a screen share
+    /// defaults to fit (share content is rarely 16:9); leaving it keeps the fit the operator has.
+    mutating func applyTarget(_ newTarget: LayerTarget) {
+        target = newTarget
+        if newTarget == .screenShare { fitMode = "fit" }
+    }
+
     /// The slot this layer binds, or nil (setting nil means follow the active speaker).
     var slotId: Int? {
         get { if case .slot(let n) = target { return n } else { return nil } }
@@ -550,7 +557,14 @@ final class AppModel: ObservableObject {
     @Published var zoomCameraApplied = ZoomCameraCeiling()
     var zoomCameraJoinSent: ZoomCameraCeiling?
     @Published var rawMediaActive = false
-    @Published var roster: [RosterParticipant] = []
+    @Published var roster: [RosterParticipant] = [] {
+        didSet {
+            // C03: the share ended (or the sharer left): the core is owed one "" hint.
+            if oldValue.contains(where: \.sharingScreen), !roster.contains(where: \.sharingScreen) {
+                shareHintClearOwed = true
+            }
+        }
+    }
     /// The Zoom audio source set last placed on the spine (participant-audio ids,
     /// in budget order) and whether meeting-audio was subscribed with it. The audio
     /// console builds its strips from these — the FADER LAW needs a strip for
@@ -2576,6 +2590,10 @@ final class AppModel: ObservableObject {
             observeAudioObservation(snapshot)
         }
         if !snapshot.isEmpty { applyProgramBlackout(snapshot) }
+        if !snapshot.isEmpty {
+            let hold = ScreenShareHoldObservation.parse(snapshot)
+            if hold != screenShareHold { screenShareHold = hold }
+        }
         if let revision = (snapshot["zoomGuestAvSyncRevision"] as? NSNumber)?.int64Value,
            requestSeq.map({ $0 > guestSyncSeqFloor }) ?? true {
             let rows = (snapshot["zoomGuestAvSync"] as? [JSONObject]) ?? []
@@ -2742,6 +2760,7 @@ final class AppModel: ObservableObject {
             let presentBefore = Set(roster.map(\.id))
             let rolesBefore = productionRoles.byParticipant
             let bindingsBefore = roleBusBindings(roster: roster, roles: productionRoles)
+            let sharerBefore = currentSharer?.id
             roster = RosterParticipant.parse(participants, assignedIds: assignedIds)
             // THE LAW (ShowInputAssignmentLaw): free departed guests, fill only
             // newcomers. Gated like Windows (StudioViewModel.cs:11128): an
@@ -2790,6 +2809,14 @@ final class AppModel: ObservableObject {
             }
             if (presentAfter != presentBefore || productionRoles.byParticipant != rolesBefore),
                roleLayerOnABus() {
+                syncScenes()
+            }
+            // C03: a share starting, ending or changing hands sends a scene sync (it carries the
+            // set-screen-share-source hint) and, after it, the spine (the share subscription).
+            // Ids only in the log: it goes into support bundles.
+            let sharerAfter = currentSharer?.id
+            if sharerAfter != sharerBefore {
+                ShellLog.write("share: sharer \(sharerBefore ?? "none") -> \(sharerAfter ?? "none")")
                 syncScenes()
             }
             if (cameraOnAfter != cameraOnBefore || presentAfter != presentBefore) && !lawChanged {
@@ -2875,7 +2902,8 @@ final class AppModel: ObservableObject {
             return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
         }
         var resolution = LayerTarget.resolve(layers[index].target, slotNumber: index + 1, slots: slots,
-                                             roster: roster, roles: productionRoles.byParticipant)
+                                             roster: roster, roles: productionRoles.byParticipant,
+                                             holding: screenShareHoldsScene(sceneId))
         let prefix = "\(sceneId)-layer-"
         let routes = buildRoutes(for: sceneId).compactMap { route -> (Int, JSONObject)? in
             guard let id = route["routeId"] as? String, id.hasPrefix(prefix),
@@ -2908,7 +2936,7 @@ final class AppModel: ObservableObject {
     /// an explicit choice authors the layer, which is what the duplicate sentence asks for.
     func chooseLayerTarget(sceneId: String, layerId: String, _ target: LayerTarget) {
         updateLayer(sceneId: sceneId, layerId: layerId) {
-            $0.target = target
+            $0.applyTarget(target)
             $0.workspaceAuthored = true
         }
     }
@@ -4076,6 +4104,7 @@ final class AppModel: ObservableObject {
         }
         input.multiview = Self.multiviewSourcePayloads(slots, mediaAssets: mediaAssets)
         input.iso = isoRecordingEnabled ? slots.filter { $0.kind == "zoom" && $0.iso }.map(\.sourceId) : []
+        input.sharerId = currentSharer?.id
         return input
     }
 
@@ -4129,7 +4158,7 @@ final class AppModel: ObservableObject {
     // to monitor.
     nonisolated static func spineSubscriptionPayloads(
         _ entries: [ZoomSourceBudget.Entry], audioParticipantIds: [String],
-        meetingHasParticipants: Bool
+        meetingHasParticipants: Bool, share: ZoomSourceBudget.ShareSubscription? = nil
     ) -> [JSONObject] {
         var payloads: [JSONObject] = []
         if meetingHasParticipants {
@@ -4138,6 +4167,19 @@ final class AppModel: ObservableObject {
                 "kind": "meeting-audio",
                 "purpose": "program",
                 "priority": 0,
+            ])
+        }
+        // C03: at most ONE `screen-share`, after meeting-audio and before the cameras, only
+        // while a bus shows a share and someone shares (ZoomSourceBudget.shareSubscription).
+        // The engine identity is "screen-share-<pid>-share" (ZoomEngineRuntime.cpp, purpose-free),
+        // so a Preview -> Program move does not rebuild it; the core requests it at 1080P outside
+        // the 8-camera counter, so it never takes a camera's slot or tier.
+        if let share {
+            payloads.append([
+                "participantId": share.participantId,
+                "kind": "screen-share",
+                "purpose": share.purpose,
+                "priority": 5,
             ])
         }
         for (index, entry) in entries.enumerated() {
@@ -4360,9 +4402,13 @@ final class AppModel: ObservableObject {
                         route.chromaKey = chromaKeyNode(for: slot)
                     }
                 case .screenShare:
-                    // This version does not request screen shares yet (a later task): blank,
-                    // with the layer card's warning. Never the active speaker.
+                    // C03, the Windows wire: mode screen-share, audience audio, NO participant or
+                    // capture id. The core binds the live share ("share:<pid>"), or on Program the
+                    // held last picture, or nothing (blank). Sent whether or not anyone shares, so
+                    // the core can hold; never the sharer's camera, the speaker or a slot.
                     route = blankRoute()
+                    route.mode = "screen-share"
+                    route.audioRole = "audience"
                 case .unsupported:
                     // A target kind a newer version wrote: blank, the card's warning names it.
                     route = blankRoute()
@@ -4376,7 +4422,8 @@ final class AppModel: ObservableObject {
                 // the flag for every mode). A layer the app made by itself (the editor
                 // materializing the preset, starters) is not authored, so an untouched preset
                 // follow-speaker cell still blanks when the speaker is already in a fixed box.
-                // Screen share and unsupported routes are blank: the flag is irrelevant.
+                // A screen-share route binds no person (the duplicate rule skips it) and an
+                // unsupported route is blank: the flag is irrelevant to both.
                 switch layer.target {
                 case .activeSpeaker, .slot, .role: route.workspaceAuthored = layer.workspaceAuthored
                 case .screenShare, .unsupported: route.workspaceAuthored = false
@@ -5258,8 +5305,33 @@ final class AppModel: ObservableObject {
                 "mediaAssetKind": selected.kind, "mediaAssetPath": selected.filePath,
             ])
         }
+        // C03: while someone shares, who shares rides EVERY scene sync, never a one-shot
+        // (CLAUDE.md one-shot rule): every core generation gets a scene sync (onConnected), and a
+        // sharer change sends one (applyZoom). When the share ends, "" rides the syncs until one
+        // is delivered (shareHintClearOwed); after that nothing is sent, because "" is also what
+        // a fresh core starts with (MediaCore.h shellScreenShareParticipantId_), so a respawn
+        // cannot lose it. The core reads the hint only with no live engine
+        // (MediaCore::setScreenShareSource); with an engine it follows the engine roster.
+        if let sharer = currentSharer {
+            commands.append(["type": "set-screen-share-source", "participantId": sharer.id])
+        } else if shareHintClearOwed {
+            commands.append(["type": "set-screen-share-source", "participantId": ""])
+        }
         return Self.appendSourcePolicies(to: commands, slots: slots)
     }
+
+    /// A share ended and the core has not yet been told "" (see sceneSyncBatch). Set by the
+    /// roster's didSet, cleared when a scene sync carrying the clear is delivered.
+    var shareHintClearOwed = false
+
+    /// The first roster member sharing a screen: the same rule the core applies to the engine
+    /// roster (MediaCore.cpp, the reportedSharer loop), so the shell and the core name one sharer.
+    var currentSharer: RosterParticipant? { roster.first(where: \.sharingScreen) }
+
+    /// The core's share hold, from every non-empty snapshot (sessionState.screenShare).
+    @Published private(set) var screenShareHold = ScreenShareHoldObservation()
+    /// Whether the core is holding the last share picture for `sceneId` (Program only, by the core's rule).
+    func screenShareHoldsScene(_ sceneId: String) -> Bool { screenShareHold.holds(sceneId) }
 
     private func pushScenes() async {
         guard bridge != nil || quitRequestForTesting != nil else { return }
@@ -5273,6 +5345,10 @@ final class AppModel: ObservableObject {
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": batch,
             ])
+            // The share-ended clear reached the core (and no share started meanwhile).
+            if currentSharer == nil, batch.contains(where: {
+                $0["type"] as? String == "set-screen-share-source" && $0["participantId"] as? String == ""
+            }) { shareHintClearOwed = false }
         } catch {
             pushWarning("scene sync failed: \(error.localizedDescription)")
         }
@@ -7458,6 +7534,8 @@ final class AppModel: ObservableObject {
     func handleEventForTesting(_ event: JSONObject) { handleEvent(event) }
     /// Test seam: feed a zoom-snapshot through the real read path.
     func applyZoomForTesting(_ snapshot: JSONObject) { applyZoom(snapshot) }
+    /// Test seam: the command batch a scene sync sends (no transition).
+    func sceneSyncCommandsForTests() -> [JSONObject] { sceneSyncBatch() }
 
     /// Replies to a deferred idle quit exactly once, when the Comms release-all (if any) has
     /// finished AND session-end (if any) has finished or hit its 2 s cap.

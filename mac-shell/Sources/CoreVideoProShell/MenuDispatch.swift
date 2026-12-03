@@ -306,11 +306,15 @@ extension AppModel {
     /// The ONE function that names a layer: the canvas box, the layer card and the menu sentences all call it
     /// (the card's Text, SceneCanvas label(for:) and layerRemoval). A media layer reads its asset; every other target takes PR #1302's label
     /// (LayerTarget.resolve): "Input <n> · <name>", "Input <n> · not assigned", a role with its holder or
-    /// "not assigned", "Screen share", "Unsupported target", "Active speaker" (only a layer that follows the speaker).
+    /// "not assigned", "Screen share · <sharer>" / "· nobody sharing" / "· held picture", "Unsupported target",
+    /// "Active speaker" (only a layer that follows the speaker).
     func layerSourceName(_ layer: SceneLayer) -> String {
         if let asset = layer.mediaAssetId { return mediaAssets.first { $0.id == asset }?.name ?? asset }
+        // A screen-share layer on the scene the core holds a share picture for reads "held picture".
+        let owner = scenes.first { $0.layers.contains { $0.id == layer.id } }?.id
         return LayerTarget.resolve(layer.target, slotNumber: 0, slots: slots,
-                                   roster: roster, roles: productionRoles.byParticipant).label
+                                   roster: roster, roles: productionRoles.byParticipant,
+                                   holding: owner.map(screenShareHoldsScene) ?? false).label
     }
 
     /// The LOG form of a layer's source: ids only, never a display name (support bundles carry the log).

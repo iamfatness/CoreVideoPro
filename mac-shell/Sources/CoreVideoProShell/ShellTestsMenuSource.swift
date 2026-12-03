@@ -369,7 +369,7 @@ extension ShellTests {
                                        roles: model.productionRoles.byParticipant).label
         expect(role.contains("not assigned"), "fixture: the role has no holder (\(role))")
         expectEqual(sentence("a"), "Remove \(role) from Intro?", "role layer")
-        expectEqual(sentence("b"), "Remove Screen share from Intro?", "screen-share layer")
+        expectEqual(sentence("b"), "Remove Screen share \u{00B7} nobody sharing from Intro?", "screen-share layer (C03 label)")
         expectEqual(sentence("c"), "Remove Unsupported target \u{00B7} hologram from Intro?", "unsupported layer")
         expectEqual(sentence("d"), "Remove Active speaker from Intro?", "an active-speaker layer")
         for id in ["a", "b", "c"] { expect(!sentence(id).contains("Active speaker"), "layer \(id) is never the active speaker") }

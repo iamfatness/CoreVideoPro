@@ -1,0 +1,379 @@
+// C03 PR C: the Mac shell requests and sends the Zoom screen share
+// (docs/superpowers/plans/2026-12-03-mac-c03-zoom-screen-share.md, Tasks 9 to 11).
+// Its own file (and its own case list) so it does not collide with the PR A file
+// ShellTestsLayerTargets.swift; the one shared edit is its name on ShellTests' case line.
+//
+// FIXTURES. Every core-shaped dictionary below was produced by the real core and the
+// real fake engine, not written by hand: native/build-metal (this branch, Release)
+// corevideo-native + corevideo-zoom-engine-fake, driven headlessly by a scratch copy of
+// scripts/qa/fake-share-smoke.py's launcher (COREVIDEO_FAKE_SHARE_PARTICIPANT_ID=101,
+// COREVIDEO_FAKE_SHARE_STOP_MS=4000, FPS pinned at 30) that sent the SHELL'S OWN wire:
+// a load-scene-graph "share-scene" with one route {mode: screen-share, audioRole:
+// audience, fitMode: fit, no participantId}, set-screen-share-source 101, and a spine
+// subscription {kind: screen-share, purpose: program, priority: 5}. The roster entries
+// are the `zoom-snapshot` participants; the screenShare nodes are sessionState's
+// (native/src/core/CoreStateCapture.cpp:820-826) live, after the stop, and after a
+// load-scene-graph of another scene.
+
+import Foundation
+
+extension ShellTests {
+
+    /// Appended to the main case list by runAndExit().
+    @MainActor
+    static var layerTargetShareCases: [(String, () -> Void)] {
+        [
+            // Task 9
+            ("share/route-matches-windows-wire", testTheShareRouteMatchesTheWindowsWire),
+            ("share/nobody-sharing-route-has-no-source", testANobodySharingRouteHasNoSourceAndNeverFallsBack),
+            ("share/subscribed-only-when-routed-and-sharing", testTheShareIsSubscribedOnlyWhenRoutedAndSomeoneShares),
+            ("share/payload-before-cameras-no-camera-budget", testTheSharePayloadSitsBeforeTheCamerasAndSpendsNoCameraBudget),
+            ("share/model-spine-follows-buses-and-sharer", testTheModelsSpineFollowsTheBusesAndTheSharer),
+            ("share/speaker-change-subscribes-nothing-new", testASpeakerChangeChangesNoSubscription),
+            ("share/hint-rides-every-scene-sync", testTheShareHintRidesEverySceneSync),
+            ("share/sharer-change-resyncs-and-logs-ids", testASharerChangeReachesTheCoreAndLogsIdsOnly),
+            ("share/respawn-resends-hint-and-subscription", testACoreRespawnReSendsTheHintAndTheShare),
+            ("share/choosing-share-sets-fit", testChoosingScreenShareSetsFit),
+            ("share/held-share-says-so", testAHeldShareSaysSo),
+            ("share/card-reads-the-cores-hold", testTheCardReadsTheCoresHoldFromTheSnapshot),
+            ("share/fake-engine-roster-names-the-sharer", testTheFakeEnginesRosterNamesTheSharer),
+        ]
+    }
+
+    // MARK: Fixtures (real core + fake engine output, see the file header)
+
+    /// `zoom-snapshot` participants[] entry for 101 while the fake engine shares.
+    static let fakeSharerRosterEntry: JSONObject = [
+        "directorExcluded": false, "displayName": "mv1", "isMe": false, "muted": false,
+        "persistentId": "", "rawTalking": true, "role": "Guest", "sharingScreen": true,
+        "sourceGeneration": 1, "talking": true, "userId": "101", "videoOn": true,
+    ]
+    /// The same entry after COREVIDEO_FAKE_SHARE_STOP_MS.
+    static let fakeStoppedRosterEntry: JSONObject = {
+        var e = fakeSharerRosterEntry; e["sharingScreen"] = false; return e
+    }()
+    /// sessionState.screenShare while 101 shares on Program scene "share-scene".
+    static let coreShareLive: JSONObject = [
+        "heldFrameAvailable": true, "heldFrameKey": "share:101", "heldSceneId": "share-scene",
+        "holding": false, "liveFrameKey": "share:101",
+    ]
+    /// After the share stopped with "share-scene" still on Program: the hold.
+    static let coreShareHeld: JSONObject = [
+        "heldFrameAvailable": true, "heldFrameKey": "share:101", "heldSceneId": "share-scene",
+        "holding": true, "liveFrameKey": "",
+    ]
+    /// After Program loaded another scene: released.
+    static let coreShareReleased: JSONObject = [
+        "heldFrameAvailable": false, "heldFrameKey": "", "heldSceneId": "", "holding": false, "liveFrameKey": "",
+    ]
+
+    // MARK: Task 9: the share route, the share subscription and the share hint
+
+    @MainActor static func testTheShareRouteMatchesTheWindowsWire() {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: "8")
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .screenShare, x: 0.1, y: 0.2, width: 0.5,
+                                         height: 0.6, fitMode: "fit", opacity: 0.8)])
+        let route = model.buildRoutes(for: "s")[0]
+        expectEqual(route["routeId"] as? String, "s-layer-0", "route id")
+        expectEqual(route["mode"] as? String, "screen-share", "mode")
+        expectEqual(route["audioRole"] as? String, "audience", "audio role")
+        expect(route["participantId"] == nil, "the shell names no participant: the core binds the share")
+        expect(route["captureDeviceId"] == nil, "no capture id")
+        expectEqual(route["fitMode"] as? String, "fit", "share fits")
+        expectEqual(route["opacity"] as? Double, 0.8, "opacity")
+        expectEqual(route["zIndex"] as? Int, 0, "z index")
+        let rect = route["rect"] as? JSONObject
+        expectEqual(rect?["x"] as? Double, 0.1, "rect x"); expectEqual(rect?["width"] as? Double, 0.5, "rect w")
+        expect(route["workspaceAuthored"] == nil, "a share route is never authored (the duplicate rule ignores it)")
+    }
+
+    /// Never invent a source: nobody sharing still sends the share route (so the core can hold
+    /// the last picture on Program), with no source id, and never the sharer's camera, the
+    /// active speaker or a slot.
+    @MainActor static func testANobodySharingRouteHasNoSourceAndNeverFallsBack() {
+        let model = AppModel.forShareTests(roster: [("7", "Dana"), ("8", "Jordan")], sharing: nil)
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "8"; slot.name = "Jordan"; slot.inShow = true
+        model.slots[0] = slot
+        model.multiviewTiles = [MultiviewTile.forShareTests(participantId: "7", activeSpeaker: true)]
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .screenShare)])
+        let route = model.buildRoutes(for: "s")[0]
+        expectEqual(route["mode"] as? String, "screen-share", "still the share route")
+        expect(route["participantId"] == nil && route["captureDeviceId"] == nil && route["mediaAssetId"] == nil,
+               "no source: blank (or the core's held picture), never a camera, speaker or slot")
+        expectEqual(model.buildRoutes(for: "s").count, 1, "the plan stays non-empty: the layer is emitted")
+    }
+
+    static func testTheShareIsSubscribedOnlyWhenRoutedAndSomeoneShares() {
+        let share: [JSONObject] = [["mode": "screen-share"]]
+        let camera: [JSONObject] = [["mode": "fixed", "participantId": "8"]]
+        expect(ZoomSourceBudget.shareSubscription(sharerId: nil, programRoutes: share, previewRoutes: []) == nil, "nobody sharing")
+        expect(ZoomSourceBudget.shareSubscription(sharerId: "", programRoutes: share, previewRoutes: []) == nil, "an empty id is nobody")
+        expect(ZoomSourceBudget.shareSubscription(sharerId: "8", programRoutes: [], previewRoutes: []) == nil, "not routed")
+        expect(ZoomSourceBudget.shareSubscription(sharerId: "8", programRoutes: camera, previewRoutes: camera) == nil,
+               "the sharer's camera on a bus does not request their share")
+        expectEqual(ZoomSourceBudget.shareSubscription(sharerId: "8", programRoutes: [], previewRoutes: share)?.purpose,
+                    "preview", "preview only")
+        let both = ZoomSourceBudget.shareSubscription(sharerId: "8", programRoutes: share, previewRoutes: share)
+        expectEqual(both?.purpose, "program", "Program first")
+        expectEqual(both?.participantId, "8", "the sharer")
+    }
+
+    static func testTheSharePayloadSitsBeforeTheCamerasAndSpendsNoCameraBudget() {
+        let entries = (1...8).map { ZoomSourceBudget.Entry(participantId: "\($0)", purpose: "program") }
+        let payloads = AppModel.spineSubscriptionPayloads(entries, audioParticipantIds: [],
+            meetingHasParticipants: true, share: ZoomSourceBudget.ShareSubscription(participantId: "8", purpose: "program"))
+        expectEqual(payloads[0]["kind"] as? String, "meeting-audio", "meeting audio first")
+        expectEqual(payloads[1]["kind"] as? String, "screen-share", "after meeting-audio")
+        expectEqual(payloads[1]["participantId"] as? String, "8", "the sharer")
+        expectEqual(payloads[1]["purpose"] as? String, "program", "purpose")
+        expectEqual(payloads[1]["priority"] as? Int, 5, "priority 5")
+        expectEqual(payloads.filter { $0["kind"] as? String == "participant-video" }.count, 8, "all eight cameras stay")
+        expectEqual(payloads.filter { $0["kind"] as? String == "screen-share" }.count, 1, "exactly one share")
+        let none = AppModel.spineSubscriptionPayloads(entries, audioParticipantIds: [], meetingHasParticipants: true)
+        expect(!none.contains { $0["kind"] as? String == "screen-share" }, "no share by default")
+    }
+
+    /// The model's real spine path (spineSourceInput -> spineParts), from Program and Preview.
+    @MainActor static func testTheModelsSpineFollowsTheBusesAndTheSharer() {
+        let model = AppModel.forShareTests(roster: [("7", "Dana"), ("8", "Jordan")], sharing: "8")
+        model.setLayers("share", [SceneLayer(id: "share-layer-0", target: .screenShare)])
+        model.setLayers("cam", [SceneLayer(id: "cam-layer-0", target: .activeSpeaker)])
+        func shares() -> [JSONObject] { model.resolveSpineSubscriptions().filter { $0["kind"] as? String == "screen-share" } }
+        model.programSceneId = "cam"; model.previewSceneId = "cam"
+        expectEqual(shares().count, 0, "no share layer on either bus: nothing requested")
+        model.previewSceneId = "share"
+        expectEqual(shares().map { $0["purpose"] as? String ?? "" }, ["preview"], "a cued share scene requests it")
+        model.programSceneId = "share"; model.previewSceneId = "cam"
+        expectEqual(shares().map { $0["participantId"] as? String ?? "" }, ["8"], "on Program: the sharer's share")
+        expectEqual(shares().first?["purpose"] as? String, "program", "Program purpose")
+        model.setSharingForTests(nil)
+        expectEqual(shares().count, 0, "the share ended: no subscription (the core holds the picture itself)")
+        model.setSharingForTests("7")
+        expectEqual(shares().first?["participantId"] as? String, "7", "a new sharer")
+        expect(!model.resolveSpineSubscriptions().contains {
+            $0["kind"] as? String == "participant-video" && $0["participantId"] as? String == "7"
+        }, "the sharer's camera is not subscribed because they share")
+    }
+
+    /// A speaker change re-subscribes nothing: the share depends only on the sharer and the buses.
+    @MainActor static func testASpeakerChangeChangesNoSubscription() {
+        let model = AppModel.forShareTests(roster: [("7", "Dana"), ("8", "Jordan")], sharing: "8")
+        model.setLayers("share", [SceneLayer(id: "share-layer-0", target: .screenShare),
+                                  SceneLayer(id: "share-layer-1", target: .activeSpeaker)])
+        model.programSceneId = "share"; model.previewSceneId = "share"
+        let before = model.resolveSpineSubscriptions().map(NSDictionary.init)
+        model.roster[0].talking = true
+        model.multiviewTiles = [MultiviewTile.forShareTests(participantId: "7", activeSpeaker: true)]
+        let after = model.resolveSpineSubscriptions().map(NSDictionary.init)
+        expectEqual(after, before, "the subscription set is identical across a speaker change")
+    }
+
+    @MainActor static func testTheShareHintRidesEverySceneSync() {
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: "8")
+        model.setLayers("s", [SceneLayer(id: "s-layer-0", target: .screenShare)])
+        model.programSceneId = "s"
+        for _ in 0..<2 {
+            let hint = model.sceneSyncCommandsForTests().first { $0["type"] as? String == "set-screen-share-source" }
+            expectEqual(hint?["participantId"] as? String, "8", "sent on every sync, not once")
+        }
+        model.setSharingForTests(nil)
+        for _ in 0..<2 {
+            let cleared = model.sceneSyncCommandsForTests().first { $0["type"] as? String == "set-screen-share-source" }
+            expectEqual(cleared?["participantId"] as? String, "", "the clear rides every sync until one is delivered")
+        }
+        let never = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: nil)
+        never.setLayers("s", [SceneLayer(id: "s-layer-0", target: .screenShare)])
+        never.programSceneId = "s"
+        expect(!never.sceneSyncCommandsForTests().contains { $0["type"] as? String == "set-screen-share-source" },
+               "nobody ever shared: no hint (a fresh core already has \"\")")
+        model.setSharingForTests("8")
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "8"; slot.name = "Jordan"; slot.inShow = true
+        model.slots[0] = slot
+        let types = model.sceneSyncCommandsForTests().map { $0["type"] as? String ?? "" }
+        let hintAt = types.firstIndex(of: "set-screen-share-source") ?? -1
+        expect(hintAt > (types.firstIndex(of: "load-scene-graph") ?? 99), "after the scene graph: \(types)")
+        expect(types.contains("set-source-policy") && types.suffix(from: hintAt + 1).allSatisfy { $0 == "set-source-policy" }
+               || !types.contains("set-source-policy"), "source policies stay last: \(types)")
+    }
+
+    // A share model on a real (fake) core path: Program s2 carries a share layer.
+    @MainActor private static func shareCoreModel() -> (AppModel, FakeTakeCore, ManualTimers, ShareSpineBox) {
+        let core = FakeTakeCore()
+        let model = takeModel(core)
+        let timers = ManualTimers()
+        model.timerSleepForTesting = { await timers.sleep($0) }
+        model.setAutoAssignInputs(false)
+        model.setLayers("s2", [SceneLayer(id: "s2-layer-0", target: .screenShare)])   // Program scene
+        let spine = ShareSpineBox()
+        model.spineRequestForTesting = { body in spine.append(body); return ["ok": true] }
+        return (model, core, timers, spine)
+    }
+
+    final class ShareSpineBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _bodies: [JSONObject] = []
+        var bodies: [JSONObject] { lock.lock(); defer { lock.unlock() }; return _bodies }
+        func append(_ b: JSONObject) { lock.lock(); _bodies.append(b); lock.unlock() }
+        var shareSubscriptions: [[JSONObject]] {
+            bodies.filter { $0["type"] as? String == "zoom-media-spine-sync" }.map {
+                (($0["spinePayload"] as? JSONObject)?["subscriptions"] as? [JSONObject] ?? [])
+                    .filter { $0["kind"] as? String == "screen-share" }
+            }
+        }
+    }
+
+    private static func shareHints(_ core: FakeTakeCore, after count: Int) -> [String] {
+        core.bodies.dropFirst(count).flatMap { ($0["commands"] as? [JSONObject]) ?? [] }
+            .filter { $0["type"] as? String == "set-screen-share-source" }
+            .compactMap { $0["participantId"] as? String }
+    }
+
+    @MainActor private static func flushUntil(_ timers: ManualTimers, _ condition: () -> Bool) {
+        spin(until: { timers.fireAll(); return condition() }, limit: 2)
+    }
+
+    private static func sharePeople(sharing: String?) -> JSONObject {
+        var entries: [JSONObject] = [fakeStoppedRosterEntry]
+        entries[0]["userId"] = "101"
+        var other = fakeStoppedRosterEntry; other["userId"] = "102"; other["displayName"] = "mv2"
+        entries.append(other)
+        for i in entries.indices where entries[i]["userId"] as? String == sharing { entries[i]["sharingScreen"] = true }
+        return ["meetingState": "in_meeting", "participants": entries]
+    }
+
+    @MainActor static func testASharerChangeReachesTheCoreAndLogsIdsOnly() {
+        let (model, core, timers, spine) = shareCoreModel()
+        model.applyZoomForTesting(sharePeople(sharing: nil))
+        model.syncScenes()
+        flushUntil(timers) { !core.bodies.isEmpty }
+        expect(!core.bodies.isEmpty, "a scene sync was sent")
+        expect(shareHints(core, after: 0).isEmpty, "nobody has shared: the batch is exactly as before C03 (no hint)")
+        var sent = core.bodies.count
+        ShellLog.harnessLines.removeAll()
+        model.applyZoomForTesting(sharePeople(sharing: "101"))
+        flushUntil(timers) { shareHints(core, after: sent).contains("101") && spine.shareSubscriptions.last?.isEmpty == false }
+        expectEqual(shareHints(core, after: sent).last, "101", "a share starting reaches the core as the hint")
+        expectEqual(spine.shareSubscriptions.last?.first?["participantId"] as? String, "101", "and as the share subscription")
+        expect(ShellLog.harnessLines.contains { $0 == "share: sharer none -> 101" }, "logged by id: \(ShellLog.harnessLines)")
+        sent = core.bodies.count
+        model.applyZoomForTesting(sharePeople(sharing: "102"))
+        flushUntil(timers) {
+            shareHints(core, after: sent).contains("102")
+                && spine.shareSubscriptions.last?.first?["participantId"] as? String == "102"
+        }
+        expectEqual(spine.shareSubscriptions.last?.first?["participantId"] as? String, "102", "a sharer hand-over")
+        sent = core.bodies.count
+        model.applyZoomForTesting(sharePeople(sharing: nil))
+        flushUntil(timers) { shareHints(core, after: sent).contains("") }
+        expectEqual(shareHints(core, after: sent).last, "", "the share ending clears the hint")
+        expect(ShellLog.harnessLines.contains { $0 == "share: sharer 102 -> none" }, "the end is logged")
+        flushUntil(timers) { spine.shareSubscriptions.last?.isEmpty == true }
+        expectEqual(spine.shareSubscriptions.last?.count, 0, "the share subscription is dropped (the core holds the picture)")
+        expect(!model.shareHintClearOwed, "the delivered clear is no longer owed")
+        sent = core.bodies.count
+        model.syncScenes()
+        flushUntil(timers) { core.bodies.count > sent }
+        expect(core.bodies.count > sent, "another scene sync went out")
+        expect(shareHints(core, after: sent).isEmpty, "after the delivered clear nothing more is sent (a fresh core starts at \"\")")
+        expect(!ShellLog.harnessLines.contains { $0.hasPrefix("share:") && $0.contains("mv") },
+               "no guest display name in a share log line")
+    }
+
+    /// The one-shot rule: the hint rides the scene sync, and every core generation gets a
+    /// scene sync (onConnected), so a respawned core hears the sharer and the share again.
+    @MainActor static func testACoreRespawnReSendsTheHintAndTheShare() {
+        let (model, core, timers, spine) = shareCoreModel()
+        model.applyZoomForTesting(sharePeople(sharing: "101"))
+        flushUntil(timers) { shareHints(core, after: 0).contains("101") && spine.shareSubscriptions.last?.isEmpty == false }
+        let sent = core.bodies.count, spines = spine.bodies.count
+        model.onConnected()   // the respawned core's handshake
+        flushUntil(timers) { shareHints(core, after: sent).contains("101") && spine.bodies.count > spines }
+        expectEqual(shareHints(core, after: sent).last, "101", "the new core generation hears the sharer")
+        expectEqual(spine.shareSubscriptions.last?.first?["participantId"] as? String, "101",
+                    "and the share is subscribed again with no operator action")
+    }
+
+    static func testChoosingScreenShareSetsFit() {
+        var layer = SceneLayer(id: "x", slotId: 1)   // fill by default
+        layer.applyTarget(.screenShare)
+        expectEqual(layer.target, .screenShare, "target set")
+        expectEqual(layer.fitMode, "fit", "share content is not 16:9")
+        layer.applyTarget(.slot(2))
+        expectEqual(layer.fitMode, "fit", "leaving the share keeps the operator's fit")
+    }
+
+    static func testAHeldShareSaysSo() {
+        let jordan = RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)
+        let dana = RosterParticipant.forTests(id: "7", name: "Dana")
+        let held = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: [], roles: [:], holding: true)
+        expectEqual(held.label, "Screen share · held picture", "held label")
+        expectEqual(held.warning, "Layer 1: screen share ended. Program is holding the last picture.", "held warning")
+        expect(held.participantId == nil, "a share binds nobody")
+        let live = LayerTarget.resolve(.screenShare, slotNumber: 2, slots: [], roster: [dana, jordan], roles: [:])
+        expectEqual(live.label, "Screen share · Jordan", "the sharer is named")
+        expect(live.warning == nil, "no warning while someone shares")
+        expect(live.participantId == nil, "the share is not the sharer's camera")
+        let none = LayerTarget.resolve(.screenShare, slotNumber: 2, slots: [], roster: [dana], roles: [:])
+        expectEqual(none.label, "Screen share · nobody sharing", "nobody sharing")
+        expectEqual(none.warning, "Layer 2: screen share is unavailable.", "plain sentence")
+        let unnamed = RosterParticipant.forTests(id: "8", name: "", sharingScreen: true)
+        expectEqual(LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: [unnamed], roles: [:]).label,
+                    "Screen share · unnamed guest", "never an empty label part")
+    }
+
+    @MainActor static func testTheCardReadsTheCoresHoldFromTheSnapshot() {
+        let model = AppModel.forShareTests(roster: [("101", "mv1")], sharing: "101")
+        model.setLayers("share-scene", [SceneLayer(id: "share-scene-layer-0", target: .screenShare)])
+        model.setLayers("other", [SceneLayer(id: "other-layer-0", target: .screenShare)])
+        model.programSceneId = "share-scene"
+        model.applySnapshotForTesting(["screenShare": coreShareLive])
+        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · mv1", "live")
+        model.setSharingForTests(nil)
+        model.applySnapshotForTesting(["screenShare": coreShareHeld])
+        let held = model.layerResolution(sceneId: "share-scene", index: 0)
+        expectEqual(held.label, "Screen share · held picture", "the core holds: the card says so")
+        expectEqual(held.warning, "Layer 1: screen share ended. Program is holding the last picture.", "and why")
+        expectEqual(model.layerResolution(sceneId: "other", index: 0).label, "Screen share · nobody sharing",
+                    "the hold is for its own scene only")
+        model.applySnapshotForTesting(["screenShare": coreShareReleased])
+        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · nobody sharing",
+                    "released after the scene change")
+        model.applySnapshotForTesting(["screenShare": coreShareHeld])
+        model.applySnapshotForTesting(["captureDevices": [JSONObject]()])   // a snapshot without the node (older core)
+        expectEqual(model.layerResolution(sceneId: "share-scene", index: 0).label, "Screen share · nobody sharing",
+                    "an absent node is not a hold")
+    }
+
+    @MainActor static func testTheFakeEnginesRosterNamesTheSharer() {
+        let parsed = RosterParticipant.parse([fakeSharerRosterEntry, fakeStoppedRosterEntry.merging(["userId": "102"]) { $1 }])
+        expectEqual(parsed.map(\.sharingScreen), [true, false], "sharingScreen maps through")
+        let model = AppModel()
+        model.roster = parsed
+        expectEqual(model.currentSharer?.id, "101", "the first sharing participant is the sharer (the core's rule)")
+        model.roster = RosterParticipant.parse([fakeStoppedRosterEntry])
+        expect(model.currentSharer == nil, "nobody after the stop")
+    }
+}
+
+// Test-only helpers for this file.
+extension AppModel {
+    /// forLayerTargetTests with no roles, and `sharing` (an id in `roster`) sharing a screen.
+    static func forShareTests(roster people: [(String, String)], sharing: String?) -> AppModel {
+        let model = forLayerTargetTests(roster: people, roles: [:])
+        model.setSharingForTests(sharing)
+        return model
+    }
+    /// Exactly one roster member (or nobody) shares.
+    func setSharingForTests(_ id: String?) {
+        for i in roster.indices { roster[i].sharingScreen = roster[i].id == id }
+    }
+}
+
+extension MultiviewTile {
+    static func forShareTests(participantId: String, activeSpeaker: Bool) -> MultiviewTile {
+        MultiviewTile(id: "zoom:" + participantId, label: "", role: "source", tally: "none",
+                      activeSpeaker: activeSpeaker, x: 0, y: 0, w: 0.5, h: 0.5, participantId: participantId)
+    }
+}
