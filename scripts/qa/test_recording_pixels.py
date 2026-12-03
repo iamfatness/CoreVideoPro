@@ -119,8 +119,9 @@ class StepGeometryContainerTests(unittest.TestCase):
         self.assertTrue(verdict["recordedPixelContinuityPassed"])
         args = popen.call_args[0][0]
         joined = " ".join(args)
-        self.assertIn("crop=1280:1:0:16", joined)
-        self.assertIn("crop=1280:1:0:704", joined)
+        # rows scale with the height (round(16 * H / 1080) from each edge): 11 and 709 at 720
+        self.assertIn("crop=1280:1:0:11", joined)
+        self.assertIn("crop=1280:1:0:709", joined)
 
     def test_defaults_keep_the_historical_probe_call_and_have_no_container_check(self):
         verdict, run, _ = self.run_judge(list(range(60)), fmt="anything-at-all")
@@ -151,6 +152,80 @@ class StepGeometryContainerTests(unittest.TestCase):
         out = []
         self.run_judge([5, 6, 7], samples_out=out)
         self.assertEqual(out, [5, 6, 7])
+
+
+class ScaledCounterTests(unittest.TestCase):
+    """The counter painted at 1920x1080 and scaled down (an output encoded smaller than
+    Program) must still decode: cell centres are fractions of the 1080p layout. A
+    native small Program paints its own integer cells and must decode too. The painted
+    pattern is untouched; 1920x1080 sampling is identical to before."""
+
+    CELL = 52
+
+    def base_rows(self, identity):
+        bits = "10" + "".join(str((identity >> b) & 1) for b in range(32)) + "01"
+        top, bottom = bytearray([40]) * 1920, bytearray([40]) * 1920
+        for i, bit in enumerate(bits):
+            for x in range(i * self.CELL, (i + 1) * self.CELL):
+                top[x] = 235 if bit == "1" else 16
+                bottom[x] = 16 if bit == "1" else 235
+        return top, bottom
+
+    def scaled(self, identity, width):
+        top, bottom = self.base_rows(identity)
+        xs = [min(1919, int((x + 0.5) * 1920 / width)) for x in range(width)]
+        return bytes(top[x] for x in xs) + bytes(bottom[x] for x in xs)
+
+    def native(self, identity, width):
+        cell = (width // 36) & ~1
+        bits = "10" + "".join(str((identity >> b) & 1) for b in range(32)) + "01"
+        top, bottom = bytearray([40]) * width, bytearray([40]) * width
+        for i, bit in enumerate(bits):
+            for x in range(i * cell, (i + 1) * cell):
+                top[x] = 235 if bit == "1" else 16
+                bottom[x] = 16 if bit == "1" else 235
+        return bytes(top) + bytes(bottom)
+
+    IDS = (0, 1, 0x01010101, 0xffffffff, 0x80000001, 123456789, 0x7fffffff)
+
+    def test_scaled_1080p_counter_decodes_at_1280_and_854(self):
+        for width in (1280, 854):
+            for identity in self.IDS:
+                self.assertEqual(pixels.decode_rows(self.scaled(identity, width), width), identity, (width, identity))
+
+    def test_native_small_program_counter_still_decodes(self):
+        for width in (1280, 854):
+            for identity in self.IDS:
+                self.assertEqual(pixels.decode_rows(self.native(identity, width), width), identity, (width, identity))
+
+    def test_a_sweep_of_widths_decodes_scaled_and_native_pictures(self):
+        import random
+        rng = random.Random(7)
+        for width in (320, 426, 640, 854, 960, 1024, 1280, 1366, 1600, 1792):
+            for _ in range(40):
+                identity = rng.getrandbits(32)
+                self.assertEqual(pixels.decode_rows(self.scaled(identity, width), width), identity, ("scaled", width, identity))
+                self.assertEqual(pixels.decode_rows(self.native(identity, width), width), identity, ("native", width, identity))
+
+    def test_1080p_is_unchanged_and_a_torn_scaled_frame_is_still_rejected(self):
+        top, bottom = self.base_rows(0xdeadbeef)
+        self.assertEqual(pixels.decode_rows(bytes(top) + bytes(bottom), 1920), 0xdeadbeef)
+        sample = bytearray(self.scaled(0xdeadbeef, 1280))
+        x = int((35 * 52 + 26) * 1280 / 1920)
+        sample[1280 + x] = sample[x]  # the complement row agrees with the top row: torn
+        self.assertIsNone(pixels.decode_rows(bytes(sample), 1280))
+        self.assertIsNone(pixels.decode_rows(bytes([128]) * 2560, 1280))
+
+    def test_the_judge_samples_the_scaled_geometry_end_to_end(self):
+        frames = [self.scaled(n, 1280) for n in range(60)]
+        decoder = Mock(stdout=io.BytesIO(b"".join(frames)))
+        decoder.wait.return_value = 0
+        decoder.poll.return_value = 0
+        probe = Mock(stdout='{"streams":[{"width":1280,"height":720,"r_frame_rate":"60/1","time_base":"1/90000"}]}')
+        with patch.object(pixels.subprocess, "run", return_value=probe), \
+             patch.object(pixels.subprocess, "Popen", return_value=decoder):
+            verdict = pixels.judge("x.mp4", minimum_seconds=1, width=1280, height=720)
+        self.assertEqual((verdict["invalid"], verdict["missing"], verdict["samples"]), (0, 0, 60))
 
 
 if __name__ == "__main__":

@@ -658,6 +658,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   lastProgramFrame_.height = core.lastProgramFrame_.height;
   lastProgramFrame_.layerCount = core.lastProgramFrame_.layerCount;
   lastProgramFrame_.frameNumber = core.lastProgramFrame_.frameNumber;
+  lastProgramFrame_.programTick = core.lastProgramFrame_.programTick;
   lastProgramFrame_.renderPlanId = core.lastProgramFrame_.renderPlanId;
   lastProgramFrame_.renderer = core.lastProgramFrame_.renderer;
   lastProgramFrame_.gpuComposed = core.lastProgramFrame_.gpuComposed;
@@ -743,6 +744,36 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     zoomGuestAvSync.emplace_back(rpc::Json::Object{
         {"participantId", participantId}, {"offsetMs", offsetMs}});
   }
+  rpc::Json::Object programFrameNode{
+           {"sceneId", renderedProgramSources_.sceneId()},
+           // Always present, whatever the attribution is doing. "live" = this
+           // scene id is attributed to a program frame delivered this tick;
+           // "holding" = brief delivery jitter, the id is the last delivered
+           // one; "unknown" = nothing has confirmed it and sceneId is empty.
+           // See RenderedSceneAttributionPolicy.
+           {"sceneIdAttribution", std::string(renderedSceneAttributionState_)},
+           {"sceneIdAttributionTicks", renderedSceneAttributionTicks_},
+           {"deliverySequence", static_cast<double>(lastProgramFrame_.deliverySequence)},
+           {"videoSources", renderedProgramSources_.videoSources()},
+           {"frameNumber", static_cast<double>(lastProgramFrame_.frameNumber)},
+           {"renderPlanId", lastProgramFrame_.renderPlanId},
+           {"renderer", lastProgramFrame_.renderer},
+           {"health", lastProgramFrame_.health},
+           {"width", lastProgramFrame_.width},
+           {"height", lastProgramFrame_.height},
+           {"fps", outputFps_},
+           {"timestampMs", static_cast<double>(lastProgramFrame_.frameNumber * (1000.0 / std::max(1, outputFps_)))},
+           {"layerCount", lastProgramFrame_.layerCount},
+           {"gpuComposed", lastProgramFrame_.gpuComposed},
+           {"programPixelSignature", static_cast<double>(lastProgramFrame_.programPixelSignature)},
+           {"renderPlanSignature", static_cast<double>(lastProgramFrame_.renderPlanSignature)},
+           {"warnings", stringArray(lastProgramFrame_.warnings)},
+  };
+  // The Program tick (the render loop's slot) of the frame this node describes. Only a
+  // compositor that provides one (Metal) publishes it, so the D3D11 node keeps its shape;
+  // the macOS QA judge bounds a recording by this value at record start and stop.
+  if (lastProgramFrame_.programTick > 0)
+    programFrameNode.emplace("programTick", static_cast<double>(lastProgramFrame_.programTick));
   rpc::Json::Object state{
       {"sceneId", sceneId_},
       {"programBlackout", programBlackout_.enabled()},
@@ -775,32 +806,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"sceneId", renderedPreviewSources_.sceneId()},
            {"videoSources", renderedPreviewSources_.videoSources()},
        }},
-      {"programFrame",
-       rpc::Json::Object{
-           {"sceneId", renderedProgramSources_.sceneId()},
-           // Always present, whatever the attribution is doing. "live" = this
-           // scene id is attributed to a program frame delivered this tick;
-           // "holding" = brief delivery jitter, the id is the last delivered
-           // one; "unknown" = nothing has confirmed it and sceneId is empty.
-           // See RenderedSceneAttributionPolicy.
-           {"sceneIdAttribution", std::string(renderedSceneAttributionState_)},
-           {"sceneIdAttributionTicks", renderedSceneAttributionTicks_},
-           {"deliverySequence", static_cast<double>(lastProgramFrame_.deliverySequence)},
-           {"videoSources", renderedProgramSources_.videoSources()},
-           {"frameNumber", static_cast<double>(lastProgramFrame_.frameNumber)},
-           {"renderPlanId", lastProgramFrame_.renderPlanId},
-           {"renderer", lastProgramFrame_.renderer},
-           {"health", lastProgramFrame_.health},
-           {"width", lastProgramFrame_.width},
-           {"height", lastProgramFrame_.height},
-           {"fps", outputFps_},
-           {"timestampMs", static_cast<double>(lastProgramFrame_.frameNumber * (1000.0 / std::max(1, outputFps_)))},
-           {"layerCount", lastProgramFrame_.layerCount},
-           {"gpuComposed", lastProgramFrame_.gpuComposed},
-           {"programPixelSignature", static_cast<double>(lastProgramFrame_.programPixelSignature)},
-           {"renderPlanSignature", static_cast<double>(lastProgramFrame_.renderPlanSignature)},
-           {"warnings", stringArray(lastProgramFrame_.warnings)},
-       }},
+      {"programFrame", std::move(programFrameNode)},
       {"compositor",
        rpc::Json::Object{
            {"status", lastProgramFrame_.frameNumber > 0 ? "live" : "idle"},

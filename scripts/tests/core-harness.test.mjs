@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { startCore, startLocalSink, assertLocalUrl, srtListenerArgs } from '../qa/core-harness.mjs';
 
 const fake = fileURLToPath(new URL('./fixtures/fake-core.mjs', import.meta.url));
@@ -65,4 +67,51 @@ test('sink stop() terminates a receiver that never finishes, within the bound', 
   assert.equal(report.forced, true);
   assert.equal(report.confirmed, true);
   assert.ok(Date.now() - started < 4000);
+});
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const waitDead = async (pids, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end && pids.some(alive)) await new Promise((r) => setTimeout(r, 50));
+  return pids.filter(alive);
+};
+const runnerPath = fileURLToPath(new URL('./fixtures/harness-runner.mjs', import.meta.url));
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`${signal} to the harness's process kills the core and the core's child (no orphans)`, async () => {
+    const marker = randomUUID();
+    const runner = spawn(process.execPath, [runnerPath], { env: { ...process.env, FAKE_MARKER: marker }, stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    const ready = new Promise((resolve, reject) => {
+      runner.stdout.on('data', (c) => { out += c; const m = /READY (\d+) (\d+)/.exec(out); if (m) resolve([Number(m[1]), Number(m[2])]); });
+      runner.once('exit', () => reject(new Error(`runner exited early: ${out}`)));
+      setTimeout(() => reject(new Error('runner never became ready')), 10000);
+    });
+    const [corePid, grandchildPid] = await ready;
+    assert.ok(alive(corePid) && alive(grandchildPid));
+    assert.equal(spawnSync('pgrep', ['-f', marker]).status, 0, 'the marker process exists before the signal');
+    const exited = new Promise((r) => runner.once('exit', (code, sig) => r({ code, sig })));
+    runner.kill(signal);
+    await exited;
+    const survivors = await waitDead([corePid, grandchildPid]);
+    if (survivors.length) for (const p of survivors) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+    assert.deepEqual(survivors, [], 'core and grandchild must be gone');
+    assert.equal(spawnSync('pgrep', ['-f', marker]).status, 1, 'no process with the marker remains');
+  });
+}
+
+test('stop() also reaps the core\'s children, not only the core', async () => {
+  const marker = randomUUID();
+  const c = startCore({ corePath: process.execPath, args: [fake], env: { FAKE_CORE_MODE: 'spawn-grandchild', FAKE_MARKER: marker } });
+  for (let i = 0; i < 100 && !c.handshake; i += 1) await new Promise((r) => setTimeout(r, 50));
+  const grandchildPid = c.handshake?.grandchildPid;
+  assert.ok(alive(grandchildPid));
+  await c.stop();
+  assert.deepEqual(await waitDead([grandchildPid]), []);
+});
+
+test('the sink checks every argument that is a URL, not only `url`', () => {
+  assert.throws(() => startLocalSink({ bin: process.execPath, args: ['-e', '', 'srt://example.com:1'] }), /non-local/);
+  assert.throws(() => startLocalSink({ bin: process.execPath, args: ['-i', 'rtmp://live.example.com/x'], url: 'srt://127.0.0.1:1' }), /non-local/);
+  assert.doesNotThrow(() => { const s = startLocalSink({ bin: process.execPath, args: ['-e', ''], url: 'srt://127.0.0.1:1' }); s.child.kill(); });
 });

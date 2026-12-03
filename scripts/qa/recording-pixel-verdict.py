@@ -10,13 +10,10 @@ import tempfile
 from fractions import Fraction
 
 
-def decode_rows(pixels, width=1920):
-    if len(pixels) != width * 2:
-        return None
-    cell_width = (width // 36) & ~1
+def _decode_at(pixels, width, columns):
     identity = 0
     for cell in range(36):
-        x = cell * cell_width + cell_width // 2
+        x = columns[cell]
         top, bottom = pixels[x], pixels[width + x]
         if not ((top < 64 and bottom > 192) or (top > 192 and bottom < 64)):
             return None
@@ -27,6 +24,58 @@ def decode_rows(pixels, width=1920):
         elif bit:
             identity |= 1 << (cell - 2)
     return identity
+
+
+def decode_rows(pixels, width=1920):
+    """Decode the QA Program counter from one top row and one bottom row (2 * width bytes).
+
+    Two layouts are tried, because both exist in the wild: (1) the counter painted
+    natively at this width (cell = (width // 36) & ~1, what the compositors paint), and
+    (2) the 1920x1080 counter scaled to this width (cell centres at (52 * c + 26) * width
+    / 1920), which is what an output encoded smaller than Program carries. At 1920 the two
+    are the same sample positions, so 1080p results are unchanged. A frame that decodes
+    under both layouts to different values is rejected, never guessed. The PAINTED
+    pattern is not touched by any of this.
+    """
+    if len(pixels) != width * 2:
+        return None
+    cell_width = (width // 36) & ~1
+    native_geometry = [(c * cell_width, cell_width) for c in range(36)]
+    scaled_geometry = [(c * 52 * width / 1920, 52 * width / 1920) for c in range(36)]
+    native = _decode_at(pixels, width, _centres(native_geometry, width))
+    if width == 1920:
+        return native
+    scaled = _decode_at(pixels, width, _centres(scaled_geometry, width))
+    if native is None:
+        return scaled
+    if scaled is None or scaled == native:
+        return native
+    # Both layouts read a valid but different value (a wrong layout can land its guard
+    # cells on the right colours by luck). Break the tie with a finer test: the right
+    # layout is constant across each whole cell, not only at its centre.
+    native_ok = _consistent(pixels, width, native_geometry)
+    scaled_ok = _consistent(pixels, width, scaled_geometry)
+    if native_ok and not scaled_ok:
+        return native
+    if scaled_ok and not native_ok:
+        return scaled
+    return None
+
+
+def _centres(geometry, width):
+    return [min(width - 1, int(start + size / 2)) for start, size in geometry]
+
+
+def _consistent(pixels, width, geometry):
+    for start, size in geometry:
+        for fraction in (0.3, 0.7):
+            x = min(width - 1, int(start + size * fraction))
+            centre = min(width - 1, int(start + size / 2))
+            for offset in (0, width):
+                a, b = pixels[offset + x], pixels[offset + centre]
+                if (a > 127) != (b > 127):
+                    return False
+    return True
 
 
 # ffprobe format_name for each --allow-container value.
@@ -74,8 +123,11 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
     if Fraction(time_base) <= 0:
         raise ValueError("Missing recording time base")
     # Luma guard rows only; the decoder still observes every real encoded frame.
-    filters = ("format=gray,split[t][b];[t]crop=%d:1:0:16[top];"
-               "[b]crop=%d:1:0:%d[bottom];[top][bottom]vstack" % (width, width, height - 16))
+    # The guard rows sit 16 rows in from each edge at 1080p; the rows scale with the height
+    # (a row inside the band both for a native small Program and for a scaled 1080p one).
+    row = round(16 * height / 1080)
+    filters = ("format=gray,split[t][b];[t]crop=%d:1:0:%d[top];"
+               "[b]crop=%d:1:0:%d[bottom];[top][bottom]vstack" % (width, row, width, height - row))
     samples = invalid = repeated = missing = reordered = decoded = 0
     first = previous = last = None
     interval_ended = False
@@ -145,7 +197,9 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
 
 
 def frame_pts_ns(path, ffprobe="ffprobe"):
-    """Presentation time of every video frame, in decode order, in nanoseconds."""
+    """Presentation time of every video frame, in presentation order (the order ffprobe
+    reports decoded frames, which is the order the decoder emits them), in nanoseconds;
+    None for a frame with no timestamp."""
     out = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
         "frame=best_effort_timestamp_time", "-of", "csv=p=0", path],
         capture_output=True, text=True, check=True).stdout

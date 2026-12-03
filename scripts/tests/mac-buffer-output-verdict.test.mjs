@@ -8,16 +8,24 @@
 //           --outputs recording --seconds 6 --out <scratch>
 //    and `after` copied out of <scratch>/verdict.json (the snapshot requested over the core's stdio
 //    RPC after the recording stopped). No ledger rows: `outputs` does not exist before Task 7.
-//  - fixtures/mac-program-buffer-recording-samples.json: {identities, ptsNs} of a REAL recording
-//    made by the same core with the QA switch on and the buffer gate OFF (a gated recording holds
-//    no video until Task 8), decoded by
-//      python3 scripts/qa/recording-pixel-verdict.py <recording.mp4> --minimum-seconds 1 \
-//           --frame-rate any --dump-samples <file>
-//    The recording: h264 1920x1080, 353 frames, identities 6..358 contiguous.
+//  - fixtures/mac-program-buffer-recording-samples.json: {identities, ptsNs, window} of a REAL
+//    recording. Produced by
+//      node scripts/qa/mac-buffer-output-verdict.mjs --build-dir native/build-metal --depth 3 \
+//           --outputs recording --seconds 8 --gate 0 --out <fresh scratch dir>
+//    (QA switch on, buffer gate OFF: a gated recording holds no video until Task 8), then
+//      python3 scripts/qa/recording-pixel-verdict.py <scratch>/verdict-program-0.mp4 \
+//           --minimum-seconds 1 --frame-rate any --dump-samples <file>
+//    `window` is the run's own verdict.json `window`: the Program tick the core reported in its
+//    snapshot around the start and stop commands. The recording: h264 1920x1080, 481 frames,
+//    identities 18..498 contiguous. Rebuilt in review round 1 from a fresh run (commit 5bf74621 + review fixes).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { judgeIdentities, judgeRun } from '../qa/mac-buffer-output-verdict.mjs';
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, discoverProgramFiles, requireFreshDir, decodeRecording, UsageError, main }
+  from '../qa/mac-buffer-output-verdict.mjs';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 const fixture = load('mac-program-buffer-snapshot.json');
@@ -28,8 +36,10 @@ test('fixture invariants (a stale fixture fails loudly)', () => {
   assert.equal(fixture.requestedFrames, fixture.activeFrames);
   assert.equal(typeof fixture.misses.hostSleep, 'number');
   assert.equal(real.identities.length, real.ptsNs.length);
+  assert.ok(real.window && Number.isInteger(real.window.startBefore));
 });
 
+const seqPts = (n, period = 16_666_667) => Array.from({ length: n }, (_, i) => i * period);
 const clean = { count: 60, readable: 60, first: 1, last: 60, missing: 0, repeated: 0, reordered: 0, invalid: 0, ptsGaps: 0 };
 const run = (over = {}) => judgeRun({ before: fixture, after: fixture, depth: fixture.requestedFrames, outputs: ['recording'], pixels: {}, ...over });
 const withRow = (row, node = fixture) => ({ ...node, outputs: [{ id: 'recording', completed: 60, completionEvidence: 'export-complete', ...row }] });
@@ -84,7 +94,8 @@ test('depth, active depth and generation mismatches fail', () => {
 });
 
 test('clean pixels with a measured ledger that agrees pass', () => {
-  const v = run({ before: withRow({ completed: 0 }), after: withRow({ completed: 60 }), pixels: { recording: clean } });
+  const v = run({ before: withRow({ completed: 0 }), after: withRow({ completed: 60 }), pixels: { recording: clean },
+    window: { startBefore: 1, startAfter: 1, stopBefore: 60, stopAfter: 60 } });
   assert.equal(v.verdict, 'pass', v.reasons.join('; '));
 });
 test('clean pixels without a ledger row are unverified (before Task 7), not pass', () => {
@@ -105,7 +116,7 @@ test('count 0 fails, whatever else is missing', () => {
   assert.match(v.reasons.join(' '), /recording: count 0/);
 });
 test('an absent or unreadable counter is unverified, never pass and never a clean read', () => {
-  const unreadable = judgeIdentities({ identities: Array(120).fill(null) });
+  const unreadable = judgeIdentities({ identities: Array(120).fill(null), ptsNs: seqPts(120) });
   assert.equal(unreadable.readable, 0);
   const v = run({ before: withRow({ completed: 0 }), after: withRow({ completed: 120 }), pixels: { recording: unreadable } });
   assert.equal(v.verdict, 'unverified');
@@ -125,10 +136,38 @@ test('fail outranks unverified', () => {
   assert.equal(v.rows.find((r) => r.output === 'srt').verdict, 'unverified');
 });
 
-test('a REAL recording decodes clean: 353 frames, contiguous, no PTS gap', () => {
+test('a REAL recording decodes clean: 481 frames, contiguous, valid PTS, no PTS gap', () => {
   const r = judgeIdentities({ identities: real.identities, ptsNs: real.ptsNs });
-  assert.deepEqual([r.count, r.readable, r.first, r.last, r.missing, r.repeated, r.reordered, r.invalid, r.ptsGaps],
-    [353, 353, 6, 358, 0, 0, 0, 0, 0]);
+  assert.deepEqual([r.count, r.readable, r.first, r.last, r.missing, r.repeated, r.reordered, r.invalid, r.ptsGaps, r.ptsInvalid, r.ptsLengthMismatch],
+    [481, 481, 18, 498, 0, 0, 0, 0, 0, 0, false]);
+});
+
+// The ledger row below is hand-built in the Task 7 shape (plan: programBuffer.outputs[]); the
+// product does not emit it yet. Everything else is the real recording and the real window.
+const realRun = (identities, ptsNs) => {
+  const pixel = { ...judgeIdentities({ identities, ptsNs }), decoder: { complete: true, errors: '' } };
+  return judgeRun({ before: withRow({ completed: 0 }), after: withRow({ completed: pixel.count }), depth: 3,
+    outputs: ['recording'], pixels: { recording: pixel }, window: real.window });
+};
+test('the REAL recording PASSES with its real start/stop window', () => {
+  const v = realRun(real.identities, real.ptsNs);
+  assert.equal(v.verdict, 'pass', v.reasons.join('; '));
+  assert.equal(v.rows[0].pixelVerdict, 'pass');
+});
+test('the SAME real recording with its LAST 60 frames removed FAILS (consecutive, ledger agrees, short)', () => {
+  const v = realRun(real.identities.slice(0, -60), real.ptsNs.slice(0, -60));
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /last identity/);
+});
+test('the SAME real recording with its FIRST 60 frames removed FAILS', () => {
+  const v = realRun(real.identities.slice(60), real.ptsNs.slice(60));
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /first identity/);
+});
+test('the real recording\'s PTS spacing is recorded and stays inside the unchanged limit (headroom is one 1/600 s quantum)', () => {
+  const d = real.ptsNs.slice(1).map((p, i) => (p - real.ptsNs[i]) / 1e6);
+  assert.ok(Math.min(...d) >= 10 - 1e-6);
+  assert.ok(Math.max(...d) <= 23.34, `max spacing ${Math.max(...d)} ms against the 25 ms limit`);
 });
 test('the same real recording with a frame deleted, one repeated and two swapped reports each from the pixels', () => {
   const ids = [...real.identities], pts = [...real.ptsNs];
@@ -144,4 +183,141 @@ test('the same real recording with a frame deleted, one repeated and two swapped
 test('a real recording whose middle 100 ms is gone shows a PTS gap with consecutive identities', () => {
   const ids = real.identities.slice(), pts = real.ptsNs.map((p, i) => (i >= 150 ? p + 100_000_000 : p));
   assert.equal(judgeIdentities({ identities: ids, ptsNs: pts }).ptsGaps, 1);
+});
+
+// ---- Review round 1 ---------------------------------------------------------------------------
+
+const T = WINDOW_TOLERANCES;
+// A 30 s run: record start at tick 1000, stop at tick 2800 (1800 ticks = 30 s at 60 Hz).
+const window30 = { startBefore: 1000, startAfter: 1001, stopBefore: 2800, stopAfter: 2801 };
+const fileOf = (first, last, over = {}) => {
+  const ids = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  return { ...judgeIdentities({ identities: ids, ptsNs: seqPts(ids.length) }), ...over };
+};
+const ledgerFor = (n) => ({ before: withRow({ completed: 0 }), after: withRow({ completed: n }) });
+const judgeWindow = (pixel, window = window30) =>
+  run({ ...ledgerFor(pixel.count), pixels: { recording: pixel }, window });
+
+test('WRONG PASS 1: a 30 s run that recorded 60 consecutive frames, with an agreeing ledger, fails', () => {
+  const v = judgeWindow(fileOf(1002, 1061));
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /last identity 1061 .* stop tick/);
+});
+test('losing the first second, or the last second, of a full run fails; the full run passes', () => {
+  assert.equal(judgeWindow(fileOf(1002, 2800)).verdict, 'pass');
+  assert.equal(judgeWindow(fileOf(1062, 2800)).verdict, 'fail');   // first 60 frames lost
+  assert.equal(judgeWindow(fileOf(1002, 2740)).verdict, 'fail');   // last 60 frames lost
+});
+test('the span must match the window (a recording that starts and ends in range but is short is impossible without a gap)', () => {
+  const pixel = { ...fileOf(1002, 2800), first: 1002, last: 2800 };
+  assert.equal(judgeWindow(pixel).verdict, 'pass');
+  assert.equal(judgeWindow({ ...pixel, last: 2800 + T.snapshotSkewTicks + 50 }).verdict, 'fail');
+});
+test('without start/stop ticks the output is unverified, never pass', () => {
+  for (const w of [null, { ...window30, startAfter: null }, { ...window30, stopBefore: undefined }, {}]) {
+    const v = judgeWindow(fileOf(1002, 2800), w);
+    assert.equal(v.verdict, 'unverified', JSON.stringify(w));
+    assert.match(v.reasons.join(' '), /window ticks unavailable/);
+  }
+});
+test('the tolerances are named constants with sources and are carried in the verdict', () => {
+  for (const k of ['snapshotSkewTicks', 'startLatencyTicks', 'stopLatencyTicks']) assert.equal(Number.isInteger(T[k]) && T[k] >= 0, true, k);
+  assert.deepEqual(judgeWindow(fileOf(1002, 2800)).tolerances, T);
+});
+test('a 30 fps stream (step 2) is bounded by the same window in stride units', () => {
+  const ids = Array.from({ length: 900 }, (_, i) => 1002 + 2 * i);
+  const pixel = judgeIdentities({ identities: ids, ptsNs: seqPts(900, 33_333_334), step: 2 });
+  const v = run({ ...ledgerFor(900), pixels: { recording: { ...pixel, step: 2 } }, window: window30 });
+  assert.equal(v.verdict, 'pass', v.reasons.join('; '));
+  const shortIds = ids.slice(0, 450);
+  const short = judgeIdentities({ identities: shortIds, ptsNs: seqPts(450, 33_333_334), step: 2 });
+  assert.equal(run({ ...ledgerFor(450), pixels: { recording: { ...short, step: 2 } }, window: window30 }).verdict, 'fail');
+});
+
+test('PTS: null, missing, mismatched, equal and backward timestamps all fail', () => {
+  const ids = [1, 2, 3, 4];
+  const bad = {
+    'all null': judgeIdentities({ identities: ids, ptsNs: [null, null, null, null] }),
+    'missing ptsNs': judgeIdentities({ identities: ids }),
+    'one null': judgeIdentities({ identities: ids, ptsNs: [0, 1e7, null, 3e7] }),
+    'length mismatch': judgeIdentities({ identities: ids, ptsNs: [0, 1e7, 2e7] }),
+    'all equal': judgeIdentities({ identities: ids, ptsNs: [5, 5, 5, 5] }),
+    'backward': judgeIdentities({ identities: ids, ptsNs: [0, 2e7, 1e7, 3e7] }),
+  };
+  for (const [name, pixel] of Object.entries(bad)) {
+    const v = run({ pixels: { recording: pixel } });
+    assert.equal(v.verdict, 'fail', name);
+    assert.match(v.reasons.join(' '), /pts/i, name);
+  }
+  assert.equal(judgeIdentities({ identities: ids, ptsNs: seqPts(4) }).ptsInvalid, 0);
+});
+
+test('decoder errors and an incomplete decode fail; nothing decoded at all is unverified', () => {
+  const ok = { ...clean, decoder: { complete: true, errors: '' } };
+  assert.equal(run({ ...ledgerFor(60), pixels: { recording: ok }, window: undefined }).verdict, 'unverified'); // no window
+  const withWindow = (pixel) => run({ ...ledgerFor(pixel.count), pixels: { recording: pixel }, window: { startBefore: 1, startAfter: 1, stopBefore: 60, stopAfter: 60 } });
+  assert.equal(withWindow(ok).verdict, 'pass');
+  const err = withWindow({ ...ok, decoder: { complete: true, errors: 'Invalid NAL unit size' } });
+  assert.equal(err.verdict, 'fail');
+  assert.match(err.reasons.join(' '), /decoder error/);
+  assert.equal(withWindow({ ...ok, decoder: { complete: false, errors: '' } }).verdict, 'fail');
+  const nothing = withWindow({ ...ok, count: 0, readable: 0, decoder: { complete: false, errors: 'moov atom not found' } });
+  assert.equal(nothing.verdict, 'unverified');
+});
+
+test('an unknown ledger row shape fails loudly instead of reading as unverified', () => {
+  for (const row of [{ id: 'recording', completed: '60', completionEvidence: 'export-complete' },
+                     { id: 'recording', completed: 60 },
+                     { id: 'recording', completed: 60, completionEvidence: 7 }]) {
+    const v = run({ before: withRow({ completed: 0 }), after: { ...fixture, outputs: [row] }, pixels: { recording: clean } });
+    assert.equal(v.verdict, 'fail', JSON.stringify(row));
+    assert.match(v.reasons.join(' '), /unknown ledger row shape/);
+  }
+  const v = run({ after: { ...fixture, outputs: { recording: {} } }, pixels: { recording: clean } });
+  assert.equal(v.verdict, 'fail');
+  assert.match(v.reasons.join(' '), /unknown ledger row shape/);
+});
+
+test('--out must be fresh: a non-empty directory is refused as a usage error', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'verdict-out-'));
+  assert.doesNotThrow(() => requireFreshDir(dir));
+  assert.doesNotThrow(() => requireFreshDir(join(dir, 'does-not-exist-yet')));
+  writeFileSync(join(dir, 'stale-program-0.mp4'), 'x');
+  assert.throws(() => requireFreshDir(dir), UsageError);
+});
+
+test('more than one Program file fails unless the run declares the expected files; declared files are all judged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'verdict-files-'));
+  for (const f of ['a-program-0.mp4', 'a-program-1.mp4', 'a-iso-zoom1-0.mp4', 'note.txt']) writeFileSync(join(dir, f), 'x');
+  const undeclared = discoverProgramFiles(dir, null);
+  assert.equal(undeclared.problems.length, 1);
+  assert.match(undeclared.problems[0], /2 Program files/);
+  const declared = discoverProgramFiles(dir, ['a-program-0.mp4', 'a-program-1.mp4']);
+  assert.deepEqual(declared.problems, []);
+  assert.deepEqual(declared.files.map((f) => f.split('/').pop()).sort(), ['a-program-0.mp4', 'a-program-1.mp4']);
+  assert.match(discoverProgramFiles(dir, ['a-program-0.mp4']).problems.join(' '), /undeclared/);
+  assert.match(discoverProgramFiles(dir, ['a-program-0.mp4', 'a-program-1.mp4', 'gone.mp4']).problems.join(' '), /missing/);
+  const empty = mkdtempSync(join(tmpdir(), 'verdict-none-'));
+  assert.deepEqual(discoverProgramFiles(empty, null), { files: [], problems: [] });
+});
+
+test('a stale <file>.samples.json is never read: a decode that wrote nothing is an error, not the old dump', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'verdict-stale-'));
+  const file = join(dir, 'x-program-0.mp4');
+  writeFileSync(file, 'x');
+  writeFileSync(`${file}.samples.json`, JSON.stringify({ identities: [1, 2, 3], ptsNs: [1, 2, 3] }));
+  const fakeSpawn = () => ({ status: 1, stdout: '{"recordedPixelContinuityPassed": false, "error": "boom"}', stderr: '' });
+  const r = decodeRecording(file, {}, { spawn: fakeSpawn });
+  assert.equal(r.result, undefined);
+  assert.match(r.error, /decode failed/);
+});
+
+test('bad or refused command lines exit 64 (usage), distinct from pass 0, fail 1 and unverified 2; nothing is run', async () => {
+  const quiet = async (argv) => { const e = console.error; console.error = () => {}; try { return await main(argv); } finally { console.error = e; } };
+  assert.equal(await quiet(['--bogus', 'x']), 64);
+  assert.equal(await quiet(['--build-dir', '/nonexistent']), 64);
+  assert.equal(await quiet(['--build-dir', '/x', '--depth', '4', '--out', join(tmpdir(), 'never-created-x')]), 64);
+  const dirty = mkdtempSync(join(tmpdir(), 'verdict-dirty-'));
+  writeFileSync(join(dirty, 'old-program-0.mp4'), 'x');
+  assert.equal(await quiet(['--build-dir', '/x', '--depth', '3', '--out', dirty]), 64);
 });

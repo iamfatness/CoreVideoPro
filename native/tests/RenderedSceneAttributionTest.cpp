@@ -50,6 +50,7 @@ class DeliveringCompositor final : public corevideo::modules::ICompositor {
     frame.frameNumber = ++produced;
     frame.renderPlanId = plan.renderPlanId;
     frame.gpuComposed = true;
+    frame.programTick = tick;
     frame.renderPlanEvidence =
         std::make_shared<const corevideo::modules::CompositorRenderPlan>(plan);
     if (deliver) {
@@ -65,6 +66,7 @@ class DeliveringCompositor final : public corevideo::modules::ICompositor {
     return true;
   }
   int depth = 0, produced = 0;
+  long long tick = 0;  // ProgramFrame::programTick the fake stamps (0 = not provided)
   long long deliverySequence = 0;
   bool deliver = true, hasLatest = false;
   corevideo::modules::ProgramFrame latest;
@@ -162,6 +164,30 @@ TEST(RenderedSceneAttribution, AnAttributionNothingHasConfirmedIsNeverKeptAssert
   core.renderDisplayTick();
   EXPECT_EQ(attribution(core), "live");
   EXPECT_EQ(renderedSceneId(core), "scene-b");
+}
+
+// The QA judge bounds a recording by the Program tick the core reports at record
+// start and stop, so the tick must be published (and only when a compositor
+// provides one: D3D11 leaves programTick 0, and its node must not grow a key).
+TEST(RenderedSceneAttribution, ThePublishedProgramTickIsTheDeliveredFramesTickAndAbsentWhenNotProvided) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<DeliveringCompositor>();
+  auto* fake = compositor.get();
+  modules.compositor = std::move(compositor);
+  MediaCore core(std::move(modules));
+  core.enableAudioOutputWorker();
+  loadTilesScene(core, "scene-a", {"zoom:1"});
+  core.renderDisplayTick();
+  const auto before = core.sessionState();
+  ASSERT_NE(programFrameNode(before), nullptr);
+  EXPECT_EQ(programFrameNode(before)->get("programTick"), nullptr);
+  fake->tick = 4242;
+  core.renderDisplayTick();
+  const auto after = core.sessionState();
+  const auto* node = programFrameNode(after);
+  ASSERT_NE(node, nullptr);
+  ASSERT_NE(node->get("programTick"), nullptr);
+  EXPECT_EQ(node->getNumber("programTick"), 4242);
 }
 
 TEST(RenderedSceneAttribution, TheAttributionFieldsArePresentBeforeAnythingHappens) {

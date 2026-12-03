@@ -23,10 +23,34 @@ import { spawn } from 'node:child_process';
 const MAX_LINE = 4 * 1024 * 1024;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Process groups. Every child (the core, a sink) is started in its OWN group so that
+// killing the group also kills what the child spawned (the core owns a Zoom engine
+// child). A SIGINT/SIGTERM to this process, or this process exiting, kills every live
+// group: a QA run that is interrupted must not leave a fake engine or a listener behind.
+const liveGroups = new Set();
+let handlersInstalled = false;
+const killGroup = (pid, signal = 'SIGKILL') => {
+  try { process.kill(-pid, signal); } catch { /* the group is gone */ }
+};
+function installSignalHandlers() {
+  if (handlersInstalled) return;
+  handlersInstalled = true;
+  const reapAll = () => { for (const pid of liveGroups) killGroup(pid); };
+  process.on('exit', reapAll);
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]])
+    process.on(signal, () => { reapAll(); process.exit(code); });
+}
+function track(child) {
+  installSignalHandlers();
+  liveGroups.add(child.pid);
+  child.once('close', () => { killGroup(child.pid); liveGroups.delete(child.pid); });
+}
+
 export function startCore({ corePath, args = [], env = {}, cwd, requestTimeoutMs = 30000, stderrLimit = 65536 }) {
   const child = spawn(corePath, args, {
-    cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
   });
+  track(child);
   const pending = new Map();
   let nextId = 0, buffer = '', stderrTail = '', handshake = null, closed = false, exitInfo = null;
   let failure = null;
@@ -58,7 +82,7 @@ export function startCore({ corePath, args = [], env = {}, cwd, requestTimeoutMs
       if (msg.ok === false) entry.reject(new Error(`${entry.type} failed: ${msg.error?.message ?? JSON.stringify(msg.error ?? msg).slice(0, 500)}`));
       else entry.resolve(msg);
     }
-    if (buffer.length > MAX_LINE) { failAll(new Error('RPC line exceeds bound')); child.kill('SIGKILL'); }
+    if (buffer.length > MAX_LINE) { failAll(new Error('RPC line exceeds bound')); killGroup(child.pid); }
   });
 
   const request = (type, fields = {}, timeoutMs = requestTimeoutMs) => new Promise((resolve, reject) => {
@@ -91,9 +115,10 @@ export function startCore({ corePath, args = [], env = {}, cwd, requestTimeoutMs
       }
       if (!closed) {
         report.forced = true;
-        try { child.kill('SIGKILL'); } catch { /* gone */ }
+        killGroup(child.pid);
         await Promise.race([exited, sleep(killMs)]);
       }
+      killGroup(child.pid);  // whatever the core left running (its engine child)
       if (!closed) report.confirmed = false;
       report.exit = exitInfo;
       return report;
@@ -111,7 +136,10 @@ export function assertLocalUrl(url) {
 
 export function startLocalSink({ bin, args, url, file }) {
   if (url) assertLocalUrl(url);
-  const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Every argument that is a URL is checked too: the endpoint may travel in `-i`.
+  for (const arg of args) if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) assertLocalUrl(arg);
+  const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+  track(child);
   let stderr = '', closed = false, exitInfo = null;
   child.stderr.on('data', (c) => { stderr = (stderr + c.toString()).slice(-65536); });
   const exited = new Promise((resolve) => {
@@ -127,8 +155,8 @@ export function startLocalSink({ bin, args, url, file }) {
     async stop({ waitMs = 5000, termMs = 2000, killMs = 2000 } = {}) {
       const report = { forced: false, confirmed: true };
       if (!closed) await Promise.race([exited, sleep(waitMs)]);
-      if (!closed) { report.forced = true; try { child.kill('SIGTERM'); } catch { /* gone */ } await Promise.race([exited, sleep(termMs)]); }
-      if (!closed) { try { child.kill('SIGKILL'); } catch { /* gone */ } await Promise.race([exited, sleep(killMs)]); }
+      if (!closed) { report.forced = true; killGroup(child.pid, 'SIGTERM'); await Promise.race([exited, sleep(termMs)]); }
+      if (!closed) { killGroup(child.pid); await Promise.race([exited, sleep(killMs)]); }
       if (!closed) report.confirmed = false;
       report.exit = exitInfo;
       return report;
