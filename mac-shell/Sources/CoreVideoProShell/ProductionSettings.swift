@@ -98,17 +98,14 @@ enum ProductionSettingsPolicy {
     /// "1080p60" from the real canvas, never a literal.
     static func canvasLabel(height: Int, fps: Int) -> String { "\(height)p\(fps)" }
 
-    /// The stream flyout's recipe line. The stream profile itself is still the
-    /// fixed 1080p30 H.264 recipe (separate stream render sizes are Tier 2.8);
-    /// only the bitrate is the operator's, and the line says what is sent.
-    /// The stream encodes the Program canvas at the RTMP destination's fixed
-    /// 30 fps (StreamDestinationPolicy.destinationSettings), so the size is the canvas height.
-    /// O1: built from the live encoder settings (rate control, audio kbps), not literals.
+    /// The stream flyout's recipe line, built from the live values: the Program canvas
+    /// height, the operator's stream rate and codec, bitrate and encoder settings.
     static func streamRecipeLabel(bitrateMbps: Double, height: Int = 1080,
-                                  encoder: StreamEncoderSettings = StreamEncoderSettings()) -> String {
+                                  encoder: StreamEncoderSettings = StreamEncoderSettings(),
+                                  fps: Int = 30, codec: String = "h264") -> String {
         let mbps = bitrateMbps.rounded() == bitrateMbps
             ? String(format: "%.0f", bitrateMbps) : String(format: "%.1f", bitrateMbps)
-        return "\(height)p30 H.264 (VideoToolbox via ffmpeg) \u{00B7} \(mbps) Mbps \(encoder.rateControl.uppercased())"
+        return "\(height)p\(fps) \(StreamOptionsPolicy.codecLabel(codec)) (VideoToolbox) \u{00B7} \(mbps) Mbps \(encoder.rateControl.uppercased())"
             + " \u{00B7} AAC \(encoder.audioBitrateKbps) kbps"
     }
 }
@@ -153,6 +150,47 @@ extension AppModel {
             let range = ProductionSettingsPolicy.multiviewTileRange
             let migrated = ProductionSettingsPolicy.migratedTileCount(tiles, prefsVersion: prefs.version)
             multiviewTileCount = min(max(migrated, range.lowerBound), range.upperBound)
+        }
+    }
+
+    /// Applies a platform preset to the stream values (never to a destination URL or key).
+    /// A value the machine cannot do is lowered by the preset rule and said in `streamPresetNotes`.
+    func applyStreamPreset(_ id: String) {
+        let result = StreamPresetPolicy.apply(
+            StreamPresets.find(id), to: currentStreamValues,
+            canvas: (canvasWidth, canvasHeight, canvasFps), gpuDirect: coreHasGpuDirectStreamEncode)
+        streamOptions = result.values.options
+        streamEncoder = result.values.encoder
+        streamBitrateMbps = result.values.bitrateMbps
+        streamPresetNotes = result.notes
+    }
+
+    /// An unavailable choice is never applied (the picker dims it with its reason).
+    func setStreamFps(_ fps: Int) {
+        guard StreamOptionsPolicy.fpsChoices(canvasFps: canvasFps, gpuDirect: coreHasGpuDirectStreamEncode)
+            .contains(where: { $0.value == fps && $0.available }) else { return }
+        streamOptions.fps = fps
+        streamPresetNotes = []
+    }
+
+    func setStreamCodec(_ codec: String) {
+        guard StreamOptionsPolicy.codecChoices(gpuDirect: coreHasGpuDirectStreamEncode)
+            .contains(where: { $0.value == codec && $0.available }) else { return }
+        streamOptions.codec = codec
+        streamPresetNotes = []
+    }
+
+    func setStreamBitrate(_ mbps: Double) {
+        streamBitrateMbps = ProductionSettingsPolicy.normalizedStreamBitrate(mbps)
+        streamPresetNotes = []
+    }
+
+    /// Called after the canvas rate changed: the stream never runs above the canvas.
+    func canvasFpsChanged() {
+        let before = streamOptions.fps
+        streamOptions = streamOptions.sanitized(canvasFps: canvasFps)
+        if streamOptions.fps != before {
+            streamPresetNotes = ["The stream frame rate changed to \(streamOptions.fps) fps to match the canvas."]
         }
     }
 

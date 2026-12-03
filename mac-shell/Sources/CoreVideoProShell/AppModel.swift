@@ -2887,6 +2887,8 @@ final class AppModel: ObservableObject {
     /// C15: the operator's codec, frame rate, Enhanced RTMP and preset.
     @Published var streamOptions = StreamOptions()
     var streamCodec: String { streamOptions.codec }
+    /// Sentences about what a preset or a canvas change lowered ("Applies when..." is separate).
+    @Published var streamPresetNotes: [String] = []
     /// profile.capabilityStates["gpu-direct-stream-encode"] == available; nil before a core answered.
     @Published private(set) var coreHasGpuDirectStreamEncode: Bool?
     /// O1 (OutputProfiles.swift): the recording render profile and the stream

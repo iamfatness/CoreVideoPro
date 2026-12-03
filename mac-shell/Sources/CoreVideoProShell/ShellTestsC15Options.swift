@@ -20,6 +20,8 @@ extension ShellTests {
             ("c15-options/sixty-refused-without-encoder", testC15SixtyRefused),
             ("c15-options/values-frozen-while-live", testC15Frozen),
             ("c15-options/codecs-offered-follow-the-core", testC15CodecsFollowCore),   // replaces encoder/no-unlicensed-codecs
+            ("c15-options/recipe-and-labels", testC15Recipe),
+            ("c15-options/model-setters", testC15Setters),
         ]
     }
 
@@ -232,5 +234,35 @@ extension ShellTests {
                     ["h264"], "omitted: H.264 only")
         expect(!StreamOptionsPolicy.codecChoices(gpuDirect: true).filter(\.available).map(\.value).contains("av1"), "AV1 is never available")
         expectEqual(AppModel().streamOptions.codec, "h264", "the default is always encodable")
+    }
+
+    private static func testC15Recipe() {
+        let encoder = StreamEncoderSettings(audioBitrateKbps: 128)
+        expectEqual(ProductionSettingsPolicy.streamRecipeLabel(bitrateMbps: 12, height: 1080, encoder: encoder, fps: 60, codec: "h265"),
+                    "1080p60 H.265 (VideoToolbox) \u{00B7} 12 Mbps CBR \u{00B7} AAC 128 kbps", "recipe from live values")
+        expectEqual(ProductionSettingsPolicy.streamRecipeLabel(bitrateMbps: 4.5),
+                    "1080p30 H.264 (VideoToolbox) \u{00B7} 4.5 Mbps CBR \u{00B7} AAC 160 kbps", "defaults")
+        expectEqual(StreamOptionsPolicy.codecLabel("h265"), "H.265", "label"); expectEqual(StreamOptionsPolicy.codecLabel("hevc"), "H.265", "core spelling")
+    }
+
+    @MainActor private static func testC15Setters() {
+        let model = c15StreamModel()
+        model.applyStreamPreset("youtube-1080p60")
+        expectEqual(model.streamOptions.fps, 60, "preset fps"); expectEqual(model.streamBitrateMbps, 12, "preset bitrate")
+        expectEqual(model.streamEncoder.audioBitrateKbps, 128, "preset audio")
+        expectEqual(StreamPresetPolicy.displayedId(model.currentStreamValues, canvas: (model.canvasWidth, model.canvasHeight, model.canvasFps),
+                                                   gpuDirect: model.coreHasGpuDirectStreamEncode), "youtube-1080p60", "shown")
+        model.setStreamBitrate(123.456)
+        expectEqual(model.streamBitrateMbps, 80, "the field cannot leave the range")
+        model.canvasFps = 30; model.applyOutputProfile(); model.canvasFpsChanged()
+        expectEqual(model.streamOptions.fps, 30, "the stream rate follows the canvas down")
+        expectEqual(model.streamPresetNotes, ["The stream frame rate changed to 30 fps to match the canvas."], "and says so")
+        // Refusal, not downgrade: an unavailable choice is not applied.
+        model.setStreamFps(60)
+        expectEqual(model.streamOptions.fps, 30, "60 is above the 30 canvas: ignored")
+        model.setStreamCodec("av1")
+        expectEqual(model.streamOptions.codec, "h264", "AV1 is never set")
+        model.setStreamCodec("h265")
+        expectEqual(model.streamOptions.codec, "h265", "H.265 with the capability")
     }
 }
