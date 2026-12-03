@@ -1,0 +1,43 @@
+{
+  "activeFrames": 3,
+  "capacity": 8,
+  "deadlineMisses": 0,
+  "delivered": 557,
+  "destinationCompletionVerified": false,
+  "displayBusy": 0,
+  "displayPresentationVerified": false,
+  "displayUnconsumed": 0,
+  "firstMiss": null,
+  "generation": 1,
+  "gpuNotReady": 0,
+  "lastPreparationMs": 0,
+  "lastQueueWaitMs": 0,
+  "latestMiss": null,
+  "maxPreparationMs": 0,
+  "maxQueueWaitMs": 0,
+  "misses": {
+    "completionPending": 0,
+    "failed": 0,
+    "generationChange": 0,
+    "gpuLate": 0,
+    "hostSleep": 0,
+    "neverProduced": 0,
+    "noCapacity": 0,
+    "preparationLate": 0,
+    "publicationLate": 0
+  },
+  "occupancy": 3,
+  "outputSequenceGaps": 0,
+  "overflows": 0,
+  "prepared": 0,
+  "produced": 560,
+  "realtimePolicyApplied": true,
+  "requestedFrames": 3,
+  "slotBytes": 66355200,
+  "status": "running",
+  "underruns": 0,
+  "wakeLateness": {
+    "maxMs": 0.080667,
+    "p99Ms": 0.065536
+  }
+}

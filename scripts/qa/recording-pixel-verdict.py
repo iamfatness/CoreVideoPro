@@ -29,24 +29,53 @@ def decode_rows(pixels, width=1920):
     return identity
 
 
-def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_identity=None, last_identity=None):
+# ffprobe format_name for each --allow-container value.
+CONTAINER_FORMATS = {"mp4": "mov,mp4,m4a,3gp,3g2,mj2", "ts": "mpegts", "flv": "flv"}
+
+
+def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_identity=None, last_identity=None,
+          width=1920, height=1080, step=1, allow_container=None, samples_out=None, frame_rate=None):
+    """Defaults reproduce the historical behaviour exactly (callers such as
+    outputs-drill-judge.py import this and pass none of the new parameters).
+    `allow_container` is None for those callers: no container check. The CLI
+    below defaults it to mp4. `step` is the identity stride a recording of a
+    Program at 60 Hz is expected to have (2 for a 30 fps stream); the expected
+    frame rate follows it, unless `frame_rate` overrides it ("any" skips the
+    check: a variable-frame-rate MP4, such as the Mac AVFoundation writer's
+    600 Hz time base, reports r_frame_rate 600/1 whatever it holds; its timing
+    is judged from per-frame PTS instead). `samples_out`, if a list, receives (identity, ptsNs)
+    for every decoded frame, for judges that need the sequence itself.
+    """
     if minimum_seconds <= 0 or (first_identity is None) != (last_identity is None):
         raise ValueError("Use a positive duration and both identity boundaries or neither")
+    if step < 1 or 60 % step != 0 or width < 144 or height < 64:
+        raise ValueError("Invalid step or geometry")
+    if allow_container is not None and allow_container not in CONTAINER_FORMATS:
+        raise ValueError("Unknown container")
     if first_identity is not None and not (0 <= first_identity <= last_identity <= 0xffffffff):
         raise ValueError("Invalid identity interval")
+    entries = "stream=width,height,r_frame_rate,time_base"
+    if allow_container is not None:
+        entries += ":format=format_name"
     probe = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,r_frame_rate,time_base", "-of", "json", path],
+        "-show_entries", entries, "-of", "json", path],
         capture_output=True, text=True, check=True)
-    streams = json.loads(probe.stdout).get("streams", [])
-    if len(streams) != 1 or any(streams[0].get(key) != value for key, value in
-        {"width": 1920, "height": 1080, "r_frame_rate": "60/1"}.items()):
-        raise ValueError("Expected a finalized 1920x1080 60/1 Program recording")
+    probed = json.loads(probe.stdout)
+    streams = probed.get("streams", [])
+    expected_rate = frame_rate or f"{60 // step}/1"
+    wanted = {"width": width, "height": height}
+    if expected_rate != "any":
+        wanted["r_frame_rate"] = expected_rate
+    if len(streams) != 1 or any(streams[0].get(key) != value for key, value in wanted.items()):
+        raise ValueError(f"Expected a finalized {width}x{height} {expected_rate} Program recording")
+    if allow_container is not None and probed.get("format", {}).get("format_name") != CONTAINER_FORMATS[allow_container]:
+        raise ValueError(f"Expected a {allow_container} container")
     time_base = str(Fraction(streams[0].get("time_base", "0")))
     if Fraction(time_base) <= 0:
         raise ValueError("Missing recording time base")
     # Luma guard rows only; the decoder still observes every real encoded frame.
-    filters = ("format=gray,split[t][b];[t]crop=1920:1:0:16[top];"
-               "[b]crop=1920:1:0:1064[bottom];[top][bottom]vstack")
+    filters = ("format=gray,split[t][b];[t]crop=%d:1:0:16[top];"
+               "[b]crop=%d:1:0:%d[bottom];[top][bottom]vstack" % (width, width, height - 16))
     samples = invalid = repeated = missing = reordered = decoded = 0
     first = previous = last = None
     interval_ended = False
@@ -60,13 +89,15 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
             stdout=subprocess.PIPE, stderr=errors)
         try:
             while True:
-                pixels = process.stdout.read(3840)
+                pixels = process.stdout.read(width * 2)
                 if not pixels:
                     break
                 decoded += 1
                 if decoded > 2_000_000:
                     raise ValueError("Recording exceeds bounded verifier capacity")
-                identity = decode_rows(pixels)
+                identity = decode_rows(pixels, width)
+                if samples_out is not None:
+                    samples_out.append(identity)
                 if first_identity is not None:
                     if first is None and (identity is None or identity < first_identity):
                         continue
@@ -81,7 +112,10 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
                     delta = identity - previous
                     repeated += delta == 0
                     reordered += delta < 0
-                    missing += max(0, delta - 1)
+                    if delta > 0 and delta % step:
+                        invalid += 1  # off the stride grid
+                    else:
+                        missing += max(0, delta // step - 1)
                 if first is None and identity is not None:
                     first = identity
                 last = previous = identity
@@ -96,7 +130,7 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
                 process.wait()
     range_complete = first_identity is None or (first == first_identity and last == last_identity
         and samples == last_identity - first_identity + 1)
-    complete = result == 0 and not error_text and samples >= minimum_seconds * 60 and range_complete
+    complete = result == 0 and not error_text and samples >= minimum_seconds * 60 // step and range_complete
     return {"schema": "recording-pixel-verdict-v1", "path": path,
         "recordedPixelContinuityPassed": complete and not (invalid or repeated or missing or reordered or range_violations),
         "samples": samples, "firstIdentity": first, "lastIdentity": last,
@@ -110,7 +144,16 @@ def judge(path, ffmpeg="ffmpeg", ffprobe="ffprobe", minimum_seconds=1800, first_
         "limitation": "Finalized recording pixels only; does not establish real-time output deadlines, audio or display presentation."}
 
 
-if __name__ == "__main__":
+def frame_pts_ns(path, ffprobe="ffprobe"):
+    """Presentation time of every video frame, in decode order, in nanoseconds."""
+    out = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+        "frame=best_effort_timestamp_time", "-of", "csv=p=0", path],
+        capture_output=True, text=True, check=True).stdout
+    return [int(Fraction(line.strip().rstrip(",")) * 1_000_000_000) if line.strip().rstrip(",") not in ("", "N/A") else None
+            for line in out.splitlines() if line.strip() != ""]
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording")
     parser.add_argument("--ffmpeg", default="ffmpeg")
@@ -118,9 +161,27 @@ if __name__ == "__main__":
     parser.add_argument("--minimum-seconds", type=int, default=1800)
     parser.add_argument("--first-identity", type=int)
     parser.add_argument("--last-identity", type=int)
+    parser.add_argument("--width", type=int, default=1920)
+    parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--step", type=int, default=1, help="identity stride (2 for a 30 fps stream of a 60 Hz Program)")
+    # CLI-only default: judge() callers keep no container check.
+    parser.add_argument("--allow-container", choices=sorted(CONTAINER_FORMATS), default="mp4")
+    parser.add_argument("--frame-rate", help='expected r_frame_rate (default 60/1 divided by step); "any" skips it')
+    parser.add_argument("--dump-samples", help="write {identities, ptsNs} for every decoded frame to this JSON file")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     try:
-        verdict = judge(args.recording, args.ffmpeg, args.ffprobe, args.minimum_seconds, args.first_identity, args.last_identity)
+        dump = [] if args.dump_samples else None
+        verdict = judge(args.recording, args.ffmpeg, args.ffprobe, args.minimum_seconds, args.first_identity,
+                        args.last_identity, args.width, args.height, args.step, args.allow_container, dump, args.frame_rate)
+        if dump is not None:
+            pts = frame_pts_ns(args.recording, args.ffprobe)
+            with open(args.dump_samples, "w") as handle:
+                json.dump({"identities": dump, "ptsNs": pts}, handle)
         print(json.dumps(verdict, indent=2))
         raise SystemExit(0 if verdict["recordedPixelContinuityPassed"] else 1)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
