@@ -20,6 +20,7 @@ extension ShellTests {
             ("c16a-sync/buttons-agree-with-slider", testLipSyncButtonsAgreeWithSlider),
             ("c16a-sync/stale-old-core-snapshot-ignored", testSyncStaleSnapshotAfterNewCore),
             ("c16a-sync/popover-closes-when-ineligible", testLipSyncPopoverClosesWhenIneligible),
+            ("c16a-sync/popover-closes-on-model-changes", testLipSyncPopoverClosesOnModelChanges),
         ]
     }
 
@@ -274,5 +275,32 @@ extension ShellTests {
         model.guestLipSyncPopoverOpen = true
         model.applyZoomForTesting(["meetingState": "ended"])
         expect(!model.guestLipSyncPopoverOpen, "the meeting ending closes it")
+    }
+
+    @MainActor
+    private static func openedPopoverModel() -> AppModel {
+        let model = AppModel()
+        model.meetingState = "in_meeting"
+        model.zoomAudioSourceIds = ["101"]
+        model.refreshStrips()
+        model.selectAudioStrip("101")
+        model.guestLipSyncPopoverOpen = true
+        expect(model.guestAvSync.canAdjust, "precondition: the guest is adjustable")
+        return model
+    }
+
+    @MainActor
+    private static func testLipSyncPopoverClosesOnModelChanges() {
+        let a = openedPopoverModel()
+        a.zoomAudioSourceIds = []
+        expect(!a.guestLipSyncPopoverOpen, "the guest leaving the audio source set closes it")
+        let b = openedPopoverModel()
+        b.meetingState = "joining"
+        expect(!b.guestLipSyncPopoverOpen, "a meeting state change that is not ended closes it")
+        let c = openedPopoverModel()
+        c.strips = []
+        expect(!c.guestLipSyncPopoverOpen, "the selected strip disappearing closes it")
+        // A bare AppModel's onConnected returns (no bridge to wait on).
+        AppModel().onConnected()
     }
 }

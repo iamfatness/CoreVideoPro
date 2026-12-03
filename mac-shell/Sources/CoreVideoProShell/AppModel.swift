@@ -477,6 +477,7 @@ final class AppModel: ObservableObject {
         didSet {
             latchZoomCameraCeilingIfJoined()   // Z1: a join reached the meeting
             feedCommsMeeting()
+            guestAvSync.refresh()   // AUD-22: eligibility depends on the meeting state
         }
     }
     /// Z1 (ZoomCameraQuality.swift): the operator's ceilings, what the in-flight
@@ -491,7 +492,9 @@ final class AppModel: ObservableObject {
     /// in budget order) and whether meeting-audio was subscribed with it. The audio
     /// console builds its strips from these — the FADER LAW needs a strip for
     /// every source the core is sent, not only for the ones it has echoed.
-    @Published var zoomAudioSourceIds: [String] = []
+    @Published var zoomAudioSourceIds: [String] = [] {
+        didSet { if zoomAudioSourceIds != oldValue { guestAvSync.refresh() } }   // AUD-22 eligibility
+    }
     /// A1: the Zoom -> program topology (Windows StudioViewModel._zoomAudioMode,
     /// default perGuestIso). Changed only through setZoomAudioMode.
     @Published private(set) var zoomAudioMode: ZoomAudioMode = .perGuestIso
@@ -525,7 +528,7 @@ final class AppModel: ObservableObject {
         return String(format: "%d (%.1f%%)", recordingDroppedFrames, percent)
     }
     @Published var strips: [AudioStrip] = [] {
-        didSet { reconcileAudioSelection() }
+        didSet { reconcileAudioSelection(); guestAvSync.refresh() }   // AUD-22: the selected strip may be gone
     }
     @Published var channelInserts: [String: ChannelInserts] = [:]
     // VST3 plug-in inserts — all logic lives in VstInserts.swift (stored
