@@ -768,7 +768,10 @@ class MediaTransports final {
         }
         const bool audioPolled = playing && (entry->wantsAudio.load() || stalledBed) && audioRoom;
         auto audio = audioPolled ? decoder->pollMediaAudioFrames(request, audioTarget) : std::vector<modules::AudioFrame>{};
-        // Asked for audio and got none: the decoder has nothing more to hand over (at EOS, its tail is out).
+        // Asked for audio and got none. On its own that is NOT "the tail is
+        // out": an asynchronous reader that is behind says Pending and the
+        // poll comes back empty too. The Ended rule below also requires the
+        // decoder to say its audio has ended (decoderAudioEnded).
         const bool decoderAudioDry = audioPolled && audio.empty();
         // AN AUDIO BED HAS ONE PICTURE FOR ITS WHOLE LIFE (N3). For a decoder
         // that knows the asset has no video, delivered audio is the progress
@@ -779,6 +782,17 @@ class MediaTransports final {
         // Read AFTER the poll that could have moved it: the decoder reaches
         // EOS inside prefetchMediaVideo/pollMediaFrames.
         const bool decoderEnded = prefetchDecoder && prefetchDecoder->mediaEnded();
+        // THE AUDIO TAIL IS OUT ONLY WHEN THE DECODER SAYS SO (audio-tail
+        // investigation, 2026-12-03). The video reader's EOS comes first —
+        // up to three frames ahead of the screen — and the rule below used to
+        // take one empty audio poll with nothing queued as the end of the
+        // audio. A reader momentarily behind at the tail (Pending on a loaded
+        // machine) then ENDED the clip and silenced everything it had not yet
+        // decoded, where the same stall mid-clip is a brief underrun. Read
+        // after the poll, like decoderEnded. Decoders that cannot say return
+        // true and keep the old rule; kEndedAudioDrainCapMs still bounds a
+        // decoder whose audio never ends.
+        const bool decoderAudioEnded = prefetchDecoder && prefetchDecoder->mediaAudioEnded();
         if (!decoderEnded) decoderEndedSinceMs = 0;
         else if (decoderEndedSinceMs == 0) decoderEndedSinceMs = nowMs;
         {
@@ -815,7 +829,7 @@ class MediaTransports final {
                          // frame must have gone on air (queued() == 0 above)
                          // and the audio tail must have been delivered first.
                          (!entry->wantsAudio.load() ||
-                          (decoderAudioDry && entry->audio.empty()) ||
+                          (decoderAudioDry && decoderAudioEnded && entry->audio.empty()) ||
                           nowMs - decoderEndedSinceMs >= kEndedAudioDrainCapMs)) ||
                         nowMs - lastNewFrameMs >= kEndedBackstopNoNewFrameMs)) {
               // ENDED is bookkeeping, not a teardown: the decoder already holds
