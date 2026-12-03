@@ -164,25 +164,92 @@ public static class GraphicsTileNames
         _ => "",
     };
 
-    /// <summary>Ruling 9: the row stores only the full template; the compact one is the same pack's. A row whose template is not a
-    /// tile-name template (<c>Chosen</c> false) uses its pack's pair, or minimal-line's when it has no pack.</summary>
-    public static (string Full, int FullVersion, string Compact, int CompactVersion, bool Chosen) Templates(GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog)
+    /// <summary>Where a Tile names row's look came from (Task 8.1, owner ruling 2026-12-03), in the order they are tried.</summary>
+    public const string LookRow = "row", LookShow = "show", LookStyle = "style", LookFallback = "fallback";
+
+    /// <summary>Ruling 9 and Task 8.1 (owner ruling 2026-12-03: Tile names follow the show's look or the row's own saved style, never
+    /// plain text). The row stores only the full template; the compact one is the same pack's. In order:
+    /// <list type="number">
+    /// <item><see cref="LookRow"/>: the row's own look: a designed pair, a full tile name template (<c>Chosen</c>), or any template of a
+    /// pack that has a tile name pair (that pack's pair).</item>
+    /// <item><see cref="LookShow"/>: the show's look (<see cref="ShowPack"/>): the pack of the show's guest row, else of any lower third row.</item>
+    /// <item><see cref="LookStyle"/>: the row's saved style on the fallback pack's plates (<see cref="Overrides"/> carries its colours).</item>
+    /// <item><see cref="LookFallback"/>: the fallback pack's default.</item>
+    /// </list>
+    /// Every shipped pack's plates draw a band behind the name (the native pack lint), so none of these is bare text.
+    /// <paramref name="show"/> is the show's playlist (the row may be in it).</summary>
+    public static (string Full, int FullVersion, string Compact, int CompactVersion, bool Chosen, string Pack, string Look) Templates(
+        GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlyList<GraphicsPlaylistRow> show)
     {
         if (row.TileCompact is { } pinned && GraphicsDesignIds.IsDesignTemplateId(row.TemplateId))
-            return (row.TemplateId, row.TemplateVersion, pinned.TemplateId, pinned.TemplateVersion, true);
-        var current = row.TemplateId.Length == 0 ? null : catalog.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion)
-            ?? catalog.FirstOrDefault(t => t.TemplateId == row.TemplateId);
+            return (row.TemplateId, row.TemplateVersion, pinned.TemplateId, pinned.TemplateVersion, true, "", LookRow);
+        var current = Template(row.TemplateId, row.TemplateVersion, catalog);
         var chosen = current?.TileName == "full";
-        var pack = current?.Pack?.Id is { Length: > 0 } id ? id : FallbackPack;
-        NativeGraphicsTemplate? Find(string packId, string kind) => catalog.Where(t => t.TileName == kind && t.Pack?.Id == packId && t.TemplateId.StartsWith(packId + "-tile-name", StringComparison.Ordinal))
-            .OrderByDescending(t => t.TemplateVersion).FirstOrDefault();
-        (NativeGraphicsTemplate? Full, NativeGraphicsTemplate? Compact) For(string packId) => (Find(packId, "full"), Find(packId, "compact"));
-        var (full, compact) = For(pack);
-        if (full is null || compact is null) { pack = FallbackPack; (full, compact) = For(pack); }
+        var own = current?.Pack?.Id is { Length: > 0 } id ? id : null;
+        string pack, look;
+        if (own is not null && HasPair(own, catalog)) (pack, look) = (own, LookRow);
+        else if (chosen) (pack, look) = (FallbackPack, LookRow); // a full tile name look of no pack: its compact is the fallback's
+        else if (ShowPack(show, catalog) is { } shown) (pack, look) = (shown, LookShow);
+        else (pack, look) = (FallbackPack, row.Style is { IsValid: true } ? LookStyle : LookFallback);
+        var (full, compact) = (PairTemplate(pack, "full", catalog), PairTemplate(pack, "compact", catalog));
         var fullId = chosen ? current!.TemplateId : full?.TemplateId ?? pack + "-tile-name";
         var fullVersion = chosen ? current!.TemplateVersion : full?.TemplateVersion ?? 1;
-        return (fullId, fullVersion, compact?.TemplateId ?? pack + "-tile-name-compact", compact?.TemplateVersion ?? 1, chosen);
+        return (fullId, fullVersion, compact?.TemplateId ?? pack + "-tile-name-compact", compact?.TemplateVersion ?? 1, chosen, pack, look);
     }
+
+    /// <summary>The show's look for Tile names (Task 8.1 b): the pack of the first guest row (playlist order) whose template belongs to a pack
+    /// with a tile name pair, else of the first other row whose template is such a pack's lower third. Null when the show has none (a
+    /// design or curated look has no pack, so it is passed over).</summary>
+    public static string? ShowPack(IReadOnlyList<GraphicsPlaylistRow> show, IReadOnlyList<NativeGraphicsTemplate> catalog)
+    {
+        string? PackOf(GraphicsPlaylistRow r) =>
+            Template(r.Image?.TemplateId ?? r.TemplateId, r.Image?.TemplateVersion ?? r.TemplateVersion, catalog) is { Pack.Id: { Length: > 0 } id } t &&
+            (r.Kind == GraphicsPlaylistRow.Guest || t.Family == "lower-third") && HasPair(id, catalog) ? id : null;
+        var rows = (show ?? []).Where(r => r.Kind != GraphicsPlaylistRow.TileNames).ToArray();
+        return rows.Where(r => r.Kind == GraphicsPlaylistRow.Guest).Select(PackOf).FirstOrDefault(p => p is not null)
+            ?? rows.Where(r => r.Kind != GraphicsPlaylistRow.Guest).Select(PackOf).FirstOrDefault(p => p is not null);
+    }
+
+    /// <summary>The palette overrides a Tile names row's plates carry (row override -> show palette -> pack default, as every row): the row's
+    /// own <see cref="GraphicsPlaylistRow.BrandOverrides"/>, and, when the look is the row's saved style (<see cref="LookStyle"/>), that style's
+    /// colours beneath them (<see cref="StyleOverrides"/>). Null when there are none.</summary>
+    public static IReadOnlyDictionary<string, string>? Overrides(GraphicsPlaylistRow row, IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlyList<GraphicsPlaylistRow> show)
+    {
+        if (Templates(row, catalog, show).Look != LookStyle) return row.BrandOverrides;
+        var merged = StyleOverrides(row.Style).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        foreach (var (token, value) in row.BrandOverrides ?? new Dictionary<string, string>()) merged[token] = value;
+        return merged;
+    }
+
+    /// <summary>A saved style as palette roles: background (with its opacity) as the plate (<c>brand.primary</c>) and the band
+    /// (<c>brand.surface</c>, which minimal-line's plates draw on), the name and title colours as <c>brand.onPrimary</c> and
+    /// <c>brand.onPrimaryMuted</c>, the accent as <c>brand.accent</c>. Font and sizes are not palette roles: a pack's plates draw with
+    /// their own (gap reported in Task 8.1).</summary>
+    public static IReadOnlyDictionary<string, string> StyleOverrides(LowerThirdAppearance style)
+    {
+        var tokens = GraphicsPaletteMigration.AppearanceTokens(style).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        tokens[GraphicsPalette.Surface] = tokens[GraphicsPalette.Primary];
+        return tokens;
+    }
+
+    /// <summary>What the Tile name style picker says while the row has not chosen a look (Task 8.1): which look its plates use and why.</summary>
+    public static string LookText(string look, string packName) => look switch
+    {
+        LookShow => $"Following the show's look: {packName}",
+        LookStyle => $"Your saved colours on {packName}",
+        LookFallback => $"{packName} (no look chosen)",
+        _ => GraphicsOperateWords.ChooseTileNameStyle,
+    };
+
+    private static NativeGraphicsTemplate? Template(string templateId, int version, IReadOnlyList<NativeGraphicsTemplate> catalog) =>
+        templateId.Length == 0 ? null : catalog.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) ?? catalog.FirstOrDefault(t => t.TemplateId == templateId);
+
+    private static NativeGraphicsTemplate? PairTemplate(string packId, string kind, IReadOnlyList<NativeGraphicsTemplate> catalog) =>
+        catalog.Where(t => t.TileName == kind && t.Pack?.Id == packId && t.TemplateId.StartsWith(packId + "-tile-name", StringComparison.Ordinal))
+            .OrderByDescending(t => t.TemplateVersion).FirstOrDefault();
+
+    private static bool HasPair(string packId, IReadOnlyList<NativeGraphicsTemplate> catalog) =>
+        PairTemplate(packId, "full", catalog) is not null && PairTemplate(packId, "compact", catalog) is not null;
 
     public static GraphicsPlaylistEntry Entry(GraphicsPlaylistRow row, GraphicsTileNamePlate plate) =>
         new(row.Id, plate.SourceId, plate.Name, plate.Title) { SlotNumber = plate.SlotNumber };

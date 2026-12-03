@@ -36,7 +36,7 @@ public sealed class GraphicsTileNamesDesigns(GraphicsDesignService designs, Grap
         if (TileRow(rowId) is not { } row) return Fail(NotTileNames);
         if (Pair(row) is not (var full, var compact)) {
             if (observe() is not { CoreEpoch.Length: > 0 } state) return Fail("Native Graphics is unavailable.");
-            var look = GraphicsTileNames.Templates(row, state.TemplateSummary);
+            var look = GraphicsTileNames.Templates(row, state.TemplateSummary, library.Document.Playlist);
             var created = await designs.CreateTileNamesPairAsync((look.Full, look.FullVersion), (look.Compact, look.CompactVersion),
                 PlateName(row.Name, " plate"), PlateName(row.Name, " plate (compact)"));
             if (!created.Ok) return created;

@@ -78,7 +78,15 @@ public static class GraphicsTileNamesLook
         row.BrandOverrides is null ? "" : string.Join(",", row.BrandOverrides.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value)),
         row.Placement is null ? "" : JsonSerializer.Serialize(row.Placement),
         row.Motion is null ? "" : JsonSerializer.Serialize(row.Motion),
-        row.MotionSpeed?.ToString(CultureInfo.InvariantCulture) ?? "");
+        row.MotionSpeed?.ToString(CultureInfo.InvariantCulture) ?? "",
+        JsonSerializer.Serialize(row.Style)); // the saved style colours the plates when it is the row's look (Task 8.1)
+
+    /// <summary>What of the rest of the show a Tile names look can follow (Task 8.1): every other row's kind and template. A row with no
+    /// look of its own takes the pack of the show's guest or lower third row (<see cref="GraphicsTileNames.ShowPack"/>), so changing that
+    /// row's look re-syncs the plates.</summary>
+    public static string ShowSignature(IEnumerable<GraphicsPlaylistRow> show) => string.Join(";",
+        show.Where(r => r.Kind != GraphicsPlaylistRow.TileNames).Select(r => r.Kind + "=" + (r.Image?.TemplateId ?? r.TemplateId) + "@" +
+            (r.Image?.TemplateVersion ?? r.TemplateVersion).ToString(CultureInfo.InvariantCulture)));
 
     /// <summary>"Start from a look" (W3): the row on a style pack's full tile name look, with the compact pin cleared so its plates follow that
     /// pack's own pair (<see cref="GraphicsTileNames.Templates"/>). Colours, place, size and motion are kept; so is everything that makes it
@@ -105,7 +113,7 @@ public static class GraphicsTileNamesLook
     public static string? EditorBudgetRefusal(GraphicsPlaylistRow row, NativeGraphicsState? state, double scale)
     {
         if (!HasDesignedPlates(row)) return BudgetRefusal(scale);
-        var pair = GraphicsTileNames.Templates(row, state?.TemplateSummary ?? []);
+        var pair = GraphicsTileNames.Templates(row, state?.TemplateSummary ?? [], []); // designed plates: the row's own pair
         long Bytes(string id, int version) => state?.SummaryOf(id, version)?.PlateAdmissionBytes ?? 0;
         return GraphicsTileNamesDesign.BudgetRefusal(Bytes(pair.Full, pair.FullVersion), Bytes(pair.Compact, pair.CompactVersion), scale);
     }

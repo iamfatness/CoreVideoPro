@@ -1136,6 +1136,43 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
     private static bool OnAirNavy(NativeGraphicsInstance i) =>
         i.ProgramPalette is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty(GraphicsPalette.Primary, out var v) && v.GetString() == "#102030FF";
 
+    // Task 8.1 (owner ruling 2026-12-03): a Tile names row with no look follows the show's guest look; with no show look either, its
+    // saved style colours the fallback plates. Never minimal-line's bare text for the owner's show.
+    private void AddMinimalPack() => _state = _state with { Templates = [.. _state.Templates,
+        Template("minimal-line-tile-name", "full", "name", "title") with { Pack = new() { Id = "minimal-line", Name = "Minimal: Line" } },
+        Template("minimal-line-tile-name-compact", "compact", "name") with { Pack = new() { Id = "minimal-line", Name = "Minimal: Line" } }] };
+
+    [Fact] public async Task ARowWithNoLookShowsPlatesInTheShowsGuestLowerThirdPack()
+    {
+        AddNewsPack(); AddMinimalPack(); SetSources("Ada", "Bo");
+        _state = _state with { Templates = [.. _state.Templates, Template("news-signal-lower-third", "", "name", "title") with { Pack = new() { Id = "news-signal", Name = "News: Signal" } }] };
+        var guest = new GraphicsPlaylistRow { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest", TemplateId = "news-signal-lower-third", TemplateVersion = 1 };
+        var (_, service) = await Build(guest, Row with { TemplateId = "", TemplateVersion = 0 });
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2, "")]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        var creates = Of("graphics.instance.create");
+        Assert.Equal(2, creates.Length);
+        Assert.All(creates, c => Assert.Equal(NewsCompact, c.Body.GetProperty("tile").GetProperty("compactTemplateId").GetString()));
+        Assert.Equal([NewsFull, NewsCompact], creates.Select(c => c.Body.GetProperty("templateId").GetString()).ToArray()); // Bo has no title
+    }
+
+    [Fact] public async Task WithNoShowLookThePlatesCarryTheRowsSavedStyleColours()
+    {
+        AddMinimalPack(); SetSources("Ada");
+        var style = new LowerThirdAppearance { BackgroundColor = "#0C1118", BackgroundOpacity = .9, NameColor = "#F4F7FA", AccentColor = "#44C1A1" };
+        var (_, service) = await Build(Row with { TemplateId = "", TemplateVersion = 0, Style = style });
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Assert.True((await service.ShowTileNamesAsync("tile-names")).Accepted);
+        var body = Assert.Single(Of("graphics.instance.create")).Body;
+        Assert.Equal("minimal-line-tile-name", body.GetProperty("templateId").GetString());
+        var palette = body.GetProperty("palette");
+        Assert.Equal("#0C1118E6", palette.GetProperty(GraphicsPalette.Primary).GetString());
+        Assert.Equal("#0C1118E6", palette.GetProperty(GraphicsPalette.Surface).GetString());
+        Assert.Equal("#F4F7FAFF", palette.GetProperty(GraphicsPalette.OnPrimary).GetString());
+        Assert.Equal("#44C1A1FF", palette.GetProperty(GraphicsPalette.Accent).GetString());
+        Assert.Equal("#0C1118E6", service.DesiredPalette(Find("Ada"))![GraphicsPalette.Primary]); // the palette surface agrees, so no false "stale"
+    }
+
     [Fact] public async Task SavingAnotherPacksLookReplacesHiddenPlatesWithThatPacksFullAndCompactInTheSameColoursAndPlace()
     {
         AddNewsPack(); SetSources("Ada", "Bo");

@@ -1,0 +1,92 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using Xunit;
+
+namespace CoreVideoPro.WinUI.Tests;
+
+/// <summary>Task 8.1 (owner, 2026-12-03): after the Tile names fix the owner's names drew on their Tiles wall as bare white text. Their
+/// Tile names row has no look (<c>templateId ""</c>) and fell back to minimal-line, which had no plate. Ruling: the row's own look, else
+/// the show's (the pack of its guest or lower third row), else the row's saved style, and only last minimal-line; a plate always has a
+/// visible band. The fixture is the sanitized owner-shaped show (Fixtures/owner-shaped-show); the catalog is built from the shipped
+/// packs the core installs (native/resources/graphics-packs), each template as the core publishes its pack and tileName.</summary>
+public sealed class TileNamesOwnerLookTests
+{
+    private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", "owner-shaped-show", name);
+
+    private static string PacksRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+            if (Directory.Exists(Path.Combine(directory.FullName, "native", "resources", "graphics-packs"))) return Path.Combine(directory.FullName, "native", "resources", "graphics-packs");
+        throw new DirectoryNotFoundException("native/resources/graphics-packs not found above " + AppContext.BaseDirectory);
+    }
+
+    private static JsonNode TemplateNode(string pack, string file) => JsonNode.Parse(File.ReadAllText(Path.Combine(PacksRoot(), pack, "templates", file + ".json")))!;
+
+    /// <summary>Every shipped pack template as a catalog row: id, version, family, tileName and pack, as the core publishes them.</summary>
+    private static NativeGraphicsTemplate[] ShippedCatalog() =>
+        [.. Directory.GetDirectories(PacksRoot()).Where(d => File.Exists(Path.Combine(d, "pack.json"))).SelectMany(dir => {
+            var pack = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "pack.json")))!;
+            var packInfo = new NativeGraphicsTemplatePack { Id = (string)pack["id"]!, Name = (string)pack["name"]! };
+            return pack["templates"]!.AsArray().Select(t => JsonNode.Parse(File.ReadAllText(Path.Combine(dir, (string)t!)))!).Select(t => new NativeGraphicsTemplate {
+                TemplateId = (string)t["templateId"]!, TemplateVersion = (int)t["templateVersion"]!, Name = (string)t["name"]!, Family = (string)t["family"]!,
+                Runtime = "declarative", BuiltIn = true, Pack = packInfo, TileName = (string?)t["metadata"]?["tileName"] ?? "" });
+        })];
+
+    private static GraphicsShowDocument OwnerShow() =>
+        JsonSerializer.Deserialize<GraphicsShowDocument>(File.ReadAllText(Fixture("graphics-default.pre-solo-names.json")), GraphicsDocumentStore.JsonOptions)!;
+
+    [Fact]
+    public void TheOwnersTileNamesRowResolvesToTalkStudioPlatesWithABand()
+    {
+        var show = OwnerShow();
+        var row = show.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        Assert.Equal("", row.TemplateId); // the owner's row has no look of its own
+        Assert.Equal("talk-studio-lower-third", show.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.Guest).TemplateId);
+        var catalog = ShippedCatalog();
+        var pair = GraphicsTileNames.Templates(row, catalog, show.Playlist);
+        Assert.Equal(("talk-studio-tile-name", "talk-studio-tile-name-compact", false, "talk-studio", GraphicsTileNames.LookShow),
+            (pair.Full, pair.Compact, pair.Chosen, pair.Pack, pair.Look));
+        Assert.Equal("Following the show's look: Talk: Studio", GraphicsTileNames.LookText(pair.Look, catalog.First(t => t.Pack?.Id == pair.Pack).Pack!.Name));
+        // The plates' colours come from the show palette (the row's style does not repaint a show look), and both plates draw their name on
+        // a band in brand.primary that the palette makes visible.
+        var overrides = GraphicsTileNames.Overrides(row, catalog, show.Playlist);
+        Assert.Null(overrides);
+        var palette = (show.Palette ?? GraphicsPalette.Default).Resolve(overrides);
+        foreach (var file in new[] { "tile-name", "tile-name-compact" })
+        {
+            var layers = TemplateNode("talk-studio", file)["layers"]!.AsArray();
+            var nameIndex = layers.ToList().FindIndex(l => (string?)l!["type"] == "text" && (string?)l["text"]?["field"] == "name");
+            var name = layers[nameIndex]!;
+            var band = layers.Take(nameIndex).FirstOrDefault(l => (string?)l!["type"] == "rect" &&
+                (double)l["x"]! <= (double)name["x"]! && (double)l["y"]! <= (double)name["y"]! &&
+                (double)l["x"]! + (double)l["width"]! >= (double)name["x"]! + (double)name["width"]! &&
+                (double)l["y"]! + (double)l["height"]! >= (double)name["y"]! + (double)name["height"]!);
+            Assert.True(band is not null, file + ": no band under the name");
+            var token = (string)band!["fill"]!["token"]!;
+            Assert.Equal(GraphicsPalette.Primary, token);
+            Assert.True(Convert.ToInt32(palette[token][7..9], 16) >= 0x40, $"{file}: the band ({palette[token]}) is not visible");
+        }
+    }
+
+    /// <summary>Which packs' compact plates fit the owner's wall (273.8 x 486.7 px tiles at the 1080 reference) above the 16 px name floor
+    /// once shrunk to fit (scale 154/256): the shell's view of the native rule, from the shipped templates.</summary>
+    [Fact]
+    public void OnTheOwnersWallEveryPackButCorporateClarityClearsTheNameFloor()
+    {
+        const double tileWidth = 273.77, inset = 16, floor = 16;
+        var verdicts = new SortedDictionary<string, double>(StringComparer.Ordinal);
+        foreach (var dir in Directory.GetDirectories(PacksRoot()).Where(d => File.Exists(Path.Combine(d, "templates", "tile-name-compact.json"))))
+        {
+            var compact = TemplateNode(Path.GetFileName(dir), "tile-name-compact");
+            var width = (double)compact["bounds"]!["width"]!;
+            var scale = Math.Floor((tileWidth - 2 * inset) / width * 256) / 256;
+            var namePx = (double)compact["layers"]!.AsArray().First(l => (string?)l!["type"] == "text" && (string?)l["text"]?["field"] == "name")!["fontSize"]! * scale;
+            verdicts[Path.GetFileName(dir)] = namePx;
+        }
+        Assert.Equal(["corporate-clarity"], verdicts.Where(v => v.Value < floor).Select(v => v.Key).ToArray());
+        Assert.True(verdicts["talk-studio"] >= floor, $"talk-studio {verdicts["talk-studio"]} px");
+        Assert.Equal(16.84, verdicts["talk-studio"], 2);
+    }
+}

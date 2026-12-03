@@ -72,10 +72,10 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>A Tile names plate whose template, template version or compact copy (<c>tile</c>) is not the row's pinned pair now: another
     /// pack's look, or a design the row has re-pinned since the plate was made. Pure on the instance's draft; used for Program
     /// (<see cref="TileLookChangedOnAir"/>) and for a Shot Layout's guarded cue (<see cref="IsPreparedLayoutCurrent"/>).</summary>
-    private static bool PlateOffPinnedPair(NativeGraphicsInstance instance, GraphicsPlaylistRow row, NativeGraphicsState state)
+    private bool PlateOffPinnedPair(NativeGraphicsInstance instance, GraphicsPlaylistRow row, NativeGraphicsState state)
     {
         if (instance.Tile is not { } tile) return false;
-        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary, Playlist);
         if (instance.TemplateId != pair.Full && instance.TemplateId != pair.Compact || tile.CompactTemplateId != pair.Compact) return true;
         // The line above returned for any other template, so a plate that is not on the full template is on the compact one here.
         var pinned = instance.TemplateId == pair.Full ? pair.FullVersion : pair.CompactVersion;
@@ -98,7 +98,7 @@ public sealed partial class GraphicsPlayoutService
     private IReadOnlyList<GraphicsTileNamePlate> TitlesWaitingForShow(string rowId, NativeGraphicsState state)
     {
         if (TileRow(rowId) is not { } row) return [];
-        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary, Playlist);
         if (pair.Compact == pair.Full) return [];
         return [.. PlatesOf(rowId).Where(p => p.HasTitle && state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(rowId, p.SourceId)) is { } i &&
             IsPresented(i) && i.TemplateId == pair.Compact)];

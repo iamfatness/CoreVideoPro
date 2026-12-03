@@ -69,7 +69,8 @@ public sealed partial class GraphicsPlayoutControl
         var catalog = _attached?.GraphicsWorkspace.State?.TemplateSummary ?? [];
         var templates = catalog.Where(t => t.TileName == "full")
             .OrderBy(t => t.Pack?.Name ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-        var chosen = GraphicsTileNames.Templates(row, catalog).Chosen;
+        var look = GraphicsTileNames.Templates(row, catalog, _attached?.GraphicsLibrary.Document.Playlist ?? []);
+        var chosen = look.Chosen;
         // Pack headings are disabled items between the groups, so the list reads by pack and a heading can never be picked.
         var entries = new List<NativeGraphicsTemplate?>(); var items = new List<ComboBoxItem>();
         string? pack = null;
@@ -94,6 +95,9 @@ public sealed partial class GraphicsPlayoutControl
         // Start from a look (GraphicsTileNamesLook.FromLook), which replaces the designed pair and clears the compact pin.
         var designed = GraphicsTileNamesLook.HasDesignedPlates(row);
         if (designed) picker.PlaceholderText = "Your designed plates";
+        // Task 8.1: a row with no look of its own says which look its plates follow (the show's, its saved colours, or the fallback).
+        else if (!chosen && look.Look != GraphicsTileNames.LookRow)
+            picker.PlaceholderText = GraphicsTileNames.LookText(look.Look, catalog.FirstOrDefault(t => t.Pack?.Id == look.Pack)?.Pack?.Name is { Length: > 0 } packName ? packName : look.Pack);
         picker.SelectionChanged += (_, _) =>
         {
             if (_loading || picker.SelectedIndex < 0 || picker.SelectedIndex >= entries.Count || entries[picker.SelectedIndex] is not { } picked) return;

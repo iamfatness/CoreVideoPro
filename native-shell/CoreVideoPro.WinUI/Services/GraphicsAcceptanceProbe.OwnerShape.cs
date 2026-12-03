@@ -67,7 +67,8 @@ internal sealed partial class GraphicsAcceptanceProbe
     /// GPU compositor (<c>currentlyComposed</c>, <c>firstDrawSubmittedFrame</c>). The Program pixels in each tile's plate box are judged by
     /// the native D3D test <c>GraphicsCompositionPixel.TheOwnersNarrowWallDrawsAShrunkPlateInEveryTile</c>: a running core keeps a 2 or 3
     /// frame Program buffer, which skips the CPU readback the eyedropper's frozen frame needs, so this probe records the pixels as
-    /// unverified here, with that reason, after checking it really has no frame.</summary>
+    /// unverified here, with that reason, after checking it really has no frame. Task 8.1: the plates are Talk: Studio's (the show's guest
+    /// look, the owner's row has none) and the band behind the name is judged by <c>GraphicsCompositionPixel.EveryPacksTileNameDrawsABandBehindTheNameOnTheOwnersWall</c>.</summary>
     private async Task<string?> OwnerCutToWallAsync()
     {
         if (_studio.Scenes.FirstOrDefault(s => s.Id == OwnerWall) is not { DynamicGallery: not null }) return $"the owner-shaped show has no Tiles wall {OwnerWall}";
@@ -84,6 +85,13 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (onWall.Count < 2) return $"only {onWall.Count} plate(s) drawn on the wall; the probe expects the fixture's routed members: {All(drawn)}";
         var notScaled = onWall.Where(p => p.Tile is not { State: "shown", Variant: "compact-scaled" } || !(p.Tile.Scale > 0 && p.Tile.Scale < 1)).ToArray();
         if (notScaled.Length > 0) return $"{notScaled.Length} of {onWall.Count} drawn plates are not shown/compact-scaled with a scale under 1: {string.Join(" | ", notScaled.Select(p => $"{PlateBrief(p)} scale={p.Tile?.Scale}"))}";
+        // Task 8.1 (owner, 2026-12-03): the owner's row has no look of its own, so its plates follow the show's guest lower third
+        // (talk-studio-lower-third): Talk: Studio's tile name plates, which draw the name on a band, never minimal-line's bare text.
+        var row = TileNamesRow();
+        var look = row is null ? default : GraphicsTileNames.Templates(row, _studio.GraphicsWorkspace.State?.TemplateSummary ?? [], _studio.GraphicsPlayout.Playlist);
+        if (look.Pack != "talk-studio" || look.Look != GraphicsTileNames.LookShow) return $"the Tile names row resolves to {look.Pack} ({look.Look}), expected talk-studio from the show's guest lower third";
+        var offLook = onWall.Where(p => p.TemplateId is not ("talk-studio-tile-name" or "talk-studio-tile-name-compact") || p.Tile?.CompactTemplateId != "talk-studio-tile-name-compact").ToArray();
+        if (offLook.Length > 0) return $"{offLook.Length} drawn plates are not Talk: Studio plates: {string.Join(" | ", offLook.Select(p => $"{PlateBrief(p)} template={p.TemplateId} compact={p.Tile?.CompactTemplateId}"))}";
         var notComposed = onWall.Where(p => !p.CurrentlyComposed).ToArray();
         if (notComposed.Length > 0) return $"{notComposed.Length} drawn plates are not composed by the GPU compositor: {string.Join(" | ", notComposed.Select(PlateBrief))}";
         var scale = onWall[0].Tile!.Scale;
@@ -95,8 +103,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (frame is not null) Unverified("owner:wall-plate-pixels", $"a Program frame ({frame.Width}x{frame.Height}) was available, but this probe judges plate pixels only in the native D3D test");
         else Unverified("owner:wall-plate-pixels", $"no headless Program frame to judge pixels on (\"{why}\": a running core keeps a 2 or 3 frame Program buffer, which skips the CPU readback); " +
             "the plate box pixels in every tile of this wall geometry are judged on real D3D11 Program pixels by GraphicsCompositionPixel.TheOwnersNarrowWallDrawsAShrunkPlateInEveryTile");
-        return Passed($"Take to {OwnerWall} as the fixture has it: {onWall.Count} plates drawn and composed (GPU draw submitted), all compact-scaled at {scale} " +
-            $"({400 * scale:0.#} x {52 * scale:0.#} px plate, a 32 px name at {32 * scale:0.##} px); rail words: {string.Join(", ", words)}; {string.Join(" | ", onWall.Select(p => $"{Who(p)} first draw frame {p.FirstDrawSubmittedFrame}"))}");
+        return Passed($"Take to {OwnerWall} as the fixture has it: {onWall.Count} Talk: Studio plates (following the show's guest look) drawn and composed (GPU draw submitted), all compact-scaled at {scale} " +
+            $"({400 * scale:0.#} x {52 * scale:0.#} px plate on its brand.primary band, a 28 px name at {28 * scale:0.##} px); rail words: {string.Join(", ", words)}; {string.Join(" | ", onWall.Select(p => $"{Who(p)} first draw frame {p.FirstDrawSubmittedFrame}"))}");
     }
 
     /// <summary>Ruling 2 against the real core: with plates drawn on the Program scene, the names switch for that scene turned off takes every

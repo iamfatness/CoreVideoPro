@@ -140,7 +140,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         {
             // A Tile names row thumbnails its FULL template (the row's own, or its pack's pair when it has not chosen one) with the first
             // plate's name, else a sample name, so the row shows its look before anybody is routed.
-            var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+            var pair = GraphicsTileNames.Templates(row, state.TemplateSummary, document.Playlist);
             (templateId, version) = (pair.Full, pair.FullVersion);
             representative = person ?? (firstPlate is { } plate ? GraphicsTileNames.Entry(row, plate) : new GraphicsPlaylistEntry(row.Id, "zoom:sample", SampleTileName, ""));
             row = row with { FollowSources = true, Image = null }; // the plate's text is the person's, never the row's own fields
@@ -312,6 +312,10 @@ public sealed class GraphicsRowThumbnails : IDisposable
         if (_fetchBusy is { Parked: false } fetch && fetch.RetryAt <= due) _fetchBusy = fetch with { RetryAt = TimeSpan.Zero };
     }
 
+    /// <summary>A row's palette overrides as its instances carry them (a Tile names row adds its saved style's colours when that is its look).</summary>
+    private static IReadOnlyDictionary<string, string>? RowOverrides(GraphicsPlaylistRow row, NativeGraphicsState state, GraphicsShowDocument document) =>
+        row.Kind == GraphicsPlaylistRow.TileNames ? GraphicsTileNames.Overrides(row, state.TemplateSummary, document.Playlist) : row.BrandOverrides;
+
     private async Task FlushAsync(IReadOnlyList<GraphicsPlaylistRow> rows, CancellationToken cancellation)
     {
         var state = _observe(); var document = _library.Document;
@@ -328,7 +332,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         foreach (var row in rows)
         {
             if (rowCount >= MaxRows) break;
-            var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);   // used only by a declarative template
+            var palette = _library.EffectivePalette.Resolve(RowOverrides(row, state, document));   // used only by a declarative template
             var firstPlate = row.Kind == GraphicsPlaylistRow.TileNames ? FirstTilePlate?.Invoke(row.Id) : null;
             if (RequestFor(row, state, document, palette, guests, firstPlate, programSubject) is not { } request) continue;
             if (row.Kind == GraphicsPlaylistRow.TileNames && firstPlate is null) samples.Add(row.Id);
@@ -341,7 +345,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
             if (rows.FirstOrDefault(r => r.Id == personRow) is not { } row) continue;
             var subject = SubjectForPerson(personRow, entry.SourceId);
             if (personSubjects.ContainsKey(subject)) continue;
-            var palette = _library.EffectivePalette.Resolve(row.BrandOverrides);
+            var palette = _library.EffectivePalette.Resolve(RowOverrides(row, state, document));
             if (RequestFor(row, state, document, palette, guests, null, programSubject, entry) is not { } request) continue;
             personSubjects[subject] = (personRow, entry.SourceId);
             wanted.Add((personRow, subject, JsonSerializer.Serialize(request, Json), request)); peopleCount++;

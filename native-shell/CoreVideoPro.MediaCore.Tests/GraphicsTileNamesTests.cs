@@ -153,13 +153,92 @@ public sealed class GraphicsTileNamesTests
             T("news-signal-tile-name", "news-signal", "full"), T("news-signal-tile-name-compact", "news-signal", "compact"),
             T("minimal-line-tile-name", "minimal-line", "full"), T("minimal-line-tile-name-compact", "minimal-line", "compact"), T("curated", "")];
         GraphicsPlaylistRow Row(string id) => new() { Id = "tn", Kind = GraphicsPlaylistRow.TileNames, Name = "T", TemplateId = id, TemplateVersion = id.Length == 0 ? 0 : 2 };
-        var talk = GraphicsTileNames.Templates(Row("talk-studio-lower-third"), catalog);
+        var talk = GraphicsTileNames.Templates(Row("talk-studio-lower-third"), catalog, []);
         Assert.Equal(("talk-studio-tile-name", "talk-studio-tile-name-compact", false), (talk.Full, talk.Compact, talk.Chosen));
-        var news = GraphicsTileNames.Templates(Row("news-signal-tile-name"), catalog);
+        var news = GraphicsTileNames.Templates(Row("news-signal-tile-name"), catalog, []);
         Assert.Equal(("news-signal-tile-name", 2, "news-signal-tile-name-compact", 2, true), (news.Full, news.FullVersion, news.Compact, news.CompactVersion, news.Chosen));
-        var curated = GraphicsTileNames.Templates(Row("curated"), catalog);
+        var curated = GraphicsTileNames.Templates(Row("curated"), catalog, []);
         Assert.Equal(("minimal-line-tile-name", "minimal-line-tile-name-compact", false), (curated.Full, curated.Compact, curated.Chosen));
-        Assert.False(GraphicsTileNames.Templates(Row(""), catalog).Chosen);
+        Assert.False(GraphicsTileNames.Templates(Row(""), catalog, []).Chosen);
+    }
+
+    // Task 8.1 (owner ruling 2026-12-03): a Tile names row's look is (a) its own, else (b) the show's (the pack of its guest or lower
+    // third row), else (c) its saved style on the fallback plates, and only last (d) the minimal-line default. Never bare text.
+    private static NativeGraphicsTemplate[] LookCatalog() => [
+        T("talk-studio-lower-third", "talk-studio"), T("talk-studio-tile-name", "talk-studio", "full"), T("talk-studio-tile-name-compact", "talk-studio", "compact"),
+        T("news-signal-lower-third", "news-signal"), T("news-signal-tile-name", "news-signal", "full"), T("news-signal-tile-name-compact", "news-signal", "compact"),
+        T("minimal-line-tile-name", "minimal-line", "full"), T("minimal-line-tile-name-compact", "minimal-line", "compact"),
+        T("pairless-lower-third", "pairless"), T("design-guest-a1b2c3", ""), T("centered-title", "") with { Family = "title" }];
+    private static GraphicsPlaylistRow TileRow(string templateId = "") =>
+        new() { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = templateId, TemplateVersion = templateId.Length == 0 ? 0 : 2 };
+    private static GraphicsPlaylistRow ShowRow(string id, string kind, string templateId) =>
+        new() { Id = id, Kind = kind, Name = id, TemplateId = templateId, TemplateVersion = 2 };
+
+    [Fact]
+    public void ARowWithNoLookFollowsTheShowsGuestLowerThirdPack()
+    {
+        var tile = TileRow();
+        GraphicsPlaylistRow[] show = [ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), ShowRow("guest", GraphicsPlaylistRow.Guest, "talk-studio-lower-third"), tile];
+        var pair = GraphicsTileNames.Templates(tile, LookCatalog(), show);
+        Assert.Equal(("talk-studio-tile-name", 2, "talk-studio-tile-name-compact", 2, false, "talk-studio", GraphicsTileNames.LookShow),
+            (pair.Full, pair.FullVersion, pair.Compact, pair.CompactVersion, pair.Chosen, pair.Pack, pair.Look));
+        // The row's saved style (every row carries one) does not recolour a show look: the show's palette does.
+        Assert.True(tile.Style.IsValid);
+        Assert.Null(GraphicsTileNames.Overrides(tile, LookCatalog(), show));
+    }
+
+    [Fact]
+    public void TheRowsOwnLookWinsOverTheShow()
+    {
+        GraphicsPlaylistRow[] show = [ShowRow("guest", GraphicsPlaylistRow.Guest, "talk-studio-lower-third")];
+        var chosen = GraphicsTileNames.Templates(TileRow("news-signal-tile-name"), LookCatalog(), show);
+        Assert.Equal(("news-signal-tile-name", "news-signal-tile-name-compact", true, "news-signal", GraphicsTileNames.LookRow), (chosen.Full, chosen.Compact, chosen.Chosen, chosen.Pack, chosen.Look));
+        var packTemplate = GraphicsTileNames.Templates(TileRow("news-signal-lower-third"), LookCatalog(), show);
+        Assert.Equal(("news-signal-tile-name", "news-signal-tile-name-compact", false, GraphicsTileNames.LookRow), (packTemplate.Full, packTemplate.Compact, packTemplate.Chosen, packTemplate.Look));
+        var designed = GraphicsTileNames.Templates(TileRow() with { TemplateId = "design-plate-a1b2c3", TemplateVersion = 3, TileCompact = new("design-plate-compact-d4e5f6", 2) }, LookCatalog(), show);
+        Assert.Equal(("design-plate-a1b2c3", "design-plate-compact-d4e5f6", GraphicsTileNames.LookRow), (designed.Full, designed.Compact, designed.Look));
+    }
+
+    [Fact]
+    public void AGuestRowComesFirstThenAnyLowerThirdRowAndALookWithoutAPairIsSkipped()
+    {
+        var tile = TileRow();
+        GraphicsPlaylistRow[] show = [ShowRow("named", GraphicsPlaylistRow.Title, "news-signal-lower-third"), ShowRow("designed", GraphicsPlaylistRow.Guest, "design-guest-a1b2c3"),
+            ShowRow("pairless", GraphicsPlaylistRow.Guest, "pairless-lower-third"), ShowRow("guest", GraphicsPlaylistRow.Guest, "talk-studio-lower-third"), tile];
+        Assert.Equal("talk-studio", GraphicsTileNames.Templates(tile, LookCatalog(), show).Pack);
+        var noGuestPack = show.Where(r => r.Id != "guest").ToArray();
+        var fromLowerThird = GraphicsTileNames.Templates(tile, LookCatalog(), noGuestPack);
+        Assert.Equal(("news-signal-tile-name-compact", GraphicsTileNames.LookShow), (fromLowerThird.Compact, fromLowerThird.Look));
+        Assert.Equal("news-signal", GraphicsTileNames.ShowPack(noGuestPack, LookCatalog()));
+        Assert.Null(GraphicsTileNames.ShowPack([ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), tile], LookCatalog()));
+    }
+
+    [Fact]
+    public void WithNoShowLookTheRowsSavedStyleColoursTheFallbackPlates()
+    {
+        var tile = TileRow() with { Style = new LowerThirdAppearance { BackgroundColor = "#0C1118", BackgroundOpacity = .9, NameColor = "#F4F7FA", TitleColor = "#44C1A1", AccentColor = "#44C1A1" } };
+        GraphicsPlaylistRow[] show = [ShowRow("title", GraphicsPlaylistRow.Title, "centered-title"), tile];
+        var pair = GraphicsTileNames.Templates(tile, LookCatalog(), show);
+        Assert.Equal(("minimal-line-tile-name", "minimal-line-tile-name-compact", "minimal-line", GraphicsTileNames.LookStyle), (pair.Full, pair.Compact, pair.Pack, pair.Look));
+        var overrides = GraphicsTileNames.Overrides(tile, LookCatalog(), show)!;
+        Assert.Equal("#0C1118E6", overrides[GraphicsPalette.Primary]);
+        Assert.Equal("#0C1118E6", overrides[GraphicsPalette.Surface]); // a band on brand.surface (minimal-line) takes the style's background too
+        Assert.Equal("#F4F7FAFF", overrides[GraphicsPalette.OnPrimary]);
+        Assert.Equal("#44C1A1FF", overrides[GraphicsPalette.OnPrimaryMuted]);
+        Assert.Equal("#44C1A1FF", overrides[GraphicsPalette.Accent]);
+        // The row's own palette overrides still win over its saved style.
+        var red = GraphicsTileNames.Overrides(tile with { BrandOverrides = new Dictionary<string, string> { [GraphicsPalette.Accent] = "#FF0000FF" } }, LookCatalog(), show)!;
+        Assert.Equal("#FF0000FF", red[GraphicsPalette.Accent]);
+        Assert.Equal("#0C1118E6", red[GraphicsPalette.Primary]);
+    }
+
+    [Fact]
+    public void WithNoShowLookAndNoUsableStyleThePlatesAreTheMinimalLineDefault()
+    {
+        var tile = TileRow() with { Style = new LowerThirdAppearance { Preset = "not-a-preset" } };
+        var pair = GraphicsTileNames.Templates(tile, LookCatalog(), [tile]);
+        Assert.Equal(("minimal-line-tile-name-compact", GraphicsTileNames.LookFallback), (pair.Compact, pair.Look));
+        Assert.Null(GraphicsTileNames.Overrides(tile, LookCatalog(), [tile]));
     }
 
     [Fact]

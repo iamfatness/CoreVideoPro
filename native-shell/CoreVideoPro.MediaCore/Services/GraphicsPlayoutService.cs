@@ -540,7 +540,7 @@ public sealed partial class GraphicsPlayoutService
         if (tileNames) {
             var plate = PlatesOf(row.Id).FirstOrDefault(p => p.SourceId == entry.SourceId);
             if (plate is null) return Refuse(entry.SourceId.Length == 0 ? NobodyNamedReason : $"{row.Name}: nobody is named for that source.");
-            var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+            var pair = GraphicsTileNames.Templates(row, state.TemplateSummary, Playlist);
             (templateId, version) = plate.HasTitle ? (pair.Full, pair.FullVersion) : (pair.Compact, pair.CompactVersion);
             (compactId, compactVersion) = (pair.Compact, pair.CompactVersion);
             // W3: an aired plate also keeps its compact copy (`tile`). The core rebuilds Program's compact from the draft on Update, so moving
@@ -592,7 +592,9 @@ public sealed partial class GraphicsPlayoutService
         // A plate's placement is always the plate placement the Tile names editor shows (review fix round 1): a row saved by an earlier test build
         // with a frame placement (x 96 from the safe-area snap) would otherwise put every plate 96 px inside its tile.
         var placement = tileNames ? GraphicsTileNamesLook.Normalize(row.Placement ?? installed.DefaultPlacement) : row.Placement ?? installed.DefaultPlacement;
-        var draft = new NativeGraphicsDraft(templateId, version, fields, row.Style, motion, placement, Image: row.Image) { BrandOverrides = row.BrandOverrides };
+        // A Tile names plate carries its row's overrides plus, when its look is the row's saved style, that style's colours (Task 8.1).
+        var overrides = tileNames ? GraphicsTileNames.Overrides(row, state.TemplateSummary, Playlist) : row.BrandOverrides;
+        var draft = new NativeGraphicsDraft(templateId, version, fields, row.Style, motion, placement, Image: row.Image) { BrandOverrides = overrides };
         // Row override -> show palette (graphics styles slice 1). Compatibility looks keep their appearance.
         var palette = declarative ? draft.PaletteWire(_library.EffectivePalette) : null;
         // P2: the slot this row claims on Show (its choice or the family default); never sent when slots are off.

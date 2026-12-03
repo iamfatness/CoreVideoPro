@@ -102,7 +102,7 @@ public sealed class GraphicsTileNamesLookTests
         Assert.True(row.IsValid);
         Assert.Null(GraphicsTileNamesEdits.SaveRefusal([existing], [row], state.Templates));
         // The plates resolve the same pack's pair.
-        var pair = GraphicsTileNames.Templates(row, state.Templates);
+        var pair = GraphicsTileNames.Templates(row, state.Templates, []);
         Assert.Equal(("news-signal-tile-name", "news-signal-tile-name-compact", true), (pair.Full, pair.Compact, pair.Chosen));
     }
 
@@ -158,6 +158,12 @@ public sealed class GraphicsTileNamesLookTests
         Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { Placement = GraphicsTileNamesLook.Placement("upper-left", 1) }));
         Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { Motion = GraphicsBuilder.MotionFor("cut", 300) }));
         Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { MotionSpeed = 2 }));
+        // Task 8.1: the saved style colours plates that follow it, and the show's guest look is followed by a row with no look.
+        Assert.NotEqual(before, GraphicsTileNamesLook.Signature(row with { Style = row.Style with { BackgroundColor = "#112233" } }));
+        GraphicsPlaylistRow guest = new() { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest", TemplateId = "talk-studio-lower-third", TemplateVersion = 1 };
+        var show = GraphicsTileNamesLook.ShowSignature([guest, row]);
+        Assert.Equal(show, GraphicsTileNamesLook.ShowSignature([guest with { Name = "Renamed" }, row with { MotionSpeed = 2 }]));
+        Assert.NotEqual(show, GraphicsTileNamesLook.ShowSignature([guest with { TemplateId = "news-signal-lower-third" }, row]));
     }
 
     // ---- W3 Task 3.5: designed plates and "Start from a look" -------------------------------------------------------------------
@@ -193,7 +199,7 @@ public sealed class GraphicsTileNamesLookTests
         Assert.Equal(row.Hotkey, picked.Hotkey);
         Assert.True(picked.IsValid);
         // Plates follow the pack's own pair from now on.
-        var pair = GraphicsTileNames.Templates(picked, Catalog().Templates);
+        var pair = GraphicsTileNames.Templates(picked, Catalog().Templates, []);
         Assert.Equal("news-signal-tile-name-compact", pair.Compact);
     }
 
@@ -224,7 +230,7 @@ public sealed class GraphicsTileNamesLookTests
             Assert.Equal(row.TileCompact, saved.TileCompact);
             Assert.Equal((row.TemplateId, row.TemplateVersion), (saved.TemplateId, saved.TemplateVersion));
             Assert.Equal(GraphicsPlaylistRow.TileNames, saved.Kind);
-            var pair = GraphicsTileNames.Templates(saved, DesignedCatalog().Templates);
+            var pair = GraphicsTileNames.Templates(saved, DesignedCatalog().Templates, []);
             Assert.Equal(("design-plate-a1b2c3", "design-plate-compact-d4e5f6"), (pair.Full, pair.Compact));
         }
     }
@@ -236,7 +242,7 @@ public sealed class GraphicsTileNamesLookTests
         Assert.Null(saved.TileCompact);
         Assert.Equal(("news-signal-tile-name", 1), (saved.TemplateId, saved.TemplateVersion));
         Assert.Equal(GraphicsTileNamesLook.FromLook(saved, news), saved);
-        var pair = GraphicsTileNames.Templates(saved, Catalog().Templates);
+        var pair = GraphicsTileNames.Templates(saved, Catalog().Templates, []);
         Assert.Equal(("news-signal-tile-name", "news-signal-tile-name-compact"), (pair.Full, pair.Compact));
     }
 

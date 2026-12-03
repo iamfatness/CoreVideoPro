@@ -16,8 +16,13 @@ public sealed partial class GraphicsPlayoutService
         if (RowOf(instance.InstanceId) is not { } row) return null;
         var templateId = IsTileNamesRow(row) ? instance.TemplateId : row.Image?.TemplateId ?? row.TemplateId; // a plate's own pack template
         if (templateId.Length == 0 || !GraphicsPaletteMigration.Declarative(templateId) || !GraphicsPaletteMigration.Declarative(instance.TemplateId)) return null;
-        return _library.EffectivePalette.Resolve(row.BrandOverrides);
+        return _library.EffectivePalette.Resolve(RowOverrides(row));
     }
+
+    /// <summary>The palette overrides a row's instances carry: its own, and for a Tile names row the colours of its saved style when that
+    /// is its look (<see cref="GraphicsTileNames.Overrides"/>, Task 8.1).</summary>
+    private IReadOnlyDictionary<string, string>? RowOverrides(GraphicsPlaylistRow row) =>
+        IsTileNamesRow(row) ? GraphicsTileNames.Overrides(row, _observe()?.TemplateSummary ?? [], Playlist) : row.BrandOverrides;
 
     /// <summary>Playlist graphics on Program whose Program revision was drawn with a different
     /// palette than the one they would get now. Native truth only (<c>programPalette</c>).</summary>

@@ -257,7 +257,7 @@ public sealed class GraphicsTemplateCatalogCacheTests
         Assert.Empty(state.Templates);
         Assert.Equal("news", state.SummaryOf("news-lower-third", 1)!.Pack!.Id);
         var row = new GraphicsPlaylistRow { Id = "names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "news-lower-third", TemplateVersion = 1 };
-        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary);
+        var pair = GraphicsTileNames.Templates(row, state.TemplateSummary, []);
         Assert.Equal(("news-tile-name", "news-tile-name-compact"), (pair.Full, pair.Compact));
         gate.SetResult();
     }

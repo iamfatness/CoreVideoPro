@@ -558,7 +558,8 @@ public sealed partial class StudioViewModel
         var people = TileNameCandidates();
         var strip = service.Strip;
         var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{(p.IsSelf ? "me" : "")}:{(p.Priority ? "on" : "")}")) + "#" +
-            string.Join('|', rows.Select(r => r.Id + ":" + GraphicsTileNamesLook.Signature(r) + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
+            string.Join('|', rows.Select(r => r.Id + ":" + GraphicsTileNamesLook.Signature(r) + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" +
+            GraphicsTileNamesLook.ShowSignature(GraphicsLibrary.Document.Playlist) + "#" + ActiveSceneId + ":" + PreviewSceneId + "#" +
             strip.OnProgram.Count + ":" + strip.Armed.Count + ":" + strip.Held.Count + ":" + (_bridge.LastSnapshot?.Graphics?.Instances.Count ?? 0) + ":" + (_bridge.LastSnapshot?.Graphics?.CoreEpoch ?? "");
         if (signature == _tileNamesSignature) return;
         _tileNamesSignature = signature;

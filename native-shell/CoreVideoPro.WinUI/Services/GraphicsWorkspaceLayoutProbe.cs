@@ -536,7 +536,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(saved.HiddenSourceIds?.SequenceEqual(["zoom:probe-me"]) == true && saved.Slot == GraphicsSlots.TileNames && saved.SceneTies is { Mode: GraphicsSceneTies.Only } savedTies && savedTies.Scenes.Select(t => t.SceneId).SequenceEqual(["probe-panel"]), "The saved row lost its hidden people, slot or ties");
             Require(saved.Placement is { Anchor: "upper-right", X: -16, Y: 16, Scale: 1.15 }, "The saved plate placement is not Top right / L inside the tile: " + System.Text.Json.JsonSerializer.Serialize(saved.Placement));
             Require(saved.Fields.Count == 0 && saved.PlayOutAfterMs == 0, "The saved Tile names row carries typed text or an auto-hide");
-            var pair = GraphicsTileNames.Templates(saved, studio.GraphicsWorkspace.State!.Templates);
+            var pair = GraphicsTileNames.Templates(saved, studio.GraphicsWorkspace.State!.Templates, studio.GraphicsLibrary.Document.Playlist);
             Require(pair is { Full: "news-signal-tile-name", Compact: "news-signal-tile-name-compact", Chosen: true }, $"The plates resolve {pair.Full} / {pair.Compact}, not the News pair");
             Require(Descendants(builder).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.SavedNote), "The editor does not say how the saved look reaches the plates");
             Require(studio.GraphicsWorkspace.State?.Instances.Count == 0, "The Tile names editor created native instances.");

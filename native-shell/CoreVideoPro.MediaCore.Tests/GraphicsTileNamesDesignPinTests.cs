@@ -32,8 +32,8 @@ public sealed class GraphicsTileNamesDesignPinTests
         Assert.Equal(new[] { ("design-plate-a1b2c3", 3), ("design-plate-compact-d4e5f6", 2) },
             (TileRow() with { TemplateId = "design-plate-a1b2c3", TemplateVersion = 3, TileCompact = new("design-plate-compact-d4e5f6", 2) }).TemplateRefs());
     [Fact] public void TemplatesReturnsThePinnedDesignPairEvenWhenTheCatalogLacksThem() {
-        var pair = GraphicsTileNames.Templates(TileRow() with { TemplateId = "design-plate-a1b2c3", TemplateVersion = 3, TileCompact = new("design-plate-compact-d4e5f6", 2) }, []);
-        Assert.Equal(("design-plate-a1b2c3", 3, "design-plate-compact-d4e5f6", 2, true), pair);
+        var pair = GraphicsTileNames.Templates(TileRow() with { TemplateId = "design-plate-a1b2c3", TemplateVersion = 3, TileCompact = new("design-plate-compact-d4e5f6", 2) }, [], []);
+        Assert.Equal(("design-plate-a1b2c3", 3, "design-plate-compact-d4e5f6", 2, true, "", GraphicsTileNames.LookRow), pair);
     }
     [Fact] public void ALinkedFullDesignIsAFullTileNameTemplate() =>
         Assert.True(GraphicsTileNamesEdits.IsFullTileNameTemplate("design-plate-a1b2c3", [], [Design("design-plate-a1b2c3", new GraphicsDesignTileName("full", "design-plate-compact-d4e5f6"))]));
