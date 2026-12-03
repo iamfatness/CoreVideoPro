@@ -292,8 +292,9 @@ void EngineShare::set_active_share_user(uint32_t user_id)
     if (m_current_share_user_id == user_id)
         return;
     m_current_share_user_id = user_id;
+    ++m_share_generation;
     if (m_roster_sink)
-        m_roster_sink->set_active_share_user(user_id);
+        m_roster_sink->set_active_share_user(user_id, m_share_generation);
 }
 
 void EngineShare::onRendererBeDestroyed()
@@ -323,6 +324,7 @@ void EngineShare::onRawDataFrameReceived(YUVRawDataI420 *data)
     const uint32_t raw_share_source_id = data->GetSourceID();
 
     const uint32_t share_user_id = m_current_share_user_id;
+    const uint64_t share_generation = m_share_generation;
     const bool limited = data->IsLimitedI420();
     const auto planes = m_rangeNormalizer.normalize(
         reinterpret_cast<const uint8_t *>(data->GetYBuffer()),
@@ -381,6 +383,7 @@ void EngineShare::onRawDataFrameReceived(YUVRawDataI420 *data)
         EngineIpc::write(
             R"({"cmd":"frame","source_uuid":")" + source_uuid +
             R"(","participant_id":)" + std::to_string(share_user_id) +
+            R"(,"share_generation":)" + std::to_string(share_generation) +
             R"(,"w":)" + std::to_string(w) +
             R"(,"h":)" + std::to_string(h) + "}");
     }
