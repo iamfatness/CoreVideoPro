@@ -111,6 +111,84 @@ TEST(JsonRpcServer, StalledResponseAssemblyDoesNotHoldRenderLockAndCapturesRemai
   EXPECT_EQ(assemblies.load(), 4);
 }
 
+// mac-show-drill CI failures (cb1989fd, 1e1f0f4b, #1289/#1293/#1298): the Metal
+// compositor built its pipeline (a runtime shader compile) inside the FIRST
+// display tick, under coreMutex. On a cold shader cache that one hold was
+// 1.6-4.2 s on the CI runner, and the drill's first command waited behind it.
+// The warm-up now runs on the render thread before its clock starts, outside
+// coreMutex. Held here indefinitely, it must neither delay a command nor let a
+// render tick run ahead of it. No timing: a command that needed the lock the
+// warm-up held would never be answered while the warm-up is held.
+TEST(JsonRpcServer, CompositorWarmUpRunsBeforeTheRenderClockWithoutHoldingTheCoreLock) {
+  class WarmUpGatedCompositor final : public corevideo::modules::ICompositor {
+   public:
+    explicit WarmUpGatedCompositor(std::unique_ptr<ICompositor> inner) : inner_(std::move(inner)) {}
+    std::string rendererName() const override { return inner_->rendererName(); }
+    void warmUp() override {
+      ++warmUps;
+      entered.count_down();
+      release.wait();
+      inner_->warmUp();
+      warmed.store(true);
+    }
+    corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+        const std::vector<corevideo::modules::VideoFrame>& frames) override {
+      if (!warmed.load()) ++rendersBeforeWarmUp;
+      return inner_->render(plan, frames);
+    }
+    std::latch entered{1}, release{1};
+    std::atomic<int> warmUps{0};
+    std::atomic<int> rendersBeforeWarmUp{0};
+    std::atomic<bool> warmed{false};
+
+   private:
+    std::unique_ptr<ICompositor> inner_;
+  };
+  struct ResponseObserver : std::stringbuf {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::string text;
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+      {
+        std::lock_guard lock(mutex);
+        text.append(data, static_cast<size_t>(count));
+      }
+      changed.notify_all();
+      return std::stringbuf::xsputn(data, count);
+    }
+    bool waitForResponse(int id) {
+      const std::string key = "\"id\":" + std::to_string(id);
+      std::unique_lock lock(mutex);
+      // A deadlock backstop, never a latency budget.
+      return changed.wait_for(lock, std::chrono::seconds(30), [&] {
+        return text.find(key + ",") != std::string::npos || text.find(key + "}") != std::string::npos;
+      });
+    }
+  } observer;
+  auto modules = corevideo::modules::createStubModules();
+  auto gated = std::make_unique<WarmUpGatedCompositor>(std::move(modules.compositor));
+  auto* compositor = gated.get();
+  modules.compositor = std::move(gated);
+  corevideo::core::MediaCore core(std::move(modules));
+  corevideo::rpc::JsonRpcServer server(core);
+  std::istringstream input("{\"id\":1,\"type\":\"media-core-sync\",\"elapsedMs\":0,\"commands\":[]}\n");
+  std::ostream output(&observer);
+  auto run = std::async(std::launch::async, [&] { server.run(input, output); });
+  if (!waitForLatch(compositor->entered)) {
+    compositor->release.count_down();
+    run.get();
+    ASSERT_TRUE(false) << "the render thread never warmed the compositor up";
+  }
+  const bool answeredDuringWarmUp = observer.waitForResponse(1);
+  const int rendersDuringWarmUp = compositor->rendersBeforeWarmUp.load();
+  compositor->release.count_down();
+  run.get();
+  EXPECT_TRUE(answeredDuringWarmUp) << "a command waited for the compositor warm-up: it ran under coreMutex";
+  EXPECT_EQ(rendersDuringWarmUp, 0) << "a render tick ran before the compositor was warm";
+  EXPECT_EQ(compositor->rendersBeforeWarmUp.load(), 0);
+  EXPECT_EQ(compositor->warmUps.load(), 1) << "the warm-up runs once per render thread";
+}
+
 TEST(JsonRpcServer, SlowWriterPreservesAcceptedResponsesWithoutHoldingRenderLock) {
   struct GatedBuffer : std::stringbuf {
     std::latch entered{1}, release{1};
