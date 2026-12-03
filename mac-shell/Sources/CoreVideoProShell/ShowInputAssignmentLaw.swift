@@ -13,7 +13,14 @@
 import Foundation
 
 struct ShowInputAssignmentLaw: Equatable {
-    static let slotCount = 10
+    /// Show Inputs hold 16 sources (owner ruling 2026-11-13, #1041; Windows
+    /// `ShowInputRosterService.MaxShowInputs`, docs/reference/show-input-capacity.md).
+    static let slotCount = 16
+    /// Roster AUTO-assign fills at most this many slots with Zoom guests, so a big meeting never
+    /// fills all 16 with guests Pro will not pull video for (Windows `MaxAutoAssignedZoomSlots`).
+    /// A slot the operator filled with a Zoom guest by hand counts; the operator may still place
+    /// a Zoom guest in any slot.
+    static let maxAutoAssignedZoomSlots = ZoomSourceBudget.maxVideoSubscriptions
 
     /// Roster ids seen this meeting; REPLACED by every accepted roster (a leaver is forgotten,
     /// so a real rejoin is a newcomer again). Windows `_autoAssignSeenParticipantIds`.
@@ -79,10 +86,12 @@ struct ShowInputAssignmentLaw: Equatable {
 
     /// Candidates in roster order take the lowest-numbered unassigned slot that the
     /// operator has not reserved (ShowInputRosterService.cs:389-405). Skips the
-    /// CoreVideo participant itself (D6) and anyone already in a Zoom slot.
+    /// CoreVideo participant itself (D6) and anyone already in a Zoom slot, and stops once
+    /// `maxAutoAssignedZoomSlots` slots hold Zoom guests (hand-placed ones included).
     private func fill(_ slots: inout [ShowInputSlot], from candidates: [RosterParticipant]) {
         var slotted = Set(slots.filter { $0.kind == "zoom" }.map(\.sourceId))
         for participant in candidates where !participant.isMe && !slotted.contains(participant.id) {
+            guard slotted.count < Self.maxAutoAssignedZoomSlots else { break }
             let free = slots.indices
                 .filter { slots[$0].kind == "unassigned" && !operatorClearedSlots.contains(slots[$0].id) }
                 .min { slots[$0].id < slots[$1].id }

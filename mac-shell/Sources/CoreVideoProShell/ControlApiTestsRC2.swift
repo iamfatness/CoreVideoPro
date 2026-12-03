@@ -87,7 +87,7 @@ extension ShellTests {
         expectEqual(state["zoomParticipantIds"] as? [String], ["p-1", "p-2"], "roster ids in roster order")
         expectEqual(state["virtualCameraOn"] as? Bool, false, "virtual camera intent")
         let inputs = state["inputs"] as? [[String: Any]] ?? []
-        expectEqual(inputs.count, 10, "one row per slot")
+        expectEqual(inputs.count, ShowInputAssignmentLaw.slotCount, "one row per slot (16)")
         expect(NSDictionary(dictionary: inputs.first ?? [:]).isEqual(to: ["slot": 1, "inShow": true, "kind": "ZoomParticipant", "sourceId": "zoom:p-1", "name": "Host"]), "slot 1")
         expect(inputs.count > 1 && NSDictionary(dictionary: inputs[1]).isEqual(to: ["slot": 2, "inShow": false, "kind": "UvcWebcam", "sourceId": "capture:cam1", "name": "Desk"]), "slot 2")
         expect(inputs.count > 2 && inputs[2]["sourceId"] is NSNull && inputs[2]["kind"] as? String == "Unassigned", "an empty slot is Unassigned with a null id")
@@ -168,8 +168,8 @@ extension ShellTests {
     static func testControlInputActions() {
         let model = inputsModel()
         let s = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
-        expectEqual(invoke(s, "input.assign", [0, "zoom:p-1"]), .fail("Show Input slot 0 is out of range (1-10)."), "slot 0")
-        expectEqual(invoke(s, "input.assign", [11, "zoom:p-1"]), .fail("Show Input slot 11 is out of range (1-10)."), "slot 11")
+        expectEqual(invoke(s, "input.assign", [0, "zoom:p-1"]), .fail("Show Input slot 0 is out of range (1-16)."), "slot 0")
+        expectEqual(invoke(s, "input.assign", [17, "zoom:p-1"]), .fail("Show Input slot 17 is out of range (1-16)."), "slot 17")
         expectEqual(invoke(s, "input.assign", [1, "ndi:x"]),
                     .fail("Unrecognized source id 'ndi:x' (expected zoom:/capture:/media:)."), "Windows unrecognized text")
         expectEqual(invoke(s, "input.assign", [1, "media:a1"]),
@@ -187,7 +187,7 @@ extension ShellTests {
         expectEqual(invoke(s, "input.name", [3, "  Anchor  "]), .success, "rename"); expectEqual(model.slots[2].name, "Anchor", "trimmed")
         expectEqual(invoke(s, "input.name", [3]), .success, "omitted name"); expectEqual(model.slots[2].name, "Guest", "blank resets to derived (D12)")
         expectEqual(invoke(s, "input.name", [3, "   "]), .success, "blank name"); expectEqual(model.slots[2].name, "Guest", "whitespace resets too")
-        expectEqual(invoke(s, "input.name", [12, "x"]), .fail("Show Input slot 12 is out of range."), "name range text")
+        expectEqual(invoke(s, "input.name", [17, "x"]), .fail("Show Input slot 17 is out of range."), "name range text")
 
         expectEqual(invoke(s, "input.inShow.set", [3, false]), .success, "take out of show"); expect(!model.slots[2].inShow, "out")
         expectEqual(invoke(s, "input.inShow.set", [3, false]), .success, "idempotent"); expect(!model.slots[2].inShow, "still out")
