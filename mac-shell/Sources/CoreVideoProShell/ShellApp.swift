@@ -1043,8 +1043,6 @@ struct ActionChip: View {
 
 struct SceneRail: View {
     @EnvironmentObject var model: AppModel
-    @State private var renaming: String?
-
     // A solo cue shows the SOURCE, not a scene name — the rail has no row for
     // the reserved solo scenes (on either bus, now that one can be Taken).
     var programName: String { model.busLabel(for: model.programSceneId) }
@@ -1061,7 +1059,7 @@ struct SceneRail: View {
                 SceneChip(label: "PVW \(previewName)", color: Studio.accent)
             }
             ForEach(Array(model.railScenes.enumerated()), id: \.element.id) { index, scene in
-                SceneRow(index: index + 1, scene: scene, rename: { renaming = scene.id })
+                SceneRow(index: index + 1, scene: scene)
             }
             if !model.sceneEditMessage.isEmpty {
                 Text(model.sceneEditMessage).font(.grotesk(10)).foregroundStyle(Studio.secondary)
@@ -1089,9 +1087,10 @@ struct SceneRail: View {
             Spacer()
         }
         .modifier(StudioPanel())
-        .sheet(isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            if let id = renaming {
-                SceneRenameSheet(sceneId: id, presented: $renaming).environmentObject(model)
+        .sheet(isPresented: Binding(get: { model.sceneRenameRequest != nil },
+                                    set: { if !$0 { model.sceneRenameRequest = nil } })) {
+            if let id = model.sceneRenameRequest {
+                SceneRenameSheet(sceneId: id, presented: $model.sceneRenameRequest).environmentObject(model)
             }
         }
     }
@@ -1183,7 +1182,6 @@ struct SceneRow: View {
     @EnvironmentObject var model: AppModel
     let index: Int
     let scene: SceneDef
-    var rename: () -> Void = {}
 
     var onProgram: Bool { scene.id == model.programSceneId }
     var onPreview: Bool { scene.id == model.previewSceneId }
@@ -1212,6 +1210,7 @@ struct SceneRow: View {
                     .help("Cue this wall on Preview and open its inspector")
                 }
             }
+            .confirmAnchor("scene:\(scene.id)")
             .background(RoundedRectangle(cornerRadius: 8)
                 .fill(onProgram ? Studio.amber.opacity(0.12)
                       : onPreview ? Studio.accent.opacity(0.08) : Studio.card))
@@ -1266,11 +1265,11 @@ struct SceneRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Windows rail context menu: by this row's stable id, without cueing it.
+        // Windows rail context menu: by this row's stable id, without cueing it. The items come from
+        // the pure builder; Remove… asks in-window (confirmAnchor) before anything is removed.
         .contextMenu {
-            Button("Rename scene", action: rename)
-            if model.railCanRemoveScene(scene.id) {
-                Button("Remove scene") { model.deleteScene(scene.id) }
+            MenuItemsView(items: SceneMenu.items(SceneMenu.context(model, sceneId: scene.id))) {
+                model.performMenu($0, window: "main", anchor: "scene:\(scene.id)")
             }
         }
     }

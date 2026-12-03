@@ -24,6 +24,10 @@ extension ShellTests {
             ("menu-scene/nav-model-source-reveal", testNavModelSourceReveal),
             ("menu-scene/nav-sends-no-take", testNavSendsNoTake),
             ("menu-scene/builder-states", testSceneMenuStates),
+            ("menu-scene/actions-match-buttons", testSceneActionsMatchButtons),
+            ("menu-scene/take-cues-then-takes-once", testSceneTakeCuesThenTakes),
+            ("menu-scene/take-failure-lines", testSceneTakeFailureLines),
+            ("menu-scene/confirm-rechecks-at-confirm", testSceneRemoveRechecks),
         ]
     }
 
@@ -275,5 +279,91 @@ extension ShellTests {
         model.scenes = [model.scenes[1]]                               // one scene left, and it is on Program
         expect(shown("s2").last == "Remove… — The on-air scene cannot be removed", "on-air wins over last-scene")
         for id in ["s1", "s2", "s3"] { expectEqual(MenuSafety.violations(SceneMenu.items(SceneMenu.context(sceneEditModel(), sceneId: id))), [], "safety") }
+    }
+
+    // ── Scene actions and the dispatcher ─────────────────────────────────────
+
+    @MainActor private static func sceneItem(_ model: AppModel, _ id: String, _ title: String) -> MenuItemModel {
+        SceneMenu.items(SceneMenu.context(model, sceneId: id)).first { $0.title == title }!
+    }
+
+    @MainActor private static func testSceneActionsMatchButtons() {
+        let model = sceneEditModel()
+        model.performMenu(.on("Cue to Preview", .sceneCue("s3")))
+        expectEqual(model.previewSceneId, "s3", "Cue sets Preview")
+        expectEqual(model.programSceneId, "s2", "and leaves Program alone")
+        model.performMenu(sceneItem(model, "s1", "Duplicate"))
+        expectEqual(model.scenes.count, 4, "Duplicate adds a scene")
+        expectEqual(model.scenes.last?.name, "Intro copy", "named like the button names it")
+        expectEqual(model.previewSceneId, model.scenes.last?.id, "and cues the copy")
+        let before = model.scenes
+        model.performMenu(sceneItem(model, "s1", "Rename"))
+        expectEqual(model.sceneRenameRequest, "s1", "Rename asks the rail for its sheet")
+        expectEqual(model.scenes.map { $0.id + $0.name }, before.map { $0.id + $0.name }, "no scene changed")
+        let syncs = model.sceneSyncRequestCount, preview = model.previewSceneId
+        let dimmed = sceneItem(model, "s2", "Take")
+        expect(!dimmed.enabled, "Take on the Program scene is dimmed")
+        model.performMenu(dimmed)
+        expectEqual(model.sceneSyncRequestCount, syncs, "a dimmed item sends nothing")
+        expectEqual(model.previewSceneId, preview, "and changes nothing")
+        model.performMenu(MenuItemModel(title: "No action"))
+        expectEqual(model.sceneSyncRequestCount, syncs, "an item without an action does nothing")
+    }
+
+    @MainActor private static func testSceneTakeCuesThenTakes() {
+        let core = FakeTakeCore(); let model = takeModel(core)
+        model.performMenu(.on("Take", .sceneTake("s3")))
+        spin(until: { model.programSceneId == "s3" }, limit: 3)
+        spin(until: { false }, limit: 0.3)
+        let takeBodies = core.bodies.indices.filter { core.types($0).contains("begin-take-transition") }
+        expectEqual(takeBodies.count, 1, "exactly one request carries the Take transition")
+        if let index = takeBodies.first { expectEqual(core.types(index).first ?? "", "begin-take-transition", "and it leads, as a plain Take does") }
+        expectEqual(model.programSceneId, "s3", "Program is the cued scene")
+        expectEqual(model.previewSceneId, "s2", "Preview is the previous Program")
+    }
+
+    @MainActor private static func testSceneTakeFailureLines() {
+        func run(_ model: AppModel, _ id: String) -> String? {
+            var out: String??
+            Task { @MainActor in out = .some(await model.takeScene(id)) }
+            spin(until: { out != nil }, limit: 3)
+            return out ?? "no answer"
+        }
+        let refCore = FakeTakeCore(); refCore.failure = "boom"
+        var reported = ""
+        if case .failed(let text)? = runTake(takeModel(refCore)).result { reported = text }
+        let core = FakeTakeCore(); core.failure = "boom"; let model = takeModel(core)
+        expectEqual(run(model, "s3"), reported, "a failed Take returns the text take() reports")
+        expect(!reported.isEmpty, "(and that text is real)")
+        expectEqual(model.programSceneId, "s2", "Program is still the old scene")
+        expectEqual(model.studioCommandStatus, reported, "and the status line shows it")
+        let busyCore = FakeTakeCore(); busyCore.hold = true; let busy = takeModel(busyCore)
+        _ = runTake(busy, wait: false)
+        spin(until: { busy.takeInFlight }, limit: 3)
+        expectEqual(run(busy, "s3"), "Take is not available right now.", "a Take in flight")
+        busyCore.hold = false
+        spin(until: { !busy.takeInFlight }, limit: 3)
+        let unknown = takeModel(FakeTakeCore()); let preview = unknown.previewSceneId
+        expectEqual(run(unknown, "nope"), "That scene could not be queued on Preview, so nothing was taken.", "an unknown id")
+        expectEqual(unknown.previewSceneId, preview, "never reaches Preview")
+        expectEqual(unknown.programSceneId, "s2", "and Program is untouched")
+    }
+
+    @MainActor private static func testSceneRemoveRechecks() {
+        let core = FakeTakeCore(); let model = takeModel(core)
+        model.performMenu(sceneItem(model, "s3", "Remove…"))
+        expectEqual(model.pendingConfirm?.sentence, "Remove the scene Closing?", "the confirm sentence")
+        expectEqual(model.pendingConfirm?.anchor, "scene:s3", "anchored at the row")
+        expectEqual(model.scenes.count, 3, "nothing is removed by asking")
+        model.performMenu(.on("Take", .sceneTake("s3")))                // the show changes before the click
+        spin(until: { model.programSceneId == "s3" }, limit: 3)
+        model.confirmPending()
+        expectEqual(model.scenes.count, 3, "confirm refuses to remove the on-air scene")
+        expectEqual(model.studioCommandStatus, "The on-air scene cannot be removed", "with the model's refusal")
+        let fresh = takeModel(FakeTakeCore())
+        fresh.performMenu(sceneItem(fresh, "s3", "Remove…"))
+        fresh.confirmPending()
+        expectEqual(fresh.scenes.map(\.id), ["s1", "s2"], "control: a confirmed Remove removes the scene")
+        expectEqual(fresh.sceneEditMessage, "Closing removed", "and says so")
     }
 }

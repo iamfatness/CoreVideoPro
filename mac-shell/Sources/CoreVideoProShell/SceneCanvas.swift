@@ -49,8 +49,14 @@ struct ScenesPane: View {
                     Divider()
                     Button("Duplicate") { model.duplicateScene(sceneId) }
                         .disabled(sceneId.isEmpty)
-                    Button("Delete") { model.deleteScene(sceneId) }
-                        .disabled(sceneId.isEmpty)
+                    // Same item and same confirm as the rail's Remove…; a refusal is shown, not asked.
+                    Button("Delete") {
+                        guard let item = SceneMenu.items(SceneMenu.context(model, sceneId: sceneId))
+                            .first(where: { $0.action == .sceneRemove(sceneId) }) else { return }
+                        if item.enabled { model.performMenu(item, window: "main") }
+                        else { model.sceneEditMessage = item.reason ?? "" }
+                    }
+                    .disabled(sceneId.isEmpty)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()

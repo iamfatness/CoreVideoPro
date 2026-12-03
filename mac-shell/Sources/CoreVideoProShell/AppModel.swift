@@ -3897,13 +3897,15 @@ final class AppModel: ObservableObject {
     var bringMixerForwardForTesting: (() -> Void)?
     /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
     var menuDispatchForTesting: ((MenuAction) -> Void)?
+    /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
+    @Published var sceneRenameRequest: String?
     func requestConfirm(_ pending: PendingConfirm) { pendingConfirm = pending }
     func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
     /// Clears the pending value first, then dispatches it once.
     func confirmPending() {
         guard let pending = pendingConfirm else { return }
         pendingConfirm = nil
-        menuDispatchForTesting?(pending.action)
+        if let seam = menuDispatchForTesting { seam(pending.action) } else { dispatchMenu(pending.action, window: pending.window) }
     }
 
     /// How many scene-graph syncs have been requested. Test seam: a refused
