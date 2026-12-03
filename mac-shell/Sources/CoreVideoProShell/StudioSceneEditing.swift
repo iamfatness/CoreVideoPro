@@ -94,6 +94,7 @@ enum OverlaySource: Equatable {
     case media(String)       // media-bin asset id (stills)
     case slot(Int)           // a show input
     case activeSpeaker
+    case role(String)        // a production role, resolved to its holder at sync time
 }
 
 // MARK: - Multiview drag-swap (Windows ShowMultiviewHost)
@@ -151,6 +152,7 @@ extension AppModel {
         if refuseLayerEditOnTiles(sceneId) { return Self.tilesLayersRefusal }
         var aspect: Double?
         var slotId: Int?
+        var roleTarget: LayerTarget?
         var mediaAssetId: String?
         let label: String
         switch source {
@@ -171,15 +173,22 @@ extension AppModel {
             label = (slot?.name.isEmpty ?? true) ? "Input \(id)" : slot!.name
         case .activeSpeaker:
             label = "Active speaker"
+        case .role(let roleId):
+            roleTarget = .role(roleId)
+            label = LayerTarget.resolve(.role(roleId), slotNumber: scenes[index].layers.count + 1,
+                                        slots: slots, roster: roster,
+                                        roles: productionRoles.byParticipant).label
         }
         ensureLayers(for: sceneId)
         let rect = OverlayPlacementPolicy.rect(placement, sourceAspect: aspect)
         let layer = SceneLayer(
             id: "\(sceneId)-overlay-\(scenes[index].layers.count)-\(UUID().uuidString.prefix(8))",
-            slotId: slotId, x: rect.x, y: rect.y, width: rect.w, height: rect.h,
+            slotId: slotId, target: roleTarget, x: rect.x, y: rect.y, width: rect.w, height: rect.h,
             fitMode: mediaAssetId == nil ? "fill" : "fit", opacity: 1, mediaAssetId: mediaAssetId)
-        scenes[index].layers.append(layer)   // last = top-most
-        ShellLog.write("overlay: added scene=\(sceneId) source=\(label) placement=\(placement)")
+        var placed = layer
+        placed.workspaceAuthored = true   // the operator placed it (Windows BuildAddedSourceRoute)
+        scenes[index].layers.append(placed)   // last = top-most
+        ShellLog.write("overlay: added scene=\(sceneId) source=\(Self.layerLogSource(placed.target, mediaAssetId: placed.mediaAssetId)) placement=\(placement)")
         studioCommandStatus = "\(label) overlay added to \(scenes[index].name) "
             + "(\(OverlayPlacementPolicy.label(placement))) - drag or use Edit layout to fine-tune"
         syncScenes()
@@ -285,6 +294,13 @@ struct AddOverlayMenu: View {
             }
             Menu("Live sources") {
                 placements("Active speaker", .activeSpeaker)
+                Menu("Roles") {
+                    ForEach(LayerSourceMenu.roleItems(roster: model.roster,
+                                                      roles: model.productionRoles.byParticipant),
+                            id: \.title) { item in
+                        if case .role(let id) = item.target { placements(item.title, .role(id)) }
+                    }
+                }
             }
         } label: {
             HStack(spacing: 4) {

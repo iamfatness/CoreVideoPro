@@ -45,6 +45,43 @@ class MediaTransports final {
   }
 
  public:
+  // AUDIO WINDOWS PREPARED AHEAD (audio-tail investigation, 2026-12-03). After
+  // a stall the production pacer runs the missed 20 ms ticks back to back on
+  // their scheduled times (rpc/JsonRpcServer.cpp, bounded catch-up), and a
+  // host pause stops this worker too, so those ticks can all run before it
+  // gets a turn. A tick that finds its window missing plays silence and the
+  // window, arriving later, is discarded as expired: with 2 queued, every
+  // stall over 40 ms cost 20+ ms of clip audio, anywhere in a clip.
+  // 8 windows ride out a 160 ms stall. The bound is the decoder's 200 ms
+  // audio HISTORY (MediaAudioWindows): a Pause drops the prepared windows and
+  // Resume seeks back over them, so they must stay inside what the history
+  // can replay. No latency: a window is stamped with the tick it is FOR.
+  static constexpr std::size_t kAudioQueueWindows = 8;
+  // THE PREPARED WINDOWS MUST STAY INSIDE THE DECODER'S REPLAY HISTORY. A
+  // Pause drops the queue; Resume seeks the decoder back to where the heard
+  // audio stopped, and that seek must land inside MediaAudioWindows' history.
+  //  - READ-AHEAD. At the press the next slot is H (the slot after the last
+  //    window emitted). With N windows queued the worker's polls targeted at
+  //    most H + (N - 1) x 20 ms, and the decoder's cursor sits one window past
+  //    its last target: at most H + N x 20 ms (160 ms at N = 8).
+  //  - BACK-STEP. How far before H the resume can seek. Zero BY CONSTRUCTION:
+  //    the worker moves the clock by exactly the grid span between H and the
+  //    first slot not yet taken (PAUSE / RESUME in the worker), so the first
+  //    resumed window begins at H's media position. (Before 2026-12-03 the
+  //    shift used the worker's own pause/resume instants and the first slot
+  //    could map up to one window before H — and up to 19 ms after it, which
+  //    was the main-branch TSan failure.)
+  //  - MARGIN. One more window, so neither term can be off by one unnoticed.
+  // N x 20 + 0 + 20 = 180 <= 200 = kMediaAudioHistoryMs. Raising N past 9 (or
+  // shrinking the history) fails here instead of opening a hole at every
+  // pause; a back-step that stops being zero must be added here too.
+  static constexpr int64_t kResumeBackStepMs = 0;
+  static_assert(static_cast<int64_t>(kAudioQueueWindows) * modules::kMediaAudioWindowMs + kResumeBackStepMs +
+                        modules::kMediaAudioWindowMs <=
+                    modules::kMediaAudioHistoryMs,
+                "the prepared-ahead audio queue (plus the resume back-step and one window of margin) must fit "
+                "inside MediaAudioWindows' replay history");
+
   using DecoderFactory = std::function<std::unique_ptr<modules::IMediaDecoder>()>;
 
   struct Entry {
@@ -63,6 +100,10 @@ class MediaTransports final {
     // the prepared frames by the same paused duration (frozenAtMs -> resume).
     bool clockFrozen = false;
     int64_t frozenAtMs = 0;
+    // Set by an operator Pause of an AUDIBLE clip: the audio grid slot after
+    // the last window emitted, i.e. where the heard audio stopped. The worker
+    // resumes the clock from it (see PAUSE / RESUME in the worker); -1 = none.
+    int64_t pauseHeardThroughMs = -1;
     modules::MediaVideoPresentation video;
     std::deque<modules::AudioFrame> audio;
     int64_t audioNextTime = 0;
@@ -375,6 +416,14 @@ class MediaTransports final {
         // Ended -> Play is OpenLive on an entry that already exists: a new
         // decoder instance from 0, which is exactly what restartRequested is.
         if (decision->action == MediaTransportAction::OpenLive) entry->restartRequested = true;
+        // popAudio() updates audioNextTime under this same lock, so it is the
+        // slot after the last window emitted: where the heard audio stopped.
+        // Only while the clock is RUNNING: a Pause that follows a Play the
+        // worker has not yet acted on finds the clock still frozen, nothing
+        // heard since the first Pause, and must keep that first stop point —
+        // recording the later slot would skip the gap between the presses.
+        if (decision->action == MediaTransportAction::Pause && !entry->clockFrozen)
+          entry->pauseHeardThroughMs = entry->wantsAudio.load() && entry->audioEverProduced ? entry->audioNextTime : -1;
         if (decision->next != MediaTransportState::Live) entry->audio.clear();
         entry->wake = true;
       }
@@ -570,11 +619,14 @@ class MediaTransports final {
   // only recovery gesture restarts it from 0.
   static constexpr int64_t kEndedBackstopNoNewFrameMs = 6000;
   // #1214. A decoder reports EOS when its READER runs out, which is while the
-  // owner still holds up to three prepared frames not yet due and up to two
-  // audio windows (plus whatever the decoder buffered ahead). Ended holds the
-  // picture and silences the clip, so it waits for those to play out. This cap
-  // only bounds the AUDIO half for a decoder that says "ended" yet never stops
-  // handing back audio; a healthy tail is ~100 ms.
+  // owner still holds up to three prepared frames not yet due and up to
+  // kAudioQueueWindows audio windows (plus whatever the decoder buffered
+  // ahead). Ended holds the picture and silences the clip, so it waits for
+  // those to play out. This cap bounds the AUDIO half for a decoder that says
+  // "ended" yet never stops handing back audio, AND for an audio reader that
+  // never reports its end (mediaAudioEnded() stays false); a healthy tail is
+  // ~100 ms. It counts PLAYING time only: a pause shifts its origin by the
+  // paused duration (pause is a clock state).
   static constexpr int64_t kEndedAudioDrainCapMs = 500;
   // How long a source absent from BOTH desired sets is kept before its decoder
   // is retired. See the Release case in apply() for why this is not zero.
@@ -671,6 +723,7 @@ class MediaTransports final {
           lastFrameId = 0; lastNewFrameMs = nowMs; decoderEndedSinceMs = 0;
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->video.dropQueued(); entry->clockFrozen = false; entry->audio.clear();
+          entry->pauseHeardThroughMs = -1;
         }
         if (resume) {
           // Cued -> Live (#449 hand-off, now in-place): the poster frames were
@@ -681,19 +734,64 @@ class MediaTransports final {
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->video.dropQueued(); entry->audio.clear();
         }
-        const bool playing = request.playing;
+        bool playing = request.playing;
+        // A RESUME RE-CHECKS THE STATE UNDER THE LOCK. The request was read
+        // above; an operator Pause that lands between that read and this point
+        // (Play then Pause before this worker resumed) leaves the clip paused
+        // with its clock still frozen. Resuming here would unfreeze it for a
+        // clip nobody is playing, and any audio poll below would carry
+        // playing=true into the decoder's own clock. The stop point recorded
+        // by the FIRST Pause stays the anchor; the next Play resumes from it.
+        if (playing && haveSyncedPlaying && !syncedPlaying) {
+          std::lock_guard<std::mutex> lock(entry->mutex);
+          if (entry->clockFrozen && entry->state != MediaTransportState::Live &&
+              entry->state != MediaTransportState::Ended) {
+            playing = false;
+            request.playing = false;
+          }
+        }
         // PAUSE / RESUME (T1.2). Every transition is carried to the decoder's
-        // clock at one instant (nowMs) and the SAME instant is recorded here,
-        // so the prepared frames are re-timed by exactly the paused duration
-        // the decoder's epoch moves by. One decoder throughout.
+        // clock, and the prepared frames are re-timed by exactly the paused
+        // duration the decoder's epoch moves by. One decoder throughout.
+        //
+        // THE PAUSED DURATION IS MEASURED ON THE AUDIO GRID when the clip was
+        // audible (main-red 2026-12-03, native-stub-tsan). Audio leaves in
+        // 20 ms windows on the pacer's fixed grid; it was last heard through
+        // `pauseHeardThroughMs` (the slot after the last one emitted, taken at
+        // the press) and resumes at the first slot not yet taken. Moving the
+        // epoch by exactly that span maps the first resumed slot to the media
+        // position where the heard audio stopped: no skip, no repeat. Shifting
+        // by the worker's own pause/resume instants instead mapped it anywhere
+        // from 20 ms before to 19 ms after that point, set by the phase of the
+        // press and of the pause length on the grid (a 613 ms pause skipped
+        // 7 ms; under TSan a worker that saw the Pause 1 ms late skipped 1 ms).
+        // The picture moves by the same span, so A/V stay locked; what was on
+        // air at the press is at most one window away from where it resumes.
+        // The anchor is read and clockFrozen cleared under ONE lock, so
+        // popAudio() cannot take that first slot (silently, as frozen) in
+        // between and leave the anchor a window behind the grid.
         if (!haveSyncedPlaying || playing != syncedPlaying) {
-          if (prefetchDecoder) prefetchDecoder->syncMediaClock(request, nowMs);
+          int64_t clockAtMs = nowMs;
+          {
+            std::lock_guard<std::mutex> lock(entry->mutex);
+            if (playing && entry->clockFrozen) {
+              int64_t pausedForMs = nowMs - entry->frozenAtMs;
+              if (entry->pauseHeardThroughMs >= 0 && entry->audioNextTime >= entry->pauseHeardThroughMs)
+                pausedForMs = entry->audioNextTime - entry->pauseHeardThroughMs;
+              entry->pauseHeardThroughMs = -1;
+              clockAtMs = entry->frozenAtMs + pausedForMs;
+              entry->video.shift(pausedForMs * 10000);
+              // The post-EOS drain cap counts playing time only: a clip paused
+              // between its video EOS and its audio end otherwise ended on the
+              // first iteration after a >= 500 ms pause and cut its audio tail.
+              if (decoderEndedSinceMs != 0) decoderEndedSinceMs += pausedForMs;
+              entry->clockFrozen = false;
+            }
+          }
+          if (prefetchDecoder) prefetchDecoder->syncMediaClock(request, clockAtMs);
           std::lock_guard<std::mutex> lock(entry->mutex);
           if (!playing && playedOnce && !entry->clockFrozen) {
             entry->clockFrozen = true; entry->frozenAtMs = nowMs;
-          } else if (playing && entry->clockFrozen) {
-            entry->video.shift((nowMs - entry->frozenAtMs) * 10000);
-            entry->clockFrozen = false;
           }
           // THE ENDED WINDOW IS RE-ARMED ON EVERY PLAY/PAUSE TRANSITION. It
           // measures "the decoder has stopped producing", and a clip that was
@@ -747,7 +845,7 @@ class MediaTransports final {
         }
         bool audioRoom; int64_t audioTarget;
         { std::lock_guard<std::mutex> lock(entry->mutex);
-          audioRoom = entry->audio.size() < 2; audioTarget = entry->audioNextTime + static_cast<int64_t>(entry->audio.size()) * 20;
+          audioRoom = entry->audio.size() < kAudioQueueWindows; audioTarget = entry->audioNextTime + static_cast<int64_t>(entry->audio.size()) * 20;
         }
         // AN AUDIO BED ENDED BY THE BACKSTOP IS STILL POLLED (review round
         // 2026-11-22). A bed's only progress is its audio, so a stall past
@@ -768,7 +866,10 @@ class MediaTransports final {
         }
         const bool audioPolled = playing && (entry->wantsAudio.load() || stalledBed) && audioRoom;
         auto audio = audioPolled ? decoder->pollMediaAudioFrames(request, audioTarget) : std::vector<modules::AudioFrame>{};
-        // Asked for audio and got none: the decoder has nothing more to hand over (at EOS, its tail is out).
+        // Asked for audio and got none. On its own that is NOT "the tail is
+        // out": an asynchronous reader that is behind says Pending and the
+        // poll comes back empty too. The Ended rule below also requires the
+        // decoder to say its audio has ended (decoderAudioEnded).
         const bool decoderAudioDry = audioPolled && audio.empty();
         // AN AUDIO BED HAS ONE PICTURE FOR ITS WHOLE LIFE (N3). For a decoder
         // that knows the asset has no video, delivered audio is the progress
@@ -779,6 +880,17 @@ class MediaTransports final {
         // Read AFTER the poll that could have moved it: the decoder reaches
         // EOS inside prefetchMediaVideo/pollMediaFrames.
         const bool decoderEnded = prefetchDecoder && prefetchDecoder->mediaEnded();
+        // THE AUDIO TAIL IS OUT ONLY WHEN THE DECODER SAYS SO (audio-tail
+        // investigation, 2026-12-03). The video reader's EOS comes first —
+        // up to three frames ahead of the screen — and the rule below used to
+        // take one empty audio poll with nothing queued as the end of the
+        // audio. A reader momentarily behind at the tail (Pending on a loaded
+        // machine) then ENDED the clip and silenced everything it had not yet
+        // decoded, where the same stall mid-clip is a brief underrun. Read
+        // after the poll, like decoderEnded. Decoders that cannot say return
+        // true and keep the old rule; kEndedAudioDrainCapMs still bounds a
+        // decoder whose audio never ends.
+        const bool decoderAudioEnded = prefetchDecoder && prefetchDecoder->mediaAudioEnded();
         if (!decoderEnded) decoderEndedSinceMs = 0;
         else if (decoderEndedSinceMs == 0) decoderEndedSinceMs = nowMs;
         {
@@ -789,7 +901,19 @@ class MediaTransports final {
               entry->lastDecodedAtNs = steadyNowNs();
             }
             for (auto& frame : video) entry->video.push(std::move(frame));
-            if (!audio.empty() && entry->audio.size() < 2 && audioTarget >= entry->audioNextTime) {
+            // ONLY A CLIP STILL ROLLING TAKES THE WINDOW. The poll ran outside
+            // the lock; a Pause (or the Release grace, or a RestartCued) that
+            // cleared the queue meanwhile must not find a window decoded for
+            // the old timeline in it afterwards: popAudio() never drains a
+            // paused entry, and on resume that stale window offsets
+            // audioTarget by one slot — the first resumed slot plays silence
+            // and the media it was for is skipped. A stalled bed (Ended) still
+            // takes its recovery window.
+            const bool stillRolling = !entry->clockFrozen &&
+                ((entry->state == MediaTransportState::Live && entry->wantsAudio.load()) ||
+                 (entry->state == MediaTransportState::Ended && stalledBed));
+            if (stillRolling && !audio.empty() && entry->audio.size() < kAudioQueueWindows &&
+                audioTarget >= entry->audioNextTime) {
               entry->audioEverProduced = true;
               audio.front().timestampMs = audioTarget; entry->audio.push_back(std::move(audio.front()));
             }
@@ -815,7 +939,7 @@ class MediaTransports final {
                          // frame must have gone on air (queued() == 0 above)
                          // and the audio tail must have been delivered first.
                          (!entry->wantsAudio.load() ||
-                          (decoderAudioDry && entry->audio.empty()) ||
+                          (decoderAudioDry && decoderAudioEnded && entry->audio.empty()) ||
                           nowMs - decoderEndedSinceMs >= kEndedAudioDrainCapMs)) ||
                         nowMs - lastNewFrameMs >= kEndedBackstopNoNewFrameMs)) {
               // ENDED is bookkeeping, not a teardown: the decoder already holds

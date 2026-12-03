@@ -1366,6 +1366,10 @@ if(BUILD_TESTING)
     # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
     # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
     # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
+    # AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock plays a
+    # real AVFoundation clip on the real clock: a stalled VM can underrun a
+    # window anywhere. The tail rule itself is proven deterministically in the
+    # main ctest (MediaTransports.AClipWhoseAudioDecodeFallsBehindAtItsTail...).
     # The two RealClockDelivers... cases are the Program buffer's only end-to-end
     # runs on the production steady waiter, real clock and real GPU timing (buffer,
     # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
@@ -1378,6 +1382,7 @@ if(BUILD_TESTING)
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
       ":AvfCaptureArrival.IsoMp4HoldsOneFramePerCameraDeliveryOver10Seconds"
+      ":AvfMediaDecoder.AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock"
       ":AvfProgramTail.SteadyStopKeepsEveryPictureAndAlignedEnds"
       ":AvfProgramTail.VideoStalledBeforeStopHoldsTheFinalPictureToTheAudioEnd"
       ":AvfProgramTail.SubThresholdVideoSkewIsStillReconciled"
