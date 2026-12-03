@@ -186,6 +186,20 @@ struct SettingsPane: View {
                         }
                     }
                 }
+                labeled("Stream URL") {
+                    TextField("rtmp://…", text: $model.streamUrl)
+                        .textFieldStyle(StudioFieldStyle())
+                        .frame(width: 320)
+                }
+                labeled("Stream key") {
+                    HStack(spacing: 6) {
+                        SecureField("Stored in the Keychain", text: $model.streamKey)
+                            .textFieldStyle(StudioFieldStyle())
+                            .frame(width: 240)
+                        Text("Keychain").font(.plexMono(9))
+                            .foregroundStyle(Studio.textDim)
+                    }
+                }
                 DisclosureGroup("Advanced") {
                     VStack(alignment: .leading, spacing: 8) {
                         labeled("Stream audio kbps") {
@@ -234,6 +248,13 @@ struct SettingsPane: View {
                 if model.streamChangesPending {
                     Text("Applies when the stream next starts.")
                         .font(.grotesk(11)).foregroundStyle(Studio.textDim)
+                }
+                if let advisory = model.streamAdvisory {
+                    Label(advisory, systemImage: "exclamationmark.triangle.fill")
+                        .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Performance advisory")
+                        .accessibilityValue(advisory)
                 }
             }
 
@@ -322,20 +343,6 @@ struct SettingsPane: View {
                                 .font(.grotesk(11)).foregroundStyle(Studio.amber)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                    }
-                }
-                labeled("Stream URL") {
-                    TextField("rtmp://…", text: $model.streamUrl)
-                        .textFieldStyle(StudioFieldStyle())
-                        .frame(width: 320)
-                }
-                labeled("Stream key") {
-                    HStack(spacing: 6) {
-                        SecureField("Stored in the Keychain", text: $model.streamKey)
-                            .textFieldStyle(StudioFieldStyle())
-                            .frame(width: 240)
-                        Text("Keychain").font(.plexMono(9))
-                            .foregroundStyle(Studio.textDim)
                     }
                 }
                 Toggle("Record ISO tracks alongside the program",

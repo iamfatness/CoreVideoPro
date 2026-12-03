@@ -3449,6 +3449,21 @@ final class AppModel: ObservableObject {
     var streamCodec: String { streamOptions.codec }
     /// Sentences about what a preset or a canvas change lowered ("Applies when..." is separate).
     @Published var streamPresetNotes: [String] = []
+    /// C15 Task 17: the machine the advisory is judged against; probed once and cached. A test
+    /// replaces the provider (which drops the cache).
+    var machineForAdvisoryProvider: () -> MachineForAdvisory = { .probe() } {
+        didSet { cachedMachineForAdvisory = nil }
+    }
+    private var cachedMachineForAdvisory: MachineForAdvisory?
+    /// Display only: a sentence when the settings are heavy for this Mac, else nil. It disables
+    /// nothing and changes no setting.
+    var streamAdvisory: String? {
+        let machine = cachedMachineForAdvisory ?? machineForAdvisoryProvider()
+        cachedMachineForAdvisory = machine
+        return StreamAdvisoryPolicy.advisory(machine, StreamWorkload(
+            canvasHeight: canvasHeight, streamFps: streamOptions.fps, streaming: streamingDesired,
+            recordingIsos: recordingDesired && isoRecordingEnabled))
+    }
     /// profile.capabilityStates["gpu-direct-stream-encode"] == available; nil before a core answered.
     @Published private(set) var coreHasGpuDirectStreamEncode: Bool?
     /// O1 (OutputProfiles.swift): the recording render profile and the stream

@@ -14,6 +14,7 @@ extension ShellTests {
             ("release-guard/checkout-source-never-yields-a-path-in-release", testReleaseGuardCheckoutSourceRelease),
             ("release-guard/every-fixture-writer-is-an-entry-point", testReleaseGuardEveryWriterIsAnEntryPoint),
             ("release-guard/the-release-verify-script-covers-every-entry-point", testReleaseGuardScriptCoversEveryEntryPoint),
+            ("release-guard/no-filepath-outside-checkout-source", testReleaseGuardNoFilePathOutsideCheckoutSource),
         ]
     }
 
@@ -98,5 +99,23 @@ extension ShellTests {
         for entry in RepositoryHarness.entryPoints {
             expect(script.contains(releaseGuardEnv(entry.variable)), "the release verify runs \(releaseGuardEnv(entry.variable)) against the release binary")
         }
+    }
+
+    /// `#filePath` cannot be remapped out of a binary and is the current working directory's stand-in nowhere:
+    /// the only use is CheckoutSource.swift's developer branch. (A merge from main brought one in a test.)
+    private static func testReleaseGuardNoFilePathOutsideCheckoutSource() {
+        let sources = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().deletingLastPathComponent()
+        guard let walker = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil) else {
+            expect(false, "mac-shell/Sources is readable"); return
+        }
+        var checked = 0
+        for case let url as URL in walker where url.pathExtension == "swift" && url.lastPathComponent != "CheckoutSource.swift" {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            checked += 1
+            let code = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            let magic = "#file" + "Path"   // spelled apart so this file does not match itself
+            expect(!code.contains(magic), "\(url.lastPathComponent) uses \(magic) (use CheckoutSource.file())")
+        }
+        expect(checked > 100, "the Swift sources were scanned (\(checked))")
     }
 }
