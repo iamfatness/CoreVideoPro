@@ -75,12 +75,17 @@ struct SettingsPane: View {
                 labeled("Canvas FPS") {
                     Picker("", selection: Binding(
                         get: { model.canvasFps },
-                        set: { model.canvasFps = $0; model.applyOutputProfile(); model.canvasFpsChanged() })) {
+                        set: { model.setCanvasFps($0) })) {
                         Text("60").tag(60)
                         Text("30").tag(30)
                         Text("24").tag(24)
                     }
                     .labelsHidden().frame(width: 100)
+                    .accessibilityLabel("Canvas frame rate")
+                    if let refusal = model.canvasFpsRefusal(ProductionSettingsPolicy.canvasFpsChoices.min() ?? 24) {
+                        Text(refusal).font(.grotesk(11)).foregroundStyle(Studio.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text("The compositor renders at this size; stream and recording "
                      + "inherit it unless overridden.")

@@ -185,6 +185,20 @@ extension AppModel {
         streamPresetNotes = []
     }
 
+    /// While streaming, the canvas may not go below the running stream's rate: the frozen
+    /// stream keeps what it started with, so its cadence is never changed under it.
+    func canvasFpsRefusal(_ fps: Int) -> String? {
+        guard let live = liveStreamValues?.options.fps, fps < live else { return nil }
+        return "The canvas cannot go below the running stream's frame rate (\(live) fps). Stop the stream to change it."
+    }
+
+    func setCanvasFps(_ fps: Int) {
+        guard canvasFpsRefusal(fps) == nil else { return }
+        canvasFps = fps
+        applyOutputProfile()
+        canvasFpsChanged()
+    }
+
     /// Called after the canvas rate changed: the stream never runs above the canvas.
     func canvasFpsChanged() {
         let before = streamOptions.fps
@@ -246,7 +260,10 @@ extension AppModel {
         [
             "type": "set-output-profile",
             "width": canvasWidth, "height": canvasHeight, "fps": canvasFps,
-            "targetBitrateMbps": streamBitrateMbps, "codec": streamCodec,
+            // The values frozen at stream start while streaming (M1), so the core's profile never
+            // reports an edited codec or bitrate while another one is on air.
+            "targetBitrateMbps": ProductionSettingsPolicy.normalizedStreamBitrate(activeStreamValues.bitrateMbps),
+            "codec": activeStreamValues.options.codec,
             "resolution": "\(canvasWidth)x\(canvasHeight)",
         ]
     }

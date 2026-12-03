@@ -167,7 +167,8 @@ enum StreamDestinationPolicy {
             rows.append(values.encoder.apply(to: merged([
                 "id": "rtmp", "label": "Stream", "protocol": "rtmp",
                 "url": trimmed(c.rtmpUrl), "streamKey": trimmed(s.rtmpKey),
-                "allowEnhancedRtmp": values.options.allowEnhancedRtmp,
+                // Enhanced RTMP is H.265-only: the saved preference stays, the wire says false for H.264.
+                "allowEnhancedRtmp": values.options.allowEnhancedRtmp && values.options.codec == "h265",
             ])))
         }
         if enabled.contains("srt") {
