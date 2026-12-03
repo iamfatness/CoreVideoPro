@@ -507,8 +507,7 @@ struct SupportBundleInput {
     /// The part of them the bundle has always replaced (AppModel sets it); nil
     /// means all. See Redactor.scrub.
     var floorSecretLiterals: [String]?
-    var shellLogPath = ShellLog.path
-    var coreLogPath = CoreLog.path
+    var logSources: [LogSource] = LogSources.all()
     var crashReportDirectory = NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
     var destinationRoot = SupportBundle.defaultRoot
     var tailByteLimit = 2 * 1024 * 1024
@@ -603,8 +602,9 @@ enum SupportBundle {
                       to: "warnings.txt")
         }
 
-        func writeLogTail(path: String, to file: String) {
-            guard let tail = LogTail.read(path: path, maxBytes: input.tailByteLimit) else {
+        func writeLogTail(_ source: LogSource) {
+            let path = source.path, file = source.bundleEntry
+            guard let tail = LogExport.tail(source, maxBytes: input.tailByteLimit) else {
                 notes.append("[skipped] \(file): not found at \(path)")
                 return
             }
@@ -614,8 +614,7 @@ enum SupportBundle {
             writeText(header + Redactor.redactLines(tail.text, literals: literals, floor: floor), to: file)
         }
 
-        writeLogTail(path: input.shellLogPath, to: "shell-log-tail.txt")
-        writeLogTail(path: input.coreLogPath, to: "core-log-tail.txt")
+        for source in input.logSources { writeLogTail(source) }
 
         // Crash-report LISTING only (the Windows dumps.txt shape): names, sizes
         // and dates are triage; the reports themselves are never copied.
@@ -819,8 +818,9 @@ enum DiagnosticsSelfCheck {
         let temp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("corevideo-selfcheck-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-        let shellLog = temp.appendingPathComponent("seed-shell.log")
-        let coreLog = temp.appendingPathComponent("seed-core.log")
+        let seedSources = LogSources.all(directory: temp.path)
+        let shellLog = URL(fileURLWithPath: seedSources[0].path)
+        let coreLog = URL(fileURLWithPath: seedSources[1].path)
         let seededShellLog = """
             2026-08-06 joining meeting 88812345678 passcode=\(passcode)
             2026-08-06 stream target rtmp://a.rtmp.youtube.com/live2/\(streamKey)
@@ -843,8 +843,7 @@ enum DiagnosticsSelfCheck {
         input.warnings = ["stream: failed with key \(streamKey)",
                           "srt: handshake refused \(passphrase)"]
         input.knownSecretLiterals = [streamKey, passphrase, passcode]
-        input.shellLogPath = shellLog.path
-        input.coreLogPath = coreLog.path
+        input.logSources = seedSources
         input.crashReportDirectory = temp.path
         input.destinationRoot = temp
 
@@ -1582,7 +1581,7 @@ struct DiagnosePane: View {
 
     private func loadPerfLines() {
         perfScanned = true
-        guard let tail = LogTail.read(path: CoreLog.path, maxBytes: 512 * 1024) else {
+        guard let tail = LogExport.tail(LogSources.source("core"), maxBytes: 512 * 1024) else {
             perfLines = []
             return
         }
@@ -1604,10 +1603,10 @@ struct DiagnosePane: View {
     private var logItems: [DiagItem] {
         [
             DiagItem(label: "shell log",
-                     value: ShellLog.path + "  (" + DiagFormat.fileSize(ShellLog.path) + ")",
+                     value: LogSources.source("shell").path + "  (" + DiagFormat.fileSize(LogSources.source("shell").path) + ")",
                      wrap: true),
             DiagItem(label: "core log",
-                     value: CoreLog.path + "  (" + DiagFormat.fileSize(CoreLog.path) + ")",
+                     value: LogSources.source("core").path + "  (" + DiagFormat.fileSize(LogSources.source("core").path) + ")",
                      wrap: true),
             DiagItem(label: "media bin", value: MediaBin.root, wrap: true),
             DiagItem(label: "crash reports",
@@ -1620,9 +1619,9 @@ struct DiagnosePane: View {
         DiagSection(title: "Logs and support bundle") {
             DiagRows(items: logItems)
             HStack(spacing: 8) {
-                Button("Reveal shell log") { reveal(path: ShellLog.path) }
+                Button("Reveal shell log") { reveal(path: LogSources.source("shell").path) }
                     .buttonStyle(GhostButtonStyle())
-                Button("Reveal core log") { reveal(path: CoreLog.path) }
+                Button("Reveal core log") { reveal(path: LogSources.source("core").path) }
                     .buttonStyle(GhostButtonStyle())
             }
             HStack(spacing: 8) {

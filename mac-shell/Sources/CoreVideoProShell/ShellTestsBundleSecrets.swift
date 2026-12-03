@@ -43,8 +43,8 @@ extension ShellTests {
         try? coreLog.write(to: core, atomically: true, encoding: .utf8)
         var input = input
         input.destinationRoot = dir.appendingPathComponent("out")
-        input.shellLogPath = shell.path
-        input.coreLogPath = core.path
+        input.logSources = [LogSource(id: "shell", path: shell.path, bundleEntry: "shell-log-tail.txt"),
+                            LogSource(id: "core", path: core.path, bundleEntry: "core-log-tail.txt")]
         input.crashReportDirectory = crashes.path
         guard let result = try? SupportBundle.write(input) else { expect(false, "bundle written"); return [:] }
         var files: [String: String] = [:]
@@ -274,8 +274,8 @@ extension ShellTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         input.destinationRoot = dir
         // A missing log becomes a manifest note that quotes its path.
-        input.shellLogPath = "/nonexistent/\(secret).log"
-        input.coreLogPath = "/nonexistent/core.log"
+        input.logSources = [LogSource(id: "shell", path: "/nonexistent/\(secret).log", bundleEntry: "shell-log-tail.txt"),
+                            LogSource(id: "core", path: "/nonexistent/core.log", bundleEntry: "core-log-tail.txt")]
         input.crashReportDirectory = "/nonexistent"
         guard let result = try? SupportBundle.write(input) else { expect(false, "bundle written"); return }
         let manifest = (try? String(contentsOf: result.folder.appendingPathComponent("manifest.txt"), encoding: .utf8)) ?? ""

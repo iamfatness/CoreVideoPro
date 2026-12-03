@@ -1470,6 +1470,8 @@ final class AppModel: ObservableObject {
             FileHandle.standardError.write(Data((line + "\n").utf8))
             CoreLog.write(line)
         }
+        // One rotation per process, before the new core writes its first line.
+        CoreLog.startSession()
         bridge.start()
     }
 
@@ -7817,44 +7819,5 @@ enum ShellPaths {
             return override
         }
         return NSHomeDirectory() + "/Developer/CoreVideoPro"
-    }
-}
-
-
-// Core stderr mirror (~/Library/Logs/CoreVideoPro-core.log), size-capped by
-// truncation on launch. Serial queue keeps line writes ordered off-main.
-enum CoreLog {
-    static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-core.log"
-    private static let queue = DispatchQueue(label: "us.iamfatness.corevideopro.corelog")
-    private static let handle: FileHandle? = {
-        FileManager.default.createFile(atPath: path, contents: nil)
-        return FileHandle(forWritingAtPath: path)
-    }()
-
-    static func write(_ line: String) {
-        queue.async {
-            handle?.write(Data((line + "\n").utf8))
-        }
-    }
-}
-
-// Always-on file log (~/Library/Logs/CoreVideoPro-shell.log): LaunchServices
-// launches have no attached stdout, which made GUI sessions undiagnosable.
-enum ShellLog {
-    static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-shell.log"
-
-    static func write(_ message: String) {
-        let line = "\(Date()) \(message)\n"
-        print("shell: \(message)")
-        // The in-binary harness must never touch the operator's real log.
-        // Cached harness predicate (tests AND selfcheck), not an env read per line.
-        if ShellHarness.isActive { return }
-        if let handle = FileHandle(forWritingAtPath: path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
-        } else {
-            try? line.write(toFile: path, atomically: true, encoding: .utf8)
-        }
     }
 }
