@@ -477,6 +477,68 @@ TEST(MetalCompositor, SourceTexCacheUploadsOncePerFrameId) {
   EXPECT_EQ(afterAdvance.cachedUploads, 2u);
 }
 
+// Task 9 instrumentation: each upload is charged to the pass that paid for it.
+// The source cache is per adapter, so a source on both Program and multiview
+// uploads once per new frame, in whichever pass drew it first.
+TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  CompositorRenderPlan plan;
+  plan.renderPlanId = "plan-pass-uploads";
+  plan.width = 64;
+  plan.height = 36;
+  plan.skipCpuReadback = true;
+  plan.layers.push_back(solidLayer("shared", 0.0f, 0.0f, 1.0f, 1.0f));
+  auto frame = bgraFrame("shared", 64, 36, 1, 2, 3);
+  const auto start = compositor->sourceTexStats();
+  EXPECT_TRUE(start.passTimingsReported);
+
+  (void)compositor->render(plan, {frame});
+  (void)compositor->renderMultiview(plan, {frame});
+  auto stats = compositor->sourceTexStats();
+  EXPECT_EQ(stats.uploadsByPass[0] - start.uploadsByPass[0], 1u) << "Program drew it first and paid";
+  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 0u) << "multiview hit the cache";
+
+  // A new frame that only the multiview draws is the multiview's upload.
+  frame.frameId = 2;
+  (void)compositor->renderMultiview(plan, {frame});
+  frame.frameId = 3;
+  (void)compositor->renderPreview(plan, {frame});
+  (void)compositor->renderSourceSheet(plan, {frame});
+  stats = compositor->sourceTexStats();
+  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 1u);
+  EXPECT_EQ(stats.uploadsByPass[2] - start.uploadsByPass[2], 1u);
+  EXPECT_EQ(stats.uploadsByPass[3] - start.uploadsByPass[3], 0u) << "the sheet reused preview's upload";
+  EXPECT_EQ(stats.cachedUploads - start.cachedUploads, 3u);
+}
+
+// GPU truth: the completed handlers record GPUEndTime - GPUStartTime for the
+// Program and multiview command buffers (asynchronously, so poll briefly).
+TEST(MetalCompositor, RecordsMeasuredGpuTimeForProgramAndMultiviewBuffers) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  CompositorRenderPlan plan;
+  plan.renderPlanId = "plan-gpu-time";
+  plan.width = 64;
+  plan.height = 36;
+  plan.layers.push_back(solidLayer("timed", 0.0f, 0.0f, 1.0f, 1.0f));
+  const auto frame = bgraFrame("timed", 64, 36, 9, 9, 9);
+  const auto start = compositor->sourceTexStats();
+  (void)compositor->render(plan, {frame});  // full tick: waits for completion
+  (void)compositor->renderMultiview(plan, {frame});
+  auto stats = compositor->sourceTexStats();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while ((stats.gpuProgramBuffers == start.gpuProgramBuffers ||
+          stats.gpuMultiviewBuffers == start.gpuMultiviewBuffers) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    stats = compositor->sourceTexStats();
+  }
+  // >= 1: the probe render's completed handler can land after `start`.
+  EXPECT_GE(stats.gpuProgramBuffers - start.gpuProgramBuffers, 1u);
+  EXPECT_EQ(stats.gpuMultiviewBuffers - start.gpuMultiviewBuffers, 1u);
+  EXPECT_GT(stats.gpuProgramNs, start.gpuProgramNs);
+  EXPECT_GT(stats.gpuMultiviewNs, start.gpuMultiviewNs);
+}
+
 // Reads one pixel {b,g,r,a} out of an IOSurface by its global ID — the same
 // resolve path a Phase 4 shell will use (IOSurfaceLookup + lock + read).
 std::array<int, 4> iosurfacePixel(uint32_t iosurfaceId, float fx, float fy, bool& ok) {
