@@ -258,7 +258,7 @@ public static class GraphicsCommandRequest
                 if (!TieScopeValid(body, scope)) return false;
             }
             if (action == "graphics.group.trigger" && (body.TryGetProperty("instanceId", out _) || body.TryGetProperty("expectedRevision", out _) || Text(body, "slotGroup").Length == 0 ||
-                Text(body, "action") is not ("show" or "hide" or "hold") || (Text(body, "action") == "hold" && body.TryGetProperty("excludeIds", out _)))) { error = "invalid-group-trigger"; return false; }
+                Text(body, "action") is not ("show" or "hide" or "hold" or "follow") || (Text(body, "action") is "hold" or "follow" && body.TryGetProperty("excludeIds", out _)))) { error = "invalid-group-trigger"; return false; }
             if (action == "graphics.cut.ties" && (!body.TryGetProperty("sceneId", out var cutScene) || cutScene.ValueKind != JsonValueKind.String || !body.TryGetProperty("suppressEntries", out var suppress) ||
                 (cutScene.GetString()!.Length == 0 && suppress.ValueKind == JsonValueKind.True))) { error = "invalid-cut-ties"; return false; }
             if (action == "graphics.slots.configure" && (!body.TryGetProperty("replaceTiming", out _) || !body.TryGetProperty("lowerThirdSuspendsTileNames", out _))) { error = "invalid-slot-settings"; return false; }

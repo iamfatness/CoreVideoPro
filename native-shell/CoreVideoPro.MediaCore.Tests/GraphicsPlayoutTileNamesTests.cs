@@ -79,7 +79,8 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                 if (_state.Instances.Count >= 32) return Task.FromResult(new NativeGraphicsOperationResult { Reason = "instance-capacity" });
                 _state = _state with { Instances = [.. _state.Instances, new() {
                     InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!, TemplateVersion = input.GetProperty("templateVersion").GetInt32(),
-                    Scope = "global", Palette = input.TryGetProperty("palette", out var pal) ? pal.Clone() : null, Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
+                    Scope = input.TryGetProperty("scope", out var createScope) ? createScope.GetString()! : "global", Palette = input.TryGetProperty("palette", out var pal) ? pal.Clone() : null,
+                    SceneIds = Strings(input, "sceneIds"), ExceptSceneIds = Strings(input, "exceptSceneIds"), FollowScene = input.TryGetProperty("followScene", out var createFollow) && createFollow.GetBoolean(), Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
                     Placement = input.TryGetProperty("placement", out var place) && place.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsPlacement>(place, Json) : null,
                     Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
                     Binding = input.TryGetProperty("binding", out var b) && b.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<SourceInstanceIdentity>(b, Json) : null,
@@ -89,6 +90,12 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                         ? new NativeGraphicsTile(t.GetProperty("compactTemplateId").GetString()!, t.GetProperty("compactTemplateVersion").GetInt32(), "not-in-scene", "", false) : null }] };
                 return Task.FromResult(Ok(id, 1));
             case "graphics.instance.update": {
+                if (input.TryGetProperty("scope", out var tieScope)) {
+                    // Tie metadata (P3) never bumps the revision and never touches Program (graphics-scene-tie-updated).
+                    _state = _state with { Instances = Map(i => i with { Scope = tieScope.GetString()!, SceneIds = Strings(input, "sceneIds"), ExceptSceneIds = Strings(input, "exceptSceneIds"),
+                        FollowScene = input.TryGetProperty("followScene", out var tf) && tf.GetBoolean() }) };
+                    return Task.FromResult(Ok(id, _state.Instances.Single(i => i.InstanceId == id).Revision, "graphics-scene-tie-updated"));
+                }
                 if (input.TryGetProperty("slot", out var newSlot) || input.TryGetProperty("slotGroup", out _)) {
                     _state = _state with { Instances = Map(i => i with { Slot = input.TryGetProperty("slot", out var s) ? s.GetString()! : i.Slot, SlotGroup = input.TryGetProperty("slotGroup", out var g) ? g.GetString()! : i.SlotGroup }) };
                     return Task.FromResult(Ok(id, _state.Instances.Single(i => i.InstanceId == id).Revision, "graphics-slot-metadata-updated"));
@@ -109,6 +116,15 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                             ? tile with { CompactTemplateId = nt.GetProperty("compactTemplateId").GetString()!, CompactTemplateVersion = nt.GetProperty("compactTemplateVersion").GetInt32() } : i.Tile };
                     return program ? Shown(next) : next; }) };
                 return Task.FromResult(Ok(id, revision));
+            }
+            case "graphics.group.trigger" when input.GetProperty("action").GetString() == "follow": {
+                // Owner defect 2026-12-02: the core applies the group's ties to the Program scene now; the fake enters every member whose ties
+                // follow it and clears the rest (the core's own rules are proven by the native GraphicsSceneTies.Follow* tests).
+                if (_programScene.Length == 0) return Task.FromResult(new NativeGraphicsOperationResult { Reason = "graphics-group-no-program-scene" });
+                var followGroup = input.GetProperty("slotGroup").GetString();
+                bool Follows(NativeGraphicsInstance i) => i.FollowScene && (i.SceneIds.Count > 0 ? i.SceneIds.Contains(_programScene) : !i.ExceptSceneIds.Contains(_programScene));
+                _state = _state with { Instances = [.. _state.Instances.Select(i => i.SlotGroup != followGroup ? i : Follows(i) ? (i.ProgramRevision > 0 ? i : Shown(i)) : i with { Visibility = "hidden", ProgramRevision = 0 })] };
+                return Task.FromResult(Ok("", 0, "graphics-group-followed"));
             }
             case "graphics.group.trigger": {
                 var show = input.GetProperty("action").GetString() == "show"; var group = input.GetProperty("slotGroup").GetString();
@@ -134,6 +150,9 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         }
         return Task.FromResult(Ok(id, 1));
     }
+
+    private string _programScene = "";
+    private static string[] Strings(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().Select(x => x.GetString()!).ToArray() : [];
 
     private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> Build(params GraphicsPlaylistRow[] rows)
     {
@@ -1618,5 +1637,107 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.Equal(PlateId("Bo"), guarded.GetProperty("instanceId").GetString());
         Assert.Equal("Bo Li", guarded.GetProperty("fields").GetProperty("name").GetString());
         Assert.False(guarded.GetProperty("fields").TryGetProperty("title", out _));                   // the compact design has no title variable
+    }
+
+    // ---- Owner defect 2026-12-02 (coordinator ruling 2): a Name people on screen change for the Program scene takes effect at once ----
+    private static GraphicsPlaylistRow ExceptRow(params string[] scenes) =>
+        Row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = scenes.Select(s => new GraphicsSceneTie(s, s)).ToArray() } };
+    private static GraphicsPlaylistRow TitleRow() => new() { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Title", TemplateId = Full, TemplateVersion = 1 };
+
+    [Fact] public async Task NamesTurnedOnForTheProgramSceneReachTheCoreAtOnceTiesFirstThenOneFollow()
+    {
+        SetSources("Ada", "Bo");
+        var before = ExceptRow("custom-wall");
+        var (library, service) = await Build(before);
+        service.CurrentSceneIds = () => ["custom-wall"];
+        service.ObserveTileNames([Person("Ada", 1), Person("Bo", 2)]);
+        _programScene = "custom-wall";
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(2, _state.Instances.Count);
+        Assert.All(_state.Instances, i => Assert.Equal(0, i.ProgramRevision)); // excepted: the cut into the wall named nobody
+        Clear();
+        var after = ExceptRow();
+        Assert.True(await library.SavePlaylistAsync([after]), library.Status);
+        var result = await service.ApplyTileNamesTiesToProgramAsync(before, after, "custom-wall");
+        Assert.NotNull(result);
+        Assert.True(result!.Accepted, result.Reason);
+        Assert.Equal("Names are on Program now.", result.Reason);
+        var commands = Commands;
+        var follow = Array.FindIndex(commands, c => c.Action == "graphics.group.trigger");
+        Assert.True(follow >= 0, "no group follow was sent");
+        Assert.Equal(("tile-names", "follow"), (commands[follow].Body.GetProperty("slotGroup").GetString(), commands[follow].Body.GetProperty("action").GetString()));
+        Assert.False(commands[follow].Body.TryGetProperty("excludeIds", out _));
+        // The new ties reached every plate before the follow.
+        var tieUpdates = commands.Take(follow).Where(c => c.Action == "graphics.instance.update" && c.Body.TryGetProperty("exceptSceneIds", out _)).ToArray();
+        Assert.Equal(2, tieUpdates.Length);
+        Assert.All(tieUpdates, c => Assert.Equal(0, c.Body.GetProperty("exceptSceneIds").GetArrayLength()));
+        Assert.Single(commands, c => c.Action == "graphics.group.trigger");
+        Assert.All(_state.Instances, i => Assert.True(i.ProgramRevision > 0));
+    }
+
+    [Fact] public async Task NamesTurnedOffForTheProgramSceneLeaveAtOnce()
+    {
+        SetSources("Ada");
+        var before = ExceptRow();
+        var (library, service) = await Build(before);
+        service.CurrentSceneIds = () => ["intro"];
+        service.ObserveTileNames([Person("Ada", 1)]);
+        _programScene = "intro";
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Clear();
+        var after = ExceptRow("intro");
+        Assert.True(await library.SavePlaylistAsync([after]), library.Status);
+        var result = await service.ApplyTileNamesTiesToProgramAsync(before, after, "intro");
+        Assert.True(result!.Accepted, result.Reason);
+        Assert.Equal("Names leave Program now.", result.Reason);
+        Assert.Single(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task ATieChangeForAnotherSceneKeepsEnterAtCut()
+    {
+        SetSources("Ada");
+        var before = ExceptRow();
+        var (library, service) = await Build(before);
+        service.ObserveTileNames([Person("Ada", 1)]);
+        _programScene = "intro";
+        var after = ExceptRow("custom-wall");
+        Assert.True(await library.SavePlaylistAsync([after]), library.Status);
+        Clear();
+        Assert.Null(await service.ApplyTileNamesTiesToProgramAsync(before, after, "intro"));
+        Assert.Null(await service.ApplyTileNamesTiesToProgramAsync(before, after, ""));
+        Assert.Empty(Of("graphics.group.trigger"));
+    }
+
+    [Fact] public async Task ARowCreatedByTheSwitchOnTheProgramSceneGetsItsPlatesAndTheFollow()
+    {
+        SetSources("Ada");
+        var (library, service) = await Build(TitleRow());
+        _programScene = "intro";
+        var after = ExceptRow();
+        Assert.True(await library.SavePlaylistAsync([TitleRow(), after]), library.Status);
+        service.ObserveTileNames([Person("Ada", 1)]);
+        Clear();
+        var result = await service.ApplyTileNamesTiesToProgramAsync(null, after, "intro");
+        Assert.True(result!.Accepted, result.Reason);
+        var commands = Commands;
+        var created = Array.FindIndex(commands, c => c.Action == "graphics.instance.create" && c.Body.GetProperty("slotGroup").GetString() == "tile-names");
+        var follow = Array.FindIndex(commands, c => c.Action == "graphics.group.trigger");
+        Assert.True(created >= 0 && follow > created, $"create at {created}, follow at {follow}");
+        Assert.True(_state.Instances.Single(i => i.SlotGroup == "tile-names").ProgramRevision > 0);
+    }
+
+    [Fact] public async Task ARefusedFollowIsLoudAndSaysItAppliesAtTheNextCut()
+    {
+        SetSources("Ada");
+        var before = ExceptRow("intro");
+        var (library, service) = await Build(before);
+        service.ObserveTileNames([Person("Ada", 1)]);
+        _programScene = ""; // the fake core has no Program scene yet
+        var after = ExceptRow();
+        Assert.True(await library.SavePlaylistAsync([after]), library.Status);
+        var result = await service.ApplyTileNamesTiesToProgramAsync(before, after, "intro");
+        Assert.False(result!.Accepted);
+        Assert.StartsWith("Program did not follow the change at once (", result.Reason);
+        Assert.EndsWith("it applies at the next cut.", result.Reason);
     }
 }

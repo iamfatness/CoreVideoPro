@@ -838,7 +838,7 @@
           "Name": "request",
           "Type": "string",
           "Required": true,
-          "Description": "Versioned JSON graphics request with slotGroup and action (show, hide, or hold: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart; refused outside the scenes of the group)"
+          "Description": "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group\u0027s scene ties to the scene on Program now, as the console does after a Name people on screen change for that scene)"
         }
       ]
     },

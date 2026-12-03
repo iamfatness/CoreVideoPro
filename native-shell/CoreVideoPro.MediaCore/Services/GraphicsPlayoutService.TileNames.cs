@@ -197,6 +197,29 @@ public sealed partial class GraphicsPlayoutService
         return result;
     }
 
+    /// <summary>Owner defect 2026-12-02 (coordinator ruling 2): an operator's change to "Name people on screen" (the Tile names row's scene
+    /// ties) for the scene on Program takes effect at once. Null when the change does not alter whether a cut into
+    /// <paramref name="programSceneId"/> enters the row (every other scene keeps the core's "enter at cut" rule). Otherwise the new ties (and
+    /// any plates the row now needs) reach the core first (<see cref="ArmTiedRowsAsync"/>), then ONE <c>graphics.group.trigger follow</c> has
+    /// the core apply them to Program now by the cut's own rules: plates enter unless the operator's Hide holds them down, or leave with their
+    /// own exit. Never called for the solo names upgrade (not an operator change).</summary>
+    public async Task<NativeGraphicsOperationResult?> ApplyTileNamesTiesToProgramAsync(GraphicsPlaylistRow? before, GraphicsPlaylistRow? after, string? programSceneId,
+        CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrEmpty(programSceneId) || after is not { Kind: GraphicsPlaylistRow.TileNames } row) return null;
+        var on = GraphicsSceneTieRules.EntersOn(after, programSceneId);
+        if (GraphicsSceneTieRules.EntersOn(before, programSceneId) == on) return null;
+        var armed = await ArmTiedRowsAsync(cancellation);
+        var followed = await Run(async () =>
+        {
+            _epoch = Available().CoreEpoch;
+            return await Send("graphics.group.trigger", new() { ["slotGroup"] = row.Id, ["action"] = "follow" }, cancellation);
+        }, TileIds(row.Id));
+        if (!followed.Accepted) return followed with { Reason = "Program did not follow the change at once (" + GraphicsCoreReasons.Describe(followed.Reason) + "); it applies at the next cut." };
+        var note = armed.Accepted ? "" : " Some names could not be made ready: " + armed.Reason;
+        return followed with { Reason = (on ? "Names are on Program now." : "Names leave Program now.") + note };
+    }
+
     /// <summary>Hide: one <c>graphics.group.trigger hide</c>. Each plate plays its own pack exit.</summary>
     public Task<NativeGraphicsOperationResult> HideTileNamesAsync(string rowId, CancellationToken cancellation = default) =>
         Run(() => HideTileNames(rowId, cancellation), TileIds(rowId));

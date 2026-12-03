@@ -29,6 +29,11 @@ public static class GraphicsSceneTieRules
     public static bool Follows(GraphicsPlaylistRow row) =>
         row.SceneTies is { Mode: GraphicsSceneTies.Only } || row.SceneTies is { Mode: GraphicsSceneTies.Except } && row.Kind == GraphicsPlaylistRow.TileNames;
 
+    /// <summary>True when a cut into <paramref name="sceneId"/> enters the row (owner defect 2026-12-02): a follow row (<see cref="Follows"/>)
+    /// whose "Only in" list names the scene, or whose "All except" list does not. No row, or an untied row (manual Show only), is false.</summary>
+    public static bool EntersOn(GraphicsPlaylistRow? row, string sceneId) =>
+        row is { SceneTies: { } ties } && Follows(row) && (ties.Mode == GraphicsSceneTies.Only) == ties.Scenes.Any(s => s.SceneId == sceneId);
+
     /// <summary>The core's bound on <c>tieOrder</c> (GraphicsSceneTies.h kMaxTieOrder).</summary>
     public const int MaxTieOrder = 65535;
 

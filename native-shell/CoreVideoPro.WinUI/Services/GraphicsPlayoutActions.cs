@@ -165,7 +165,11 @@ public static class GraphicsPlayoutActions
                 await studio.GraphicsLibrary.LoadAsync();
                 var rowId = Str(args, 0); var mode = Str(args, 1).Trim().ToLowerInvariant();
                 if (StudioControlSurface.TiesSetRefusal(playout.Row(rowId), mode, Str(args, 2), studio.GraphicsTieSceneNames, out var ties) is { } bad) return bad;
+                var tileBefore = playout.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
                 if (!await studio.GraphicsLibrary.SaveRowTiesAsync(rowId, ties)) return ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);
+                // Owner defect 2026-12-02: a Tile names tie change for the scene on Program takes effect at once (and is logged).
+                if (playout.Row(rowId)?.Kind == GraphicsPlaylistRow.TileNames && await studio.AfterTileNamesTiesEditAsync(tileBefore, "graphics.playlist.ties.set") is { Accepted: false } live)
+                    return ControlInvokeResult.Fail(live.Reason);
                 var armed = await playout.ArmTiedRowsAsync();
                 return StudioControlSurface.TiesArmReply(armed, rowId, playout.NotArmedRowIds().Select(id => (id, playout.Row(id)?.Name ?? id)).ToArray(),
                     playout.SavedRowArmFailure(rowId));

@@ -216,7 +216,7 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   if (!group || !action || body.get("instanceId") || body.get("expectedRevision"))
     return finish(requestId, false, "invalid-group-trigger");
   const auto& intent = action->asString();
-  if (intent != "show" && intent != "hide" && intent != "hold") return finish(requestId, false, "invalid-group-trigger");
+  if (intent != "show" && intent != "hide" && intent != "hold" && intent != "follow") return finish(requestId, false, "invalid-group-trigger");
   // "hold" (W6 Task 6.2 fix round 2): the shell re-asserts an operator Hide's group hold on a respawned core. It touches
   // no member and needs none (plates are re-created after it); excludeIds make no sense with it.
   const auto emptyResult = [&] { lastGroupResult_ = Json::Object{{"shown", Json::Array{}}, {"hidden", Json::Array{}}, {"refused", Json::Object{}}}; };
@@ -228,6 +228,10 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
     if (!holdGroup(group->asString())) return finish(requestId, false, "graphics-group-holds-full");
     emptyResult();
     return finish(requestId, true, "graphics-group-held");
+  }
+  if (intent == "follow") {
+    if (body.get("excludeIds")) return finish(requestId, false, "invalid-group-trigger");
+    return applyGroupFollow(requestId, group->asString());
   }
   // excludeIds: members a Show must not present (a hidden person's plate, even one still exiting: its exit finishes).
   std::set<std::string> excluded;
@@ -287,6 +291,76 @@ bool GraphicsInstances::applyGroupTrigger(const std::string& requestId, const Js
   if (intent == "hide") advanceAnimations();
   lastGroupResult_ = Json::Object{{"shown", std::move(shown)}, {"hidden", std::move(hidden)}, {"refused", std::move(refused)}};
   return finish(requestId, true, "graphics-group-triggered");
+}
+
+// Owner defect 2026-12-02 (coordinator ruling 2): the operator changed "Name people on screen" for the scene on Program, and the shell
+// sent the plates their new ties. Ties enter only at a cut (observeProgramScene), so this applies them to Program now, member by member,
+// with the cut's own rules (planCut): a member whose ties follow the Program scene and is not up enters as a scene entry (showByScene, so
+// automation never evicts it), unless it is held down by the operator's Hide (tieHiddenUntilEntry or the group hold), which it keeps; a
+// member whose ties no longer follow the Program scene and is up plays its own exit, and its hold ends (leaving a row's scenes ends it, as a
+// cut away does). A member already up and still following is left alone: no replayed entrance. Slot arbitration and step-aside are the
+// Show's own (show(): claimSlot, stepsAsideFor at draw). No scene is loaded yet: refused, nothing changes. Other scenes keep "enter at cut".
+bool GraphicsInstances::applyGroupFollow(const std::string& requestId, const std::string& group) {
+  if (programSceneId_.empty() || programSceneId_ == "unloaded") return finish(requestId, false, "graphics-group-no-program-scene");
+  std::vector<Instance*> members;
+  for (auto& [_, instance] : instances_) if (instance.slotGroup == group) members.push_back(&instance);
+  std::stable_sort(members.begin(), members.end(), [](const Instance* a, const Instance* b) { return a->rackOrder < b->rackOrder; });
+  const auto now = monotonicMs_();
+  const auto follows = [&](const Instance& instance) { return instance.ties.followScene && instance.ties.follows(programSceneId_); };
+  // The group hold ends when the group's scenes no longer include Program (judged on a member's new ties, as applyCut judges a cut).
+  if (const auto ties = memberTies(group); ties && !ties->follows(programSceneId_)) groupHolds_.erase(group);
+  Json::Array shown, hidden, held;
+  Json::Object refused;
+  struct EntryScope {
+    bool& flag;
+    explicit EntryScope(bool& value) : flag(value) { flag = true; }
+    ~EntryScope() { flag = false; }
+  } scope(sceneEntryApplying_);
+  for (auto* member : members) {
+    auto& instance = *member;
+    const bool leaving = instance.program && instance.suspendedBy.empty() && !instance.showPending &&
+        instance.slotWaitFor.empty() && motionPhase(instance, now) == "exiting";
+    const bool present = (instance.program || instance.showPending || !instance.slotWaitFor.empty()) && !leaving;
+    if (!follows(instance)) {
+      instance.tieHiddenUntilEntry = false;
+      if (present) {
+        hideForScene(instance);
+        hidden.emplace_back(instance.id);
+      }
+      continue;
+    }
+    if (present) continue;
+    if (heldDown(instance)) {
+      held.emplace_back(instance.id);
+      continue;
+    }
+    std::string refusal;
+    if (instance.draft->binding && !sources_->contains(*instance.draft->binding)) refusal = "source-identity-changed";
+    else if (!instance.draft->fieldsReady) refusal = "required-field-empty";
+    else if (instance.preparation == "failed") refusal = "graphics-preparation-failed";
+    if (!refusal.empty()) {
+      instance.tieRefusal = refusal;
+      refused[instance.id] = std::move(refusal);
+      continue;
+    }
+    if (instance.readyRevision == instance.draft->number) {
+      if (!show(instance)) {
+        instance.tieRefusal = instance.slotRefusal;
+        refused[instance.id] = instance.slotRefusal;
+        continue;
+      }
+    } else {
+      // Not prepared yet: enters when its draft is ready (observe -> show), as a cut's entry does.
+      stampShowRequest(instance);
+      instance.showPending = true;
+      instance.tieRefusal.clear();
+    }
+    shown.emplace_back(instance.id);
+  }
+  advanceAnimations();
+  lastGroupResult_ = Json::Object{{"shown", std::move(shown)}, {"hidden", std::move(hidden)}, {"refused", std::move(refused)},
+                                  {"heldDown", std::move(held)}};
+  return finish(requestId, true, "graphics-group-followed");
 }
 
 }  // namespace corevideo::graphics

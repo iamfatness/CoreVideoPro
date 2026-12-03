@@ -82,7 +82,8 @@ internal sealed class GraphicsRailShotBehavior
     };
 
     public static string NamesRowLabel(bool rowUp) => rowUp ? "Hide names" : "Show names";
-    public static string NamesNote(string sceneName) => $"Changes apply from the next cut into {sceneName}.";
+    /// <summary>Owner defect 2026-12-02: the switch acts on the scene on Program, and a change there takes effect at once.</summary>
+    public static string NamesNote(string sceneName) => $"Changes apply to {sceneName} on Program at once.";
 
     /// <summary>The person's line: the last refusal, else their name state in words (never claims a plate that is not drawn).</summary>
     public static string StateLine(GraphicsShotPerson person, string notice = "") => notice.Length > 0 ? notice : GraphicsShotPeople.StateText(person);

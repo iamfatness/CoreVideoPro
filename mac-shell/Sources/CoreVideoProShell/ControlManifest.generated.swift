@@ -295,7 +295,7 @@ enum ControlManifestGenerated {
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.group.trigger", title: "Show or hide a graphics slot group", description: "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.", params: [
-                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show, hide, or hold: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart; refused outside the scenes of the group)"),
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Name people on screen change for that scene)"),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(

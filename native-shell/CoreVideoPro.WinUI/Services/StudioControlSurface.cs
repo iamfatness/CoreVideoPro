@@ -211,11 +211,15 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     tcs.TrySetResult(ControlInvokeResult.Fail("Control surface is shutting down."));
                     return;
                 }
-                tcs.TrySetResult(await DispatchAsync(actionId, args).ConfigureAwait(true));
+                var result = await DispatchAsync(actionId, args).ConfigureAwait(true);
+                LogGraphicsPress(actionId, args, result);
+                tcs.TrySetResult(result);
             }
             catch (Exception ex)
             {
-                tcs.TrySetResult(ControlInvokeResult.Fail(ex.Message));
+                var failed = ControlInvokeResult.Fail(ex.Message);
+                LogGraphicsPress(actionId, args, failed);
+                tcs.TrySetResult(failed);
             }
         }
 
@@ -229,6 +233,20 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         }
 
         return tcs.Task;
+    }
+
+    /// <summary>Owner defect 2026-12-02 (ruling 3): one launch.log line per graphics show / hide / step press, whatever sent it (rail, F-key,
+    /// Companion, HTTP): the row and its kind, the scene on Program, and the result or the refusal. Runs on the UI thread after the press.</summary>
+    private void LogGraphicsPress(string actionId, IReadOnlyList<object?> args, ControlInvokeResult result)
+    {
+        if (!GraphicsOperatorLog.IsPress(actionId)) return;
+        try
+        {
+            var instanceId = actionId == "graphics.playOut" ? PlayOutInstanceId(args) : "";
+            var rowId = instanceId.Length > 0 ? _vm.GraphicsPlayout.RowOf(instanceId)?.Id ?? instanceId : actionId == "graphics.playOutAll" || actionId == GraphicsPlayoutActions.ShowNext ? "" : Str(args, 0);
+            if (GraphicsOperatorLog.Press(actionId, args, rowId, rowId.Length > 0 ? _vm.GraphicsPlayout.Row(rowId)?.Kind : null, _vm.ActiveSceneId, result) is { } line) LaunchLog.Write(line);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write("graphics: press log failed: " + ex.Message); }
     }
 
     // Runs ON the UI thread. Maps a stable action id onto the concrete VM command/property.
@@ -577,7 +595,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var rowId = Str(args, 0); var mode = Str(args, 1).Trim().ToLowerInvariant();
                 var row = _vm.GraphicsPlayout.Row(rowId);
                 if (TiesSetRefusal(row, mode, Str(args, 2), names, out var ties) is { } badTies) return badTies;
+                var tileBefore = _vm.GraphicsPlayout.Playlist.FirstOrDefault(r => r.Kind == TileNamesKind);
                 if (!await _vm.GraphicsLibrary.SaveRowTiesAsync(rowId, ties).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+                // Owner defect 2026-12-02: a Tile names tie change for the scene on Program takes effect at once (and is logged).
+                if (row?.Kind == TileNamesKind && await _vm.AfterTileNamesTiesEditAsync(tileBefore, "graphics.playlist.ties.set").ConfigureAwait(true) is { Accepted: false } live)
+                    return ControlInvokeResult.Fail(live.Reason);
                 // Arm the core with the saved ties. Program is unchanged; the ties apply from the next cut.
                 var armed = await _vm.GraphicsPlayout.ArmTiedRowsAsync().ConfigureAwait(true);
                 return TiesArmReply(armed, rowId, _vm.GraphicsPlayout.NotArmedRowIds().Select(id => (id, _vm.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray(),

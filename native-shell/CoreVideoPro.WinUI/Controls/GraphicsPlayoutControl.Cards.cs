@@ -337,7 +337,15 @@ public sealed partial class GraphicsPlayoutControl
     private async Task<string?> SaveTiesAsync(string rowId, GraphicsSceneTies? ties)
     {
         if (_attached is not { } studio) return "The show is not available.";
+        var tileBefore = studio.GraphicsPlayout.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
         if (!await studio.GraphicsLibrary.SaveRowTiesAsync(rowId, ties)) return studio.GraphicsLibrary.Status;
+        // Owner defect 2026-12-02: a Tile names tie change for the scene on Program takes effect at once (and is logged); a refusal is shown.
+        if (studio.GraphicsPlayout.Row(rowId)?.Kind == GraphicsPlaylistRow.TileNames && await studio.AfterTileNamesTiesEditAsync(tileBefore, "Manage scene ties") is { } live)
+        {
+            _status.Text = live.Reason;
+            Refresh();
+            return null;
+        }
         var armed = await studio.GraphicsPlayout.ArmTiedRowsAsync();
         var reply = StudioControlSurface.TiesArmReply(armed, rowId, studio.GraphicsPlayout.NotArmedRowIds().Select(id => (id, studio.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray(),
             studio.GraphicsPlayout.SavedRowArmFailure(rowId));

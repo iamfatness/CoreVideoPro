@@ -310,6 +310,9 @@ class GraphicsInstances {
   static bool tileArmed(const Instance&);
   // graphics-group-trigger: show or hide every member of a Tile names group.
   bool applyGroupTrigger(const std::string& requestId, const rpc::Json& body);
+  // Owner defect 2026-12-02: graphics-group-trigger {action:"follow"}, the group's scene ties applied to the scene on Program now
+  // (a Name people on screen change for that scene), by the cut's own rules. GraphicsInstancesTileNames.cpp.
+  bool applyGroupFollow(const std::string& requestId, const std::string& group);
   // The canvas rect layer() gives a revision (its prepared size). Allocation-free.
   static modules::CompositorLayerRect revisionRect(const Revision&, int width, int height);
   bool finish(const std::string& requestId, bool accepted, const std::string& reason);

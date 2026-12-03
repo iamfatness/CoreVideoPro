@@ -1582,3 +1582,106 @@ TEST(GraphicsSceneTies, AnOperatorPendingShowIsStillDroppedByAnEdit) {
       {{"target", "cue"}, {"fields", Json::Object{{"name", "Other"}}}, {"expectedRevision", rev(state, "g")}}))) << reason(state);
   EXPECT_FALSE(rowFor(state, "g").get("showPending")->asBool());
 }
+
+// ---- Owner defect 2026-12-02: a Tile names tie change for the scene on Program takes effect at once ----
+// The shell sends graphics-group-trigger {action:"follow"} after the new ties reached the plates: every member is judged against the scene
+// on Program now, by the cut's own rules (enter when it follows and is not up, unless held down; exit when it no longer follows). Other
+// scenes keep "enter at cut".
+namespace {
+bool createPlateTie(GraphicsInstances& state, const std::string& id, std::vector<std::string> except) {
+  auto body = baseBody(id, "tile-names");
+  body["slotGroup"] = "names"; body["scope"] = "global"; body["followScene"] = true;
+  if (!except.empty()) body["exceptSceneIds"] = strings(except);
+  return createWith(state, id, std::move(body));
+}
+Json groupFor(const std::string& action) {
+  static int sequence = 0;
+  return Json::Object{{"type", "graphics-group-trigger"}, {"graphics", Json::Object{
+      {"schemaVersion", 1}, {"requestId", "follow-request-" + std::to_string(++sequence)}, {"clientId", "test-client"},
+      {"coreEpoch", "test-core"}, {"slotGroup", "names"}, {"action", action}}}};
+}
+const Json& lastOf(const GraphicsInstances& state) { return *state.snapshot().get("lastResult"); }
+bool exceptAll(GraphicsInstances& state, const std::string& id, std::vector<std::string> except) {
+  Json::Object tie{{"scope", "global"}, {"followScene", true}};
+  tie["exceptSceneIds"] = strings(except);
+  return tieUpdate(state, id, std::move(tie));
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, FollowEntersPlatesWhenNamesTurnOnForTheProgramScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createPlateTie(state, "p1", {"wall"}));
+  ASSERT_TRUE(createPlateTie(state, "p2", {"wall"}));
+  cut(state, "intro"); cut(state, "wall");  // the owner's cut into the excepted wall: no names
+  ASSERT_EQ("hidden", visibility(state, "p1"));
+  // Names on for the wall: the ties alone still change nothing (the cut rule) ...
+  ASSERT_TRUE(exceptAll(state, "p1", {})) << reason(state);
+  ASSERT_TRUE(exceptAll(state, "p2", {})) << reason(state);
+  EXPECT_EQ("hidden", visibility(state, "p1"));
+  // ... and the follow applies them to the scene on Program now, with no cut.
+  ASSERT_TRUE(state.apply(groupFor("follow"))) << reason(state);
+  EXPECT_EQ("graphics-group-followed", reason(state));
+  EXPECT_EQ((Ids{"p1", "p2"}), ids(lastOf(state).get("shown")));
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "p1"));
+  EXPECT_EQ("on-air", visibility(state, "p2"));
+  EXPECT_EQ("wall", sceneTies(state)->getString("programSceneId"));
+  EXPECT_EQ(1., lastCut(state)->getNumber("sequence")) << "no cut was made";
+}
+
+TEST(GraphicsSceneTies, FollowExitsPlatesWhenNamesTurnOffForTheProgramScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createPlateTie(state, "p1", {}));
+  cut(state, "intro"); cut(state, "wall"); drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "p1"));
+  ASSERT_TRUE(exceptAll(state, "p1", {"wall"})) << reason(state);
+  EXPECT_EQ("on-air", visibility(state, "p1"));
+  ASSERT_TRUE(state.apply(groupFor("follow"))) << reason(state);
+  EXPECT_EQ(Ids{"p1"}, ids(lastOf(state).get("hidden")));
+  EXPECT_EQ("exiting", visibility(state, "p1"));
+  now = 250; state.observe({});
+  EXPECT_EQ("hidden", visibility(state, "p1"));
+  EXPECT_EQ("", rowFor(state, "p1").getString("tieHold"));
+  // Back on: they enter again at once.
+  ASSERT_TRUE(exceptAll(state, "p1", {})) << reason(state);
+  ASSERT_TRUE(state.apply(groupFor("follow"))) << reason(state);
+  drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "p1"));
+}
+
+TEST(GraphicsSceneTies, FollowKeepsTheOperatorsHideHold) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createPlateTie(state, "p1", {}));
+  cut(state, "intro"); cut(state, "wall"); drawProgram(state);
+  ASSERT_TRUE(state.apply(groupFor("hide"))) << reason(state);  // the operator's Hide inside the row's scenes: held down
+  now = 250; state.observe({});
+  ASSERT_EQ("hidden", visibility(state, "p1"));
+  ASSERT_TRUE(state.apply(groupFor("follow"))) << reason(state);
+  EXPECT_EQ(Ids{"p1"}, ids(lastOf(state).get("heldDown")));
+  EXPECT_EQ(Ids{}, ids(lastOf(state).get("shown")));
+  EXPECT_EQ("hidden", visibility(state, "p1"));
+  EXPECT_EQ("hidden-until-entry", rowFor(state, "p1").getString("tieHold"));
+}
+
+TEST(GraphicsSceneTies, FollowLeavesAnOnAirPlateAloneAndNeedsAProgramScene) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createPlateTie(state, "p1", {}));
+  EXPECT_FALSE(state.apply(groupFor("follow")));
+  EXPECT_EQ("graphics-group-no-program-scene", reason(state));
+  cut(state, "intro"); cut(state, "wall"); drawProgram(state);
+  const auto program = rowFor(state, "p1").getNumber("programRevision");
+  const auto firstDraw = rowFor(state, "p1").getNumber("firstDrawSubmittedFrame");
+  ASSERT_TRUE(state.apply(groupFor("follow"))) << reason(state);
+  EXPECT_EQ(Ids{}, ids(lastOf(state).get("shown")));
+  EXPECT_EQ(Ids{}, ids(lastOf(state).get("hidden")));
+  EXPECT_EQ(program, rowFor(state, "p1").getNumber("programRevision"));
+  EXPECT_EQ(firstDraw, rowFor(state, "p1").getNumber("firstDrawSubmittedFrame")) << "no replayed entrance";
+  // excludeIds make no sense with a follow.
+  auto body = groupFor("follow").get("graphics")->asObject(); body["excludeIds"] = Json::Array{"p1"};
+  EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
+  EXPECT_EQ("invalid-group-trigger", reason(state));
+}

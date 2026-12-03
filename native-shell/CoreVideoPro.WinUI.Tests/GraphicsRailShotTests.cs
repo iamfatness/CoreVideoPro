@@ -77,7 +77,7 @@ public sealed class GraphicsRailShotTests
         Assert.Equal("steps aside for Headline", GraphicsRailShotBehavior.StateLine(Person("a", tileState: "lower-third", aside: "Headline")));
         Assert.Equal(GraphicsOperateWords.TileTooSmall, GraphicsRailShotBehavior.StateLine(Person("a", tileState: "too-small")));
         Assert.Equal(GraphicsShotPeople.NameOnTile, GraphicsRailShotBehavior.StateLine(Person("a")));
-        Assert.Equal("Changes apply from the next cut into Interview.", GraphicsRailShotBehavior.NamesNote("Interview"));
+        Assert.Equal("Changes apply to Interview on Program at once.", GraphicsRailShotBehavior.NamesNote("Interview")); // owner defect 2026-12-02: live
     }
 
     [Fact]
