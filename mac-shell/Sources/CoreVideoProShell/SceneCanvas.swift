@@ -49,8 +49,8 @@ struct ScenesPane: View {
                     Divider()
                     Button("Duplicate") { model.duplicateScene(sceneId) }
                         .disabled(sceneId.isEmpty)
-                    Button("Delete") { model.deleteScene(sceneId) }
-                        .disabled(sceneId.isEmpty)
+                    Button("Delete") { model.requestSceneRemove(sceneId) }
+                    .disabled(sceneId.isEmpty)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()

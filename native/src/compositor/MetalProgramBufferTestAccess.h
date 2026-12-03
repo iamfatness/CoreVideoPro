@@ -65,6 +65,8 @@ class MetalProgramBufferTestAccess {
   // Process-wide: successful MetalProgramBuffer::create calls.
   static std::uint64_t buffersCreated();
   static std::vector<std::string> logLines(MetalProgramBuffer&);
+  // Host sleeps this buffer's detector has fired for (delivery loop or beginStop).
+  static std::uint64_t hostSleepsObserved(MetalProgramBuffer&);
   static std::thread::id lastLogThread(MetalProgramBuffer&);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
   // null for another compositor, with the gate off, or after a failed prepare.
@@ -80,6 +82,10 @@ class MetalProgramBufferTestAccess {
   // being the older (true) or newer (false) generation of the two.
   static void addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,
                                        const modules::ProgramBufferDiagnostics& from, bool fromIsOlder);
+  // Task 5, implemented in MetalCompositorAdapter.mm: wake lateness of every
+  // generation merged (what the diagnostics publish), and of the retired ones only.
+  static core::WakeLatenessStats wakeLatenessOf(modules::ICompositor&);
+  static core::WakeLatenessStats retiredWakeLatenessOf(modules::ICompositor&);
 };
 
 }  // namespace corevideo::compositor
