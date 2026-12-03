@@ -401,3 +401,14 @@ struct AutoAssignInputsToggle: View {
             .accessibilityLabel("Fill free inputs when participants join")
     }
 }
+
+extension AutomationExtrasState {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AutomationExtrasState()
+        lowerThirdsEnabled = c.lenient(.lowerThirdsEnabled, d.lowerThirdsEnabled)
+        preferScreenShare = c.lenient(.preferScreenShare, d.preferScreenShare)
+        panelParticipantThreshold = c.lenient(.panelParticipantThreshold, d.panelParticipantThreshold)
+    }
+}
