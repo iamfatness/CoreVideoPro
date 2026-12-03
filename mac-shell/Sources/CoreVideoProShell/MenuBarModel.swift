@@ -227,6 +227,25 @@ enum MenuBarModel {
                 .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
     }
 
+    /// C03: Scene > Cue Screen Share Scene, below the scene items. Installed with `performScreenShareCue`, so the
+    /// click goes through the same re-check as the strip button (cueScreenShareScene), never the bare `.sceneCue`
+    /// dispatch. Cues to PREVIEW, never a Take. No keyboard shortcut (C18 owns the key map).
+    @MainActor
+    static func screenShareCue(_ model: AppModel) -> [MenuItemModel] {
+        let title = "Cue Screen Share Scene"
+        let item: MenuItemModel
+        if let prompt = model.sharePrompt {
+            if let sceneId = prompt.sceneId {
+                item = prompt.canCue ? .on(title, .sceneCue(sceneId)) : .off(title, .sceneCue(sceneId), prompt.reason ?? "")
+            } else {
+                item = .off(title, nil, SharePrompt.addLayerTitle)
+            }
+        } else {
+            item = .off(title, nil, SharePrompt.nobodySharing)
+        }
+        return [.separator, item]
+    }
+
     /// The Mac's selected scene is the Preview scene; a one-up cue has no rail scene to act on. The rail menu's
     /// "Cue to Preview" is left out: for the scene already on Preview it could only ever be dimmed.
     @MainActor

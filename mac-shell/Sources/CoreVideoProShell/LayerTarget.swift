@@ -61,9 +61,12 @@ struct LayerResolution: Equatable {
 extension LayerTarget {
     /// Pure. `slotNumber` is the 1-based LAYER number (operator text says "Layer N"; inputs
     /// are "Input N"). Roles resolve to their holder only while the holder is on the roster;
-    /// nobody is substituted. No label ever ends in an empty part.
+    /// nobody is substituted. No label ever ends in an empty part. `holding`: the core reports
+    /// it is holding the last share picture for THIS layer's scene on Program
+    /// (sessionState.screenShare, AppModel.screenShareHoldsScene).
     static func resolve(_ target: LayerTarget, slotNumber: Int, slots: [ShowInputSlot],
-                        roster: [RosterParticipant], roles: [String: String]) -> LayerResolution {
+                        roster: [RosterParticipant], roles: [String: String],
+                        holding: Bool = false) -> LayerResolution {
         let layer = "Layer \(slotNumber)"
         switch target {
         case .role(let roleId):
@@ -86,10 +89,19 @@ extension LayerTarget {
                                    warning: "\(layer): \(roleLabel) is not assigned.",
                                    participantId: nil)
         case .screenShare:
-            // This version does not request screen shares yet: the route goes out blank, so
-            // nobody is named or bound, and the card says why in a plain sentence.
-            return LayerResolution(label: "Screen share",
-                                   warning: "\(layer): screen share is not available in this version yet.",
+            // The share route binds the SHARE, never a person: participantId stays nil in every
+            // state. The owner's hold is said, never hidden.
+            if holding {
+                return LayerResolution(label: "Screen share · held picture",
+                                       warning: "\(layer): screen share ended. Program is holding the last picture.",
+                                       participantId: nil)
+            }
+            if let sharer = roster.first(where: \.sharingScreen) {
+                return LayerResolution(label: "Screen share · \(sharer.name.isEmpty ? "unnamed guest" : sharer.name)",
+                                       warning: nil, participantId: nil)
+            }
+            return LayerResolution(label: "Screen share · nobody sharing",
+                                   warning: "\(layer): screen share is unavailable.",
                                    participantId: nil)
         case .slot(let id):
             guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {
@@ -112,6 +124,25 @@ extension LayerTarget {
             return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
         }
     }
+}
+
+/// The core's share hold as published in sessionState.screenShare
+/// (native/src/core/CoreStateCapture.cpp:820-826: holding, heldSceneId). Pure parse. An absent
+/// node is unknown (the last reading stands); a wrong-typed field is no hold: the shell never
+/// claims one the core did not report.
+struct ScreenShareHoldObservation: Equatable {
+    var holding = false
+    var heldSceneId = ""
+
+    /// nil when the node is absent: UNKNOWN, so the caller keeps its last reading (review round 1).
+    static func parse(_ snapshot: JSONObject) -> ScreenShareHoldObservation? {
+        guard let node = snapshot["screenShare"] as? JSONObject else { return nil }
+        return ScreenShareHoldObservation(holding: node["holding"] as? Bool ?? false,
+                                          heldSceneId: node["heldSceneId"] as? String ?? "")
+    }
+
+    /// Whether the core is holding the last share picture for `sceneId`.
+    func holds(_ sceneId: String) -> Bool { holding && !heldSceneId.isEmpty && heldSceneId == sceneId }
 }
 
 /// The layer row's source menu: Follow, Roles, Show inputs. Pure.
@@ -138,5 +169,63 @@ struct LayerSourceMenu {
                 Item(title: "Input \($0.id) · \($0.name)", target: .slot($0.id))
             }),
         ]
+    }
+}
+
+/// The readiness strip's sharing prompt (C03 Task 10). Pure: the strip and the Scene menu only
+/// render it. The button cues the share scene to PREVIEW; nothing here ever Takes.
+struct SharePrompt: Equatable {
+    let text: String
+    /// "Cue <the share scene's name>" (review round 1: never promise a scene it does not cue),
+    /// or the guidance when no scene shows a share.
+    let buttonTitle: String
+    /// The first rail scene with a screen-share layer, nil when there is none.
+    let sceneId: String?
+    /// False when there is no share scene, or it is already on Preview or Program.
+    let canCue: Bool
+    /// Why the button is dimmed while a share scene exists ("Already on Preview" / "Already on
+    /// Program", the rail's words); nil when it can cue or when the title is itself the guidance.
+    var reason: String? = nil
+
+    static let addLayerTitle = "Add a screen share layer in Scenes"
+    static let nobodySharing = "Nobody is sharing a screen."
+    static let sceneNoLongerShares = "That scene no longer shows a screen share."
+    static let onPreview = "Already on Preview"
+    static let onProgram = "Already on Program"
+
+    static func cueTitle(_ sceneName: String) -> String {
+        let name = sceneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Cue the screen share scene" : "Cue \(name)"
+    }
+
+    /// A scene whose routes carry a screen share: a non-Tiles scene (a Tiles scene sends no
+    /// routes) with a screen-share layer that is not a media layer.
+    static func showsShare(_ scene: SceneDef) -> Bool {
+        scene.tiles == nil && scene.layers.contains { $0.target == .screenShare && $0.mediaAssetId == nil }
+    }
+
+    /// nil when nobody shares. `scenes` in rail order.
+    static func decide(sharerName: String?, scenes: [SceneDef], programSceneId: String = "",
+                       previewSceneId: String = "") -> SharePrompt? {
+        guard let sharerName else { return nil }
+        let text = "\(sharerName) is sharing"
+        guard let scene = scenes.first(where: showsShare) else {
+            return SharePrompt(text: text, buttonTitle: addLayerTitle, sceneId: nil, canCue: false)
+        }
+        let reason = scene.id == previewSceneId ? onPreview : scene.id == programSceneId ? onProgram : nil
+        return SharePrompt(text: text, buttonTitle: cueTitle(scene.name), sceneId: scene.id,
+                           canCue: reason == nil, reason: reason)
+    }
+
+    /// Pure click re-check (strip button and menu item alike): the refusal, or nil to cue.
+    static func refusal(promisedSceneId: String?, sharing: Bool, scenes: [SceneDef],
+                        programSceneId: String, previewSceneId: String) -> String? {
+        guard sharing else { return nobodySharing }
+        guard let id = promisedSceneId, let scene = scenes.first(where: { $0.id == id }), showsShare(scene) else {
+            return sceneNoLongerShares
+        }
+        if id == previewSceneId { return onPreview }
+        if id == programSceneId { return onProgram }
+        return nil
     }
 }

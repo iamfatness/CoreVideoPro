@@ -29,6 +29,20 @@ enum MenuConfirmCopy {
     /// "Remove <source> from <scene>?" (new Mac sentence, owner to read before merge).
     static func sourceRemoveSentence(source: String, scene: String) -> String { "Remove \(source) from \(scene)?" }
 
+    /// "Remove the <layer> layer from <scene>?" (C03 review round 1 ruling): a share, role, slot or speaker layer is
+    /// named as the layer, so the confirm never reads like removing a guest from the show.
+    static func layerRemoveSentence(target: LayerTarget, scene: String) -> String {
+        let layer: String
+        switch target {
+        case .screenShare: layer = "screen share"
+        case .role(let id): layer = id.isEmpty ? "role" : ProductionRoles.label(id)
+        case .slot(let n): layer = "Input \(n)"
+        case .activeSpeaker: layer = "active speaker"
+        case .unsupported: layer = "unsupported"
+        }
+        return "Remove the \(layer) layer from \(scene)?"
+    }
+
     /// Pure: is this pending confirm no longer true of the show? (Its scene is gone, on air, or renamed.)
     static func isStale(_ pending: PendingConfirm, scenes: [(id: String, name: String)], programSceneId: String) -> Bool {
         guard case .sceneRemove(let id) = pending.action else { return false }
@@ -244,7 +258,9 @@ extension AppModel {
     /// fail closed when the event is unknown. A held key's repeats never fire Take, Fade to black or anything
     /// else that toggles on-air state. What a refusal shows is `MenuRefusalNotice`'s decision. An explicit
     /// `invocation` overrides the classification.
-    func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
+    /// `perform` replaces the default dispatch after the gate (C03: the share cue re-checks its own promise).
+    func performMenuBar(_ item: MenuItemModel, invocation: MenuInvocation? = nil,
+                        perform: ((MenuItemModel) -> Void)? = nil) {
         guard item.enabled, !item.isSeparator, let action = item.action else { return }
         let event = (currentMenuEventForTesting ?? MenuEventInfo.live)()
         let cls: MenuInvocationClass = invocation.map { $0 == .keyEquivalent ? .keyEquivalent : .selection }
@@ -261,7 +277,7 @@ extension AppModel {
             return
         }
         clearMenuRefusal()
-        performMenu(item, window: "main", origin: .menuBar)
+        if let perform { perform(item) } else { performMenu(item, window: "main", origin: .menuBar) }
     }
 
     /// The Scenes tab's Delete: the same Remove… item and the same in-window confirm as the rail. A refusal is
@@ -306,11 +322,15 @@ extension AppModel {
     /// The ONE function that names a layer: the canvas box, the layer card and the menu sentences all call it
     /// (the card's Text, SceneCanvas label(for:) and layerRemoval). A media layer reads its asset; every other target takes PR #1302's label
     /// (LayerTarget.resolve): "Input <n> · <name>", "Input <n> · not assigned", a role with its holder or
-    /// "not assigned", "Screen share", "Unsupported target", "Active speaker" (only a layer that follows the speaker).
+    /// "not assigned", "Screen share · <sharer>" / "· nobody sharing" / "· held picture", "Unsupported target",
+    /// "Active speaker" (only a layer that follows the speaker).
     func layerSourceName(_ layer: SceneLayer) -> String {
         if let asset = layer.mediaAssetId { return mediaAssets.first { $0.id == asset }?.name ?? asset }
+        // A screen-share layer on the scene the core holds a share picture for reads "held picture".
+        let owner = scenes.first { $0.layers.contains { $0.id == layer.id } }?.id
         return LayerTarget.resolve(layer.target, slotNumber: 0, slots: slots,
-                                   roster: roster, roles: productionRoles.byParticipant).label
+                                   roster: roster, roles: productionRoles.byParticipant,
+                                   holding: owner.map(screenShareHoldsScene) ?? false).label
     }
 
     /// The LOG form of a layer's source: ids only, never a display name (support bundles carry the log).
@@ -331,7 +351,12 @@ extension AppModel {
     func layerRemoval(sceneId: String, layerId: String) -> (index: Int, sentence: String)? {
         guard let scene = scenes.first(where: { $0.id == sceneId }),
               let index = scene.layers.firstIndex(where: { $0.id == layerId }) else { return nil }
-        return (index, MenuConfirmCopy.sourceRemoveSentence(source: layerSourceName(scene.layers[index]), scene: scene.name))
+        let layer = scene.layers[index]
+        // A media layer names its asset; every other layer is named as a LAYER, never a guest (C03 round 1).
+        if layer.mediaAssetId != nil {
+            return (index, MenuConfirmCopy.sourceRemoveSentence(source: layerSourceName(layer), scene: scene.name))
+        }
+        return (index, MenuConfirmCopy.layerRemoveSentence(target: layer.target, scene: scene.name))
     }
 
     func removeLayerSentence(sceneId: String, layerIndex: Int) -> String? {

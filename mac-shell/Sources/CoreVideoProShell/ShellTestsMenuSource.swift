@@ -257,11 +257,12 @@ extension ShellTests {
     @MainActor private static func testConfirmSentenceFollowsNames() {
         let (model, ids) = twoSlotlessModel()
         model.performMenu(removeItem(model, index: 0))
-        expectEqual(model.pendingConfirm?.sentence, "Remove Input 2 · Camera A from Intro?", "asked")
+        // C03 review round 1 ruling: a Remove sentence names the LAYER, never reads as removing a guest.
+        expectEqual(model.pendingConfirm?.sentence, "Remove the Input 2 layer from Intro?", "asked")
         model.setSlotName(slotId: 2, "Cam")
-        expectEqual(model.pendingConfirm?.sentence, "Remove Input 2 · Cam from Intro?", "a rename refreshes the sentence")
+        expectEqual(model.pendingConfirm?.sentence, "Remove the Input 2 layer from Intro?", "a slot rename does not change the layer's name")
         _ = model.renameScene("s1", to: "Opener")
-        expectEqual(model.pendingConfirm?.sentence, "Remove Input 2 · Cam from Opener?", "so does a scene rename")
+        expectEqual(model.pendingConfirm?.sentence, "Remove the Input 2 layer from Opener?", "a scene rename refreshes the sentence")
         model.confirmPending()
         expectEqual(model.scenes[0].layers.map(\.id), [ids[1], ids[2]], "Confirm removes the targeted layer")
     }
@@ -368,10 +369,10 @@ extension ShellTests {
         let role = LayerTarget.resolve(.role("host"), slotNumber: 1, slots: model.slots, roster: model.roster,
                                        roles: model.productionRoles.byParticipant).label
         expect(role.contains("not assigned"), "fixture: the role has no holder (\(role))")
-        expectEqual(sentence("a"), "Remove \(role) from Intro?", "role layer")
-        expectEqual(sentence("b"), "Remove Screen share from Intro?", "screen-share layer")
-        expectEqual(sentence("c"), "Remove Unsupported target \u{00B7} hologram from Intro?", "unsupported layer")
-        expectEqual(sentence("d"), "Remove Active speaker from Intro?", "an active-speaker layer")
+        expectEqual(sentence("a"), "Remove the Host layer from Intro?", "role layer (C03 round 1: the layer, not the holder)")
+        expectEqual(sentence("b"), "Remove the screen share layer from Intro?", "screen-share layer (C03 round 1)")
+        expectEqual(sentence("c"), "Remove the unsupported layer from Intro?", "unsupported layer (C03 round 1)")
+        expectEqual(sentence("d"), "Remove the active speaker layer from Intro?", "an active-speaker layer (C03 round 1)")
         for id in ["a", "b", "c"] { expect(!sentence(id).contains("Active speaker"), "layer \(id) is never the active speaker") }
     }
 
@@ -445,10 +446,13 @@ extension ShellTests {
         let card = functionBody(named: "var fullCard: some View {", in: "SceneCanvas.swift") ?? ""
         expect(card.contains("Text(model.layerSourceName(layer))") && !card.contains("resolution.label"), "the card Text uses layerSourceName")
         expect(!(sourceFile("SceneCanvas.swift") ?? "").contains("targetLabel"), "the wrapper is gone")
-        for (id, expected) in [("m", "Bug"), ("r", "Host \u{00B7} Dana"), ("s", "Input 2 \u{00B7} Dana")] {
+        // C03 review round 1: the card and canvas keep layerSourceName; the Remove sentence names the layer.
+        for (id, expected, remove) in [("m", "Bug", "Remove Bug from Intro?"),
+                                       ("r", "Host \u{00B7} Dana", "Remove the Host layer from Intro?"),
+                                       ("s", "Input 2 \u{00B7} Dana", "Remove the Input 2 layer from Intro?")] {
             let layer = model.scenes[0].layers.first { $0.id == id }!
             expectEqual(model.layerSourceName(layer), expected, "\(id): the name")
-            expectEqual(model.layerRemoval(sceneId: "s1", layerId: id)?.sentence, "Remove \(expected) from Intro?", "\(id): Remove sentence")
+            expectEqual(model.layerRemoval(sceneId: "s1", layerId: id)?.sentence, remove, "\(id): Remove sentence")
         }
     }
 }

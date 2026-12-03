@@ -21,6 +21,7 @@ struct ConsoleCommands: Commands {
         }
         CommandMenu("Scene") {
             MenuItemsView(items: MenuBarModel.scene(model)) { model.performMenuBar($0) }
+            MenuItemsView(items: MenuBarModel.screenShareCue(model)) { model.performScreenShareCue($0) }
         }
     }
 }
