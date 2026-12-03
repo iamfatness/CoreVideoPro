@@ -855,4 +855,54 @@ TEST(MetalProgramBuffer, HostSleepSlotsAreUnderrunsNamedHostSleepAndLoggedOnce) 
   rig.buffer->stop();
 }
 
+// MEASUREMENT HARNESS (run by hand, engine-free): the real buffer on the
+// production Mach waiter (makeProgramDeliveryWaiter), a 60 Hz render loop that
+// derives its production slot from steady_clock like the core's render loop
+// (so after a host sleep it resumes at the current slot), and a consumer that
+// drains and polls diagnostics once a second (which emits any host-sleep line).
+// COREVIDEO_SLEEP_HARNESS_SECONDS sets the duration (default 60). Prints the
+// counters, the wake lateness and whether the time-constraint policy applied.
+TEST(MetalProgramBuffer, DISABLED_RealClockHarnessReport) {
+  Rig rig;
+  if (!makeRigWith(rig, 3, corevideo::compositor::makeProgramDeliveryWaiter())) return;
+  const char* raw = std::getenv("COREVIDEO_SLEEP_HARNESS_SECONDS");
+  const std::int64_t seconds = raw ? std::max<std::int64_t>(1, std::atoll(raw)) : 60;
+  const std::int64_t anchor = steadyNowNs() + 20'000'000;
+  const std::int64_t end = anchor + seconds * 1'000'000'000;
+  std::int64_t nextPoll = anchor + 1'000'000'000;
+  std::int64_t lastSlot = -1;
+  std::uint64_t committed = 0;
+  ProgramFrame f;
+  for (;;) {
+    const std::int64_t now = steadyNowNs();
+    if (now >= end) break;
+    const std::int64_t slot = now < anchor ? 0 : (now - anchor) * 60 / 1'000'000'000;
+    if (slot > lastSlot) {
+      if (commitSolid(rig, slot, anchor).has_value()) ++committed;
+      lastSlot = slot;
+    }
+    if (now >= nextPoll) {
+      while (rig.buffer->take(f, 0)) {}
+      (void)rig.buffer->diagnostics();
+      nextPoll = now + 1'000'000'000;
+    }
+    sleepUntilNs(productionTime(anchor, lastSlot + 1));
+  }
+  while (rig.buffer->take(f, 0)) {}
+  const auto d = rig.buffer->diagnostics();
+  const auto wake = rig.buffer->wakeLateness();
+  rig.buffer->stop();
+  std::printf("[harness] seconds=%lld committed=%llu delivered=%llu underruns=%llu hostSleep=%llu neverProduced=%llu "
+              "gpuLate=%llu realtimePolicyApplied=%d wakes=%llu early=%llu p50<=%lld ns p99<=%lld ns max=%lld ns\n",
+              static_cast<long long>(seconds), static_cast<unsigned long long>(committed),
+              static_cast<unsigned long long>(d.delivered), static_cast<unsigned long long>(d.underruns),
+              static_cast<unsigned long long>(d.missHostSleep), static_cast<unsigned long long>(d.missNeverProduced),
+              static_cast<unsigned long long>(d.missGpuLate), d.realtimePolicyApplied ? 1 : 0,
+              static_cast<unsigned long long>(wake.count()), static_cast<unsigned long long>(wake.earlyWakes()),
+              static_cast<long long>(wake.percentileUpperBoundNs(0.5)),
+              static_cast<long long>(wake.percentileUpperBoundNs(0.99)), static_cast<long long>(wake.maxNs()));
+  for (const auto& line : MetalProgramBufferTestAccess::logLines(*rig.buffer)) std::printf("[harness] log: %s\n", line.c_str());
+  EXPECT_GT(d.delivered, 0u);
+}
+
 #endif
