@@ -1785,6 +1785,13 @@ struct MediaBinRow: View {
                 .accessibilityLabel(model.logoBug?.id == asset.id
                                     ? "Remove \(asset.name) as the logo bug" : "Use \(asset.name) as the logo bug")
             }
+            if let badge = MediaBusBadge.badge(
+                assetId: asset.id,
+                programRoutes: model.buildRoutes(for: model.programSceneId, isProgram: true),
+                previewRoutes: model.buildRoutes(for: model.previewSceneId)) {
+                Text(badge).font(.plexMono(9, .semibold)).foregroundStyle(Studio.secondary)
+                    .accessibilityLabel(badge == "PGM" ? "\(asset.name) is on Program" : "\(asset.name) is cued in Preview")
+            }
             // Windows PlaybackLabel: Play / Pause for anything that plays, "Still" otherwise.
             let rowPlaying = MediaBinPlaybackProjection.binRowIsPlaying(
                 asset.id, supportsPlayback: asset.supportsPlayback, rows: model.mediaSources,
