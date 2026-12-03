@@ -96,13 +96,28 @@ extension AppModel {
 
     /// A dimmed item or one without an action does nothing. An item that removes asks first,
     /// in the window it was opened in; everything else dispatches at once.
+    /// An item that promised something (`MenuItemModel.promise`) is re-checked first: a mismatch does nothing and
+    /// says so where the operator is. Only the console window draws the confirm, so an item that asks one is
+    /// refused from a pop-out (its builders dim it there; this is the fail-closed check behind them).
     func performMenu(_ item: MenuItemModel, window: String = "main", anchor: String? = nil,
                      origin: MenuOrigin = .contextMenu) {
-        guard item.enabled, !item.isSeparator, let action = item.action else { return }
+        guard item.enabled, !item.isSeparator, var action = item.action else { return }
+        func refuse(_ text: String) { showMenuRefusal(text, for: action, origin: origin, window: window) }
+        if let promise = item.promise, !menuPromiseHolds(promise, for: action) { return refuse(Self.menuPromiseChanged) }
         if item.confirm {
+            guard window == "main" else { return refuse(PopoutMenuRule.consoleOnlyReason) }
+            var target: String?
+            if case .layer(let sceneId, let layerId, _)? = item.promise {
+                // The layer the menu named, by id, at the position it holds now (a preset is seeded first: what
+                // it already shows, nothing changes on screen).
+                ensureLayers(for: sceneId)
+                guard let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return refuse(Self.menuPromiseChanged) }
+                action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+                target = layerId
+            }
             requestConfirm(PendingConfirm(anchor: anchor ?? MenuConfirmCopy.anchor(for: action), window: window,
                                           sentence: MenuConfirmCopy.sentence(for: action, model: self), action: action,
-                                          target: MenuConfirmCopy.target(for: action, model: self), origin: origin))
+                                          target: target ?? MenuConfirmCopy.target(for: action, model: self), origin: origin))
         } else {
             dispatchMenu(action, window: window, origin: origin)
         }
@@ -206,9 +221,19 @@ extension AppModel {
             toggleStreaming()
         case .openWindow(let id): openWindowById?(id)
         case .editLayoutHere:
-            // Declared for the layout editor's entry point; no menu builds it yet, so there is nothing to run.
-            break
+            // The monitor menu's entry to the in-place editor (the Studio "Edit layout" chip). Closing always works;
+            // opening is refused, where the operator is, when there is nothing editable or the menu was in a pop-out.
+            if !studioLayoutEditing, let refusal = layoutEditRefusal(window: window) { return refuse(refusal) }
+            toggleStudioLayoutEditing()
         }
+    }
+
+    /// Why the in-place layout editor cannot open from a menu: it is drawn in the console's multiview, it edits
+    /// the Preview scene only, and never a Tiles wall. The same sentences the chip shows.
+    func layoutEditRefusal(window: String) -> String? {
+        if window != "main" { return PopoutMenuRule.consoleOnlyReason }
+        guard let target = sceneEditTargetId else { return Self.noPreviewSceneMessage }
+        return isTilesScene(target) ? Self.tilesLayersRefusal : nil
     }
 
     static let recordingAlreadyStarted = "Recording had already started."

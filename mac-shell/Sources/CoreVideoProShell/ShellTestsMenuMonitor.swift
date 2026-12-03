@@ -17,6 +17,12 @@ extension ShellTests {
             ("menu-monitor/builder-states", testMonitorMenuStates),
             ("menu-monitor/pop-out-dims-what-needs-the-console", testMonitorPopoutDims),
             ("menu-monitor/promises-are-rechecked-at-the-click", testMonitorPromises),
+            ("menu-monitor/pointer-policy", testPointerPolicy),
+            ("menu-monitor/pointer-host-builds-at-the-click", testPointerHostMenu),
+            ("menu-monitor/actions", testMonitorActions),
+            ("menu-monitor/stale-promise-does-nothing", testMonitorStalePromises),
+            ("menu-monitor/pop-out-never-asks-the-confirm", testMonitorPopoutNeverConfirms),
+            ("menu-monitor/host-wiring", testPointerHostWiring),
         ]
     }
 
@@ -260,5 +266,202 @@ extension ShellTests {
         let remove = flatMonitor(items).first { $0.title == "Remove from scene…" }
         expectEqual(remove?.promise, .layer(sceneId: "s1", layerId: "s1-layer-0", source: "slot:2"),
                     "Remove promises the layer by id and what it showed (log form: ids only)")
+    }
+
+    // ── Task 15 ──────────────────────────────────────────────────────────────
+
+    private static func mouse(_ type: NSEvent.EventType, x: Double = 0, y: Double = 0,
+                              flags: NSEvent.ModifierFlags = []) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: flags, timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+    }
+
+    private static func testPointerPolicy() {
+        expect(PointerMenuPolicy.claimsEvent(isRightMouseDown: true, isLeftMouseDown: false, controlHeld: false), "right click / two-finger click")
+        expect(PointerMenuPolicy.claimsEvent(isRightMouseDown: false, isLeftMouseDown: true, controlHeld: true), "Control-click")
+        expect(!PointerMenuPolicy.claimsEvent(isRightMouseDown: false, isLeftMouseDown: true, controlHeld: false),
+               "a plain click passes through (cue, double-click, drag)")
+        expect(!PointerMenuPolicy.claimsEvent(isRightMouseDown: false, isLeftMouseDown: false, controlHeld: false), "nothing else")
+        expect(PointerMenuPolicy.claims(mouse(.rightMouseDown)), "a real right-mouse-down event")
+        expect(PointerMenuPolicy.claims(mouse(.leftMouseDown, flags: .control)), "a real Control-click event")
+        expect(!PointerMenuPolicy.claims(mouse(.leftMouseDown)), "a real plain click")
+        expect(!PointerMenuPolicy.claims(mouse(.leftMouseDragged)), "a drag")
+        expect(!PointerMenuPolicy.claims(mouse(.leftMouseUp)), "a release")
+        expect(!PointerMenuPolicy.claims(nil), "no event (mouse moved, cursor update)")
+
+        let p = PointerMenuPolicy.normalised(x: 50, yFromBottom: 75, width: 200, height: 100)
+        expect(near(p?.x, 0.25) && near(p?.y, 0.25), "AppKit's origin is bottom-left; the point is top-left")
+        expect(PointerMenuPolicy.normalised(x: 50, yFromBottom: 75, width: 0, height: 100) == nil, "zero width")
+        expect(PointerMenuPolicy.normalised(x: 50, yFromBottom: 75, width: 200, height: 0) == nil, "zero height")
+        expect(PointerMenuPolicy.normalised(x: 250, yFromBottom: 75, width: 200, height: 100) == nil, "outside the bounds")
+        // Retina: the same physical spot read in backing pixels at 2x lands on the same normalised point as in points.
+        let points = PointerMenuPolicy.normalised(x: 120, yFromBottom: 40, width: 480, height: 270)
+        let pixels = PointerMenuPolicy.normalised(backingX: 240, backingYFromBottom: 80, backingScale: 2, width: 480, height: 270)
+        expect(near(points?.x, 0.25) && near(pixels?.x, 0.25) && near(points?.y, pixels?.y ?? -1), "2x pixels and points agree")
+        expect(PointerMenuPolicy.normalised(backingX: 240, backingYFromBottom: 80, backingScale: 0, width: 480, height: 270) == nil,
+               "no scale: nothing")
+        expect(near(PointerMenuPolicy.viewAspect(width: 480, height: 270), 16.0 / 9.0), "aspect")
+        expectEqual(PointerMenuPolicy.viewAspect(width: 480, height: 0), 0, "no aspect for an empty view")
+    }
+
+    @MainActor
+    private static func testPointerHostMenu() {
+        var asked: [(point: (x: Double, y: Double)?, aspect: Double)] = []
+        let view = PointerMenuView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        view.accessibilityName = "Preview monitor"
+        view.items = { point, aspect in
+            asked.append((point, aspect))
+            return [.on("Take", .take)]
+        }
+        expect(asked.isEmpty, "nothing is built before the menu opens (no per-frame work)")
+        guard let event = mouse(.rightMouseDown, x: 50, y: 75) else { return expect(false, "synthesized event") }
+        let menu = view.menu(for: event)
+        expectEqual(menu?.items.map(\.title), ["Take"], "the menu is the model's items")
+        expectEqual(asked.count, 1, "built once, at the click")
+        expect(near(asked.first?.point?.x, 0.25) && near(asked.first?.point?.y, 0.25), "at the pointer, top-left origin")
+        expect(near(asked.first?.aspect, 2), "with the view's aspect")
+        expectEqual(view.accessibilityLabel(), "Preview monitor", "it has an accessibility name")
+        expect(view.isAccessibilityElement(), "and is an accessibility element")
+        expect(view.layer == nil, "it adds no layer of its own (no second presentation surface)")
+    }
+
+    @MainActor
+    private static func testMonitorActions() {
+        let model = monitorModel()
+        model.selectedTab = .studio
+        func monitorItem(_ title: String, program: Bool = false) -> MenuItemModel? {
+            MonitorMenu.items(MonitorMenu.context(model, isProgram: program, point: nil, viewAspect: 16.0 / 9.0))
+                .first { $0.title == title }
+        }
+        guard let layout = monitorItem("Edit layout here") else { return expect(false, "Edit layout here") }
+        model.performMenu(layout, window: "main")
+        expect(model.studioLayoutEditing, "Edit layout here opens the in-place editor on the Preview scene")
+        guard let close = monitorItem("Edit layout here") else { return }
+        expect(close.checked && close.enabled, "ticked while editing, and it closes it")
+        model.performMenu(close, window: "main")
+        expect(!model.studioLayoutEditing, "closed")
+
+        model.previewSceneId = model.programSceneId
+        model.dispatchMenu(.editLayoutHere, window: "main")
+        expect(!model.studioLayoutEditing, "Preview == Program: nothing to edit")
+        expectEqual(model.studioCommandStatus, AppModel.noPreviewSceneMessage, "said on the Studio status line")
+        model.studioCommandStatus = ""
+        model.dispatchMenu(.editLayoutHere, window: PopoutWindow.busMonitor)
+        expect(!model.studioLayoutEditing, "never from a pop-out")
+
+        // Take and Fade to black from a monitor reach the one Take and the one fade.
+        let core = FakeTakeCore()
+        let live = takeModel(core)
+        var takes = 0
+        live.takeForTesting = { takes += 1 }
+        guard let take = MonitorMenu.items(MonitorMenu.context(live, isProgram: true, point: nil, viewAspect: 16.0 / 9.0)).first
+        else { return }
+        live.performMenu(take, window: "main")
+        expectEqual(takes, 1, "Take from the Program cell is the one Take")
+        live.performMenu(take, window: PopoutWindow.busMonitor)
+        expectEqual(takes, 2, "and from the pop-out (a click, re-checked at the click)")
+        guard let ftb = MonitorMenu.items(MonitorMenu.context(live, isProgram: false, point: nil, viewAspect: 16.0 / 9.0))
+            .first(where: { $0.action == .fadeToBlack }) else { return }
+        let before = core.bodies.count
+        live.performMenu(ftb, window: "main")
+        // The fake core answers without a blackout observation, so the one fade function stops at its first
+        // refusal: reaching that refusal is the proof it went through `setProgramBlackout`, nothing of its own.
+        spin(until: { live.takeStatus == AppModel.ftbUnsupported }, limit: 3)
+        expectEqual(live.takeStatus, AppModel.ftbUnsupported, "Fade to black from the Preview cell reaches the one fade")
+        expectEqual(core.bodies.count, before + 1, "which polled the core once, as the button does")
+    }
+
+    @MainActor
+    private static func testMonitorStalePromises() {
+        let model = monitorModel()
+        model.selectedTab = .studio
+        var takes = 0
+        model.takeForTesting = { takes += 1 }
+        func items() -> [MenuItemModel] {
+            MonitorMenu.items(MonitorMenu.context(model, isProgram: false, point: (x: 0.35, y: 0.5), viewAspect: 16.0 / 9.0))
+        }
+        // Take promised the Preview it showed: Preview moved before the click, nothing is taken.
+        let take = at(items(), 0)
+        model.previewSceneId = "s3"
+        model.performMenu(take, window: "main")
+        expectEqual(takes, 0, "a Take built over s1 never takes s3")
+        expectEqual(model.studioCommandStatus, AppModel.menuPromiseChanged, "and says so where the operator is")
+
+        // Edit layout here promised "closed": it was opened meanwhile, the stale item does not close it.
+        model.studioCommandStatus = ""
+        let open = at(items(), 3)
+        model.toggleStudioLayoutEditing()
+        expect(model.studioLayoutEditing, "precondition: opened elsewhere")
+        model.performMenu(open, window: "main")
+        expect(model.studioLayoutEditing, "the stale item does not do the opposite")
+        expectEqual(model.studioCommandStatus, AppModel.menuPromiseChanged, "refused, said once")
+        model.toggleStudioLayoutEditing()
+
+        // Remove from scene… promised a layer by id AND what it showed. s3 is an unseeded pip preset: cell 1 holds
+        // Input 2 when the menu is built; Input 1 leaves before the click, so that cell would follow the speaker.
+        // (A fresh model: opening the editor above seeded s3.)
+        let stale = monitorModel()
+        stale.selectedTab = .studio
+        let removeS3 = flatMonitor(SourceMenu.items(SceneSources.entries(stale, sceneId: "s3")[1].context))
+            .first { $0.title == "Remove from scene…" }
+        guard let removeS3 else { return expect(false, "Remove from scene… on s3's cell 1") }
+        expectEqual(removeS3.promise, .layer(sceneId: "s3", layerId: "s3-layer-1", source: "slot:2"), "fixture: the promise")
+        stale.unassignSlot(1)
+        stale.performMenu(removeS3, window: "main")
+        expect(stale.pendingConfirm == nil, "what the layer shows changed: no confirm")
+        expectEqual(stale.studioCommandStatus, AppModel.menuPromiseChanged, "refused where the operator is")
+        expect(stale.scenes[2].layers.isEmpty, "nothing removed, nothing seeded")
+
+        // The promise holds: the confirm targets the layer by id, at the position it has now.
+        let fresh = monitorModel()
+        fresh.selectedTab = .studio
+        fresh.scenes[0].layers.insert(SceneLayer(id: "s1-under", target: .activeSpeaker, x: 0, y: 0, width: 1, height: 1), at: 0)
+        let remove = flatMonitor(MonitorMenu.items(MonitorMenu.context(fresh, isProgram: false, point: (x: 0.35, y: 0.5),
+                                                                       viewAspect: 16.0 / 9.0)))
+            .first { $0.title == "Remove from scene…" && $0.promise == .layer(sceneId: "s1", layerId: "s1-layer-0", source: "slot:2") }
+        guard let remove else { return expect(false, "the hit layer's Remove (the topmost, s1-layer-0)") }
+        fresh.scenes[0].layers.remove(at: 0)                // the list shifts under the menu: index 1 becomes 0
+        fresh.performMenu(remove, window: "main")
+        expectEqual(fresh.pendingConfirm?.target, "s1-layer-0", "the confirm follows the layer id")
+        expectEqual(fresh.pendingConfirm?.action, .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0), "at its current position")
+        fresh.confirmPending()
+        expect(!fresh.scenes[0].layers.contains { $0.id == "s1-layer-0" }, "that layer, and only it, is removed")
+    }
+
+    @MainActor
+    private static func testMonitorPopoutNeverConfirms() {
+        let model = monitorModel()
+        // Even an enabled confirm item handed in from a pop-out (a stale build) never opens a confirm there.
+        var remove = MenuItemModel.on("Remove from scene…", .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0))
+        remove.confirm = true
+        for window in [PopoutWindow.busMonitor, PopoutWindow.multiview, PopoutWindow.audioMixer] {
+            model.performMenu(remove, window: window)
+            expect(model.pendingConfirm == nil, "\(window): no confirm (no host there)")
+        }
+        expectEqual(model.takeStatus, PopoutMenuRule.consoleOnlyReason, "said on the console footer")
+        expectEqual(model.scenes[0].layers.count, 1, "nothing removed")
+    }
+
+    private static func testPointerHostWiring() {
+        let shell = sourceFile("ShellApp.swift") ?? ""
+        let canvas = functionBody(named: "struct MultiviewerCanvas: View {", in: "ShellApp.swift") ?? ""
+        expect(canvas.contains("MonitorPointerMenu("), "the multiview's PGM / PVW cells carry the pointer menu")
+        expect(canvas.contains("isBus") || canvas.contains("tile.role == \"pgm\""), "only on the bus cells")
+        expect(canvas.contains(".onTapGesture") && canvas.contains("DragGesture(minimumDistance: 8"),
+               "the source tiles keep their click and drag")
+        let popout = functionBody(named: "struct BusMonitorPopout: View {", in: "ShellApp.swift") ?? ""
+        expect(popout.contains("MonitorPointerMenu("), "the Program / Preview pop-out panes carry it")
+        let monitor = functionBody(named: "struct MonitorPointerMenu: View {", in: "ShellApp.swift") ?? ""
+        expect(monitor.contains("PointerMenuHost(") && monitor.contains("model.performMenu($0, window: window)"),
+               "one host, every choice through performMenu with its window")
+        expect(popout.contains("PopoutWindow.busMonitor"), "with the pop-out's window id")
+        expect(shell.contains("MonitorMenu.items(MonitorMenu.context("), "items from the pure builder")
+        let host = sourceFile("ContextMenuRendering.swift") ?? ""
+        let view = functionBody(named: "final class PointerMenuView: NSView {", in: "ContextMenuRendering.swift") ?? ""
+        expect(view.contains("PointerMenuPolicy.claims(NSApp"), "hitTest claims only right / Control clicks")
+        expect(!view.contains("Timer") && !view.contains("CADisplayLink") && !view.contains("wantsLayer"),
+               "no per-frame work, no layer of its own")
+        expect(view.contains("setAccessibilityLabel") || view.contains("accessibilityLabel"), "an accessibility name")
+        expect(host.contains("accessibilityPerformShowMenu"), "VoiceOver can open it (VO-Shift-M)")
     }
 }

@@ -95,3 +95,97 @@ struct MenuShortcutModifier: ViewModifier {
         }
     }
 }
+
+// ── Pointer menu host (C18a Lane 5) ──────────────────────────────────────────
+// The Program / Preview monitors need the point the menu was opened at (to name the layer under it), which
+// SwiftUI's `.contextMenu` does not give, so they use this AppKit bridge. It claims ONLY the events that open a
+// context menu (right mouse down, which a two-finger click is, and Control-click): `hitTest` returns nil for every
+// other event, so a click, a double-click and a drag reach whatever is under it exactly as before. It draws
+// nothing, owns no layer or surface, runs no timer, and builds its menu only in `menu(for:)` — once per opening,
+// never per frame.
+
+enum PointerMenuPolicy {
+    /// Does this event open a context menu? Right mouse down (a two-finger click is one), or Control-click.
+    static func claimsEvent(isRightMouseDown: Bool, isLeftMouseDown: Bool, controlHeld: Bool) -> Bool {
+        isRightMouseDown || (isLeftMouseDown && controlHeld)
+    }
+
+    static func claims(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return claimsEvent(isRightMouseDown: event.type == .rightMouseDown, isLeftMouseDown: event.type == .leftMouseDown,
+                           controlHeld: event.modifierFlags.contains(.control))
+    }
+
+    /// A point in the view (in POINTS, AppKit's bottom-left origin) normalised to its bounds, top-left origin.
+    /// Nil for an empty view or a point outside it.
+    static func normalised(x: Double, yFromBottom: Double, width: Double, height: Double) -> (x: Double, y: Double)? {
+        guard width > 0, height > 0, width.isFinite, height.isFinite,
+              (0...width).contains(x), (0...height).contains(yFromBottom) else { return nil }
+        return (x / width, 1 - yFromBottom / height)
+    }
+
+    /// The same, from backing-store PIXELS (a Retina display has 2 per point). Bounds stay in points.
+    static func normalised(backingX: Double, backingYFromBottom: Double, backingScale: Double, width: Double,
+                           height: Double) -> (x: Double, y: Double)? {
+        guard backingScale > 0, backingScale.isFinite else { return nil }
+        return normalised(x: backingX / backingScale, yFromBottom: backingYFromBottom / backingScale, width: width, height: height)
+    }
+
+    static func viewAspect(width: Double, height: Double) -> Double {
+        width > 0 && height > 0 ? width / height : 0
+    }
+}
+
+final class PointerMenuView: NSView {
+    var accessibilityName = "" { didSet { setAccessibilityLabel(accessibilityName) } }
+    /// Built when the menu opens: the point (normalised, top-left origin; nil when opened without one, e.g. by
+    /// VoiceOver) and the view's aspect.
+    var items: ((x: Double, y: Double)?, Double) -> [MenuItemModel] = { _, _ in [] }
+    var perform: (MenuItemModel) -> Void = { _ in }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Only a context-menu event lands here; everything else passes through to the views underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard PointerMenuPolicy.claims(NSApp?.currentEvent) else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let local = convert(event.locationInWindow, from: nil)
+        let point = PointerMenuPolicy.normalised(x: local.x, yFromBottom: isFlipped ? bounds.height - local.y : local.y,
+                                                 width: bounds.width, height: bounds.height)
+        return MenuRenderer.nsMenu(items(point, PointerMenuPolicy.viewAspect(width: bounds.width, height: bounds.height)),
+                                   perform: perform)
+    }
+
+    /// VoiceOver's "show menu" (VO-Shift-M): the same menu with no point, so no layer is named for a pointer.
+    override func accessibilityPerformShowMenu() -> Bool {
+        let menu = MenuRenderer.nsMenu(items(nil, PointerMenuPolicy.viewAspect(width: bounds.width, height: bounds.height)),
+                                       perform: perform)
+        menu.popUp(positioning: nil, at: NSPoint(x: bounds.midX, y: bounds.midY), in: self)
+        return true
+    }
+}
+
+struct PointerMenuHost: NSViewRepresentable {
+    let accessibilityName: String
+    let items: ((x: Double, y: Double)?, Double) -> [MenuItemModel]
+    let perform: (MenuItemModel) -> Void
+
+    func makeNSView(context: Context) -> PointerMenuView { PointerMenuView(frame: .zero) }
+
+    /// Hands over the closures only; nothing is built or drawn here.
+    func updateNSView(_ view: PointerMenuView, context: Context) {
+        if view.accessibilityName != accessibilityName { view.accessibilityName = accessibilityName }
+        view.items = items
+        view.perform = perform
+    }
+}

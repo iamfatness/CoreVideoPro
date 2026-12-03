@@ -244,13 +244,13 @@ struct BusMonitorPopout: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            busPane("PREVIEW", surfaceId: model.previewSurfaceId, tally: Studio.accent)
-            busPane("PROGRAM", surfaceId: model.programSurfaceId, tally: Studio.red)
+            busPane("PREVIEW", surfaceId: model.previewSurfaceId, tally: Studio.accent, isProgram: false)
+            busPane("PROGRAM", surfaceId: model.programSurfaceId, tally: Studio.red, isProgram: true)
         }
         .padding(8)
     }
 
-    func busPane(_ label: String, surfaceId: UInt32, tally: Color) -> some View {
+    func busPane(_ label: String, surfaceId: UInt32, tally: Color, isProgram: Bool) -> some View {
         VStack(spacing: 4) {
             HStack(spacing: 6) {
                 Text(label).font(.grotesk(11, .semibold)).foregroundStyle(tally)
@@ -270,8 +270,27 @@ struct BusMonitorPopout: View {
                 }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            // The Program / Preview menu, at the pointer (C18a Lane 5); this window has no confirm host.
+            .overlay(MonitorPointerMenu(model: model, isProgram: isProgram, window: PopoutWindow.busMonitor))
             .overlay(Rectangle().stroke(tally, lineWidth: 2))
         }
+    }
+}
+
+/// The pointer menu over a Program or Preview picture: items from the pure builder, built when the menu opens,
+/// every choice through `performMenu` with the window it was opened in.
+struct MonitorPointerMenu: View {
+    let model: AppModel
+    let isProgram: Bool
+    let window: String
+
+    var body: some View {
+        PointerMenuHost(accessibilityName: isProgram ? "Program monitor" : "Preview monitor",
+                        items: { point, aspect in
+                            MonitorMenu.items(MonitorMenu.context(model, isProgram: isProgram, point: point,
+                                                                  viewAspect: aspect, window: window))
+                        },
+                        perform: { model.performMenu($0, window: window) })
     }
 }
 
@@ -857,6 +876,14 @@ struct MultiviewerCanvas: View {
                         MultiviewTileChrome(tile: tile, overlays: model.multiviewOverlays,
                                             masterLeft: Double(model.masterLevelLeft) / 100,
                                             masterRight: Double(model.masterLevelRight) / 100)
+                            // The PGM / PVW cells: the Program / Preview menu, at the pointer (C18a Lane 5). Only
+                            // right / Control clicks land on the host; the cells take no other input.
+                            .overlay {
+                                if tile.role == "pgm" || tile.role == "pvw" {
+                                    MonitorPointerMenu(model: model, isProgram: tile.role == "pgm",
+                                                       window: isPopout ? PopoutWindow.multiview : "main")
+                                }
+                            }
                             .frame(width: max(1, tile.w * geometry.size.width),
                                    height: max(1, tile.h * geometry.size.height))
                             .offset(x: tile.x * geometry.size.width,
