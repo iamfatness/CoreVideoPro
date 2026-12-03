@@ -135,6 +135,11 @@ struct ProgramAdmission {
   std::int64_t deadlineNs = 0;
 };
 
+struct ProgramLostSlot {
+  std::int64_t slot = -1;
+  ProgramMissReason reason = ProgramMissReason::GenerationChange;
+};
+
 struct ProgramMissRecord {
   std::int64_t slot = -1, deadlineNs = 0, observedNs = 0;
   ProgramMissReason reason = ProgramMissReason::NeverProduced;
@@ -182,6 +187,9 @@ class ProgramBufferSchedule {
   void fail(ProgramFailure, std::int64_t nowNs);
   ProgramFailure failure() const { return failure_; }
   bool failed() const { return failure_ != ProgramFailure::None; }
+  // The production slot of the ticket behind the first failure (GPU error or
+  // watchdog); -1 for fail() without a ticket, or before any failure.
+  std::int64_t failureSlot() const { return failureSlot_; }
   void stop();
   bool stopped() const { return stopped_; }
   void countFifoDrop();
@@ -193,8 +201,27 @@ class ProgramBufferSchedule {
   // Outcome B (steady_clock stops in sleep): counts `slots` HostSleep underruns
   // now, without touching the timeline.
   void countUnskippedHostSleep(std::int64_t slots);
+  // Resize (Task 6). After stop(), the slots this schedule will now never
+  // decide although it had a stake in them, sorted by slot: every live ticket
+  // still undecided at stop() (a frame lost to the stop: GenerationChange) and
+  // every refused slot still ahead of the timeline (its refusal reason,
+  // GenerationChange or NoCapacity). A slot the renderer never offered is not
+  // listed. Writes at most `max`; returns the number written.
+  std::size_t lostAtStop(ProgramLostSlot* out, std::size_t max) const;
+  // Resize: the replacement takes over from its stopped predecessor. Creates
+  // the timeline at firstSlot (with anchorNs) when there is none, and
+  // remembers each listed slot >= firstSlot with its reason, so it is counted
+  // exactly once, here, under that reason; any other slot the timeline passes
+  // before an admission (a render overrun) counts NeverProduced, as always. No
+  // refusal or overflow is counted again (the predecessor counted them). At
+  // most `capacity` listed slots (the latest) are remembered; an earlier one
+  // still counts, as NeverProduced. firstSlot < 0 does nothing.
+  void inheritLostSlots(std::int64_t firstSlot, std::int64_t anchorNs, const ProgramLostSlot* slots,
+                        std::size_t count);
 
   std::optional<std::int64_t> nextDeadlineNs() const;
+  // The first slot no decide has reached yet; nullopt before the timeline exists.
+  std::optional<std::int64_t> nextUndecidedSlot() const;
   std::int64_t slotDeadlineNs(std::int64_t slot) const;  // 0 before the first admission
   bool isFree(int index) const;
   ProgramScheduleCounters counters() const;
@@ -248,6 +275,8 @@ class ProgramBufferSchedule {
   int refusedHead_ = 0;
   bool stopped_ = false;
   ProgramFailure failure_ = ProgramFailure::None;
+  std::int64_t failureSlot_ = -1;
+  std::vector<std::int64_t> undecidedAtStop_;  // live, undecided ticket slots captured by stop()
   std::int64_t lastAdmittedSlot_ = -1;
   bool hostSleepPending_ = false;
   std::int64_t hostSleepFromNs_ = 0, hostSleepToNs_ = 0;
