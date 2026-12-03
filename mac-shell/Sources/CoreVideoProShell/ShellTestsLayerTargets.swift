@@ -12,7 +12,7 @@ extension ShellTests {
         [
             ("layer-target/old-file-active-speaker", testAnOldFileLoadsAsActiveSpeaker),
             ("layer-target/every-target-round-trips", testEveryTargetRoundTrips),
-            ("layer-target/unknown-follow-or-role", testAnUnknownFollowOrRoleFallsBackWithoutInventing),
+            ("layer-target/unknown-follow-or-role", testAnUnknownFollowOrRoleIsKeptNeverAFallback),
             ("layer-target/slot-id-reads-writes-target", testSlotIdStillReadsAndWritesTheTarget),
             ("layer-target/role-route-carries-holder", testARoleRouteCarriesItsHoldersId),
             ("layer-target/role-no-holder-sends-no-participant", testARoleWithNoHolderSendsNoParticipant),
@@ -35,6 +35,12 @@ extension ShellTests {
             ("layer-target/unknown-role-kept-blank-and-resaved", testAnUnknownRoleIdIsKeptRendersBlankAndResaves),
             ("layer-target/unknown-follow-kept-blank-and-resaved", testAnUnknownFollowIsKeptRendersBlankAndResaves),
             ("layer-target/hand-written-decoders-read-every-field", testEveryHandWrittenDecoderReadsEveryStoredField),
+            // Coordinator review of edbf4298b.
+            ("layer-target/duplicate-scene-copies-every-target", testDuplicatingASceneCopiesEveryTargetExactly),
+            ("layer-target/wire-route-for-every-target", testTheWireRouteForEveryTargetKind),
+            ("layer-target/unknown-target-keeps-original-triple", testAnUnknownTargetKeepsItsOriginalTripleUntilEdited),
+            ("layer-target/canvas-box-label-matches-card", testTheCanvasBoxLabelMatchesTheLayerCard),
+            ("layer-target/grade-decoders-read-every-field", testEveryGradeFileDecoderReadsEveryStoredField),
         ]
     }
 
@@ -54,7 +60,7 @@ extension ShellTests {
     }
     // Rule changed by the coordinator review of 390954e4f: an unknown follow or role is kept
     // verbatim and renders blank; it never falls back to the slot or the active speaker.
-    static func testAnUnknownFollowOrRoleFallsBackWithoutInventing() {
+    static func testAnUnknownFollowOrRoleIsKeptNeverAFallback() {
         expectEqual(LayerTarget(slotId: nil, follow: "spotlight", roleId: nil), .unsupported("spotlight"), "unknown follow is kept")
         expectEqual(LayerTarget(slotId: 4, follow: "spotlight", roleId: nil), .unsupported("spotlight"), "unknown follow never becomes the slot")
         expectEqual(LayerTarget(slotId: 4, follow: nil, roleId: "not-a-role"), .role("not-a-role"), "unknown role is a role, not the slot")
@@ -106,11 +112,12 @@ extension ShellTests {
         let reader = LayerTarget.resolve(.role("reader"), slotNumber: 2, slots: [], roster: roster, roles: [:])
         expectEqual(reader.label, "Reader · not assigned", "free role")
         expectEqual(reader.warning, "Slot 2: Reader is not assigned.", "role warning")
+        // Coordinator ruling (review of edbf4298b): this version does not request shares, so a
+        // share layer names nobody, binds nobody and says so in a plain sentence.
         let share = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: roster, roles: [:])
-        expectEqual(share.label, "Screen share · Jordan", "sharer named")
-        let none = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: [roster[0]], roles: [:])
-        expectEqual(none.label, "Screen share · nobody sharing", "no sharer")
-        expectEqual(none.warning, "Slot 1 screen share is unavailable.", "Windows text")
+        expectEqual(share.label, "Screen share", "nobody named, even while someone shares")
+        expect(share.participantId == nil, "nobody bound")
+        expectEqual(share.warning, "Slot 1: screen share is not available in this version yet.", "plain sentence")
     }
 
     // MARK: Task 3: source menu and "Used by"
@@ -347,7 +354,8 @@ extension ShellTests {
         expect(route?["participantId"] == nil && route?["captureDeviceId"] == nil, "with no source: blank")
         let saved = model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first
         expectEqual(saved?.follow, "spotlight", "the next save keeps the follow string")
-        expect(saved?.slotId == nil && saved?.roleId == nil, "and invents nothing beside it")
+        expectEqual(saved?.slotId, 3, "and the slot id beside it (a downgrade loses nothing)")
+        expect(saved?.roleId == nil, "and invents nothing")
     }
 
     // MARK: Guard: every hand-written init(from:) reads every stored property
@@ -391,6 +399,117 @@ extension ShellTests {
         decoderReadsEveryField("PersistedTilesSettings", tiles, blank: PersistedTilesSettings())
         decoderReadsEveryField("TilesRect", tiles.map(\.wallRect) + overrides.compactMap(\.rect), blank: TilesRect())
         decoderReadsEveryField("TilesMemberOverride", overrides, blank: TilesMemberOverride())
+        // Every other hand-written init(from:) reachable from ShellPrefs (review of edbf4298b).
+        // Lenient ones too: a correctly typed value must still round-trip.
+        let racks = [p.masteringCurrent, p.masteringCompareA, p.masteringCompareB].compactMap { $0 }
+            + (p.masteringUserPresets ?? []).map(\.settings)
+        decoderReadsEveryField("MasteringParams", racks, blank: MasteringParams())
+        decoderReadsEveryField("MasteringUserPreset", p.masteringUserPresets ?? [],
+                               blank: MasteringUserPreset(id: "", name: "", settings: MasteringParams()))
+        decoderReadsEveryField("AutomationExtrasState", p.automation.map { [$0] } ?? [], blank: AutomationExtrasState())
+        decoderReadsEveryField("OverlaysState", p.overlays.map { [$0] } ?? [], blank: OverlaysState())
+        decoderReadsEveryField("StreamDestinationsConfig", p.streamDestinations.map { [$0] } ?? [], blank: StreamDestinationsConfig())
+        decoderReadsEveryField("PersistedVirtualCamera", p.virtualCamera.map { [$0] } ?? [], blank: PersistedVirtualCamera())
+        decoderReadsEveryField("NdiOutputSettings", p.ndiOutput.map { [$0] } ?? [], blank: NdiOutputSettings())
+        decoderReadsEveryField("MultiviewOverlays", p.multiviewOverlays.map { [$0] } ?? [], blank: MultiviewOverlays())
+        decoderReadsEveryField("RecordingProfile", p.recordingProfile.map { [$0] } ?? [], blank: RecordingProfile())
+        decoderReadsEveryField("StreamEncoderSettings", p.streamEncoder.map { [$0] } ?? [], blank: StreamEncoderSettings())
+        decoderReadsEveryField("SourcesColumnPrefs", p.sourcesWorkspace.map { [$0] } ?? [], blank: SourcesColumnPrefs())
+    }
+    // MARK: Coordinator review of edbf4298b
+
+    static let everyTarget: [LayerTarget] = [.activeSpeaker, .slot(1), .slot(5), .role("host"), .role("director-2"),
+                                             .screenShare, .unsupported("spotlight")]
+
+    @MainActor static func testDuplicatingASceneCopiesEveryTargetExactly() {
+        let model = AppModel.forLayerTargetTests(roster: [], roles: [:])
+        var layers = everyTarget.enumerated().map { SceneLayer(id: "d-layer-\($0.offset)", target: $0.element,
+                                                               x: 0.1, y: 0.2, width: 0.3, height: 0.4) }
+        // An unknown target restored beside a slot keeps its original triple on the copy too.
+        layers[6].preservedTarget = LayerTargetTriple(slotId: 3, follow: "spotlight", roleId: nil)
+        model.setLayers("d", layers)
+        model.duplicateScene("d")
+        let copyId = model.previewSceneId
+        expect(copyId != "d", "a copy was made")
+        let copy = model.scenes.first { $0.id == copyId }?.layers ?? []
+        expectEqual(copy.map(\.target), everyTarget, "every target is copied exactly")
+        expectEqual(copy.map(\.persistedTarget), layers.map(\.persistedTarget), "and so is the persisted form")
+        let prefs = model.currentPrefs()
+        let saved = { (id: String) in prefs.scenes.first { $0.id == id }?.layers.map { [$0.slotId as Any, $0.follow as Any, $0.roleId as Any].map { "\($0)" } } ?? [] }
+        expectEqual(saved(copyId), saved("d"), "the saved copy equals the saved original, target by target")
+    }
+
+    @MainActor static func testTheWireRouteForEveryTargetKind() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana"), ("8", "Jordan")], roles: ["7": "host"])
+        model.roster[1] = RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)
+        var slot = ShowInputSlot(id: 1)
+        slot.kind = "zoom"; slot.sourceId = "8"; slot.name = "Jordan"; slot.inShow = true
+        model.slots[0] = slot
+        model.setLayers("w", everyTarget.enumerated().map { SceneLayer(id: "w-layer-\($0.offset)", target: $0.element) })
+        let routes = model.buildRoutes(for: "w")
+        expectEqual(routes.count, everyTarget.count, "one route per layer")
+        func row(_ i: Int) -> (String?, String?, String?) {
+            (routes[i]["mode"] as? String, routes[i]["participantId"] as? String, routes[i]["captureDeviceId"] as? String)
+        }
+        let expected: [(String?, String?, String?)] = [
+            ("active-speaker", nil, nil),   // active speaker
+            ("fixed", "8", nil),            // an assigned slot binds its source
+            ("fixed", nil, nil),            // an unassigned slot: blank
+            ("fixed", "7", nil),            // a held role binds its holder
+            ("fixed", nil, nil),            // an unknown / unheld role: blank
+            ("fixed", nil, nil),            // screen share: blank until the share route lands (never the speaker)
+            ("fixed", nil, nil),            // unsupported: blank
+        ]
+        for (i, want) in expected.enumerated() where i < routes.count {
+            let got = row(i)
+            expect(got.0 == want.0 && got.1 == want.1 && got.2 == want.2,
+                   "\(everyTarget[i]) goes out as \(want), got \(got)")
+        }
+    }
+
+    @MainActor static func testAnUnknownTargetKeepsItsOriginalTripleUntilEdited() {
+        let rows: [(String, Int?, String?, String?)] = [
+            (#"{"id":"s1-layer-0","follow":"spotlight","slotId":3,"roleId":"host"}"#, 3, "spotlight", "host"),
+            (#"{"id":"s1-layer-0","roleId":"director-2","slotId":3}"#, 3, nil, "director-2"),
+            (#"{"id":"s1-layer-0","roleId":"HOST"}"#, nil, nil, "HOST"),
+        ]
+        for (json, slot, follow, role) in rows {
+            let (model, _) = modelFromLayerFile(json)
+            let saved = model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first
+            expect(saved?.slotId == slot && saved?.follow == follow && saved?.roleId == role,
+                   "\(json) re-saves verbatim, got (\(String(describing: saved?.slotId)), \(String(describing: saved?.follow)), \(String(describing: saved?.roleId)))")
+            model.updateLayer(sceneId: "s1", layerId: "s1-layer-0") { $0.x = 0.25 }
+            let moved = model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first
+            expect(moved?.slotId == slot && moved?.roleId == role, "a geometry edit keeps the original triple")
+            model.updateLayer(sceneId: "s1", layerId: "s1-layer-0") { $0.target = .slot(1) }
+            let edited = model.currentPrefs().scenes.first { $0.id == "s1" }?.layers.first
+            expect(edited?.slotId == 1 && edited?.follow == nil && edited?.roleId == nil,
+                   "once the operator picks a target, the new target is what is saved")
+        }
+    }
+
+    @MainActor static func testTheCanvasBoxLabelMatchesTheLayerCard() {
+        let model = AppModel.forLayerTargetTests(roster: [("7", "Dana")], roles: ["7": "host"])
+        for (i, target) in everyTarget.enumerated() {
+            let layer = SceneLayer(id: "c-\(i)", target: target)
+            let card = LayerTarget.resolve(target, slotNumber: i + 1, slots: model.slots, roster: model.roster,
+                                           roles: model.productionRoles.byParticipant).label
+            expectEqual(LayerCard.targetLabel(layer, index: i, model: model), card, "\(target): canvas box says what the card says")
+        }
+    }
+
+    static func testEveryGradeFileDecoderReadsEveryStoredField() {
+        var op = GradeOperation()
+        op.kind = "curves"; op.enabled = false; op.intensity = 0.5; op.exposureStops = 0.25; op.contrast = 1.2
+        op.pivot = 0.4; op.saturation = 0.8; op.temperature = 0.1; op.tint = -0.1; op.lift = 0.05; op.gamma = 1.1
+        op.gain = 0.9; op.curves = Array(repeating: [GradeCurvePoint(x: 0, y: 0.1), GradeCurvePoint(x: 1, y: 0.9)], count: 4)
+        op.cubeText = "LUT_3D_SIZE 2"; op.cubeSha256 = "ab"; op.name = "Warm"
+        var doc = AdvancedGradeDocument()
+        doc.version = 3; doc.colorSpace = "rec2020-pq"; doc.bypass = true; doc.intensity = 0.7; doc.operations = [op]
+        let grade = SourceColorGrade(lut: "punch", exposure: 5, contrast: -3, saturation: 7, temperature: 2, advanced: doc)
+        decoderReadsEveryField("GradeOperation", [op], blank: GradeOperation())
+        decoderReadsEveryField("AdvancedGradeDocument", [doc], blank: AdvancedGradeDocument())
+        decoderReadsEveryField("SourceColorGrade", [grade], blank: SourceColorGrade())
     }
 }
 

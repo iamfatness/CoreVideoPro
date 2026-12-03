@@ -460,6 +460,7 @@ struct ShellPrefs: Codable, Equatable {
         p.webinar = true
         p.colorGrade = [1, 2, 3, 4]
         var automation = AutomationExtrasState(); automation.panelParticipantThreshold += 1
+        automation.lowerThirdsEnabled = false; automation.preferScreenShare = false
         p.automation = automation
         var overlays = OverlaysState()
         overlays.buildInMs = 300; overlays.buildOutMs = 200; overlays.motionTiming = MotionTiming.custom.rawValue
@@ -492,15 +493,24 @@ struct ShellPrefs: Codable, Equatable {
         p.recordPrefix = "gala"
         p.multiviewLayoutMode = "grid"
         p.multiviewTileCount = 6
-        p.multiviewOverlays = MultiviewOverlays(showLabels: false, showTally: true, showMeters: false, showClock: true)
+        p.multiviewOverlays = MultiviewOverlays(showLabels: false, showTally: false, showMeters: false, showClock: true)
         p.removedStarterSceneIds = ["pip"]
         p.autoAssignInputs = false
         var columns = SourcesColumnPrefs(); columns.showAudio = false
+        columns.showType = false; columns.showSignal = false; columns.inspectorOpen = true
         p.sourcesWorkspace = columns
         var rack = MasteringParams(); rack.glueMultiband = true; rack.lowPassHz = 15000; rack.limiterEnabled = false
         p.masteringCurrent = rack
         p.masteringCompareA = MasteringPresetCatalog.create("podcast")
-        p.masteringCompareB = rack
+        // Every mastering field away from its default (the decoder guard checks each one).
+        var full = MasteringParams()
+        full.enabled = true; full.targetLufs = -14; full.ceilingDbfs = -1.5; full.glueAmount = 0.5
+        full.maxRideDb = 4; full.inputGainDb = 1.5; full.highPassHz = 80; full.lowShelfDb = -2
+        full.presenceDb = 1; full.highShelfDb = 0.5; full.stereoWidth = 1.2; full.lowPassHz = 18000
+        full.limiterEnabled = false; full.glueRatio = 3; full.glueAttackMs = 20; full.glueReleaseMs = 300
+        full.glueMakeupDb = 1; full.glueMultiband = true; full.glueBandLowDb = -1; full.glueBandMidDb = 0.5
+        full.glueBandHighDb = 1.5
+        p.masteringCompareB = full
         p.masteringCompareSlot = "B"
         p.masteringUserPresets = [MasteringUserPreset(id: "user-abc", name: "Sunday Show", settings: rack)]
         p.zoomAudioMode = "programMix"
@@ -511,7 +521,7 @@ struct ShellPrefs: Codable, Equatable {
         p.zoomCameraMaxFps = 30
         p.commsPrivate = true
         p.recordingProfile = RecordingProfile(width: 1280, height: 720, codec: "h265",
-                                              targetBitrateMbps: 9, audioBitrateKbps: 192)
+                                              targetBitrateMbps: 9, audioBitrateKbps: 256)
         p.streamEncoder = StreamEncoderSettings(audioBitrateKbps: 128, keyframeIntervalSeconds: 4,
                                                 rateControl: "vbr", h264Profile: "main", bFrames: 0)
         var ndi = NdiOutputSettings()
@@ -581,8 +591,17 @@ struct ShellPrefs: Codable, Equatable {
     // (file-safety/review6/everything-the-app-writes-loads-back-equal) fail if a file this
     // build writes is ever rejected by these rules: extend the populated instance whenever a
     // field or a nested kind is added. layer-target/hand-written-decoders-read-every-field
-    // fails when any stored property of a type with a hand-written init(from:) is left at
-    // its default in the populated instance, or does not survive encode -> decode.
+    // covers EVERY hand-written init(from:) reachable from ShellPrefs: ShellPrefs,
+    // PersistedScene, PersistedLayer, PersistedSlot, CapturePairing, PersistedChromaKey,
+    // PersistedSlotPolicy, PersistedTilesSettings, TilesRect, TilesMemberOverride,
+    // MasteringParams, MasteringUserPreset, AutomationExtrasState, OverlaysState,
+    // StreamDestinationsConfig, PersistedVirtualCamera, NdiOutputSettings, MultiviewOverlays,
+    // RecordingProfile, StreamEncoderSettings and SourcesColumnPrefs (lenient ones included:
+    // a correctly typed value must round-trip). It fails when a stored property of any of
+    // them is left at its default everywhere in the populated instance, or does not survive
+    // encode -> decode. (The source-grades file's GradeOperation, AdvancedGradeDocument and
+    // SourceColorGrade have the same check: layer-target/grade-decoders-read-every-field.)
+    // Adding a type with a hand-written decoder to ShellPrefs means adding it to that test.
 
     /// Usable = a JSON object that is recognisably a settings file AND whose key fields
     /// survive decoding intact. The field-by-field decoder falls back to a default for a

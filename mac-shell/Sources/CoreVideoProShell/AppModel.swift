@@ -116,8 +116,9 @@ struct SceneDef: Identifiable {
 // the SceneCanvasLayerViewModel fields the core actually parses.
 struct SceneLayer: Identifiable, Equatable {
     let id: String
-    /// What this layer follows; `.activeSpeaker` is the old "nil slot".
-    var target: LayerTarget = .activeSpeaker
+    /// What this layer follows; `.activeSpeaker` is the old "nil slot". Setting it is an
+    /// operator choice, so it drops `preservedTarget`.
+    var target: LayerTarget = .activeSpeaker { didSet { preservedTarget = nil } }
     var x = 0.0
     var y = 0.0
     var width = 1.0
@@ -126,6 +127,36 @@ struct SceneLayer: Identifiable, Equatable {
     var opacity = 1.0         // [0, 1]
     // Add overlay (Tier 0.14): a still from the media bin instead of a slot.
     var mediaAssetId: String? = nil
+    /// The target keys exactly as the file carried them, kept only when `target` cannot
+    /// represent them (an unknown follow or role beside a slotId, a non-canonical role
+    /// spelling): a downgrade or an older build then re-saves what a newer one wrote.
+    /// Dropped the moment the operator picks a target (`target`'s didSet).
+    var preservedTarget: LayerTargetTriple? = nil
+    /// What a save writes for the target.
+    var persistedTarget: LayerTargetTriple {
+        if let preservedTarget { return preservedTarget }
+        let p = target.persisted
+        return LayerTargetTriple(slotId: p.slotId, follow: p.follow, roleId: p.roleId)
+    }
+
+    /// The same layer under a new id: every field, the target and the preserved keys included.
+    func copy(id newId: String) -> SceneLayer {
+        var l = SceneLayer(id: newId, target: target, x: x, y: y, width: width, height: height,
+                           fitMode: fitMode, opacity: opacity, mediaAssetId: mediaAssetId)
+        l.preservedTarget = preservedTarget
+        return l
+    }
+
+    /// A restored layer: the target the keys resolve to, plus the keys themselves when the
+    /// target alone would not write them back.
+    static func restoring(id: String, triple: LayerTargetTriple, x: Double, y: Double, width: Double,
+                          height: Double, fitMode: String, opacity: Double, mediaAssetId: String?) -> SceneLayer {
+        let target = LayerTarget(slotId: triple.slotId, follow: triple.follow, roleId: triple.roleId)
+        var l = SceneLayer(id: id, target: target, x: x, y: y, width: width, height: height,
+                           fitMode: fitMode, opacity: opacity, mediaAssetId: mediaAssetId)
+        if l.persistedTarget != triple { l.preservedTarget = triple }
+        return l
+    }
 
     /// The slot this layer binds, or nil (setting nil means follow the active speaker).
     var slotId: Int? {
@@ -1098,9 +1129,9 @@ final class AppModel: ObservableObject {
             PersistedScene(id: scene.id, name: scene.name, layout: scene.layout,
                            backgroundAssetId: scene.backgroundAssetId,
                            layers: scene.layers.map { layer in
-                               PersistedLayer(id: layer.id, slotId: layer.target.persisted.slotId,
-                                              follow: layer.target.persisted.follow,
-                                              roleId: layer.target.persisted.roleId,
+                               PersistedLayer(id: layer.id, slotId: layer.persistedTarget.slotId,
+                                              follow: layer.persistedTarget.follow,
+                                              roleId: layer.persistedTarget.roleId,
                                               x: layer.x, y: layer.y,
                                               width: layer.width, height: layer.height,
                                               fitMode: layer.fitMode,
@@ -1318,9 +1349,9 @@ final class AppModel: ObservableObject {
             scenes = prefs.scenes.filter { !Self.isSoloScene($0.id) }.map { saved in
                 SceneDef(id: saved.id, name: saved.name, layout: saved.layout,
                          layers: saved.layers.map { layer in
-                             SceneLayer(id: layer.id,
-                                        target: LayerTarget(slotId: layer.slotId, follow: layer.follow,
-                                                            roleId: layer.roleId),
+                             SceneLayer.restoring(id: layer.id,
+                                        triple: LayerTargetTriple(slotId: layer.slotId, follow: layer.follow,
+                                                                  roleId: layer.roleId),
                                         x: layer.x, y: layer.y,
                                         width: layer.width, height: layer.height,
                                         fitMode: layer.fitMode, opacity: layer.opacity,
@@ -4058,10 +4089,12 @@ final class AppModel: ObservableObject {
         // and opacity, and bind to a slot (nil = active speaker).
         if !scene.layers.isEmpty {
             var edited: [JSONObject] = scene.layers.enumerated().compactMap { index, layer -> JSONObject? in
-                var route = SceneRoute(
-                    routeId: "\(sceneId)-layer-\(index)", mode: "active-speaker",
-                    participantId: nil, captureDeviceId: nil,
-                    rect: (layer.x, layer.y, layer.width, layer.height), zIndex: index)
+                func blankRoute() -> SceneRoute {
+                    // A fixed route with no source id: the core draws it blank. Nobody is substituted.
+                    SceneRoute(routeId: "\(sceneId)-layer-\(index)", mode: "fixed",
+                               participantId: nil, captureDeviceId: nil,
+                               rect: (layer.x, layer.y, layer.width, layer.height), zIndex: index)
+                }
                 // An overlay layer bound to a media-bin still (Add overlay):
                 // the mediaAsset* fields are the media identity on the wire,
                 // exactly like the logo bug below.
@@ -4079,11 +4112,23 @@ final class AppModel: ObservableObject {
                         "rect": ["x": layer.x, "y": layer.y, "width": layer.width, "height": layer.height],
                     ]
                 }
-                if case .role = layer.target {
+                // Exhaustive, no default and no pre-seeded mode: a new LayerTarget case fails to
+                // compile here instead of falling through to the active speaker.
+                var route: SceneRoute
+                switch layer.target {
+                case .activeSpeaker:
+                    route = blankRoute()
+                    route.mode = "active-speaker"
+                case .slot(let slotId):
+                    route = blankRoute()
+                    if let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" {
+                        bindSlot(slot, to: &route)
+                    }
+                    // else: a slot that was since unassigned stays blank. Never the active speaker.
+                case .role:
                     // A role resolves to its holder at sync time (never bindSlot). No holder,
-                    // or a holder who left: a fixed route with no participant, which the core
-                    // draws blank. Nobody is substituted.
-                    route.mode = "fixed"
+                    // or a holder who left: blank. Nobody is substituted.
+                    route = blankRoute()
                     route.participantId = LayerTarget.resolve(
                         layer.target, slotNumber: index + 1, slots: slots, roster: roster,
                         roles: productionRoles.byParticipant).participantId
@@ -4094,18 +4139,13 @@ final class AppModel: ObservableObject {
                        let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
                         route.chromaKey = chromaKeyNode(for: slot)
                     }
-                } else if case .unsupported = layer.target {
-                    // A target kind a newer version wrote: blank (fixed, no source), never the
-                    // active speaker. The layer row shows the warning naming it.
-                    route.mode = "fixed"
-                } else if let slotId = layer.slotId {
-                    if let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" {
-                        bindSlot(slot, to: &route)
-                    } else {
-                        // A slot that was since unassigned: a fixed route with no source id,
-                        // which the core draws blank. Never the active speaker.
-                        route.mode = "fixed"
-                    }
+                case .screenShare:
+                    // This version does not request screen shares yet (a later task): blank,
+                    // with the layer card's warning. Never the active speaker.
+                    route = blankRoute()
+                case .unsupported:
+                    // A target kind a newer version wrote: blank, the card's warning names it.
+                    route = blankRoute()
                 }
                 var json = route.json
                 json["fitMode"] = layer.fitMode
@@ -4310,15 +4350,9 @@ final class AppModel: ObservableObject {
         // Every field is carried (background included); only identity and
         // the per-layer ids change.
         let copy = SceneDef(id: newId, name: name, layout: source.layout,
-                            layers: source.layers.map { layer in
-                                var l = layer
-                                l = SceneLayer(id: newId + "-" + layer.id,
-                                               slotId: l.slotId, x: l.x, y: l.y,
-                                               width: l.width, height: l.height,
-                                               fitMode: l.fitMode, opacity: l.opacity,
-                                               mediaAssetId: l.mediaAssetId)
-                                return l
-                            },
+                            // The target is copied exactly (role, share, unsupported and the
+                            // preserved file keys too), never rebuilt from slotId.
+                            layers: source.layers.map { $0.copy(id: newId + "-" + $0.id) },
                             backgroundAssetId: source.backgroundAssetId,
                             tiles: source.tiles)
         scenes.append(copy)
@@ -4452,9 +4486,9 @@ final class AppModel: ObservableObject {
         var sceneModel: JSONObject = [:]
         if let scene {
             sceneModel = ["id": scene.id, "name": scene.name, "layout": scene.layout, "backgroundAssetId": scene.backgroundAssetId,
-                          "layers": scene.layers.map { ["id": $0.id, "slotId": $0.slotId as Any? ?? NSNull(),
-                                                        "follow": $0.target.persisted.follow as Any? ?? NSNull(),
-                                                        "roleId": $0.target.persisted.roleId as Any? ?? NSNull(), "x": $0.x, "y": $0.y,
+                          "layers": scene.layers.map { ["id": $0.id, "slotId": $0.persistedTarget.slotId as Any? ?? NSNull(),
+                                                        "follow": $0.persistedTarget.follow as Any? ?? NSNull(),
+                                                        "roleId": $0.persistedTarget.roleId as Any? ?? NSNull(), "x": $0.x, "y": $0.y,
                                                         "width": $0.width, "height": $0.height, "fitMode": $0.fitMode,
                                                         "opacity": $0.opacity, "mediaAssetId": $0.mediaAssetId as Any? ?? NSNull()] as JSONObject }]
             if let background = backgroundPayload(for: scene.id) { sceneModel["background"] = background }

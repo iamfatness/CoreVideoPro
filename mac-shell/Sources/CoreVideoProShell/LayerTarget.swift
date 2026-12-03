@@ -41,6 +41,13 @@ enum LayerTarget: Equatable {
     }
 }
 
+/// The three persisted target keys of a layer, exactly as a file carried them.
+struct LayerTargetTriple: Equatable {
+    var slotId: Int?
+    var follow: String?
+    var roleId: String?
+}
+
 /// What a layer shows and whether it is bound to anything, for the layer row and its warning.
 struct LayerResolution: Equatable {
     let label: String
@@ -65,12 +72,10 @@ extension LayerTarget {
                                    warning: "Slot \(slotNumber): \(roleLabel) is not assigned.",
                                    participantId: nil)
         case .screenShare:
-            if let sharer = roster.first(where: { $0.sharingScreen }) {
-                return LayerResolution(label: "Screen share · \(sharer.name)", warning: nil,
-                                       participantId: sharer.id)
-            }
-            return LayerResolution(label: "Screen share · nobody sharing",
-                                   warning: "Slot \(slotNumber) screen share is unavailable.",
+            // This version does not request screen shares yet: the route goes out blank, so
+            // nobody is named or bound, and the card says why in a plain sentence.
+            return LayerResolution(label: "Screen share",
+                                   warning: "Slot \(slotNumber): screen share is not available in this version yet.",
                                    participantId: nil)
         case .slot(let id):
             guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {

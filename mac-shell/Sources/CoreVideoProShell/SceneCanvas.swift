@@ -119,11 +119,9 @@ struct CanvasEditor: View {
         model.scenes.first { $0.id == sceneId }?.layers ?? []
     }
 
+    /// The same label the layer card shows (role, share and unsupported included).
     func label(for layer: SceneLayer) -> String {
-        guard let slotId = layer.slotId,
-              let slot = model.slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
-        return slot.name.isEmpty ? "Input \(slotId)" : slot.name
+        LayerCard.targetLabel(layer, index: layers.firstIndex { $0.id == layer.id } ?? 0, model: model)
     }
 
     var body: some View {
@@ -247,6 +245,14 @@ struct LayerDock: View {
                 }
             }
         }
+    }
+}
+
+extension LayerCard {
+    /// The layer's target label, shared by the card and the canvas box so they never disagree.
+    @MainActor static func targetLabel(_ layer: SceneLayer, index: Int, model: AppModel) -> String {
+        LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: model.slots,
+                            roster: model.roster, roles: model.productionRoles.byParticipant).label
     }
 }
 
