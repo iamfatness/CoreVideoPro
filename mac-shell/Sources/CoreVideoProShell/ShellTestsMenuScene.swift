@@ -15,6 +15,12 @@ extension ShellTests {
             ("menu-scene/edit-link-grammar", testEditLinkGrammar),
             ("menu-scene/confirm-request-replace-cancel", testConfirmLifecycle),
             ("menu-scene/confirm-does-not-own-space", testConfirmLeavesSpaceToTake),
+            ("menu-scene/nav-scene-jump-and-back", testNavSceneJumpAndBack),
+            ("menu-scene/nav-back-leaves-newer-preview", testNavBackLeavesNewerPreview),
+            ("menu-scene/nav-refusals-move-nothing", testNavRefusals),
+            ("menu-scene/nav-chain-keeps-first", testNavChainKeepsFirst),
+            ("menu-scene/nav-audio-popout-and-tab", testNavAudio),
+            ("menu-scene/nav-dropped-on-leaving", testNavDropped),
         ]
     }
 
@@ -81,5 +87,118 @@ extension ShellTests {
         expect(model.handleTransportKey(space, takeOverride: { takes += 1 }), "Space is consumed by transport")
         expectEqual(takes, 1, "Space still Takes while a confirm is showing")
         expect(model.pendingConfirm != nil, "and the confirm is still there")
+    }
+
+    // ── Edit navigator ───────────────────────────────────────────────────────
+
+    /// Records every host call in order. Start: tab Studio, surface SHOW, Program s2 "Panel",
+    /// Preview s1, scenes s1 s2 s3, slot 1 holds zoom:101, channels ["101"].
+    @MainActor private final class FakeEditHost: EditNavigationHost {
+        var calls: [String] = []
+        var tab: StudioTab = .studio
+        var surface = "SHOW"
+        var preview = "s1"
+        var program = "s2"
+        var mixerOpen = false
+        var activeTab: StudioTab { get { tab } set { tab = newValue; calls.append("tab:\(newValue.navLabel)") } }
+        var audioSurface: String { get { surface } set { surface = newValue; calls.append("surface:\(newValue)") } }
+        var previewSceneId: String { preview }
+        var programSceneId: String { program }
+        func cueScene(_ id: String) { preview = id; calls.append("cue:\(id)") }
+        func sceneExists(_ id: String) -> Bool { ["s1", "s2", "s3"].contains(id) }
+        func sceneName(_ id: String) -> String { id == "s2" ? "Panel" : id }
+        func slotHolding(_ sourceId: String) -> Int? { sourceId == "zoom:101" ? 1 : nil }
+        func audioChannel(_ id: String) -> String? { id == "101" ? "101" : nil }
+        func revealSource(slot: Int) { calls.append("source:\(slot)") }
+        func revealAudio(channel: String) { calls.append("audio:\(channel)") }
+        var mixerPopoutOpen: Bool { mixerOpen }
+        func bringMixerForward() { calls.append("mixer-forward") }
+        func bringConsoleForward() { calls.append("console-forward") }
+        func setStatus(_ text: String) { calls.append("status:\(text)") }
+    }
+
+    @MainActor private static func testNavSceneJumpAndBack() {
+        let host = FakeEditHost(); let nav = EditNavigator(host: host)
+        expect(nav.open(EditLink(kind: .scene, id: "s3")) == nil, "the jump is accepted")
+        expectEqual(host.calls, ["tab:Scenes", "cue:s3"], "tab first, then cue")
+        expectEqual(nav.returnPoint, EditReturnPoint(tab: .studio, audioSurface: "SHOW", previewSceneId: "s1", sceneCuedByEdit: "s3"), "return point")
+        expectEqual(nav.backLabel, "Back to Studio", "label")
+        expect(nav.canGoBack, "can go back")
+        expect(nav.back() == nil, "back is accepted")
+        expectEqual(host.calls, ["tab:Scenes", "cue:s3", "tab:Studio", "cue:s1"], "back restores the tab and the Preview")
+        expect(nav.returnPoint == nil && nav.backLabel == "", "return point cleared")
+        let host2 = FakeEditHost(); let nav2 = EditNavigator(host: host2)
+        _ = nav2.open(EditLink(kind: .scene, id: "s1"))
+        expectEqual(host2.calls, ["tab:Scenes"], "a scene already on Preview is not cued")
+        _ = nav2.back()
+        expectEqual(host2.calls, ["tab:Scenes", "tab:Studio"], "and Back cues nothing")
+    }
+
+    @MainActor private static func testNavBackLeavesNewerPreview() {
+        let host = FakeEditHost(); let nav = EditNavigator(host: host)
+        _ = nav.open(EditLink(kind: .scene, id: "s3"))
+        host.preview = "s1"                                   // the operator cued something else
+        host.calls = []
+        _ = nav.back()
+        expectEqual(host.calls, ["tab:Studio"], "Back restores the tab and adds no cue")
+    }
+
+    @MainActor private static func testNavRefusals() {
+        let graphics = "Graphics editing links open when the graphics rail arrives."
+        let cases: [(EditLink?, String)] = [
+            (EditLink(kind: .scene, id: "gone"), "No scene 'gone'."),
+            (EditLink(kind: .scene, id: "s2"), "Panel is on Program. Program is never edited directly."),
+            (EditLink(kind: .source, id: "zoom:999"), "No Show Input holds 'zoom:999'."),
+            (EditLink(kind: .audio, id: "x"), "No audio channel 'x'."),
+            (EditLink(kind: .graphicRow, id: "r"), graphics),
+            (EditLink(kind: .design, id: "d"), graphics),
+            (nil, "Nothing to go back to."),
+        ]
+        for (link, text) in cases {
+            let host = FakeEditHost(); let nav = EditNavigator(host: host)
+            let refusal = link.map { nav.open($0) } ?? nav.back()
+            expectEqual(refusal, text, "refusal text")
+            expect(!host.calls.contains { $0.hasPrefix("tab:") }, "\(text): no tab moved")
+            expect(nav.returnPoint == nil, "\(text): no return point")
+            expectEqual(host.calls.last, "status:" + text, "\(text): the text is the last status")
+        }
+    }
+
+    @MainActor private static func testNavChainKeepsFirst() {
+        let host = FakeEditHost(); let nav = EditNavigator(host: host)
+        _ = nav.open(EditLink(kind: .source, id: "zoom:101"))
+        expectEqual(host.calls, ["tab:Sources", "source:1"], "source jump")
+        _ = nav.open(EditLink(kind: .scene, id: "s3"))
+        expectEqual(nav.returnPoint?.tab, .studio, "the first return point is kept")
+        _ = nav.back()
+        expectEqual(host.tab, .studio, "Back lands on Studio")
+    }
+
+    @MainActor private static func testNavAudio() {
+        let popped = FakeEditHost(); popped.mixerOpen = true; let navP = EditNavigator(host: popped)
+        _ = navP.open(EditLink(kind: .audio, id: "101"))
+        expectEqual(popped.calls, ["audio:101", "mixer-forward"], "the open mixer takes it")
+        expect(popped.tab == .studio && navP.returnPoint == nil, "no tab change and no return point")
+        let host = FakeEditHost(); host.surface = "ROUTING"; let nav = EditNavigator(host: host)
+        _ = nav.open(EditLink(kind: .audio, id: "101"))
+        expectEqual(host.calls, ["surface:SHOW", "tab:Audio", "audio:101"], "SHOW surface, tab, reveal")
+        host.calls = []
+        _ = nav.back()
+        expectEqual(host.calls, ["surface:ROUTING", "tab:Studio"], "Back restores the surface, then the tab")
+        let fromPop = FakeEditHost(); let navF = EditNavigator(host: fromPop)
+        _ = navF.open(EditLink(kind: .audio, id: "101"), fromPopout: true)
+        let console = fromPop.calls.firstIndex(of: "console-forward"), tab = fromPop.calls.firstIndex(of: "tab:Audio")
+        expect(console != nil && tab != nil && console! < tab!, "the console comes forward before the tab moves")
+    }
+
+    @MainActor private static func testNavDropped() {
+        let host = FakeEditHost(); let nav = EditNavigator(host: host)
+        _ = nav.open(EditLink(kind: .scene, id: "s3"))
+        nav.tabChanged(to: .media)
+        expect(nav.returnPoint == nil, "an unrelated tab drops the return point")
+        host.tab = .studio; host.preview = "s1"                // the operator went back by hand
+        _ = nav.open(EditLink(kind: .scene, id: "s3"))
+        nav.tabChanged(to: .scenes); expect(nav.returnPoint != nil, "the target tab keeps it")
+        nav.tabChanged(to: .studio); expect(nav.returnPoint != nil, "the return tab keeps it")
     }
 }
