@@ -21,7 +21,11 @@ enum BoundedLog {
     static func append(path: String, text: String, maxBytes: Int = defaultMaxBytes) {
         var entry = Data(text.utf8)
         if entry.isEmpty { return }
-        if entry.count > maxEntryBytes { entry = entry.suffix(maxEntryBytes) }
+        // Never write a byte-truncated fragment of a record: an oversized entry is
+        // dropped whole and a marker says so (no content, so no secret fragment).
+        if entry.count > maxEntryBytes {
+            entry = Data("[log-oversized] entry of \(entry.count) bytes dropped at \(stamp())\n".utf8)
+        }
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) { fm.createFile(atPath: path, contents: nil) }
         guard let handle = FileHandle(forUpdatingAtPath: path) else { return }
@@ -45,15 +49,18 @@ enum BoundedLog {
                 if let nl = kept.firstIndex(of: 0x0A) { kept = kept.suffix(from: kept.index(after: nl)) } else { kept = Data() }
             }
         }
-        let head = kept.prefix(while: { $0 != 0x0A }).prefix(48)
-        let headText = String(decoding: head, as: UTF8.self)
-        let marker = "[log-rollover] older entries removed; retained newest \(kept.count) bytes, starting at: \(headText)\n"
+        // Counts and a time only: no log content in the marker.
+        let marker = "[log-rollover] older entries removed; retained newest \(kept.count) bytes at \(stamp())\n"
         var out = Data(marker.utf8)
         out.append(kept)
         out.append(entry)
         try? handle.truncate(atOffset: 0)
         try? handle.seek(toOffset: 0)
         try? handle.write(contentsOf: out)
+    }
+
+    private static func stamp() -> String {
+        ISO8601DateFormatter().string(from: Date())
     }
 
     /// Replaces `previousPath` with the file at `path` when it exists and is non-empty.
@@ -66,10 +73,30 @@ enum BoundedLog {
     }
 }
 
+/// What a redactor can know about a log. The current session's held secrets are in the
+/// literal list; a previous session's are not, so its log can only be pattern-redacted.
+enum LogRedactionScope: Equatable {
+    case currentSessionLiterals
+    case patternsOnly
+}
+
 struct LogSource: Equatable {
     let id: String
     let path: String
     let bundleEntry: String
+    let previousSession: Bool
+    let redactionScope: LogRedactionScope
+
+    /// The default for a new source is the conservative scope, and a previous-session
+    /// source can never be registered as covered by current-session literals.
+    init(id: String, path: String, bundleEntry: String, previousSession: Bool = false,
+         redactionScope: LogRedactionScope = .patternsOnly) {
+        self.id = id
+        self.path = path
+        self.bundleEntry = bundleEntry
+        self.previousSession = previousSession
+        self.redactionScope = previousSession ? .patternsOnly : redactionScope
+    }
 }
 
 enum LogSources {
@@ -77,10 +104,12 @@ enum LogSources {
 
     static func all(directory: String = defaultDirectory) -> [LogSource] {
         [
-            LogSource(id: "shell", path: directory + "/CoreVideoPro-shell.log", bundleEntry: "shell-log-tail.txt"),
-            LogSource(id: "core", path: directory + "/CoreVideoPro-core.log", bundleEntry: "core-log-tail.txt"),
+            LogSource(id: "shell", path: directory + "/CoreVideoPro-shell.log", bundleEntry: "shell-log-tail.txt",
+                      redactionScope: .currentSessionLiterals),
+            LogSource(id: "core", path: directory + "/CoreVideoPro-core.log", bundleEntry: "core-log-tail.txt",
+                      redactionScope: .currentSessionLiterals),
             LogSource(id: "core-previous", path: directory + "/CoreVideoPro-core.previous.log",
-                      bundleEntry: "core-previous-log-tail.txt"),
+                      bundleEntry: "core-previous-log-tail.txt", previousSession: true),
         ]
     }
 

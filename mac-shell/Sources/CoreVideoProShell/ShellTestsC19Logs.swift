@@ -8,6 +8,8 @@ extension ShellTests {
         [
             ("c19-logs/cap-keeps-the-newest", testLogCapKeepsNewest),
             ("c19-logs/oversized-entry", testLogOversizedEntry),
+            ("c19-logs/rollover-starts-on-a-record-boundary", testLogRolloverStartsOnARecordBoundaryAndMarkerHasNoContent),
+            ("c19-logs/previous-session-is-patterns-only", testLogPreviousSessionIsPatternsOnly),
             ("c19-logs/rotate-keeps-one-previous", testLogRotateKeepsPrevious),
             ("c19-logs/rotate-skips-an-empty-log", testLogRotateSkipsEmpty),
             ("c19-logs/registry", testLogRegistry),
@@ -55,12 +57,49 @@ extension ShellTests {
     private static func testLogOversizedEntry() {
         let d = c19TempDir(); defer { try? FileManager.default.removeItem(at: d) }
         let path = d.appendingPathComponent("a.log").path
-        var bytes = [UInt8](repeating: 0x61, count: 2_097_152)
-        bytes[bytes.count - 1] = 0x5A   // 'Z'
-        BoundedLog.append(path: path, text: String(decoding: bytes, as: UTF8.self))
-        let data = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
-        expectEqual(data.count, 1_048_576, "an oversized entry is cut to its last 1 MiB")
-        expectEqual(data.last ?? 0, 0x5A, "and keeps the entry's last byte")
+        BoundedLog.append(path: path, text: "before\n")
+        // A secret-shaped token sits at the very end of a 2 MiB record: a tail cut would keep it as a fragment.
+        let token = "sk_" + "live_C19FragmentToken0123456789abcdef"
+        let big = String(repeating: "a", count: 2_097_152 - token.count - 1) + token + "\n"
+        BoundedLog.append(path: path, text: big)
+        BoundedLog.append(path: path, text: "after\n")
+        let text = c19Read(path)
+        expect(!text.contains("sk_live"), "no part of the oversized record's token survives")
+        expect(!text.contains("C19Fragment") && !text.contains("0123456789abcdef"), "no fragment either")
+        expect(!text.contains("aaaaaaaa"), "none of the oversized record's content is kept")
+        expect(text.contains("before\n") && text.contains("after\n"), "its neighbours are intact")
+        expect(text.contains("[log-oversized] entry of \(big.utf8.count) bytes dropped"), "a marker says what was dropped")
+        expect((text.utf8.count) < 1024, "the file stays tiny")
+        // A multi-byte record over the cap is dropped whole, never split.
+        let wide = String(repeating: "\u{1F600}", count: 300_000) + "\n"
+        BoundedLog.append(path: path, text: wide)
+        expect(String(data: (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data(), encoding: .utf8) != nil,
+               "the file is still valid UTF-8")
+    }
+
+    private static func testLogRolloverStartsOnARecordBoundaryAndMarkerHasNoContent() {
+        let d = c19TempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        let path = d.appendingPathComponent("a.log").path
+        // 40-byte records with a secret-shaped word; the keep-half cut lands mid-record.
+        var n = 0
+        while n < 60 {
+            var chunk = ""
+            for i in 0..<10_000 { chunk += "rec\(String(format: "%07d", n * 10_000 + i)) token=sk_live_SECRETWORD1234\n" }
+            BoundedLog.append(path: path, text: chunk, maxBytes: 2_000_000)
+            n += 1
+            if n == 9 { break }
+        }
+        let lines = c19Read(path).split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        expect(lines.first?.hasPrefix("[log-rollover] older entries removed; retained newest ") == true, "marker first")
+        let marker = lines.first ?? ""
+        expect(!marker.contains("rec0") && !marker.contains("sk_live") && !marker.contains("token="), "the marker holds no log content")
+        expect(marker.range(of: #"^\[log-rollover\] older entries removed; retained newest \d+ bytes at \d{4}-\d{2}-\d{2}T[\d:]+Z$"#, options: .regularExpression) != nil,
+               "the marker is only counts and a time: \(marker)")
+        let second = lines.count > 1 ? lines[1] : ""
+        expect(second.range(of: #"^rec\d{7} token=sk_live_SECRETWORD1234$"#, options: .regularExpression) != nil,
+               "the first retained line is a whole record: \(second)")
+        expect(lines.dropFirst().allSatisfy { $0.range(of: #"^rec\d{7} token=sk_live_SECRETWORD1234$"# , options: .regularExpression) != nil },
+               "every retained line is whole")
     }
 
     private static func testLogRotateKeepsPrevious() {
@@ -97,6 +136,19 @@ extension ShellTests {
                                              "core-previous-log-tail.txt"], "bundle entries")
         expectEqual(LogSources.source("core", directory: "/d"), all[1], "source(id) matches all()")
         expectEqual(LogSources.defaultDirectory, NSHomeDirectory() + "/Library/Logs", "default directory")
+    }
+
+    private static func testLogPreviousSessionIsPatternsOnly() {
+        let all = LogSources.all(directory: "/d")
+        expectEqual(all.map(\.redactionScope), [.currentSessionLiterals, .currentSessionLiterals, .patternsOnly],
+                    "only the previous session's log is patterns-only")
+        expect(all[2].previousSession, "core-previous is flagged as a previous session")
+        expectEqual(LogSource(id: "x", path: "/x", bundleEntry: "x").redactionScope, .patternsOnly,
+                    "a new source defaults to the conservative scope")
+        let forced = LogSource(id: "p", path: "/p", bundleEntry: "p", previousSession: true,
+                               redactionScope: .currentSessionLiterals)
+        expectEqual(forced.redactionScope, .patternsOnly,
+                    "a previous-session source can never be registered as covered by current-session literals")
     }
 
     private static func testBundleReadsEverySource() {
