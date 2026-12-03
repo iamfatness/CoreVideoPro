@@ -1,0 +1,70 @@
+#!/bin/bash
+# archive_dsyms (scripts/macos-dsym-lib.sh): the release archives one dSYM per shipped
+# binary, checks each dSYM's UUID against its binary, and fails the release on a gap.
+# Uses two tiny clang -g binaries in a temp dir; touches nothing else, signs and uploads nothing.
+#
+#   scripts/tests/test-release-macos-dsyms.sh
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+fail=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
+
+# shellcheck source=../macos-dsym-lib.sh
+. scripts/macos-dsym-lib.sh || { echo "FAIL cannot source scripts/macos-dsym-lib.sh"; exit 1; }
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/cvp-dsym-test.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+W="$T/work"; mkdir -p "$W"
+printf 'int main(void){return 1;}\n' >"$T/a.c"
+printf 'int main(void){return 2;}\n' >"$T/b.c"
+# Keep the object files: dsymutil reads DWARF from them through the binary's debug map.
+build() { clang -g -c "$2" -o "$T/$1.o" && clang "$T/$1.o" -o "$W/$1"; }
+build alpha "$T/a.c" && build beta "$T/b.c" || { echo "FAIL clang"; exit 1; }
+make_dsyms "$W" >/dev/null 2>"$T/make.err" || { cat "$T/make.err"; echo "FAIL make_dsyms"; exit 1; }
+
+ZIP="$T/out/dsyms.zip"; mkdir -p "$T/out"
+archive_dsyms "$W" "$ZIP" >"$T/map.txt" 2>"$T/err.txt"; rc=$?
+check "archive_dsyms succeeds with both dSYMs" '[ $rc -eq 0 ]'
+LIST="$(unzip -l "$ZIP")"   # capture: grep -q in a pipe can SIGPIPE under pipefail
+check "the zip lists alpha.dSYM" 'grep -q "alpha.dSYM/" <<<"$LIST"'
+check "the zip lists beta.dSYM" 'grep -q "beta.dSYM/" <<<"$LIST"'
+check "the UUID map has two entries" '[ "$(grep -c "^uuid " "$T/map.txt")" -eq 2 ]'
+check "the map UUID is the binary UUID" 'grep -q "^uuid alpha $(dwarfdump --uuid "$W/alpha" | awk "{print \$2}")$" "$T/map.txt"'
+
+# A missing dSYM fails the release with the plan's sentence.
+rm -rf "$W/beta.dSYM"
+archive_dsyms "$W" "$T/out/missing.zip" >/dev/null 2>"$T/err2.txt"; rc=$?
+check "a missing dSYM exits non-zero" '[ $rc -ne 0 ]'
+check "and says which one" 'grep -q "error: missing dSYM for beta" "$T/err2.txt"'
+check "and writes no zip" '[ ! -e "$T/out/missing.zip" ]'
+
+# A dSYM from a different build of the same name fails too.
+make_dsyms "$W" >/dev/null 2>&1
+printf 'int main(void){return 3;}\n' >"$T/c.c"
+build alpha "$T/c.c"    # alpha rebuilt: a new UUID, the old dSYM stays
+archive_dsyms "$W" "$T/out/stale.zip" >/dev/null 2>"$T/err3.txt"; rc=$?
+check "a stale dSYM exits non-zero" '[ $rc -ne 0 ]'
+check "and names the UUID mismatch" 'grep -q "error: UUID mismatch for alpha" "$T/err3.txt"'
+
+# A required name with no binary at all.
+archive_dsyms "$W" "$T/out/req.zip" gamma >/dev/null 2>"$T/err4.txt"; rc=$?
+check "a required but absent binary exits non-zero" '[ $rc -ne 0 ]'
+check "and says missing dSYM for it" 'grep -q "error: missing dSYM for gamma" "$T/err4.txt"'
+
+# Stub dsymutil on PATH that "succeeds" and writes nothing: the release must still fail.
+mkdir -p "$T/stubs" "$T/w2"; printf '#!/bin/sh\nexit 0\n' >"$T/stubs/dsymutil"; chmod +x "$T/stubs/dsymutil"
+cp "$W/beta" "$T/w2/beta"
+( PATH="$T/stubs:$PATH"; make_dsyms "$T/w2" >/dev/null 2>&1; archive_dsyms "$T/w2" "$T/out/stub.zip" >/dev/null 2>"$T/err5.txt" ); rc=$?
+check "a dsymutil that writes nothing fails the release" '[ $rc -ne 0 ] && grep -q "error: missing dSYM for beta" "$T/err5.txt"'
+
+# The wiring in release-macos.sh (it cannot be dry-run without the signing identities).
+R=scripts/release-macos.sh
+check "release script sources the lib" 'grep -q "macos-dsym-lib.sh" "$R"'
+check "release script archives the four dSYMs" 'grep -q "archive_dsyms .* CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera" "$R"'
+check "the zip goes to the publish dir, beside the pkg" 'grep -q "DSYM_ZIP=\"\$PUB/" "$R"'
+check "the zip is never given to pkgbuild" '! grep -n "make-macos-pkg.sh" "$R" | grep -qi dsym'
+check "manifest carries dsyms" 'grep -q "\"dsyms\":" "$R"'
+check "the shipped binaries are compared to the dSYM UUIDs" 'grep -q "dsym_expect_uuid" "$R"'
+check "no upload or network tool is used for dSYMs" '! grep -i dsym "$R" | grep -Eq "curl|gh release|notarytool|scp|rsync"'
+
+[ "$fail" = 0 ] && echo "test-release-macos-dsyms: PASS" || { echo "test-release-macos-dsyms: FAIL"; exit 1; }

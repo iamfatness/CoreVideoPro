@@ -11,7 +11,11 @@
 #                                            notarized, stapled
 #   CoreVideoPro-<version>-arm64.pkg.sha256
 #   manifest.json                            version, build, git sha, identity,
-#                                            notarization ids, helper inventory
+#                                            notarization ids, helper inventory,
+#                                            dSYM archive + per-binary UUIDs
+#   CoreVideoPro-<version>-arm64-dSYMs.zip   dSYMs of the four binaries we build, for
+#                                            symbolicating crash reports. Kept local and
+#                                            NEVER placed inside the .pkg or uploaded here.
 #
 # Steps: clean Release build of the media core (CI's mac Metal config plus the
 # adapters the shipped app uses: AVF capture, ScreenCaptureKit, RTMP output),
@@ -107,7 +111,7 @@ case "$PKG_SIGN_ID" in *"Developer ID Installer"*) ;; *) die "COREVIDEO_PKG_SIGN
 PKG_IDENTITIES="$(security find-identity -v)"
 grep -qF "\"$PKG_SIGN_ID\"" <<<"$PKG_IDENTITIES" \
     || die "installer signing identity not in keychain: $PKG_SIGN_ID (the .pkg needs the Developer ID Installer certificate, not the Application one)"
-for tool in pkgbuild productbuild pkgutil spctl; do
+for tool in pkgbuild productbuild pkgutil spctl dsymutil dwarfdump; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 # Provisioning profiles + certificate lifetime, before a 20-minute build (a
@@ -115,6 +119,7 @@ done
 # verify_profile checks the profile's app id, team, expiry, the signing
 # certificate's expiry and that certificate's membership in the profile.
 . scripts/macos-sign-lib.sh
+. scripts/macos-dsym-lib.sh
 APP_PROFILE="${COREVIDEO_APP_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_macOS_Developer_ID.provisionprofile}"
 CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_Camera_Extension_Developer_ID.provisionprofile}"
 for pair in "COREVIDEO_APP_PROFILE|$APP_PROFILE|42394L3353.us.iamfatness.corevideopro.shell" \
@@ -188,7 +193,8 @@ cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCOREVIDEO_WITH_AVF_CAPTURE=ON -DCOREVIDEO_WITH_SCK=ON \
     -DCOREVIDEO_WITH_RTMP_OUTPUT=ON \
     -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON \
-    -DCOREVIDEO_WITH_NDI_OUTPUT=ON
+    -DCOREVIDEO_WITH_NDI_OUTPUT=ON \
+    -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g -DCMAKE_OBJC_FLAGS=-g -DCMAKE_OBJCXX_FLAGS=-g
 cmake --build "$CORE_BUILD" --target corevideo-native corevideo-plugin-host corevideo-child-guard
 
 # The LGPL ffmpeg the app ships (cached by SHA-256 of the lock + build script).
@@ -222,7 +228,8 @@ rm -rf "$ENGINE_BUILD"
 cmake -S native -B "$ENGINE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCOREVIDEO_ENABLE_DEV_ADAPTERS=ON -DCOREVIDEO_STUB=OFF \
-    -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK"
+    -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK" \
+    -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g -DCMAKE_OBJC_FLAGS=-g -DCMAKE_OBJCXX_FLAGS=-g
 cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 # Ad-hoc here on purpose: make-macos-shell-bundle.sh re-signs the whole engine
 # (SDK deepest-first) with the Developer ID once it sits inside the app, so a
@@ -234,6 +241,17 @@ log "shell (clean swift build -c release)"
 rm -rf "$SHELL_SCRATCH"
 swift build -c release --package-path mac-shell --scratch-path "$SHELL_SCRATCH"
 SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
+
+# dSYMs come from the unstripped build products, before anything is bundled or signed.
+# Copies are staged so the build outputs the bundle script reads are never touched.
+log "dSYMs (dsymutil on the four binaries we build)"
+DSYM_IN="$WORK/dsym-in"
+mkdir -p "$DSYM_IN"
+cp "$SHELL_BIN" "$DSYM_IN/CoreVideoProShell"
+cp "$CORE_BUILD/corevideo-native" "$DSYM_IN/corevideo-native"
+cp "$ENGINE_BUILD/corevideo-zoom-engine" "$DSYM_IN/corevideo-zoom-engine"
+cp "$SHELL_SCRATCH/release/CoreVideoProCamera" "$DSYM_IN/CoreVideoProCamera"
+make_dsyms "$DSYM_IN" || die "dsymutil failed (see above); release stopped"
 
 # ── Bundle + sign ───────────────────────────────────────────────────────────
 log "assemble + sign $APP"
@@ -355,6 +373,20 @@ fi
 # Assembled in $WORK; published to $OUT only after verification.
 PUB="$WORK/out"
 mkdir -p "$PUB"
+# dSYM archive: beside the pkg, never inside it. Fails the release on a missing dSYM or a UUID gap.
+DSYM_NAME="${PKG_NAME%.pkg}-dSYMs.zip"
+DSYM_ZIP="$PUB/$DSYM_NAME"
+DSYM_MAP_FILE="$WORK/dsym-uuids.txt"
+archive_dsyms "$DSYM_IN" "$DSYM_ZIP" CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera \
+    >"$DSYM_MAP_FILE" || die "dSYM archive failed (see above); release stopped"
+EXT_BIN_DIR="$APP/Contents/Library/SystemExtensions/us.iamfatness.corevideopro.shell.camera.systemextension/Contents/MacOS"
+dsym_expect_uuid "$APP/Contents/MacOS/CoreVideoProShell" CoreVideoProShell "$DSYM_MAP_FILE" || die "dSYM does not match the shipped shell"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-native" corevideo-native "$DSYM_MAP_FILE" || die "dSYM does not match the shipped core"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine "$DSYM_MAP_FILE" || die "dSYM does not match the shipped engine"
+dsym_expect_uuid "$EXT_BIN_DIR/CoreVideoProCamera" CoreVideoProCamera "$DSYM_MAP_FILE" || die "dSYM does not match the shipped camera extension"
+DSYM_SHA256="$(shasum -a 256 "$DSYM_ZIP" | cut -d' ' -f1)"
+DSYM_UUIDS_JSON="$(awk '$1=="uuid" {printf "%s\"%s\": \"%s\"", (n++ ? ", " : ""), $2, $3}' "$DSYM_MAP_FILE")"
+echo "dSYMs: $DSYM_NAME ($(cat "$DSYM_MAP_FILE" | wc -l | tr -d ' ') binaries, UUIDs verified against the shipped app)"
 # The corresponding source the ffmpeg notice (SOURCE.txt) promises, published
 # with the pkg (owner decision 2026-11-21: assets on every Mac GitHub release).
 log "stage the ffmpeg corresponding source (release assets)"
@@ -424,6 +456,8 @@ manifest = {
             "submissionId": "$PKG_SUBMISSION",
             "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
             "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False )},
+    "dsyms": {"file": "$DSYM_NAME", "sha256": "$DSYM_SHA256",
+              "uuids": {$DSYM_UUIDS_JSON}},
     "cameraExtension": {"bundleVersion": "$EXT_BUNDLE_VERSION",
                         "sourceHash": "$EXT_SOURCE_HASH",
                         "profileUUID": "$EXT_PROFILE_UUID",
@@ -461,4 +495,5 @@ rm -rf "$OLD"
 cat "$OUT/manifest.json"
 [ "$NOTARIZE" = "1" ] || echo "NOTE: --skip-notarize build; NOT distributable"
 echo "release: $OUT/$PKG_NAME"
+echo "dSYMs (keep with the release; not uploaded by this script): $OUT/$DSYM_NAME"
 echo "ffmpeg source assets (upload every file to the same GitHub release): $OUT/ffmpeg-source/"
