@@ -787,7 +787,8 @@ extension ShellTests {
         drive("sceneTake") {
             let sent = core.bodies.count
             m.dispatchMenu(.sceneTake("s3"), window: "main")
-            spin(until: { m.programSceneId == "s3" }, limit: 3)
+            // Wait for BOTH halves: Program swaps locally before the fake core (on its own task) records the body.
+            spin(until: { m.programSceneId == "s3" && core.bodies.count > sent }, limit: 3)
             return m.programSceneId == "s3" && core.bodies.count > sent
         }
         drive("streaming") {
