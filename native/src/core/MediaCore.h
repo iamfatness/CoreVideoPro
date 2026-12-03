@@ -18,6 +18,7 @@
 #include "core/RenderWorkDistribution.h"
 #include "core/OutputLifecyclePolicy.h"
 #include "core/FollowSpeakerHold.h"
+#include "core/ScreenShareHold.h"
 #include "core/SpeakerFloor.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/RenderedProgramSources.h"
@@ -348,6 +349,11 @@ class MediaCore {
   // after a worker completes an iteration, so a blocking GPU/DSP/output call
   // leaves an increasing progress age instead of a stale "live" boolean.
   void reportRenderWorkerStarted();
+  // Render thread, ONCE, before its clock starts and WITHOUT coreMutex: builds
+  // the compositor's GPU pipeline (ICompositor::warmUp) so its cold-start shader
+  // compile is never a coreMutex hold. Touches only the compositor, whose
+  // pipeline build is internally synchronized, and nothing else in MediaCore.
+  void warmUpRenderUnlocked();
   void reportRenderWorkerProgress(int64_t completedSlots, int64_t skippedSlots,
                                   int64_t deadlineMisses, int64_t maximumLatenessNs,
                                   int64_t lockWaitNs, int64_t workNs, int64_t drainNs);
@@ -627,6 +633,11 @@ class MediaCore {
   // #1037: the multiview/monitor tally speaker. Engine: the tick's pre-read
   // (never a full snapshot under coreMutex). Stub: unchanged.
   [[nodiscard]] std::string tallySpeakerId() const;
+  // C03: any Program route with mode "screen-share" (ScreenShareHold rule 2).
+  [[nodiscard]] bool programHasShareRoute() const;
+  // C03: the scene a Take transition is still showing as OUTGOING (a fade, dip
+  // or wipe in progress, or a cut waiting on cold media), "" when none.
+  [[nodiscard]] std::string transitionOutgoingSceneId() const;
   void enqueueProgramFramePreviewEvent();
   void enqueueProgramSharedTextureEvent();
   void enqueueParticipantSharedTextureEvents();
@@ -1228,6 +1239,10 @@ class MediaCore {
   // Recently directed speakers for follow-speaker routes, scoped to one meeting
   // (#478 N2). Written only from plan builds, which run under coreMutex.
   mutable FollowSpeakerHold followSpeakerHold_;
+  // C03: the screen-share route binding and the owner's hold-last-picture rule.
+  // Observed once per render tick (bus tap, before any plan); read by every plan
+  // build through bind(sceneId). Under coreMutex. See core/ScreenShareHold.h.
+  ScreenShareHold screenShareHold_;
   // #1037: the last render tick's engine pre-read (coreMutex state). Every
   // roster/speaker consumer on the render tick and the command lane reads it.
   RenderEngineInputs renderEngineInputs_;
@@ -1259,6 +1274,7 @@ class MediaCore {
   void observeZoomGuestAvEpoch();
   // Moves on every stub join/leave, standing in for the engine's speaker epoch.
   std::uint64_t zoomStubEpoch_ = 0;
+  std::uint64_t zoomStubJoinEpoch_ = 0;  // C03: moves on a stub JOIN only
   std::string zoomDisplayName_ = "Guest Producer";
   std::string breakoutRoomId_ = "main";
   std::string breakoutRoomName_ = "Main room";

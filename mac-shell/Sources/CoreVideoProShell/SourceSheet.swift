@@ -1,7 +1,7 @@
 // SourceSheet — Sources row thumbnails from the core's source sheet (sources Phase 2 plan,
 // Task 10; spec docs/superpowers/specs/2026-11-15-mac-sources-rebuild-design.md §4.5).
 //
-// The core renders ONE 5x2 IOSurface while the Sources tab holds the preview-demand lease;
+// The core renders ONE 4x4 IOSurface (16 Show Inputs; 5x2 before) while the Sources tab holds the preview-demand lease;
 // cell N is Show Input slot N+1, always (native/src/core/SourceSheetPlan.h). A row shows its
 // cell only when the core says that cell holds the row's own source (Windows PatchPreview,
 // MultiviewInputRowsProjection.cs:264-300): a reassigned row blanks at once and waits for a
@@ -161,7 +161,7 @@ final class SourceThumbnailNSView: NSView {
         layer?.masksToBounds = true
         layer?.isGeometryFlipped = false   // see SourceThumbnailPolicy.sheetFrame
         layer?.backgroundColor = NSColor.black.cgColor
-        sheetLayer.contentsGravity = .resize   // the sheet is exactly 5x2 cells of 16:9
+        sheetLayer.contentsGravity = .resize   // the sheet is exactly columns x rows cells of 16:9
         layer?.addSublayer(sheetLayer)
     }
 

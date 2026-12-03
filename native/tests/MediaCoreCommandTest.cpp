@@ -3834,19 +3834,26 @@ corevideo::rpc::Json playingMediaRoute(const std::string& routeId, const std::st
 }
 
 // A channel strip exactly as MediaCoreCommandBuilder.BuildAudioMixCommand
-// serializes one.
-corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted = false) {
+// serializes one, with a manual fader gain (the shell clamps the fader to
+// +/-24 dB). The unity overload below delegates here, so this one is used in
+// every build configuration (no unused-function warning outside the AVF block).
+corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted, double manualGainDb) {
   return corevideo::rpc::Json::Object{
       {"participantId", participantId},
       {"inputLevel", 0},
       {"muted", muted},
       {"noiseSuppression", false},
-      {"manualGainDb", 0},
+      {"manualGainDb", manualGainDb},
       {"pan", 0},
       {"solo", false},
       {"pluginInserts", corevideo::rpc::Json::Array{}},
       {"insertSettings", corevideo::rpc::Json::Object{}},
   };
+}
+
+// The same strip at unity gain.
+corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted = false) {
+  return shellAudioStrip(participantId, muted, 0.0);
 }
 
 corevideo::rpc::Json shellAudioMix(corevideo::rpc::Json::Array channels) {
@@ -4044,6 +4051,96 @@ TEST(MediaCoreCommand, ARealClipsToneReachesMasterThroughTheMediaStripAndMuteSil
   ASSERT_NE(mutedStrip, nullptr);
   EXPECT_EQ(mutedStrip->get("outputLevel")->asNumber(), 0);
 }
+
+// An audio-only bed cued by the Mac shell (the exact wire route it sends) reaches master and the
+// stream bus through the "media" strip. The fader is clamped to +/-24 dB, so it attenuates but cannot
+// silence; Mute does. Program pixels under a bed are proven elsewhere (AvfMediaPixelTest).
+TEST(MediaCoreCommand, AnAudioBedCuedByTheMacShellReachesMasterAndTheMediaStripGovernsIt) {
+  constexpr double kToneHz = 440.0;
+  const auto bedPath = std::filesystem::temp_directory_path() /
+      ("corevideo-bed-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".wav");
+  struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ignored; std::filesystem::remove(path, ignored); } } cleanup{bedPath};
+  const auto written = corevideo::testing::writeToneOnlyAudio(bedPath.string(), 5000, kToneHz);
+  ASSERT_EQ(written, "") << written;
+
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::modules::createAvFoundationMediaDecoderFactory();
+  ASSERT_TRUE(static_cast<bool>(modules.mediaDecoderFactory));
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "load-scene-graph"},
+          {"sceneId", "s1"},
+          {"routes", corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+              {"routeId", "s1-layer-1"}, {"mode", "fixed"}, {"audioRole", "mix"}, {"fitMode", "fill"},
+              {"opacity", 1}, {"zIndex", 1}, {"mediaAssetId", "bed"}, {"mediaAssetName", "Bed"},
+              {"mediaAssetKind", "audio-bed"}, {"mediaAssetPath", bedPath.string()}, {"mediaAssetLoop", false},
+              {"rect", corevideo::rpc::Json::Object{{"x", 0}, {"y", 0}, {"width", 1}, {"height", 1}}}}}},
+      },
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media"), shellAudioStrip("zoom-mix")}),
+      shellMediaRouting(),
+  });
+
+  corevideo::rpc::Json state;
+  std::vector<float> master;
+  float unityPeak = 0.f;
+  ASSERT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    if (peakOfSamples(core.programAudioTapPcm()) > 0.3f && peakOfSamples(core.audioBusTapPcm("stream")) > 0.05f) {
+      master = core.programAudioTapPcm();
+      unityPeak = peakOfSamples(master);
+      return true;
+    }
+    return false;
+  }, 4000, &state)) << "the bed's PCM never reached the master and stream buses";
+  ASSERT_GE(master.size(), 1920u);
+  EXPECT_NEAR(leftChannelToneHz(master), 440.0, 15.0) << "master does not carry the bed's 440 Hz tone";
+  const auto* mediaStrip = audioMixParticipant(state, "media");
+  ASSERT_NE(mediaStrip, nullptr);
+  EXPECT_TRUE(mediaStrip->get("outputLevel")->asNumber() > 0);
+
+  // Fader at -24 dB attenuates (x0.063) but does not silence.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media", false, -24.0), shellAudioStrip("zoom-mix")}),
+  });
+  float fadedPeak = 0.f;
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    fadedPeak = peakOfSamples(core.programAudioTapPcm());
+    return fadedPeak >= unityPeak * 0.040f && fadedPeak <= unityPeak * 0.090f;
+  }, 2000)) << "unityPeak=" << unityPeak << " fadedPeak=" << fadedPeak;
+
+  // Mute silences master and stream on every tick of a window in which the bed
+  // is demonstrably still feeding the strip: its PRE-MUTE input meter (#481,
+  // measured before mute/fader) reads the tone. That meter is the positive
+  // control: a bed that had ended or stalled would make this silence vacuous.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media", true), shellAudioStrip("zoom-mix")}),
+  });
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});  // the mute's own tick
+  double mutedInputPeakDbfs = -200.0;
+  float mutedMasterPeak = 0.f, mutedStreamPeak = 0.f;
+  for (int i = 0; i < 25; ++i) {
+    const auto mutedState = mediaCore.applyCommands(corevideo::rpc::Json::Array{});
+    mutedMasterPeak = std::max(mutedMasterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
+    mutedStreamPeak = std::max(mutedStreamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));
+    if (const auto* strip = audioMixParticipant(mutedState, "media"); strip && strip->get("inputPeakDbfs")) {
+      mutedInputPeakDbfs = std::max(mutedInputPeakDbfs, strip->get("inputPeakDbfs")->asNumber());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_GT(mutedInputPeakDbfs, -20.0) << "the bed was not feeding the strip while muted: the silence proves nothing";
+  EXPECT_TRUE(mutedMasterPeak < 0.001f) << "master while muted: " << mutedMasterPeak;
+  EXPECT_TRUE(mutedStreamPeak < 0.001f) << "stream while muted: " << mutedStreamPeak;
+
+  // And the end-to-end control: unmuting brings the tone straight back to both
+  // buses (the 5 s bed is still playing).
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media"), shellAudioStrip("zoom-mix")}),
+  });
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    return peakOfSamples(core.programAudioTapPcm()) > 0.3f && peakOfSamples(core.audioBusTapPcm("stream")) > 0.05f;
+  }, 2000)) << "unmuting did not bring the bed back: the muted silence proves nothing";
+}
 #endif  // !COREVIDEO_STUB && COREVIDEO_WITH_AVF_MEDIA_DECODER
 
 // Two clips on Program under the ONE "media" strip + send: both sum into master
@@ -4073,6 +4170,69 @@ TEST(MediaCoreCommand, TwoMediaClipsBothSumThroughTheOneMediaStrip) {
     return strongestCombinedPeak > 0.3f;
   }, 10000)) << "strongest combined peak=" << strongestCombinedPeak
              << " media audio polls=" << SolidMediaFrameSource::audioPollCount.load();
+}
+
+// C16a IO-7 (audible audition): the shell auditions a bin asset locally on the monitor
+// device and its ONLY core traffic is the selection (`set-media-playback`). Selecting
+// an asset that no scene routes must start no transport, poll no media audio, and put
+// nothing on master or the stream bus. The control leg proves the fixture can make
+// sound, so the silence above it means something.
+// WHAT THIS PROVES: the core never plays, polls or mixes an asset that is only selected.
+// WHAT IT DOES NOT PROVE: that the shell's local player cannot reach Program through a
+// DEVICE (a loopback monitor device, or a device captured as a source). The core cannot see
+// that path; the shell's AuditionPolicy (loopback / captured-device rules) owns it.
+TEST(MediaCoreCommand, SelectingAMediaAssetAloneStartsNoTransportAndPutsNothingOnMaster) {
+  auto modules = corevideo::modules::createStubModules();
+  SolidMediaFrameSource::reset();
+  modules.mediaDecoderFactory = corevideo::testing::mediaFactoryOf<SolidMediaFrameSource>();
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "load-scene-graph"},
+                                   {"sceneId", "no-media"},
+                                   {"routes", corevideo::rpc::Json::Array{}}},
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media")}),
+      shellMediaRouting(),
+  });
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "set-media-playback"},
+      {"mediaAssetId", "aud"},
+      {"mediaAssetName", "Aud"},
+      {"mediaAssetKind", "audio-bed"},
+      {"mediaAssetPath", "/tmp/aud.wav"},
+  }});
+
+  float masterPeak = 0.f;
+  float streamPeak = 0.f;
+  // Three seconds of full audio ticks: longer than the decoder open + first window the control
+  // leg below needs, so silence here is not just "too early to hear anything".
+  const auto silenceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < silenceDeadline) {
+    (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});
+    masterPeak = std::max(masterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
+    streamPeak = std::max(streamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_EQ(SolidMediaFrameSource::audioPollCount.load(), 0);
+  EXPECT_LT(masterPeak, 0.001f);
+  EXPECT_LT(streamPeak, 0.001f);
+  const auto state = mediaCore.sessionState();
+  ASSERT_NE(state.get("mediaSources"), nullptr);
+  for (const auto& row : state.get("mediaSources")->asArray()) {
+    EXPECT_NE(row.getString("mediaAssetId"), "aud") << "a selection alone created a transport";
+  }
+
+  // Control: the same asset as a Program route is heard on master.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "load-scene-graph"},
+      {"sceneId", "with-media"},
+      {"routes", corevideo::rpc::Json::Array{playingMediaRoute("aud-route", "aud")}},
+  }});
+  float controlPeak = 0.f;
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    controlPeak = std::max(controlPeak, peakOfSamples(core.programAudioTapPcm()));
+    return controlPeak > 0.1f;
+  }, 10000)) << "control peak=" << controlPeak;
 }
 
 // An explicit per-clip strip or send (exact `media:<assetId>`) wins over the alias.
