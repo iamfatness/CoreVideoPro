@@ -630,6 +630,9 @@ class MediaCore {
   [[nodiscard]] std::string tallySpeakerId() const;
   // C03: any Program route with mode "screen-share" (ScreenShareHold rule 2).
   [[nodiscard]] bool programHasShareRoute() const;
+  // C03: the scene a Take transition is still showing as OUTGOING (a fade, dip
+  // or wipe in progress, or a cut waiting on cold media), "" when none.
+  [[nodiscard]] std::string transitionOutgoingSceneId() const;
   void enqueueProgramFramePreviewEvent();
   void enqueueProgramSharedTextureEvent();
   void enqueueParticipantSharedTextureEvents();
@@ -1235,6 +1238,8 @@ class MediaCore {
   // Observed once per render tick (bus tap, before any plan); read by every plan
   // build through bind(sceneId). Under coreMutex. See core/ScreenShareHold.h.
   ScreenShareHold screenShareHold_;
+  // C03 review: which share keys are still ARRIVING (frame id advancing).
+  ShareLiveness shareLiveness_;
   // #1037: the last render tick's engine pre-read (coreMutex state). Every
   // roster/speaker consumer on the render tick and the command lane reads it.
   RenderEngineInputs renderEngineInputs_;
@@ -1266,6 +1271,7 @@ class MediaCore {
   void observeZoomGuestAvEpoch();
   // Moves on every stub join/leave, standing in for the engine's speaker epoch.
   std::uint64_t zoomStubEpoch_ = 0;
+  std::uint64_t zoomStubJoinEpoch_ = 0;  // C03: moves on a stub JOIN only
   std::string zoomDisplayName_ = "Guest Producer";
   std::string breakoutRoomId_ = "main";
   std::string breakoutRoomName_ = "Main room";

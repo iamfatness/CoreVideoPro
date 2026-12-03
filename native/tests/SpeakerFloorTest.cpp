@@ -1,10 +1,12 @@
 #include "core/MediaCore.h"
 #include "core/SpeakerFloor.h"
+#include "modules/Interfaces.h"
 #include "rpc/Json.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 #include <cmath>
@@ -143,6 +145,70 @@ TEST(SpeakerFloorRenderPlan, DistinctGuestsKeepBothSlotsAndShareIsNotAPersonSlot
   // camera on the left keeps its slot, and nothing is refused as a duplicate.
   EXPECT_TRUE(findLayer(plan, "route:share")->sourceId.empty());
   EXPECT_EQ(findLayer(plan, "route:share")->kind, "screen-share");
+  EXPECT_EQ(findLayer(plan, "route:right")->sourceId, "zoom:guest-8");
+  EXPECT_TRUE(std::none_of(plan.warnings.begin(), plan.warnings.end(), [](const std::string& w) {
+    return w.find("Duplicate person slot") != std::string::npos;
+  }));
+}
+
+// C03 review: the same scene with the share LIVE. A bound share ("share:<pid>")
+// still claims no person slot: guest-7's camera keeps its slot beside guest-7's
+// share, and nothing is refused as a duplicate.
+namespace {
+class LiveShareFeed final : public corevideo::core::ISource {
+ public:
+  LiveShareFeed() { descriptor_.sourceId = "test-share-feed"; descriptor_.kind = "zoom-share"; descriptor_.hasVideo = true; }
+  const corevideo::core::SourceDescriptor& descriptor() const override { return descriptor_; }
+  corevideo::core::SourceTick poll(int64_t) override {
+    corevideo::core::SourceTick tick;
+    corevideo::modules::VideoFrame frame;
+    frame.participantId = "share:guest-7";
+    frame.width = frame.height = frame.i420Width = frame.i420Height = 2;
+    frame.frameId = ++frameId_;
+    frame.i420 = std::make_shared<const std::vector<std::uint8_t>>(6, 0xD0);
+    tick.video.push_back(std::move(frame));
+    return tick;
+  }
+  corevideo::core::SourceIngestCounters counters() const override { return {}; }
+ private:
+  corevideo::core::SourceDescriptor descriptor_;
+  std::int64_t frameId_ = 0;
+};
+// lastRenderPlanForTest() caches only Tiles scenes; record what Program rendered.
+class PlanRecordingCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "speaker-floor-test"; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    lastPlan = plan;
+    corevideo::modules::ProgramFrame frame;
+    frame.renderPlanId = plan.renderPlanId;
+    frame.frameNumber = ++count;
+    return frame;
+  }
+  corevideo::modules::CompositorRenderPlan lastPlan;
+  int64_t count = 0;
+};
+}  // namespace
+
+TEST(SpeakerFloorRenderPlan, ABoundLiveShareIsNotAPersonSlot) {
+  auto modules = corevideo::modules::createStubModules();
+  auto owned = std::make_unique<PlanRecordingCompositor>();
+  auto* compositor = owned.get();
+  modules.compositor = std::move(owned);
+  MediaCore core(std::move(modules));
+  core.addSourceForTest(std::make_shared<LiveShareFeed>());
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "set-screen-share-source"}, {"participantId", "guest-7"}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "two-up"},
+                   {"routes", Json::Array{route("left", "fixed", "guest-7"),
+                                          route("share", "screen-share", "guest-7"),
+                                          route("right", "fixed", "guest-8")}}}});
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  const auto& plan = compositor->lastPlan;
+  ASSERT_NE(findLayer(plan, "route:share"), nullptr);
+  EXPECT_EQ(findLayer(plan, "route:share")->participantId, "share:guest-7");
+  EXPECT_EQ(findLayer(plan, "route:left")->sourceId, "zoom:guest-7");
   EXPECT_EQ(findLayer(plan, "route:right")->sourceId, "zoom:guest-8");
   EXPECT_TRUE(std::none_of(plan.warnings.begin(), plan.warnings.end(), [](const std::string& w) {
     return w.find("Duplicate person slot") != std::string::npos;

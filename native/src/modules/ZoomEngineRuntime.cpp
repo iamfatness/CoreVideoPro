@@ -222,6 +222,7 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
     (void)leave();
   }
   speakerEpoch_.fetch_add(1, std::memory_order_relaxed);  // a join is a new meeting
+  joinEpoch_.fetch_add(1, std::memory_order_relaxed);
   bool restart;
   {
     std::lock_guard<EngineMutex> lock(mutex_);

@@ -822,6 +822,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
           {"heldFrameKey", screenShareHold_.heldKey()},
           {"heldSceneId", screenShareHold_.heldSceneId()},
           {"holding", screenShareHold_.holding()},
+          {"heldFrameAvailable", screenShareHold_.heldFrameAvailable()},
       }},
       {"zoomSubscriptionChurn", zoomSubscriptionChurnState()},
       {"encoderSession", encoderSessionState(session)},

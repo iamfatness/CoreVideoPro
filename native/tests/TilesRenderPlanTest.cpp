@@ -2381,3 +2381,136 @@ TEST(ScreenShareRoute, TheSnapshotNodeIsPresentWithNoEngine) {
   EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "");
   EXPECT_EQ(state.get("screenShare")->getString("heldFrameKey"), "");
 }
+
+// --- C03 review round 1 ------------------------------------------------------
+namespace {
+// A no-engine share feed on the bus (kind zoom-share), keyed "share:<pid>".
+class ShareFeedSource final : public corevideo::core::ISource {
+ public:
+  explicit ShareFeedSource(std::string key = "share:42") : key_(std::move(key)) {
+    descriptor_.sourceId = "test-share-feed:" + key_;
+    descriptor_.kind = "zoom-share";
+    descriptor_.hasVideo = true;
+  }
+  const corevideo::core::SourceDescriptor& descriptor() const override { return descriptor_; }
+  corevideo::core::SourceTick poll(int64_t) override {
+    corevideo::core::SourceTick tick;
+    tick.health = corevideo::core::SourceHealth::Producing;
+    if (!enabled) return tick;
+    if (!frozen || frameId_ == 0) ++frameId_;
+    corevideo::modules::VideoFrame frame;
+    frame.participantId = key_;
+    frame.width = frame.height = frame.i420Width = frame.i420Height = 16;
+    frame.frameId = frameId_;
+    frame.i420 = std::make_shared<const std::vector<std::uint8_t>>(16 * 16 * 3 / 2, 0xD0);
+    tick.video.push_back(std::move(frame));
+    return tick;
+  }
+  corevideo::core::SourceIngestCounters counters() const override { return {}; }
+  bool enabled = true;
+  bool frozen = false;
+
+ private:
+  std::string key_;
+  corevideo::core::SourceDescriptor descriptor_;
+  std::int64_t frameId_ = 0;
+};
+
+// Past the share liveness window (ShareLiveness::kLiveWindowNs, 1.5 s).
+void waitPastShareLivenessWindow() { std::this_thread::sleep_for(std::chrono::milliseconds(1650)); }
+}  // namespace
+
+// Review item 2: a share whose frames STOPPED (its decoded slot still exists
+// until the shell unsubscribes) is not live: it is held on the Program scene it
+// was held for and binds on no other scene. Item 4: the held layer reports a
+// truthful health (stalled, not producing) and still keeps its picture (hold).
+TEST(ScreenShareRoute, AStoppedShareIsHeldOnItsProgramSceneOnlyAndBindsNowhereElse) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(3);
+  ASSERT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42");
+  waitPastShareLivenessWindow();  // no new share frame; the slot keeps re-serving frame 1
+  h.apply(R"({"type":"set-preview-scene","sceneId":"pvw","routes":[{"routeId":"pvw-slides","mode":"screen-share"}]})");
+  h.tick(6);
+  const auto state = h.core->sessionState();
+  EXPECT_EQ(state.get("screenShare")->getString("liveFrameKey"), "") << "a stopped share counted as live";
+  EXPECT_TRUE(state.get("screenShare")->get("holding")->asBool(false));
+  const auto* slides = findLayer(h.compositor->lastPlan, "route:slides");
+  ASSERT_NE(slides, nullptr);
+  EXPECT_EQ(slides->participantId, "share:42");
+  EXPECT_EQ(slides->sourceHealth, "stalled") << "a held share must not claim to be producing";
+  EXPECT_EQ(slides->dropoutPolicy, "hold") << "the owner's rule: a held share keeps its picture";
+  EXPECT_TRUE(h.programDrew("share:42"));
+  ASSERT_GT(h.compositor->previewRenderCount, 0);
+  const auto* pvwSlides = findLayer(h.compositor->lastPreviewPlan, "route:pvw-slides");
+  ASSERT_NE(pvwSlides, nullptr);
+  EXPECT_TRUE(pvwSlides->participantId.empty()) << "a stopped share bound on another scene";
+}
+
+// Review item 2: with two share keys the ADVANCING one is live, not the
+// alphabetically smallest ("share:42" < "share:43").
+TEST(ScreenShareRoute, TheAdvancingShareWinsOverAStaleOne) {
+  ShareRouteHarness h;
+  h.apply(kSlidesOnlyScene);
+  h.publish("screen-share-42-share", "42", 1, 0xD0);
+  for (int i = 0; i < 6; ++i) {
+    h.publish("screen-share-43-share", "43", 1 + i, 0xA0);
+    h.tick();
+  }
+  EXPECT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:43");
+  EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:43");
+}
+
+// Review item 1: the hold survives leaving the meeting, but a NEW join (same
+// Program scene id) never inherits the previous meeting's picture.
+TEST(ScreenShareRoute, ANewMeetingDoesNotInheritTheHeldPicture) {
+  ShareRouteHarness h;
+  h.apply(kCameraAndSlidesScene);
+  h.publishCamera42();
+  h.publishShare42();
+  h.tick(3);
+  (void)h.core->leaveZoom();  // clears the engine's decoded frames: the share ends
+  h.tick(3);
+  ASSERT_EQ(findLayer(h.compositor->lastPlan, "route:slides")->participantId, "share:42")
+      << "the hold must survive leaving the meeting";
+  // A new join. The engine is never launched: the join is cancelled right
+  // after it has registered as a new meeting.
+  int calls = 0;
+  (void)h.core->joinZoom(corevideo::rpc::Json::Object{{"meetingNumber", "1234567890"}},
+                         [&calls] { return ++calls >= 2; });
+  h.tick(3);
+  EXPECT_TRUE(findLayer(h.compositor->lastPlan, "route:slides")->participantId.empty())
+      << "a new meeting showed the previous meeting's held share";
+  EXPECT_FALSE(h.core->sessionState().get("screenShare")->get("holding")->asBool(true));
+  EXPECT_FALSE(h.programDrew("share:42"));
+}
+
+// Review item 4: on the no-engine path a hold whose picture is gone renders
+// BLANK (transparent), never a slate.
+TEST(ScreenShareRoute, ANoEngineHoldWithNoPictureRendersBlankNotASlate) {
+  auto modules = corevideo::modules::createStubModules();
+  auto owned = std::make_unique<RecordingCompositor>();
+  auto* compositor = owned.get();
+  modules.compositor = std::move(owned);
+  MediaCore core(std::move(modules));
+  auto feed = std::make_shared<ShareFeedSource>();
+  core.addSourceForTest(feed);
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      *corevideo::rpc::Json::parse(R"({"type":"set-screen-share-source","participantId":"42"})"),
+      *corevideo::rpc::Json::parse(kSlidesOnlyScene)});
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  ASSERT_EQ(findLayer(compositor->lastPlan, "route:slides")->participantId, "share:42");
+  feed->enabled = false;
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  const auto* slides = findLayer(compositor->lastPlan, "route:slides");
+  ASSERT_NE(slides, nullptr);
+  EXPECT_TRUE(slides->participantId.empty()) << "bound a held key with no picture (a slate on air)";
+  EXPECT_TRUE(slides->hasFillColor);
+  EXPECT_EQ(slides->fillColor, "#00000000");
+  EXPECT_EQ(slides->opacity, 0.f);
+  const auto state = core.sessionState();
+  EXPECT_TRUE(state.get("screenShare")->get("holding")->asBool(false));
+  EXPECT_FALSE(state.get("screenShare")->get("heldFrameAvailable")->asBool(true));
+}

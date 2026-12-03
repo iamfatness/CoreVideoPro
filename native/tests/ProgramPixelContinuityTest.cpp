@@ -537,3 +537,33 @@ TEST(ProgramPixelContinuity, AHeldShareKeepsItsPixelsAfterTheShareEnds) {
   EXPECT_NEAR(lumaAt(program, 0.75, 0.5), 0xD0, 6);
   EXPECT_NEAR(lumaAt(program, 0.25, 0.5), 0x30, 6) << "the camera must be untouched by the hold";
 }
+
+// C03 review item 3: a FADE Take away from a held share must not blank the
+// outgoing share layer mid-fade; the hold is kept for the outgoing scene until
+// the transition completes, then released (the incoming scene has no share).
+TEST(ProgramPixelContinuity, AFadeAwayFromAHeldShareFadesThePictureNotABlank) {
+  SharePixelHarness h;
+  if (!h.core) return;
+  ASSERT_TRUE(h.available);
+  h.loadScene();
+  h.publish("participant-video-42-camera", 1, 0x30);
+  h.publish("screen-share-42-share", 1, 0xD0);
+  (void)h.tick(10);
+  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  const double held = lumaAt(h.tick(10), 0.75, 0.5);
+  ASSERT_TRUE(std::fabs(held - 0xD0) <= 6) << "precondition: the share is held, luma " << held;
+  const auto take = corevideo::rpc::Json::parse(
+      R"({"type":"begin-take-transition","operationId":"fade-1","revision":1,"mode":"fade","durationMs":2000,"direction":"auto","dipColor":"#000000"})");
+  const auto next = corevideo::rpc::Json::parse(
+      R"({"type":"load-scene-graph","sceneId":"next","routes":[)"
+      R"({"routeId":"cam","mode":"fixed","participantId":"42","fitMode":"fill","rect":{"x":0,"y":0,"width":0.5,"height":1}}]})");
+  ASSERT_TRUE(take.has_value() && next.has_value());
+  (void)h.core->applyCommands(corevideo::rpc::Json::Array{*take, *next});
+  // ~11 ticks of 16.7 ms into a 2 s fade: the outgoing share is still ~90% opaque.
+  const double midFade = lumaAt(h.tick(10), 0.75, 0.5);
+  EXPECT_GT(midFade, 0xD0 * 0.75) << "the outgoing share layer went blank mid-fade";
+  // After the fade completes the hold is released: nothing on the right half.
+  const double after = lumaAt(h.tick(130), 0.75, 0.5);
+  EXPECT_LT(after, 0x20) << "the hold outlived the transition";
+  EXPECT_FALSE(h.core->sessionState().get("screenShare")->get("holding")->asBool(true));
+}

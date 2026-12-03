@@ -714,6 +714,7 @@ rpc::Json MediaCore::joinZoom(const rpc::Json& payload, const std::function<bool
 
   zoomJoined_ = true;
   ++zoomStubEpoch_;
+  ++zoomStubJoinEpoch_;
   const std::string displayName = payload.getString("displayName", zoomDisplayName_);
   if (!displayName.empty()) {
     zoomDisplayName_ = displayName;
@@ -769,6 +770,11 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
       return frame.participantId == id && frame.hasContent();
     });
   });
+}
+
+std::string MediaCore::transitionOutgoingSceneId() const {
+  const bool fading = takeTransition_.active && takeTransition_.mode != "cut";
+  return fading || takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : std::string{};
 }
 
 bool MediaCore::programHasShareRoute() const {
@@ -2054,7 +2060,10 @@ void MediaCore::annotateLayerSource(modules::CompositorRenderPlanLayer& layer,
   if (busStatus && busStatus->capture) {
     layer.sourceHealth = core::sourceHealthName(busStatus->capture->decision.health);
   } else if (busStatus) {
-    const bool zoomStalled = busStatus->kind == "zoom" && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
+    // A Zoom share (kind zoom-share) stalls by the same rule as a Zoom camera:
+    // a held share re-emits its last frame and must not read "producing" (C03).
+    const bool zoomKind = busStatus->kind == "zoom" || busStatus->kind == "zoom-share";
+    const bool zoomStalled = zoomKind && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
     layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
                                       : core::sourceHealthName(core::SourceHealth::Producing);
   } else if (!videoFrames.empty()) {
@@ -4914,6 +4923,13 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
         layer.opacity = 0.f;
       } else {
         annotateLayerSource(layer, videoFrames, nowNs);
+        // C03: the owner's rule — a HELD share keeps its last picture on Program
+        // whatever per-source dropout policy is set; its health stays truthful
+        // (stalled once its frames stopped, see annotateLayerSource).
+        if (binding.kind == "screen-share" && screenShareHold_.holding() &&
+            binding.participantId == screenShareHold_.heldKey()) {
+          layer.dropoutPolicy = "hold";
+        }
       }
       renderPlan.layers.push_back(std::move(layer));
       ++videoLayerIndex;
@@ -5643,13 +5659,23 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       for (const auto& f : engineFrames) engineRoster.insert(f.participantId);
       core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster);
     }
-    // C03: the live share is the first content share frame of THIS tick's
-    // decoded group (no ZoomEngineRuntime::mutex_ under coreMutex: the group was
-    // already fetched). The hold decides what screen-share routes bind and which
-    // share the bus must keep after its frames stop.
-    screenShareHold_.observe(sceneId_, programHasShareRoute(),
-                             shareFrames.empty() ? std::string_view{} : std::string_view{shareFrames.front().participantId});
-    if (sourceBus_) core::syncZoomShareSources(*sourceBus_, shareFrames, screenShareHold_.heldKey());
+    // C03: the live share is the FRESHEST share key in THIS tick's decoded group
+    // whose frame id is still advancing (ShareLiveness); a slot the engine only
+    // re-serves is not live. No ZoomEngineRuntime::mutex_ under coreMutex: the
+    // group was already fetched and joinEpoch() is an atomic. The hold decides
+    // what screen-share routes bind and which share the bus must keep.
+    const auto shareNowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    shareLiveness_.beginTick();
+    for (const auto& share : shareFrames) shareLiveness_.see(share.participantId, share.frameId, shareNowNs);
+    shareLiveness_.endTick();
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), shareLiveness_.freshestLiveKey(shareNowNs),
+                             transitionOutgoingSceneId(), zoomEngineRuntime_->joinEpoch());
+    if (sourceBus_) {
+      core::syncZoomShareSources(*sourceBus_, shareFrames, screenShareHold_.heldKey());
+      screenShareHold_.setHeldFrameAvailable(!screenShareHold_.heldKey().empty() &&
+                                             sourceBus_->contains(screenShareHold_.heldKey()));
+    }
   }
   markTickPhase(TickPhase::BusTap);
 
@@ -5704,16 +5730,27 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   if (!engineLive) {
     // C03, no engine: the shell's set-screen-share-source names the sharer; a
     // content frame under "share:<pid>" in this gather makes that share live.
-    std::string liveShareKey;
+    // Live means its frames are still advancing (ShareLiveness), as with an engine.
+    shareLiveness_.beginTick();
     if (!shellScreenShareParticipantId_.empty()) {
       const std::string candidate = std::string(modules::kZoomShareKeyPrefix) + shellScreenShareParticipantId_;
-      const bool present = std::any_of(videoFrames.begin(), videoFrames.end(),
-          [&candidate](const modules::VideoFrame& frame) {
-            return frame.participantId == candidate && frame.hasContent();
-          });
-      if (present) liveShareKey = candidate;
+      for (const auto& frame : videoFrames) {
+        if (frame.participantId == candidate && frame.hasContent()) {
+          shareLiveness_.see(frame.participantId, frame.frameId, nowNs);
+          break;
+        }
+      }
     }
-    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey);
+    shareLiveness_.endTick();
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), shareLiveness_.freshestLiveKey(nowNs),
+                             transitionOutgoingSceneId(), zoomStubJoinEpoch_);
+    // Nothing keeps a no-engine share on the bus: a hold whose picture left the
+    // gather binds nothing, so its layer renders blank, never a slate.
+    const auto& heldKey = screenShareHold_.heldKey();
+    screenShareHold_.setHeldFrameAvailable(!heldKey.empty() &&
+        std::any_of(videoFrames.begin(), videoFrames.end(), [&heldKey](const modules::VideoFrame& frame) {
+          return frame.participantId == heldKey && frame.hasContent();
+        }));
   }
   // Manual Zoom guest video trim runs once on the source collection before
   // Preview, Program, multiview and ISO branch. No pixels cross into the shell.

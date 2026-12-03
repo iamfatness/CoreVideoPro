@@ -90,6 +90,12 @@ class ZoomEngineRuntime {
   // Moves whenever the meeting session changes under the core: join, leave,
   // Engine off (stopCapture) and every new engine process. A follow-speaker
   // route forgets its speaker history when it moves (#478 N2). Lock-free.
+  // C03 review: moves on every meeting JOIN only (never on leave, Engine off or
+  // a new engine process), so a held screen-share picture survives those but
+  // is never carried into the next meeting. Lock-free; safe under coreMutex.
+  [[nodiscard]] std::uint64_t joinEpoch() const {
+    return joinEpoch_.load(std::memory_order_relaxed);
+  }
   [[nodiscard]] std::uint64_t speakerEpoch() const {
     return speakerEpoch_.load(std::memory_order_relaxed);
   }
@@ -269,6 +275,7 @@ class ZoomEngineRuntime {
   std::atomic<int> cameraMaxResolution_{2};  // captured once from each join payload
   int cameraMaxFps_ = 60;  // local camera playout ceiling, captured on join
   std::atomic<std::uint64_t> speakerEpoch_{0};
+  std::atomic<std::uint64_t> joinEpoch_{0};
   // Operator opted in to raw capture (Studio "Engine On"). Raw recording /
   // recording-rights request only starts once this is set, so it no longer
   // fires automatically on meeting join.
