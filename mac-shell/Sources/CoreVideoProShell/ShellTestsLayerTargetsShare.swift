@@ -349,7 +349,7 @@ extension ShellTests {
         expect(live.participantId == nil, "the share is not the sharer's camera")
         let none = LayerTarget.resolve(.screenShare, slotNumber: 2, slots: [], roster: [dana], roles: [:])
         expectEqual(none.label, "Screen share · nobody sharing", "nobody sharing")
-        expectEqual(none.warning, "Layer 2: screen share is unavailable.", "plain sentence")
+        expectEqual(none.warning, "Layer 2: nobody is sharing a screen.", "plain sentence (review round 1)")
         let unnamed = RosterParticipant.forTests(id: "8", name: "", sharingScreen: true)
         expectEqual(LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: [unnamed], roles: [:]).label,
                     "Screen share · unnamed guest", "never an empty label part")
@@ -508,7 +508,7 @@ extension ShellTests {
         model.setLayers("a", [SceneLayer(id: "a-0", target: .activeSpeaker)])
         model.programSceneId = "a"; model.previewSceneId = "a"
         func item() -> MenuItemModel? { MenuBarModel.screenShareCue(model).first { !$0.isSeparator } }
-        expectEqual(item()?.title, "Cue Screen Share Scene", "title")
+        expectEqual(item()?.title, "Cue screen share scene", "title (sentence case, review round 1)")
         expectEqual(item()?.enabled, false, "nobody sharing: dimmed")
         expectEqual(item()?.reason, "Nobody is sharing a screen.", "and says why")
         model.setSharingForTests("8")
@@ -532,7 +532,8 @@ extension ShellTests {
         let body = String(text[strip.lowerBound...].prefix(3200))
         expect(body.contains("model.sharePrompt"), "the strip renders the pure decision")
         expect(body.contains("arrow.up.square"), "the share glyph")
-        expect(body.contains("model.cueScreenShareScene(promisedSceneId: prompt.sceneId)"), "the button cues the promised scene")
+        expect(body.contains("model.performMenu(item)") && body.contains("MenuBarModel.shareStripItem(model)"),
+               "the button cues the promised scene, through the one dispatcher (review round 1)")
         expect(body.contains(".accessibilityLabel(prompt.buttonTitle)"), "named for VoiceOver")
         expect(!body.contains("take("), "the strip never Takes")
     }
@@ -814,8 +815,8 @@ extension ShellTests {
         expect(model.blankSceneReason("fine") == nil, "a scene with routes has no reason")
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        expect(text.contains("model.blankSceneReason(model.programSceneId)") && text.contains("model.blankSceneReason(model.previewSceneId)"),
-               "the scene rail shows the reason for Program and Preview")
+        expect(text.contains("model.busBlankReasons") && text.contains("reasons.program") && text.contains("reasons.preview"),
+               "the scene rail shows the reason for Program and Preview (computed once per change, review round 1)")
     }
 
     /// The menu click on the wire: Preview only, no Take command.

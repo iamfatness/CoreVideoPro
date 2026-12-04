@@ -31,6 +31,8 @@ enum SourceMenu {
     // Windows SourceMenuBuilder.cs reasons, verbatim.
     static let noSourceReason = "No source assigned"
     static let ruleLayerReason = "Follows a role or live rule"
+    /// A screen-share layer's dimmed source items (C03): it shows whoever shares, never a Show Input.
+    static let shareLayerReason = "Shows whoever is sharing a screen"
     static let notOnShowInputReason = "Not on a Show Input"
     static let assignFirstReason = "Assign a source first"
     static let noAudioReason = "Audio for this source isn't on the mixer yet"

@@ -18,6 +18,16 @@ extension ShellTests {
             ("share-menus-int/c-footer-refusals-never-overwrite-a-failure", testFooterRefusalsNeverOverwriteFailure),
             ("share-menus-int/d-rail-and-strip-never-push-the-picture", testRailAndStripNeverPushThePicture),
             ("share-menus-int/e-the-table-holds-the-share-surfaces", testTableHoldsShareSurfaces),
+            ("share-menus-int/r1-director-resolves-against-scenes-that-exist", testR1DirectorResolvesAgainstExistingScenes),
+            ("share-menus-int/r1-preview-never-holds-an-unknown-scene", testR1PreviewNeverHoldsUnknownScene),
+            ("share-menus-int/r1-menu-bar-labels-keep-the-dim-reason", testR1MenuBarLabelsKeepDimReason),
+            ("share-menus-int/r1-strip-goes-through-the-one-dispatcher", testR1StripGoesThroughDispatcher),
+            ("share-menus-int/r1-strip-and-rail-presentation", testR1StripAndRailPresentation),
+            ("share-menus-int/r1-hold-is-unknown-while-the-core-is-down", testR1HoldUnknownWhileCoreDown),
+            ("share-menus-int/r1-rail-says-a-blank-share-layer-on-air", testR1RailSaysBlankShareLayer),
+            ("share-menus-int/r1-bus-reasons-computed-once-per-change", testR1BusReasonsComputedOnce),
+            ("share-menus-int/r1-share-cue-refused-during-a-take", testR1ShareCueRefusedDuringTake),
+            ("share-menus-int/r1-share-sentences", testR1ShareSentences),
         ]
     }
 
@@ -324,9 +334,9 @@ extension ShellTests {
         expectEqual(canvas.components(separatedBy: "SurfaceView(").count - 1, 1, "the multiview has ONE surface")
         expectEqual(canvas.components(separatedBy: "MultiviewGeometry.pictureRect(").count - 1, 1, "ONE picture rect")
         expect(canvas.contains("MultiviewGeometry.pictureRect(container: area.size)"), "computed from the area size only")
-        expect(!canvas.contains("blankSceneReason") && !canvas.contains("sharePrompt"),
+        expect(!canvas.contains("busBlankReasons") && !canvas.contains("sharePrompt"),
                "neither the rail lines nor the share prompt are inside the multiview")
-        expect(rail.contains("model.blankSceneReason(model.programSceneId)"), "the PGM/PVW lines live in the rail")
+        expect(rail.contains("model.busBlankReasons"), "the PGM/PVW lines live in the rail")
         expect(app.contains("SceneRail().frame(width: 205)"), "the rail is fixed width: its lines wrap down, never across")
         expect(strip.contains("model.sharePrompt"), "the strip draws the prompt")
         expect(strip.contains(".frame(height: ReadinessStrip.rowHeight)"),
@@ -375,18 +385,198 @@ extension ShellTests {
             expect(!row.item.confirm, "\(row.surface): no confirm")
             if !row.item.enabled { expect(!(row.item.reason ?? "").isEmpty, "\(row.surface): dimmed with a reason") }
         }
-        let strip = rows.first { $0.surface == "Readiness strip (share prompt)" }
-        expectEqual(strip?.item.title, "Cue Scene p", "the strip row is titled as the strip's button")
-        // The strip row is the strip's own prompt: same enabled rule and reason.
-        let model = shareMonitorModel(sharing: "8")
-        model.programSceneId = "p"
-        expectEqual(MenuBarModel.shareStripItem(model)?.enabled, model.sharePrompt?.canCue, "enabled rule = canCue")
-        expectEqual(MenuBarModel.shareStripItem(model)?.reason, model.sharePrompt?.reason, "reason = the strip's reason")
+        // The strip renders this item and clicks it through performMenu (r1), so the generated row IS the button.
         // Lane 5's table carries them.
         let table = sweepTable(sweepRows(sweepModel()) + rows)
-        expect(table.contains("| Menu bar > Scene | Cue Screen Share Scene | shareCue | yes | no | yes | not while typing; held key never repeats | console footer |"),
+        expect(table.contains("| Menu bar > Scene | Cue screen share scene | shareCue | yes | no | yes | not while typing; held key never repeats | console footer |"),
                "the menu-bar row")
         expect(table.contains("| Readiness strip (share prompt) | Cue Scene p | shareCue | yes | no | yes | not while typing; held key never repeats | Studio status line |"),
                "the strip row")
+    }
+
+    // ── whole-feature review round 1 ─────────────────────────────────────────
+
+    @MainActor
+    private static func testR1DirectorResolvesAgainstExistingScenes() {
+        // The core recommends "speaker-slides" when a share starts (Director.h); the starter exists only after Restore.
+        expectEqual(AppModel.resolveDirectorScene("speaker-slides", sceneIds: ["pip", "speaker-slides"]).target,
+                    "speaker-slides", "starter present: the starter")
+        let absent = AppModel.resolveDirectorScene("speaker-slides", sceneIds: ["fullscreen", "pip"])
+        expectEqual(absent.target, "pip", "starter absent: the previous mapping (pip)")
+        expect(absent.hold == nil, "and no hold")
+        let neither = AppModel.resolveDirectorScene("speaker-slides", sceneIds: ["fullscreen"])
+        expect(neither.target == nil, "neither present: cue nothing")
+        expectEqual(neither.hold, "Holding — no scene for speaker-slides in this show", "and say why")
+        expect(AppModel.resolveDirectorScene("interview", sceneIds: []).target == nil, "any mapped scene that is gone holds")
+        expect(AppModel.resolveDirectorScene("", sceneIds: ["pip"]).target == nil, "no recommendation: nothing")
+        // The live director and the Magic Scene summary use the resolver, and cue through selectPreviewScene.
+        let direct = functionBody(named: "private func evaluateAutoDirect()", in: "AppModel.swift") ?? ""
+        expect(direct.contains("resolveDirectorScene(") && !direct.contains("previewSceneId = "),
+               "auto-direct resolves against the scenes that exist and never sets Preview directly")
+        let extras = sourceFile("AutomationExtras.swift") ?? ""
+        expect(extras.contains("resolveDirectorScene("), "the recommended-scene summary uses the same resolver")
+        // A model with no Speaker + Slides: the summary names pip, not a missing scene.
+        let model = AppModel.forShareTests(roster: [("8", "Jordan")], sharing: "8")
+        model.scenes.removeAll { $0.id == "speaker-slides" }
+        expectEqual(model.resolvedDirectorTarget(for: "speaker-slides"), "pip", "the model resolves to pip")
+    }
+
+    @MainActor
+    private static func testR1PreviewNeverHoldsUnknownScene() {
+        let model = shareMonitorModel(sharing: "8")
+        ShellLog.harnessLines.removeAll()
+        expect(!model.selectPreviewScene("speaker-slides"), "an unknown scene id is refused")
+        expectEqual(model.previewSceneId, "v", "Preview unchanged")
+        expect(ShellLog.harnessLines.contains { $0 == "scene: refused to cue unknown scene=speaker-slides" }, "logged by id")
+        expect(model.selectPreviewScene("p") && model.previewSceneId == "p", "a scene that exists is cued")
+        expect(model.selectPreviewScene(AppModel.soloSceneA) || !model.sceneExists(AppModel.soloSceneA),
+               "a reserved one-up scene follows the same existence rule")
+    }
+
+    @MainActor
+    private static func testR1MenuBarLabelsKeepDimReason() {
+        let model = sweepModel()
+        let items = MenuBarModel.audio(model)
+        guard let lip = items.first(where: { $0.title == "Lip Sync…" }), !lip.enabled else {
+            return expect(false, "precondition: Lip Sync… is dimmed in the fixture")
+        }
+        expectEqual(lip.accessibilityLabel, "\(lip.shownTitle), \(model.audioSourceLabel("101"))",
+                    "VoiceOver reads the dimmed item's reason and its target")
+        expect(lip.accessibilityLabel?.contains(lip.reason ?? "<none>") == true, "the reason is in the label")
+        let live = items.first { $0.title == "Mute (Program audio)" }
+        expectEqual(live?.accessibilityLabel, "Mute (Program audio), \(model.audioSourceLabel("101"))", "a live item: title, target")
+    }
+
+    @MainActor
+    private static func testR1StripGoesThroughDispatcher() {
+        let app = sourceFile("ShellApp.swift") ?? ""
+        guard let start = app.range(of: "struct ReadinessStrip: View") else { return expect(false, "the strip") }
+        let strip = String(app[start.lowerBound...].prefix(4000))
+        expect(strip.contains("MenuBarModel.shareStripItem(model)"), "the strip renders the one item value")
+        expect(strip.contains("model.performMenu(item)"), "and clicks it through performMenu (gate, re-check, refusal routing)")
+        expect(!strip.contains("cueScreenShareScene("), "never the cue function directly")
+        // Behaviour: the strip's item through performMenu cues Preview only; a refusal shows on the Studio line.
+        let model = shareMonitorModel(sharing: "8")
+        model.scenes.append(SceneDef(id: "x", name: "Cam", layout: "single", layers: [SceneLayer(id: "x-0")]))
+        model.previewSceneId = "x"; model.programSceneId = "x"
+        guard let item = MenuBarModel.shareStripItem(model) else { return expect(false, "the strip item") }
+        model.setSharingForTests(nil)
+        model.performMenu(item)
+        expectEqual(model.previewSceneId, "x", "re-checked at the click: nobody sharing, nothing cued")
+        expectEqual(model.studioCommandStatus, SharePrompt.nobodySharing, "said on the Studio line")
+        model.setSharingForTests("8")
+        model.performMenu(item)
+        expectEqual(model.previewSceneId, "p", "cued to Preview")
+        expectEqual(model.programSceneId, "x", "never a Take")
+    }
+
+    private static func testR1StripAndRailPresentation() {
+        let app = sourceFile("ShellApp.swift") ?? ""
+        func body(_ type: String) -> String {
+            guard let start = app.range(of: "struct \(type): View") else { return "" }
+            let tail = app[start.upperBound...]
+            let end = tail.range(of: "\n}\n")?.lowerBound ?? tail.endIndex
+            return String(tail[..<end])
+        }
+        let strip = body("ReadinessStrip"), rail = body("SceneRail")
+        let texts = strip.components(separatedBy: "Text(").count - 1
+        expect(texts >= 5, "the strip's texts (\(texts))")
+        expectEqual(strip.components(separatedBy: ".lineLimit(1)").count - 1, texts, "every Text in the strip is one line")
+        expect(strip.contains(".help(message)") && strip.contains(".accessibilityLabel(message)"),
+               "the readiness message: full sentence as tooltip and VoiceOver label")
+        expect(strip.contains(".help(prompt.text)") && strip.contains(".accessibilityLabel(prompt.text)"), "the prompt too")
+        expect(strip.contains(".accessibilityHint(item.reason ?? \"\")"), "a dimmed button's reason is its hint")
+        expect(rail.contains("\"Program: \\(reason)\"") && rail.contains("\"Preview: \\(reason)\""),
+               "the rail lines read Program: / Preview: for VoiceOver")
+    }
+
+    @MainActor
+    private static func testR1HoldUnknownWhileCoreDown() {
+        let model = shareMonitorModel(sharing: nil)
+        let holding: JSONObject = ["screenShare": ["holding": true, "heldSceneId": "p"] as JSONObject]
+        model.applySnapshotForTesting(holding)
+        expect(model.screenShareHoldsScene("p"), "precondition: holding on Program")
+        model.handleBridgeStatus(.exited(code: 9))
+        expect(!model.screenShareHoldsScene("p"), "core down: the hold is unknown, never claimed")
+        expect(model.screenShareHold == nil, "unknown, not 'released'")
+        expectEqual(model.layerSourceName(model.scenes[0].layers[0]), "Screen share · nobody sharing", "the card stops saying held")
+        model.applySnapshotForTesting(["meetingState": "idle"])
+        expect(model.screenShareHold == nil, "a snapshot without the node keeps it unknown")
+        model.applySnapshotForTesting(holding)
+        expect(model.screenShareHoldsScene("p"), "after a respawn it recovers from the unconditional node")
+        model.handleBridgeStatus(.failed("gone"))
+        expect(model.screenShareHold == nil, "a failed core: unknown too")
+    }
+
+    @MainActor
+    private static func testR1RailSaysBlankShareLayer() {
+        let model = shareMonitorModel(sharing: nil)
+        let sentence = "Scene p: nobody is sharing a screen, so its screen share layer is blank."
+        expectEqual(model.busBlankReasons.program, sentence, "a blank share layer on air is said on the rail")
+        expectEqual(model.busBlankReasons.preview, "Scene v: nobody is sharing a screen, so its screen share layer is blank.",
+                    "and on Preview")
+        model.setSharingForTests("8")
+        expect(model.busBlankReasons.program == nil, "someone sharing: nothing to say")
+        model.setSharingForTests(nil)
+        model.applySnapshotForTesting(["screenShare": ["holding": true, "heldSceneId": "p"] as JSONObject])
+        expect(model.busBlankReasons.program == nil, "held picture on Program: not blank")
+        expectEqual(model.busBlankReasons.preview, "Scene v: nobody is sharing a screen, so its screen share layer is blank.",
+                    "Preview is not the held scene")
+    }
+
+    @MainActor
+    private static func testR1BusReasonsComputedOnce() {
+        let model = shareMonitorModel(sharing: nil)
+        let start = model.busBlankReasonComputationsForTesting
+        _ = model.busBlankReasons; _ = model.busBlankReasons; _ = model.busBlankReasons
+        expectEqual(model.busBlankReasonComputationsForTesting, start + 1, "read three times, computed once")
+        model.roster[0].talking.toggle()
+        _ = model.busBlankReasons
+        expectEqual(model.busBlankReasonComputationsForTesting, start + 1, "a talking flag (meter-rate churn) recomputes nothing")
+        model.setSharingForTests("8")
+        _ = model.busBlankReasons
+        expectEqual(model.busBlankReasonComputationsForTesting, start + 2, "a sharer change recomputes once")
+        model.previewSceneId = "p"
+        _ = model.busBlankReasons
+        expectEqual(model.busBlankReasonComputationsForTesting, start + 3, "a bus change recomputes once")
+        let app = sourceFile("ShellApp.swift") ?? ""
+        expect(!app.contains("blankSceneReason("), "the view body never builds routes; it reads model.busBlankReasons")
+        expect(app.contains("model.busBlankReasons"), "the rail reads the cached reasons")
+    }
+
+    @MainActor
+    private static func testR1ShareCueRefusedDuringTake() {
+        let core = FakeTakeCore()
+        let model = takeModel(core)                       // Program s2, Preview s1
+        model.roster = [RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)]
+        model.scenes[2].layers = [SceneLayer(id: "s3-share", target: .screenShare)]
+        model.selectedTab = .studio
+        model.menuKeyStateForTesting = MenuKeyState(consoleIsKeyWindow: true, textEntryFocus: false)
+        core.hold = true
+        let box = runTake(model, wait: false)
+        spin(until: { model.takeInFlight }, limit: 3)
+        expect(model.takeInFlight, "precondition: a Take is in flight")
+        let preview = model.previewSceneId
+        expectEqual(model.cueScreenShareScene(promisedSceneId: "s3"), AppModel.takeRunning, "strip/menu cue refused")
+        expectEqual(model.previewSceneId, preview, "Preview not moved under the Take's rollback")
+        model.takeStatus = ""
+        model.performMenuBar(.on("Cue screen share scene", .shareCue(sceneId: "s3")), invocation: .pointer)
+        expectEqual(model.previewSceneId, preview, "the menu bar path too")
+        expectEqual(model.takeStatus, AppModel.takeRunning, "said on the footer")
+        core.hold = false
+        spin(until: { box.result != nil }, limit: 3)
+    }
+
+    @MainActor
+    private static func testR1ShareSentences() {
+        let share = SceneSources.entries(shareMonitorModel(sharing: nil), sceneId: "v").first
+        expectEqual(SourceMenu.items(share!.context).first?.shownTitle, "Edit source… — Shows whoever is sharing a screen",
+                    "a share layer's dimmed items give the share reason, not the role/live-rule one")
+        expectEqual(LayerTarget.resolve(.screenShare, slotNumber: 3, slots: [], roster: [], roles: [:]).warning,
+                    "Layer 3: nobody is sharing a screen.", "the card says nobody is sharing")
+        let model = shareMonitorModel(sharing: "8")
+        expectEqual(MenuBarModel.screenShareCue(model).last?.title, "Cue screen share scene", "sentence case, the scene verb Cue")
+        expectEqual(MenuBarModel.selectSourceFirst, "Select a source first", "a short dimmed label: no period")
+        expectEqual(MenuBarModel.selectAudioChannelFirst, "Select an audio channel first", "no period")
     }
 }

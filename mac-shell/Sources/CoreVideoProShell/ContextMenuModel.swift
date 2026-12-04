@@ -51,7 +51,7 @@ struct EditLink: Equatable {
 enum MenuAction: Equatable {
     case edit(EditLink)
     case sceneCue(String), sceneTake(String), sceneRename(String), sceneDuplicate(String), sceneRemove(String)
-    /// C03: cue the screen-share scene the item promised to PREVIEW (Scene > Cue Screen Share Scene and the readiness
+    /// C03: cue the screen-share scene the item promised to PREVIEW (Scene > Cue screen share scene and the readiness
     /// strip's button). Never a Take. The dispatcher re-checks it in full at the click (`cueScreenShareScene`): someone
     /// still shares, the scene still shows a share, and it is not already on a bus (Program is refused, never seeded).
     case shareCue(sceneId: String)

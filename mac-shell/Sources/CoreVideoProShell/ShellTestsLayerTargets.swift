@@ -728,7 +728,7 @@ extension ShellTests {
             (.unsupported(""), [], [:], "Unsupported target", "Layer 2: this layer's target is not supported by this version."),
             (.role("reader"), [], [:], "Reader · not assigned", "Layer 2: Reader is not assigned."),
             (.slot(4), [], [:], "Input 4 · not assigned", "Layer 2: Input 4 is not assigned."),
-            (.screenShare, [], [:], "Screen share · nobody sharing", "Layer 2: screen share is unavailable."),
+            (.screenShare, [], [:], "Screen share · nobody sharing", "Layer 2: nobody is sharing a screen."),
         ]
         for (target, roster, roles, label, warning) in rows {
             let r = LayerTarget.resolve(target, slotNumber: 2, slots: [slot], roster: roster, roles: roles)

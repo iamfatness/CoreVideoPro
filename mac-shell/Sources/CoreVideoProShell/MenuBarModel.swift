@@ -224,12 +224,12 @@ enum MenuBarModel {
                 .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
     }
 
-    /// C03: Scene > Cue Screen Share Scene, below the scene items. Its action is `.shareCue`, whose dispatcher arm is
+    /// C03: Scene > Cue screen share scene, below the scene items. Its action is `.shareCue`, whose dispatcher arm is
     /// the same full re-check as the strip button (cueScreenShareScene). Cues to PREVIEW, never a Take. No keyboard
     /// shortcut (C18 owns the key map): only a deliberate click or menu selection fires it.
     @MainActor
     static func screenShareCue(_ model: AppModel) -> [MenuItemModel] {
-        let title = "Cue Screen Share Scene"
+        let title = "Cue screen share scene"
         let item: MenuItemModel
         if let prompt = model.sharePrompt {
             if let sceneId = prompt.sceneId {
@@ -255,8 +255,8 @@ enum MenuBarModel {
     }
 
     /// New Mac sentences (owner to read): the Source and Audio menus with nothing chosen.
-    static let selectSourceFirst = "Select a source first."
-    static let selectAudioChannelFirst = "Select an audio channel first."
+    static let selectSourceFirst = "Select a source first"
+    static let selectAudioChannelFirst = "Select an audio channel first"
 
     /// The Sources table's row menu for the input selected there (never one the operator did not choose). The
     /// selection is not visible from other tabs, so the menu names it: a dimmed header, and every item's
@@ -283,12 +283,13 @@ enum MenuBarModel {
         return named(AudioStripMenu.items(context), header: "Audio channel: \(name)", target: name)
     }
 
-    /// A dimmed header naming the target, a separator, then the items, each labelled "<title>, <target>" for VoiceOver.
+    /// A dimmed header naming the target, a separator, then the items, each labelled "<shown title>, <target>" for
+    /// VoiceOver: a dimmed item keeps its reason ("Grade… — <reason>, <target>").
     static func named(_ items: [MenuItemModel], header: String, target: String) -> [MenuItemModel] {
         func label(_ items: [MenuItemModel]) -> [MenuItemModel] {
             items.map { item in
                 var item = item
-                if !item.isSeparator { item.accessibilityLabel = "\(item.title), \(target)" }
+                if !item.isSeparator { item.accessibilityLabel = "\(item.shownTitle), \(target)" }
                 if let children = item.children { item.children = label(children) }
                 return item
             }
@@ -296,9 +297,9 @@ enum MenuBarModel {
         return [MenuItemModel(title: header, enabled: false), .separator] + label(items)
     }
 
-    /// The readiness strip's share button as a menu item value (the same title, enabled rule, reason and action the
-    /// strip draws from `model.sharePrompt`), so the every-surface table holds it to the same rules. nil while nobody
-    /// shares (the strip shows no button).
+    /// The readiness strip's share button, as the one item value the strip renders AND clicks (through
+    /// `performMenu`: the one classification, re-check and refusal routing), so the every-surface table's row is the
+    /// button itself. nil while nobody shares (the strip shows no button).
     @MainActor
     static func shareStripItem(_ model: AppModel) -> MenuItemModel? {
         guard let prompt = model.sharePrompt else { return nil }
@@ -307,7 +308,7 @@ enum MenuBarModel {
             : .off(prompt.buttonTitle, action, prompt.reason ?? SharePrompt.addLayerTitle)
     }
 
-    /// Every menu-bar menu as a value: View, Transport, Scene (with Cue Screen Share Scene, as installed), Source,
+    /// Every menu-bar menu as a value: View, Transport, Scene (with Cue screen share scene, as installed), Source,
     /// Audio, Window (the last is not installed).
     @MainActor
     static func all(_ model: AppModel) -> [[MenuItemModel]] {

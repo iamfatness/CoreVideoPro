@@ -199,7 +199,9 @@ extension ShellTests {
         expectEqual(entries.map(\.title), model.scenes[2].layers.map(model.layerSourceName), "every layer named by layerSourceName")
         for entry in entries.dropFirst() {
             expect(entry.context.sourceId == nil && entry.context.slot == nil, "\(entry.title): no source, no slot")
-            expectEqual(SourceMenu.items(entry.context).first?.shownTitle, "Edit source… — Follows a role or live rule",
+            // A screen-share layer gives its own reason (C03 review round 1); role and unknown targets the rule one.
+            let reason = entry.layerId == "s3-share" ? SourceMenu.shareLayerReason : SourceMenu.ruleLayerReason
+            expectEqual(SourceMenu.items(entry.context).first?.shownTitle, "Edit source… — \(reason)",
                         "\(entry.title): dimmed with the rule reason")
             expectEqual(SourceMenu.items(entry.context).last?.shownTitle, "Remove from scene…", "\(entry.title): still removable")
         }
@@ -485,12 +487,12 @@ extension ShellTests {
         model.strips = [AudioStrip(id: "101", outputLevel: 0, manualGainDb: 0, muted: false, solo: false, pan: 0, status: "")]
         // Nothing chosen: the same items, dimmed with the reason, acting on nothing (review round 1, I3).
         expectEqual(MenuBarModel.source(model).map(\.shownTitle),
-                    ["Edit source…", "Send to Preview", "Rename", "Grade…", "Audio…", "ISO record"].map { "\($0) — Select a source first." },
+                    ["Edit source…", "Send to Preview", "Rename", "Grade…", "Audio…", "ISO record"].map { "\($0) — Select a source first" },
                     "no source selected")
         expect(MenuBarModel.source(model).allSatisfy { !$0.enabled && $0.action == nil }, "dimmed, no action")
         expectEqual(MenuBarModel.audio(model).map(\.shownTitle),
                     ["Edit processing…", "Mute (Program audio)", "Solo (Program audio)", "Lip Sync…", "Route"]
-                        .map { "\($0) — Select an audio channel first." }, "no channel selected")
+                        .map { "\($0) — Select an audio channel first" }, "no channel selected")
         expect(MenuBarModel.audio(model).allSatisfy { !$0.enabled && $0.action == nil }, "dimmed, no action")
         // Never the first-strip fallback: the menu acts only on a strip the operator chose.
         expect(model.effectiveAudioStrip != nil, "precondition: the console's fallback strip exists")
@@ -684,7 +686,7 @@ extension ShellTests {
             switch action {
             case .take, .sceneTake: expect(row.item.title == "Take", "\(row.surface): only an item titled Take takes")
             case .sceneCue: expect(row.item.title == "Cue to Preview", "\(row.surface): only Cue to Preview cues a scene")
-            case .shareCue: expect(row.item.title == "Cue Screen Share Scene" || row.item.title.hasPrefix("Cue "),
+            case .shareCue: expect(row.item.title == "Cue screen share scene" || row.item.title.hasPrefix("Cue "),
                                    "\(row.surface): the share cue says it cues")
             case .sourcePreview: expect(row.item.title.hasPrefix("Send to Preview"), "\(row.surface): only Send to Preview cues a source")
             default: break

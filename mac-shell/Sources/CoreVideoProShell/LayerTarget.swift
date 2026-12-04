@@ -101,7 +101,7 @@ extension LayerTarget {
                                        warning: nil, participantId: nil)
             }
             return LayerResolution(label: "Screen share · nobody sharing",
-                                   warning: "\(layer): screen share is unavailable.",
+                                   warning: "\(layer): nobody is sharing a screen.",
                                    participantId: nil)
         case .slot(let id):
             guard let slot = slots.first(where: { $0.id == id }), slot.kind != "unassigned" else {

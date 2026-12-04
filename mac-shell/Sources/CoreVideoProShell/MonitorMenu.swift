@@ -131,8 +131,9 @@ enum SceneSources {
                                                 isoOn: false, audioChannel: nil, noSourceReason: SourceMenu.noSourceReason)
                 }
             } else {
+                let reason = layer.target == .screenShare ? SourceMenu.shareLayerReason : SourceMenu.ruleLayerReason
                 context = SourceMenuContext(sourceId: nil, name: title, slot: nil, assigned: false, isoAvailable: false,
-                                            isoOn: false, audioChannel: nil, noSourceReason: SourceMenu.ruleLayerReason)
+                                            isoOn: false, audioChannel: nil, noSourceReason: reason)
             }
             context.sceneId = sceneId
             context.layerIndex = index

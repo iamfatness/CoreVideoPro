@@ -762,26 +762,32 @@ struct ReadinessStrip: View {
                 .foregroundStyle(ready ? Studio.accent : .yellow)
             Text("Show readiness").font(.grotesk(11, .semibold))
                 .foregroundStyle(ready ? Studio.accent : Studio.secondary)
+                .lineLimit(1)
+            // Every Text here is one line in a fixed-height row; a truncated one keeps its full sentence as the
+            // tooltip and the VoiceOver label.
             Text(message).font(.grotesk(11)).foregroundStyle(Studio.textPrimary)
                 .lineLimit(1).truncationMode(.tail)
-            // C03: someone is sharing. The button cues the share scene to PREVIEW, never a Take
-            // (owner rule); the decision is SharePrompt.decide, re-checked by the model at the click.
-            if let prompt = model.sharePrompt {
+                .help(message).accessibilityLabel(message)
+            // C03: someone is sharing. The button cues the share scene to PREVIEW, never a Take (owner rule). It is
+            // the one item value (MenuBarModel.shareStripItem) clicked through performMenu: the same classification,
+            // click re-check and refusal routing as Scene > Cue screen share scene.
+            if let prompt = model.sharePrompt, let item = MenuBarModel.shareStripItem(model) {
                 Image(systemName: "arrow.up.square")
                     .font(.system(size: 11))  // design-lint: allow
                     .foregroundStyle(Studio.accent)
                     .accessibilityHidden(true)
                 Text(prompt.text).font(.grotesk(11, .semibold)).foregroundStyle(Studio.textPrimary)
                     .lineLimit(1).truncationMode(.tail)
-                Button(prompt.buttonTitle) {
-                    model.cueScreenShareScene(promisedSceneId: prompt.sceneId)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!prompt.canCue)
-                .accessibilityLabel(prompt.buttonTitle)
+                    .help(prompt.text).accessibilityLabel(prompt.text)
+                Button(item.title) { model.performMenu(item) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!item.enabled)
+                    .accessibilityLabel(prompt.buttonTitle)
+                    .accessibilityHint(item.reason ?? "")
                 if let reason = prompt.reason {
                     Text(reason).font(.grotesk(11)).foregroundStyle(Studio.secondary).lineLimit(1)
+                        .accessibilityHidden(true)   // read as the button's hint
                 }
             }
             Spacer()
@@ -790,6 +796,7 @@ struct ReadinessStrip: View {
                  + "\(model.captureDevices.filter { $0.connectionState == "connected" }.count)"
                  + " capture")
                 .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                .lineLimit(1)
         }
         .frame(height: ReadinessStrip.rowHeight)
         .padding(.horizontal, 12)
@@ -1127,13 +1134,18 @@ struct SceneRail: View {
                 SceneChip(label: "PGM \(programName)", color: Studio.amber)
                 SceneChip(label: "PVW \(previewName)", color: Studio.accent)
             }
-            // C03 review round 2: an all-blank scene on a bus says why (the plan carries one blank route).
-            ForEach([("PGM", model.blankSceneReason(model.programSceneId)),
-                     ("PVW", model.blankSceneReason(model.previewSceneId))], id: \.0) { bus, reason in
-                if let reason {
-                    Text("\(bus): \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            // C03 review round 2: an all-blank scene on a bus says why (the plan carries one blank route). The
+            // reasons are computed by the model once per change (busBlankReasons), never per view body.
+            let reasons = model.busBlankReasons
+            if let reason = reasons.program {
+                Text("PGM: \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Program: \(reason)")
+            }
+            if let reason = reasons.preview {
+                Text("PVW: \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Preview: \(reason)")
             }
             ForEach(Array(model.railScenes.enumerated()), id: \.element.id) { index, scene in
                 SceneRow(index: index + 1, scene: scene)
