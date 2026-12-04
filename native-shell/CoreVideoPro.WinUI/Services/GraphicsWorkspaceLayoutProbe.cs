@@ -169,6 +169,10 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             checks.Add("legacy-playout-mode-restores-as-manage: a saved \"playout\" graphics mode restores as Manage, \"design\" stays Design, and a missing value opens Manage");
             foreach (var provider in new[] { "YouTube", "Twitch" })
                 await CheckSocialReviewAsync(window, page, studio, checks, directory, provider);
+            // The page budgets below are logical units. The offscreen host must contain the entire XAML
+            // tree at the monitor DPI, or RenderTargetBitmap crops the inspector on scaled desktops.
+            var scale = page.XamlRoot.RasterizationScale;
+            window.AppWindow.ResizeClient(new SizeInt32((int)Math.Ceiling(1920 * scale), (int)Math.Ceiling(1080 * scale)));
             // Graphics Designer slice 1: one stored design (document only; no core needed to list it).
             var seedManifest = GraphicsDesignSeeds.Manifest("lower-third", "design-probe-strap-a1b2c3", 1, "Probe strap");
             var seedDefinition = System.Text.Json.JsonSerializer.SerializeToElement(seedManifest);
@@ -221,11 +225,20 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var blankKinds = Descendants(startDialog!).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Where(b => b.Tag is string kind && GraphicsDesignSeeds.Kinds.Contains(kind)).Select(b => (string)b.Tag).ToArray();
             Require(blankKinds.SequenceEqual(GraphicsDesignSeeds.Kinds), "Start dialog does not list the four blank kinds: " + string.Join(",", blankKinds));
             Require(Descendants(startDialog!).OfType<TextBox>().Any(t => t.Header as string == "Name"), "Start dialog has no name field");
-            Require(Descendants(startDialog!).OfType<ComboBox>().Any(c => c.Header as string == "Or start from a look"), "Start dialog does not offer starting from a look");
-            Require(!startDialog!.IsPrimaryButtonEnabled, "Open in the designer is enabled before a start and a name are chosen");
-            Descendants(startDialog!).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().First(b => b.Tag as string == "lower-third").IsChecked = true;
-            Descendants(startDialog!).OfType<TextBox>().Single(t => t.Header as string == "Name").Text = "Probe lower third";
-            await Eventually(() => startDialog!.IsPrimaryButtonEnabled, "Choosing a blank kind and a name did not enable Open in the designer");
+            var nameInput = Descendants(startDialog!).OfType<TextBox>().Single(t => t.Header as string == "Name");
+            Require(startDialog!.IsPrimaryButtonEnabled && nameInput.Text == "Lower third", "A new blank design should start ready to create");
+            nameInput.Text = "Evening panel";
+            Descendants(startDialog!).OfType<RadioButton>().Single(b => b.Content as string == "From a look").IsChecked = true;
+            var lookSearch = Descendants(startDialog!).OfType<TextBox>().Single(t => t.PlaceholderText == "Search by look or pack");
+            var results = Descendants(startDialog!).OfType<ListView>().Single();
+            lookSearch.Text = "not-a-probe-graphic";
+            await Eventually(() => results.Items.Count == 0 && !startDialog.IsPrimaryButtonEnabled, "An unmatched query offered a stale template");
+            lookSearch.Text = "strap probe";
+            await Eventually(() => results.Items.Count == 1, "Search did not match both words in the saved look");
+            results.SelectedIndex = 0;
+            await Eventually(() => startDialog.IsPrimaryButtonEnabled && nameInput.Text == "Evening panel", "Selecting a look replaced the operator's name");
+            await ReviewImageWriter.SaveAsync(startDialog, Path.Combine(directory, "graphics-design-search.png"));
+            Descendants(startDialog!).OfType<RadioButton>().Single(b => b.Content as string == "Blank graphic").IsChecked = true;
             await ReviewImageWriter.SaveAsync(startDialog!, Path.Combine(directory, "graphics-design-start-dialog.png"));
             startDialog!.Hide(); await Task.Delay(150);
             checks.Add("Design lists Your designs (Open / Duplicate / Delete) and New design opens the start dialog with the four blank kinds, a look picker and a name");
@@ -421,6 +434,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var unavailable = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { true });
             Require(!unavailable.Ok && unavailable.Error == GraphicsPlayoutService.NoGuestRowReason, $"API Show without a Guest row fell through to an assigned look or legacy cue, or falsely reported success (error='{unavailable.Error}')");
             checks.Add("API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
+            await CheckNewDesignWorkflowAsync(page, studio, checks);
             await CheckBusyTextBindingAsync(window, checks);
             await CheckAutomationEditingAsync(window, studio, checks);
         } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", previousAssetRoot); }
@@ -742,21 +756,78 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         checks.Add("Designer held arrow-key nudge (30 repeats) is one undo step");
     }
 
-    /// <summary>Graphics Designer slice 2: the builder's "Open in Designer" with "Probe strap" selected (already the
+    private static async Task CheckNewDesignWorkflowAsync(OverlaysPage page, StudioViewModel studio, List<string> checks)
+    {
+        var session = studio.GraphicsWorkspace;
+        studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Overlays;
+        var before = session.State!;
+        var core = new TileDesignProbeCore(before);
+        studio.GraphicsDesignCoreForProbe = (core.InvokeAsync, () => core.State);
+        session.Observe(core.State);
+        try {
+            studio.GraphicsMode = StudioViewModel.GraphicsModeDesign;
+            studio.GraphicsDesignerOpen = studio.GraphicsDesignAdvanced = false;
+            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            var designer = Descendants(page).OfType<GraphicsDesignerControl>().Single();
+            await Eventually(() => builder.Visibility == Visibility.Visible, "Builder did not return");
+            Invoke(Button(builder, "New design"));
+            GraphicsDesignStartDialog? dialog = null;
+            await Eventually(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                .SelectMany(p => Descendants(p.Child).Prepend(p.Child)).OfType<GraphicsDesignStartDialog>().FirstOrDefault())?.IsLoaded == true, "New design did not open");
+            var name = Descendants(dialog!).OfType<TextBox>().Single(t => t.Header as string == "Name");
+            name.Text = "Evening panel";
+            Invoke(Button(dialog!, "Create design"));
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.GraphicsDesignFor(session.Draft)?.Name == "Evening panel",
+                () => "Creating a named lower third did not open its layers: " + studio.GraphicsLibrary.Status);
+            session.SelectLayer("name-label");
+            Invoke(Button(designer, "Edit sample text"));
+            var vars = Descendants(designer).OfType<GraphicsVariablesPanel>().Single();
+            var sample = Descendants(vars).OfType<TextBox>().Single(t => t.Header as string == "Sample value");
+            await Eventually(() => sample.FocusState != FocusState.Unfocused, "Edit sample text did not focus the selected variable");
+            sample.Text = "Jamie Torres";
+            Invoke(Button(vars, "Apply"));
+            await Eventually(() => session.Draft!.Fields.TryGetProperty("name", out var value) && value.GetString() == "Jamie Torres",
+                "Editing the bound name sample did not reach the private draft");
+            Invoke(Button(designer, "Save to playlist"));
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Any(r => r.Name == "Evening panel" &&
+                r.Fields.TryGetValue("name", out var value) && value.GetString() == "Jamie Torres"),
+                () => "The saved row did not carry its edited text: " + studio.GraphicsLibrary.Status);
+            await Eventually(() => Button(designer, "Back to Your designs").IsEnabled, "Save did not finish");
+            Invoke(Button(designer, "Back to Your designs"));
+            await Eventually(() => builder.Visibility == Visibility.Visible, "Back did not return to the builder");
+            Invoke(Button(builder, "Probe strap"));
+            Invoke(Button(builder, "Edit look layers"));
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.GraphicsDesignFor(session.Draft)?.Name == "Evening panel",
+                "Edit layers followed the library selection instead of the preview");
+            Require(core.Actions.All(a => a is "graphics.template.install" or "graphics.template.list" or "graphics.template.remove"),
+                "Editing a new design issued a playout command");
+            checks.Add("New design creates a named lower third, Edit sample text focuses its bound name, Apply updates the draft, and Save to playlist stores the edited graphic without playing it.");
+        } finally {
+            studio.GraphicsDesignerOpen = false;
+            studio.GraphicsDesignCoreForProbe = null;
+            session.Observe(before);
+        }
+    }
+
+    /// <summary>Graphics Designer slice 2: the builder's "Edit layers" with "Probe strap" open (already the
     /// private draft) shows it in the Designer; then, at the 1360x768 and
     /// 1600x900 shell budgets (page 1320x640 and 1560x772): one surface, the seed's layer rows, every fixed action
     /// inside the designer, a canvas that is not crowded out, the Variables tab, and Add text / Undo.</summary>
     private static async Task CheckDesignerAsync(Window window, OverlaysPage page, StudioViewModel studio, NativeGraphicsTemplate seedTemplate, List<string> checks, string directory)
     {
+        var hostScale = page.XamlRoot.RasterizationScale;
+        window.AppWindow.ResizeClient(new SizeInt32((int)Math.Ceiling(1920 * hostScale), (int)Math.Ceiling(1080 * hostScale)));
         studio.GraphicsWorkspace.Browse(seedTemplate);
         studio.GraphicsDesignAdvanced = false; await Task.Delay(80); page.UpdateLayout();
         var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
-        Require(builder.Visibility == Visibility.Visible, "The builder is not shown before Open in Designer");
+        Require(builder.Visibility == Visibility.Visible, "The builder is not shown before Edit layers");
         Invoke(Button(builder, "Probe strap")); await Task.Delay(50);
-        Invoke(Button(builder, "Open in Designer"));
+        var draft = studio.GraphicsWorkspace.Draft;
+        Invoke(Button(builder, "Edit look layers"));
+        Require(ReferenceEquals(draft, studio.GraphicsWorkspace.Draft), "Edit layers replaced the preview draft");
         var designer = Descendants(page).OfType<GraphicsDesignerControl>().Single();
-        await Eventually(() => studio.GraphicsDesignerOpen && designer.Visibility == Visibility.Visible, () => $"Open in Designer with Probe strap selected did not show the Designer (open={studio.GraphicsDesignerOpen}, surface={studio.GraphicsDesignSurface})");
-        checks.Add("Builder: Open in Designer with the Probe strap design selected shows it in the Designer");
+        await Eventually(() => studio.GraphicsDesignerOpen && designer.Visibility == Visibility.Visible, () => $"Edit layers with Probe strap in the preview did not show the Designer (open={studio.GraphicsDesignerOpen}, surface={studio.GraphicsDesignSurface})");
+        checks.Add("Builder: Edit layers opens the preview draft in place and preserves its edits");
         IReadOnlyList<GraphicsDesignerRow> Rows() => Descendants(designer).OfType<FrameworkElement>().Select(e => e.Tag).OfType<GraphicsDesignerRow>().ToArray();
         foreach (var (width, height, shot, minCanvasWidth, minCanvasHeight) in new[] { (1320d, 640d, "graphics-designer-1360x768.png", 640d, 360d), (1560d, 772d, "graphics-designer-1600x900.png", 640d, 360d), (1840d, 820d, "graphics-designer-1080p.png", 640d, 360d) }) {
             page.Width = width; page.Height = height; await Task.Delay(150); page.UpdateLayout();
@@ -836,9 +907,11 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         studio.GraphicsMode = StudioViewModel.GraphicsModeDesign;
         await Task.Delay(80);
         page.UpdateLayout();
-        Require(Button(page, "Data table…").ActualHeight > 0, "Design did not show the local data import entry.");
-        Require(Button(page, "Data crawl…").ActualHeight > 0, "Design did not show the crawl import entry.");
-        Require(Button(page, "Remote feeds…").ActualHeight > 0, "Design did not show remote feed configuration.");
+        var dataButton = Button(page, "Data sources");
+        Require(dataButton.ActualHeight > 0 && dataButton.Flyout is MenuFlyout, "The builder has no Data sources menu");
+        var menu = (MenuFlyout)dataButton.Flyout;
+        Require(menu.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).SequenceEqual(new[] { "Data table…", "Data crawl…", "Remote feeds…" }),
+            "The Data sources menu lost an import or configuration command");
         var remote = await studio.GraphicsLibrary.SaveFeedAsync(new GraphicsFeedDefinition("probe-feed", "Probe HTTPS feed",
             "custom-json", "https://example.com/fixture", "id", Enabled: true)
         {
@@ -860,7 +933,10 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         Require(await studio.GraphicsLibrary.StagePushSnapshotAsync(push!, firstPush, old, default) == GraphicsFeedStage.Updated &&
             await studio.GraphicsLibrary.StagePushSnapshotAsync(push!, secondPush, old, default) == GraphicsFeedStage.Updated,
             "Could not stage the isolated push fixture.");
-        Invoke(Button(page, "Remote feeds…"));
+        Invoke(dataButton);
+        var remoteCommand = menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Remote feeds…");
+        await Eventually(() => remoteCommand.IsLoaded, "The data menu did not open");
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(remoteCommand).GetPattern(PatternInterface.Invoke)).Invoke();
         ContentDialog? feedDialog = null;
         await Eventually(() => (feedDialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
             .Select(p => p.Child).Where(c => c is not null).SelectMany(c => Descendants(c).Prepend(c))

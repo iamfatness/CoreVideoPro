@@ -489,6 +489,28 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.True(workflow.IsEditing(first));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SavingAnEditedLookToPlaylistKeepsTheBuilderDraft(bool editLayers)
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var look = InstallLook("look-strap", "lower-third");
+        _session!.Observe(_state); _session.Browse(look);
+        _session.SetField("name", JsonSerializer.SerializeToElement("Jamie Torres"));
+        var position = new NativeGraphicsPlacement { Anchor = "upper-right", X = -72, Y = 110, Scale = .8 };
+        _session.SetPlacement(position);
+        _session.SetBrandOverride("brand.accent", "#55CCEEFF");
+        if (editLayers) _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "location", "text", 40));
+        var result = await workflow.SaveToPlaylistAsync();
+        Assert.True(result.Ok, result.Message);
+        var row = Assert.Single(library.Document.Playlist);
+        Assert.NotEqual(look.TemplateId, row.TemplateId);
+        Assert.Equal("Jamie Torres", row.Fields["name"].GetString());
+        Assert.Equal(position, row.Placement);
+        Assert.Equal("#55CCEEFF", row.BrandOverrides!["brand.accent"]);
+    }
+
     [Fact] public async Task SaveOnALookMakesOneCopyAndARetryAfterAFailedSaveGoesIntoThatCopy()
     {
         var (library, _, workflow) = BuildWorkflow();

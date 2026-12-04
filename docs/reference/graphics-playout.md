@@ -243,11 +243,10 @@ numbered steps left to right:
    a Guest row cues the current Program subject's entry, and says so when no guest
    is assigned). Program never changes there. "Open in Manage →" appears after a save.
 
-The builder's header has two more entries (top right):
+The builder has separate actions for the graphic in preview and the saved design library.
 
-- **Open in Designer** opens the design selected under Your designs in the
-  Designer (if it is already the private draft, the Designer shows it with its
-  unsaved edits). With no design yet it opens New design.
+- **Edit layers**, beside the preview transport, opens the current declarative draft in Designer. Text, placement and custom colours carry into the editor. Saving a pack look creates a personal design.
+- **Open design** opens the selected item under **Your designs**. **Data sources** groups local table and crawl imports with remote feeds.
 - **Cues & automation** is the previous workspace without its layer editor and
   design actions: show templates, saved cues and styles, package import and
   export, the Automation drawer, and Cue / Show / Hide of private cues (the
@@ -747,13 +746,7 @@ belongs to that show. Spec: [2026-11-01-graphics-designer-phase2-design.md](../s
   the design, its template pins and every installed version no saved cue or live
   instance uses. Duplicate and Delete work while the core is down (Delete then
   skips the native tidy; a restarted core starts without the design).
-- **New design** opens the start dialog (mockup D2): **Start blank** with one of
-  four seeds (Lower third, Title, Bug or corner, Full screen; manifests in
-  `contracts/graphics-seeds`), **or start from a look** (any design or installed
-  declarative template, always copied under a new id; built-ins are never edited
-  in place), a **Name** (1–80 characters), then **Open in the designer**. A
-  refusal (library full, too many designs, invalid name) keeps the dialog open
-  with the reason.
+- **New design** opens on **Blank graphic**, with Lower third selected. Title, Bug or corner, and Full screen use the other seeds in `contracts/graphics-seeds`. **From a look** searches installed templates and personal designs by name or pack. Enter a name (1–80 characters) and choose **Create design**. Changing starting points keeps a name the operator has typed. A refusal keeps the dialog open with the reason.
 - **Variables** (mockup D3, the Designer inspector's Variables tab): each
   variable with its kind, limit and **Used by** (the layers bound to it); add
   (Text with max length, Number, Colour, On/off, Image), rename (every binding
@@ -837,7 +830,7 @@ locks are shell-only metadata; native round-trips them untouched, pinned by the
 ## The Designer (Graphics Designer slice 2)
 
 The Designer is where a design's layers are edited (mockup D1). It opens from
-**Open in Designer**, **Open design** / double-click under Your designs, New
+**Edit layers** beside the preview, **Open design** / double-click under Your designs, New
 design, and the "Open in Design" button on a design's row. A design that is
 already the private draft is shown as is (unsaved edits kept, no core needed);
 one open runs at a time ("Graphics is busy. Try Open design again in a
@@ -845,6 +838,8 @@ moment."). When the "Open in Design" button cannot open the design, the builder
 opens the row instead and its design status says why. It replaces the old
 workspace's layer pane. Everything you do here edits the private draft;
 nothing reaches Preview or Program until you Show or Cue the row on the Studio rail.
+
+A text layer bound to a variable has an **Edit sample text** action. It opens that variable and focuses its sample. **Apply** updates the draft. **Ctrl+S** saves the design. With focus on the canvas, **Ctrl+D** duplicates the selected layer, **Delete** removes it, and **Ctrl+Z** undoes the last change.
 
 **Header.** `LOWER THIRD · DRAFT` and the design name; **← Your designs** (back
 to the builder; unsaved edits stay in the draft); **Undo**; **Save** ("Save as
@@ -1892,7 +1887,7 @@ makes the Take carry them:
 | Default playlist and preset layouts from the curated templates | `Services/GraphicsWorkspaceLibrary.Playlist.cs` (`DefaultPlaylistFor`, `DefaultShotLayouts`, `SaveShotLayoutsAsync`) |
 | ViewModel seam (strangler partial; scene select + routed guests for layouts) | `ViewModels/StudioViewModel.GraphicsPlayout.cs`, routing in `StudioViewModel.StudioLowerThird.cs` |
 | Control API and state | `CoreVideoPro.Control/ControlActionRegistry.cs`, `ControlState.cs` (`GraphicsStrip`, `GraphicsPlaylist`, `GraphicsLayouts`, `LowerThirdOnAir`), `WinUI/Services/StudioControlSurface.cs` |
-| Design surfaces | `Controls/GraphicsBuilderControl.cs` (builder, Your designs, Open in Designer, Cues & automation), `Controls/GraphicsDesignerControl*.cs` (Designer), `Controls/GraphicsWorkspaceControl*.cs` (Cues & automation), `Services/GraphicsDesignSurfaces.cs` (one surface at a time); decisions in MediaCore `GraphicsBuilder`, `GraphicsDesignWorkflow`, `GraphicsDesignerModel`, `GraphicsSnap`, `GraphicsPreviewSamples` |
+| Design surfaces | `Controls/GraphicsBuilderControl.cs` (builder, Your designs, Edit layers, Cues & automation), `Controls/GraphicsDesignerControl*.cs` (Designer), `Controls/GraphicsWorkspaceControl*.cs` (Cues & automation), `Services/GraphicsDesignSurfaces.cs` (one surface at a time); decisions in MediaCore `GraphicsBuilder`, `GraphicsDesignWorkflow`, `GraphicsDesignerModel`, `GraphicsSnap`, `GraphicsPreviewSamples` |
 | Motion | `GraphicsDesignerControl.Motion*.cs`, `GraphicsTemplateEditor.Motion.cs`, `GraphicsMotionModel.cs`; native units, phase clock and atlas layout in `GraphicsMotion.*`, drawn by the Windows D3D11 compositor |
 | Rail and Manage UI | `Controls/GraphicsRailControl.cs` (Studio rail), `Controls/GraphicsOnAirStripControl.cs` (ON AIR chips), `Controls/GraphicsPlayoutControl.cs` (`Mode` Full / Rail / Manage), `Views/OverlaysPage.xaml` (Design / Manage toggle), `Views/StudioWorkspace.xaml` (rail column, header compaction), `GraphicsRailLayout`, `GraphicsAirClock`, `GraphicsRailText`, `GraphicsOperateWords`, `StudioBrushes` (Air / Preview / Pending) |
 | Hotkeys, confirms, menus | `Services/GraphicsHotkeyRouter.cs`, `GraphicsPlayoutActions.InvokeFromOperatorAsync`, `GraphicsConfirm`, `GraphicsRowMenuBuilder` |
@@ -2211,7 +2206,7 @@ without running. It is not a gate until one job builds all three.
 ## Acceptance (owner at the keyboard, installed build)
 
 Designer acceptance 1 (spec §4): Design → New design → Lower third blank →
-Open in Designer; Variables tab: add `location` (Text, 40), optionally set its
+Edit layers; Variables tab: add `location` (Text, 40), optionally set its
 Sample value and Apply (the preview then shows it); Layer tab: Add Text, then
 Shows: Variable `location`, drag it into place; **Save to playlist · F-key**.
 In Manage or the rail select the row: the inspector has a **Location** box; type the

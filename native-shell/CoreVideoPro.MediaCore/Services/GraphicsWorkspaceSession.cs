@@ -605,5 +605,5 @@ public sealed partial class GraphicsWorkspaceSession
             program ? item.ProgramAnimations ?? item.Animations : item.Animations, program ? item.ProgramPlacement : item.Placement) {Binding=program ? item.ProgramBinding : item.Binding,Image=program?item.ProgramImage:item.Image};
     }
     private static bool Same(NativeGraphicsDraft a, NativeGraphicsDraft b) =>
-        a.Image == b.Image && a.Binding == b.Binding && a.TemplateId == b.TemplateId && a.TemplateVersion == b.TemplateVersion && a.Style == b.Style && a.Animations == b.Animations && a.Placement == b.Placement && a.Scratch?.Hash==b.Scratch?.Hash && JsonElement.DeepEquals(a.Fields, b.Fields);
+        GraphicsPalette.SameResolved(a.BrandOverrides, b.BrandOverrides) && a.Image == b.Image && a.Binding == b.Binding && a.TemplateId == b.TemplateId && a.TemplateVersion == b.TemplateVersion && a.Style == b.Style && a.Animations == b.Animations && a.Placement == b.Placement && a.Scratch?.Hash==b.Scratch?.Hash && JsonElement.DeepEquals(a.Fields, b.Fields);
 }

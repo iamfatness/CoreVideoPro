@@ -143,7 +143,7 @@ public sealed partial class GraphicsBuilderControl
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.Children.Add(Step("3", "PREVIEW"));
         var transport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        transport.Children.Add(_playIn); transport.Children.Add(_playOutButton); transport.Children.Add(_loop);
+        transport.Children.Add(_editLayers); transport.Children.Add(_playIn); transport.Children.Add(_playOutButton); transport.Children.Add(_loop);
         AutomationProperties.SetName(_playIn, "Play in"); AutomationProperties.SetName(_playOutButton, "Play out"); AutomationProperties.SetName(_loop, "Loop preview");
         ToolTipService.SetToolTip(_playIn, "Play the entrance in the private preview, at the chosen speed. Nothing goes on air.");
         ToolTipService.SetToolTip(_playOutButton, "Play the exit in the private preview.");
