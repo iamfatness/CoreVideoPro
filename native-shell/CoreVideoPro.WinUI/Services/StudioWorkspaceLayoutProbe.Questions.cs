@@ -53,8 +53,9 @@ internal static partial class StudioWorkspaceLayoutProbe
         if (Named(card, "Next question: Q&A question") is not { IsEnabled: false }) failures.Add($"{check}: Next is missing or enabled with nothing waiting");
         foreach (var name in new[] { "Add question", "Paste questions" })
             if (Named(card, name) is null) failures.Add($"{check}: no '{name}' button");
-        var counters = empty.Where(t => t is "0/60" or "0/300").ToArray();
-        if (counters.Length != 2) failures.Add($"{check}: the asker and question counters (0/60, 0/300) are not both shown [{string.Join(", ", counters)}]");
+        var questionZero = $"0/{GraphicsPlayoutService.FeedTextLimitBytes} bytes";
+        var counters = empty.Where(t => t == "0/60" || t == questionZero).ToArray();
+        if (counters.Length != 2) failures.Add($"{check}: the asker and question counters (0/60, {questionZero}) are not both shown [{string.Join(", ", counters)}]");
 
         // Type a question with an asker and press Add question (the operator path); then two more as a paste would add them.
         var boxes = Descendants(card).OfType<Microsoft.UI.Xaml.Controls.TextBox>().Where(Visible).ToArray();
@@ -63,7 +64,16 @@ internal static partial class StudioWorkspaceLayoutProbe
         if (asker is null || question is null) { failures.Add($"{check}: the add form has no Asker / Question boxes"); return; }
         asker.Text = "Ivy, Lagos"; question.Text = "Probe: how did the panel start?";
         await Settle(100);
-        if (!Words(card).Contains("10/60") || !Words(card).Contains("31/300")) failures.Add($"{check}: the counters do not follow the typed text (expected 10/60 and 31/300)");
+        var typedBytes = $"31/{GraphicsPlayoutService.FeedTextLimitBytes} bytes";
+        if (!Words(card).Contains("10/60") || !Words(card).Contains(typedBytes)) failures.Add($"{check}: the counters do not follow the typed text (expected 10/60 and {typedBytes})");
+        // Fix round 0: a question one byte past the on-air clip is flagged on the counter (two-byte letters count two).
+        question.Text = new string('é', GraphicsPlayoutService.FeedTextLimitBytes / 2) + "?";
+        await Settle(100);
+        if (!Words(card).Contains($"{GraphicsPlayoutService.FeedTextLimitBytes + 1}/{GraphicsPlayoutService.FeedTextLimitBytes} bytes · too long to go on air"))
+            failures.Add($"{check}: a question one byte over the on-air clip is not flagged on the counter");
+        await ReviewImageWriter.SaveAsync(card, Path.Combine(evidence, "rail-qa-local-over-limit.png"));
+        question.Text = "Probe: how did the panel start?";
+        await Settle(100);
         if (Named(card, "Add question") is { } addButton) Press(addButton);
         if (!await Until(() => playout.Row("rail-qa")?.Questions?.Waiting.Count == 1)) failures.Add($"{check}: Add question did not save the typed question");
         var parsed = GraphicsQuestionQueue.Parse("Bo: Probe: a second question long enough to wrap across the narrowest rail width twice over?\nWho pays for the panel?");
@@ -119,6 +129,6 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (!studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).SequenceEqual(programBefore)) failures.Add($"{check}: Next off air changed Program");
             await ReviewImageWriter.SaveAsync(Card()!, Path.Combine(evidence, "rail-qa-local-after-next.png"));
         }
-        checks.Add($"{check}: with OHG off the Q&A row's DATA card is the local queue (no approval expander): 'Questions · none waiting', Next off, the 0/60 and 0/300 counters; typing and Add question saves the question and clears the form, the waiting list names each asker with move and delete, and the header counts 3 waiting; Next puts the first question on the row (header 2 waiting, 'On the row: …') and leaves Program alone; every button and box stays inside the rail viewport; captures {string.Join(", ", waitingCapture)}, rail-qa-local-after-next.png");
+        checks.Add($"{check}: with OHG off the Q&A row's DATA card is the local queue (no approval expander): 'Questions · none waiting', Next off, the 0/60 and 0/256 bytes counters (a question one byte over the on-air clip is flagged, rail-qa-local-over-limit.png); typing and Add question saves the question and clears the form, the waiting list names each asker with move and delete, and the header counts 3 waiting; Next puts the first question on the row (header 2 waiting, 'On the row: …') and leaves Program alone; every button and box stays inside the rail viewport; captures {string.Join(", ", waitingCapture)}, rail-qa-local-after-next.png");
     }
 }

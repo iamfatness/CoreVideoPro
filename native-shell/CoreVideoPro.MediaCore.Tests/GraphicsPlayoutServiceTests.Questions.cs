@@ -137,6 +137,29 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Contains("name", service.DirtyFieldsOnAir(row.Id)); // amber: Update carries it (judged on a real core by the acceptance probe)
     }
 
+    /// <summary>Fix round 0 (coordinator ruling): what the operator types is what goes on air. A question at the limit (counted in UTF-8 bytes
+    /// against the on-air clip's own constant) reaches the row whole, through the show file and the clip, with no ellipsis; the asker line
+    /// can never reach the clip at all.</summary>
+    [Fact]
+    public async Task AQuestionAtTheOnAirLimitReachesTheRowWhole()
+    {
+        var (_, service, row) = await BuildWithQuestionRow();
+        var atLimit = new string('é', GraphicsPlayoutService.FeedTextLimitBytes / 2);
+        var asker = new string('ü', GraphicsQuestionQueue.MaxAskerLength);
+        Assert.True((await service.AddQuestionsAsync(Drafts((asker, atLimit)))).Accepted);
+        var (reloadedLibrary, reloaded) = Build();
+        await reloadedLibrary.LoadAsync();
+        Assert.Equal(atLimit, reloaded.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!.Waiting.Single().Text);
+        Assert.Null(await service.PrepareQuestionShowAsync(row.Id));
+        var loaded = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        Assert.Equal(atLimit, Field(loaded, "name"));
+        Assert.Equal("from " + asker, Field(loaded, "title"));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount("from " + asker) <= GraphicsPlayoutService.FeedTextLimitBytes);
+        var over = await service.AddQuestionsAsync(Drafts((null, atLimit + "?")));
+        Assert.False(over.Accepted);
+        Assert.Contains($"{GraphicsPlayoutService.FeedTextLimitBytes} bytes", over.Reason);
+    }
+
     [Fact]
     public async Task ReorderAndDeleteAreSaved()
     {
@@ -158,7 +181,7 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.False(refused.Accepted);
         Assert.Contains("no Q&A question row", refused.Reason);
         Assert.True((await service.AddQuestionRowAsync()).Accepted);
-        var tooLong = await service.AddQuestionsAsync(Drafts((null, new string('q', 301))));
+        var tooLong = await service.AddQuestionsAsync(Drafts((null, new string('q', GraphicsPlayoutService.FeedTextLimitBytes + 1))));
         Assert.False(tooLong.Accepted);
         Assert.Null(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions);
     }

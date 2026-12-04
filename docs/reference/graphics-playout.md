@@ -2442,12 +2442,16 @@ question queue saved on the row in the show file** and the operator types or pas
   loud ("needs a lower-third template").
 - **The queue** (`GraphicsPlaylistRow.Questions`, `GraphicsQuestionQueue`; additive, omitted when null, valid only on the
   `ohg.question` row, so older show files load and save unchanged): ordered `items` of `{id, asker?, text, answered}` plus `currentId`
-  (the question on the row). Question 300 characters (the Mukana ruling's budget), asker 60, at most 200 items (a full queue drops its
+  (the question on the row). **The question limit is the on-air clip's** (fix round 0, coordinator ruling: the operator never types
+  what will not go on air): `GraphicsQuestionQueue.MaxQuestionBytes` is `GraphicsPlayoutService.FeedTextLimitBytes` by reference (256
+  UTF-8 bytes of the trimmed text, the clip `QuestionFields` applies), so a question at the limit goes on air whole and one byte over is
+  refused by Add, flagged by paste and invalid in any saved queue (`GraphicsQuestionItem.IsValid`, so an import or a hand-edited file
+  meets it too). Asker 60 characters ("from " + 60 four-byte characters is 245 bytes, under the clip), at most 200 items (a full queue drops its
   oldest answered questions first, never the current one, then refuses). Value equality. It travels through export/import, the builder
   and a design re-pin (`GraphicsBuilder.KeepBindings`); Duplicate drops it with the feed (a copy is a plain Title).
 - **Paste** (`GraphicsQuestionQueue.Parse`): one question per line, blank lines skipped; "Name: question" splits on the first ": " only
-  when the part before it is at most 40 characters and has no "?", otherwise the whole line is the question. A line longer than 300
-  characters is left out and named ("Line 3 is longer than 300 characters."), never cut.
+  when the part before it is at most 40 characters and has no "?", otherwise the whole line is the question. A line whose question is
+  longer than fits on air is left out and named ("Line 3 is longer than fits on air (256 bytes)."), never cut.
 - **Show** is the row's normal Show (`graphics.row.toggle`): before it, `PrepareQuestionShowAsync` loads the first waiting question
   onto the row if none is loaded (a loaded one is shown again, never skipped); nothing waiting and no text on the row = refused on the row
   ("has no questions waiting. Add one in its DATA card.").
@@ -2456,15 +2460,16 @@ question queue saved on the row in the show file** and the operator types or pas
   Next is disabled with "No more questions waiting." It never loops.
 - **Answered.** A question loaded onto the row (by Show or Next) is `answered`: it leaves the waiting list and stays in the show file, so
   a reload never brings it back. There is no answered-history UI.
-- **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}"), so the
-  same 256-byte clip applies on the compatibility lower third.
+- **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}"); the
+  queue's limits keep both under that clip, so it never cuts a local question. The OHG path and its clip are unchanged.
 - **The DATA card** (`GraphicsRailData.Questions.cs`, words and rules in `GraphicsRailQuestions`): the line for the row ("On the row: …"),
   **Next**, and an expander headed "Questions · N waiting" with the waiting list (↑ / ↓ / ✕, automation names "Move up: …",
-  "Move down: …", "Delete question: …"), the add form (Asker (optional) with 0/60, Question with 0/300, **Add question**) and
+  "Move down: …", "Delete question: …"), the add form (Asker (optional) with 0/60, Question with a UTF-8 byte counter against the clip, "0/256 bytes", which turns amber with
+  "· too long to go on air" past it and Add refuses, **Add question**) and
   **Paste several…** (a flyout, **Add all**). Built once per card and written in place; only the waiting list is rebuilt, when the queue
   changes, so typed text survives refreshes. With OHG on the card is the Question approval expander with its pre-8.3 signature.
 - **Probes.** The layout probe runs the approval check with a probe OHG view model and then `qa-local-data-card` with OHG off (captures
-  `rail/rail-qa-local-300/380/560.png` and `rail-qa-local-after-next.png`); the graphics layout probe checks `qa-and-crawl-add-in-manage`;
+  `rail/rail-qa-local-300/380/560.png`, `rail-qa-local-over-limit.png` and `rail-qa-local-after-next.png`); the graphics layout probe checks `qa-and-crawl-add-in-manage`;
   the acceptance probe's `qa-local:show-first-and-next` adds the row on a real core, Shows the first question, and Next + Update carries
   the second with no entrance.
 

@@ -74,7 +74,7 @@ public sealed class GraphicsRailQuestionsTests
     [Fact]
     public void CountersAndAutomationNamesFollowTheRailPattern()
     {
-        Assert.Equal("0/300", GraphicsRailQuestions.Counter("", GraphicsQuestionQueue.MaxQuestionLength));
+        Assert.Equal($"0/{GraphicsPlayoutService.FeedTextLimitBytes} bytes", GraphicsRailQuestions.QuestionCounter(""));
         Assert.Equal("12/60", GraphicsRailQuestions.Counter("Ada Lovelace", GraphicsQuestionQueue.MaxAskerLength));
         var item = new GraphicsQuestionItem { Id = "q-1", Text = "Why now?" };
         Assert.Equal("Move up: Why now?", GraphicsRailQuestions.MoveName(item, -1));
@@ -84,11 +84,27 @@ public sealed class GraphicsRailQuestionsTests
         Assert.Equal("Questions for Q&A question", GraphicsRailQuestions.QueueName(QaRow()));
     }
 
+    /// <summary>Fix round 0 (coordinator ruling): the question counter counts UTF-8 bytes against the on-air clip's limit (the clip's own
+    /// constant), so a two-byte letter counts two; past the limit the counter flags it (and Add is refused).</summary>
+    [Fact]
+    public void TheQuestionCounterShowsBytesAgainstTheOnAirClip()
+    {
+        var limit = GraphicsPlayoutService.FeedTextLimitBytes;
+        Assert.Equal($"2/{limit} bytes", GraphicsRailQuestions.QuestionCounter("é"));
+        Assert.Equal($"6/{limit} bytes", GraphicsRailQuestions.QuestionCounter("Why?é"));
+        var atLimit = new string('é', limit / 2);
+        Assert.Equal($"{limit}/{limit} bytes", GraphicsRailQuestions.QuestionCounter(atLimit));
+        Assert.False(GraphicsRailQuestions.QuestionOver(atLimit));
+        Assert.Equal($"{limit + 1}/{limit} bytes · too long to go on air", GraphicsRailQuestions.QuestionCounter(atLimit + "?"));
+        Assert.True(GraphicsRailQuestions.QuestionOver(atLimit + "?"));
+        Assert.False(GraphicsRailQuestions.QuestionOver("  " + atLimit + "  ")); // the clip trims first, so does the count
+    }
+
     [Fact]
     public void PasteReportsWhatItAddedAndWhatItLeftOut()
     {
-        var parsed = GraphicsQuestionQueue.Parse("Ada: Why?\n\n" + new string('q', 301));
-        Assert.Equal("1 line is longer than 300 characters and was not added (Line 3).", GraphicsRailQuestions.PasteNote(parsed));
+        var parsed = GraphicsQuestionQueue.Parse("Ada: Why?\n\n" + new string('q', GraphicsPlayoutService.FeedTextLimitBytes + 1));
+        Assert.Equal($"1 line is longer than fits on air ({GraphicsPlayoutService.FeedTextLimitBytes} bytes) and was not added (Line 3).", GraphicsRailQuestions.PasteNote(parsed));
         Assert.Equal("", GraphicsRailQuestions.PasteNote(GraphicsQuestionQueue.Parse("Why?")));
         Assert.Equal("Nothing to add: paste one question per line.", GraphicsRailQuestions.PasteNote(GraphicsQuestionQueue.Parse("\n \n")));
     }

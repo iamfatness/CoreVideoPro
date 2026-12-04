@@ -24,7 +24,7 @@ internal sealed partial class GraphicsRailData
         private readonly TextBlock _header = new() { FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text };
         private readonly StackPanel _waiting = new() { Spacing = 4, Tag = "question-waiting" };
         private readonly TextBox _asker = new() { Header = "Asker (optional)", MaxLength = GraphicsQuestionQueue.MaxAskerLength };
-        private readonly TextBox _question = new() { Header = "Question", MaxLength = GraphicsQuestionQueue.MaxQuestionLength, AcceptsReturn = false, TextWrapping = TextWrapping.Wrap };
+        private readonly TextBox _question = new() { Header = "Question", MaxLength = GraphicsQuestionQueue.MaxQuestionBytes, AcceptsReturn = false, TextWrapping = TextWrapping.Wrap };
         private readonly TextBlock _askerCount = Count(), _questionCount = Count();
         private readonly TextBox _paste = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 120, PlaceholderText = "One question per line.\nAda, Lagos: How did you start?" };
         private readonly TextBlock _pasteNote = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap };
@@ -53,13 +53,16 @@ internal sealed partial class GraphicsRailData
             form.Children.Add(_asker); form.Children.Add(_askerCount); form.Children.Add(_question); form.Children.Add(_questionCount);
             GraphicsRailLook.StyleForm(form);
             _asker.TextChanged += (_, _) => _askerCount.Text = GraphicsRailQuestions.Counter(_asker.Text, GraphicsQuestionQueue.MaxAskerLength);
-            _question.TextChanged += (_, _) => { _questionCount.Text = GraphicsRailQuestions.Counter(_question.Text, GraphicsQuestionQueue.MaxQuestionLength); };
+            // Fix round 0: bytes against the on-air clip; past it the counter turns amber and says so, and Add is refused (the box's MaxLength
+            // in characters is only a backstop: a two-byte letter counts two here).
+            _question.TextChanged += (_, _) => WriteQuestionCount();
             _askerCount.Text = GraphicsRailQuestions.Counter("", GraphicsQuestionQueue.MaxAskerLength);
-            _questionCount.Text = GraphicsRailQuestions.Counter("", GraphicsQuestionQueue.MaxQuestionLength);
+            WriteQuestionCount();
             var add = GraphicsRailLook.Button("Add question"); AutomationProperties.SetName(add, "Add question"); add.Tag = "question-add-button";
             add.Click += async (_, _) =>
             {
                 if (_question.Text.Trim().Length == 0) { _host.Status("Type the question first."); return; }
+                if (GraphicsRailQuestions.QuestionOver(_question.Text)) { _host.Status(GraphicsRailQuestions.QuestionCounter(_question.Text)); return; }
                 if (await RunAsync(studio => studio.GraphicsPlayout.AddQuestionsAsync([new GraphicsQuestionDraft(_asker.Text, _question.Text)])))
                 { _question.Text = ""; _asker.Text = ""; }
             };
@@ -96,6 +99,12 @@ internal sealed partial class GraphicsRailData
             Queue.Expanding += (_, _) => _localQueueExpanded = true;
             Queue.Collapsed += (_, _) => _localQueueExpanded = false;
             Root.Children.Add(Queue);
+        }
+
+        private void WriteQuestionCount()
+        {
+            _questionCount.Text = GraphicsRailQuestions.QuestionCounter(_question.Text);
+            _questionCount.Foreground = GraphicsRailQuestions.QuestionOver(_question.Text) ? StudioBrushes.Pending : StudioBrushes.Muted;
         }
 
         /// <summary>Writes the queue: the line for the row, Next and its hint, the header count, and the waiting list.</summary>

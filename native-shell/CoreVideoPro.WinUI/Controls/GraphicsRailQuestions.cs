@@ -41,6 +41,11 @@ internal static class GraphicsRailQuestions
         : queue is { Items.Count: > 0 } ? "Nothing on the row yet. Show puts the first question up." : "No questions yet. Type one below, or paste several.";
 
     public static string Counter(string text, int max) => $"{(text ?? "").Length}/{max}";
+    /// <summary>Fix round 0: the question counter is UTF-8 bytes against the on-air clip's limit (<see cref="GraphicsQuestionQueue.MaxQuestionBytes"/>,
+    /// which is <see cref="GraphicsPlayoutService.FeedTextLimitBytes"/>), and says so when the question would not go on air whole.</summary>
+    public static string QuestionCounter(string text) =>
+        $"{GraphicsQuestionQueue.Bytes(text)}/{GraphicsQuestionQueue.MaxQuestionBytes} bytes" + (QuestionOver(text) ? " · too long to go on air" : "");
+    public static bool QuestionOver(string text) => !GraphicsQuestionQueue.FitsOnAir(text);
     public static string MoveName(GraphicsQuestionItem item, int delta) => (delta < 0 ? "Move up: " : "Move down: ") + item.Text;
     public static string DeleteName(GraphicsQuestionItem item) => "Delete question: " + item.Text;
     public static string NextName(GraphicsPlaylistRow row) => "Next question: " + row.Name;
@@ -53,8 +58,8 @@ internal static class GraphicsRailQuestions
         if (parsed.Problems.Count == 0) return "";
         var lines = string.Join(", ", parsed.Problems.Select(p => p.Split(' ')[1]));
         return parsed.Problems.Count == 1
-            ? $"1 line is longer than {GraphicsQuestionQueue.MaxQuestionLength} characters and was not added (Line {lines})."
-            : $"{parsed.Problems.Count} lines are longer than {GraphicsQuestionQueue.MaxQuestionLength} characters and were not added (Lines {lines}).";
+            ? $"1 line is longer than fits on air ({GraphicsQuestionQueue.MaxQuestionBytes} bytes) and was not added (Line {lines})."
+            : $"{parsed.Problems.Count} lines are longer than fits on air ({GraphicsQuestionQueue.MaxQuestionBytes} bytes) and were not added (Lines {lines}).";
     }
 }
 

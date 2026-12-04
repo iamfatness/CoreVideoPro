@@ -52,9 +52,35 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
     [Fact]
     public void AnOverLongLineIsNamedAndLeftOutNeverCut()
     {
-        var parsed = GraphicsQuestionQueue.Parse($"Fine?\n{new string('q', GraphicsQuestionQueue.MaxQuestionLength + 1)}\nAda: {new string('q', GraphicsQuestionQueue.MaxQuestionLength)}");
-        Assert.Equal(["Fine?", new string('q', GraphicsQuestionQueue.MaxQuestionLength)], parsed.Drafts.Select(d => d.Text));
-        Assert.Equal(["Line 2 is longer than 300 characters."], parsed.Problems);
+        var parsed = GraphicsQuestionQueue.Parse($"Fine?\n{new string('q', GraphicsPlayoutService.FeedTextLimitBytes + 1)}\nAda: {new string('q', GraphicsPlayoutService.FeedTextLimitBytes)}");
+        Assert.Equal(["Fine?", new string('q', GraphicsPlayoutService.FeedTextLimitBytes)], parsed.Drafts.Select(d => d.Text));
+        Assert.Equal([$"Line 2 is longer than fits on air ({GraphicsPlayoutService.FeedTextLimitBytes} bytes)."], parsed.Problems);
+    }
+
+    // ---- fix round 0 (coordinator ruling): the question limit is the on-air clip's, in UTF-8 bytes ---------------------------------
+
+    [Fact]
+    public void TheQuestionLimitIsTheOnAirClipsByteLimit() =>
+        Assert.Equal(GraphicsPlayoutService.FeedTextLimitBytes, GraphicsQuestionQueue.MaxQuestionBytes);
+
+    [Fact]
+    public void AQuestionOneByteOverTheOnAirClipIsRefusedAndAPastedOneIsFlagged()
+    {
+        // 'é' is two UTF-8 bytes: half the limit in characters is exactly the limit in bytes; one ASCII more is one byte over.
+        var atLimit = new string('é', GraphicsPlayoutService.FeedTextLimitBytes / 2);
+        var over = atLimit + "?";
+        Assert.Equal(GraphicsPlayoutService.FeedTextLimitBytes, System.Text.Encoding.UTF8.GetByteCount(atLimit));
+        Assert.Null(GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(null, atLimit)]).Refusal);
+        var refused = GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(null, over)]);
+        Assert.NotNull(refused.Refusal);
+        Assert.Empty(refused.Queue.Items);
+        var parsed = GraphicsQuestionQueue.Parse($"Fine?\n{over}\nAda: {atLimit}");
+        Assert.Equal(["Fine?", atLimit], parsed.Drafts.Select(d => d.Text));
+        Assert.Equal([$"Line 2 is longer than fits on air ({GraphicsPlayoutService.FeedTextLimitBytes} bytes)."], parsed.Problems);
+        // Any other path that saves a queue (an import, a hand-edited show file) meets the same rule.
+        var item = new GraphicsQuestionItem { Id = "q-1", Text = over };
+        Assert.False(item.IsValid);
+        Assert.True((item with { Text = atLimit }).IsValid);
     }
 
     // ---- the queue -------------------------------------------------------------------------------------------------------------
@@ -74,9 +100,9 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
     public void AddRefusesAnEmptyOrOverLongQuestionOrAsker()
     {
         Assert.NotNull(GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft("Ada", "   ")]).Refusal);
-        Assert.NotNull(GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(null, new string('q', 301))]).Refusal);
+        Assert.NotNull(GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(null, new string('q', GraphicsPlayoutService.FeedTextLimitBytes + 1))]).Refusal);
         Assert.NotNull(GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(new string('a', 61), "Why?")]).Refusal);
-        var ok = GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(new string('a', 60), new string('q', 300))]);
+        var ok = GraphicsQuestionQueue.Empty.Add([new GraphicsQuestionDraft(new string('a', 60), new string('q', GraphicsPlayoutService.FeedTextLimitBytes))]);
         Assert.Null(ok.Refusal);
         Assert.Single(ok.Queue.Items);
         // A blank asker is no asker.
