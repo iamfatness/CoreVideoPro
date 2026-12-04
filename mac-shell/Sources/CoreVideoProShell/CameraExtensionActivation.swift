@@ -293,10 +293,15 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
 
     private func read(within limit: TimeInterval) -> CameraDeviceStatus {
         let result: Result<String, ProbeError>
-        if let path = executable(), let refusal = Self.signatureRefusal(path) {
-            result = .failure(ProbeError(refusal))
-        } else if let path = executable() {
-            result = Self.run(path, arguments, timeout: limit)
+        if let path = executable() {
+            switch Self.verifiedCore(path) {
+            case .failure(let refusal):
+                result = .failure(refusal)
+            case .success(let verified):
+                // The resolved, verified path, with the verified file held open across the spawn.
+                result = Self.run(verified.resolvedPath, arguments, timeout: limit)
+                verified.close()
+            }
         } else {
             result = .failure(ProbeError("no core executable to ask"))
         }
@@ -328,11 +333,20 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
 
     /// The core's signature (HelperSignature.swift). Off the main thread it verifies; on it (quickRead) it
     /// uses only a cached verdict and, on a miss, verifies in the background and reports "not checked yet".
-    static func signatureRefusal(_ path: String) -> String? {
-        guard Thread.isMainThread else { return HelperSignature.refusal(path: path, helperName: "its media core (corevideo-native)") }
-        if let cached = HelperSignature.cachedVerdictOnly(path: path) { return cached }
-        DispatchQueue.global(qos: .utility).async { _ = HelperSignature.refusal(path: path, helperName: "its media core (corevideo-native)") }
-        return "the core's signature is still being checked"
+    static func verifiedCore(_ path: String) -> Result<HelperSignature.Verified, ProbeError> {
+        let name = "its media core (corevideo-native)"
+        if Thread.isMainThread {
+            guard let cached = HelperSignature.cachedVerdictOnly(path: path) else {
+                DispatchQueue.global(qos: .utility).async { _ = HelperSignature.refusal(path: path, helperName: name) }
+                return .failure(ProbeError("the core's signature is still being checked"))
+            }
+            if let refusal = cached { return .failure(ProbeError(refusal)) }
+            // Cached valid: acquire is a cache hit here (open + stat), never a verification.
+        }
+        switch HelperSignature.acquire(path: path, helperName: name) {
+        case .success(let verified): return .success(verified)
+        case .failure(let error): return .failure(ProbeError(error.sentence))
+        }
     }
 
     struct ProbeError: Error {

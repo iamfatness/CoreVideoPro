@@ -7,17 +7,33 @@
 
 #include <climits>
 #include <cstdlib>
+#include <atomic>
 #include <fstream>
+#include <thread>
+
+#include <spawn.h>
+#include <sys/wait.h>
 #include <string>
 
 #include <unistd.h>
+
+extern char** environ;
 
 namespace {
 using namespace corevideo::modules;
 using helper_signature::Policy;
 using helper_signature::Verdict;
 
-Policy shippedPolicy(Verdict verdict, int* checks, std::optional<std::string> team = std::string("TEAM123456")) {
+// The test executable is unsigned. In a COREVIDEO_SHIPPED_BUILD test build the production policy refuses
+// every helper (fail closed), so this test process runs with the developer policy; the shipped behaviour is
+// tested through the seams below and by ProductionPolicyInAShippedBuildFailsClosedForThisUnsignedBinary.
+const bool kDeveloperPolicyForThisTestProcess = [] {
+  helper_signature::activePolicy().shipped = false;
+  return true;
+}();
+
+Policy shippedPolicy(Verdict verdict, int* checks, std::optional<std::string> team = std::string("TEAM123456"),
+                     Verdict running = Verdict::Valid) {
   Policy policy;
   policy.shipped = true;
   policy.ownTeam = [team] { return team; };
@@ -26,6 +42,7 @@ Policy shippedPolicy(Verdict verdict, int* checks, std::optional<std::string> te
     EXPECT_EQ(expectedTeam, "TEAM123456") << "the requirement is built from the running team";
     return verdict;
   };
+  policy.checkRunning = [running](pid_t, const std::string&) { return running; };
   return policy;
 }
 
@@ -39,15 +56,84 @@ std::string tempFile(const std::string& contents) {
 }
 }  // namespace
 
-TEST(HelperSignature, ADeveloperBuildOrAnAdHocCoreNeverChecks) {
+TEST(HelperSignature, OnlyADeveloperBuildSkipsTheCheck) {
   helper_signature::Cache cache;
   int checks = 0;
   auto developer = shippedPolicy(Verdict::WrongTeam, &checks);
   developer.shipped = false;
-  EXPECT_EQ(cache.refusal("/x/engine", "the Zoom engine", developer), "");
-  auto adHoc = shippedPolicy(Verdict::WrongTeam, &checks, std::nullopt);
-  EXPECT_EQ(cache.refusal("/x/engine", "the Zoom engine", adHoc), "") << "no team on the running core: a developer build";
+  EXPECT_EQ(cache.refusal("/x/engine", "the Zoom engine", developer), "") << "a developer build skips";
   EXPECT_EQ(checks, 0);
+}
+
+TEST(HelperSignature, AShippedCoreWithNoValidTeamRefusesEveryHelper) {
+  helper_signature::Cache cache;
+  const auto file = tempFile("helper");
+  // No team: not validly signed itself, ad hoc, or any Security.framework error (all report nullopt).
+  EXPECT_EQ(cache.refusal(file, "the Zoom engine", shippedPolicy(Verdict::Valid, nullptr, std::nullopt)),
+            "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro.");
+  EXPECT_EQ(cache.runningRefusal(1, "x", shippedPolicy(Verdict::Valid, nullptr, std::nullopt)),
+            helper_signature::selfRefusalSentence()) << "the running check fails closed too";
+  // A team that is not ten upper-case letters or digits never reaches a requirement string.
+  for (const char* bad : {"team123456", "TEAM12345", "TEAM\" or 1", ""}) {
+    EXPECT_EQ(cache.refusal(file, "x", shippedPolicy(Verdict::Valid, nullptr, std::string(bad))), helper_signature::selfRefusalSentence()) << bad;
+    EXPECT_EQ(helper_signature::requirementFor(bad), "");
+  }
+  EXPECT_EQ(helper_signature::requirementFor("ABCDE12345"),
+            "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
+            "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"ABCDE12345\"")
+      << "the Developer ID requirement";
+  ::unlink(file.c_str());
+}
+
+#if defined(COREVIDEO_SHIPPED_BUILD) && COREVIDEO_SHIPPED_BUILD && defined(__APPLE__)
+TEST(HelperSignature, ProductionPolicyInAShippedBuildFailsClosedForThisUnsignedBinary) {
+  const auto policy = helper_signature::productionPolicy();
+  EXPECT_TRUE(policy.shipped);
+  EXPECT_EQ(policy.ownTeam(), std::nullopt) << "this unsigned test binary has no validated team";
+  helper_signature::Cache cache;
+  EXPECT_EQ(cache.refusal("/usr/bin/true", "x", policy), helper_signature::selfRefusalSentence());
+}
+#endif
+
+TEST(HelperSignature, AnAppBundleExecutableIsVerifiedAsABundleOnEveryStart) {
+  EXPECT_EQ(helper_signature::enclosingBundleOfExecutable("/A/CoreVideo Pro.app/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine"),
+            "/A/CoreVideo Pro.app/Contents/Resources/corevideo-zoom-engine.app");
+  EXPECT_EQ(helper_signature::enclosingBundleOfExecutable("/A/Resources/ffmpeg"), "");
+  char dir[] = "/tmp/cvp-sig-bundle-XXXXXX";
+  ASSERT_NE(::mkdtemp(dir), nullptr);
+  const std::string exe = std::string(dir) + "/E.app/Contents/MacOS/E";
+  ASSERT_EQ(std::system(("/bin/mkdir -p '" + std::string(dir) + "/E.app/Contents/MacOS'").c_str()), 0);
+  { std::ofstream out(exe); out << "x"; }
+  helper_signature::Cache cache;
+  int checks = 0;
+  const auto policy = shippedPolicy(Verdict::Valid, &checks);
+  EXPECT_EQ(cache.refusal(exe, "the Zoom engine", policy), "");
+  EXPECT_EQ(cache.refusal(exe, "the Zoom engine", policy), "");
+  EXPECT_EQ(checks, 2) << "never cached: a change inside Contents/Frameworks changes no cheap key";
+  std::system(("/bin/rm -rf '" + std::string(dir) + "'").c_str());
+}
+
+TEST(HelperSignature, OneVerificationPerHelperAtATime) {
+  const auto file = tempFile("helper");
+  helper_signature::Cache cache;
+  std::atomic<int> concurrent{0}, maxConcurrent{0}, checks{0};
+  Policy policy = shippedPolicy(Verdict::Valid, nullptr);
+  policy.check = [&](const std::string&, const std::string&) {
+    const int now = ++concurrent;
+    int seen = maxConcurrent.load();
+    while (now > seen && !maxConcurrent.compare_exchange_weak(seen, now)) {}
+    ++checks;
+    ::usleep(100000);
+    --concurrent;
+    return Verdict::Valid;
+  };
+  std::thread a([&] { (void)cache.refusal(file, "x", policy); });
+  std::thread b([&] { (void)cache.refusal(file, "x", policy); });
+  a.join();
+  b.join();
+  EXPECT_EQ(maxConcurrent.load(), 1) << "the second caller waited";
+  EXPECT_EQ(checks.load(), 1) << "and used the first caller's result";
+  ::unlink(file.c_str());
 }
 
 TEST(HelperSignature, ValidRunsWrongTeamUnsignedAndInvalidAreRefusedWithOneSentence) {
@@ -109,6 +195,28 @@ TEST(HelperSignature, AFileSwappedDuringTheCheckIsRefusedAndNotCached) {
   ::unlink(file.c_str());
 }
 
+TEST(HelperSignature, ARunningChildThatFailsItsPidCheckIsKilledBeforeItRuns) {
+  char marker[] = "/tmp/cvp-sig-running-XXXXXX";
+  const int fd = ::mkstemp(marker);
+  ASSERT_GE(fd, 0);
+  ::close(fd);
+  ::unlink(marker);
+  {
+    // The file check passes; the RUNNING process does not (e.g. swapped after the stat).
+    helper_signature::ScopedPolicyForTest seam(shippedPolicy(Verdict::Valid, nullptr, std::string("TEAM123456"), Verdict::WrongTeam));
+    posix_child::SpawnRequest request;
+    request.executable = COREVIDEO_POSIX_CHILD_PROBE_PATH;
+    request.arguments = {"sleep", "0", marker};
+    request.guard = false;
+    const auto result = posix_child::spawn(request);
+    EXPECT_EQ(result.pid, 0);
+    EXPECT_EQ(result.error, EPERM);
+    EXPECT_NE(result.refusal.find("its signature does not match"), std::string::npos);
+  }
+  ::usleep(200000);
+  EXPECT_NE(::access(marker, F_OK), 0) << "started suspended and killed: it never ran an instruction of its own";
+}
+
 TEST(HelperSignature, TheSpawnSeamStartsNothingForARefusedHelper) {
   char marker[] = "/tmp/cvp-sig-marker-XXXXXX";
   const int fd = ::mkstemp(marker);
@@ -144,8 +252,47 @@ TEST(HelperSignature, TheSpawnSeamStartsNothingForARefusedHelper) {
 }
 
 #if defined(__APPLE__)
+TEST(HelperSignature, RealFrameworkAcceptsAValidlySignedSystemBinaryAndItsRunningProcess) {
+  // Positive: /bin/sleep is signed by Apple; a requirement for its own anchor accepts it, as a file and
+  // as a running (suspended) process, so the code path does accept something.
+  EXPECT_EQ(helper_signature::checkPathWithRequirement("/bin/sleep", "anchor apple", false), Verdict::Valid);
+  pid_t pid = 0;
+  posix_spawnattr_t attributes;
+  posix_spawnattr_init(&attributes);
+  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_START_SUSPENDED);
+  const char* argv[] = {"/bin/sleep", "5", nullptr};
+  ASSERT_EQ(::posix_spawn(&pid, "/bin/sleep", nullptr, &attributes, const_cast<char**>(argv), environ), 0);
+  posix_spawnattr_destroy(&attributes);
+  EXPECT_EQ(helper_signature::checkPidWithRequirement(pid, "anchor apple"), Verdict::Valid) << "the running process by pid";
+  EXPECT_EQ(helper_signature::checkRunningProcess(pid, "ABCDE12345"), Verdict::WrongTeam) << "not that Developer ID team";
+  ::kill(pid, SIGKILL);
+  int status = 0;
+  ::waitpid(pid, &status, 0);
+}
+
+TEST(HelperSignature, ABundleWithAModifiedNestedFileIsInvalid) {
+  char dir[] = "/tmp/cvp-sig-nested-XXXXXX";
+  ASSERT_NE(::mkdtemp(dir), nullptr);
+  const std::string root = dir, app = root + "/N.app";
+  const std::string script =
+      "set -e; mkdir -p '" + app + "/Contents/MacOS' '" + app + "/Contents/Frameworks';"
+      "cp /usr/bin/true '" + app + "/Contents/MacOS/N';"
+      "cp /usr/bin/true '" + app + "/Contents/Frameworks/helper';"
+      "printf '<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>N</string>"
+      "<key>CFBundleIdentifier</key><string>test.cvp.nested</string></dict></plist>' > '" + app + "/Contents/Info.plist';"
+      "/usr/bin/codesign --force -s - '" + app + "/Contents/Frameworks/helper' 2>/dev/null;"
+      "/usr/bin/codesign --force -s - '" + app + "' 2>/dev/null";
+  ASSERT_EQ(std::system(script.c_str()), 0) << "ad-hoc signing a temp bundle";
+  const auto exe = app + "/Contents/MacOS/N";
+  EXPECT_EQ(helper_signature::checkPathWithRequirement(exe, "", true), Verdict::Valid) << "intact: valid as a bundle";
+  { std::ofstream out(app + "/Contents/Frameworks/helper", std::ios::app); out << "tampered"; }
+  EXPECT_NE(helper_signature::checkPathWithRequirement(exe, "", true), Verdict::Valid)
+      << "one nested file modified: the bundle check (nested code) fails";
+  std::system(("/bin/rm -rf '" + root + "'").c_str());
+}
+
 TEST(HelperSignature, RealSecurityFrameworkSmoke) {
-  EXPECT_EQ(helper_signature::runningTeamIdentifier(), std::nullopt) << "the test binary is ad-hoc: no team";
+  EXPECT_EQ(helper_signature::runningTeamIdentifier(), std::nullopt) << "the test binary is not Developer ID signed: no validated team";
   EXPECT_EQ(helper_signature::checkSignature("/usr/bin/true", "ABCDE12345"), Verdict::WrongTeam)
       << "Apple-signed, not that team";
   char script[] = "/tmp/cvp-sig-unsigned-XXXXXX";
@@ -155,5 +302,30 @@ TEST(HelperSignature, RealSecurityFrameworkSmoke) {
   ::close(fd);
   EXPECT_NE(helper_signature::checkSignature(script, "ABCDE12345"), Verdict::Valid) << "an unsigned file";
   ::unlink(script);
+}
+#endif
+
+#if defined(__APPLE__)
+TEST(HelperSignature, TheGuardStartsItsTargetOnlyWhenTheRunningTargetMatchesTheTeam) {
+  char marker[] = "/tmp/cvp-sig-guard-XXXXXX";
+  const int fd = ::mkstemp(marker);
+  ASSERT_GE(fd, 0);
+  ::close(fd);
+  ::unlink(marker);
+  int lifeline[2];
+  ASSERT_EQ(::pipe(lifeline), 0);
+  const std::string command = std::string("'") + COREVIDEO_CHILD_GUARD_PATH + "' --lifeline-fd " + std::to_string(lifeline[0]) +
+                              " --require-team ABCDE12345 -- '" + COREVIDEO_POSIX_CHILD_PROBE_PATH + "' sleep 0 " + marker + " 2>&1";
+  FILE* pipe = ::popen(command.c_str(), "r");
+  ASSERT_NE(pipe, nullptr);
+  char buffer[512] = {};
+  const auto got = std::fgets(buffer, sizeof(buffer), pipe);
+  const int status = ::pclose(pipe);
+  ::close(lifeline[0]);
+  ::close(lifeline[1]);
+  ASSERT_NE(got, nullptr);
+  EXPECT_NE(std::string(buffer).find("its signature does not match this copy of CoreVideo Pro"), std::string::npos) << buffer;
+  EXPECT_EQ(WEXITSTATUS(status), 126);
+  EXPECT_NE(::access(marker, F_OK), 0) << "the unsigned target was started suspended and killed by the guard";
 }
 #endif

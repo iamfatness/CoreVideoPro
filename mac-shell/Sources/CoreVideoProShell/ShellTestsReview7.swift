@@ -157,10 +157,34 @@ extension ShellTests {
             helper.close()
         case .failure(let refusal): expect(false, "acquire refused a valid helper: \(refusal)")
         }
-        configure(.wrongTeam, team: nil)
-        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "an ad-hoc/unsigned running shell (developer build) skips the check")
-        configure(.wrongTeam, shipped: false)
-        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "a developer build skips the check")
+        // Review 8: fail closed. A shipped shell with no validated team (ad hoc, unsigned, framework error)
+        // refuses every helper; only a developer build skips.
+        configure(.valid, team: nil)
+        expectEqual(HelperSignature.refusal(path: file, helperName: "x"),
+                    "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro.",
+                    "shipped + no team: refused")
+        expectEqual(HelperSignature.selfRefusal, HelperSignature.selfRefusalSentence, "the print mode reports it")
+        for bad in ["team123456", "TEAM12345", "TEAM\" or 1"] {
+            configure(.valid, team: bad)
+            expectEqual(HelperSignature.refusal(path: file, helperName: "x"), HelperSignature.selfRefusalSentence,
+                        "an implausible team never reaches a requirement: \(bad)")
+            expect(HelperSignature.requirement(for: bad) == nil, "no requirement for \(bad)")
+        }
+        expectEqual(HelperSignature.requirement(for: "ABCDE12345"),
+                    "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
+                    + "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"ABCDE12345\"",
+                    "the Developer ID requirement")
+        // One verification at a time per process: a second caller waits and uses the first result.
+        configure(.valid)
+        checks = 0
+        let slowCheck: (String, String) -> HelperSignature.Verdict = { _, _ in checks += 1; usleep(150_000); return .valid }
+        HelperSignature.check = slowCheck
+        let group = DispatchGroup()
+        for _ in 0..<2 { DispatchQueue.global().async(group: group) { _ = HelperSignature.refusal(path: file, helperName: "x") } }
+        group.wait()
+        expectEqual(checks, 1, "two concurrent callers: one verification")
+        configure(.wrongTeam, team: nil, shipped: false)
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "only a developer build skips the check")
         // The main thread never verifies: a cache miss there is reported, and verified in the background.
         configure(.valid)
         expect(HelperSignature.cachedVerdictOnly(path: file) == nil, "no cached verdict yet")
@@ -168,8 +192,16 @@ extension ShellTests {
         let sources = shellSources()
         expect(sources.first { $0.name == "MediaCoreBridge.swift" }?.text.contains("HelperSignature.acquire(path: corePath") == true,
                "the core launch checks the signature (on the bridge's state queue)")
-        expect(sources.first { $0.name == "CameraExtensionActivation.swift" }?.text.contains("HelperSignature.") == true,
-               "the camera probe checks it too")
+        expect(sources.first { $0.name == "CameraExtensionActivation.swift" }?.text.contains("HelperSignature.acquire(path:") == true,
+               "the camera probe checks it too and spawns the resolved, verified path (review 8, M4)")
+        expect(sources.first { $0.name == "ShippedHelpers.swift" }?.text.contains("\"signature: \"") == true,
+               "the print mode states the self check (the verify step asserts the refusal on an unsigned build)")
+        guard let diag = sources.first(where: { $0.name == "Diagnostics.swift" })?.text else { return }
+        expect(diag.contains("ShellEnvironment.controlTokenNotice"), "Diagnostics states when a control token is in force (never the token)")
+        expectEqual(ShellEnvironment.controlTokenNotice(["COREVIDEO_CONTROL_TOKEN": "secret-value"]),
+                    "Remote control requires a token (set in the environment).", "the token line")
+        expect(ShellEnvironment.controlTokenNotice([:]) == nil && ShellEnvironment.controlTokenNotice(["COREVIDEO_CONTROL_TOKEN": "  "]) == nil,
+               "no line without a token")
     }
 
     // ── 5 ──────────────────────────────────────────────────────────────────────

@@ -96,6 +96,12 @@ enum ShellEnvironment {
             + "control from other computers needs a setting in a later version."
     }
 
+    /// Diagnostics: one line when a control token is in force (never the token itself).
+    static func controlTokenNotice(_ environment: [String: String]) -> String? {
+        let token = environment["COREVIDEO_CONTROL_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return token.isEmpty ? nil : "Remote control requires a token (set in the environment)."
+    }
+
     /// This process's environment under the shipped rule.
     static var current: [String: String] {
         filtered(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild, arguments: CommandLine.arguments)

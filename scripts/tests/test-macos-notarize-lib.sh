@@ -314,6 +314,7 @@ cat >"$T/shell-src/main.swift" <<'SWIFT'
 import Foundation
 let env = ProcessInfo.processInfo.environment
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
+if env["COREVIDEO_SHELL_EXPORT_BUNDLE"] != nil { print("support bundle: stand-in"); exit(0) }
 answerPolicyStandIn("shipped")
 printHelpersStandIn("good")
 if env.keys.contains(where: { $0.hasPrefix("COREVIDEO_SHELL_") || $0.hasPrefix("COREVIDEO_WRITE_") }) { print("refused"); exit(2) }

@@ -2,34 +2,37 @@
 
 // Before a SHIPPED core (ShippedBuildPolicy.h) starts or loads one of its helpers (the Zoom engine, the
 // plug-in host, the child guard, ffmpeg, the browser host, its own sink helper), the helper's code
-// signature must be valid and signed by the SAME Team ID as this running core. The team is read from the
-// running process's own signature (no hard-coded team); an ad-hoc or unsigned running core (a developer
-// build) skips the check, as does any build without COREVIDEO_SHIPPED_BUILD.
+// signature must be valid and signed by the SAME Team ID as this running core, under a Developer ID
+// requirement (requirementFor). The team is read from the running process's OWN signature after that
+// signature is validated dynamically (SecCodeCopySelf + SecCodeCheckValidity); a shipped core that is not
+// validly signed, has no team, or hits any Security.framework error REFUSES every helper (fail closed) with
+// selfRefusalSentence(). Only a developer build (no COREVIDEO_SHIPPED_BUILD) skips the check.
 //
-// Why: "inside my bundle" (ShippedBuildPolicy.h) is only as strong as who can write the bundle. A signature
-// check ties the helper to the people who signed this copy of CoreVideo Pro.
+// Files: verified once per path per process and cached by the file's identity (device, inode, size,
+// mtime, ctime), re-verified when it changes; ONE verification per path at a time (a second caller waits
+// for the first's result). An app-bundle executable (the Zoom engine: …/X.app/Contents/MacOS/X) is verified
+// as a BUNDLE with nested code and resources, and is never cached (a change inside Contents/Frameworks does
+// not change CodeResources or the main executable, so no cheap key detects it): it is verified on every
+// start, on the engine-start thread, before the join.
 //
-// Cost: verified once per helper path per process, cached by the file's identity (device, inode, mtime,
-// size) and re-verified when that changes. prewarm() verifies the known helpers on a background thread at
-// startup, so the call at the spawn site is normally a cache hit (one stat). A cache miss verifies inline on
-// the calling thread; the spawn sites are command, sender-start, scan and engine-start threads, never the
-// render or the delivery thread.
+// Running children: posix_child::spawn starts a helper SUSPENDED (POSIX_SPAWN_START_SUSPENDED), verifies
+// the RUNNING process by pid against the same requirement, and only then lets it run (SIGCONT); on failure
+// it kills it. A guarded child is checked the same way by the guard itself (child-guard: --require-team),
+// which starts its target suspended, verifies it by pid, and only then continues it. So a file swapped
+// after the last stat is caught before the helper runs a single instruction of its own.
 //
-// Boundary, honestly: root, or the same user replacing the WHOLE app (shell and core included) with a copy
-// signed by someone else, is not stopped by this: the check compares against whoever signed the running
-// core. A component swapped between the check and the exec needs write access inside a trusted root (see
-// ShippedBuildPolicy.h).
-//
-// Which side checks which hop: the shell verifies the core before launching it (and the camera probe's
-// core); the core verifies every helper itself, whether it runs from the app bundle or is the pkg copy in
-// /Library/Application Support (whose helpers are under /Applications/CoreVideo Pro.app). No hop runs code
-// nobody checked.
+// What remains (honest boundary): root; the same user replacing the WHOLE app with a copy signed by
+// someone else; and the three spawn sites that do not go through posix_child::spawn (SRT ingest's ffmpeg,
+// the browser host, the virtual-camera sink helper = this core's own binary), which get the file check
+// only, so a writer of the helper's folder can swap the file between the check and their fork/exec. Those
+// are listed as release-qualification items.
 
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -38,6 +41,7 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 
@@ -88,14 +92,52 @@ inline std::optional<FileIdentity> descriptorIdentity(int fd) {
 }
 
 // The real checks (HelperSignature.cpp; Security.framework on Apple, "no team" elsewhere).
+// The running process's team after a DYNAMIC validity check of itself; nullopt on any failure.
 std::optional<std::string> runningTeamIdentifier();
+// A file (or, for …/X.app/Contents/MacOS/X, the whole bundle with nested code and resources).
 Verdict checkSignature(const std::string& path, const std::string& team);
+// A running process by pid.
+Verdict checkRunningProcess(pid_t pid, const std::string& team);
+// Test hooks over the same calls with an explicit requirement ("" = validity only).
+Verdict checkPathWithRequirement(const std::string& path, const std::string& requirement, bool asBundle);
+Verdict checkPidWithRequirement(pid_t pid, const std::string& requirement);
 
 struct Policy {
   bool shipped = false;
+  // The running process's validated team, or nullopt (not validly signed / no team / framework error).
   std::function<std::optional<std::string>()> ownTeam;
   std::function<Verdict(const std::string& path, const std::string& team)> check;
+  std::function<Verdict(pid_t pid, const std::string& team)> checkRunning;
 };
+
+inline std::string selfRefusalSentence() {
+  return "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro.";
+}
+
+// A Team ID is exactly ten upper-case letters or digits; anything else is never put into a requirement.
+inline bool plausibleTeam(const std::string& team) {
+  if (team.size() != 10) return false;
+  for (const char c : team) {
+    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+  }
+  return true;
+}
+
+// The Developer ID requirement for `team` ("" for an implausible team: the caller refuses).
+inline std::string requirementFor(const std::string& team) {
+  if (!plausibleTeam(team)) return {};
+  return "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
+         "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"" +
+         team + "\"";
+}
+
+// …/Name.app/Contents/MacOS/<exe>: the bundle path, else "".
+inline std::string enclosingBundleOfExecutable(const std::string& path) {
+  const auto macos = path.rfind("/Contents/MacOS/");
+  if (macos == std::string::npos) return {};
+  const auto bundle = path.substr(0, macos);
+  return bundle.size() > 4 && bundle.compare(bundle.size() - 4, 4, ".app") == 0 ? bundle : std::string();
+}
 
 inline std::string refusalSentence(const std::string& helperName) {
   return "CoreVideo Pro will not start " + helperName +
@@ -132,7 +174,10 @@ class Cache {
     result.resolvedPath = path;
     if (!policy.shipped) return result;
     const auto team = policy.ownTeam ? policy.ownTeam() : std::nullopt;
-    if (!team || team->empty()) return result;  // ad-hoc / unsigned running core: a developer build
+    if (!team || !plausibleTeam(*team)) {
+      result.refusal = selfRefusalSentence();  // fail closed: a shipped core must be validly signed itself
+      return result;
+    }
     char real[PATH_MAX] = {};
     if (::realpath(path.c_str(), real) == nullptr) {
       result.refusal = refusalSentence(helperName);
@@ -147,7 +192,17 @@ class Cache {
       return result;
     }
     result.fd = fd;
+    const bool cacheable = enclosingBundleOfExecutable(result.resolvedPath).empty();
+    // One verification per path at a time: a second caller waits here, then usually hits the cache.
+    std::shared_ptr<std::mutex> pathLock;
     {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto& slot = inFlight_[result.resolvedPath];
+      if (!slot) slot = std::make_shared<std::mutex>();
+      pathLock = slot;
+    }
+    std::lock_guard<std::mutex> serialize(*pathLock);
+    if (cacheable) {
       std::lock_guard<std::mutex> lock(mutex_);
       const auto found = entries_.find(result.resolvedPath);
       if (found != entries_.end() && found->second.identity == *before && fileIdentity(result.resolvedPath) == before) {
@@ -162,12 +217,21 @@ class Cache {
       result.refusal = refusalSentence(helperName);  // swapped or changed while checked: refuse, cache nothing
       return result;
     }
-    {
+    if (cacheable) {
       std::lock_guard<std::mutex> lock(mutex_);
       entries_[result.resolvedPath] = Entry{*before, verdict};
     }
     if (verdict != Verdict::Valid) result.refusal = refusalSentence(helperName);
     return result;
+  }
+
+  // The RUNNING child by pid (started suspended): "" = may continue; else the sentence.
+  std::string runningRefusal(pid_t pid, const std::string& helperName, const Policy& policy) {
+    if (!policy.shipped) return {};
+    const auto team = policy.ownTeam ? policy.ownTeam() : std::nullopt;
+    if (!team || !plausibleTeam(*team)) return selfRefusalSentence();
+    if (!policy.checkRunning) return refusalSentence(helperName);
+    return policy.checkRunning(pid, *team) == Verdict::Valid ? std::string() : refusalSentence(helperName);
   }
 
   // "" when the helper may run (or the check does not apply), else the operator sentence.
@@ -187,6 +251,7 @@ class Cache {
   };
   std::mutex mutex_;
   std::unordered_map<std::string, Entry> entries_;
+  std::unordered_map<std::string, std::shared_ptr<std::mutex>> inFlight_;
 };
 
 inline Policy productionPolicy() {
@@ -199,6 +264,7 @@ inline Policy productionPolicy() {
     return team;
   };
   policy.check = checkSignature;
+  policy.checkRunning = checkRunningProcess;
   return policy;
 }
 
@@ -234,6 +300,27 @@ inline Acquired acquire(const std::string& path, const std::string& helperName) 
 
 inline std::string refusalFor(const std::string& path, const std::string& helperName) {
   return processCache().refusal(path, helperName, activePolicy());
+}
+
+inline std::string runningRefusalFor(pid_t pid, const std::string& helperName) {
+  return processCache().runningRefusal(pid, helperName, activePolicy());
+}
+
+// Whether spawns must start suspended for the running check (shipped builds on Apple).
+inline bool verifiesRunningChildren() {
+#if defined(__APPLE__)
+  return activePolicy().shipped;
+#else
+  return false;
+#endif
+}
+
+// The team the guard is told to require of its own child (shipped builds); "" when none applies.
+inline std::string teamForGuard() {
+  const auto& policy = activePolicy();
+  if (!policy.shipped || !policy.ownTeam) return {};
+  const auto team = policy.ownTeam();
+  return team && plausibleTeam(*team) ? *team : std::string();
 }
 
 // Verify `paths` on a detached background thread so the spawn-time call is a cache hit.

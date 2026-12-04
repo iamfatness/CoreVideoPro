@@ -171,6 +171,13 @@ inline SpawnResult spawn(const SpawnRequest& request) {
 #if defined(__APPLE__)
   flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
+  // A shipped core starts the helper SUSPENDED and verifies the running process by pid before it runs
+  // (HelperSignature.h); a guarded child is verified the same way by the guard (--require-team).
+  const bool verifyRunning = helper_signature::verifiesRunningChildren();
+  const std::string guardTeam = guarded && verifyRunning ? helper_signature::teamForGuard() : std::string();
+#if defined(__APPLE__)
+  if (verifyRunning) flags |= POSIX_SPAWN_START_SUSPENDED;
+#endif
   posix_spawnattr_setflags(&attributes, flags);
   posix_spawnattr_setpgroup(&attributes, 0);
   sigset_t mask;
@@ -261,6 +268,10 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     argv.push_back(const_cast<char*>(guard.c_str()));
     argv.push_back(const_cast<char*>("--lifeline-fd"));
     argv.push_back(const_cast<char*>(lifelineArg.c_str()));
+    if (!guardTeam.empty()) {
+      argv.push_back(const_cast<char*>("--require-team"));
+      argv.push_back(const_cast<char*>(guardTeam.c_str()));
+    }
     argv.push_back(const_cast<char*>("--"));
   }
   argv.push_back(const_cast<char*>(target.c_str()));
@@ -279,6 +290,20 @@ inline SpawnResult spawn(const SpawnRequest& request) {
   if (rc != 0) {
     result.error = rc;
     return result;
+  }
+  if (verifyRunning) {
+    const auto name = std::filesystem::path(path).filename().string();
+    auto refusal = helper_signature::runningRefusalFor(pid, name);
+    if (!refusal.empty()) {
+      std::fprintf(stderr, "[helper-signature] %s\n", refusal.c_str());
+      ::kill(pid, SIGKILL);
+      int status = 0;
+      while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+      result.error = EPERM;
+      result.refusal = std::move(refusal);
+      return result;
+    }
+    ::kill(pid, SIGCONT);
   }
   result.pid = pid;
   result.guarded = guarded;

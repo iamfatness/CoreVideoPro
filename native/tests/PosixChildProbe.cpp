@@ -132,6 +132,8 @@ int fakeCore(const char* probe, const char* guard, const char* pidfile) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // An unsigned test helper: its own spawns (fake-core) use the developer policy even in a shipped test build.
+  corevideo::modules::helper_signature::activePolicy().shipped = false;
   if (const char* mode = std::getenv("COREVIDEO_TEST_PROBE_MODE"); mode && *mode) {
     const std::string spec(mode);
     const auto space = spec.find(' ');

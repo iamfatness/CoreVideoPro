@@ -43,6 +43,29 @@ enum HelperSignature {
     nonisolated(unsafe) static var check: (_ path: String, _ team: String) -> Verdict = realCheck
 
     private static let lock = NSLock()
+    private static let verifyLock = NSLock()
+
+    static let selfRefusalSentence =
+        "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro."
+
+    /// A Team ID is exactly ten upper-case letters or digits; nothing else reaches a requirement string.
+    static func plausibleTeam(_ team: String) -> Bool {
+        team.count == 10 && team.unicodeScalars.allSatisfy { ("A"..."Z").contains($0) || ("0"..."9").contains($0) }
+    }
+
+    /// The Developer ID requirement for `team` (nil for an implausible team).
+    static func requirement(for team: String) -> String? {
+        guard plausibleTeam(team) else { return nil }
+        return "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
+            + "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(team)\""
+    }
+
+    /// The print mode's line: nil when this shell may start helpers (or is a developer build).
+    static var selfRefusal: String? {
+        guard shipped else { return nil }
+        guard let team = ownTeam(), plausibleTeam(team) else { return selfRefusalSentence }
+        return nil
+    }
     nonisolated(unsafe) private static var cache: [String: (Identity, Verdict)] = [:]
 
     static var shipped: Bool { shippedForTesting ?? RepositoryHarness.isReleaseBuild }
@@ -75,7 +98,9 @@ enum HelperSignature {
     /// identity. Call off the main thread (a cache miss verifies). `.success` with descriptor -1 = the check
     /// does not apply (developer or ad-hoc build).
     static func acquire(path: String, helperName: String) -> Result<Verified, RefusalError> {
-        guard shipped, let team = ownTeam(), !team.isEmpty else { return .success(Verified(resolvedPath: path, descriptor: -1)) }
+        guard shipped else { return .success(Verified(resolvedPath: path, descriptor: -1)) }  // developer build
+        // Fail closed: a shipped shell that is not validly signed by a team itself starts nothing.
+        guard let team = ownTeam(), plausibleTeam(team) else { return .failure(RefusalError(selfRefusalSentence)) }
         guard let real = resolved(path) else { return .failure(RefusalError(refusalSentence(helperName))) }
         let fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0, let before = identity(descriptor: fd) else {
@@ -87,6 +112,16 @@ enum HelperSignature {
         lock.unlock()
         if let cached, cached.0 == before, identity(real) == before {
             if cached.1 == .valid { return .success(Verified(resolvedPath: real, descriptor: fd)) }
+            Darwin.close(fd)
+            return .failure(RefusalError(refusalSentence(helperName)))
+        }
+        // One verification at a time: a second caller waits, then (usually) hits the cache below.
+        verifyLock.lock(); defer { verifyLock.unlock() }
+        lock.lock()
+        let cachedAfterWait = cache[real]
+        lock.unlock()
+        if let cachedAfterWait, cachedAfterWait.0 == before, identity(real) == before {
+            if cachedAfterWait.1 == .valid { return .success(Verified(resolvedPath: real, descriptor: fd)) }
             Darwin.close(fd)
             return .failure(RefusalError(refusalSentence(helperName)))
         }
@@ -117,7 +152,8 @@ enum HelperSignature {
     /// The main-thread form: the cached verdict for the file as it is now, or nil when none (the caller
     /// then verifies in the background). `.some(nil)` = may launch.
     static func cachedVerdictOnly(path: String) -> String?? {
-        guard shipped, let team = ownTeam(), !team.isEmpty else { return .some(nil) }
+        guard shipped else { return .some(nil) }
+        guard let team = ownTeam(), plausibleTeam(team) else { return .some(selfRefusalSentence) }
         _ = team
         guard let real = resolved(path), let id = identity(real) else { return nil }
         lock.lock(); defer { lock.unlock() }
@@ -134,24 +170,26 @@ enum HelperSignature {
 
     // ── Security.framework ────────────────────────────────────────────────────
 
+    /// The running shell's team after a DYNAMIC validity check of itself (SecCodeCopySelf +
+    /// SecCodeCheckValidity); nil on any failure, which a shipped build treats as "refuse every helper".
     static let runningTeamIdentifier: String? = {
         var code: SecCode?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        guard SecCodeCheckValidity(code, [], nil) == errSecSuccess else { return nil }
         var info: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let dict = info as? [String: Any] else { return nil }
-        let team = dict[kSecCodeInfoTeamIdentifier as String] as? String
-        return (team?.isEmpty ?? true) ? nil : team
+        guard SecCodeCopySigningInformation(unsafeBitCast(code, to: SecStaticCode.self),
+                                            SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any], let team = dict[kSecCodeInfoTeamIdentifier as String] as? String,
+              plausibleTeam(team) else { return nil }
+        return team
     }()
 
     static func realCheck(_ path: String, _ team: String) -> Verdict {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return .invalid }
         var requirement: SecRequirement?
-        let text = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
-        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return .invalid }
+        guard let text = Self.requirement(for: team),
+              SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return .invalid }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate)
         switch SecStaticCodeCheckValidity(code, flags, requirement) {
         case errSecSuccess: return .valid

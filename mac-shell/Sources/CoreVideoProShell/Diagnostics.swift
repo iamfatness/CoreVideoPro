@@ -1633,6 +1633,8 @@ struct DiagnosePane: View {
         [
             DiagItem(label: "shell build", value: ShellBuildPolicy.label(ShellBuildPolicy.policy)),
             DiagItem(label: "core build", value: ShellBuildPolicy.label(ShellBuildPolicy.corePolicy(snapshot: model.lastSnapshot))),
+            DiagItem(label: "control", value: ShellEnvironment.controlTokenNotice(ShellEnvironment.current)
+                     ?? ShellEnvironment.currentLanNotice ?? "this Mac only (127.0.0.1)", wrap: true),
             DiagItem(label: "shell log",
                      value: LogSources.source("shell").path + "  (" + DiagFormat.fileSize(LogSources.source("shell").path) + ")",
                      wrap: true),

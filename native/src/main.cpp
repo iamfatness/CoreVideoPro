@@ -24,26 +24,27 @@ int main(int argc, char** argv) {
     std::cout << corevideo::core::buildPolicyLine() << "\n";
     return 0;
   }
+
+  // macOS virtual camera: this executable is also its own sink helper and
+  // device probe (modules/VcamSinkHelper.h). Decided before anything else is
+  // created; false on every other platform and for every ordinary launch.
+  int processModeExit = 0;
+  if (corevideo::modules::runVirtualCameraProcessMode(argc, argv, &processModeExit)) return processModeExit;
 #if !defined(_WIN32)
   {
-    // A shipped core verifies its helpers' signatures (HelperSignature.h); warm the cache on a
+    // After the process-mode decision: a sink-helper/probe process never starts it. A shipped core verifies its helpers' signatures (HelperSignature.h); warm the cache on a
     // background thread now so the spawn-time check is a stat, not a verification.
     namespace px = corevideo::modules::posix_exec;
     const auto env = [](const char* name) { return px::acceptHelperEnvironmentPath(std::getenv(name)); };
     const auto ffmpegDir = env("COREVIDEO_FFMPEG_BIN_DIR");
     corevideo::modules::helper_signature::prewarm({
-        {env("COREVIDEO_ZOOM_ENGINE_PATH"), "the Zoom engine"},
+        // (not the engine: an app bundle is verified on every start, never cached)
         {env("COREVIDEO_PLUGIN_HOST_PATH"), "corevideo-plugin-host"},
         {env("COREVIDEO_CHILD_GUARD_PATH"), "corevideo-child-guard"},
         {ffmpegDir.empty() ? std::string() : ffmpegDir + "/ffmpeg", "ffmpeg"},
     });
   }
 #endif
-  // macOS virtual camera: this executable is also its own sink helper and
-  // device probe (modules/VcamSinkHelper.h). Decided before anything else is
-  // created; false on every other platform and for every ordinary launch.
-  int processModeExit = 0;
-  if (corevideo::modules::runVirtualCameraProcessMode(argc, argv, &processModeExit)) return processModeExit;
   corevideo::modules::enableVirtualCameraSinkHelper();
   // Declare before MediaCore: COM must outlive both its workers and resources.
   corevideo::core::ComApartmentLifetime com;

@@ -255,6 +255,9 @@ enum ShippedHelpers {
             lines.append(isRelease || printedValues.contains(key) ? "core-env \(key)=\(environment[key] ?? "")" : "core-env \(key)")
         }
         lines.append("core-cwd \(CoreLaunchEnvironment.helperWorkingDirectory)")
+        // The fail-closed self check (HelperSignature): the verify step requires the refusal on an unsigned build.
+        lines.append("signature: " + (isRelease ? (HelperSignature.selfRefusal ?? "this shell is signed by its developer")
+                                                 : "developer build (not checked)"))
         return lines
     }
 
