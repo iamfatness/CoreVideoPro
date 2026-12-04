@@ -1325,6 +1325,13 @@ if(BUILD_TESTING)
   if(NOT WIN32)
     target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp tests/ShippedBuildPolicyTest.cpp tests/ChildDescriptorTest.cpp tests/HelperSignatureTest.cpp tests/BuildPolicyTest.cpp)
     # P1: the real guard plus a probe child / stand-in core (never shipped).
+    # A test-only build of the guard that also takes an explicit requirement (never shipped).
+    add_executable(corevideo-child-guard-test child-guard/main.cpp src/modules/HelperSignature.cpp)
+    target_include_directories(corevideo-child-guard-test PRIVATE src)
+    target_compile_definitions(corevideo-child-guard-test PRIVATE COREVIDEO_GUARD_TEST_REQUIREMENT=1)
+    if(APPLE)
+      target_link_libraries(corevideo-child-guard-test PRIVATE "-framework Security" "-framework CoreFoundation")
+    endif()
     add_executable(corevideo-posix-child-probe tests/PosixChildProbe.cpp src/modules/HelperSignature.cpp)
     if(APPLE)
       target_link_libraries(corevideo-posix-child-probe PRIVATE "-framework Security" "-framework CoreFoundation")
@@ -1336,8 +1343,9 @@ if(BUILD_TESTING)
       COREVIDEO_CHILD_GUARD_PATH="$<TARGET_FILE:corevideo-child-guard>"
       COREVIDEO_POSIX_CHILD_PROBE_PATH="$<TARGET_FILE:corevideo-posix-child-probe>"
       COREVIDEO_NATIVE_CORE_PATH="$<TARGET_FILE:corevideo-native>"
+      COREVIDEO_CHILD_GUARD_TEST_PATH="$<TARGET_FILE:corevideo-child-guard-test>"
       COREVIDEO_EXPECTED_MINOS="${CMAKE_OSX_DEPLOYMENT_TARGET}")
-    add_dependencies(corevideo-native-tests corevideo-child-guard corevideo-posix-child-probe corevideo-native)
+    add_dependencies(corevideo-native-tests corevideo-child-guard corevideo-posix-child-probe corevideo-native corevideo-child-guard-test)
   endif()
   # The sink helper's process half exists only in the macOS virtual-camera build.
   if(APPLE AND COREVIDEO_WITH_MAC_VIRTUALCAM)

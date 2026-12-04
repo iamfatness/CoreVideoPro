@@ -114,7 +114,10 @@ extension ShellTests {
             HelperSignature.resetForTesting()
             HelperSignature.shippedForTesting = shipped
             HelperSignature.ownTeam = { team }
-            HelperSignature.check = { _, expected in checks += 1; expect(expected == "TEAM123456", "requirement from the running team"); return verdict }
+            HelperSignature.ownTeamStatus = { 0 }
+            let outcome: HelperSignature.Outcome = verdict == .valid ? .valid : verdict == .wrongTeam ? .wrongTeam
+                : verdict == .unsigned ? .unsigned : .invalid
+            HelperSignature.check = { _, expected in checks += 1; expect(expected == "TEAM123456", "requirement from the running team"); return outcome }
         }
         configure(.valid)
         expect(HelperSignature.refusal(path: file, helperName: "its media core") == nil, "valid: launched")
@@ -122,9 +125,11 @@ extension ShellTests {
         expectEqual(checks, 1, "verified once per file identity")
         for verdict in [HelperSignature.Verdict.wrongTeam, .unsigned, .invalid] {
             configure(verdict)
+            let status: Int64 = verdict == .wrongTeam ? Int64(errSecCSReqFailed) : verdict == .unsigned ? Int64(errSecCSUnsigned) : 0
             expectEqual(HelperSignature.refusal(path: file, helperName: "its media core"),
-                        "CoreVideo Pro will not start its media core: its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro.",
-                        "\(verdict): refused with one sentence")
+                        "CoreVideo Pro will not start its media core: its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro."
+                        + " (code H-file-\(status))",
+                        "\(verdict): refused with one sentence and its code")
         }
         configure(.valid)
         checks = 0
@@ -161,12 +166,12 @@ extension ShellTests {
         // refuses every helper; only a developer build skips.
         configure(.valid, team: nil)
         expectEqual(HelperSignature.refusal(path: file, helperName: "x"),
-                    "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro.",
+                    "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro. (code H-self-0)",
                     "shipped + no team: refused")
-        expectEqual(HelperSignature.selfRefusal, HelperSignature.selfRefusalSentence, "the print mode reports it")
+        expectEqual(HelperSignature.selfRefusal, HelperSignature.selfRefusalSentence(status: 0), "the print mode reports it")
         for bad in ["team123456", "TEAM12345", "TEAM\" or 1"] {
             configure(.valid, team: bad)
-            expectEqual(HelperSignature.refusal(path: file, helperName: "x"), HelperSignature.selfRefusalSentence,
+            expectEqual(HelperSignature.refusal(path: file, helperName: "x"), HelperSignature.selfRefusalSentence(status: 0),
                         "an implausible team never reaches a requirement: \(bad)")
             expect(HelperSignature.requirement(for: bad) == nil, "no requirement for \(bad)")
         }
@@ -177,7 +182,7 @@ extension ShellTests {
         // One verification at a time per process: a second caller waits and uses the first result.
         configure(.valid)
         checks = 0
-        let slowCheck: (String, String) -> HelperSignature.Verdict = { _, _ in checks += 1; usleep(150_000); return .valid }
+        let slowCheck: (String, String) -> HelperSignature.Outcome = { _, _ in checks += 1; usleep(150_000); return .valid }
         HelperSignature.check = slowCheck
         let group = DispatchGroup()
         for _ in 0..<2 { DispatchQueue.global().async(group: group) { _ = HelperSignature.refusal(path: file, helperName: "x") } }
@@ -185,6 +190,25 @@ extension ShellTests {
         expectEqual(checks, 1, "two concurrent callers: one verification")
         configure(.wrongTeam, team: nil, shipped: false)
         expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "only a developer build skips the check")
+        // Review 9: a stalled check is refused at its deadline with its own code.
+        configure(.valid)
+        HelperSignature.deadline = 0.2
+        HelperSignature.check = { _, _ in usleep(2_000_000); return .valid }
+        let started = Date()
+        let timedOut = HelperSignature.refusal(path: file, helperName: "x")
+        expect(timedOut?.hasSuffix("(code H-timeout-200)") == true, "refused at the deadline: \(timedOut ?? "nil")")
+        expect(Date().timeIntervalSince(started) < 1.5, "at the deadline, not after the stall")
+        // The log line: stage, OSStatus number and text, bundle-relative name (never a home path).
+        let line = HelperSignature.logLine(stage: "file", status: Int64(errSecCSReqFailed),
+                                           path: "/Users/x/Applications/CoreVideo Pro.app/Contents/Resources/corevideo-native")
+        expect(line.hasPrefix("helper-signature: refused stage=file status=-67050 (") && line.hasSuffix(" helper=CoreVideo Pro.app/Contents/Resources/corevideo-native")
+               && !line.contains("/Users/"), "one line: \(line)")
+        // The seam can only make a developer build stricter, never a shipped build looser.
+        expect(sources0().first { $0.name == "HelperSignature.swift" }?.text
+                .contains("static var shipped: Bool { RepositoryHarness.isReleaseBuild || (shippedForTesting ?? false) }") == true,
+               "shipped = release || seam")
+        expect(sources0().first { $0.name == "ShellApp.swift" }?.text.contains("HelperSignature.warmTeamInBackground()") == true,
+               "the team is warmed off the main thread at launch")
         // The main thread never verifies: a cache miss there is reported, and verified in the background.
         configure(.valid)
         expect(HelperSignature.cachedVerdictOnly(path: file) == nil, "no cached verdict yet")
@@ -349,4 +373,6 @@ extension ShellTests {
         guard let model = repoFile("mac-shell/Sources/CoreVideoProShell/AppModel.swift").flatMap({ String(data: $0, encoding: .utf8) }) else { return }
         expect(model.contains("let gradesSaved = sourceGrades.flush()"), "quit still flushes (now dirty-only)")
     }
+
+    private static func sources0() -> [(name: String, text: String)] { shellSources() }
 }

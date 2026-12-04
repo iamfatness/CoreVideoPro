@@ -142,7 +142,7 @@ verify_helpers() {  # verify_helpers <bin> <tmp>
         printf '%s\n' "$out" | grep -q '^core-env [^=]*$' && die "$where: a core variable was printed without its value"
         printf '%s\n' "$out" | grep -qx "core-cwd /" || die "$where: the core's working directory is not /"
         # Fail closed (HelperSignature): this unsigned/ad-hoc shipped binary must refuse to start any helper.
-        printf '%s\n' "$out" | grep -qx "signature: This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro." \
+        printf '%s\n' "$out" | grep -q "^signature: This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro. (code H-self-" \
             || die "$where: an unsigned shipped build did not report that it refuses its helpers (fail-closed self check missing)"
         while IFS= read -r line; do
             case "$line" in
@@ -211,6 +211,7 @@ verify() {  # verify <bin> [extra-root] [core]
     mkdir -p "$t/export"
     out="$(cd "$t/selfcheck" && COREVIDEO_SHELL_EXPORT_BUNDLE="$t/export" bounded 120 "$bin" --corevideo-noninteractive 2>&1)"; rc=$?
     [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -5 >&2; die "the headless export did not exit 0 on the release binary (exit $rc)"; }
+    [ -n "$(find "$t/export" -type f | head -1)" ] || die "the headless export exited but wrote no bundle file under $t/export"
     echo "export: the headless support-bundle export ran and exited"
 
     for var in "${HARNESS_ENTRY_POINTS[@]}"; do

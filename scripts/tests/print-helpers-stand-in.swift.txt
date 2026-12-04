@@ -27,7 +27,7 @@ func printHelpersStandIn(_ mode: String) {
     print(FileManager.default.isExecutableFile(atPath: host) ? "helper plugin-host: \(host)" : "helper plugin-host: missing: none.")
     for key in core.keys.sorted() { print("core-env \(key)=\(core[key]!)") }
     print("core-cwd /")
-    print("signature: This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro.")
+    print("signature: This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro. (code H-self--67050)")
     print("print-helpers: shipped build")
     exit(0)
 }

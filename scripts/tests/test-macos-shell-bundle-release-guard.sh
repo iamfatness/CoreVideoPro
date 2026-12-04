@@ -26,7 +26,11 @@ stand_in() {  # stand_in <name> dev|release
 import Foundation
 let env = ProcessInfo.processInfo.environment
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
-if env["COREVIDEO_SHELL_EXPORT_BUNDLE"] != nil { print("support bundle: stand-in"); exit(0) }
+if let dir = env["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: dir + "/stand-in-bundle.json", contents: Data("{}".utf8))
+    print("support bundle: stand-in"); exit(0)
+}
 answerPolicyStandIn("$2" == "dev" ? "developer" : "shipped")
 printHelpersStandIn("good")
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_") || \$0.hasPrefix("COREVIDEO_WRITE_") }) {

@@ -63,6 +63,8 @@ struct ShellApp: App {
         RepositoryHarness.refuseInReleaseBuild()
         // Isolated processes: in-memory Keychain/defaults, no window restoration (StateRoot.swift).
         IsolatedServices.applyAtLaunch()
+        // The team the signature checks need, computed off the main thread (HelperSignature.swift).
+        HelperSignature.warmTeamInBackground()
         // A shipped build that ignored a mode variable or a LAN variable says so once.
         for line in ShellEnvironment.currentIgnoredLines { ShellLog.write(line) }
         if let notice = ShellEnvironment.currentLanNotice { ShellLog.write("control: " + notice) }

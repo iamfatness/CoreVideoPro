@@ -35,6 +35,11 @@ let mode = "$2"
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil {
     print(mode == "selfbad" ? "self-check: FAIL — seeded" : "self-check: PASS — stand-in"); exit(mode == "selfbad" ? 1 : 0)
 }
+if let dir = env["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: dir + "/stand-in-bundle.json", contents: Data("{}".utf8))
+    exit(0)
+}
 answerPolicyStandIn(mode == "devpolicy" ? "developer" : "shipped")
 printHelpersStandIn(mode)
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_TESTS") || \$0.hasPrefix("COREVIDEO_SHELL_TAB_SNAPSHOT") || \$0.hasPrefix("COREVIDEO_WRITE_") || \$0 == "COREVIDEO_SHELL_GRAPHICS_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_LIVE_CORE" || \$0 == "COREVIDEO_SHELL_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_FOOTER_SNAPSHOT" }) {

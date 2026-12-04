@@ -293,7 +293,7 @@ inline SpawnResult spawn(const SpawnRequest& request) {
   }
   if (verifyRunning) {
     const auto name = std::filesystem::path(path).filename().string();
-    auto refusal = helper_signature::runningRefusalFor(pid, name);
+    auto refusal = helper_signature::runningRefusalFor(pid, path, name);
     if (!refusal.empty()) {
       std::fprintf(stderr, "[helper-signature] %s\n", refusal.c_str());
       ::kill(pid, SIGKILL);

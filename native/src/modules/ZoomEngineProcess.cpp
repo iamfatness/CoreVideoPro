@@ -184,15 +184,16 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
   // posix_spawn with close-on-exec by default (PosixChildProcess.h): the engine inherits only
   // stdin (/dev/null), stdout and stderr, runs in "/", and never sees another core descriptor
   // (it used to inherit every one through a bare fork/exec).
-  if (auto refusal = helper_signature::refusalFor(options.executablePath, "the Zoom engine"); !refusal.empty()) {
-    setError(refusal);
+  // One bundle verification per start, next to the spawn (posix_child::spawn: file/bundle check, then the
+  // running process by pid), on this engine-start thread, before the join. Measured cost on this Mac for a
+  // 611 MB engine bundle: 0.35-0.6 s, once per engine start.
+  const auto spawned = spawnZoomEngineChild(options.executablePath, instanceToken_);
+  if (spawned.pid <= 0) {
+    setError(!spawned.refusal.empty() ? spawned.refusal
+                                      : std::string("spawn failed: ") + std::strerror(spawned.error ? spawned.error : EIO));
     return false;
   }
-  const pid_t pid = spawnZoomEngineChild(options.executablePath, instanceToken_);
-  if (pid <= 0) {
-    setError(std::string("spawn failed: ") + std::strerror(pid < 0 ? static_cast<int>(-pid) : EIO));
-    return false;
-  }
+  const pid_t pid = spawned.pid;
   processId_ = static_cast<int>(pid);
 #endif
 
@@ -368,7 +369,7 @@ void ZoomEngineProcessClient::setError(std::string message) {
 
 #if !defined(_WIN32)
 namespace corevideo::modules {
-pid_t spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken) {
+posix_child::SpawnResult spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken) {
   posix_child::SpawnRequest request;
   request.executable = executablePath;
   if (!instanceToken.empty()) request.arguments = {"--ipc-token", instanceToken};
@@ -377,8 +378,7 @@ pid_t spawnZoomEngineChild(const std::string& executablePath, const std::string&
   request.workingDirectory = "/";
   request.stdoutPath.clear();  // inherited, as before
   request.stderrPath.clear();
-  const auto result = posix_child::spawn(request);
-  return result.pid > 0 ? result.pid : -static_cast<pid_t>(result.error ? result.error : EIO);
+  return posix_child::spawn(request);
 }
 }  // namespace corevideo::modules
 #endif

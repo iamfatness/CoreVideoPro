@@ -19,7 +19,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <chrono>
+#include <thread>
 
 #include <fcntl.h>
 #include <spawn.h>
@@ -76,13 +80,24 @@ long long nowMs() {
 
 int main(int argc, char** argv) {
   // Optional "--require-team <TEAM>" (a shipped core passes it): the target is started suspended and run
-  // only when the RUNNING process is signed by that team (HelperSignature.h).
-  std::string requiredTeam;
+  // only when the RUNNING process is signed by that team (HelperSignature.h). A test-only build of this
+  // guard (COREVIDEO_GUARD_TEST_REQUIREMENT, never shipped) also takes "--require-requirement <text>".
+  std::string requirement;
   int targetIndex = 4;
   if (argc >= 7 && std::string(argv[3]) == "--require-team" && std::string(argv[5]) == "--") {
-    requiredTeam = argv[4];
+    requirement = corevideo::modules::helper_signature::requirementFor(argv[4]);
+    if (requirement.empty()) {
+      std::fprintf(stderr, "%s\n", corevideo::modules::helper_signature::selfRefusalSentence(0).c_str());
+      return 126;
+    }
     targetIndex = 6;
   }
+#if defined(COREVIDEO_GUARD_TEST_REQUIREMENT)
+  if (argc >= 7 && std::string(argv[3]) == "--require-requirement" && std::string(argv[5]) == "--") {
+    requirement = argv[4];
+    targetIndex = 6;
+  }
+#endif
   if (argc < targetIndex + 1 || std::string(argv[1]) != "--lifeline-fd" || std::string(argv[targetIndex - 1]) != "--") {
     std::fprintf(stderr, "usage: corevideo-child-guard --lifeline-fd <N> [--require-team <TEAM>] -- <executable> <args...>\n");
     return 126;
@@ -108,8 +123,10 @@ int main(int argc, char** argv) {
 
   pid_t child = -1;
 #if defined(__APPLE__)
-  if (!requiredTeam.empty()) {
-    // Start the target suspended, verify the RUNNING process by pid, then let it run (or kill it).
+  if (!requirement.empty()) {
+    // Start the target suspended, release our copies of its descriptors FIRST (before any Security.framework
+    // call can open descriptors of its own), then verify the RUNNING process by pid under a deadline while
+    // still watching the lifeline, then continue it or kill it. No suspended orphan is ever left behind.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     sigset_t defaults;
@@ -123,14 +140,65 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "corevideo-child-guard: cannot execute %s: %s\n", argv[targetIndex], std::strerror(rc));
       return 127;
     }
-    const auto verdict = corevideo::modules::helper_signature::checkRunningProcess(child, requiredTeam);
-    if (verdict != corevideo::modules::helper_signature::Verdict::Valid) {
+    for (int fd = 0; fd < 256; ++fd) {
+      if (fd != 2 && fd != lifeline) ::close(fd);
+    }
+    namespace hs = corevideo::modules::helper_signature;
+    const std::string target = argv[targetIndex];
+    const auto kill = [&](const std::string& sentence) -> int {
       ::kill(child, SIGKILL);
       int status = 0;
       while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-      const std::string name = argv[targetIndex];
-      std::fprintf(stderr, "%s\n", corevideo::modules::helper_signature::refusalSentence(name.substr(name.find_last_of('/') + 1)).c_str());
+      std::fprintf(stderr, "%s\n", sentence.c_str());
       return 126;
+    };
+    struct State {
+      std::mutex mutex;
+      bool finished = false;
+      hs::Outcome outcome;
+    };
+    auto state = std::make_shared<State>();
+    const pid_t verifyPid = child;
+    std::thread([state, verifyPid, requirement] {
+#if defined(COREVIDEO_GUARD_TEST_REQUIREMENT)
+      if (requirement == "stall") std::this_thread::sleep_for(std::chrono::seconds(60));  // test: a hung check
+#endif
+      const auto outcome = hs::checkPidWithRequirement(verifyPid, requirement);
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->outcome = outcome;
+      state->finished = true;
+    }).detach();
+#if defined(COREVIDEO_GUARD_TEST_REQUIREMENT)
+    constexpr long long kDeadlineMs = 500;  // the test build: short, so the timeout path is testable
+#else
+    constexpr long long kDeadlineMs = 5000;  // a single Mach-O by pid; HelperSignature.h
+#endif
+    const long long deadline = nowMs() + kDeadlineMs;
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->finished) break;
+      }
+      pollfd watch{lifeline, POLLIN, 0};
+      if (::poll(&watch, 1, 20) > 0 && (watch.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+        ::kill(child, SIGKILL);  // the core went away while we verified: never leave a suspended orphan
+        int status = 0;
+        while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+        ::_exit(125);
+      }
+      if (nowMs() > deadline) {
+        hs::logRefusal("timeout", kDeadlineMs, target, child);
+        return kill(hs::refusalSentence(hs::displayName(target), "timeout", kDeadlineMs));
+      }
+    }
+    hs::Outcome outcome;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      outcome = state->outcome;
+    }
+    if (outcome.verdict != hs::Verdict::Valid) {
+      hs::logRefusal("pid", outcome.status, target, child);
+      return kill(hs::refusalSentence(hs::displayName(target), "pid", outcome.status));
     }
     ::kill(child, SIGCONT);
   }
@@ -149,10 +217,10 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "corevideo-child-guard: cannot execute %s: %s\n", argv[targetIndex], std::strerror(errno));
       ::_exit(127);
     }
-  }
-  // Our copies of the target's pipes would keep them open after it dies.
-  for (int fd = 0; fd < 256; ++fd) {
-    if (fd != 2 && fd != lifeline) ::close(fd);
+    // Our copies of the target's pipes would keep them open after it dies.
+    for (int fd = 0; fd < 256; ++fd) {
+      if (fd != 2 && fd != lifeline) ::close(fd);
+    }
   }
 
   for (;;) {

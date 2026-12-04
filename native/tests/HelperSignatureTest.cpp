@@ -7,7 +7,9 @@
 
 #include <climits>
 #include <cstdlib>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <thread>
 
@@ -70,8 +72,8 @@ TEST(HelperSignature, AShippedCoreWithNoValidTeamRefusesEveryHelper) {
   const auto file = tempFile("helper");
   // No team: not validly signed itself, ad hoc, or any Security.framework error (all report nullopt).
   EXPECT_EQ(cache.refusal(file, "the Zoom engine", shippedPolicy(Verdict::Valid, nullptr, std::nullopt)),
-            "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro.");
-  EXPECT_EQ(cache.runningRefusal(1, "x", shippedPolicy(Verdict::Valid, nullptr, std::nullopt)),
+            "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro. (code H-self-0)");
+  EXPECT_EQ(cache.runningRefusal(1, "/x", "x", shippedPolicy(Verdict::Valid, nullptr, std::nullopt)),
             helper_signature::selfRefusalSentence()) << "the running check fails closed too";
   // A team that is not ten upper-case letters or digits never reaches a requirement string.
   for (const char* bad : {"team123456", "TEAM12345", "TEAM\" or 1", ""}) {
@@ -89,9 +91,10 @@ TEST(HelperSignature, AShippedCoreWithNoValidTeamRefusesEveryHelper) {
 TEST(HelperSignature, ProductionPolicyInAShippedBuildFailsClosedForThisUnsignedBinary) {
   const auto policy = helper_signature::productionPolicy();
   EXPECT_TRUE(policy.shipped);
-  EXPECT_EQ(policy.ownTeam(), std::nullopt) << "this unsigned test binary has no validated team";
+  EXPECT_EQ(policy.ownTeam().team, std::nullopt) << "this unsigned test binary has no validated team";
+  EXPECT_NE(policy.ownTeam().status, 0) << "and the self check's OSStatus is kept for the code";
   helper_signature::Cache cache;
-  EXPECT_EQ(cache.refusal("/usr/bin/true", "x", policy), helper_signature::selfRefusalSentence());
+  EXPECT_EQ(cache.refusal("/usr/bin/true", "x", policy), helper_signature::selfRefusalSentence(policy.ownTeam().status));
 }
 #endif
 
@@ -146,7 +149,7 @@ TEST(HelperSignature, ValidRunsWrongTeamUnsignedAndInvalidAreRefusedWithOneSente
       EXPECT_EQ(refusal, "");
     } else {
       EXPECT_EQ(refusal, "CoreVideo Pro will not start the Zoom engine: its signature does not match this copy of "
-                         "CoreVideo Pro; reinstall CoreVideo Pro.");
+                         "CoreVideo Pro; reinstall CoreVideo Pro. (code H-file-0)");
     }
   }
   helper_signature::Cache cache;
@@ -255,7 +258,7 @@ TEST(HelperSignature, TheSpawnSeamStartsNothingForARefusedHelper) {
 TEST(HelperSignature, RealFrameworkAcceptsAValidlySignedSystemBinaryAndItsRunningProcess) {
   // Positive: /bin/sleep is signed by Apple; a requirement for its own anchor accepts it, as a file and
   // as a running (suspended) process, so the code path does accept something.
-  EXPECT_EQ(helper_signature::checkPathWithRequirement("/bin/sleep", "anchor apple", false), Verdict::Valid);
+  EXPECT_EQ(helper_signature::checkPathWithRequirement("/bin/sleep", "anchor apple", false).verdict, Verdict::Valid);
   pid_t pid = 0;
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
@@ -263,8 +266,8 @@ TEST(HelperSignature, RealFrameworkAcceptsAValidlySignedSystemBinaryAndItsRunnin
   const char* argv[] = {"/bin/sleep", "5", nullptr};
   ASSERT_EQ(::posix_spawn(&pid, "/bin/sleep", nullptr, &attributes, const_cast<char**>(argv), environ), 0);
   posix_spawnattr_destroy(&attributes);
-  EXPECT_EQ(helper_signature::checkPidWithRequirement(pid, "anchor apple"), Verdict::Valid) << "the running process by pid";
-  EXPECT_EQ(helper_signature::checkRunningProcess(pid, "ABCDE12345"), Verdict::WrongTeam) << "not that Developer ID team";
+  EXPECT_EQ(helper_signature::checkPidWithRequirement(pid, "anchor apple").verdict, Verdict::Valid) << "the running process by pid";
+  EXPECT_EQ(helper_signature::checkRunningProcess(pid, "ABCDE12345").verdict, Verdict::WrongTeam) << "not that Developer ID team";
   ::kill(pid, SIGKILL);
   int status = 0;
   ::waitpid(pid, &status, 0);
@@ -284,23 +287,23 @@ TEST(HelperSignature, ABundleWithAModifiedNestedFileIsInvalid) {
       "/usr/bin/codesign --force -s - '" + app + "' 2>/dev/null";
   ASSERT_EQ(std::system(script.c_str()), 0) << "ad-hoc signing a temp bundle";
   const auto exe = app + "/Contents/MacOS/N";
-  EXPECT_EQ(helper_signature::checkPathWithRequirement(exe, "", true), Verdict::Valid) << "intact: valid as a bundle";
+  EXPECT_EQ(helper_signature::checkPathWithRequirement(exe, "", true).verdict, Verdict::Valid) << "intact: valid as a bundle";
   { std::ofstream out(app + "/Contents/Frameworks/helper", std::ios::app); out << "tampered"; }
-  EXPECT_NE(helper_signature::checkPathWithRequirement(exe, "", true), Verdict::Valid)
+  EXPECT_NE(helper_signature::checkPathWithRequirement(exe, "", true).verdict, Verdict::Valid)
       << "one nested file modified: the bundle check (nested code) fails";
   std::system(("/bin/rm -rf '" + root + "'").c_str());
 }
 
 TEST(HelperSignature, RealSecurityFrameworkSmoke) {
-  EXPECT_EQ(helper_signature::runningTeamIdentifier(), std::nullopt) << "the test binary is not Developer ID signed: no validated team";
-  EXPECT_EQ(helper_signature::checkSignature("/usr/bin/true", "ABCDE12345"), Verdict::WrongTeam)
+  EXPECT_EQ(helper_signature::runningTeamIdentifier().team, std::nullopt) << "the test binary is not Developer ID signed: no validated team";
+  EXPECT_EQ(helper_signature::checkSignature("/usr/bin/true", "ABCDE12345").verdict, Verdict::WrongTeam)
       << "Apple-signed, not that team";
   char script[] = "/tmp/cvp-sig-unsigned-XXXXXX";
   const int fd = ::mkstemp(script);
   ASSERT_GE(fd, 0);
   ::write(fd, "#!/bin/sh\nexit 0\n", 17);
   ::close(fd);
-  EXPECT_NE(helper_signature::checkSignature(script, "ABCDE12345"), Verdict::Valid) << "an unsigned file";
+  EXPECT_NE(helper_signature::checkSignature(script, "ABCDE12345").verdict, Verdict::Valid) << "an unsigned file";
   ::unlink(script);
 }
 #endif
@@ -318,14 +321,167 @@ TEST(HelperSignature, TheGuardStartsItsTargetOnlyWhenTheRunningTargetMatchesTheT
                               " --require-team ABCDE12345 -- '" + COREVIDEO_POSIX_CHILD_PROBE_PATH + "' sleep 0 " + marker + " 2>&1";
   FILE* pipe = ::popen(command.c_str(), "r");
   ASSERT_NE(pipe, nullptr);
+  std::string output;
   char buffer[512] = {};
-  const auto got = std::fgets(buffer, sizeof(buffer), pipe);
+  while (std::fgets(buffer, sizeof(buffer), pipe)) output += buffer;
   const int status = ::pclose(pipe);
   ::close(lifeline[0]);
   ::close(lifeline[1]);
-  ASSERT_NE(got, nullptr);
-  EXPECT_NE(std::string(buffer).find("its signature does not match this copy of CoreVideo Pro"), std::string::npos) << buffer;
+  EXPECT_NE(output.find("[helper-signature] refused stage=pid status="), std::string::npos) << output;
+  EXPECT_NE(output.find("its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro. (code H-pid-"),
+            std::string::npos) << output;
   EXPECT_EQ(WEXITSTATUS(status), 126);
   EXPECT_NE(::access(marker, F_OK), 0) << "the unsigned target was started suspended and killed by the guard";
+}
+#endif
+
+
+TEST(HelperSignature, EveryRefusalCarriesItsStageAndStatusAndLogsOneLine) {
+  const auto file = tempFile("helper");
+  helper_signature::Cache cache;
+  Policy policy = shippedPolicy(Verdict::Valid, nullptr);
+  policy.check = [](const std::string&, const std::string&) { return helper_signature::Outcome{Verdict::WrongTeam, -67050}; };
+  // Capture this process's stderr while refusing.
+  int saved = ::dup(2), pipeFds[2];
+  ASSERT_EQ(::pipe(pipeFds), 0);
+  ::dup2(pipeFds[1], 2);
+  const auto refusal = cache.refusal(file, "ffmpeg", policy);
+  std::fflush(stderr);
+  ::dup2(saved, 2);
+  ::close(saved);
+  ::close(pipeFds[1]);
+  char buffer[1024] = {};
+  const auto got = ::read(pipeFds[0], buffer, sizeof(buffer) - 1);
+  ::close(pipeFds[0]);
+  EXPECT_NE(refusal.find("reinstall CoreVideo Pro. (code H-file--67050)"), std::string::npos) << refusal;
+  const std::string line(buffer, got > 0 ? static_cast<size_t>(got) : 0);
+  EXPECT_NE(line.find("[helper-signature] refused stage=file status=-67050 ("), std::string::npos) << line;
+  EXPECT_EQ(std::count(line.begin(), line.end(), '\n'), 1) << "exactly one line";
+  EXPECT_EQ(helper_signature::displayName("/Users/x/Applications/CoreVideo Pro.app/Contents/Resources/ffmpeg"),
+            "CoreVideo Pro.app/Contents/Resources/ffmpeg") << "bundle-relative, never the home folder";
+  EXPECT_EQ(helper_signature::displayName("/opt/x/ffmpeg"), "ffmpeg");
+#if defined(__APPLE__)
+  EXPECT_FALSE(helper_signature::securityMessage(-67050).empty()) << "the OSStatus text";
+#endif
+  ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, AStalledVerificationIsRefusedAtItsDeadlineWithItsOwnCode) {
+  const auto file = tempFile("helper");
+  helper_signature::Cache cache;
+  Policy policy = shippedPolicy(Verdict::Valid, nullptr);
+  policy.fileDeadline = std::chrono::milliseconds(200);
+  policy.check = [](const std::string&, const std::string&) {
+    std::this_thread::sleep_for(std::chrono::seconds(2));  // a stalled framework call
+    return helper_signature::Outcome{Verdict::Valid, 0};
+  };
+  const auto start = std::chrono::steady_clock::now();
+  const auto refusal = cache.refusal(file, "ffmpeg", policy);
+  const auto took = std::chrono::steady_clock::now() - start;
+  EXPECT_NE(refusal.find("(code H-timeout-200)"), std::string::npos) << refusal;
+  EXPECT_LT(took, std::chrono::milliseconds(1500)) << "refused at the deadline, not after the stall";
+  // The path lock is not held past the deadline: a second caller is not blocked for the stall either.
+  const auto again = std::chrono::steady_clock::now();
+  (void)cache.refusal(file, "ffmpeg", policy);
+  EXPECT_LT(std::chrono::steady_clock::now() - again, std::chrono::milliseconds(1500));
+  // A stalled running check refuses too (the spawn site then kills the suspended child).
+  Policy running = shippedPolicy(Verdict::Valid, nullptr);
+  running.pidDeadline = std::chrono::milliseconds(200);
+  running.checkRunning = [](pid_t, const std::string&) {
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    return helper_signature::Outcome{Verdict::Valid, 0};
+  };
+  EXPECT_NE(cache.runningRefusal(1, file, "ffmpeg", running).find("(code H-timeout-200)"), std::string::npos);
+  ::unlink(file.c_str());
+}
+
+#if defined(__APPLE__) && defined(COREVIDEO_CHILD_GUARD_TEST_PATH)
+namespace {
+// Starts the TEST build of the guard with a lifeline pipe on fd 5; returns its pid.
+pid_t startTestGuard(const std::vector<std::string>& args, int lifelineRead) {
+  std::vector<std::string> all = {COREVIDEO_CHILD_GUARD_TEST_PATH, "--lifeline-fd", "5"};
+  all.insert(all.end(), args.begin(), args.end());
+  std::vector<char*> argv;
+  for (auto& a : all) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(nullptr);
+  // As the core starts it: close-on-exec by default, only stdio and the lifeline (fd 5) inherited, so the
+  // write end of the lifeline stays in this test process alone.
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, lifelineRead, 5);
+  posix_spawn_file_actions_addinherit_np(&actions, 1);
+  posix_spawn_file_actions_addinherit_np(&actions, 2);
+  posix_spawnattr_t attributes;
+  posix_spawnattr_init(&attributes);
+  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  pid_t pid = 0;
+  const int rc = ::posix_spawn(&pid, all[0].c_str(), &actions, &attributes, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attributes);
+  return rc == 0 ? pid : -1;
+}
+
+int childrenOf(pid_t parent) {
+  FILE* p = ::popen(("/usr/bin/pgrep -P " + std::to_string(parent)).c_str(), "r");
+  int count = 0;
+  char line[64];
+  while (p && std::fgets(line, sizeof(line), p)) ++count;
+  if (p) ::pclose(p);
+  return count;
+}
+}  // namespace
+
+TEST(HelperSignature, TheGuardSuccessPathRunsTheChildAndTheLifelineStillEndsIt) {
+  int lifeline[2];
+  ASSERT_EQ(::pipe(lifeline), 0);
+  const pid_t guard = startTestGuard({"--require-requirement", "anchor apple", "--", "/bin/sleep", "30"}, lifeline[0]);
+  ASSERT_GT(guard, 0);
+  ::close(lifeline[0]);
+  ::usleep(1500000);
+  EXPECT_EQ(::waitpid(guard, nullptr, WNOHANG), 0) << "the guard survived verification and its descriptor close";
+  EXPECT_EQ(childrenOf(guard), 1) << "the verified child is running";
+  ::close(lifeline[1]);  // the core goes away
+  int status = 0;
+  pid_t reaped = 0;
+  for (int i = 0; i < 100 && reaped == 0; ++i) {
+    reaped = ::waitpid(guard, &status, WNOHANG);
+    if (reaped == 0) ::usleep(50000);
+  }
+  EXPECT_EQ(reaped, guard) << "the lifeline still ends the guard (and its child)";
+}
+
+TEST(HelperSignature, AGuardHungInVerificationTimesOutOrFollowsTheLifelineWithNoOrphan) {
+  char marker[] = "/tmp/cvp-sig-stall-XXXXXX";
+  const int fd = ::mkstemp(marker);
+  ASSERT_GE(fd, 0);
+  ::close(fd);
+  ::unlink(marker);
+  {
+    int lifeline[2];
+    ASSERT_EQ(::pipe(lifeline), 0);
+    const pid_t guard = startTestGuard({"--require-requirement", "stall", "--", COREVIDEO_POSIX_CHILD_PROBE_PATH, "sleep", "0", marker},
+                                       lifeline[0]);
+    ASSERT_GT(guard, 0);
+    ::close(lifeline[0]);
+    int status = 0;
+    ASSERT_EQ(::waitpid(guard, &status, 0), guard);
+    EXPECT_EQ(WEXITSTATUS(status), 126) << "refused at the (test) deadline";
+    ::close(lifeline[1]);
+  }
+  {
+    int lifeline[2];
+    ASSERT_EQ(::pipe(lifeline), 0);
+    const pid_t guard = startTestGuard({"--require-requirement", "stall", "--", COREVIDEO_POSIX_CHILD_PROBE_PATH, "sleep", "0", marker},
+                                       lifeline[0]);
+    ASSERT_GT(guard, 0);
+    ::close(lifeline[0]);
+    ::usleep(100000);
+    ::close(lifeline[1]);  // the core goes away mid-verification
+    int status = 0;
+    ASSERT_EQ(::waitpid(guard, &status, 0), guard);
+    EXPECT_EQ(WEXITSTATUS(status), 125) << "the guard followed its lifeline and killed the suspended child";
+  }
+  ::usleep(200000);
+  EXPECT_NE(::access(marker, F_OK), 0) << "the suspended target never ran in either case";
 }
 #endif

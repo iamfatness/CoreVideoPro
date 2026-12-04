@@ -28,64 +28,78 @@ SecRequirementRef makeRequirement(const std::string& text) {
   return status == errSecSuccess ? requirement : nullptr;
 }
 
-Verdict verdictFor(OSStatus status) {
-  if (status == errSecSuccess) return Verdict::Valid;
-  if (status == errSecCSUnsigned) return Verdict::Unsigned;
-  if (status == errSecCSReqFailed) return Verdict::WrongTeam;
-  return Verdict::Invalid;
+Outcome outcomeFor(OSStatus status) {
+  if (status == errSecSuccess) return {Verdict::Valid, 0};
+  if (status == errSecCSUnsigned) return {Verdict::Unsigned, static_cast<int>(status)};
+  if (status == errSecCSReqFailed) return {Verdict::WrongTeam, static_cast<int>(status)};
+  return {Verdict::Invalid, static_cast<int>(status)};
 }
+
+// Never touch the network (OCSP/revocation): an offline show Mac must not block or fail a start.
+constexpr SecCSFlags kNoNetwork = kSecCSNoNetworkAccess;
 }  // namespace
 
-std::optional<std::string> runningTeamIdentifier() {
+TeamResult runningTeamIdentifier() {
   SecCodeRef self = nullptr;
-  if (SecCodeCopySelf(kSecCSDefaultFlags, &self) != errSecSuccess || self == nullptr) return std::nullopt;
+  const OSStatus copied = SecCodeCopySelf(kSecCSDefaultFlags, &self);
+  if (copied != errSecSuccess || self == nullptr) return {std::nullopt, static_cast<int>(copied)};
   // The running code's signature must be valid NOW (dynamic check), not just present on disk.
-  if (SecCodeCheckValidity(self, kSecCSDefaultFlags, nullptr) != errSecSuccess) {
+  const OSStatus valid = SecCodeCheckValidity(self, kNoNetwork, nullptr);
+  if (valid != errSecSuccess) {
     CFRelease(self);
-    return std::nullopt;
+    return {std::nullopt, static_cast<int>(valid)};
   }
   CFDictionaryRef info = nullptr;
   const OSStatus got =
       SecCodeCopySigningInformation(reinterpret_cast<SecStaticCodeRef>(self), kSecCSSigningInformation, &info);
   CFRelease(self);
-  if (got != errSecSuccess || info == nullptr) return std::nullopt;
+  if (got != errSecSuccess || info == nullptr) return {std::nullopt, static_cast<int>(got)};
   std::string team = fromCFString(static_cast<CFStringRef>(CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier)));
   CFRelease(info);
-  if (!plausibleTeam(team)) return std::nullopt;
-  return team;
+  if (!plausibleTeam(team)) return {std::nullopt, static_cast<int>(errSecCSReqFailed)};  // no or odd team
+  return {team, 0};
 }
 
-Verdict checkPathWithRequirement(const std::string& path, const std::string& requirementText, bool asBundle) {
+std::string securityMessage(int status) {
+  if (status == 0) return {};
+  CFStringRef text = SecCopyErrorMessageString(static_cast<OSStatus>(status), nullptr);
+  if (text == nullptr) return {};
+  std::string result = fromCFString(text);
+  CFRelease(text);
+  return result;
+}
+
+Outcome checkPathWithRequirement(const std::string& path, const std::string& requirementText, bool asBundle) {
   const std::string target = asBundle ? enclosingBundleOfExecutable(path) : path;
-  if (target.empty()) return Verdict::Invalid;
+  if (target.empty()) return {Verdict::Invalid, 0};
   CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(target.c_str()),
                                                          static_cast<CFIndex>(target.size()), asBundle);
-  if (url == nullptr) return Verdict::Invalid;
+  if (url == nullptr) return {Verdict::Invalid, 0};
   SecStaticCodeRef code = nullptr;
   const OSStatus created = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code);
   CFRelease(url);
-  if (created != errSecSuccess || code == nullptr) return Verdict::Invalid;
+  if (created != errSecSuccess || code == nullptr) return outcomeFor(created == errSecSuccess ? errSecCSInternalError : created);
   SecRequirementRef requirement = requirementText.empty() ? nullptr : makeRequirement(requirementText);
   if (!requirementText.empty() && requirement == nullptr) {
     CFRelease(code);
-    return Verdict::Invalid;
+    return {Verdict::Invalid, static_cast<int>(errSecCSReqInvalid)};
   }
   // A bundle: every nested framework and its resources too (no kSecCSDoNotValidateResources).
-  SecCSFlags flags = kSecCSCheckAllArchitectures | kSecCSStrictValidate;
+  SecCSFlags flags = kSecCSCheckAllArchitectures | kSecCSStrictValidate | kNoNetwork;
   if (asBundle) flags |= kSecCSCheckNestedCode;
   const OSStatus status = SecStaticCodeCheckValidity(code, flags, requirement);
   if (requirement) CFRelease(requirement);
   CFRelease(code);
-  return verdictFor(status);
+  return outcomeFor(status);
 }
 
-Verdict checkSignature(const std::string& path, const std::string& team) {
+Outcome checkSignature(const std::string& path, const std::string& team) {
   const auto requirement = requirementFor(team);
-  if (requirement.empty()) return Verdict::Invalid;
+  if (requirement.empty()) return {Verdict::Invalid, static_cast<int>(errSecCSReqInvalid)};
   return checkPathWithRequirement(path, requirement, !enclosingBundleOfExecutable(path).empty());
 }
 
-Verdict checkPidWithRequirement(pid_t pid, const std::string& requirementText) {
+Outcome checkPidWithRequirement(pid_t pid, const std::string& requirementText) {
   CFNumberRef number = CFNumberCreate(nullptr, kCFNumberIntType, &pid);
   const void* keys[] = {kSecGuestAttributePid};
   const void* values[] = {number};
@@ -95,29 +109,30 @@ Verdict checkPidWithRequirement(pid_t pid, const std::string& requirementText) {
   SecCodeRef code = nullptr;
   const OSStatus found = SecCodeCopyGuestWithAttributes(nullptr, attributes, kSecCSDefaultFlags, &code);
   CFRelease(attributes);
-  if (found != errSecSuccess || code == nullptr) return Verdict::Invalid;
+  if (found != errSecSuccess || code == nullptr) return outcomeFor(found == errSecSuccess ? errSecCSInternalError : found);
   SecRequirementRef requirement = requirementText.empty() ? nullptr : makeRequirement(requirementText);
   if (!requirementText.empty() && requirement == nullptr) {
     CFRelease(code);
-    return Verdict::Invalid;
+    return {Verdict::Invalid, static_cast<int>(errSecCSReqInvalid)};
   }
-  const OSStatus status = SecCodeCheckValidity(code, kSecCSDefaultFlags, requirement);
+  const OSStatus status = SecCodeCheckValidity(code, kNoNetwork, requirement);
   if (requirement) CFRelease(requirement);
   CFRelease(code);
-  return verdictFor(status);
+  return outcomeFor(status);
 }
 
-Verdict checkRunningProcess(pid_t pid, const std::string& team) {
+Outcome checkRunningProcess(pid_t pid, const std::string& team) {
   const auto requirement = requirementFor(team);
-  if (requirement.empty()) return Verdict::Invalid;
+  if (requirement.empty()) return {Verdict::Invalid, static_cast<int>(errSecCSReqInvalid)};
   return checkPidWithRequirement(pid, requirement);
 }
 #else
-std::optional<std::string> runningTeamIdentifier() { return std::nullopt; }
-Verdict checkSignature(const std::string&, const std::string&) { return Verdict::Invalid; }
-Verdict checkRunningProcess(pid_t, const std::string&) { return Verdict::Invalid; }
-Verdict checkPathWithRequirement(const std::string&, const std::string&, bool) { return Verdict::Invalid; }
-Verdict checkPidWithRequirement(pid_t, const std::string&) { return Verdict::Invalid; }
+TeamResult runningTeamIdentifier() { return {}; }
+Outcome checkSignature(const std::string&, const std::string&) { return {}; }
+Outcome checkRunningProcess(pid_t, const std::string&) { return {}; }
+Outcome checkPathWithRequirement(const std::string&, const std::string&, bool) { return {}; }
+Outcome checkPidWithRequirement(pid_t, const std::string&) { return {}; }
+std::string securityMessage(int) { return {}; }
 #endif
 
 void prewarm(std::vector<std::pair<std::string, std::string>> pathsAndNames) {

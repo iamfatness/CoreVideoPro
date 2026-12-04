@@ -52,7 +52,7 @@ TEST(ChildDescriptors, TheEngineChildGetsNoStrayCoreDescriptorAndRunsInRoot) {
   ASSERT_GE(out, 0);
   ::close(out);
   ::setenv("COREVIDEO_TEST_PROBE_MODE", (std::string("report-fds-to ") + pattern).c_str(), 1);
-  const pid_t pid = corevideo::modules::spawnZoomEngineChild(COREVIDEO_POSIX_CHILD_PROBE_PATH, "token-123");
+  const pid_t pid = corevideo::modules::spawnZoomEngineChild(COREVIDEO_POSIX_CHILD_PROBE_PATH, "token-123").pid;
   ::unsetenv("COREVIDEO_TEST_PROBE_MODE");
   ASSERT_GT(pid, 0);
   int status = 0;
