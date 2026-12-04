@@ -5031,9 +5031,10 @@ final class AppModel: ObservableObject {
     func cueScreenShareScene(promisedSceneId: String?, origin: MenuOrigin = .contextMenu, window: String = "main") -> String? {
         // A cue during a Take in flight would move Preview under that Take's rollback (the rollback then refuses).
         // Share paths only; the general tile click keeps today's behaviour (noted for a follow-up).
-        if takeInFlight {
-            showMenuRefusal(AppModel.takeRunning, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
-            return AppModel.takeRunning
+        // #1335: the one busy predicate, so a Shot Layout Take awaiting confirmation refuses too.
+        if let busy = takeBusyRefusal {
+            showMenuRefusal(busy, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
+            return busy
         }
         if let refusal = SharePrompt.refusal(promisedSceneId: promisedSceneId, sharing: currentSharer != nil,
                                              scenes: railScenes, programSceneId: programSceneId,
@@ -7031,18 +7032,63 @@ final class AppModel: ObservableObject {
         selectedAssetId.isEmpty ? nil : mediaAssets.first { $0.id == selectedAssetId }
     }
 
-    /// #1335 (Mac): the media cue's refusal when the Preview scene is the Program scene.
-    static let cueOnProgramRefusal = "The scene in Preview is on Program. Cue another scene to Preview first."
+    /// #1335 (Mac): the refusal when the scene a Preview edit would write is the Program scene (media cue,
+    /// SuperSource background picker).
+    static let cueOnProgramRefusal =
+        "The scene in Preview is on Program. Duplicate this scene or cue another to Preview first."
+
+    /// #1335 (Mac): a Shot Layout Take sent but not yet confirmed by the core.
+    static let takeAwaitingConfirmation = "A Shot Layout Take is awaiting confirmation. Press Check Take first."
+
+    /// THE one "a Take is busy" predicate every cue guard asks (#1335): a Take is in flight, or a guarded Shot
+    /// Layout Take awaits its receipt (`pendingGuardedTake`, Windows VoltClipTakeBusy's GuardedTakePending).
+    /// Either way the local buses have already swapped, so the Preview scene is the scene still on air, and a
+    /// refusal or a core restart rolls it back onto Program and sends the held sync (GuardedLayoutTake.swift).
+    /// Returns the sentence, or nil when no Take is busy.
+    var takeBusyRefusal: String? {
+        if takeInFlight { return Self.takeRunning }
+        if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
+        return nil
+    }
 
     /// Why a cue that writes a scene's layers must refuse (#1335): a cue never changes Program; only a Take does.
-    enum CueProgramRefusal: Equatable { case takeRunning, onProgram }
+    enum CueProgramRefusal: Equatable { case takeBusy(String), onProgram }
 
     /// The one guard every layer-writing cue asks before it touches `sceneId` (media cue, scene.cueWithRoutes /
-    /// scene.route.set, media.rundown.preview). A Take in flight refuses any target: its local swap already moved
-    /// the buses, and its rollback would put the edited scene back on air without comparing layers.
+    /// scene.route.set, media.rundown.preview, the background picker). A busy Take refuses any target: its local
+    /// swap already moved the buses, and its rollback would put the edited scene back on air without comparing
+    /// layers.
     func cueProgramRefusal(editing sceneId: String) -> CueProgramRefusal? {
-        if takeInFlight { return .takeRunning }
+        if let busy = takeBusyRefusal { return .takeBusy(busy) }
         if sceneId == programSceneId { return .onProgram }
+        return nil
+    }
+
+    /// The scene the SuperSource background picker edits (#1335): the PREVIEW scene the scene editor edits
+    /// (`sceneEditTargetId`: never a fallback to Program, never a solo cue), or nil when there is none.
+    var previewBackgroundSceneId: String? { sceneEditTargetId }
+
+    /// Why the picker refuses: a Take is busy, or there is no off-air Preview scene to write. nil = allowed.
+    var previewBackgroundRefusal: String? {
+        if let busy = takeBusyRefusal { return busy }
+        guard let target = sceneEditTargetId else {
+            return !previewSceneId.isEmpty && previewSceneId == programSceneId
+                ? Self.cueOnProgramRefusal : Self.noPreviewSceneMessage
+        }
+        if case .onProgram? = cueProgramRefusal(editing: target) { return Self.cueOnProgramRefusal }
+        return nil
+    }
+
+    /// The picker's click: re-checked here, never trusted from when the menu was drawn. A refusal changes nothing
+    /// and is said on the Studio status line. Returns the refusal, nil when the background was set.
+    @discardableResult
+    func setPreviewBackground(assetId: String) -> String? {
+        if let refusal = previewBackgroundRefusal {
+            studioCommandStatus = refusal
+            return refusal
+        }
+        guard let target = previewBackgroundSceneId else { return nil }
+        setSceneBackground(sceneId: target, assetId: assetId)
         return nil
     }
 
@@ -7058,7 +7104,7 @@ final class AppModel: ObservableObject {
         // removal) or edit a scene under a running Take. Windows edits a draft of the live scene instead; the Mac
         // has no draft, so it refuses.
         switch cueProgramRefusal(editing: previewSceneId) {
-        case .takeRunning: return Self.takeRunning
+        case .takeBusy(let sentence): return sentence
         case .onProgram: return Self.cueOnProgramRefusal
         case nil: break
         }

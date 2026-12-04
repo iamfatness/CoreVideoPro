@@ -276,7 +276,7 @@ extension AppModelControlSurface {
         }
         // #1335 (Mac): after validation (a malformed request keeps its own answer), before anything moves.
         switch model.cueProgramRefusal(editing: sceneId) {
-        case .takeRunning: return .fail(AppModel.takeRunning)
+        case .takeBusy(let sentence): return .fail(sentence)
         case .onProgram: return .fail(cueOnProgramRefusal(sceneId))
         case nil: break
         }
@@ -295,7 +295,7 @@ extension AppModel {
     /// Preview move, no seed, no sync) when the scene is on Program or a Take is in flight (#1335).
     func applyPreviewRoutes(sceneId: String, routes: SceneRouteMap) -> Bool {
         if let refusal = cueProgramRefusal(editing: sceneId) {
-            ShellLog.write("scene: refused cue-with-routes scene=\(sceneId) reason=\(refusal)")
+            ShellLog.write("scene: refused cue-with-routes scene=\(sceneId) reason=\(refusal == .onProgram ? "on-program" : "take-busy")")
             return false
         }
         previewSceneId = sceneId
